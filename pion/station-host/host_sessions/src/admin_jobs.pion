@@ -208,7 +208,7 @@ fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, i
 }
 
 // A job started on the station's own door, kept in the store as it starts.
-fn admin_start_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, sess : String, name : String, cmd : String, cwd : String, port : Option[Int], watch : Bool) -> host_http::Reply {
+fn finish_admin_job_start(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, sess : String, name : String, cmd : String, cwd : String, port : Option[Int], watch : Bool) -> host_http::Reply {
   if owner.rooms.held(sess) || owner.rooms.held_path(cwd) {
     return reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("workspace maintenance in progress"))])))
   }
@@ -235,4 +235,29 @@ fn admin_start_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, 
     }
     Err(e) => reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }
+}
+
+fn admin_start_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, sess : String, name : String, cmd : String, cwd : String, port : Option[Int], watch : Bool, done : host_http::Pending) -> Option[host_http::Reply] {
+  if owner.rooms.held(sess) || owner.rooms.held_path(cwd) {
+    return Some(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("workspace maintenance in progress"))]))))
+  }
+  match port {
+    Some(n) if n < 1024 || n > 65535 => return Some(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("a service's port is 1024 or above"))]))))
+    Some(n) => match station_store::job_at_port(db, n) {
+      Ok(Some((cid, cname, cport))) => return Some(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("port " + n.to_string() + " is Service \"" + cname + "\" (" + cid + ", port " + cport.to_string() + ")'s already"))]))))
+      Ok(None) => ()
+      Err(e) => return Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))))
+    }
+    None => ()
+  }
+  match station_store::running_jobs_at_least(db, sess, 20) {
+    Ok(true) => return Some(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("this chat has 20 jobs already"))]))))
+    Ok(false) => ()
+    Err(e) => return Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))))
+  }
+  if jobs.fence_pending && !jobs.fence_resolved {
+    schedule.pending_starts.push(PendingJobStart::Admin(sess, name, cmd, cwd, port, watch, done))
+    return None
+  }
+  Some(finish_admin_job_start(w, db, jobs, owner, sess, name, cmd, cwd, port, watch))
 }

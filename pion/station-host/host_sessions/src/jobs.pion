@@ -20,11 +20,17 @@ fn saved_job(j : station_jobs::JobRecord) -> station_store::JobRecord {
   }
 }
 
+enum PendingJobStart {
+  Mcp(String, String, String, String, Option[Int], Bool, base_codec::Json, (Int) -> Bool, host_http::Pending)
+  Admin(String, String, String, String, Option[Int], Bool, host_http::Pending)
+}
+
 // Child exits arrive through the native event queue. Only adopted processes,
 // stop deadlines and service restarts need a clock between those events.
 struct JobSchedule {
   adopted : Map[String,Bool]
   stop_waiters : Map[String,Array[(String,host_http::Pending)]]
+  mut pending_starts : Array[PendingJobStart]
   mut next_check : Int64
   mut through : Int64
   // Where a job's end, once kept, is told to the plugins' hooks (plugin_hooks_door.pion).
@@ -68,6 +74,82 @@ fn JobSchedule::stop_pending_replies(self : JobSchedule) -> Unit {
     for pair in self.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) }
   }
   self.stop_waiters.clear()
+  let queued = self.pending_starts
+  self.pending_starts = []
+  for item in queued {
+    match item {
+      Mcp(_, _, _, _, _, _, _, _, done) => { let _ = done.send(reply(503, "station stopping")) }
+      Admin(_, _, _, _, _, _, done) => { let _ = done.send(reply(503, "{\"error\":\"station stopping\"}")) }
+    }
+  }
+}
+
+fn finish_mcp_job_start(
+  now : Int64,
+  probe_ready : (Int) -> Bool,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  rooms : RoomUses,
+  session : String,
+  name : String,
+  command : String,
+  cwd : String,
+  port : Option[Int],
+  watch : Bool,
+) -> base_codec::Json {
+  match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [base_codec::json_str(session)]) {
+    Ok(Some(_)) => ()
+    _ => return text_result("unknown session", true)
+  }
+  match port {
+    Some(n) => match station_store::job_at_port(db, n) {
+      Ok(Some((cid, cname, cport))) => return text_result("port " + n.to_string() + " is Service \"" + cname + "\" (" + cid + ", port " + cport.to_string() + ")'s already", true)
+      Ok(None) => ()
+      Err(e) => return text_result(e.message, true)
+    }
+    None => ()
+  }
+  match station_store::running_jobs_at_least(db, session, 20) {
+    Ok(true) => return text_result("this chat has 20 jobs already", true)
+    Ok(false) => ()
+    Err(e) => return text_result(e.message, true)
+  }
+  if !station_sys::stat_raw(cwd).unwrap_or("").starts_with("dir|") {
+    return text_result("no such directory: " + cwd, true)
+  }
+  if rooms.held_path(cwd) {
+    return text_result("workspace maintenance in progress", true)
+  }
+  let req = station_jobs::JobStartRequest::{session:session,name:name,command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
+  let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
+  match station_store::insert_job(db,saved_job(job)) {
+    Err(e) => { let _ = jobs.stop(job.id,now,true); text_result(e.message,true) }
+    Ok(_) => text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false)
+  }
+}
+
+fn JobSchedule::drain_pending_starts(
+  self : JobSchedule,
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+) -> Unit {
+  let queued = self.pending_starts
+  self.pending_starts = []
+  for item in queued {
+    match item {
+      Mcp(session, name, command, cwd, port, watch, rpc_id, probe_ready, done) => {
+        let body = finish_mcp_job_start(clock_now_ms(w), probe_ready, db, jobs, owner.rooms, session, name, command, cwd, port, watch)
+        let rpc = RpcResult::{ jsonrpc: "2.0", id: rpc_id, result: body }
+        let _ = done.send(reply(200, rpc.to_json()))
+      }
+      Admin(sess, name, cmd, cwd, port, watch, done) => {
+        let r = finish_admin_job_start(w, db, jobs, owner, sess, name, cmd, cwd, port, watch)
+        let _ = done.send(r)
+      }
+    }
+  }
 }
 
 fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persist_err : Option[String]) -> Unit {
@@ -338,12 +420,11 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     if rooms.held_path(cwd) {
       return Some(text_result("workspace maintenance in progress", true))
     }
-    let req = station_jobs::JobStartRequest::{session:session,name:start.name.unwrap_or(""),command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
-    let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return Some(text_result(e,true)) }
-    match station_store::insert_job(db,saved_job(job)) {
-      Err(e) => { let _ = jobs.stop(job.id,now,true); return Some(text_result(e.message,true)) }
-      Ok(_) => return Some(text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false))
+    if jobs.fence_pending && !jobs.fence_resolved {
+      schedule.pending_starts.push(PendingJobStart::Mcp(session, start.name.unwrap_or(""), command, cwd, port, watch, rpc_id, probe_ready, done))
+      return None
     }
+    return Some(finish_mcp_job_start(now, probe_ready, db, jobs, rooms, session, start.name.unwrap_or(""), command, cwd, port, watch))
   }
   let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
   let id = query.id

@@ -13,6 +13,7 @@ import "station_sys"
 struct JobFenceProbeState {
   started : Bool
   done : Bool
+  cancelled : Bool
   has_fence : Bool
   argv_json : String
   limit_max : Int64
@@ -23,10 +24,17 @@ struct JobFenceProbeState {
   cpu_most : Int
 }
 
-fn empty_job_fence_state(started : Bool, done : Bool) -> JobFenceProbeState {
+enum JobFenceOutcome {
+  Pending
+  Cancelled
+  Ready(Option[station_jobs::JobFence])
+}
+
+fn empty_job_fence_state(started : Bool, done : Bool, cancelled : Bool = false) -> JobFenceProbeState {
   JobFenceProbeState::{
     started: started,
     done: done,
+    cancelled: cancelled,
     has_fence: false,
     argv_json: "",
     limit_max: 0L,
@@ -38,7 +46,7 @@ fn empty_job_fence_state(started : Bool, done : Bool) -> JobFenceProbeState {
   }
 }
 
-fn encode_job_fence_state(fence : Option[station_jobs::JobFence], started : Bool, done : Bool) -> JobFenceProbeState {
+fn encode_job_fence_state(fence : Option[station_jobs::JobFence], started : Bool, done : Bool, cancelled : Bool = false) -> JobFenceProbeState {
   match fence {
     Some(f) => {
       let arr : Array[base_codec::Json] = []
@@ -48,6 +56,7 @@ fn encode_job_fence_state(fence : Option[station_jobs::JobFence], started : Bool
       JobFenceProbeState::{
         started: started,
         done: done,
+        cancelled: false,
         has_fence: true,
         argv_json: base_codec::json_stringify(base_codec::json_arr(arr)),
         limit_max: f.limits.max,
@@ -58,7 +67,7 @@ fn encode_job_fence_state(fence : Option[station_jobs::JobFence], started : Bool
         cpu_most: f.cpu_most,
       }
     }
-    None => empty_job_fence_state(started, done)
+    None => empty_job_fence_state(started, done, cancelled)
   }
 }
 
@@ -98,10 +107,17 @@ fn JobFenceProbeTask::new() -> JobFenceProbeTask {
 }
 
 fn JobFenceProbeTask::resolve(self : JobFenceProbeTask, w : World, stop : host_runtime::CancelToken) -> Option[station_jobs::JobFence] {
-  self.resolve_with(fn() -> Option[station_jobs::JobFence] { probed_job_fence(w, stop) })
+  self.resolve_with(
+    fn() -> Option[station_jobs::JobFence] { probed_job_fence(w, stop) },
+    is_cancelled=fn() -> Bool { host_runtime::cancelled(stop) },
+  )
 }
 
-fn JobFenceProbeTask::resolve_with(self : JobFenceProbeTask, probe : () -> Option[station_jobs::JobFence]) -> Option[station_jobs::JobFence] {
+fn JobFenceProbeTask::resolve_with(
+  self : JobFenceProbeTask,
+  probe : () -> Option[station_jobs::JobFence],
+  is_cancelled~ : () -> Bool = fn() -> Bool { false },
+) -> Option[station_jobs::JobFence] {
   let mut run_here = false
   let mut already_done = false
   let mut cached : Option[station_jobs::JobFence] = None
@@ -120,8 +136,9 @@ fn JobFenceProbeTask::resolve_with(self : JobFenceProbeTask, probe : () -> Optio
   }
   if run_here {
     let f = probe()
+    let was_cancelled = f.is_none() && is_cancelled()
     self.state.with_lock(fn(xs : Array[JobFenceProbeState]) -> Unit {
-      xs[0] = encode_job_fence_state(f, true, true)
+      xs[0] = encode_job_fence_state(f, true, true, was_cancelled)
     })
     self.ready.close()
     return f
@@ -129,6 +146,21 @@ fn JobFenceProbeTask::resolve_with(self : JobFenceProbeTask, probe : () -> Optio
   let _ = self.ready.recv()
   let mut out : Option[station_jobs::JobFence] = None
   self.state.with_lock(fn(xs : Array[JobFenceProbeState]) -> Unit { out = decode_job_fence(xs[0]) })
+  out
+}
+
+fn JobFenceProbeTask::ready_result(self : JobFenceProbeTask) -> JobFenceOutcome {
+  let mut out = JobFenceOutcome::Pending
+  self.state.with_lock(fn(xs : Array[JobFenceProbeState]) -> Unit {
+    let st = xs[0]
+    if !st.done {
+      out = JobFenceOutcome::Pending
+    } else if st.cancelled {
+      out = JobFenceOutcome::Cancelled
+    } else {
+      out = JobFenceOutcome::Ready(decode_job_fence(st))
+    }
+  })
   out
 }
 
@@ -160,7 +192,7 @@ fn live_job_fence_io(w : World, stop : host_runtime::CancelToken) -> station_job
     total: fn() -> Int64 { meminfo_now("MemTotal") },
     swap_bytes: fn() -> Int64 { meminfo_now("SwapTotal") },
     find: fn(name : String) -> Option[String] { command_on_path(w, name) },
-    // sync: as the station starts, before it serves; each command ended at JOB_PROBE_MS or by the station's stop
+    // Runs off the startup path (or on reboot relaunch); each probe command is bounded by JOB_PROBE_MS or `stop`.
     run: fn(argv : Array[String]) -> Result[String, String] { host_upkeep::command(w, stop, argv, station_jobs::JOB_PROBE_MS) },
   }
 }

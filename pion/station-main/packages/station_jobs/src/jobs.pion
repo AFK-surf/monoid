@@ -315,6 +315,7 @@ pub struct JobManager {
   /// Optional lazy resolver called once on the first local job spawn when `fence_resolved` is false.
   pub mut resolve_fence : Option[() -> Option[JobFence]]
   pub mut fence_resolved : Bool
+  pub mut fence_pending : Bool
   /// What each queued task asked of the machine (`job_asks`), kept from its `node.newJob` until it ends: a task's
   /// asks are not in the store, so one queued over a restart of the station runs as it would have asked nothing.
   pub asks : Map[String, JobResourceLimits]
@@ -363,6 +364,7 @@ pub fn JobManager::new(
     fence: None,
     resolve_fence: None,
     fence_resolved: false,
+    fence_pending: false,
     asks: Map::new(),
     jobs: Map::new(),
     job_ids: [],
@@ -483,9 +485,16 @@ pub fn lasting_job_args(command : String, exit_path : String, log_path : String)
   ["-c", "exec >>\"$3\" 2>&1; " + JOB_WRAPPER, JOB_COMMAND_NAME, command, exit_path, log_path]
 }
 
+pub fn JobManager::set_fence(self : JobManager, fence : Option[JobFence]) -> Unit {
+  self.fence = fence
+  self.fence_resolved = true
+  self.fence_pending = false
+}
+
 pub fn JobManager::ensure_fence(self : JobManager) -> Option[JobFence] {
   if !self.fence_resolved {
     self.fence_resolved = true
+    self.fence_pending = false
     match self.resolve_fence {
       Some(f) => self.fence = f()
       None => ()
