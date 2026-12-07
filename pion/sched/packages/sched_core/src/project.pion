@@ -27,7 +27,8 @@
 ///|   The station's free count is held within `0..slots` before the holds are taken. `usage.queuedTasks` from
 ///|   `scheduling.queuedTasks`, the tasks waiting there for CPU slots (rounded up, never below 0). `screen` only as
 ///|   `scheduling.hasScreen` says it (a bool): a station that says nothing has none for a task that needs one.
-///|   Constraints (CEL `target.os`, `target.arch`) and plugins read the words `canon_os` and `canon_arch` give.
+///|   On the projected world, constraints (CEL `target.os`, `target.arch`) and plugins read the words `canon_os` and
+///|   `canon_arch` give; a world given to `decide_json` unprojected is read as it says them.
 ///| - `usage.cpu` from `load.cpuBusy` (a share, or `{share}`), `gpu` where `load.gpus` lists one; taints as given,
 ///|   but an `expiresAtMs` of 0 (in force for good) said as none.
 ///| - Accounts: those given (`accounts`: a station's own profiles and copies lent to it) are kept as they are, and the
