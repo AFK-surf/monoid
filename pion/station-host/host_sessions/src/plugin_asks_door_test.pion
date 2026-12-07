@@ -107,7 +107,10 @@ test "plugin asks: plugin_install is listed beside the plugins' tools and asks w
   let path = dir + "/plugin.wasm"
   hk_ck(station_sys::write_file_atomic(path, wasm), "the built module")
   let call = fn(fields : Array[(String, base_codec::Json)]) -> Result[String, String] {
-    plugin_install_asked(tools, "ws1", "CHAT/a", reg::SafeModePolicy::Open, base_codec::json_obj(fields), 1700000000000L)
+    match plugin_install_asked(tools, "ws1", "CHAT/a", reg::SafeModePolicy::Open, base_codec::json_obj(fields), 1700000000000L) {
+      Ok((text, _)) => Ok(text)
+      Err(why) => Err(why)
+    }
   }
   let refused = fn(fields : Array[(String, base_codec::Json)], want : String) {
     match call(fields) {

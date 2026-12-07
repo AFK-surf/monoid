@@ -19,7 +19,7 @@
 // every actor into <data>/run/handover.json; the runners keep the processes. A starting hub takes them up from that
 // file (`takeUp`), and from the runners a crashed station left (no snapshot), then `recover` resumes the turns marked
 // running that nothing took up.
-import { SystemCards } from "./system-cards.ts";
+import { pluginAskWaits, SystemCards } from "./system-cards.ts";
 import { CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -708,6 +708,8 @@ export class Hub {
     this.startedAt = this.now();
     this.store = options.store;
     this.systemCards = new SystemCards(this.store, (session, text) => this.notify(session, text));
+    // (no part here asks plugin installs: an ask the Pion station left in this store still waits, any other card is closed)
+    this.systemCards.holds("plugin", (card) => pluginAskWaits(this.store, card.request.id));
     this.internal = options.internal ?? null;
     this.drivers = new Map(options.drivers.map((d) => [d.runtime(), d]));
     this.link = options.link ?? (() => undefined);
