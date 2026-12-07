@@ -118,7 +118,7 @@ pub fn reader_layout_docked(parent : view::View, close : () -> Unit, fits? : Boo
       // (a press on it its own: not the text's under it)
       ground_node(p) |> ignore
       p.box(fn(head) {
-        style_node(head, fn() { desk_panel_head }, loc="src/controls/reader_layout_node.pion@ui")
+        style_node(head, fn() { desk_panel_head() }, loc="src/controls/reader_layout_node.pion@ui")
         words_node(head, fn() { t("web-pages.drive.reader.layout") }, fn() {
           desk_panel_title.then(ui::text_style(color=.Data(paper().ink)))
         }, loc="src/controls/reader_layout_node.pion@ui")
@@ -153,7 +153,7 @@ fn layout_body(col : view::View, narrow : Bool, p : () -> ReaderPaper, loc~ : St
       style_node(k, fn() { desk_layout_block }, loc="src/controls/reader_layout_node.pion@ui")
       label(k, "web-pages.drive.reader.paper")
       k.box(fn(row) {
-        style_node(row, fn() { desk_papers }, loc="src/controls/reader_layout_node.pion@ui")
+        style_node(row, fn() { desk_papers() }, loc="src/controls/reader_layout_node.pion@ui")
         let shown = fn() { day_paper_key(style().paper) }
         for key in ["white", "green", "grey"] {
           layout_swatch(row, key, fn() { shown() == key }, p, fn() { set(.Paper(key)) }, loc="src/controls/reader_layout_node.pion@ui")
@@ -162,10 +162,10 @@ fn layout_body(col : view::View, narrow : Bool, p : () -> ReaderPaper, loc~ : St
       |> ignore
     }, loc="src/controls/reader_layout_node.pion@ui")
     b.box(fn(k) {
-      style_node(k, fn() { desk_layout_block }, loc="src/controls/reader_layout_node.pion@ui")
+      style_node(k, fn() { desk_layout_block() }, loc="src/controls/reader_layout_node.pion@ui")
       label(k, "web-pages.drive.reader.size")
       k.box(fn(row) {
-        style_node(row, fn() { desk_size_row.then(ui::style(bg=.Data(alpha(p().ink, desk_size_ground)))) }, in_row=false, loc="src/controls/reader_layout_node.pion@ui")
+        style_node(row, fn() { desk_size_row().then(ui::style(bg=.Data(alpha(p().ink, desk_size_ground)))) }, in_row=false, loc="src/controls/reader_layout_node.pion@ui")
         let (least, most) = reader_sizes
         let word = fn() { t("web-pages.drive.reader.size") }
         let now = fn() { signals::untracked(style).size }
@@ -201,7 +201,7 @@ fn layout_body(col : view::View, narrow : Bool, p : () -> ReaderPaper, loc~ : St
     let (margin_least, margin_most) = reader_margins
     layout_slider_row(b, names[1], label_w, fn() { style().margin.to_double() }, margin_least.to_double(), margin_most.to_double(), desk_margin_step, p, fn(v) { "\{dmath::round_half_up(v).to_int()}" }, fn(v) { set(.Margin(dmath::round_half_up(v).to_int())) }, loc="src/controls/reader_layout_node.pion@ui")
     b.box(fn(pair) {
-      style_node(pair, fn() { if narrow { desk_layout_pair } else { desk_layout_column } }, loc="src/controls/reader_layout_node.pion@ui")
+      style_node(pair, fn() { if narrow { desk_layout_pair() } else { desk_layout_column } }, loc="src/controls/reader_layout_node.pion@ui")
       let half_style = fn() { if narrow { desk_layout_half } else { desk_layout_block } }
       pair.box(fn(k) {
         style_node(k, half_style, in_row=narrow, loc="src/controls/reader_layout_node.pion@ui")
@@ -238,7 +238,7 @@ fn layout_body(col : view::View, narrow : Bool, p : () -> ReaderPaper, loc~ : St
     // so the sheet offers no choice that changes nothing)
     if !narrow {
       b.box(fn(k) {
-        style_node(k, fn() { desk_layout_block }, loc="src/controls/reader_layout_node.pion@ui")
+        style_node(k, fn() { desk_layout_block() }, loc="src/controls/reader_layout_node.pion@ui")
         label(k, "web-pages.drive.reader.width")
         seg_node(k, fn() {
           [t("web-pages.drive.reader.widthStandard"), t("web-pages.drive.reader.widthWide"), t("web-pages.drive.reader.widthFull")]
@@ -276,12 +276,12 @@ fn layout_swatch(row : view::View, key : String, on : () -> Bool, p : () -> Read
   let glyph = fn() { t("web-pages.drive.reader.paperGlyph") }
   let name = fn() { t("web-pages.drive.reader.paper." + key) }
   headless::button(made_for=loc, row, fn() { glyph() + " " + name() }, fn(_) { press() }, fn(s, _) {
-    style_node(s, fn() { desk_swatch_box }, in_row=true, loc="src/controls/reader_layout_node.pion@ui")
+    style_node(s, fn() { desk_swatch_box() }, in_row=true, loc="src/controls/reader_layout_node.pion@ui")
     s.grow(.Is(1.0), loc="src/controls/reader_layout_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_layout_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/reader_layout_node.pion@ui") |> ignore
     s.box(fn(g) {
       // (its ring desk_swatch_on's B2 in the accent where it is on, desk_swatch_off's B1 in the page's ink, faint)
       style_node(g, fn() {
-        (if on() { desk_swatch_on } else { desk_swatch_off }).then(ui::style(bg=.Data(paper.ground), border_color=.Data(if on() { p().accent } else { alpha(p().ink, desk_swatch_line) })))
+        (if on() { desk_swatch_on() } else { desk_swatch_off() }).then(ui::style(bg=.Data(paper.ground), border_color=.Data(if on() { p().accent } else { alpha(p().ink, desk_swatch_line) })))
       }, loc="src/controls/reader_layout_node.pion@ui")
       g.box(fn(m) {
         m
@@ -304,7 +304,7 @@ fn layout_swatch(row : view::View, key : String, on : () -> Bool, p : () -> Read
 
 fn layout_size_key(row : view::View, words : String, on : () -> Bool, p : () -> ReaderPaper, said : () -> String, press : () -> Unit, loc~ : String = "") -> Unit {
   headless::button(made_for=loc, row, said, fn(_) { press() }, disabled=fn() { !on() }, fn(k, _) {
-    style_node(k, fn() { desk_size_key_box }, loc="src/controls/reader_layout_node.pion@ui")
+    style_node(k, fn() { desk_size_key_box() }, loc="src/controls/reader_layout_node.pion@ui")
     k
     .alpha(.By(fn() { if on() { desk_whole } else { desk_size_key_off } }), loc="src/controls/reader_layout_node.pion@ui")
     .radius(.By(desk_size_key_corner), loc="src/controls/reader_layout_node.pion@ui")
@@ -329,7 +329,7 @@ fn layout_size_key(row : view::View, words : String, on : () -> Bool, p : () -> 
 fn layout_slider_row(parent : view::View, name_key : String, label_w : () -> Double, value : () -> Double, min : Double, max : Double, step : Double, p : () -> ReaderPaper, shown : (Double) -> String, keep : (Double) -> Unit, loc~ : String = "") -> Unit {
   let name = fn() { t(name_key) }
   parent.box(made_for=loc, fn(row) {
-    style_node(row, fn() { desk_slider_box }, loc="src/controls/reader_layout_node.pion@ui")
+    style_node(row, fn() { desk_slider_box() }, loc="src/controls/reader_layout_node.pion@ui")
     // (held: where it is drawn, a draft; let go: kept, the draft let go with it)
     let draft : signals::Signal[Option[Double]] = signals::signal(Option::None)
     let now = fn() { draft.get().unwrap_or(value()) }
@@ -349,7 +349,7 @@ fn layout_slider_row(parent : view::View, name_key : String, label_w : () -> Dou
     }, loc="src/controls/reader_layout_node.pion@ui")
     |> ignore
     row.box(fn(v) {
-      style_node(v, fn() { desk_slider_value_box }, loc="src/controls/reader_layout_node.pion@ui")
+      style_node(v, fn() { desk_slider_value_box() }, loc="src/controls/reader_layout_node.pion@ui")
       words_node(v, fn() { shown(now()) }, fn() { desk_slider_value.then(ui::text_style(color=.Data(p().ink))) }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
     }, loc="src/controls/reader_layout_node.pion@ui")
     |> ignore

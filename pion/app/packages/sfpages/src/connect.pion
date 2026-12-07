@@ -194,7 +194,7 @@ fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : 
     "tokens" => cd_slack_node(b, core, station, id, cv)
     "trouble" =>
     b.box(fn(k) {
-      sf::style_node(k, fn() { cd_amber }, loc="src/sfpages/connect.pion@stillfail")
+      sf::style_node(k, fn() { cd_amber() }, loc="src/sfpages/connect.pion@stillfail")
       k.ground(.By(fn() { sf::theme().p.amber_bg }), loc="src/sfpages/connect.pion@stillfail") |> ignore
       sf::words_node(k, fn() { cd_trouble(cv()) }, fn() { cd_words }, loc="src/sfpages/connect.pion@stillfail") |> ignore
     }, loc="src/sfpages/connect.pion@stillfail")
@@ -1134,15 +1134,15 @@ pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[cod
     // nothing)
     v.show(fn() { effects().length() > 0 }, fn(sh) {
       sh.pick(effects, fn(a, list) {
-        sf::style_node(a, fn() { cd_amber.then(ui::style(bg=.Data(sf::theme().p.amber_bg))) }, loc="src/sfpages/connect.pion@stillfail")
+        sf::style_node(a, fn() { cd_amber().then(ui::style(bg=.Data(sf::theme().p.amber_bg))) }, loc="src/sfpages/connect.pion@stillfail")
         sf::words_node(a, fn() { sf::t("web-pages.connect.afterChange") }, fn() { cd_amber_title }, loc="src/sfpages/connect.pion@stillfail") |> ignore
         a.box(fn(l) {
-          sf::style_node(l, fn() { cd_effects }, loc="src/sfpages/connect.pion@stillfail")
+          sf::style_node(l, fn() { cd_effects() }, loc="src/sfpages/connect.pion@stillfail")
           l.each(fn() { list }, fn(x) { x }, at_once=true, fn(e, x) {
-            sf::style_node(e, fn() { cd_effect }, loc="src/sfpages/connect.pion@stillfail")
+            sf::style_node(e, fn() { cd_effect() }, loc="src/sfpages/connect.pion@stillfail")
             sf::words_node(e, fn() { "•" }, fn() { cd_bullet }, loc="src/sfpages/connect.pion@stillfail") |> ignore
             e.box(fn(w) {
-              sf::style_node(w, fn() { cd_effect_words }, in_row=true, loc="src/sfpages/connect.pion@stillfail")
+              sf::style_node(w, fn() { cd_effect_words() }, in_row=true, loc="src/sfpages/connect.pion@stillfail")
               let words = x.untracked()
               sf::words_node(w, fn() { words }, fn() { cd_words }, loc="src/sfpages/connect.pion@stillfail") |> ignore
             }, loc="src/sfpages/connect.pion@stillfail")

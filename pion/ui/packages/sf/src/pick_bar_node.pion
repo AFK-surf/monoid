@@ -89,7 +89,7 @@ pub fn pick_bar_node(parent : view::View, items : Array[PickBarItem], compact? :
     }
     let marks = collections::arr_filter(items, fn(it) { it.mark })
     if !marks.is_empty() {
-      bar.box(fn(r) { style_node(r, fn() { pick_bar_rule }, loc="src/controls/pick_bar_node.pion@ui") }, loc="src/controls/pick_bar_node.pion@ui") |> ignore
+      bar.box(fn(r) { style_node(r, fn() { pick_bar_rule() }, loc="src/controls/pick_bar_node.pion@ui") }, loc="src/controls/pick_bar_node.pion@ui") |> ignore
     }
     for it in marks {
       pick_bar_button(bar, it, density=density, show_icon=true, loc="src/controls/pick_bar_node.pion@ui") |> ignore
@@ -113,13 +113,13 @@ fn pick_bar_button(parent : view::View, it : PickBarItem, density? : Int, show_i
   headless::button(made_for=loc, parent, fn() { it.label }, fn(_) { (it.press)() }, fn(v, b) {
     style_node(v, fn() {
       if it.mark {
-        pick_bar_mark_look
+        pick_bar_mark_look()
       } else if density >= 2 {
-        pick_bar_button_tight_look
+        pick_bar_button_tight_look()
       } else if density == 1 {
-        pick_bar_button_compact_look
+        pick_bar_button_compact_look()
       } else {
-        pick_bar_button_look
+        pick_bar_button_look()
       }
     }, loc="src/controls/pick_bar_node.pion@ui")
     if show_icon && it.icon != "" {
@@ -181,7 +181,7 @@ pub fn pick_bar_desk_node(parent : view::View, actions : Array[PickBarAction], l
   let bar = glass::liquid_pill_group_node(parent, height=pick_bar_desk_h, pad=pick_bar_desk_pad, gap=0.0, floating=false, solid=panel_ground, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, fn(bar) {
     for i, act in actions {
       if i > 0 {
-        bar.box(fn(sep) { style_node(sep, fn() { pick_bar_desk_rule }, loc="src/controls/pick_bar_node.pion@ui") }, loc="src/controls/pick_bar_node.pion@ui") |> ignore
+        bar.box(fn(sep) { style_node(sep, fn() { pick_bar_desk_rule() }, loc="src/controls/pick_bar_node.pion@ui") }, loc="src/controls/pick_bar_node.pion@ui") |> ignore
       }
       pick_bar_desk_button(bar, act, loc=loc) |> ignore
     }
@@ -200,7 +200,7 @@ pub fn pick_bar_desk_node(parent : view::View, actions : Array[PickBarAction], l
 
 fn pick_bar_desk_button(parent : view::View, act : PickBarAction, loc~ : String = "") -> view::View {
   headless::button(made_for=loc, parent, act.label, fn(v) { (act.press_at)(v.placed_window_now()) }, fn(v, b) {
-    style_node(v, fn() { pick_bar_desk_button_look }, loc="src/controls/pick_bar_node.pion@ui")
+    style_node(v, fn() { pick_bar_desk_button_look() }, loc="src/controls/pick_bar_node.pion@ui")
     hover_ground_node(v)
     focus_ring_node(v)
     if act.icon != "" {

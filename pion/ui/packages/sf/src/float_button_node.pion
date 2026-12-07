@@ -33,7 +33,7 @@ pub fn float_button_node(parent : view::View, icon : String, label : () -> Strin
     .min_width(.Is(Some(float_button_side + 2.0 * room)), loc="src/controls/float_button_node.pion@ui")
     |> ignore
     headless::button(made_for=loc, o, label, fn(_) { press() }, disabled=busy.unwrap_or(fn() { false }), fn(b, btn) {
-      style_node(b, fn() { float_button_look }, loc="src/controls/float_button_node.pion@ui")
+      style_node(b, fn() { float_button_look() }, loc="src/controls/float_button_node.pion@ui")
       hover_ground_node(b, color=fn() {
         if b.pressed() && !b.glass_solid() {
           0xFFFFFF2EL

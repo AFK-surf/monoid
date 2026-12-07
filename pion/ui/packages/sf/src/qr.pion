@@ -25,7 +25,7 @@ import "view"
 
 pub fn qr_code_node(parent : view::View, code : () -> Option[codec::Json], size : Double, label : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { qr_node_box.then(ui::style(w=.Fixed(size), h=.Fixed(size))) }, loc="src/controls/qr.pion@ui")
+    style_node(b, fn() { qr_node_box().then(ui::style(w=.Fixed(size), h=.Fixed(size))) }, loc="src/controls/qr.pion@ui")
     b
     .ground(.Is(qr_white), loc="src/controls/qr.pion@ui")
     .shapes(.By(fn() { qr_shapes(code(), size) }), loc="src/controls/qr.pion@ui")

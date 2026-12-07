@@ -707,7 +707,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
               row.show(back_holds, fn(e) {
                 e.grow(.Is(1.0), loc="src/controls/page_node.pion@ui").row(.Is(true), loc="src/controls/page_node.pion@ui").lies_along(.Is(view::Lies::End), loc="src/controls/page_node.pion@ui") |> ignore
                 e.box(fn(a) {
-                  style_node(a, fn() { head_actions }, loc="src/controls/page_node.pion@ui")
+                  style_node(a, fn() { head_actions() }, loc="src/controls/page_node.pion@ui")
                   a.lends(back_bar_lent, true) |> ignore
                   f(a)
                 }, loc="src/controls/page_node.pion@ui")
@@ -1075,7 +1075,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
   let at = part_of(parent)
   if parent.lent(panel_in_lent) is Some(p) && !p.small {
     parent.box(made_for=loc, fn(k) {
-      style_node(k, fn() { panel_card_group.then(panel_card_rows).then(panel_card_out_node(k)) }, loc="src/controls/page_node.pion@ui")
+      style_node(k, fn() { panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k)) }, loc="src/controls/page_node.pion@ui")
       k.lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false }) |> ignore
       corner_card_node(k, fn() { dialog_card_corner }, inset=fn() { corner_inset })
       rows(k)
@@ -2388,10 +2388,10 @@ pub fn corner_row_node(parent : view::View, words : () -> String, end : (view::V
 pub fn figure_words_node(parent : view::View, figure : (view::View) -> Unit, words : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let narrow = look_node(parent) is .Narrow
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { if narrow { figure_under } else { figure_beside } }, loc="src/controls/page_node.pion@ui")
+    style_node(b, fn() { if narrow { figure_under() } else { figure_beside() } }, loc="src/controls/page_node.pion@ui")
     figure(b)
     b.box(fn(w) {
-      style_node(w, fn() { if narrow { figure_words_under } else { figure_words_beside } }, in_row=!narrow, loc="src/controls/page_node.pion@ui")
+      style_node(w, fn() { if narrow { figure_words_under() } else { figure_words_beside() } }, in_row=!narrow, loc="src/controls/page_node.pion@ui")
       words(w)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -2607,7 +2607,7 @@ pub fn page_action_opens_node(parent : view::View, icon : String, label : () -> 
 pub fn page_filter_room_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let wide = look_node(parent) is Look::Wide
   parent.box(made_for=loc, fn(f) {
-    style_node(f, fn() { if wide { pg_filter_room_wide } else { pg_filter_room_narrow } }, loc="src/controls/page_node.pion@ui")
+    style_node(f, fn() { if wide { pg_filter_room_wide() } else { pg_filter_room_narrow() } }, loc="src/controls/page_node.pion@ui")
     body(f)
   }, loc="src/controls/page_node.pion@ui")
   |> ignore
@@ -2619,7 +2619,7 @@ pub fn page_filter_room_node(parent : view::View, body : (view::View) -> Unit, l
 pub fn page_empty_room_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let wide = look_node(parent) is Look::Wide
   parent.box(made_for=loc, fn(n) {
-    style_node(n, fn() { if wide { pg_empty_room_wide } else { pg_filter_room_narrow } }, loc="src/controls/page_node.pion@ui")
+    style_node(n, fn() { if wide { pg_empty_room_wide() } else { pg_filter_room_narrow() } }, loc="src/controls/page_node.pion@ui")
     body(n)
   }, loc="src/controls/page_node.pion@ui")
   |> ignore
@@ -2631,7 +2631,7 @@ pub fn page_empty_room_node(parent : view::View, body : (view::View) -> Unit, lo
 pub fn quiet_heading_node(parent : view::View, title : () -> String, loc~ : String = "") -> Unit {
   if look_node(parent) is Look::Wide {
     parent.box(made_for=loc, fn(t) {
-      style_node(t, fn() { pg_quiet_room_wide }, loc="src/controls/page_node.pion@ui")
+      style_node(t, fn() { pg_quiet_room_wide() }, loc="src/controls/page_node.pion@ui")
       words_node(t, title, fn() { pg_quiet_heading_text }, loc="src/controls/page_node.pion@ui") |> ignore
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -2678,7 +2678,7 @@ pub fn page_foot_bar_node(parent : view::View, body : (view::View) -> Unit, wrap
 
   let wide = look_node(parent) is Look::Wide
   parent.box(made_for=loc, fn(f) {
-    style_node(f, fn() { if wide { pg_foot_bar_wide } else { pg_foot_bar_narrow } }, loc="src/controls/page_node.pion@ui")
+    style_node(f, fn() { if wide { pg_foot_bar_wide() } else { pg_foot_bar_narrow() } }, loc="src/controls/page_node.pion@ui")
     f.wraps(.Is(Some(wrap_gap)), loc="src/controls/page_node.pion@ui") |> ignore
     body(f)
   }, loc="src/controls/page_node.pion@ui")
@@ -2728,7 +2728,7 @@ pub fn said_line_node(parent : view::View, title : () -> String, icon : () -> St
 
   let wide = look_node(parent) is Look::Wide
   parent.box(made_for=loc, fn(r) {
-    style_node(r, fn() { if wide { said_line_row_wide } else { said_line_row_narrow } }, loc="src/controls/page_node.pion@ui")
+    style_node(r, fn() { if wide { said_line_row_wide() } else { said_line_row_narrow() } }, loc="src/controls/page_node.pion@ui")
     let mark = fn(m : view::View) {
       icon_node(m, signals::untracked(icon), said_line_glyph, .By(ink), name_now=icon, loc="src/controls/page_node.pion@ui") |> ignore
     }
@@ -2738,13 +2738,13 @@ pub fn said_line_node(parent : view::View, title : () -> String, icon : () -> St
       first_line_node(r, .Body, mark, loc="src/controls/page_node.pion@ui") |> ignore
     }
     r.box(fn(t) {
-      style_node(t, fn() { said_line_words }, in_row=true, loc="src/controls/page_node.pion@ui")
+      style_node(t, fn() { said_line_words() }, in_row=true, loc="src/controls/page_node.pion@ui")
       words_node(t, title, fn() { if wide { said_line_ui } else { said_line_body } }, loc="src/controls/page_node.pion@ui") |> ignore
       t.show(fn() { note() != "" }, fn(w) {
         words_node(w, note, fn() { if wide { said_line_why } else { pg_link_note } }, loc="src/controls/page_node.pion@ui") |> ignore
       }, loc="src/controls/page_node.pion@ui")
       t.show(acts_shown, fn(ab) {
-        style_node(ab, fn() { said_line_acts }, loc="src/controls/page_node.pion@ui")
+        style_node(ab, fn() { said_line_acts() }, loc="src/controls/page_node.pion@ui")
         acts(ab)
       }, loc="src/controls/page_node.pion@ui")
     }, loc="src/controls/page_node.pion@ui")

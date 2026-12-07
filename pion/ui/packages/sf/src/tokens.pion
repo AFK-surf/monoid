@@ -2031,9 +2031,9 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
 fn sheet_grabber_style(dark : Bool, more : Bool) -> ui::Style {
   match (dark, more) {
     (false, false) => sheet_grabber
-    (false, true) => sheet_grabber_more
-    (true, false) => sheet_grabber_dark
-    (true, true) => sheet_grabber_dark_more
+    (false, true) => sheet_grabber_more()
+    (true, false) => sheet_grabber_dark()
+    (true, true) => sheet_grabber_dark_more()
   }
 }
 
@@ -2132,7 +2132,7 @@ pub fn keys_apart(size? : Double, least? : Double) -> Double {
 pub fn keys_row(size? : Double) -> ui::Style {
   let size = match size { Some(v) => v, None => bar_key_side }
 
-  keys_row_look.then(ui::style(gap=keys_gap(size=size)))
+  keys_row_look().then(ui::style(gap=keys_gap(size=size)))
 }
 
 ///|
@@ -2404,9 +2404,9 @@ pub fn tape_bar_over_room() -> ui::Space {
 /// given as a style.
 pub fn pick_high() -> ui::Style {
   if theme().touch {
-    pick_high_narrow
+    pick_high_narrow()
   } else {
-    pick_high_wide
+    pick_high_wide()
   }
 }
 

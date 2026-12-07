@@ -14,21 +14,21 @@ pub fn empty_state_node(parent : view::View, icon : String, title : () -> String
   let note = match note { Some(v) => v, None => fn() { "" } }
 
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { empty_state_box }, loc="src/controls/empty_state_node.pion@ui")
+    style_node(b, fn() { empty_state_box() }, loc="src/controls/empty_state_node.pion@ui")
     b.box(fn(mark) {
-      style_node(mark, fn() { empty_state_mark }, loc="src/controls/empty_state_node.pion@ui")
+      style_node(mark, fn() { empty_state_mark() }, loc="src/controls/empty_state_node.pion@ui")
       icon_node(mark, icon, empty_state_icon, .By(fn() { theme().p.muted }), loc="src/controls/empty_state_node.pion@ui") |> ignore
     }, loc="src/controls/empty_state_node.pion@ui")
     |> ignore
     // (its words 320 wide at most, in the middle of a line across it)
     b.box(fn(line) {
-      style_node(line, fn() { empty_state_words_line }, loc="src/controls/empty_state_node.pion@ui")
+      style_node(line, fn() { empty_state_words_line() }, loc="src/controls/empty_state_node.pion@ui")
       line.box(fn(words) {
-        style_node(words, fn() { empty_state_words }, loc="src/controls/empty_state_node.pion@ui")
+        style_node(words, fn() { empty_state_words() }, loc="src/controls/empty_state_node.pion@ui")
         // (each line in the middle, a title or note wrapped as well: the style's `center` is an old view's, not the tree's)
         words_node(words, title, fn() { empty_state_title }, loc="src/controls/empty_state_node.pion@ui").words_centered(.Is(true), loc="src/controls/empty_state_node.pion@ui") |> ignore
         words.show(fn() { note() != "" }, at_once=true, fn(n) {
-          style_node(n, fn() { empty_state_note_box }, loc="src/controls/empty_state_node.pion@ui")
+          style_node(n, fn() { empty_state_note_box() }, loc="src/controls/empty_state_node.pion@ui")
           words_node(n, note, fn() { empty_state_note }, loc="src/controls/empty_state_node.pion@ui").words_centered(.Is(true), loc="src/controls/empty_state_node.pion@ui") |> ignore
         }, loc="src/controls/empty_state_node.pion@ui")
       }, loc="src/controls/empty_state_node.pion@ui")
@@ -38,7 +38,7 @@ pub fn empty_state_node(parent : view::View, icon : String, title : () -> String
     match action {
       Some(f) =>
       b.box(fn(a) {
-        style_node(a, fn() { empty_state_actions }, loc="src/controls/empty_state_node.pion@ui")
+        style_node(a, fn() { empty_state_actions() }, loc="src/controls/empty_state_node.pion@ui")
         // (where they have not the room, going on in lines over the first, which keeps the foot)
         a.wraps(.Is(Some(empty_state_lines_gap)), reverse=true, loc="src/controls/empty_state_node.pion@ui") |> ignore
         f(a)

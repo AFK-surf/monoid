@@ -87,7 +87,7 @@ pub fn avatar_stack_node(parent : view::View, faces : Array[StackFace], size : D
     }
     if more > 0 {
       row.box(fn(m) {
-        style_node(m, fn() { avatar_stack_more_box }, in_row=true, loc="src/controls/avatar_stack_node.pion@ui")
+        style_node(m, fn() { avatar_stack_more_box() }, in_row=true, loc="src/controls/avatar_stack_node.pion@ui")
         // (after the faces, which take no room of the row: laid over it)
         m.margin(.Is((faces_w, 0.0, 0.0, 0.0)), loc="src/controls/avatar_stack_node.pion@ui") |> ignore
         words_node(m, fn() { "+\{more}" }, more_look, loc="src/controls/avatar_stack_node.pion@ui") |> ignore

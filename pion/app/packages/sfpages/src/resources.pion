@@ -264,10 +264,10 @@ fn rs_column(lay : RsLayout, k : Int, under? : Bool, shared? : Bool) -> ui::Styl
   let under = match under { Some(v) => v, None => false }
   let shared = match shared { Some(v) => v, None => false }
 
-  let s = rs_number_cell.then(ui::style(min_w=.Fixed(lay.widths[k])))
-  let s = if under { s.then(rs_number_under) } else { s }
+  let s = rs_number_cell().then(ui::style(min_w=.Fixed(lay.widths[k])))
+  let s = if under { s.then(rs_number_under()) } else { s }
   if shared {
-    s.then(rs_number_shared)
+    s.then(rs_number_shared())
   } else {
     s
   }

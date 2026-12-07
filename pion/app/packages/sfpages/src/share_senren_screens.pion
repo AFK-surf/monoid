@@ -98,17 +98,17 @@ fn gc_stop(stops : Array[(Double, Int64)], t : Double) -> Int64 {
 fn gc_grad(c : Pen, stops : Array[(Double, Int64)], n : Int) -> Unit {
   for i in 0..<n {
     let t = (i.to_double() + 0.5) / n.to_double()
-    c.box(style=gc_band.then(ui::style(bg=.Data(gc_stop(stops, t)))), fn(_) { }) |> ignore
+    c.box(style=gc_band().then(ui::style(bg=.Data(gc_stop(stops, t)))), fn(_) { }) |> ignore
   }
 }
 
 ///|
 /// The same across the box it is in.
 fn gc_grad_across(c : Pen, stops : Array[(Double, Int64)], n : Int) -> Unit {
-  c.box(style=gc_row_full, fn(c) {
+  c.box(style=gc_row_full(), fn(c) {
     for i in 0..<n {
       let t = (i.to_double() + 0.5) / n.to_double()
-      c.box(style=gc_band_across.then(ui::style(bg=.Data(gc_stop(stops, t)))), fn(_) { }) |> ignore
+      c.box(style=gc_band_across().then(ui::style(bg=.Data(gc_stop(stops, t)))), fn(_) { }) |> ignore
     }
   })
   |> ignore
@@ -224,7 +224,7 @@ fn gc_pic_in(c : Pen, art : String, ratio : Double, w : Double, h : Double, zoom
 /// drawn `k` of the circle's.
 fn gc_face(c : Pen, art : String, ratio : Double, d : Double, fx : Double, fy : Double, fw : Double, k : Double) -> Unit {
   let cover = if ratio > 1.0 { d * ratio } else { d }
-  gc_pic(c, gc_round_cut, art, ratio, d, d, k * d / fw / cover, fx, fy)
+  gc_pic(c, gc_round_cut(), art, ratio, d, d, k * d / fw / cover, fx, fy)
 }
 
 ///|
@@ -432,26 +432,26 @@ fn sr_title(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   sr_box(c, flat, tt_ground, fn(c) {
     sr_art(c, "c1-title-kv", sf::share_w_most, tt_h, at=0.0) |> ignore
     // the dusk deepening under the menu
-    c.box(style=tt_shade, left=0.0, top=tt_h - tt_shade_h, fn(c) { gc_grad(c, tt_shade_stops, tt_shade_bands) }) |> ignore
+    c.box(style=tt_shade(), left=0.0, top=tt_h - tt_shade_h, fn(c) { gc_grad(c, tt_shade_stops, tt_shade_bands) }) |> ignore
     // the logo in the open sky: 千恋✿ over 万Token, white-edged
-    c.box(style=tt_logo, left=tt_logo_left, top=tt_logo_top, fn(c) {
-      c.box(style=tt_logo_row, fn(c) {
+    c.box(style=tt_logo(), left=tt_logo_left, top=tt_logo_top, fn(c) {
+      c.box(style=tt_logo_row(), fn(c) {
         gc_edged(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.title.logoA"), scale=tt_logo_scale)] }, tt_logo_words, gc_white, tt_edge)
         c.shapes(tt_flower(), tt_flower_side, tt_flower_side) |> ignore
       })
       |> ignore
     })
     |> ignore
-    c.box(style=tt_logo, left=tt_logo_left, top=tt_logo_top2, fn(c) {
-      c.box(style=tt_logo_row2, fn(c) {
+    c.box(style=tt_logo(), left=tt_logo_left, top=tt_logo_top2, fn(c) {
+      c.box(style=tt_logo_row2(), fn(c) {
         gc_edged(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.title.logoB"), scale=tt_logo_scale), text::span(sf::t("web-main.stations.shareSenren.title.logoToken"), italic=true, scale=tt_token_scale)] }, tt_logo_words, gc_white, tt_edge)
       })
       |> ignore
     })
     |> ignore
-    c.box(style=tt_under, left=tt_logo_left, top=tt_edition_top, fn(c) {
+    c.box(style=tt_under(), left=tt_logo_left, top=tt_edition_top, fn(c) {
       gc_edged(c, fn() { [text::span("still", color=tt_brand_ink, weight=700, italic=false), text::span(".", color=sf::share_orange, weight=700), text::span("fail", color=tt_brand_ink, weight=700), text::span(" " + sf::t("web-main.stations.shareSenren.title.edition"), italic=true)] }, tt_edition, gc_white, tt_glow)
-      c.box(style=tt_star, fn(c) {
+      c.box(style=tt_star(), fn(c) {
         gc_edged(c, fn() { gc_plain(sr_said("web-main.stations.shareSenren.title.star1", args(), tt_rose), sr_arg(args(), "model")) }, tt_star_words, gc_white, tt_glow)
         gc_edged(c, fn() { sr_said("web-main.stations.shareSenren.title.star2", args(), tt_rose) }, tt_star_words, gc_white, tt_glow)
       })
@@ -459,7 +459,7 @@ fn sr_title(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     })
     |> ignore
     // the menu, translucent on the dusk; 继续游戏 lit
-    c.box(style=tt_menu, left=tt_menu_left, top=tt_menu_top, fn(c) {
+    c.box(style=tt_menu(), left=tt_menu_left, top=tt_menu_top, fn(c) {
       tt_item(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.title.new"))] }, false)
       tt_item(c, fn() { collections::arr_concat([text::span(sf::t("web-main.stations.shareSenren.title.continue"))], collections::arr_map(sr_said("web-main.stations.shareSenren.title.continueMore", args(), gc_white), fn(r) {
         text::span(r.text, scale=tt_small_scale, color=gc_white)
@@ -469,18 +469,18 @@ fn sr_title(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         text::span(r.text, scale=tt_small_scale, color=tt_small_ink)
       })) }, false)
 
-      c.box(style=tt_menu_pair, fn(c) {
-        c.box(style=gc_grow, fn(c) { tt_item(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.title.config"))] }, false) }) |> ignore
-        c.box(style=gc_grow, fn(c) { tt_item(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.title.quit"))] }, false) }) |> ignore
+      c.box(style=tt_menu_pair(), fn(c) {
+        c.box(style=gc_grow(), fn(c) { tt_item(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.title.config"))] }, false) }) |> ignore
+        c.box(style=gc_grow(), fn(c) { tt_item(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.title.quit"))] }, false) }) |> ignore
       })
       |> ignore
     })
     |> ignore
-    c.box(style=tt_line, left=0.0, top=tt_click_top, fn(c) {
+    c.box(style=tt_line(), left=0.0, top=tt_click_top, fn(c) {
       gc_edged(c, fn() { [text::span("—  " + gc_spread(sf::t("web-main.stations.shareSenren.title.click")) + "  —")] }, tt_click, tt_click_glow, tt_glow)
     })
     |> ignore
-    c.box(style=tt_line, left=0.0, top=tt_h - tt_copy_up, fn(c) {
+    c.box(style=tt_line(), left=0.0, top=tt_h - tt_copy_up, fn(c) {
       sr_words(c, fn() { sf::t("web-main.stations.shareSenren.title.copy", args=args()) }, tt_copy)
     })
     |> ignore
@@ -491,13 +491,13 @@ fn sr_title(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 /// An item of the title's menu: its words in the middle of a band of white fading at its ends (the lit one pink, a ✿
 /// at either end).
 fn tt_item(c : Pen, runs : () -> Array[text::Run], lit : Bool) -> Unit {
-  c.box(style=tt_item_box, fn(c) {
+  c.box(style=tt_item_box(), fn(c) {
     c.layer(fn(c) { gc_grad_across(c, if lit { tt_lit_stops } else { tt_item_stops }, tt_item_bands) }) |> ignore
     if lit {
       c.layer(fn(c) {
-        c.box(style=tt_item_marks, fn(c) {
+        c.box(style=tt_item_marks(), fn(c) {
           sr_words(c, fn() { "✿" }, tt_mark)
-          c.box(style=gc_grow, fn(_) { }) |> ignore
+          c.box(style=gc_grow(), fn(_) { }) |> ignore
           sr_words(c, fn() { "✿" }, tt_mark)
         })
         |> ignore
@@ -732,9 +732,9 @@ fn sr_cg(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   // (each day's picture shown once it has chats, the busiest day's large: any of them)
   sr_may_draw(collections::arr_map(cg_shots, fn(s) { s.0 }))
   sr_box(c, flat, cg_ground, fn(c) {
-    c.box(style=cg_inner, fn(c) {
-      c.box(style=cg_head, fn(c) {
-        c.box(style=gc_grow, fn(c) {
+    c.box(style=cg_inner(), fn(c) {
+      c.box(style=cg_head(), fn(c) {
+        c.box(style=gc_grow(), fn(c) {
           sr_words(c, fn() { gc_spread(sf::t("web-main.stations.shareSenren.cg.extra")) }, cg_extra)
           sr_rich(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.cg.title"), scale=cg_title_scale)] }, cg_title)
         })
@@ -743,28 +743,28 @@ fn sr_cg(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       })
       |> ignore
       // the tabs: CG 鉴赏 on, underlined in pink
-      c.box(style=cg_tabs, fn(c) {
-        c.box(style=cg_tab_on, fn(c) {
+      c.box(style=cg_tabs(), fn(c) {
+        c.box(style=cg_tab_on(), fn(c) {
           sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.title") }, cg_tab_lit)
-          c.box(style=cg_tab_bar, fn(_) { }) |> ignore
+          c.box(style=cg_tab_bar(), fn(_) { }) |> ignore
         })
         |> ignore
         sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.tabRecall") }, cg_tab)
         sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.tabBgm") }, cg_tab)
-        c.box(style=gc_grow, fn(_) { }) |> ignore
+        c.box(style=gc_grow(), fn(_) { }) |> ignore
         sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.page") }, cg_page)
       })
       |> ignore
-      c.box(style=cg_rule, fn(_) { }) |> ignore
+      c.box(style=cg_rule(), fn(_) { }) |> ignore
       // the grid: a CG a day, the 回收率 last
-      c.box(style=cg_grid, fn(c) {
+      c.box(style=cg_grid(), fn(c) {
         for r in 0..<2 {
-          c.box(style=cg_grid_row, fn(c) {
+          c.box(style=cg_grid_row(), fn(c) {
             for k in 0..<4 {
               let i = r * 4 + k
               // (a day's tile where the week has it, the 回收率 after the last)
               cg_tile(c, fn() { collections::arr_get(days(), i) }, i)
-              c.show(fn() { i == days().length() }, style=cg_sum_box, fn(c) {
+              c.show(fn() { i == days().length() }, style=cg_sum_box(), fn(c) {
                 cg_sum(c, got, fn() { days().length() })
               })
             }
@@ -774,29 +774,29 @@ fn sr_cg(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       })
       |> ignore
       // the best CG of the week
-      c.box(style=cg_best, fn(c) {
-        c.box(style=cg_best_head, fn(c) {
+      c.box(style=cg_best(), fn(c) {
+        c.box(style=cg_best_head(), fn(c) {
           sr_rich(c, fn() { [text::span("✿  ", color=cg_pink), text::span(sf::t("web-main.stations.shareSenren.cg.best"))] }, cg_best_label)
-          c.box(style=gc_grow, fn(_) { }) |> ignore
+          c.box(style=gc_grow(), fn(_) { }) |> ignore
           sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.bestOf", args=[("i", (best_i() + 1).to_string()), ("n", days().length().to_string())]) }, cg_best_of)
         })
         |> ignore
-        c.show(fn() { days().length() > 0 }, style=cg_pic_ring, fn(c) {
+        c.show(fn() { days().length() > 0 }, style=cg_pic_ring(), fn(c) {
           let d = fn() { collections::arr_get(days(), best_i()).unwrap_or(("", "", "", 0.0, false)) }
-          c.box(style=cg_pic, fn(c) {
+          c.box(style=cg_pic(), fn(c) {
             sr_art_of(c, collections::arr_map(cg_shots, fn(s) { s.0 }), fn() { best_i() % cg_shots.length() }, cg_pic_w, cg_pic_h, at=cg_best_at)
             c.layer(fn(c) {
               c.spacer()
-              c.box(style=cg_pic_cap, fn(c) {
+              c.box(style=cg_pic_cap(), fn(c) {
                 c.layer(fn(c) { gc_grad(c, cg_cap_stops, cg_cap_bands) }) |> ignore
-                c.box(style=cg_pic_cap_row, fn(c) {
+                c.box(style=cg_pic_cap_row(), fn(c) {
                   sr_words(c, fn() { if d().4 {
                     d().0 + " · " + sf::t("web-main.stations.shareSenren.cg.today")
                   } else {
                     d().0
                   } }, cg_pic_date)
                   sr_rich(c, fn() { sr_said("web-main.stations.shareSenren.cg.archivedN", [("n", d().2)], gc_white, scale=cg_best_n_scale) }, cg_pic_n)
-                  c.box(style=gc_grow, fn(_) { }) |> ignore
+                  c.box(style=gc_grow(), fn(_) { }) |> ignore
                   sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.most") }, cg_pic_most)
                 })
                 |> ignore
@@ -804,12 +804,12 @@ fn sr_cg(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
               |> ignore
             })
             |> ignore
-            c.layer(fn(c) { c.box(style=cg_pic_edge, fn(_) { }) |> ignore }) |> ignore
+            c.layer(fn(c) { c.box(style=cg_pic_edge(), fn(_) { }) |> ignore }) |> ignore
           })
           |> ignore
         })
-        c.box(style=cg_cast, fn(c) {
-          c.box(style=cg_cast_tag, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.cast") }, cg_cast_tag_words) })
+        c.box(style=cg_cast(), fn(c) {
+          c.box(style=cg_cast_tag(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.cast") }, cg_cast_tag_words) })
           |> ignore
           // the model said plain, its tokens and cost lit (as the mockup)
           sr_rich(c, fn() {
@@ -826,13 +826,13 @@ fn sr_cg(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       })
       |> ignore
       // the week's three figures
-      c.box(style=cg_week, fn(c) {
+      c.box(style=cg_week(), fn(c) {
         for x in [
           ("archived", "web-main.stations.shareSenren.cg.weekArchived"),
           ("weekTokens", "web-main.stations.shareSenren.cg.weekTokens"),
           ("weekCost", "web-main.stations.shareSenren.cg.weekCost"),
         ] {
-          c.box(style=cg_week_box, fn(c) {
+          c.box(style=cg_week_box(), fn(c) {
             sr_rich(c, fn() { [text::span(sr_arg(args(), x.0), scale=cg_week_scale)] }, cg_week_value)
             sr_words(c, fn() { sf::t(x.1) }, cg_week_label)
           })
@@ -840,15 +840,15 @@ fn sr_cg(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         }
       })
       |> ignore
-      c.box(style=cg_foot, fn(c) {
-        c.box(style=cg_eq, fn(c) {
+      c.box(style=cg_foot(), fn(c) {
+        c.box(style=cg_eq(), fn(c) {
           for h in cg_eq_heights {
-            c.box(style=cg_eq_bar.then(ui::style(h=.Fixed(h))), fn(_) { }) |> ignore
+            c.box(style=cg_eq_bar().then(ui::style(h=.Fixed(h))), fn(_) { }) |> ignore
           }
         })
         |> ignore
         sr_rich(c, fn() { [text::span("♪ ", color=cg_pink), text::span(sf::t("web-main.stations.shareSenren.cg.song"))] }, cg_song)
-        c.box(style=gc_grow, fn(_) { }) |> ignore
+        c.box(style=gc_grow(), fn(_) { }) |> ignore
         sr_words(c, fn() { sr_arg(args(), "at") }, cg_at)
       })
       |> ignore
@@ -865,16 +865,16 @@ fn cg_tile(c : Pen, day : () -> Option[(String, String, String, Double, Bool)], 
   let shot = cg_shots[i % cg_shots.length()]
   let d = fn() { day().unwrap_or(("", "", "0", 0.0, false)) }
   let locked = fn() { d().2 == "0" }
-  c.show(fn() { day() is Some(_) }, style_by=fn() { if locked() { cg_tile_locked } else { cg_tile_box } }, fn(c) {
-    c.show(locked, style=cg_lock, fn(c) {
+  c.show(fn() { day() is Some(_) }, style_by=fn() { if locked() { cg_tile_locked() } else { cg_tile_box() } }, fn(c) {
+    c.show(locked, style=cg_lock(), fn(c) {
       sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.locked") }, cg_lock_words)
     })
-    c.show(fn() { !locked() }, style=gc_pic_box(cg_cut, cg_tile_w, cg_tile_h), fn(c) {
+    c.show(fn() { !locked() }, style=gc_pic_box(cg_cut(), cg_tile_w, cg_tile_h), fn(c) {
       gc_pic_in(c, shot.0, shot.1, cg_tile_w, cg_tile_h, shot.2, shot.3, shot.4)
     })
     c.layer(fn(c) {
       c.spacer()
-      c.box(style=cg_cap, fn(c) {
+      c.box(style=cg_cap(), fn(c) {
         c.layer(fn(c) { gc_grad(c, cg_cap_stops, cg_cap_bands) }) |> ignore
         sr_rich(c, fn() {
           if locked() {
@@ -887,11 +887,11 @@ fn cg_tile(c : Pen, day : () -> Option[(String, String, String, Double, Bool)], 
       |> ignore
     })
     |> ignore
-    c.show(fn() { d().4 && !locked() }, style=cg_new, left=cg_new_at, top=cg_new_at, fn(c) {
+    c.show(fn() { d().4 && !locked() }, style=cg_new(), left=cg_new_at, top=cg_new_at, fn(c) {
       sr_words(c, fn() { sf::t("web-main.stations.shareSenren.cg.new") }, cg_new_words)
     })
     c.layer(fn(c) {
-      c.box(style_by=fn() { if d().4 { cg_tile_edge_today } else { cg_tile_edge } }, fn(_) { }) |> ignore
+      c.box(style_by=fn() { if d().4 { cg_tile_edge_today() } else { cg_tile_edge() } }, fn(_) { }) |> ignore
     })
     |> ignore
   })
@@ -1268,14 +1268,14 @@ fn sr_affection(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
   let most = fn() { if ranked().length() > 0 { gc_log10(ranked()[0].3) } else { 0.0 } }
   sr_box(c, flat, af_ground, fn(c) {
     gc_ground(c, af_ground_stops)
-    c.box(style=af_inner, fn(c) {
-      c.box(style=af_top, fn(c) {
+    c.box(style=af_inner(), fn(c) {
+      c.box(style=af_top(), fn(c) {
         sr_brand(c, af_brand)
-        c.box(style=gc_grow, fn(_) { }) |> ignore
+        c.box(style=gc_grow(), fn(_) { }) |> ignore
         sr_words(c, fn() { sr_arg(args(), "at") }, af_at)
       })
       |> ignore
-      c.box(style=af_title_row, fn(c) {
+      c.box(style=af_title_row(), fn(c) {
         c.box(fn(c) {
           // its shadow, then its white edge, then it
           c.layer(fn(c) {
@@ -1288,31 +1288,31 @@ fn sr_affection(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
           gc_edged(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.aff.title"))] }, af_title, gc_white, af_title_edge)
         })
         |> ignore
-        c.box(style=af_tag_ledge, fn(c) {
-          c.box(style=af_tag, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.aff.tag") }, af_tag_words) }) |> ignore
+        c.box(style=af_tag_ledge(), fn(c) {
+          c.box(style=af_tag(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.aff.tag") }, af_tag_words) }) |> ignore
         })
         |> ignore
       })
       |> ignore
       // the route now played
-      c.box(style=af_now_ledge, fn(c) {
-        c.box(style=af_now, fn(c) {
+      c.box(style=af_now_ledge(), fn(c) {
+        c.box(style=af_now(), fn(c) {
           sr_rich(c, fn() {
             let route = sf::t("web-main.stations.shareSenren.aff.route", args=[("name", sf::t(af_girls[0].0))])
             sr_said("web-main.stations.shareSenren.aff.now", [("route", route)], af_girls[0].1)
           }, af_now_words)
-          c.box(style=af_max, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.aff.max") }, af_max_words) }) |> ignore
+          c.box(style=af_max(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.aff.max") }, af_max_words) }) |> ignore
         })
         |> ignore
       })
       |> ignore
-      c.box(style=af_list, fn(c) {
+      c.box(style=af_list(), fn(c) {
         // (a route a model, the most tokens first, as many as there are heroines: each kept by its place)
         let routes = fn() {
           let all = ranked()
           placed(collections::array_slice_clamp(all, 0, if all.length() < af_girls.length() { all.length() } else { af_girls.length() }))
         }
-        c.each(routes, fn(m) { m.0 }, style_of=fn(m) { if m.0 == 0 { af_row_ledge_lead } else { af_row_ledge } }, fn(c, m) {
+        c.each(routes, fn(m) { m.0 }, style_of=fn(m) { if m.0 == 0 { af_row_ledge_lead() } else { af_row_ledge() } }, fn(c, m) {
           let i = signals::untracked(m).0
           let m = fn() { m().1 }
           let hearts = fn() {
@@ -1332,12 +1332,12 @@ fn sr_affection(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
         })
       })
       |> ignore
-      c.box(style=af_stats, fn(c) {
+      c.box(style=af_stats(), fn(c) {
         af_stat(c, fn() { sf::t("web-main.stations.shareSenren.aff.ended") }, fn() { sr_num(sr_arg(args(), "archived")) }, fn() { gc_unit(sr_arg(args(), "archived")) }, fn() { sf::t("web-main.stations.shareSenren.aff.endedSub") })
         af_stat(c, fn() { sf::t("web-main.stations.shareSenren.aff.playing") }, fn() { sr_arg(args(), "chats") }, fn() { sf::t("web-main.stations.shareSenren.aff.playingUnit") }, fn() { sf::t("web-main.stations.shareSenren.aff.playingSub") })
       })
       |> ignore
-      c.box(style=af_foot, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, af_tagline) }) |> ignore
+      c.box(style=af_foot(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, af_tagline) }) |> ignore
     })
     |> ignore
   })
@@ -1370,27 +1370,27 @@ fn gc_ranked(fleet : Option[codec::Json]) -> Array[(String, String, String, Doub
 /// colour, her route and the model, its hearts (MAX at five), its tokens and cost; the lead's ringed mint.
 fn af_row(c : Pen, girl : (String, Int64, String, Double, Double, Double, Double), m : () -> (String, String, String, Double), hearts : () -> Double, lead : Bool) -> Unit {
   let (name, ink, art, ratio, fx, fy, fw) = girl
-  c.box(style=if lead { af_card_lead } else { af_card }, fn(c) {
-    c.box(style=af_av_ring.then(ui::style(bg=.Data(ink))), fn(c) {
-      c.box(style=af_av_white, fn(c) { gc_face(c, art, ratio, af_av_d, fx, fy, fw, af_face_k) }) |> ignore
+  c.box(style=if lead { af_card_lead() } else { af_card() }, fn(c) {
+    c.box(style=af_av_ring().then(ui::style(bg=.Data(ink))), fn(c) {
+      c.box(style=af_av_white(), fn(c) { gc_face(c, art, ratio, af_av_d, fx, fy, fw, af_face_k) }) |> ignore
     })
     |> ignore
-    c.box(style=af_mid, fn(c) {
-      c.box(style=af_name_row, fn(c) {
+    c.box(style=af_mid(), fn(c) {
+      c.box(style=af_name_row(), fn(c) {
         sr_rich(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.aff.route", args=[("name", sf::t(name))]), color=ink, scale=af_route_scale)] }, af_route)
         sr_words(c, fn() { m().0 }, af_model)
       })
       |> ignore
-      c.box(style=af_hearts_row, fn(c) {
+      c.box(style=af_hearts_row(), fn(c) {
         c.shapes_by(fn() { af_hearts(hearts()) }, af_hearts_w, af_heart_h)
-        c.show(fn() { hearts() >= 5.0 }, style=af_max_small, fn(c) {
+        c.show(fn() { hearts() >= 5.0 }, style=af_max_small(), fn(c) {
           sr_words(c, fn() { sf::t("web-main.stations.shareSenren.aff.max") }, af_max_small_words)
         })
       })
       |> ignore
     })
     |> ignore
-    c.box(style=af_num, fn(c) {
+    c.box(style=af_num(), fn(c) {
       sr_words(c, fn() { m().1 }, af_tokens)
       sr_words(c, fn() { m().2 }, af_cost)
     })
@@ -1419,9 +1419,9 @@ fn af_hearts(n : Double) -> Array[paint::Shape] {
 ///|
 /// A figure's card under the routes: a heart and what it is, the figure large (its unit small after it), a line.
 fn af_stat(c : Pen, what : () -> String, value : () -> String, unit : () -> String, sub : () -> String) -> Unit {
-  c.box(style=af_stat_ledge, fn(c) {
-    c.box(style=af_stat_card, fn(c) {
-      c.box(style=af_stat_k, fn(c) {
+  c.box(style=af_stat_ledge(), fn(c) {
+    c.box(style=af_stat_card(), fn(c) {
+      c.box(style=af_stat_k(), fn(c) {
         c.shapes([paint::shape_of([(gc_heart(0.0, 0.0, af_stat_heart_w, af_stat_heart_h, false), true)], fill=af_heart_full)], af_stat_heart_w, af_stat_heart_h)
         |> ignore
         sr_words(c, what, af_stat_k_words)
@@ -1714,26 +1714,26 @@ fn sr_chat(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let now = fn() { ch_minutes(sr_arg(args(), "at")) }
   sr_box(c, flat, ch_ground, fn(c) {
     // the phone's status bar
-    c.box(style=ch_status, fn(c) {
+    c.box(style=ch_status(), fn(c) {
       sr_words(c, fn() { ch_clock(now(), 0) }, ch_status_words)
-      c.box(style=gc_grow, fn(_) { }) |> ignore
-      c.box(style=ch_bars, fn(c) {
+      c.box(style=gc_grow(), fn(_) { }) |> ignore
+      c.box(style=ch_bars(), fn(c) {
         for h in ch_signal {
-          c.box(style=ch_signal_bar.then(ui::style(h=.Fixed(h))), fn(_) { }) |> ignore
+          c.box(style=ch_signal_bar().then(ui::style(h=.Fixed(h))), fn(_) { }) |> ignore
         }
       })
       |> ignore
-      c.box(style=ch_battery_row, fn(c) {
-        c.box(style=ch_battery, fn(c) { c.box(style=ch_battery_fill, fn(_) { }) |> ignore }) |> ignore
-        c.box(style=ch_battery_nub, fn(_) { }) |> ignore
+      c.box(style=ch_battery_row(), fn(c) {
+        c.box(style=ch_battery(), fn(c) { c.box(style=ch_battery_fill(), fn(_) { }) |> ignore }) |> ignore
+        c.box(style=ch_battery_nub(), fn(_) { }) |> ignore
       })
       |> ignore
     })
     |> ignore
     // the group's bar
-    c.box(style=ch_bar, fn(c) {
+    c.box(style=ch_bar(), fn(c) {
       sr_words(c, fn() { "‹" }, ch_back)
-      c.box(style=gc_grow, fn(c) {
+      c.box(style=gc_grow(), fn(c) {
         sr_rich(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.chat.group")), text::span(sf::t("web-main.stations.shareSenren.chat.count"), weight=500, color=ch_count_ink)] }, ch_group)
       })
       |> ignore
@@ -1741,10 +1741,10 @@ fn sr_chat(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       c.shapes(ch_menu(), ch_icon, ch_icon) |> ignore
     })
     |> ignore
-    c.box(style=ch_rule, fn(_) { }) |> ignore
-    c.box(style=ch_log, fn(c) {
-      c.box(style=ch_pill_row, fn(c) {
-        c.box(style=ch_day, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.chat.today") }, ch_pill_words) }) |> ignore
+    c.box(style=ch_rule(), fn(_) { }) |> ignore
+    c.box(style=ch_log(), fn(c) {
+      c.box(style=ch_pill_row(), fn(c) {
+        c.box(style=ch_day(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.chat.today") }, ch_pill_words) }) |> ignore
       })
       |> ignore
       ch_said(c, 0, fn() { sr_said("web-main.stations.shareSenren.chat.m1", args(), ch_hi) }, fn() { ch_clock(now(), 9) }, false)
@@ -1752,8 +1752,8 @@ fn sr_chat(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       ch_said(c, 2, fn() { sr_said("web-main.stations.shareSenren.chat.m3", args(), ch_hi) }, fn() { ch_clock(now(), 7) }, false)
       ch_said(c, 3, fn() { sr_said("web-main.stations.shareSenren.chat.m4", args(), ch_hi) }, fn() { ch_clock(now(), 6) }, false)
       ch_said(c, 4, fn() { sr_said("web-main.stations.shareSenren.chat.m5", args(), ch_hi) }, fn() { ch_clock(now(), 5) }, false)
-      c.box(style=ch_pill_row, fn(c) {
-        c.box(style=ch_sys, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.chat.join") }, ch_pill_words) }) |> ignore
+      c.box(style=ch_pill_row(), fn(c) {
+        c.box(style=ch_sys(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.chat.join") }, ch_pill_words) }) |> ignore
       })
       |> ignore
       ch_said(c, 6, fn() { [text::span(sf::t("web-main.stations.shareSenren.chat.ciallo"), weight=700, color=ch_ciallo)] }, fn() { ch_clock(now(), 3) }, false)
@@ -1763,17 +1763,17 @@ fn sr_chat(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     })
     |> ignore
     // the field to write in
-    c.box(style=ch_rule, fn(_) { }) |> ignore
-    c.box(style=ch_input, fn(c) {
+    c.box(style=ch_rule(), fn(_) { }) |> ignore
+    c.box(style=ch_input(), fn(c) {
       sr_words(c, fn() { "+" }, ch_plus)
-      c.box(style=ch_field, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.chat.input") }, ch_field_words) }) |> ignore
+      c.box(style=ch_field(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareSenren.chat.input") }, ch_field_words) }) |> ignore
       c.shapes(ch_mic(), ch_icon, ch_icon) |> ignore
     })
     |> ignore
-    c.box(style=ch_foot, fn(c) {
+    c.box(style=ch_foot(), fn(c) {
       sr_brand(c, ch_brand)
       sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, ch_foot_words)
-      c.box(style=gc_grow, fn(_) { }) |> ignore
+      c.box(style=gc_grow(), fn(_) { }) |> ignore
       sr_words(c, fn() { sr_arg(args(), "at") }, ch_foot_words)
     })
     |> ignore
@@ -1785,25 +1785,25 @@ fn sr_chat(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 /// sticker), the time after it.
 fn ch_said(c : Pen, who : Int, runs : () -> Array[text::Run], time : () -> String, sticker : Bool) -> Unit {
   let w = ch_who[who]
-  c.box(style=ch_msg, fn(c) {
-    c.box(style=ch_av_ring, fn(c) {
+  c.box(style=ch_msg(), fn(c) {
+    c.box(style=ch_av_ring(), fn(c) {
       if w.2 == "" {
-        c.box(style=ch_av_letter, fn(c) { sr_words(c, fn() { sf::t(w.1) }, ch_av_letter_words) }) |> ignore
+        c.box(style=ch_av_letter(), fn(c) { sr_words(c, fn() { sf::t(w.1) }, ch_av_letter_words) }) |> ignore
       } else {
         gc_face(c, w.2, w.3, ch_av_d, w.4, w.5, w.6, ch_face_k)
       }
     })
     |> ignore
-    c.box(style=ch_msg_body, fn(c) {
+    c.box(style=ch_msg_body(), fn(c) {
       sr_words(c, fn() { sf::t(w.0) }, ch_name)
-      c.box(style=ch_line, fn(c) {
+      c.box(style=ch_line(), fn(c) {
         if sticker {
-          c.box(style=ch_sticker, fn(c) {
-            gc_pic(c, ch_sticker_cut, "b2-chibi-yoshino-ears", 1.0, ch_sticker_d, ch_sticker_d, 1.0, 0.5, 0.3)
+          c.box(style=ch_sticker(), fn(c) {
+            gc_pic(c, ch_sticker_cut(), "b2-chibi-yoshino-ears", 1.0, ch_sticker_d, ch_sticker_d, 1.0, 0.5, 0.3)
           })
           |> ignore
         } else {
-          c.box(style=ch_bubble, fn(c) {
+          c.box(style=ch_bubble(), fn(c) {
             c.box(left=ch_tail_x, top=ch_tail_y, fn(c) { c.shapes(ch_tail(), ch_tail_w, ch_tail_h) |> ignore }) |> ignore
             sr_rich(c, runs, ch_words)
           })
@@ -2188,12 +2188,12 @@ fn sr_staff(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   sr_box(c, flat, sfr_ground, fn(c) {
     sr_art(c, "c5-staffroll-bg", sf::share_w_most, sfr_h, at=0.5) |> ignore
     c.layer(fn(c) { gc_grad(c, sfr_dim_stops, sfr_dim_bands) }) |> ignore
-    c.box(style=sfr_roll, left=sfr_side, top=sfr_roll_top, fn(c) {
+    c.box(style=sfr_roll(), left=sfr_side, top=sfr_roll_top, fn(c) {
       sr_rich(c, fn() { gc_caps(sf::t("web-main.stations.shareSenren.staff.staff"), sfr_caps_small, true) }, sfr_staff)
-      c.box(style=sfr_orn, fn(c) {
-        c.box(style=sfr_orn_line, fn(_) { }) |> ignore
+      c.box(style=sfr_orn(), fn(c) {
+        c.box(style=sfr_orn_line(), fn(_) { }) |> ignore
         sr_words(c, fn() { "✿" }, sfr_orn_mark)
-        c.box(style=sfr_orn_line, fn(_) { }) |> ignore
+        c.box(style=sfr_orn_line(), fn(_) { }) |> ignore
       })
       |> ignore
       sfr_section(c, "web-main.stations.shareSenren.staff.lead", fn(c) {
@@ -2218,14 +2218,14 @@ fn sr_staff(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       })
     })
     |> ignore
-    c.box(style=sfr_end, left=0.0, top=sfr_end_top, fn(c) {
+    c.box(style=sfr_end(), left=0.0, top=sfr_end_top, fn(c) {
       sr_rich(c, fn() { gc_caps(sf::t("web-main.stations.shareSenren.staff.end"), sfr_caps_small, true) }, sfr_end_words)
       sr_rich(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.staff.thanks"), italic=true)] }, sfr_thanks)
     })
     |> ignore
-    c.box(style=sfr_foot, left=sfr_side, top=sfr_h - sfr_foot_up, fn(c) {
+    c.box(style=sfr_foot(), left=sfr_side, top=sfr_h - sfr_foot_up, fn(c) {
       sr_brand(c, sfr_brand)
-      c.box(style=gc_grow, fn(_) { }) |> ignore
+      c.box(style=gc_grow(), fn(_) { }) |> ignore
       sr_words(c, fn() { sr_arg(args(), "at") }, sfr_at)
     })
     |> ignore
@@ -2235,7 +2235,7 @@ fn sr_staff(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 ///|
 /// A credit: its role spread small in the gold, who under it.
 fn sfr_section(c : Pen, role : String, body : (Pen) -> Unit) -> Unit {
-  c.box(style=sfr_sec, fn(c) {
+  c.box(style=sfr_sec(), fn(c) {
     sr_words(c, fn() { gc_spread(sf::t(role)) }, sfr_role)
     body(c)
   })
@@ -2399,26 +2399,26 @@ fn sr_sword(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     collections::arr_map(runs, fn(r) { text::span(r.text, scale=swd_small_scale, color=swd_note) })
   }
   sr_box(c, flat, swd_ground, fn(c) {
-    c.box(style=swd_pad, fn(c) {
-      c.box(style=swd_frame, fn(c) {
-        c.box(style=swd_inner, fn(c) {
-          c.box(style=swd_corner, left=swd_corner_in, top=swd_corner_top, fn(c) { sr_words(c, fn() { "❖" }, swd_corner_mark) }) |> ignore
-          c.box(style=swd_corner, right=swd_corner_in, top=swd_corner_top, fn(c) { sr_words(c, fn() { "❖" }, swd_corner_mark) }) |> ignore
-          c.box(style=swd_heads, fn(c) {
+    c.box(style=swd_pad(), fn(c) {
+      c.box(style=swd_frame(), fn(c) {
+        c.box(style=swd_inner(), fn(c) {
+          c.box(style=swd_corner(), left=swd_corner_in, top=swd_corner_top, fn(c) { sr_words(c, fn() { "❖" }, swd_corner_mark) }) |> ignore
+          c.box(style=swd_corner(), right=swd_corner_in, top=swd_corner_top, fn(c) { sr_words(c, fn() { "❖" }, swd_corner_mark) }) |> ignore
+          c.box(style=swd_heads(), fn(c) {
             sr_words(c, fn() { gc_spread_han(sf::t("web-main.stations.shareSenren.sword.kick")) }, swd_kick)
             sr_rich(c, fn() { [text::span(gc_spread_han(sf::t("web-main.stations.shareSenren.sword.title")), scale=swd_title_scale)] }, swd_title)
           })
           |> ignore
-          c.box(style=swd_seal_big, right=swd_seal_right, top=swd_seal_top, fn(c) {
+          c.box(style=swd_seal_big(), right=swd_seal_right, top=swd_seal_top, fn(c) {
             swd_seal_words(c, fn() { sf::t("web-main.stations.shareSenren.sword.seal1") }, swd_seal_big_words)
           })
           |> ignore
           // the oshigata
-          c.box(style=swd_blade_row, fn(c) {
-            c.box(style=swd_blade_box, fn(c) {
+          c.box(style=swd_blade_row(), fn(c) {
+            c.box(style=swd_blade_box(), fn(c) {
               c.shapes_by(fn() { swd_blade(days()) }, swd_blade_w, swd_blade_h)
               let mid = (swd_back(0.0) + 1.8 + swd_edge(0.0) - 4.5) / 2.0
-              c.box(style=swd_tang_box, left=swd_tang_x - swd_tang_w / 2.0, top=mid - swd_tang_up, fn(c) {
+              c.box(style=swd_tang_box(), left=swd_tang_x - swd_tang_w / 2.0, top=mid - swd_tang_up, fn(c) {
                 sr_rich(c, fn() { [text::span(sf::t("web-main.stations.shareSenren.sword.tang"), scale=swd_tang_scale)] }, swd_tang_words)
               })
               |> ignore
@@ -2427,10 +2427,10 @@ fn sr_sword(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
                 let days = days()
                 collections::arr_mapi(days, fn(i, d) { (i, d, swd_x(swd_knot_t(i, days.length())) - swd_label_w / 2.0) })
               }
-              c.each(along, fn(d) { d.0 }, style_of=fn(_) { swd_label_box }, edges_of=fn(d) { (Some(d.2), Some(swd_n_top), Option::None, Option::None) }, fn(c, d) {
+              c.each(along, fn(d) { d.0 }, style_of=fn(_) { swd_label_box() }, edges_of=fn(d) { (Some(d.2), Some(swd_n_top), Option::None, Option::None) }, fn(c, d) {
                 sr_words(c, fn() { d().1 .2 }, swd_n)
               })
-              c.each(along, fn(d) { d.0 }, style_of=fn(_) { swd_label_box }, edges_of=fn(d) { (Some(d.2), Some(swd_date_top), Option::None, Option::None) }, fn(c, d) {
+              c.each(along, fn(d) { d.0 }, style_of=fn(_) { swd_label_box() }, edges_of=fn(d) { (Some(d.2), Some(swd_date_top), Option::None, Option::None) }, fn(c, d) {
                 let today = fn() { d().1 .4 }
                 sr_rich(c, fn() { [text::span(if today() { sf::t("web-main.stations.shareSenren.sword.today") } else { d().1 .0 }, scale=swd_date_scale)] }, swd_date, style_by=fn() { if today() { swd_date_today } else { swd_date } })
               })
@@ -2438,8 +2438,8 @@ fn sr_sword(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
             |> ignore
           })
           |> ignore
-          c.box(style=swd_rule, fn(_) { }) |> ignore
-          c.box(style=swd_fields, fn(c) {
+          c.box(style=swd_rule(), fn(_) { }) |> ignore
+          c.box(style=swd_fields(), fn(c) {
             swd_field(c, "web-main.stations.shareSenren.sword.kind", fn() { [text::span(sf::t("web-main.stations.shareSenren.sword.kindV"))] }, true)
             swd_field(c, "web-main.stations.shareSenren.sword.mei", fn() { collections::arr_concat([text::span(sf::t("web-main.stations.shareSenren.sword.meiV"))], small([text::span(sf::t("web-main.stations.shareSenren.sword.meiNote"))])) }, false)
 
@@ -2453,14 +2453,14 @@ fn sr_sword(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
           })
           |> ignore
           // the signature, and 丛雨 pouting
-          c.box(style=swd_bottom, fn(c) {
-            c.box(style=swd_sign, fn(c) {
+          c.box(style=swd_bottom(), fn(c) {
+            c.box(style=swd_sign(), fn(c) {
               sr_words(c, fn() { sf::t("web-main.stations.shareSenren.sword.cert") }, swd_cert)
               sr_words(c, fn() { sr_arg(args(), "at") }, swd_date_line)
-              c.box(style=swd_by, fn(c) {
+              c.box(style=swd_by(), fn(c) {
                 sr_words(c, fn() { sf::t("web-main.stations.shareSenren.sword.by") }, swd_by_words)
                 sr_brand(c, swd_brand)
-                c.box(style=swd_seal_small, fn(c) {
+                c.box(style=swd_seal_small(), fn(c) {
                   swd_seal_words(c, fn() { sf::t("web-main.stations.shareSenren.sword.seal2") }, swd_seal_small_words)
                 })
                 |> ignore
@@ -2469,15 +2469,15 @@ fn sr_sword(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
               sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, swd_tag)
             })
             |> ignore
-            c.box(style=swd_pout, fn(c) {
-              c.box(style=swd_photo, fn(c) {
-                gc_pic(c, swd_photo_cut, "b6-chibi-murasame-pout", 1.0, swd_photo_d, swd_photo_d, swd_photo_zoom, 0.5, swd_photo_fy)
+            c.box(style=swd_pout(), fn(c) {
+              c.box(style=swd_photo(), fn(c) {
+                gc_pic(c, swd_photo_cut(), "b6-chibi-murasame-pout", 1.0, swd_photo_d, swd_photo_d, swd_photo_zoom, 0.5, swd_photo_fy)
               })
               |> ignore
-              c.box(style=swd_tape, left=swd_tape_x, top=swd_tape_y, fn(_) { }) |> ignore
+              c.box(style=swd_tape(), left=swd_tape_x, top=swd_tape_y, fn(_) { }) |> ignore
             })
             |> ignore
-            c.box(style=swd_bubble, right=swd_bubble_right, bottom=swd_bubble_bottom, fn(c) {
+            c.box(style=swd_bubble(), right=swd_bubble_right, bottom=swd_bubble_bottom, fn(c) {
               sr_words(c, fn() { sf::t("web-main.stations.shareSenren.sword.pout") }, swd_bubble_words)
               c.box(right=swd_tail_right, bottom=-swd_tail_h + swd_tail_over, fn(c) {
                 c.shapes(swd_tail(), swd_tail_w, swd_tail_h) |> ignore
@@ -2500,11 +2500,11 @@ fn sr_sword(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 /// A field of the certificate: its name spread in the red, what it is after it; a hairline over it but the first's.
 fn swd_field(c : Pen, key : String, runs : () -> Array[text::Run], first : Bool) -> Unit {
   if !first {
-    c.box(style=swd_field_rule, fn(_) { }) |> ignore
+    c.box(style=swd_field_rule(), fn(_) { }) |> ignore
   }
-  c.box(style=swd_field_row, fn(c) {
-    c.box(style=swd_k_box, fn(c) { sr_words(c, fn() { gc_spread_han(sf::t(key)) }, swd_k) }) |> ignore
-    c.box(style=gc_grow, fn(c) { sr_rich(c, runs, swd_v) }) |> ignore
+  c.box(style=swd_field_row(), fn(c) {
+    c.box(style=swd_k_box(), fn(c) { sr_words(c, fn() { gc_spread_han(sf::t(key)) }, swd_k) }) |> ignore
+    c.box(style=gc_grow(), fn(c) { sr_rich(c, runs, swd_v) }) |> ignore
   })
   |> ignore
 }
@@ -3048,28 +3048,28 @@ fn sr_kagura(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let days = fn() { placed(sr_days(fleet())) }
   sr_box(c, flat, kg_ground, fn(c) {
     sr_art(c, "d2-yoshino-kagura", sf::share_w_most, kg_art_h, at=kg_art_at) |> ignore
-    c.box(style=kg_rest, fn(_) { }) |> ignore
-    c.box(style=kg_top_shade, left=0.0, top=0.0, fn(c) { gc_grad(c, kg_top_stops, kg_top_bands) }) |> ignore
-    c.box(style=kg_shade, left=0.0, top=kg_shade_top, fn(c) { gc_grad(c, kg_shade_stops, kg_shade_bands) }) |> ignore
+    c.box(style=kg_rest(), fn(_) { }) |> ignore
+    c.box(style=kg_top_shade(), left=0.0, top=0.0, fn(c) { gc_grad(c, kg_top_stops, kg_top_bands) }) |> ignore
+    c.box(style=kg_shade(), left=0.0, top=kg_shade_top, fn(c) { gc_grad(c, kg_shade_stops, kg_shade_bands) }) |> ignore
     c.box(left=0.0, top=0.0, fn(c) { c.shapes(kg_cord(), sf::share_w_most, kg_cord_h) |> ignore }) |> ignore
-    c.box(style=kg_lanterns, left=kg_lanterns_x, top=kg_lanterns_y, fn(c) {
+    c.box(style=kg_lanterns(), left=kg_lanterns_x, top=kg_lanterns_y, fn(c) {
       // (a lantern a day, kept by its place in the week)
-      c.each(days, fn(d) { d.0 }, style_of=fn(_) { kg_lantern_box }, fn(c, d) { kg_lantern(c, fn() { d().1 }) })
+      c.each(days, fn(d) { d.0 }, style_of=fn(_) { kg_lantern_box() }, fn(c, d) { kg_lantern(c, fn() { d().1 }) })
     })
     |> ignore
-    c.box(style=kg_panel, left=kg_side, top=kg_panel_top, fn(c) {
+    c.box(style=kg_panel(), left=kg_side, top=kg_panel_top, fn(c) {
       sr_words(c, fn() { gc_spread_han(sf::t("web-main.stations.shareSenren.kagura.kick")) }, kg_kick)
       sr_rich(c, fn() { collections::arr_map(sr_said("web-main.stations.shareSenren.kagura.title", args(), kg_gold_bright, scale=kg_title_n_scale), fn(r) {
         text::span(r.text, weight=r.weight, scale=r.scale * kg_title_scale, color=r.color)
       }) }, kg_title)
-      c.box(style=kg_lines, fn(c) {
+      c.box(style=kg_lines(), fn(c) {
         for line in [
           ("web-main.stations.shareSenren.kagura.l1", "model"),
           ("web-main.stations.shareSenren.kagura.l2", "devices"),
           ("web-main.stations.shareSenren.kagura.l3", ""),
         ] {
-          c.box(style=kg_line, fn(c) {
-            c.box(style=kg_dot, fn(_) { }) |> ignore
+          c.box(style=kg_line(), fn(c) {
+            c.box(style=kg_dot(), fn(_) { }) |> ignore
             sr_rich(c, fn() { gc_plain(sr_said(line.0, args(), gc_white, scale=kg_line_n_scale), sr_arg(args(), line.1)) }, kg_line_words)
           })
           |> ignore
@@ -3078,9 +3078,9 @@ fn sr_kagura(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       |> ignore
     })
     |> ignore
-    c.box(style=kg_foot, left=kg_side, top=kg_h - kg_foot_up, fn(c) {
+    c.box(style=kg_foot(), left=kg_side, top=kg_h - kg_foot_up, fn(c) {
       sr_brand(c, kg_brand)
-      c.box(style=gc_grow, fn(_) { }) |> ignore
+      c.box(style=gc_grow(), fn(_) { }) |> ignore
       sr_words(c, fn() { sr_arg(args(), "at") }, kg_at)
     })
     |> ignore
@@ -3111,34 +3111,34 @@ fn kg_lantern(c : Pen, d : () -> (String, String, String, Double, Bool)) -> Unit
   let today = fn() { d().4 }
   c.box(style_by=fn() {
     let halo = gc_alpha(if today() { kg_halo_today } else { kg_halo_ink }, kg_halo_most * share())
-    kg_halo.then(ui::style(bg=.Data(halo)))
+    kg_halo().then(ui::style(bg=.Data(halo)))
   }, left=kg_halo_x, top=kg_halo_y, fn(_) { })
   |> ignore
-  c.box(style=kg_string, fn(_) { }) |> ignore
-  c.box(style=kg_cap, fn(_) { }) |> ignore
+  c.box(style=kg_string(), fn(_) { }) |> ignore
+  c.box(style=kg_cap(), fn(_) { }) |> ignore
   c.box(style_by=fn() {
     let lit = gc_clamp(kg_dim_least + (1.0 - kg_dim_least) * share(), 0.0, 1.0)
     let o = kg_opacities[dmath::round_half_up((lit * 20.0)).to_int()]
-    kg_body.then(ui::style(opacity=o, bg=.Data(if today() { kg_today_outer } else { kg_outer })))
+    kg_body().then(ui::style(opacity=o, bg=.Data(if today() { kg_today_outer } else { kg_outer })))
   }, fn(c) {
-    c.box(style_by=fn() { kg_glow.then(ui::style(bg=.Data(if today() { kg_today_mid } else { kg_mid }))) }, fn(c) {
-      c.box(style_by=fn() { kg_core.then(ui::style(bg=.Data(if today() { kg_today_core } else { kg_core_ink }))) }, fn(_) { })
+    c.box(style_by=fn() { kg_glow().then(ui::style(bg=.Data(if today() { kg_today_mid } else { kg_mid }))) }, fn(c) {
+      c.box(style_by=fn() { kg_core().then(ui::style(bg=.Data(if today() { kg_today_core } else { kg_core_ink }))) }, fn(_) { })
       |> ignore
     })
     |> ignore
     c.layer(fn(c) {
-      c.box(style=kg_ribs, fn(c) {
-        c.box(style=kg_rib, fn(_) { }) |> ignore
-        c.box(style=gc_grow, fn(_) { }) |> ignore
-        c.box(style=kg_rib, fn(_) { }) |> ignore
+      c.box(style=kg_ribs(), fn(c) {
+        c.box(style=kg_rib(), fn(_) { }) |> ignore
+        c.box(style=gc_grow(), fn(_) { }) |> ignore
+        c.box(style=kg_rib(), fn(_) { }) |> ignore
       })
       |> ignore
     })
     |> ignore
-    c.layer(fn(c) { c.box(style=kg_n_box, fn(c) { sr_words(c, fn() { d().2 }, kg_n) }) |> ignore }) |> ignore
+    c.layer(fn(c) { c.box(style=kg_n_box(), fn(c) { sr_words(c, fn() { d().2 }, kg_n) }) |> ignore }) |> ignore
   })
   |> ignore
-  c.box(style=kg_tail, fn(_) { }) |> ignore
+  c.box(style=kg_tail(), fn(_) { }) |> ignore
   sr_words(c, fn() { if today() { sf::t("web-main.stations.shareSenren.kagura.today") } else { d().0 } }, kg_date, style_by=fn() {
     if today() {
       kg_date_today

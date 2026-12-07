@@ -71,7 +71,7 @@ fn ws_l4es_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
     }) |> ignore
   }, foot=fn(v, _close) {
     v.show(form, fn(row) {
-      sf::style_node(row, fn() { confirm_foot })
+      sf::style_node(row, fn() { confirm_foot() })
       sf::button_node(row, fn() { sf::t(if bound() { "web-pages.settings.l4es.update" } else { "web-pages.settings.l4es.bind" }) }, bind, tone=.Primary, busy=busy, disabled=fn() { busy() || token.text().trim() == "" }) |> ignore
     }) |> ignore
   })

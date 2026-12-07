@@ -622,7 +622,7 @@ fn screen_over_node(o : view::View, pg : ScreenPage) -> Unit {
     .height(.By(fn() { Some(fit().h) }), loc="src/sfpages/screen_stage.pion@stillfail")
     |> ignore
     sf::glass_capsule_node(b, dark=true, sharing=false, solid=veil, tint=veil) |> ignore
-    sf::style_node(b, fn() { over_box }, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(b, fn() { over_box() }, loc="src/sfpages/screen_stage.pion@stillfail")
     screen_ended_node(b, pg)
   }, loc="src/sfpages/screen_stage.pion@stillfail")
   |> ignore
@@ -708,12 +708,12 @@ fn screen_stage_said(stage : view::View, pg : ScreenPage, phase : () -> String, 
   stage.pick(at_once=true, words, fn(c, said) {
     c.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     guard said is Some(w) else { return }
-    sf::style_node(c, fn() { stage_center }, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(c, fn() { stage_center() }, loc="src/sfpages/screen_stage.pion@stillfail")
     // (said once it has been a moment: its room kept till then)
     let later = signals::signal(false)
     c.at_moment_active(c.cause_at() + sf::later_ms, fn() { later.set(true) }, later=true, while_covered=true, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     c.box(fn(pill) {
-      sf::style_node(pill, fn() { wait_pill_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+      sf::style_node(pill, fn() { wait_pill_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
       floats_capsule_node(pill, active=fn() { later.get() })
       pill.alpha(.By(fn() { if later.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       sf::spinner_node(pill, size=wait_spinner, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
@@ -729,7 +729,7 @@ fn screen_stage_said(stage : view::View, pg : ScreenPage, phase : () -> String, 
 fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   b.box(fn(e) {
-    sf::style_node(e, fn() { ended_box }, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(e, fn() { ended_box() }, loc="src/sfpages/screen_stage.pion@stillfail")
     let headline = fn() { sf::t("android-misc.screen." + s.phase_now()) }
     sf::words_node(e, headline, fn() { ended_title }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     // why, as the core says it (and what to turn on where, macOS's grants)
@@ -768,7 +768,7 @@ fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
       ks
     }
     e.show(at_once=true, fn() { !keys().is_empty() }, fn(row) {
-      sf::style_node(row, fn() { ended_keys }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+      sf::style_node(row, fn() { ended_keys() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
       row.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       row.each(at_once=true, keys, fn(k) { k }, fn(slot, k) {
         match k.untracked() {
@@ -795,7 +795,7 @@ fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
 fn again_key_node(parent : view::View, words : String, press : () -> Unit) -> Unit {
   sf::action_box_node(parent, fn() { words }, fn(_) { press() }, fn(b) {
     let dark = fn() { ui::tree_theme().dark }
-    sf::style_node(b, fn() { if dark() { again_solid } else { again_soft } }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(b, fn() { if dark() { again_solid() } else { again_soft() } }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
     sf::hover_ground_node(b)
     sf::words_node(b, fn() { words }, fn() { if dark() { again_solid_words } else { again_soft_words } }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
   }, loc="src/sfpages/screen_stage.pion@stillfail")
@@ -814,7 +814,7 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
     f.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     let notes = fn(n : view::View) {
       n.box(fn(c) {
-        sf::style_node(c, fn() { stage_foot_column }, loc="src/sfpages/screen_stage.pion@stillfail")
+        sf::style_node(c, fn() { stage_foot_column() }, loc="src/sfpages/screen_stage.pion@stillfail")
         // (beside the device they are at the foot of what is done with it: nothing over the app being debugged)
         c.show(at_once=true, fn() { !(u.logs.beside_now() && u.logs.shown.get()) }, fn(d) {
           u.drops_card = Some(d)
@@ -829,7 +829,7 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
         }, fn(w, why) {
           guard why is Some(why) else { return }
           w.box(fn(b) {
-            sf::style_node(b, fn() { undriven_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+            sf::style_node(b, fn() { undriven_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
             floats_panel_node(b)
             sf::first_line_node(b, .Meta, leading=.L5, fn(l) {
               sf::icon_node(l, "info", undriven_icon, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
@@ -845,10 +845,10 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
     if paired {
       // (the mouse's buttons in the foot's corner, as far in as they float, what else is there before them)
       f.box(fn(row) {
-        sf::style_node(row, fn() { screen_corner_end(stage_foot_paired) }, loc="src/sfpages/screen_stage.pion@stillfail")
+        sf::style_node(row, fn() { screen_corner_end(stage_foot_paired()) }, loc="src/sfpages/screen_stage.pion@stillfail")
         row|> ignore
         row.box(fn(before) {
-          sf::style_node(before, fn() { stage_foot_before }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+          sf::style_node(before, fn() { stage_foot_before() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
           before|> ignore
           notes(before)
         }, loc="src/sfpages/screen_stage.pion@stillfail")
@@ -860,7 +860,7 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
       |> ignore
     } else {
       f.box(fn(c) {
-        sf::style_node(c, fn() { stage_foot }, loc="src/sfpages/screen_stage.pion@stillfail")
+        sf::style_node(c, fn() { stage_foot() }, loc="src/sfpages/screen_stage.pion@stillfail")
         c|> ignore
         notes(c)
         // (the screen's map at the foot's end, under what is said there, while the keys row is not over it)
@@ -880,7 +880,7 @@ fn drops_node(d : view::View, s : ScreenSess) -> Unit {
     !s.drops.is_empty()
   }, fn(card) {
     // a row's round key (34) at its top end, the first's in the panel's corner concentric with it (drop_row_box)
-    sf::style_node(card, fn() { drops_box }, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(card, fn() { drops_box() }, loc="src/sfpages/screen_stage.pion@stillfail")
     floats_panel_node(card)
     card.each(at_once=true, fn() {
       s.drops_told.get() |> ignore
@@ -894,11 +894,11 @@ fn drops_node(d : view::View, s : ScreenSess) -> Unit {
 /// what is done with it there, how far it has got or why it failed under them.
 fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
   r.box(fn(row) {
-    sf::style_node(row, fn() { drop_row_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(row, fn() { drop_row_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
     let state = fn() { d.state.get() }
     // (by its first line, which its keys make as high as they are: across their middle)
     row.box(fn(l) {
-      sf::style_node(l, fn() { drop_icon_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+      sf::style_node(l, fn() { drop_icon_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
       l.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_stage.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       sf::icon_node(l, "upload", drop_icon, .By(fn() {
         ui::tree_theme().color(match state() {
@@ -918,7 +918,7 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
     |> ignore
     sf::row_lines_node(row, fn(first) {
       first.box(fn(w) {
-        sf::style_node(w, fn() { drop_words }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+        sf::style_node(w, fn() { drop_words() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
         sf::words_node(w, fn() { d.name.get() }, fn() { drop_name }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       }, loc="src/sfpages/screen_stage.pion@stillfail")
       |> ignore
@@ -947,7 +947,7 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
             sf::words_node(u, fn() { d.path() }, fn() { drop_path_words }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
             // what is done with it there goes through the view: while driving it
             u.show(at_once=true, fn() { s.driving_now() }, fn(b) {
-              sf::style_node(b, fn() { drop_buttons }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+              sf::style_node(b, fn() { drop_buttons() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
               b.wraps(.Is(Some(8.0)), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
               b.show(at_once=true, fn() { s.pastes() }, fn(k) {
                 soft_button_node(k, fn() { sf::t("android-misc.screen.pastePath") }, fn() {
@@ -978,11 +978,11 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
             }, fn() { drop_going_words }, loc="src/sfpages/screen_stage.pion@stillfail")
             |> ignore
             u.box(fn(place) {
-              sf::style_node(place, fn() { drop_track_place }, loc="src/sfpages/screen_stage.pion@stillfail")
+              sf::style_node(place, fn() { drop_track_place() }, loc="src/sfpages/screen_stage.pion@stillfail")
               place.box(fn(track) {
-                sf::style_node(track, fn() { drop_track }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+                sf::style_node(track, fn() { drop_track() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
                 track.box(fn(fill) {
-                  sf::style_node(fill, fn() { drop_track_fill }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+                  sf::style_node(fill, fn() { drop_track_fill() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
                   fill.grow(.By(fn() { if size > 0 { clamp01(d.sent.get().to_double() / size.to_double()) } else { 0.0 } }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
                 }, loc="src/sfpages/screen_stage.pion@stillfail")
                 |> ignore
@@ -1007,7 +1007,7 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
 /// pressed, `press`.
 fn soft_button_node(parent : view::View, label : () -> String, press : () -> Unit) -> Unit {
   sf::action_box_node(parent, label, fn(_) { press() }, fn(b) {
-    sf::style_node(b, fn() { soft_button_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(b, fn() { soft_button_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
     sf::hover_ground_node(b)
     sf::words_node(b, label, fn() { soft_button_words }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
   }, loc="src/sfpages/screen_stage.pion@stillfail")

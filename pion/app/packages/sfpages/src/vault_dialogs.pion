@@ -279,7 +279,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
         sf::field_node(p, said("web-pages.vault.editor.file"), fn(f) {
           // (the button the same before and after: what was picked comes in beside it, the row no higher)
           f.box(fn(r) {
-            sf::style_node(r, fn() { vd_file }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+            sf::style_node(r, fn() { vd_file() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
             sf::button_node(r, said("web-pages.vault.editor.pickFile"), fn() {
               settings::pick_vault_file(core, fn(content, name) {
                 guard !signals::untracked(is_revoked) else { return }
@@ -307,7 +307,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     // how agents may ask for it (agentBox)
     v.box(fn(a) {
-      sf::style_node(a, fn() { vd_agent }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+      sf::style_node(a, fn() { vd_agent() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::switch_row_node(a, said("web-pages.vault.editor.agent"), fn() { agent.get() }, fn(on) { agent.set(on) }, note=said("web-pages.vault.editor.agentNote"), in_words=true, loc="src/sfpages/vault_dialogs.pion@stillfail")
       a.show(fn() { agent.get() }, fn(o) {
         sf::field_node(o, said("web-pages.vault.editor.how"), fn(f) {
@@ -656,7 +656,7 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
   open_dialog_nodes(sf::t("web-pages.vault.members.dialogTitle"), fn(v, _) {
     // Section 1: Pending join requests (admin only)
     v.show(fn() { can_manage() && !requests().is_empty() }, fn(sec) {
-      sf::style_node(sec, fn() { vd_dev_section }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+      sf::style_node(sec, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::words_node(sec, fn() { sf::t("web-pages.vault.members.requestsTitle") }, fn() {
         sf::meta.then(sf::strong).then(sf::full_words)
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
@@ -706,7 +706,7 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     // Section 2: Joined members (everyone sees; admins can remove others with rotation confirmation)
     v.show(fn() { !joined().is_empty() }, fn(sec) {
-      sf::style_node(sec, fn() { vd_dev_section }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+      sf::style_node(sec, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::words_node(sec, fn() { sf::t("web-pages.vault.members.joinedTitle") }, fn() {
         sf::meta.then(sf::strong).then(sf::full_words)
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
@@ -777,7 +777,7 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     // Section 3: Unjoined workspace members (admin only, 1-click proactive invite)
     v.show(fn() { can_manage() && !unjoined().is_empty() }, fn(sec) {
-      sf::style_node(sec, fn() { vd_dev_section }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+      sf::style_node(sec, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::words_node(sec, fn() { sf::t("web-pages.vault.members.unjoinedTitle") }, fn() {
         sf::meta.then(sf::strong).then(sf::full_words)
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
@@ -863,7 +863,7 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
       sf::dialog_facts_card_node(v, [(sf::t("common.confirmFact.vault"), initial_name)], loc="src/sfpages/vault_dialogs.pion@stillfail")
     }
     v.show(fn() { !pending().is_empty() }, fn(sec) {
-      sf::style_node(sec, fn() { vd_dev_section }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+      sf::style_node(sec, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::words_node(sec, fn() { sf::t("web-pages.vault.devicesDialog.pendingTitle") }, fn() {
         sf::meta.then(sf::strong).then(sf::full_words)
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
@@ -905,7 +905,7 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     v.show(fn() { !authorized().is_empty() }, fn(sec) {
-      sf::style_node(sec, fn() { vd_dev_section }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+      sf::style_node(sec, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::words_node(sec, fn() { sf::t("web-pages.vault.devicesDialog.authorizedTitle") }, fn() {
         sf::meta.then(sf::strong).then(sf::full_words)
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
@@ -926,7 +926,7 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     v.show(fn() { pending().is_empty() && authorized().is_empty() }, fn(fallback) {
-      sf::style_node(fallback, fn() { vd_dev_section }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+      sf::style_node(fallback, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::words_node(fallback, fn() { sf::t("web-pages.vault.devicesHold", args=[("n", sfbase::count(rv(), "devices").to_string())]) }, fn() { sf::pg_note }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       |> ignore
       fallback.show(fn() { sfbase::count(rv(), "missing") > 0 }, fn(m) {

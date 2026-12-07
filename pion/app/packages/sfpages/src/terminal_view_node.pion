@@ -1108,7 +1108,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           .moves_window(.By(ui::window_inset_now))
           |> ignore
           Option::None => {
-            sf::style_node(bar, fn() { terminal_tab_bar_look }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+            sf::style_node(bar, fn() { terminal_tab_bar_look() }, loc="src/sfpages/terminal_view_node.pion@stillfail")
             bar.height(.Is(Some(terminal_tab_bar_h)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           }
         }
@@ -1116,7 +1116,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         bar.box(fn(chip_slot) {
           chip_slot.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail").row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::action_box_node(chip_slot, fn() { sf::t("web-pages.remote.openInFiles") + ": " + cwd() }, fn(_) { open_cwd_in_files() }, fn(chip) {
-            sf::style_node(chip, fn() { terminal_cwd_chip_look }, in_row=true, loc="src/sfpages/terminal_view_node.pion@stillfail")
+            sf::style_node(chip, fn() { terminal_cwd_chip_look() }, in_row=true, loc="src/sfpages/terminal_view_node.pion@stillfail")
             chip.min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             sf::icon_node(chip, "folder", 14.0, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             sf::words_node(chip, fn() {
@@ -1581,7 +1581,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       .lines_up(.Is(Some(.End)), loc="src/sfpages/terminal_view_node.pion@stillfail")
       |> ignore
       f.box(fn(cap) {
-        sf::style_node(cap, fn() { full_tools_box }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+        sf::style_node(cap, fn() { full_tools_box() }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         floats_capsule_node(cap)
         sf::tool_round_node(cap, "shrink", fn() { sf::t("android-misc.screen.unfull") }, fn() { full.set(false) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/terminal_view_node.pion@stillfail")
@@ -1727,9 +1727,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   // Bottom control deck on touch devices and single-pass inline 按键 tray on wide desktop (zero nested tray.show!)
   let build_ext_tiles = fn(ext : view::View) {
     let combo_cols = if wide { combos.length() } else { 3 }
-    tiles_node(ext, combos.length(), combo_cols, key_tile_gap, fn(row, i) {
+    tiles_node(ext, combos.length(), combo_cols, key_tile_gap(), fn(row, i) {
       let (label, seq) = combos[i]
-      center_tile_node(row, key_tile_box, label, fn() {
+      center_tile_node(row, key_tile_box(), label, fn() {
         raw_send(seq)
         keep_catcher_focus()
       }, fn(t) {
@@ -1737,9 +1737,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       })
     })
     let fn_cols = if wide { nav_and_fn.length() } else { 6 }
-    tiles_node(ext, nav_and_fn.length(), fn_cols, key_tile_gap, fn(row, i) {
+    tiles_node(ext, nav_and_fn.length(), fn_cols, key_tile_gap(), fn(row, i) {
       let (label, act) = nav_and_fn[i]
-      center_tile_node(row, key_tile_box, label, fn() {
+      center_tile_node(row, key_tile_box(), label, fn() {
         act()
         keep_catcher_focus()
       }, fn(t) {

@@ -104,9 +104,9 @@ fn relay_body(v : view::View, src : sfbase::Source) -> Unit {
   sfbase::relay_asks_node(v, src)
   let shown = relay_shown(v)
   v.box(fn(body) {
-    sf::style_node(body, fn() { relay_column }, loc="src/sfpages/relay.pion@stillfail")
+    sf::style_node(body, fn() { relay_column() }, loc="src/sfpages/relay.pion@stillfail")
     body.pick(fn() { shown().picked is Some(_) }, fn(col, picked) {
-      sf::style_node(col, fn() { relay_column }, loc="src/sfpages/relay.pion@stillfail")
+      sf::style_node(col, fn() { relay_column() }, loc="src/sfpages/relay.pion@stillfail")
       if picked {
         relay_picked(col, src, shown)
       } else {
@@ -199,7 +199,7 @@ fn relay_places(p : view::View, shown : () -> RelayShown) -> Unit {
   let recent = fn() { settings::flag(view(), "recent") }
   relay_list(p, fn(l) {
     l.show(recent, fn(b) {
-      sf::style_node(b, fn() { relay_group_head_box }, loc="src/sfpages/relay.pion@stillfail")
+      sf::style_node(b, fn() { relay_group_head_box() }, loc="src/sfpages/relay.pion@stillfail")
       sf::words_node(b, fn() { sf::t("web-main.relay.recent") }, fn() { relay_group_head }, loc="src/sfpages/relay.pion@stillfail") |> ignore
     }, loc="src/sfpages/relay.pion@stillfail")
     let key = fn(row : codec::Json) { settings::text(Some(row), "connect") + "/" + settings::text(settings::field(Some(row), "place"), "id") }
@@ -220,7 +220,7 @@ fn relay_places(p : view::View, shown : () -> RelayShown) -> Unit {
     }, loc="src/sfpages/relay.pion@stillfail")
     let total = fn() { settings::number(view(), "total").to_int() }
     l.show(fn() { recent() && total() > settings::items(view(), "rows").length() }, fn(m) {
-      sf::text_action_node(m, fn() { sf::t("web-main.relay.showAll", args=[("count", total().to_string())]) }, fn() { sfbase::relaying.all.set(true) }, style=fn() { relay_more_words }, box=fn() { relay_more }, loc="src/sfpages/relay.pion@stillfail")
+      sf::text_action_node(m, fn() { sf::t("web-main.relay.showAll", args=[("count", total().to_string())]) }, fn() { sfbase::relaying.all.set(true) }, style=fn() { relay_more_words }, box=fn() { relay_more() }, loc="src/sfpages/relay.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/relay.pion@stillfail")
     l.each(fn() {
@@ -242,7 +242,7 @@ fn relay_places(p : view::View, shown : () -> RelayShown) -> Unit {
 /// Why none, why not read (empty, unread) in `parent`, 4 by 8 in.
 fn relay_said(parent : view::View, words : () -> String, style : ui::TextStyle) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { relay_note_box }, loc="src/sfpages/relay.pion@stillfail")
+    sf::style_node(b, fn() { relay_note_box() }, loc="src/sfpages/relay.pion@stillfail")
     sf::words_node(b, words, fn() { style }, loc="src/sfpages/relay.pion@stillfail") |> ignore
   }, loc="src/sfpages/relay.pion@stillfail")
   |> ignore
@@ -253,7 +253,7 @@ fn relay_said(parent : view::View, words : () -> String, style : ui::TextStyle) 
 fn relay_list(parent : view::View, body : (view::View) -> Unit) -> Unit {
   sf::capped_node(parent, fn() { relay_list_most }, fn(c) {
     c.box(fn(b) {
-      sf::style_node(b, fn() { relay_list_box }, loc="src/sfpages/relay.pion@stillfail")
+      sf::style_node(b, fn() { relay_list_box() }, loc="src/sfpages/relay.pion@stillfail")
       body(b)
     }, loc="src/sfpages/relay.pion@stillfail")
     |> ignore
@@ -316,7 +316,7 @@ fn relay_avatar(parent : view::View, src : sfbase::Source, conn : () -> Option[c
     }, relay_mark_size, loc="src/sfpages/relay.pion@stillfail")
   }, loc="src/sfpages/relay.pion@stillfail")
   parent.show(fn() { picture() is Option::None && conn() is Some(_) }, at_once=true, fn(b) {
-    sf::style_node(b, fn() { relay_avatar_box }, loc="src/sfpages/relay.pion@stillfail")
+    sf::style_node(b, fn() { relay_avatar_box() }, loc="src/sfpages/relay.pion@stillfail")
     sf::origin_mark_node(b, fn() { relay_origin(settings::text(conn(), "kind")) }, relay_kind_size, loc="src/sfpages/relay.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/relay.pion@stillfail")
@@ -335,13 +335,13 @@ fn relay_via(parent : view::View, src : sfbase::Source, bot : () -> String, join
     (collections::arr_map(sf::t("web-main.relay.via", args=[("bot", "\u{E000}")]).split("\u{E000}"), fn(w) { w }))
   }
   parent.show(fn() { conn() is Some(_) }, fn(b) {
-    sf::style_node(b, fn() { relay_via_box }, loc="src/sfpages/relay.pion@stillfail")
-    b.box(fn(g) { sf::style_node(g, fn() { relay_grow }, in_row=true, loc="src/sfpages/relay.pion@stillfail") }, loc="src/sfpages/relay.pion@stillfail") |> ignore
+    sf::style_node(b, fn() { relay_via_box() }, loc="src/sfpages/relay.pion@stillfail")
+    b.box(fn(g) { sf::style_node(g, fn() { relay_grow() }, in_row=true, loc="src/sfpages/relay.pion@stillfail") }, loc="src/sfpages/relay.pion@stillfail") |> ignore
     b.show(fn() { split()[0] != "" }, at_once=true, fn(w) {
       sf::words_node(w, fn() { split()[0] }, fn() { relay_via_words }, loc="src/sfpages/relay.pion@stillfail") |> ignore
     }, loc="src/sfpages/relay.pion@stillfail")
     b.box(fn(v) {
-      sf::style_node(v, fn() { relay_via_bot }, loc="src/sfpages/relay.pion@stillfail")
+      sf::style_node(v, fn() { relay_via_bot() }, loc="src/sfpages/relay.pion@stillfail")
       relay_avatar(v, src, conn)
       sf::words_node(v, fn() { settings::text(conn(), "name") }, fn() { relay_via_name }, loc="src/sfpages/relay.pion@stillfail") |> ignore
     }, loc="src/sfpages/relay.pion@stillfail")
@@ -357,7 +357,7 @@ fn relay_via(parent : view::View, src : sfbase::Source, bot : () -> String, join
     b.show(change, at_once=true, fn(w) {
       w.row(.Is(true), loc="src/sfpages/relay.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/relay.pion@stillfail") |> ignore
       sf::words_node(w, fn() { " · " }, fn() { relay_via_words }, loc="src/sfpages/relay.pion@stillfail") |> ignore
-      sf::text_action_node(w, fn() { sf::t("web-main.relay.changeBot") }, fn() { sfbase::relaying.choosing.set(true) }, style=fn() { relay_more_words }, box=fn() { relay_via_change }, loc="src/sfpages/relay.pion@stillfail")
+      sf::text_action_node(w, fn() { sf::t("web-main.relay.changeBot") }, fn() { sfbase::relaying.choosing.set(true) }, style=fn() { relay_more_words }, box=fn() { relay_via_change() }, loc="src/sfpages/relay.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/relay.pion@stillfail")
   }, loc="src/sfpages/relay.pion@stillfail")
@@ -371,9 +371,9 @@ fn relay_via(parent : view::View, src : sfbase::Source, bot : () -> String, join
 fn relay_bot_choice(parent : view::View, src : sfbase::Source, shown : () -> RelayShown) -> Unit {
   let via = fn() { settings::field(shown().view, "via") }
   parent.box(fn(b) {
-    sf::style_node(b, fn() { relay_bots_box }, loc="src/sfpages/relay.pion@stillfail")
+    sf::style_node(b, fn() { relay_bots_box() }, loc="src/sfpages/relay.pion@stillfail")
     b.box(fn(h) {
-      sf::style_node(h, fn() { relay_group_head_box }, loc="src/sfpages/relay.pion@stillfail")
+      sf::style_node(h, fn() { relay_group_head_box() }, loc="src/sfpages/relay.pion@stillfail")
       sf::words_node(h, fn() { sf::t("web-main.relay.bots") }, fn() { relay_group_head }, loc="src/sfpages/relay.pion@stillfail") |> ignore
     }, loc="src/sfpages/relay.pion@stillfail")
     |> ignore
@@ -401,7 +401,7 @@ fn relay_bot_choice(parent : view::View, src : sfbase::Source, shown : () -> Rel
               Option::None => ""
             }
             sfbase::copy_out(settings::text(bot(), "invite"), said=sf::t("web-main.relay.inviteCopied", args=[("place", place)]))
-          }, style=fn() { relay_more_words }, box=fn() { relay_via_change }, loc="src/sfpages/relay.pion@stillfail")
+          }, style=fn() { relay_more_words }, box=fn() { relay_via_change() }, loc="src/sfpages/relay.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/relay.pion@stillfail")
       }, loc="src/sfpages/relay.pion@stillfail")
@@ -416,7 +416,7 @@ fn relay_bot_choice(parent : view::View, src : sfbase::Source, shown : () -> Rel
 /// (@sf.offers_node): the one chosen put in for that `@` (its name in place of it and what was typed after it).
 fn relay_note(parent : view::View, src : sfbase::Source) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { relay_note_field }, loc="src/sfpages/relay.pion@stillfail")
+    sf::style_node(b, fn() { relay_note_field() }, loc="src/sfpages/relay.pion@stillfail")
     sf::words_node(b, fn() { sf::t("web-main.relay.note") }, fn() { relay_note_label }, loc="src/sfpages/relay.pion@stillfail") |> ignore
     let f = sf::input_node(b, sfbase::relaying.note, placeholder=sf::t("web-main.relay.notePlaceholder"))
     relay_focused(f, "note")
@@ -492,7 +492,7 @@ fn relay_person(r : view::View, src : sfbase::Source, id : String, people : () -
   }
   let name = fn() { settings::text(p(), "name") }
   r.box(fn(l) {
-    sf::style_node(l, fn() { ref_logo }, loc="src/sfpages/relay.pion@stillfail")
+    sf::style_node(l, fn() { ref_logo() }, loc="src/sfpages/relay.pion@stillfail")
     sf::avatar_node(l, fn() { id }, name, fn() {
       let picture = settings::text(p(), "picture")
       if picture == "" {
@@ -504,7 +504,7 @@ fn relay_person(r : view::View, src : sfbase::Source, id : String, people : () -
   }, loc="src/sfpages/relay.pion@stillfail")
   |> ignore
   r.box(fn(c) {
-    sf::style_node(c, fn() { ref_title_cell }, in_row=true, loc="src/sfpages/relay.pion@stillfail")
+    sf::style_node(c, fn() { ref_title_cell() }, in_row=true, loc="src/sfpages/relay.pion@stillfail")
     sf::words_node(c, name, fn() { ref_title }, loc="src/sfpages/relay.pion@stillfail") |> ignore
   }, loc="src/sfpages/relay.pion@stillfail")
   |> ignore

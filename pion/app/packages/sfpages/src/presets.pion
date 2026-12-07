@@ -148,7 +148,7 @@ fn preset_picker_mark_node(parent : view::View, dir_name : () -> String, dir_rep
 /// first line, given the node it stands in to open beside.
 fn preset_picker_row_node(parent : view::View, name : () -> String, summary : () -> String, dir_name : () -> String, dir_repo : () -> String, maker_id : () -> String, runtime : () -> String, chosen : () -> Bool, highlighted : () -> Bool, press : () -> Unit, action? : (String, () -> String, (view::View) -> Unit), on_btn? : (view::View) -> Unit) -> Unit {
   parent.box(fn(line) {
-    sf::style_node(line, fn() { preset_picker_line }, loc="src/sfpages/presets.pion@stillfail")
+    sf::style_node(line, fn() { preset_picker_line() }, loc="src/sfpages/presets.pion@stillfail")
     line.box(fn(btn) {
       match on_btn {
         Some(f) => f(btn)
@@ -157,9 +157,9 @@ fn preset_picker_row_node(parent : view::View, name : () -> String, summary : ()
       let split_corner = if sf::in_small_panel_node(btn) { sf::row_corner } else { sf::quiet_row_corner }
       sf::style_node(btn, fn() {
         let base = if action is Some(_) {
-          preset_picker_main_split
+          preset_picker_main_split()
         } else {
-          preset_picker_main.then(sf::panel_row_in_node(btn))
+          preset_picker_main().then(sf::panel_row_in_node(btn))
         }
         base.then(ui::style(min_h=.Fixed(sf::theme().items.least)))
       }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
@@ -173,7 +173,7 @@ fn preset_picker_row_node(parent : view::View, name : () -> String, summary : ()
       btn.box(fn(col) {
         col.grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/presets.pion@stillfail") |> ignore
         col.box(fn(top) {
-          sf::style_node(top, fn() { preset_picker_title_row }, loc="src/sfpages/presets.pion@stillfail")
+          sf::style_node(top, fn() { preset_picker_title_row() }, loc="src/sfpages/presets.pion@stillfail")
           sf::words_node(top, name, fn() { if chosen() { preset_picker_name_chosen } else { preset_picker_name } }, loc="src/sfpages/presets.pion@stillfail")
           .grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail")
           .basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail")
@@ -375,7 +375,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
           sf::panel_head_node(h_slot, fn() { sf::t("web-main.preset.label") }, loc="src/sfpages/presets.pion@stillfail") |> ignore
         } else {
           h_slot.box(fn(h) {
-            sf::style_node(h, fn() { preset_panel_head_row }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
+            sf::style_node(h, fn() { preset_panel_head_row() }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
             sf::words_node(h, fn() { sf::t("web-main.preset.label") }, fn() { preset_panel_head_title }, loc="src/sfpages/presets.pion@stillfail")
             .grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail")
             .basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail")
@@ -388,7 +388,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
               preset_pick(src, w, "", "")()
               close()
             }, fn(btn) {
-              sf::style_node(btn, fn() { preset_panel_clear_btn }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
+              sf::style_node(btn, fn() { preset_panel_clear_btn() }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
               btn.shrink(.Is(0.0), loc="src/sfpages/presets.pion@stillfail") |> ignore
               sf::hover_ground_node(btn)
               sf::words_node(btn, fn() { sf::t("web-main.preset.none") }, fn() { preset_panel_clear_words }, loc="src/sfpages/presets.pion@stillfail") |> ignore
@@ -400,7 +400,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
       }, loc="src/sfpages/presets.pion@stillfail")
     }
     body.show(show_search, fn(sb) {
-      sf::style_node(sb, fn() { preset_panel_search_wrap.then(sf::panel_field_in_node(sb)) }, loc="src/sfpages/presets.pion@stillfail")
+      sf::style_node(sb, fn() { preset_panel_search_wrap().then(sf::panel_field_in_node(sb)) }, loc="src/sfpages/presets.pion@stillfail")
       sf::panel_search_input_node(sb, query_field, fn() { sf::t("web-main.preset.searchPresets") }, edited=fn(_) { search_at.set(0) }, submitted=fn(_) { on_enter() }, step=fn(d) {
         on_step(d)
         true
@@ -408,7 +408,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
       |> ignore
     }, loc="src/sfpages/presets.pion@stillfail")
     body.show(is_empty_all, fn(e) {
-      sf::style_node(e, fn() { preset_empty_box }, loc="src/sfpages/presets.pion@stillfail")
+      sf::style_node(e, fn() { preset_empty_box() }, loc="src/sfpages/presets.pion@stillfail")
       sf::words_node(e, fn() { sf::t("web-main.preset.empty") }, fn() { preset_empty_title }, loc="src/sfpages/presets.pion@stillfail") |> ignore
       sf::words_node(e, fn() { sf::t("web-main.preset.emptyHint") }, fn() { preset_empty_hint }, loc="src/sfpages/presets.pion@stillfail") |> ignore
     }, loc="src/sfpages/presets.pion@stillfail")
@@ -598,7 +598,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
         }
       }, loc="src/sfpages/presets.pion@stillfail")
       list.show(at_once=true, fn() { !is_empty_all() && searching() && rows().is_empty() }, fn(eb) {
-        sf::style_node(eb, fn() { preset_empty_box }, loc="src/sfpages/presets.pion@stillfail")
+        sf::style_node(eb, fn() { preset_empty_box() }, loc="src/sfpages/presets.pion@stillfail")
         sf::words_node(eb, fn() { sf::t("web-main.preset.noMatch") }, fn() { preset_empty_hint }, loc="src/sfpages/presets.pion@stillfail") |> ignore
       }, loc="src/sfpages/presets.pion@stillfail")
     }, loc="src/sfpages/presets.pion@stillfail")
@@ -606,13 +606,13 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
   }, from=from.anchor(), side=choice_side(from), w=340.0, foot=fn(f, close) {
     foot_ref.v = Some(f)
     f.box(fn(row) {
-      sf::style_node(row, fn() { preset_panel_foot_row }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
+      sf::style_node(row, fn() { preset_panel_foot_row() }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
       row.wraps(.Is(Some(6.0)), loc="src/sfpages/presets.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
       let new_btn = sf::action_box_node(row, fn() { sf::t("web-main.preset.newRow") }, fn(_) {
         close()
         preset_dialog(src, w, address, "", signals::untracked(stations))
       }, fn(btn) {
-        sf::style_node(btn, fn() { preset_foot_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
+        sf::style_node(btn, fn() { preset_foot_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
         btn.shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").max_width(.Is(Option::None), within=true, loc="src/sfpages/presets.pion@stillfail") |> ignore
         sf::hover_ground_node(btn)
         sf::icon_node(btn, "plus", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore
@@ -633,7 +633,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
           preset_others_open(src, w, cur_v, from, in_panel=true)
         }
       }, fn(btn) {
-        sf::style_node(btn, fn() { preset_foot_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
+        sf::style_node(btn, fn() { preset_foot_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
         btn.shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").max_width(.Is(Option::None), within=true, loc="src/sfpages/presets.pion@stillfail") |> ignore
         sf::hover_ground_node(btn)
         sf::icon_node(btn, "users", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore
@@ -734,7 +734,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
     }, loc="src/sfpages/presets.pion@stillfail")
   } else {
     b.show(has_search, fn(sb) {
-      sf::style_node(sb, fn() { preset_panel_search_wrap }, loc="src/sfpages/presets.pion@stillfail")
+      sf::style_node(sb, fn() { preset_panel_search_wrap() }, loc="src/sfpages/presets.pion@stillfail")
       sf::panel_search_input_node(sb, query_field, fn() { sf::t("web-main.preset.searchPresets") }, edited=fn(_) { search_at.set(0) }, submitted=fn(_) { on_enter() }, step=fn(d) {
         on_step(d)
         true
@@ -748,7 +748,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
       _ => false
     }
   }, fn(eb) {
-    sf::style_node(eb, fn() { preset_empty_box }, loc="src/sfpages/presets.pion@stillfail")
+    sf::style_node(eb, fn() { preset_empty_box() }, loc="src/sfpages/presets.pion@stillfail")
     sf::words_node(eb, fn() {
       match cur_said() {
         Option::Some(pos) if (match pos.error { Some(e) => true, _ => false }) => match pos.error { Some(e) => sfbase::error_words(e), _ => panic("unreachable") }
@@ -763,7 +763,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
       _ => false
     }
   }, fn(eb) {
-    sf::style_node(eb, fn() { preset_empty_box }, loc="src/sfpages/presets.pion@stillfail")
+    sf::style_node(eb, fn() { preset_empty_box() }, loc="src/sfpages/presets.pion@stillfail")
     sf::words_node(eb, fn() { sf::t("web-main.preset.othersNone") }, fn() { preset_empty_hint }, loc="src/sfpages/presets.pion@stillfail") |> ignore
   }, loc="src/sfpages/presets.pion@stillfail")
   b.show(fn() {
@@ -827,7 +827,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
         }))
       }, loc="src/sfpages/presets.pion@stillfail")
       list.show(at_once=true, fn() { searching() && matched_rows().is_empty() }, fn(eb) {
-        sf::style_node(eb, fn() { preset_empty_box }, loc="src/sfpages/presets.pion@stillfail")
+        sf::style_node(eb, fn() { preset_empty_box() }, loc="src/sfpages/presets.pion@stillfail")
         sf::words_node(eb, fn() { sf::t("web-main.preset.noMatch") }, fn() { preset_empty_hint }, loc="src/sfpages/presets.pion@stillfail") |> ignore
       }, loc="src/sfpages/presets.pion@stillfail")
     }, loc="src/sfpages/presets.pion@stillfail")
@@ -1200,7 +1200,7 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
     v.at_moment(v.cause_at() + ui::move_most_ms, fn() { preset_then(src, address, stations, e, close) }, loc="src/sfpages/presets.pion@stillfail") |> ignore
   })
   v.box(fn(col) {
-    sf::style_node(col, fn() { preset_form }, loc="src/sfpages/presets.pion@stillfail")
+    sf::style_node(col, fn() { preset_form() }, loc="src/sfpages/presets.pion@stillfail")
     let step1_locked = fn() { id == "" && e.created_id.get() != "" }
     sf::field_node(col, fn() { sf::t("web-main.preset.name") }, fn(b) {
       let f = sf::input_node(b, e.name, placeholder=sf::t("web-main.preset.namePlaceholder"), disabled=step1_locked)
@@ -1236,7 +1236,7 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
           }
         }
         slot.box(fn(bar) {
-          sf::style_node(bar, fn() { preset_simple_capsules }, loc="src/sfpages/presets.pion@stillfail")
+          sf::style_node(bar, fn() { preset_simple_capsules() }, loc="src/sfpages/presets.pion@stillfail")
           bar.wraps(.Is(Some(8.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
           preset_capsule_pill(bar, fn(l) {
             sf::icon_node(l, "folder", 15.0, .By(fn() { if has_proj() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/presets.pion@stillfail")
@@ -1529,7 +1529,7 @@ fn preset_row(v : view::View, lead : (view::View) -> Unit, title : () -> String,
   let opens = match opens { Some(x) => x, None => false }
 
   let look = fn(r : view::View) {
-    sf::style_node(r, fn() { preset_row_at.then(sf::panel_row_in_node(r)) }, loc="src/sfpages/presets.pion@stillfail")
+    sf::style_node(r, fn() { preset_row_at().then(sf::panel_row_in_node(r)) }, loc="src/sfpages/presets.pion@stillfail")
     if press is Some(_) {
       sf::hover_ground_node(r)
       if opens {
@@ -1838,14 +1838,14 @@ fn open_station_dir_picker(src : sfbase::Source, ws : String, on_pick : (String,
       out
     }
     v.box(fn(fb) {
-      sf::style_node(fb, fn() { preset_search_at.then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/presets.pion@stillfail")
+      sf::style_node(fb, fn() { preset_search_at().then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/presets.pion@stillfail")
       sf::input_node(fb, q_field, placeholder=sf::t("web-main.preset.search"), small=true, lead=fn(l) { sf::icon_node(l, "search", preset_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore })
       |> sf::panel_search_at_hand_node
     }, loc="src/sfpages/presets.pion@stillfail")
     |> ignore
     sf::panel_list_node(v, keys, fills=true, fn(r, k) {
       if k == "z" {
-        r.box(fn(z) { sf::style_node(z, fn() { preset_list_end }, loc="src/sfpages/presets.pion@stillfail") }, loc="src/sfpages/presets.pion@stillfail") |> ignore
+        r.box(fn(z) { sf::style_node(z, fn() { preset_list_end() }, loc="src/sfpages/presets.pion@stillfail") }, loc="src/sfpages/presets.pion@stillfail") |> ignore
       } else if k == "a\nbrowse" {
         preset_action_row(r, "folder", fn() { sf::t("web-main.preset.browse") }, browse)
       } else if k.starts_with("h\n") {
@@ -1937,7 +1937,7 @@ fn preset_add_node(v : view::View, src : sfbase::Source, address : String, stati
     preset_clone_open(src, address, stations, e)
   }
   v.box(fn(fb) {
-    sf::style_node(fb, fn() { preset_search_at.then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/presets.pion@stillfail")
+    sf::style_node(fb, fn() { preset_search_at().then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/presets.pion@stillfail")
     sf::input_node(fb, e.q, placeholder=sf::t("web-main.preset.search"), small=true, lead=fn(l) { sf::icon_node(l, "search", preset_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore })
     // (a search over what the panel lists: the keys as it opens with keys and a mouse, never an input method raised
     // over the folders)
@@ -1946,7 +1946,7 @@ fn preset_add_node(v : view::View, src : sfbase::Source, address : String, stati
   |> ignore
   sf::panel_list_node(v, fn() { preset_add_keys(src, address, stations, e) }, fills=true, fn(r, k) {
     if k == "z" {
-      r.box(fn(z) { sf::style_node(z, fn() { preset_list_end }, loc="src/sfpages/presets.pion@stillfail") }, loc="src/sfpages/presets.pion@stillfail") |> ignore
+      r.box(fn(z) { sf::style_node(z, fn() { preset_list_end() }, loc="src/sfpages/presets.pion@stillfail") }, loc="src/sfpages/presets.pion@stillfail") |> ignore
     } else if k == "a\nbrowse" {
       preset_action_row(r, "folder", fn() { sf::t("web-main.preset.browse") }, fn() { browse(Option::None) })
     } else if k == "a\nclone" {
@@ -2056,7 +2056,7 @@ fn preset_clone_open(src : sfbase::Source, address : String, stations : Array[co
   }
   sf::panel_nodes(sf::t("web-main.preset.cloneTitle"), fn(v, _) {
     v.box(fn(col) {
-      sf::style_node(col, fn() { preset_form }, loc="src/sfpages/presets.pion@stillfail")
+      sf::style_node(col, fn() { preset_form() }, loc="src/sfpages/presets.pion@stillfail")
       sf::field_node(col, fn() { sf::t("web-main.preset.cloneUrl") }, error=fn() { e.clone_error.get() }, fn(b) {
         let f = sf::input_node(b, e.url, placeholder=sf::t("web-main.preset.clonePlaceholder"), submitted=fn(_) { go() })
         sf::panel_opens_in_node(f)
@@ -2400,7 +2400,7 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
   }
   sf::field_node(col, fn() { sf::t("web-main.preset.runtimeSection") }, fn(b) {
     b.box(fn(bar) {
-      sf::style_node(bar, fn() { preset_simple_capsules }, loc="src/sfpages/presets.pion@stillfail")
+      sf::style_node(bar, fn() { preset_simple_capsules() }, loc="src/sfpages/presets.pion@stillfail")
       bar.wraps(.Is(Some(8.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
       preset_capsule_pill(bar, fn(l) {
         l.pick(fn() {

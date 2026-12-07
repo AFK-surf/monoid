@@ -101,7 +101,7 @@ fn screen_minimap_node(parent : view::View, pg : ScreenPage, row~ : Bool, under~
   let shown = shown.unwrap_or(fn() { true })
   parent.show(at_once=true, fn() { shown() && minimap_shown(parent, pg) }, fn(place) {
     if !row {
-      sf::style_node(place, fn() { if lifted { minimap_end_lifted } else { minimap_end } }, loc="src/sfpages/screen_minimap.pion:end")
+      sf::style_node(place, fn() { if lifted { minimap_end_lifted() } else { minimap_end() } }, loc="src/sfpages/screen_minimap.pion:end")
     }
     minimap_reaches(place, pg.u, under)
     minimap_node(place, pg)
@@ -114,7 +114,7 @@ fn screen_minimap_node(parent : view::View, pg : ScreenPage, row~ : Bool, under~
 /// the row where it is whether the map shows or not; `sides`: clear of what the system has at the sides.
 fn screen_minimap_corner_node(o : view::View, pg : ScreenPage, sides~ : Bool, beside~ : () -> Bool) -> Unit {
   o.box(fn(corner) {
-    sf::style_node(corner, fn() { if sides { minimap_corner.then(sf::sides_clear(ui::Space::S2.px())) } else { minimap_corner } }, loc="src/sfpages/screen_minimap.pion:corner")
+    sf::style_node(corner, fn() { if sides { minimap_corner().then(sf::sides_clear(ui::Space::S2.px())) } else { minimap_corner() } }, loc="src/sfpages/screen_minimap.pion:corner")
     corner.over(.Is(true), loc="src/sfpages/screen_minimap.pion:corner-over") |> ignore
     screen_minimap_node(corner, pg, row=true, under=ui::Space::S2.px(), shown=beside)
   }, loc="src/sfpages/screen_minimap.pion:corner-box")
@@ -164,7 +164,7 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   parent.box(fn(m) {
-    sf::style_node(m, fn() { minimap_box }, loc="src/sfpages/screen_minimap.pion:box")
+    sf::style_node(m, fn() { minimap_box() }, loc="src/sfpages/screen_minimap.pion:box")
     sf::glass_capsule_node(m, radius=Some(minimap_radius), sharing=false, panel=true) |> ignore
     // (read out with how much of the picture is in sight, across and down)
     m.says(.By(fn() {
@@ -203,7 +203,7 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
     })
     |> ignore
     m.box(fn(pic) {
-      sf::style_node(pic, fn() { minimap_pic }, loc="src/sfpages/screen_minimap.pion:pic")
+      sf::style_node(pic, fn() { minimap_pic() }, loc="src/sfpages/screen_minimap.pion:pic")
       pic
       .radius(.Is(minimap_pic_radius), loc="src/sfpages/screen_minimap.pion:pic-radius")
       .width(.By(fn() { Some(map_w.shown_on(pic) + 2.0 * minimap_inset) }), loc="src/sfpages/screen_minimap.pion:pic-w")

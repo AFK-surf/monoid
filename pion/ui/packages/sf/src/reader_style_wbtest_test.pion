@@ -147,27 +147,27 @@ test "reader desk controls: 1.0x keeps exact heights; 2.0x grows with zero fixed
     root.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/reader_style_wbtest.mbt:144:7-144:49@ui").gap(.Is(8.0), loc="src/controls/reader_style_wbtest.mbt:144:7-144:62@ui") |> ignore
     root.box(fn(b) {
       found_v = Some(b)
-      style_node(b, fn() { desk_found_box }, loc="src/controls/reader_style_wbtest.mbt:147:9-147:47@ui")
+      style_node(b, fn() { desk_found_box() }, loc="src/controls/reader_style_wbtest.mbt:147:9-147:47@ui")
       words_node(b, fn() { "1 / 12" }, fn() { desk_found_words }, loc="src/controls/reader_style_wbtest.mbt:148:9-148:68@ui") |> ignore
     }, loc="src/controls/reader_style_wbtest.mbt:145:7-149:9@ui")
     |> ignore
     root.box(fn(b) {
       field_v = Some(b)
-      style_node(b, fn() { desk_find_field }, loc="src/controls/reader_style_wbtest.mbt:153:9-153:48@ui")
+      style_node(b, fn() { desk_find_field() }, loc="src/controls/reader_style_wbtest.mbt:153:9-153:48@ui")
       words_node(b, fn() { "查找正文" }, fn() { ui::text_style(size=.Ui, wrap=false) }, loc="src/controls/reader_style_wbtest.mbt:154:9-154:85@ui") |> ignore
     }, loc="src/controls/reader_style_wbtest.mbt:151:7-155:9@ui")
     |> ignore
     root.box(fn(b) {
       swatch_v = Some(b)
-      style_node(b, fn() { desk_swatch_off }, loc="src/controls/reader_style_wbtest.mbt:159:9-159:48@ui")
+      style_node(b, fn() { desk_swatch_off() }, loc="src/controls/reader_style_wbtest.mbt:159:9-159:48@ui")
       words_node(b, fn() { "文" }, fn() { desk_swatch_glyph }, loc="src/controls/reader_style_wbtest.mbt:160:9-160:64@ui") |> ignore
     }, loc="src/controls/reader_style_wbtest.mbt:157:7-161:9@ui")
     |> ignore
     root.box(fn(b) {
       size_row_v = Some(b)
-      style_node(b, fn() { desk_size_row }, loc="src/controls/reader_style_wbtest.mbt:165:9-165:46@ui")
+      style_node(b, fn() { desk_size_row() }, loc="src/controls/reader_style_wbtest.mbt:165:9-165:46@ui")
       b.box(fn(k) {
-        style_node(k, fn() { desk_size_key_box }, loc="src/controls/reader_style_wbtest.mbt:167:11-167:52@ui")
+        style_node(k, fn() { desk_size_key_box() }, loc="src/controls/reader_style_wbtest.mbt:167:11-167:52@ui")
         words_node(k, fn() { "A−" }, fn() { desk_size_key_words }, loc="src/controls/reader_style_wbtest.mbt:168:11-168:69@ui") |> ignore
       }, loc="src/controls/reader_style_wbtest.mbt:166:9-169:11@ui")
       |> ignore

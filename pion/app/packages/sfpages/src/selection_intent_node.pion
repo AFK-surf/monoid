@@ -27,16 +27,16 @@ enum IntentViewKind {
 fn selection_intent_body(v : view::View, src : sfbase::Source, here : MessageNodeHere, origin : sfbase::Message, close : () -> Unit) -> Unit {
   let s = sfbase::selection_intent
   // (its words text_in in from where the panel's grounds stand, as a small panel's words are)
-  let column = intent_column.then(ui::style(px=sf::room_of(sf::text_in)))
+  let column = intent_column().then(ui::style(px=sf::room_of(sf::text_in)))
   // (its head: 戳一下, and at its end what can be done with the answer as quiet keys, as a pinned answer's head has)
   v.box(fn(head) {
     // (its last key in the popover's top right corner, concentric with it: as far in from its top and its right as the
     // popover's corner is round past the key's, less the panel's padding it already stands in)
     sf::style_node(head, fn() {
-      intent_head.then(ui::style(pl=sf::room_of(sf::text_in), pt=sf::room_of(intent_key_in), pr=sf::room_of(intent_key_in)))
+      intent_head().then(ui::style(pl=sf::room_of(sf::text_in), pt=sf::room_of(intent_key_in), pr=sf::room_of(intent_key_in)))
     }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     head.box(fn(t) {
-      sf::style_node(t, fn() { intent_pin_title_wrap }, in_row=true, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::style_node(t, fn() { intent_pin_title_wrap() }, in_row=true, loc="src/sfpages/selection_intent_node.pion@stillfail")
       sf::words_node(t, fn() { sf::t("web-main.chat.inferIntent.title") }, fn() { intent_title_words }, loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     |> ignore
@@ -56,7 +56,7 @@ fn selection_intent_body(v : view::View, src : sfbase::Source, here : MessageNod
     match kind {
       .Loading =>
       area.box(fn(row) {
-        sf::style_node(row, fn() { intent_loading_row }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+        sf::style_node(row, fn() { intent_loading_row() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         sf::spinner_node(row, size=14.0, loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
         sf::words_node(row, fn() { sf::t("web-main.chat.inferIntent.loading") }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         |> ignore
@@ -64,7 +64,7 @@ fn selection_intent_body(v : view::View, src : sfbase::Source, here : MessageNod
       |> ignore
       IntentViewKind::Failed =>
       area.box(fn(said) {
-        sf::style_node(said, fn() { intent_failed_column }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+        sf::style_node(said, fn() { intent_failed_column() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         sf::words_node(said, fn() {
           sf::t(if intent_outdated() {
             "web-main.chat.inferIntent.outdated"
@@ -131,9 +131,9 @@ fn selection_intent_keys(head : view::View, src : sfbase::Source, origin : sfbas
 fn pinned_intents_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, draft : String) -> Unit {
   v.show(fn() { sfbase::selection_intent_feature.get() && sfbase::pinned_intents_for(draft).length() > 0 }, at_once=true, fn(layer) {
     layer.over(.Is(true), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
-    sf::style_node(layer, fn() { intent_pins_layer }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+    sf::style_node(layer, fn() { intent_pins_layer() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     layer.pick(fn() { sfbase::pinned_intents_for(draft) }, fn(stack, list) {
-      sf::style_node(stack, fn() { intent_pins_stack }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::style_node(stack, fn() { intent_pins_stack() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       for p in list {
         pinned_intent_card(stack, src, here, p)
       }
@@ -145,17 +145,17 @@ fn pinned_intents_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 fn pinned_intent_card(parent : view::View, src : sfbase::Source, here : MessageNodeHere, p : sfbase::PinnedIntent) -> Unit {
   let id = p.id
   parent.box(fn(card) {
-    sf::style_node(card, fn() { intent_pin_card }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+    sf::style_node(card, fn() { intent_pin_card() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     intent_card_surface(card)
     // (its head's last key in its top right corner, concentric with the card's: as far in from the top and the right
     // as the card's corner is round past the key's)
     let corner_in = sf::card_corner - intent_pin_btn / 2.0
     card.padding(.Is((intent_pin_side_in, corner_in, corner_in, intent_pin_side_in)), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
     card.box(fn(head) {
-      sf::style_node(head, fn() { intent_pin_head }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::style_node(head, fn() { intent_pin_head() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       sf::icon_node(head, "pin", intent_pin_icon, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
       head.box(fn(t) {
-        sf::style_node(t, fn() { intent_pin_title_wrap }, in_row=true, loc="src/sfpages/selection_intent_node.pion@stillfail")
+        sf::style_node(t, fn() { intent_pin_title_wrap() }, in_row=true, loc="src/sfpages/selection_intent_node.pion@stillfail")
         if p.collapsed {
           intent_reply_node(t, src, here, fn() { p.origin }, fn() { p.reply }, preview=true)
         }
@@ -328,7 +328,7 @@ fn intent_notes_node(p : view::View, src : sfbase::Source, here : MessageNodeHer
   let notes = fn() { collections::arr_filter(sfbase::intent_notes_on(draft, row()), fn(n) { n.anchor.0 == slice() }) }
   p.show(fn() { !notes().is_empty() }, at_once=true, fn(o) {
     o.over_at(.By(fn() { (Option::None, Some(top()), Some(intent_note_edge), Option::None) }), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
-    sf::style_node(o, fn() { intent_notes_column }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+    sf::style_node(o, fn() { intent_notes_column() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     guard p.lent(intent_note_margin) is Some((margin, clear)) else { return }
     o.each(notes, fn(n) { n.id }, fn(cell, n) {
       let anchor = n.untracked().anchor
@@ -358,15 +358,15 @@ fn intent_note_card(parent : view::View, src : sfbase::Source, here : MessageNod
       }
     })
     |> ignore
-    sf::style_node(card, fn() { intent_note_card_style }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+    sf::style_node(card, fn() { intent_note_card_style() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     intent_card_surface(card)
     let corner_in = sf::card_corner - intent_pin_btn / 2.0
     card.padding(.Is((intent_pin_side_in, corner_in, corner_in, intent_pin_side_in)), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
     card.box(fn(head) {
-      sf::style_node(head, fn() { intent_pin_head }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::style_node(head, fn() { intent_pin_head() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       sf::icon_node(head, "poke", intent_pin_icon, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
       head.box(fn(t) {
-        sf::style_node(t, fn() { intent_pin_title_wrap }, in_row=true, loc="src/sfpages/selection_intent_node.pion@stillfail")
+        sf::style_node(t, fn() { intent_pin_title_wrap() }, in_row=true, loc="src/sfpages/selection_intent_node.pion@stillfail")
         sf::words_node(t, fn() { sf::t("web-main.chat.inferIntent.title") }, fn() { intent_title_words }, loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
@@ -392,11 +392,11 @@ fn intent_note_card(parent : view::View, src : sfbase::Source, here : MessageNod
         IntentViewKind::Ready
       }
     }, fn(area, kind) {
-      sf::style_node(area, fn() { intent_note_body }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::style_node(area, fn() { intent_note_body() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       match kind {
         .Loading =>
         area.box(fn(row) {
-          sf::style_node(row, fn() { intent_loading_row }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+          sf::style_node(row, fn() { intent_loading_row() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
           sf::spinner_node(row, size=14.0, loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
           sf::words_node(row, fn() { sf::t("web-main.chat.inferIntent.loading") }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.pion@stillfail")
           |> ignore

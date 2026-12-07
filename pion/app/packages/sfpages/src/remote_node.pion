@@ -756,7 +756,7 @@ fn remote_row_node(parent : view::View, src : sfbase::Source, ws : () -> String,
 fn remote_empty_node(v : view::View, at : sf::ListAt) -> Unit {
   if at == .Whole {
     v.box(fn(b) {
-      sf::style_node(b, fn() { empty_first }, loc="src/sfpages/remote_node.pion@stillfail")
+      sf::style_node(b, fn() { empty_first() }, loc="src/sfpages/remote_node.pion@stillfail")
       sf::drawable_node(b, if sf::theme().dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
       sf::words_node(b, fn() { sf::t("web-pages.remote.noStations") }, fn() { empty_title }, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
       sf::note_link_node(b, fn() { sf::t("web-main.sidebar.noStation.before") }, fn() { sf::t("web-main.sidebar.noStation.link") }, fn() {
@@ -766,7 +766,7 @@ fn remote_empty_node(v : view::View, at : sf::ListAt) -> Unit {
     |> ignore
   } else {
     v.box(fn(b) {
-      sf::style_node(b, fn() { said_box }, loc="src/sfpages/remote_node.pion@stillfail")
+      sf::style_node(b, fn() { said_box() }, loc="src/sfpages/remote_node.pion@stillfail")
       sf::note_link_node(b, fn() { sf::t("web-main.sidebar.noStation.before") }, fn() { sf::t("web-main.sidebar.noStation.link") }, fn() {
         sfbase::open_page(.Place("stations"))
       }, loc="src/sfpages/remote_node.pion@stillfail")
@@ -1163,7 +1163,7 @@ pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> St
         !remote_online_stations(src, ws()).is_empty() &&
         collections::arr_any(remote_rows_of(lines.get()), fn(r) { remote_row_confirmed(src, r) && remote_tab_in_window(remote_row_tab(r)) })
       }, fn(e) {
-        sf::style_node(e, fn() { empty_first }, loc="src/sfpages/remote_node.pion@stillfail")
+        sf::style_node(e, fn() { empty_first() }, loc="src/sfpages/remote_node.pion@stillfail")
         sf::icon_node(e, "external", 24.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
         sf::words_node(e, fn() { sf::t("web-pages.screen.windowOpen") }, fn() { said_words }, loc="src/sfpages/remote_node.pion@stillfail")
         .words_centered(.Is(true), loc="src/sfpages/remote_node.pion@stillfail")

@@ -60,7 +60,7 @@ fn permission_row_node(parent : view::View, icon : String, name : () -> String, 
     k.box(fn(r) {
       sf::style_node(r, fn() { sf::card_row }, loc="src/sfpages/permissions.pion@stillfail")
       r.box(fn(m) {
-        sf::style_node(m, fn() { permission_icon }, in_row=true, loc="src/sfpages/permissions.pion@stillfail")
+        sf::style_node(m, fn() { permission_icon() }, in_row=true, loc="src/sfpages/permissions.pion@stillfail")
         sf::icon_node(m, icon, permission_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/permissions.pion@stillfail") |> ignore
       }, loc="src/sfpages/permissions.pion@stillfail")
       |> ignore
@@ -71,7 +71,7 @@ fn permission_row_node(parent : view::View, icon : String, name : () -> String, 
       }, loc="src/sfpages/permissions.pion@stillfail")
       |> ignore
       r.box(fn(st) {
-        sf::style_node(st, fn() { permission_state }, in_row=true, loc="src/sfpages/permissions.pion@stillfail")
+        sf::style_node(st, fn() { permission_state() }, in_row=true, loc="src/sfpages/permissions.pion@stillfail")
         st.show(fn() { state() == "granted" }, fn(c) {
           sf::icon_node(c, "check", permission_check, .By(fn() { sf::theme().p.green_ink }), loc="src/sfpages/permissions.pion@stillfail") |> ignore
         }, loc="src/sfpages/permissions.pion@stillfail")
