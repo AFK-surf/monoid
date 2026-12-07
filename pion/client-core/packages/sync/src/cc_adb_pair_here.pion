@@ -51,7 +51,10 @@ fn ClientCore::adb_pair_here_k(self : ClientCore, typed : String, k : (Result[ba
       }
       Ok(_) => {
         let paired = fn() -> Unit {
-          self.adb_renew_offers()
+          // (every station lent to offered again, every account's: `#pairHere`'s `lends`)
+          for c in self.adb_all_cores() {
+            c.adb_renew_offers()
+          }
           k(Ok(base_codec::json_obj([("message", base_codec::json_str(i18n::tr(self.lang, "core-misc.adb.paired")))])))
         }
         match proto_int(ports, "connect") {
