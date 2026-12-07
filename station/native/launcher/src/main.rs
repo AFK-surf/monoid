@@ -970,12 +970,12 @@ pub(crate) mod tests {
         let dir = temp_dir("timeout-cooldown");
         let data = dir.join("data");
         std::fs::write(dir.join("station/main.js"), "").unwrap();
-        let flag = dir.join("already-slept");
+        let flag = dir.join("ready-to-pass");
         let bin = dir.join("candidate");
-        // First invocation sleeps past the 50ms probe timeout; second succeeds immediately.
+        // Sleeps until the test creates `flag` (avoiding any race between `/bin/sh` creating a
+        // sentinel file and the short probe timeout killing it under load).
         let script = format!(
-            "#!/bin/sh\nif [ ! -f '{}' ]; then\n  : > '{}'\n  sleep 1\nfi\necho 'stillfail-station-pion 0.1.0 roles:whole commands:channel'\n",
-            flag.display(),
+            "#!/bin/sh\nif [ ! -f '{}' ]; then\n  sleep 10\nfi\necho 'stillfail-station-pion 0.1.0 roles:whole commands:channel'\n",
             flag.display()
         );
         write_test_executable(&bin, &script, true);
@@ -988,14 +988,15 @@ pub(crate) mod tests {
             Some(OsStr::new("pion")),
             Some(bin.as_os_str()),
             true,
-            Duration::from_millis(50),
+            Duration::from_millis(100),
             PROBE_TIMEOUT_COOLDOWN,
             t0,
         )
         .unwrap_err();
         assert!(err.contains("timed out"), "unexpected err: {err}");
 
-        // Still within cooldown -> cached timeout error returned without re-running binary.
+        // Still within cooldown -> cached timeout error returned without re-running binary
+        // (even though `flag` is not yet created, this returns immediately from cache).
         let still_cooled = station_of_with_now(
             &dir,
             &data,
@@ -1003,15 +1004,17 @@ pub(crate) mod tests {
             Some(OsStr::new("pion")),
             Some(bin.as_os_str()),
             true,
-            Duration::from_secs(2),
+            Duration::from_secs(5),
             PROBE_TIMEOUT_COOLDOWN,
             t0 + Duration::from_secs(5),
         )
         .unwrap_err();
         assert!(still_cooled.contains("timed out"), "unexpected err during cooldown: {still_cooled}");
 
-        // Advance virtual `now` past PROBE_TIMEOUT_COOLDOWN (zero std::thread::sleep!) -> re-probes and succeeds,
+        // Deterministically flip the stub to fast-path before advancing virtual `now` past
+        // PROBE_TIMEOUT_COOLDOWN (zero std::thread::sleep!) -> re-probes and succeeds,
         // and engine_label() reports "Pion" even though filename is "candidate".
+        std::fs::write(&flag, b"").unwrap();
         let st = station_of_with_now(
             &dir,
             &data,
@@ -1019,7 +1022,7 @@ pub(crate) mod tests {
             Some(OsStr::new("pion")),
             Some(bin.as_os_str()),
             true,
-            Duration::from_secs(2),
+            Duration::from_secs(5),
             PROBE_TIMEOUT_COOLDOWN,
             t0 + PROBE_TIMEOUT_COOLDOWN,
         )
