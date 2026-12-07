@@ -203,11 +203,11 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
   let end = host_shim::wall_ms()
   match ran {
     Ran::Trapped(why) => {
-      let _ = self.box.trap(ws, TrapRec::{ id, at_ms: end, reason: why, ok: false })
+      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: n.entry.wasm_sha256, at_ms: end, reason: why, ok: false })
       said("the plugin " + id + " failed: " + why, true)
     }
     Ran::Answered(r) => {
-      let _ = self.box.trap(ws, TrapRec::{ id, at_ms: end, reason: "", ok: true })
+      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: n.entry.wasm_sha256, at_ms: end, reason: "", ok: true })
       match r {
         proto::InvokeResult::Done(j) => said(proto::json_text(j), false)
         proto::InvokeResult::Err(code, msg) => said(code + ": " + msg, true)
@@ -217,14 +217,19 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
   }
 }
 
-/// Writes what calls saw into `local-state.json`; only the syncing thread holding `ws` calls it.
+/// Writes what calls saw into `local-state.json`; only the syncing thread holding `ws` calls it. What was seen of a
+/// module no longer the one installed (upgraded or removed since) is let go.
 pub fn keep_traps(data : String, ws : String, recs : Array[TrapRec]) -> Unit {
-  let st0 = match load_local(data, ws) {
-    Ok(st) => st
-    Err(_) => return
+  let (st0, r) = match (load_local(data, ws), load_registry(data, ws)) {
+    (Ok(st), Ok(r)) => (st, r)
+    _ => return
   }
   let mut st = st0
   for t in recs {
+    match reg::find_entry(r, t.id) {
+      Some(e) if e.wasm_sha256 == t.wasm_sha256 => ()
+      _ => continue
+    }
     st = if t.ok { reg::record_ok(st, t.id) } else { reg::record_trap(st, t.id, t.at_ms, t.reason) }
   }
   if reg::local_json(st) != reg::local_json(st0) {

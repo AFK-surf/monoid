@@ -422,7 +422,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(SiteSigninLookup(job)) => job.run(w)
           Some(BrowserCall(job)) => job.run()
           Some(BrowserScreenAsked(job)) => job.run()
-          Some(SchedEvaluate(job)) => job.run()
+          Some(SchedEvaluate(job)) => job.run(w)
           Some(ConnectsAsked(job)) => job.run(w)
           Some(ProjectRenameAsked(job)) => job.run(w)
           Some(PeerRename(job)) => job.run(w)

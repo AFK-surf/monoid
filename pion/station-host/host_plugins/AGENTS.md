@@ -6,9 +6,19 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - The syncing thread holding a workspace (claimed from the shared `SyncBox`, never two at once) is the one writer of
   its plugins' directory; the serving thread only reads it and hands a winning offer to the box, which keeps one copy
   a workspace and is bounded in workspaces and bytes. Off the mesh (`PlaneInbox::on_mesh`) nothing is asked and
-  nothing waited for but the plane's word that the rosters changed: an error said then would be a false alarm, and a
-  deadline then would spin. Every other writer (a trap a tool call records in `local-state.json`, a future install a
-  device approves) goes through the box, never beside it; a plugin's KV lives outside the plugins' directory.
+  nothing waited for but the plane's word that the rosters changed or a `Local`: an error said then would be a false
+  alarm, and a deadline then would spin. Every other writer (a member's install or quarantine lifted, a trap a tool
+  call or a schedule plugin's load records in `local-state.json`) goes through the box, never beside it; a plugin's
+  KV lives outside the plugins' directory.
+- A member's install is a whole registry their device made and signed: the station signs nothing, takes it only
+  through `commit_from` (`policy_of` deciding) at `expectedEpoch + 1` or as the same body signed again, and answers
+  409 for anything else that is not a refusal (an epoch moved on meanwhile, a copy as good here), never a silent 200.
+- Schedule plugins are loaded through `load_plugin` for each evaluation on its own thread and their memory let go
+  after it; no instance is kept or handed to another thread. Every failure is fail-open; only a module failing as it
+  loads while still the one installed and ready is a trap (a trap is kept only while its module is installed): what a
+  plugin does as it runs on a member's world is said in the answer alone, or any member could quarantine it.
+- A member's ask waits in the box without its body or headers, every `Local` counted in its bytes, and reads have a
+  bound of their own so they never crowd a write out.
 - A copy is committed only once its modules were read back and checked, the safe-mode policy (a pending lock
   approves nothing) and the stations' places asked again right before the write; whatever fails after a
   module was written, the modules the registry on disk does not name are removed (and as the station starts).
