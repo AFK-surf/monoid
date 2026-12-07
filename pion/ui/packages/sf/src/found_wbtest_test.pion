@@ -1,0 +1,93 @@
+import "collections"
+import "utf16"
+
+// find_words against the search it replaced (each match's rest of the text copied and searched again), on texts and
+// words made of ASCII, three-byte CJK, four-byte emoji (two code units each), upper case and line breaks: the same
+// (from, to) pairs, in UTF-16 code units, for every one.
+
+///|
+fn found_words_before(text : String, words : Array[String]) -> Array[(Int, Int)] {
+  let lower = utf16::to_lower(text)
+  if utf16::len(lower) != utf16::len(text) {
+    return []
+  }
+  let out : Array[(Int, Int)] = []
+  for w in words {
+    let w = utf16::to_lower(w)
+    if w == "" {
+      continue
+    }
+    let mut at = 0
+    while at + utf16::len(w) <= utf16::len(lower) {
+      match utf16::find(utf16::exact_view(lower, start=at), w) {
+        Some(k) => {
+          out.push((at + k, at + k + utf16::len(w)))
+          at = at + k + utf16::len(w)
+        }
+        None => break
+      }
+    }
+  }
+  collections::arr_sort_by(out, fn(a, b) { collections::int_compare(a.0, b.0) })
+  out
+}
+
+///|
+fn found_pieces() -> Array[String] {
+  ["a", "b", "A", "B", "aa", "的", "中", "é", "😀", "👩‍💻", "\n", " ", "the", "The"]
+}
+
+///|
+/// A next pseudo-random number (an LCG's), from 0 up to `n`.
+fn found_next(seed : Array[Int], n : Int) -> Int {
+  seed[0] = (seed[0] * 1103515245 + 12345) & 0x7FFFFFFF
+  (seed[0] >> 8) % n
+}
+
+///|
+fn found_made(seed : Array[Int], pieces : Int) -> String {
+  let all = found_pieces()
+  let sb = StringBuilder()
+  for _ in 0..<pieces {
+    sb.write_string(all[found_next(seed, all.length())])
+  }
+  sb.to_string()
+}
+
+///|
+fn found_same(text : String, words : Array[String]) -> Unit {
+  let want = found_words_before(text, words)
+  let got = find_words(text, words)
+  if got != want {
+    panic("find_words differs on \{utf16::len(text)} units, \{words.length()} words: \{got.length()} vs \{want.length()} matches")
+  }
+}
+
+///|
+test "find_words finds what the copying search found, every match in UTF-16 units" {
+  found_same("", ["a"])
+  found_same("abc", [""])
+  found_same("abc", [])
+  found_same("aaaa", ["aa"])
+  found_same("aaa", ["aa", "a"])
+  found_same("😀的😀", ["的"])
+  found_same("😀的😀", ["😀"])
+  found_same("x😀", ["😀"])
+  found_same("The THE the", ["the"])
+  found_same("的的的", ["的的"])
+  found_same("ab", ["abc"])
+  if find_words("😀The的 the", ["the"]) != [(2, 5), (7, 10)] {
+    panic("find_words: offsets after a pair")
+  }
+  let seed = [7]
+  // short (under 64 bytes), mid (the index cache's sizes) and long (past 4 KiB) texts
+  for round in 0..<600 {
+    let pieces = if round % 50 == 0 { 1500 } else if round % 3 == 0 { 120 } else { found_next(seed, 30) }
+    let text = found_made(seed, pieces)
+    let words : Array[String] = []
+    for _ in 0..<(1 + found_next(seed, 3)) {
+      words.push(found_made(seed, 1 + found_next(seed, 3)))
+    }
+    found_same(text, words)
+  }
+}

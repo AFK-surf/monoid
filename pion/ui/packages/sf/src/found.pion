@@ -15,24 +15,51 @@ pub fn find_words(text : String, words : Array[String]) -> Array[(Int, Int)] {
     return []
   }
   let out : Array[(Int, Int)] = []
+  let n = lower.length()
   for w in words {
     let w = utf16::to_lower(w)
     if w == "" {
       continue
     }
-    let mut at = 0
-    while at + utf16::len(w) <= utf16::len(lower) {
-      match utf16::find(utf16::exact_view(lower, start=at), w) {
-        Some(k) => {
-          out.push((at + k, at + k + utf16::len(w)))
-          at = at + k + utf16::len(w)
-        }
-        None => break
+    // Not in it at all: no pass over it. Else one pass over its bytes from the first time it is there, counting UTF-16
+    // units as it goes: no copy of what is left after each match.
+    let first = lower.index_of(w)
+    if first < 0 {
+      continue
+    }
+    let wb = w.length()
+    let wu = utf16::len(w)
+    let w0 = w.code_unit_at(0)
+    let mut u = utf16::from_utf8_off(lower, first)
+    let mut b = utf16::to_utf8_off(lower, u)
+    while b + wb <= n {
+      let c = lower.code_unit_at(b)
+      if c == w0 && found_bytes_at(lower, b, w, wb) {
+        out.push((u, u + wu))
+        b = b + wb
+        u = u + wu
+      } else if c < 0x80 {
+        b = b + 1
+        u = u + 1
+      } else {
+        let (_, next) = utf16::cursor_step(lower, b)
+        u = u + (if next - b == 4 { 2 } else { 1 })
+        b = next
       }
     }
   }
   collections::arr_sort_by(out, fn(a, b) { collections::int_compare(a.0, b.0) })
   out
+}
+
+///|
+/// Whether `w`'s `wb` bytes are `s`'s from byte `at` (`at + wb` within `s`).
+fn found_bytes_at(s : String, at : Int, w : String, wb : Int) -> Bool {
+  let mut k = 1
+  while k < wb && s.code_unit_at(at + k) == w.code_unit_at(k) {
+    k = k + 1
+  }
+  k == wb
 }
 
 ///|
