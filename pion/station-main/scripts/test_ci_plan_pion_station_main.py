@@ -156,6 +156,10 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/host_devices/tests/integration/src/main.pion",
             "pion/station-host/host_mesh/integration/src/main.pion",
             "pion/station-host/host_vault/tests/src/main.pion",
+            "pion/station-host/host_plugins/tests/src/main.pion",
+            "pion/station-host/tests/runtime/src/main.pion",
+            "pion/station-host/tests/streams/src/main.pion",
+            "pion/station-host/tests/hub_rig/src/main.pion",
         ):
             res = planner.plan_paths([path])
             self.assertTrue(res["host_upkeep"], path)
@@ -164,6 +168,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertFalse(res["host_token"], path)
             self.assertFalse(res["host_engines"], path)
             self.assertFalse(res["host_portable_x64"], path)
+
+        r_hr_js = planner.plan_paths(["pion/station-host/tests/hub_rig/hub_rig.test.mjs"])
+        self.assertTrue(r_hr_js["host_upkeep"])
+        self.assertFalse(r_hr_js["host_unit"])
+        self.assertFalse(r_hr_js["host_e2e"])
 
         r_nat = planner.plan_paths(["scripts/acquire-pipeline-natives.sh"])
         self.assertTrue(r_nat["host_upkeep"])
