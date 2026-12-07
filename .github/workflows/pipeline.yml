@@ -2203,7 +2203,17 @@ jobs:
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
-          pionc run pion/station-host/tests/hub_rig & p_hr=$!
+          hub_rig_bin="$RUNNER_TEMP/hub-rig-darwin-arm64"
+          (
+            set -euo pipefail
+            pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
+            "$hub_rig_bin" --shard 0/2 & p_hr0=$!
+            "$hub_rig_bin" --shard 1/2 & p_hr1=$!
+            rc_hr=0
+            wait "$p_hr0" || rc_hr=1
+            wait "$p_hr1" || rc_hr=1
+            exit "$rc_hr"
+          ) & p_hr=$!
           pionc run pion/station-host/host_connects/tests -- --terminal-hub & p_hc=$!
           pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)

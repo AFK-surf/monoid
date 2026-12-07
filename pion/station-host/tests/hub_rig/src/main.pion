@@ -1,5 +1,24 @@
 import "base_codec"
 import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+extern "C" fn setenv(name : Ptr, value : Ptr, overwrite : Int) -> Int
+
+fn setup_offline_shims(w : World) -> String {
+  let _ = setenv("STILLFAIL_ANTHROPIC_API".as_cstr(), "http://127.0.0.1:1".as_cstr(), 0)
+  let _ = setenv("STILLFAIL_CLAUDE_TOKEN_URL".as_cstr(), "http://127.0.0.1:1/v1/oauth/token".as_cstr(), 0)
+  let _ = setenv("STILLFAIL_CHATGPT_API".as_cstr(), "http://127.0.0.1:1".as_cstr(), 0)
+  let bin_dir = station_sys::tmpdir() + "/sf-hub-rig-bin-" + station_sys::random_hex(6).unwrap_or("0")
+  if !station_sys::mkdir_p(bin_dir) { return "" }
+  let stub = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then echo '2.0.0 (Claude Code)'; exit 0; fi\necho '{\"loggedIn\":false}'\n"
+  let claude_path = bin_dir + "/claude"
+  if !station_sys::write_file_mode(claude_path, stub.to_bytes(), 493, false) { return bin_dir }
+  let old_path = env_get(w, "PATH").unwrap_or("/usr/bin:/bin")
+  let new_path = bin_dir + ":" + old_path
+  let _ = setenv("PATH".as_cstr(), new_path.as_cstr(), 1)
+  bin_dir
+}
 
 fn run_smoke(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
@@ -58,9 +77,55 @@ fn run_smoke(w : World) -> Unit {
   })
 }
 
+fn parse_nonneg_int(s : String) -> Option[Int] {
+  if s.length() == 0 { return None }
+  let bytes = s.to_bytes()
+  let mut acc = 0
+  let mut i = 0
+  while i < bytes.length() {
+    let b = bytes[i].to_int()
+    if b < 48 || b > 57 { return None }
+    if acc > 1000000 { return None }
+    acc = acc * 10 + (b - 48)
+    i += 1
+  }
+  Some(acc)
+}
+
 pub fn main(w : World) -> Int {
   let args = world_args(w)
-  let filter = if args.length() >= 3 && args[1] == "--filter" { args[2] } else { "" }
+  let mut filter = ""
+  let mut shard_idx = 0
+  let mut shard_total = 1
+  let mut ai = 1
+  while ai < args.length() {
+    let arg = args[ai]
+    if arg == "--filter" && ai + 1 < args.length() {
+      filter = args[ai + 1]
+      ai += 2
+    } else if arg == "--shard" && ai + 1 < args.length() {
+      let spec = args[ai + 1]
+      let slash = spec.index_of("/")
+      if slash <= 0 || slash + 1 >= spec.length() {
+        io_eprintln(w, "hub_rig: invalid --shard (expected <idx>/<total>): " + spec)
+        return 1
+      }
+      match (parse_nonneg_int(spec.slice(0, slash)), parse_nonneg_int(spec.slice(slash + 1, spec.length()))) {
+        (Some(idx), Some(total)) if total >= 1 && idx >= 0 && idx < total => {
+          shard_idx = idx
+          shard_total = total
+        }
+        _ => {
+          io_eprintln(w, "hub_rig: invalid --shard range: " + spec)
+          return 1
+        }
+      }
+      ai += 2
+    } else {
+      io_eprintln(w, "hub_rig: unknown or incomplete argument: " + arg)
+      return 1
+    }
+  }
   let suites : Array[(String, (World) -> Unit)] = [
     ("smoke", run_smoke),
     ("notice-code-e2e", suite_notice_code_e2e),
@@ -134,18 +199,23 @@ pub fn main(w : World) -> Int {
     ("hub-tools-live-wave4", suite_hub_tools_live_wave4),
     ("hub-routes-live-wave4", suite_hub_routes_live_wave4),
   ]
+  let shim_dir = setup_offline_shims(w)
   let mut ran = 0
+  let mut idx = 0
   for item in suites {
     let (name, f) = item
-    if filter == "" || name.contains(filter) {
+    let matches_shard = shard_total == 1 || (idx % shard_total) == shard_idx
+    idx += 1
+    if matches_shard && (filter == "" || name.contains(filter)) {
       io_println(w, "run " + name)
       f(w)
       io_println(w, "ok " + name)
       ran = ran + 1
     }
   }
+  if shim_dir != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(shim_dir) }
   if ran == 0 {
-    io_eprintln(w, "hub_rig: no suite matched filter: " + filter)
+    io_eprintln(w, "hub_rig: no suite matched filter=" + filter + " shard=" + shard_idx.to_string() + "/" + shard_total.to_string())
     return 1
   }
   io_println(w, "hub_rig: " + ran.to_string() + " suite(s) passed")
