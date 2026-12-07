@@ -480,7 +480,7 @@ pub fn PasswordsService::grant_with_lock(
   }
   let grant_timeout : Option[base_codec::Json] = match (held.timeout_kind, held.timeout_seconds) {
     (Some(kind), Some(secs)) =>
-      Some(base_codec::json_obj([("kind", base_codec::json_str(kind)), ("seconds", base_codec::json_int64(secs))]))
+    Some(base_codec::json_obj([("kind", base_codec::json_str(kind)), ("seconds", base_codec::json_int64(secs))]))
     _ => None
   }
   let notice = lines.join("\n")
