@@ -351,3 +351,109 @@ test "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_c
   debug_assert(vm_mine.length() == 2 && vm_mine[0] == vm_mine[1], "mine vm_steps must stay invariant across 10x unrelated rows: " + vm_mine[0].to_string() + " vs " + vm_mine[1].to_string())
   debug_assert(vm_absent.length() == 2 && vm_absent[0] == vm_absent[1], "absent vm_steps must stay invariant across 10x unrelated rows")
 }
+
+fn sq_res_text(r : base_codec::Json) -> String {
+  match prop(r, "content") {
+    Arr(xs) if xs.length() > 0 => field(xs[0], "text")
+    _ => ""
+  }
+}
+
+fn sq_res_err(r : base_codec::Json) -> Bool {
+  prop(r, "isError") is Bool(true)
+}
+
+test "parity(state-question-reader): top-level post_state_at enforces answered, superseded, withdrawn, omit-about, ended-turn, cross-conn reply, and dropped-edit-index guard" {
+  let dir = station_sys::tmpdir() + "/sq-post-state-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
+  let path = dir + "/stillfail.db"
+  let store = match station_store::Store::open(path, now_ms=1000L) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let key = "worker-sq"
+  let to = "CHAT/sq-1"
+
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('worker-sq','chat','all','claude','cc','" + dir + "','tok-sq',1,1000,1000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','sq-1','SQ',1000,'worker-sq');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(2,'chat','CHAT','sq-other','Other',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'worker-sq','chat',1000);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','p1','person','ada@x.com','please do this',1001);" +
+      "INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn-1','worker-sq','input',1001);",
+    ).is_ok(),
+    "seed sq session",
+  )
+
+  // Post a question via top-level post_state_at.
+  let p_q = post_state_at(db, owner, key, base_codec::json_obj([("to", base_codec::json_str(to)), ("text", base_codec::json_str("May I continue?"))]), true, 1002L)
+  debug_assert(!sq_res_err(p_q), "post question ok: " + sq_res_text(p_q))
+  let q_ts = match db.first("SELECT ts FROM entries WHERE thread=1 AND author='worker-sq' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "ts")
+    _ => panic("missing question ts")
+  }
+
+  // 1. Missing ts, person ts, and blank-edited question are refused.
+  let r_miss = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str("missing"))]), false, 1003L)
+  debug_assert(sq_res_err(r_miss) && sq_res_text(r_miss).contains("about must be the ts of a message"), "missing ts refused: " + sq_res_text(r_miss))
+  let r_person = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str("p1"))]), false, 1003L)
+  debug_assert(sq_res_err(r_person) && sq_res_text(r_person).contains("your visible question"), "person ts refused: " + sq_res_text(r_person))
+
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,3,'edit',2,'agent','worker-sq','   ',1004)").is_ok(), "blank edit")
+  let r_blank = post_state_at(db, owner, key, base_codec::json_obj([("to", base_codec::json_str(to)), ("text", base_codec::json_str("Still waiting")), ("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(q_ts))]), true, 1005L)
+  debug_assert(sq_res_err(r_blank) && sq_res_text(r_blank).contains("your visible question"), "blank edit refuses chat_post: " + sq_res_text(r_blank))
+  debug_assert(db.first("SELECT 1 FROM entries WHERE thread=1 AND text='Still waiting'", []) is Ok(None), "Still waiting not posted on refusal")
+
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,4,'edit',2,'agent','worker-sq','May I continue?',1006)").is_ok(), "restore edit")
+  let r_ok = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(q_ts))]), false, 1007L)
+  debug_assert(!sq_res_err(r_ok) && sq_res_text(r_ok) == "Recorded state need_human.", "restored question succeeds: " + sq_res_text(r_ok))
+
+  // 2. Unrelated write from another DB connection does NOT block recording state.
+  let writer = match sql_db::Db::create(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(writer.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1,'message','u1','person','other','unrelated',1008)").is_ok(), "unrelated write")
+  let r_unrel = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(q_ts))]), false, 1009L)
+  debug_assert(!sq_res_err(r_unrel), "unrelated write does not block: " + sq_res_text(r_unrel))
+
+  // 3. Cross-connection person reply immediately invalidates the question ("no longer pending").
+  debug_assert(writer.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,5,'message','ext-ans','person','ada@x.com','yes',1010)").is_ok(), "external person answer")
+  let r_ans = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(q_ts))]), false, 1011L)
+  debug_assert(sq_res_err(r_ans) && sq_res_text(r_ans).contains("no longer pending"), "answered question refused: " + sq_res_text(r_ans))
+
+  // 4. Superseded card, omit-about when posting a new card, and withdrawn card.
+  let card = base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("yes"))])]))])
+  let p_c1 = post_state_at(db, owner, key, base_codec::json_obj([("to", base_codec::json_str(to)), ("text", base_codec::json_str("First card?")), ("card", card)]), true, 1012L)
+  debug_assert(!sq_res_err(p_c1), "post first card ok: " + sq_res_text(p_c1))
+  let c1_ts = match db.first("SELECT ts FROM entries WHERE thread=1 AND text='First card?'", []) { Ok(Some(r)) => text_column(r, "ts"); _ => panic("c1 ts") }
+  let p_c2 = post_state_at(db, owner, key, base_codec::json_obj([("to", base_codec::json_str(to)), ("text", base_codec::json_str("New card?")), ("card", card)]), true, 1013L)
+  debug_assert(!sq_res_err(p_c2), "post second card ok: " + sq_res_text(p_c2))
+  let c2_ts = match db.first("SELECT ts FROM entries WHERE thread=1 AND text='New card?'", []) { Ok(Some(r)) => text_column(r, "ts"); _ => panic("c2 ts") }
+
+  let r_sup = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(c1_ts))]), false, 1014L)
+  debug_assert(sq_res_err(r_sup) && sq_res_text(r_sup).contains("no longer pending"), "superseded card refused: " + sq_res_text(r_sup))
+  let r_c2 = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(c2_ts))]), false, 1015L)
+  debug_assert(!sq_res_err(r_c2), "latest card succeeds: " + sq_res_text(r_c2))
+  let r_omit = post_state_at(db, owner, key, base_codec::json_obj([("to", base_codec::json_str(to)), ("text", base_codec::json_str("Another card?")), ("card", card), ("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(c2_ts))]), true, 1016L)
+  debug_assert(sq_res_err(r_omit) && sq_res_text(r_omit).contains("omit about"), "card + about refused with omit about: " + sq_res_text(r_omit))
+  let r_wd = post_state_at(db, owner, key, base_codec::json_obj([("to", base_codec::json_str(to)), ("withdraw", base_codec::json_str(c2_ts))]), true, 1017L)
+  debug_assert(!sq_res_err(r_wd), "withdraw c2 ok: " + sq_res_text(r_wd))
+  let r_after_wd = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(c2_ts))]), false, 1018L)
+  debug_assert(sq_res_err(r_after_wd) && sq_res_text(r_after_wd).contains("no longer pending"), "withdrawn card refused: " + sq_res_text(r_after_wd))
+
+  // 5. Ended turn refuses recording state.
+  debug_assert(db.exec("UPDATE turns SET ended_at = 1019, outcome = 'aborted' WHERE id = 'turn-1'").is_ok(), "end turn-1")
+  let r_ended = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(c2_ts))]), false, 1020L)
+  debug_assert(sq_res_err(r_ended) && sq_res_text(r_ended).contains("no active turn"), "ended turn refused: " + sq_res_text(r_ended))
+
+  // 6. Dropped native edit index (entries_edits) is refused without scanning unindexed edits.
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn-2','worker-sq','input',1021)").is_ok(), "start turn-2")
+  let p_q2 = post_state_at(db, owner, key, base_codec::json_obj([("to", base_codec::json_str(to)), ("text", base_codec::json_str("Final ask?"))]), true, 1022L)
+  debug_assert(!sq_res_err(p_q2), "post q2 ok")
+  let q2_ts = match db.first("SELECT ts FROM entries WHERE thread=1 AND text='Final ask?'", []) { Ok(Some(r)) => text_column(r, "ts"); _ => panic("q2 ts") }
+  debug_assert(writer.exec("DROP INDEX IF EXISTS entries_edits").is_ok(), "drop entries_edits")
+  let r_drop = post_state_at(db, owner, key, base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("perm")), ("about", base_codec::json_str(q2_ts))]), false, 1023L)
+  debug_assert(sq_res_err(r_drop), "dropped entries_edits refused rather than scanning: " + sq_res_text(r_drop))
+
+  writer.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
