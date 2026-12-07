@@ -50,12 +50,20 @@ fn user_line(text : String) -> String {
 }
 
 fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput) -> Result[Unit,String] {
+  match run_child_typed(w, spec, prompt, stop, input) {
+    Ok(_) => Ok(())
+    Err((_, msg)) => Err(msg)
+  }
+}
+
+fn run_child_typed(w : World, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput) -> Result[Unit,(TurnFailKind, String)] {
+  let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
   let argv = [spec.program]
   for arg in spec.args { argv.push(arg) }
   let env : Map[String,String] = Map::new()
   for entry in spec.env { let (key,value) = entry; env.set(key,value) }
   let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:spec.cwd,env_set:env,clear_env:true}
-  host_runtime::with_child(w,argv,options,fn(child : proc::Child) -> Result[Unit,String] {
+  let res = host_runtime::with_child(w,argv,options,fn(child : proc::Child) -> Result[Unit,String] {
     let finished = host_runtime::CancelToken::new()
     let fd = host_runtime::subscribe(stop)
     if fd < 0 { return Err("cannot register runner stop") }
@@ -80,7 +88,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
           }
         }
       })
-      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env,stop) } } else { Err("cannot watch agent cancellation") }
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env,stop,fail_kind=fail_kind) } } else { Err("cannot watch agent cancellation") }
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })
@@ -88,6 +96,10 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
     host_runtime::unsubscribe(w,stop,fd)
     outcome.recv().unwrap_or(Err("agent stopped"))
   })
+  match res {
+    Ok(_) => Ok(())
+    Err(msg) => Err((fail_kind[0], msg))
+  }
 }
 
 fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,String] {
@@ -97,7 +109,7 @@ fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,Stri
 
 enum AgentOutput { Out(Bytes); ErrorStream(Bytes); Closed; Idle }
 
-fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String], stop : host_runtime::CancelToken) -> Result[Unit,String] {
+fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String], stop : host_runtime::CancelToken, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
   let read = fn() -> Result[AgentOutput,String] {
     match proc::child_read_stderr_timeout(w,child,65536,0)? {
       Data(bytes) => return Ok(ErrorStream(bytes))
@@ -110,7 +122,7 @@ fn direct_claude(w : World, child : proc::Child, prompt : String, input : Runner
     }
   }
   let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN"),known:true}
-  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () })
+  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () },fail_kind=fail_kind)
 }
 
 // The setup token a Claude process runs on, as far as this station knows it: `known` false for one taken up from the
@@ -142,7 +154,7 @@ fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> O
 // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
 // of stdout were taken in, whole lines alone, as each chunk of them is done; `parts` holds what came of a line not
 // whole yet, kept from turn to turn on one process (a line after a turn's result, which none writes, goes with it).
-fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit) -> Result[Unit,String] {
+fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
   if prompt != "" {
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
@@ -217,18 +229,19 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
             }
             _ => ()
           }
-          if input.compact && kind == "system" && field(frame,"subtype") == "compact_boundary" {
-            let _ = input.report(Request::Notice(input.key,input.turn,"会话上下文已压缩"))
-          }
-          if kind == "result" {
-            consumed(taken)
-            if refused { return Err("Failed to authenticate") }
-            // (an error says what failed it, kept as the turn's detail; any other result ends the turn done, as
-            // parse_claude's `result` frame does: the subtype is not looked at)
-            match prop(frame,"is_error") { Bool(true) => return Err(result_failure(frame)); _ => () }
-            // (what it said, kept by the sessions actor in case the turn and its nudges end without a state: nudge.pion)
-            if !input.compact && field(frame,"result").trim() != "" { let _ = input.report(Request::Answer(input.key,input.turn,field(frame,"result"))) }
-            return Ok(())
+          match claude_handle_control_and_result(frame, input.key, input.turn, input.compact, input.sessions) {
+            Ok(true) => {
+              consumed(taken)
+              if refused { return Err("Failed to authenticate") }
+              return Ok(())
+            }
+            Ok(false) => ()
+            Err((kind, err_msg)) => {
+              consumed(taken)
+              if refused { return Err("Failed to authenticate") }
+              if fail_kind.length() > 0 { fail_kind[0] = kind }
+              return Err(err_msg)
+            }
           }
         }
         consumed(taken)
@@ -263,11 +276,46 @@ fn claude_session_id(frame : base_codec::Json, launched_id : String) -> String {
 
 // What an error result says (parse_claude frames.pion): its text, else its errors, else its subtype, at most 1000
 // characters; `model_unsupported` alone stays a word, which moves the chat to another account.
-fn result_failure(frame : base_codec::Json) -> String {
+fn result_failure_typed(frame : base_codec::Json) -> (TurnFailKind, String) {
   let errors : Array[String] = []
   match prop(frame,"errors") { Arr(xs) => { for x in xs { match x { Str(e) if e.trim() != "" => errors.push(e); _ => () } } }; _ => () }
   let said = if field(frame,"result").trim() != "" { field(frame,"result") } else if errors.length() > 0 { errors.join("\n") } else { field(frame,"subtype") }
-  let cls = parse_claude::classify_result(said)
-  if cls == "model_unsupported" || cls == "rate_limit" { return cls }
-  head_chars(said,1000)
+  let reason = parse_claude::classify_result(said)
+  if reason == "model_unsupported" || reason == "rate_limit" { return (TurnFailKind::Other, reason) }
+  let detail = head_chars(said,1000)
+  if reason == "model" {
+    (TurnFailKind::Model, detail)
+  } else {
+    (TurnFailKind::Other, detail)
+  }
+}
+
+fn result_failure(frame : base_codec::Json) -> String {
+  let (_, msg) = result_failure_typed(frame)
+  msg
+}
+
+fn claude_handle_control_and_result(
+  frame : base_codec::Json,
+  key : String,
+  turn : String,
+  compact : Bool,
+  sessions : host_runtime::Mailbox[Request],
+) -> Result[Bool, (TurnFailKind, String)] {
+  let kind = field(frame, "type")
+  if kind == "system" && field(frame, "subtype") == "compact_boundary" {
+    if sessions.send(Request::Compacted(key, turn)) { wake() }
+    return Ok(false)
+  }
+  if kind == "result" {
+    match prop(frame, "is_error") {
+      Bool(true) => return Err(result_failure_typed(frame))
+      _ => ()
+    }
+    if !compact && field(frame, "result").trim() != "" {
+      if sessions.send(Request::Answer(key, turn, field(frame, "result"))) { wake() }
+    }
+    return Ok(true)
+  }
+  Ok(false)
 }

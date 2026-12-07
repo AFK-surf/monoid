@@ -74,6 +74,17 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
     "People cleared your context: this is a new conversation in the same chat, and your earlier one in this session is no longer loaded. Read the chat back before you act on what comes below" + (if threads.length() == 0 { "" } else { ": chat_history for " + list }) + ". Your earlier work (session_history with chat " + key + ") is not to be read back by default: only when you need something from it."
   }
   // (a long chat's people's words read back too: afresh.ts `toldLongChat`)
+  match told_long_chat(db, key) {
+    Some(long) => Some(note + "\n\n" + long)
+    None => Some(note)
+  }
+}
+
+fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
+  let none : Array[(Int64,String)] = []
+  let told = match threads_told_of(db,key) { Ok(t) => t; Err(_) => (none,false) }
+  let threads = told_addresses(told)
+  let list = threads.join(", ")
   let mut count = 0L
   for t in told.0 {
     match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread = ?1 AND kind = 'message' AND letter IS NULL",[sql_db::int64_to_json(t.0)]) {
@@ -81,60 +92,28 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
       _ => ()
     }
   }
-  if count <= LONG_CHAT { return Some(note) }
-  let long = "This chat is long (" + count.to_string() + " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it" + (if threads.length() == 0 { "" } else { " (chat_history for " + list + ", older pages with before)" }) + ": their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked."
-  Some(note + "\n\n" + long)
-}
-
-let PENDING_LONG_CHAT : Mutex[Map[String, String]] = Mutex::new(Map::new())
-
-fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
-  let none : Array[(Int64, String)] = []
-  let told = match threads_told_of(db, key) { Ok(t) => t; Err(_) => (none, false) }
-  let mut count = 0L
-  for t in told.0 {
-    match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread = ?1 AND kind = 'message' AND letter IS NULL", [sql_db::int64_to_json(t.0)]) {
-      Ok(Some(r)) => count = count + int_column(r, "c")
-      _ => ()
-    }
-  }
   if count <= LONG_CHAT { return None }
-  let threads = told_addresses(told)
-  let list = threads.join(", ")
   Some("This chat is long (" + count.to_string() + " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it" + (if threads.length() == 0 { "" } else { " (chat_history for " + list + ", older pages with before)" }) + ": their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked.")
-}
-
-fn take_pending_long_chat(data : String, key : String) -> Option[String] {
-  let sk = carry_slot_key(data, key)
-  let mut out : Option[String] = None
-  PENDING_LONG_CHAT.with_lock(fn(m : Map[String, String]) -> Unit {
-    out = m.get(sk)
-    if out.is_some() { let _ = m.remove(sk) }
-  })
-  out
 }
 
 // `long-chat.test.ts`: when context compacts in a long chat (> LONG_CHAT messages), steer the active
 // steerable turn immediately with a station notice; otherwise (or if steer is refused) queue a one-shot
-// note to prepend to the next prompt in `start_runner`.
+// note to prepend to the next prompt in `start_runner`, consumed only once `Request::Written` confirms delivery.
 fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
   let long_note = match told_long_chat(db, key) {
     Some(n) => n
     None => return false
   }
   match owner.active.get(key) {
-    Some(run) if run.turn == turn && run.steerable => {
+    Some(run) if (turn == "" || run.turn == turn) && run.steerable => {
       let steer_text = "<message via=\"station\">\n" + long_note + "\n</message>"
-      if run.input.send(user_line(steer_text)) {
+      if run.input.try_send(user_line(steer_text)) {
         return true
       }
     }
     _ => ()
   }
-  let sk = carry_slot_key(owner.data, key)
-  PENDING_LONG_CHAT.with_lock(fn(m : Map[String, String]) -> Unit {
-    m.set(sk, long_note)
-  })
+  owner.long_chat_pending.set(key, "")
   true
 }
 

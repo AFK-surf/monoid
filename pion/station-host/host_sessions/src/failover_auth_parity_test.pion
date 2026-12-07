@@ -164,7 +164,7 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
   }
   let notices1 = fo_notices(db1, "s-over")
   debug_assert(notices1.length() == 2, "expected 2 notices (switch + overage), got " + notices1.length().to_string())
-  debug_assert(notices1[0].1.contains("station.notice.accountSwitched"), "first notice is accountSwitched: " + notices1[0].1)
+  debug_assert(notices1[0].1.contains("station.notice.runAccountChanged"), "first notice is runAccountChanged: " + notices1[0].1)
   debug_assert(notices1[1].1.contains("station.notice.overageCredits") && notices1[1].1.contains("60,822.81"), "second notice is overageCredits with 60,822.81: " + notices1[1].1)
 
   // 3) Restart (new TurnOwner over same SQLite DB): calling maybe_post_overage_notice again does NOT duplicate!
