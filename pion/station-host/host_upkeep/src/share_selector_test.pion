@@ -1,0 +1,126 @@
+// A shared profile's `share.selector` (share_selector.pion): the judgment itself, then real `Sharing` actors on the
+// in-process mesh of share_allow_auto_parity_test.pion. Made-up stations and accounts.
+
+import "base_codec"
+
+fn sel_must(cond : Bool, msg : String) -> Unit { if !cond { panic("share selector: " + msg) } }
+
+fn sel_j(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) } }
+
+// A shared profile with `selector` (JSON text) as its `share.selector`, and `more` beside it in its share.
+fn sel_profile(selector : String, more : String = "") -> base_codec::Json {
+  sel_j("{\"id\":\"acct-key\",\"share\":{\"id\":\"sh-0123456789\",\"selector\":" + selector + more + "}}")
+}
+
+// What three stations said of their scheduling: one of the east in the east's egress group, one of the east in the
+// west's, one of the west; a fourth said it sets none.
+fn sel_said() -> Map[String, base_codec::Json] {
+  let said : Map[String, base_codec::Json] = Map::new()
+  said.set("east-1", sel_j("{\"labels\":{\"zone\":\"east\",\"tier\":\"gold\"},\"egressGroup\":\"egress-east\"}"))
+  said.set("east-2", sel_j("{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-west\"}"))
+  said.set("west-1", sel_j("{\"labels\":{\"zone\":\"west\"},\"egressGroup\":\"egress-east\"}"))
+  said.set("plain-1", base_codec::json_null())
+  said
+}
+
+fn sel_lent(selector : String, more : String = "") -> Array[String] { json_strings(allow_for(sel_profile(selector, more=more), "host-1", Map::new(), said=sel_said())) }
+
+test "a share selector lends a profile to the stations whose labels and egress group it matches, and to no other" {
+  // Its labels and its egress group both: the one station that has both. The host itself is always in.
+  sel_must(sel_lent("{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}") == ["host-1", "east-1"], "labels and egress group: " + sel_lent("{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}").join(","))
+  // Labels alone, an egress group alone, an expression, the selector wrapped: each as pion/sched reads it.
+  sel_must(sel_lent("{\"matchLabels\":{\"zone\":\"east\"}}") == ["host-1", "east-1", "east-2"], "labels alone")
+  sel_must(sel_lent("{\"egressGroup\":\"egress-east\"}") == ["host-1", "east-1", "west-1"], "an egress group alone")
+  sel_must(sel_lent("{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"Exists\"}]}") == ["host-1", "east-1"], "an expression")
+  sel_must(sel_lent("{\"selector\":{\"matchLabels\":{\"zone\":\"west\"}},\"egressGroup\":\"egress-east\"}") == ["host-1", "west-1"], "wrapped, its egress group beside it")
+  // Labels that no station has, an egress group none is in: the host alone.
+  sel_must(sel_lent("{\"matchLabels\":{\"zone\":\"north\"}}") == ["host-1"] && sel_lent("{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-north\"}") == ["host-1"], "no label or no egress group matched: lent to none")
+  // A selector is never read as an `allow`: what the share lists or follows besides says nothing.
+  sel_must(sel_lent("{\"matchLabels\":{\"zone\":\"north\"}}", more=",\"allow\":[\"west-1\"],\"allowAuto\":true") == ["host-1"] && sel_lent("{\"matchLabels\":{\"zone\":\"north\"}}", more=",\"allow\":null") == ["host-1"], "its allow and allowAuto say nothing")
+  // It fails closed: a selector that names nothing, has an operator or a key pion/sched does not know, a value that
+  // is no string, is given both ways, or is no selector at all (a scope word, a list of stations) lends to none.
+  for bad in [
+    "{}", "{\"matchLabels\":{}}", "{\"egressGroup\":\"\"}", "{\"matchLabels\":{\"zone\":7}}", "{\"matchLabels\":\"east\"}",
+    "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"Like\",\"values\":[\"east\"]}]}", "{\"matchExpressions\":[{\"operator\":\"Exists\"}]}",
+    "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"In\"}]}", "{\"matchLabels\":{\"zone\":\"east\"},\"matchLabel\":{}}",
+    "{\"selector\":{\"matchLabels\":{\"zone\":\"east\"}},\"matchLabels\":{\"zone\":\"east\"}}", "{\"selector\":\"east\"}", "\"all\"", "\"auto\"",
+    "{\"stations\":[\"east-1\"]}", "[\"east-1\"]", "true", "7",
+  ] {
+    sel_must(sel_lent(bad) == ["host-1"], "lends to none: " + bad + " -> " + sel_lent(bad).join(","))
+  }
+  // A profile with no selector is shared as before.
+  let plain = sel_j("{\"id\":\"acct-key\",\"share\":{\"id\":\"sh-0123456789\",\"allow\":[\"west-1\"]}}")
+  sel_must(!has_selector(plain) && json_strings(allow_for(plain, "host-1", Map::new(), said=sel_said())) == ["west-1"], "no selector: its allow, as before")
+}
+
+test "a request for a profile with a selector is admitted by the same judgment, and waits where the asker was not heard" {
+  let r = rosters_of("host-1", "w1", [("east-1", ["w1"]), ("east-2", ["w1"]), ("west-1", ["w1"]), ("plain-1", ["w1"]), ("new-1", ["w1"])])
+  let p = sel_profile("{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}")
+  let none : Map[String, Bool] = Map::new()
+  let why = fn(peer : String) -> Option[String] { share_refused(p, r, none, peer, "w1", said=sel_said()) }
+  sel_must(why("east-1").is_none(), "labels and egress group match: lent")
+  sel_must(why("east-2") == Some(NOT_FOR_IT) && why("west-1") == Some(NOT_FOR_IT), "another egress group, other labels: not for it")
+  sel_must(why("plain-1") == Some(NOT_FOR_IT), "a station that sets no scheduling matches no selector")
+  // A station not heard from yet is refused for now (it is asked what it says of itself), never as not its.
+  sel_must(why("new-1") == Some(AUTO_UNKNOWN), "not heard from: for now")
+  // An invalid selector lends to no station, whatever it said.
+  sel_must(share_refused(sel_profile("{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"Like\"}]}"), r, none, "east-1", "w1", said=sel_said()) == Some(NOT_FOR_IT), "an invalid selector: refused")
+  // Where a station is still decides apart, as for every share.
+  sel_must(share_refused(p, r, none, "east-1", "w2", said=sel_said()) == Some(NOT_THERE), "not in that workspace")
+  // What a station says of itself for a selector: config.json's labels and egress group, nothing else of it.
+  sel_must(base_codec::json_stringify(scheduling_said(sel_j("{\"scheduling\":{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\",\"maxSessions\":8,\"taints\":[]}}"))) == "{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}" && scheduling_said(sel_j("{\"scheduling\":{\"maxSessions\":8}}")) is Null && scheduling_said(sel_j("{}")) is Null, "its labels and egress group alone")
+}
+
+// config.json's `scheduling` of a station from now on (what it tells the others and what its `describe` says).
+fn sel_says(node : ShareNode, scheduling : String) -> Unit {
+  let r = sh_update_config(None, node.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    if scheduling == "" { remove_key(fields, "scheduling") } else { base_codec::json_obj_set(fields, "scheduling", sel_j(scheduling)) }
+    Ok(true)
+  })
+  sel_must(r.is_ok(), "config.json's scheduling written")
+}
+
+test "stations lend a profile by its selector as each says its labels and egress group, and take the copy back as they change" {
+  let (a_id, b_id, c_id) = ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+  let mesh = ShareMesh::new()
+  mesh.rosters.set("w", [a_id, b_id, c_id])
+  // Station A hosts one account of the east's egress group, with a label and a taint of its own.
+  let account = "[{\"id\":\"acct-key\",\"name\":\"Key\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-test\"},\"home\":\"homes/acct-key\",\"env\":{},\"egressGroup\":\"egress-east\",\"labels\":{\"team\":\"proofs\"},\"taints\":[{\"key\":\"dedicated\",\"effect\":\"NoSchedule\"}]}]"
+  let a = mesh.add_station(a_id, "w", account, false, "selector")
+  let b = mesh.add_station(b_id, "w", "[]", false, "selector")
+  let c = mesh.add_station(c_id, "w", "[]", false, "selector")
+  sel_says(b, "{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}")
+  sel_says(c, "{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-west\"}")
+  let r = a.sharing.share_profile(None, "acct-key", "{\"on\":true,\"allow\":null}", "lin@example.com")
+  sel_must(r.status == 200, r.body)
+  // (a person's edit of config.json: the selector, which no route sets)
+  let chosen = sh_update_config(None, a.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    match base_codec::json_obj_get(fields, "profiles") {
+      Some(Arr(ps)) => { for p in ps { match jget(p, "share") { Obj(share) => base_codec::json_obj_set(share, "selector", sel_j("{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}")); _ => () } } }
+      _ => ()
+    }
+    Ok(true)
+  })
+  sel_must(chosen.is_ok(), "config.json's share.selector written")
+  let sid = jstr(jget(sa_prof(a.data, "acct-key"), "share"), "id")
+  let all = [a_id, b_id, c_id]
+  mesh.settle(all)
+  // B (the east's labels, the east's egress group) has the copy; C (another egress group) has none, though the
+  // share's `allow` is every station.
+  sel_must(sa_has_copy(b, sid) && !sa_has_copy(c, sid), "lent where labels and egress group match alone")
+  sel_must(json_strings(a.sharing.allow_now(sa_prof(a.data, "acct-key"))) == [a_id, b_id], "the list its copies are told")
+  // The copy says what a policy judges its account by, as every lent copy does (share_profiles.pion `share_lent`).
+  let mut copy = base_codec::json_null()
+  for p in config_profiles_disk(b.data) { if jstr(jget(p, "share"), "id") == sid { copy = p } }
+  sel_must(jstr(copy, "egressGroup") == "egress-east" && jstr(copy, "sourceProfileId") == "acct-key" && base_codec::json_stringify(jget(copy, "labels")) == "{\"team\":\"proofs\"}" && base_codec::json_stringify(jget(copy, "taints")) == "[{\"key\":\"dedicated\",\"effect\":\"NoSchedule\"}]", "the copy carries its account's egress group, labels, taints and id: " + base_codec::json_stringify(copy))
+  // C moves into the east's egress group and says so: it gets the copy. B drops its label: its copy is taken back.
+  sel_says(c, "{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}")
+  sel_says(b, "{\"egressGroup\":\"egress-east\"}")
+  mesh.settle(all)
+  sel_must(sa_has_copy(c, sid) && !sa_has_copy(b, sid), "follows what each station says of itself")
+  // A station that sets no scheduling at all matches no selector.
+  sel_says(c, "")
+  mesh.settle(all)
+  sel_must(!sa_has_copy(c, sid) && json_strings(a.sharing.allow_now(sa_prof(a.data, "acct-key"))) == [a_id], "no labels, no egress group said: not lent")
+  mesh.cleanup()
+}
