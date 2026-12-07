@@ -13,7 +13,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
-import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
+import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
@@ -282,5 +282,231 @@ test("blackbox HTTP: /connects/:id CRUD, blank-token preservation, invalid-edit 
       slackServer.closeAllConnections();
       await new Promise<void>((r) => slackServer.close(() => r()));
     }
+  }
+});
+
+test("blackbox HTTP: Slack auth.test invalid_auth stops reconnect after 1 call and pushes overview error on GET /events", { skip, timeout: 60000 }, async () => {
+  let authTestCalls = 0;
+  let markAuthArrived!: () => void;
+  const authArrived = new Promise<void>((r) => { markAuthArrived = r; });
+  let releaseAuth!: () => void;
+  const authGate = new Promise<void>((r) => { releaseAuth = r; });
+  let markAuthResponseSent!: () => void;
+  const authResponseSent = new Promise<void>((r) => { markAuthResponseSent = r; });
+
+  const slackServer = createServer(async (req, res) => {
+    const url = req.url ?? "";
+    if (url.endsWith("/auth.test")) {
+      authTestCalls += 1;
+      markAuthArrived();
+      await authGate;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "invalid_auth" }), () => {
+        markAuthResponseSent();
+      });
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false, error: "unexpected_endpoint" }));
+  });
+  await new Promise<void>((r) => slackServer.listen(0, "127.0.0.1", r));
+  const slackPort = (slackServer.address() as AddressInfo).port;
+
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({
+    language: "en",
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    connects: [
+      {
+        id: "broken",
+        kind: "slack",
+        name: "Broken Slack",
+        workspace: "w1",
+        enabled: true,
+        slack: { appToken: "xapp-1-broken-app-token", botToken: "xoxb-broken-bot-token" },
+        bind: { runtime: "claude", profile: "cc", model: "claude-opus-5-5" },
+      },
+    ],
+  });
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
+
+  const env = {
+    PATH: binOf("a-reply"),
+    FAKE_OUT: fresh("out"),
+    FAKE_STATION: "a",
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+    STILLFAIL_SLACK_API: `http://127.0.0.1:${slackPort}/api`,
+  };
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+
+  const station = await launch(a.data, a.app, env);
+  const eps = [await bound()];
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const owner = await openAdminConn(eps[0]!, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "u-o", email: "o@example.com" }));
+    assert.ok(owner.helloReply.ok);
+
+    // Wait for Slack worker startup to reach auth.test (held by authGate) and register in ConnectsHandle
+    // BEFORE subscribing to GET /events, so startup overview traffic is already settled and cannot mask
+    // a missing `on_change.send(true)` after fatal auth failure.
+    await authArrived;
+    const brokenIn = (frame: any) => (frame?.connects ?? []).find((c: any) => c.id === "broken");
+    const stateOf = (c: any) => c?.connection?.state ?? c?.status ?? "";
+    const errorOf = (c: any) => c?.connection?.error ?? c?.last_error ?? c?.error ?? "";
+
+    await given(
+      "broken connect registered and startup updates probe settled before SSE subscribe",
+      async () => {
+        const res = await adminRaw(owner.conn, "GET", "/overview", { "stillfail-lang": "en" });
+        if (res.status !== 200) return false;
+        const ov = JSON.parse(res.body.toString("utf8"));
+        const c = brokenIn(ov);
+        const st = stateOf(c);
+        return (
+          typeof ov?.updates?.[0]?.checkedAt === "number" &&
+          c?.enabled === true &&
+          st !== "" &&
+          st !== "disabled" &&
+          st !== "stopped_auth" &&
+          st !== "error"
+        );
+      },
+      station.err,
+    );
+
+    // Open an initial SSE stream first to obtain the current event cursor (`id: <cursor>`), because
+    // `member_events.pion` only emits an immediate `overview` snapshot on a resumed stream (`?since=<cursor>`).
+    const openStream = await owner.conn.openBi();
+    await writeLine(openStream, { method: "GET", path: "/admin/api/events", headers: { "stillfail-lang": "en" } });
+    await openStream.finish();
+    const openReader = new LineReader(openStream);
+    const openHead = await openReader.line();
+    assert.equal(openHead.status, 200);
+    let openRaw = "";
+    let since = "";
+    for (;;) {
+      const chunk = await openReader.chunk();
+      assert.ok(chunk !== null, "initial /admin/api/events closed before sending cursor id");
+      openRaw += chunk.toString("utf8");
+      const m = openRaw.match(/^id:\s*(\S+)/m);
+      if (m) {
+        since = m[1]!;
+        break;
+      }
+    }
+
+    // Subscribe to the resumed GET /events?since=<cursor> SSE stream while auth.test is still held by authGate.
+    const evStream = await owner.conn.openBi();
+    await writeLine(evStream, {
+      method: "GET",
+      path: `/admin/api/events?since=${encodeURIComponent(since)}`,
+      headers: { "stillfail-lang": "en" },
+    });
+    await evStream.finish();
+    const evReader = new LineReader(evStream);
+    const head = await evReader.line();
+    assert.equal(head.status, 200);
+    assert.equal(head.headers["stillfail-resumed"], "1", `expected resumed SSE stream header, got ${JSON.stringify(head.headers)}`);
+
+    // Frame-by-frame SSE parser so post-auth overview assertions inspect only frames arriving AFTER auth.test releases.
+    const overviewFrames: any[] = [];
+    let rawSse = "";
+    const pumpSse = (async () => {
+      for (;;) {
+        let chunk: Buffer | null;
+        try {
+          chunk = await evReader.chunk();
+        } catch {
+          break;
+        }
+        if (chunk === null) break;
+        rawSse += chunk.toString("utf8");
+        for (;;) {
+          const sep = rawSse.indexOf("\n\n");
+          if (sep < 0) break;
+          const block = rawSse.slice(0, sep);
+          rawSse = rawSse.slice(sep + 2);
+          let evName = "";
+          const dataLines: string[] = [];
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) evName = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+          }
+          if (evName === "overview" && dataLines.length > 0) {
+            try { overviewFrames.push(JSON.parse(dataLines.join("\n"))); } catch {}
+          }
+        }
+      }
+    })();
+
+    await given(
+      "initial resumed overview frame received before auth.test releases",
+      () => overviewFrames.length >= 1,
+      station.err,
+    );
+
+    // Assert every startup overview frame seen before auth.test releases shows broken connecting, NOT invalid_auth.
+    const beforeBroken = brokenIn(overviewFrames[overviewFrames.length - 1]);
+    assert.ok(beforeBroken && beforeBroken.enabled === true, `startup overview missing enabled broken connect: ${JSON.stringify(overviewFrames[overviewFrames.length - 1])}`);
+    for (const f of overviewFrames) {
+      const c = brokenIn(f);
+      if (c) {
+        assert.notEqual(stateOf(c), "stopped_auth", `connect must not be stopped_auth before auth.test answers: ${JSON.stringify(c)}`);
+        assert.notEqual(stateOf(c), "error", `connect must not be error before auth.test answers: ${JSON.stringify(c)}`);
+        assert.notEqual(errorOf(c), "slack auth.test: invalid_auth", `connect must not report invalid_auth before auth.test answers: ${JSON.stringify(c)}`);
+      }
+    }
+
+    // Snapshot frame count AFTER SSE handshake settled, then release fatal invalid_auth response
+    // and wait until the fake Slack HTTP server has actually flushed res.end(...) before starting the overview wait.
+    const countBeforeRelease = overviewFrames.length;
+    releaseAuth();
+    await authResponseSent;
+
+    // Wait for a NEW overview frame pushed specifically by `on_change.send(true)` after fatal auth.test failure.
+    await given(
+      "post-auth overview frame pushed with stopped_auth and exact invalid_auth error",
+      () => {
+        for (let i = countBeforeRelease; i < overviewFrames.length; i++) {
+          const c = brokenIn(overviewFrames[i]);
+          if (c && (stateOf(c) === "stopped_auth" || stateOf(c) === "error") && errorOf(c) === "slack auth.test: invalid_auth") {
+            return true;
+          }
+        }
+        return false;
+      },
+      station.err,
+      2500,
+    );
+
+    const postFrames = overviewFrames.slice(countBeforeRelease);
+    const matched = postFrames.map(brokenIn).find((c: any) => c && errorOf(c) === "slack auth.test: invalid_auth");
+    assert.ok(matched, `expected post-auth overview frame with exact error, got ${JSON.stringify(postFrames)}`);
+    assert.equal(errorOf(matched), "slack auth.test: invalid_auth");
+    assert.ok(stateOf(matched) === "stopped_auth" || stateOf(matched) === "error", `expected stopped_auth/error state, got ${JSON.stringify(matched)}`);
+
+    // Confirm GET /overview matches and auth.test was called exactly once (no reconnect loop).
+    const ovRes = await adminRaw(owner.conn, "GET", "/overview", { "stillfail-lang": "en" });
+    assert.equal(ovRes.status, 200);
+    const ovJson = JSON.parse(ovRes.body.toString("utf8"));
+    const ovBroken = brokenIn(ovJson);
+    assert.equal(errorOf(ovBroken), "slack auth.test: invalid_auth");
+    assert.equal(authTestCalls, 1, `fatal auth.test must stop reconnect after 1 call, got ${authTestCalls}`);
+
+    // End subscription event-driven by closing owner connection; pumpSse exits immediately on EOF.
+    owner.conn.close(0, "done");
+    await pumpSse;
+  } finally {
+    releaseAuth();
+    await Promise.all(eps.map((e) => e.close()));
+    await station.stop();
+    slackServer.closeAllConnections();
+    await new Promise<void>((r) => slackServer.close(() => r()));
   }
 });

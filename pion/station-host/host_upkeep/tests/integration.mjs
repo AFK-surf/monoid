@@ -30,6 +30,17 @@ test("the copies kept of other stations: heads only over what is here, files by 
   await run(root, "copies", root);
 });
 
+test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS", async (t) => {
+  const root = await sandbox(t);
+  const { stderr } = await exec(binary, ["copies-live", root], { env: { ...process.env, TMPDIR: root }, timeout: 90000 });
+  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
+test("handover: share.borrow failure rollback, lent_undo reclaim, and 3-hop borrowed-profile guard", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "handover", root, "lend-rollback-3hop");
+});
+
 test("a move's repositories, settings and sizes as the station taking them answers: what it lacks taken, its own kept, back as it was", async (t) => {
   const root = await sandbox(t);
   await run(root, "move-items", root);
@@ -300,6 +311,11 @@ test("handover: two-agent conversation moves together A -> B -> A preserving con
 test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
   const data = await realpath(await sandbox(t));
   await run(data, "handover", data, "w7b-handover-flush");
+});
+
+test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal, usage replay, and O(1) jobs.log append", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w5-handover-parity");
 });
 
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {

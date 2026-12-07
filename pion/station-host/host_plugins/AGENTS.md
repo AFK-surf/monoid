@@ -52,3 +52,45 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   each export it calls on a full tank of `min(fuelPerCall, HOST_FUEL_MOST)`: the ABI check, init, the call and each
   continuation. A call may burn `initial_fuel + (3 + steps) × min(fuelPerCall, HOST_FUEL_MOST)` (19 tanks under the
   host's 16 steps); that and its deadline bound its work, never `fuelPerCall` alone.
+- A plugin's event hook (`hooks.pion`) is fed from the station's own writes (`host_sessions`
+  `plugin_hooks_door.pion`), never `ActorHooks` or a bus of its own. The writer only puts the event in the
+  `HookQueue`, in memory (one waiting a subject and event, bounded, a subject's burst bounded so a hook that starts a
+  turn cannot loop unbounded), and the hooks' own pool takes it: nothing is read, waited for or run on the sessions
+  actor, and what does not fit, or waits as the station stops, is dropped and counted. The pool takes an event as the
+  store kept it (a turn's committed declared state, a chat of no workspace of its own the home's only while the home
+  is the one the station started with: after a change of home it is told to no one). Two threads take events, so no
+  order across events is kept: a plugin orders them by `atMs`. `chat.created` is a manifest's to name but is not fed
+  yet, nor Comma's silent close of a card by a reply, nor what a restart's take-up (`adopt_turn`) or a failover's
+  recheck writes to the store directly.
+- A hook is dispatched as a tool is called (one reckoning, `load_entry`, its own instance, `Run` of class `Hook`),
+  within one deadline for the whole dispatch (past it no further module is read or started), and is given no secret:
+  no session's lease stands behind an event. It is told the least that names what happened, never a message or an
+  error's detail, and a chat's title only under `workspaceRead: chats.meta`. Its traps count with its tool calls': a
+  quarantined plugin's tools and hooks stop alike. Whatever a hook comes to, the write it followed stands.
+- `GET /plugins` says each plugin's diagnostics, to every member of the workspace, from the one reckoning it reads
+  its states from (no module read): what the effective manifest grants, the secrets' keys, the KV store's size and
+  the traps `local-state.json` keeps now, never a secret's value or a KV key or value. It runs on the syncing thread,
+  so a KV store is `lstat`ed and read only when small, within a budget for the answer; one that cannot be read is said
+  for that plugin, never failing the whole answer.
+- An agent's ask to install (`asks.pion`, `plugin_asks` in the station's database) is no install: only a registry a
+  member's device made commits one, the ask naming the module it keeps here in place of `blobs`, and only where its
+  entry runs under the policy now (`entry_state` `Ready`). What an ask stages lives in
+  `<data>/workspaces/<ws>/plugin-asks/<ask id>`, never under `plugins/` (`prune_blobs` removes every module no
+  registry names, and that directory has one writer): staged only once the chat and the quotas were read, before its
+  row is written, and removed only after the row left `pending`. A package is checked whole
+  (`build_approval_request`) before anything is staged or a card posted, and the card goes only in a still.fail chat
+  of the ask's workspace.
+- The asks' table is made, and what no pending ask stages swept, by the sessions actor on its own connection once
+  the store is ready (`host_sessions` `actor.pion`): nothing here opens or writes `stillfail.db` before that, and no
+  read makes schema.
+- An ask leaves `pending` once, in one transaction with its card's close (the row changed counted as exactly one):
+  `closed_cards.viewer` is the person who decided, or the asking session itself for one expired or withdrawn, and
+  the card's entry is never rewritten (entries are append-only). Past `ASK_TTL_SECS` an ask is read as gone, never by
+  a timer; a member's read writes nothing, and the next write makes it `expired`. An archived chat's are withdrawn.
+- A member is told an ask's row and its bytes alone (hashed against the row each time they are served or installed),
+  never a permission, tier or grant worked out here: a device in safe mode works those out from the bytes it read.
+- `GET /plugins/module` serves a pending ask's module to its workspace's members, and an installed one by its hash
+  only while a plugin naming it is `Reckoning::usable` (judged before any module is read), each piece cut from bytes
+  hashed whole for that answer.
+- `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` turns it on) until the apps draw its card and a
+  decision wakes the asking chat: an agent offered it before would wait on a card nobody can answer.

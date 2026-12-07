@@ -24,6 +24,52 @@ const FOUND = 200;
 /// What a station is asked for words looked for in its archive.
 export const archiveSearch = (station: string, q: string): Topic => ({ topic: "stationSearch", station, q: q.trim(), kind: "chat,message", limit: FOUND, archived: true });
 
+/// Whether `word` (already lowercased) can be safely pushed as a SQLite ASCII-case-insensitive `LIKE` prefilter
+/// against raw `title` and `json` columns without ever missing a match due to JSON escaping, Unicode case-folding,
+/// or SQLite's 50,000-byte LIKE pattern complexity limit.
+function isLikeSafeWord(word: string): boolean {
+  if (word.length === 0 || word.length > 256) return false;
+  for (let i = 0; i < word.length; i++) {
+    const code = word.charCodeAt(i);
+    if (code < 0x20 || code === 0x22 || code === 0x5c) return false;
+    if (code < 0x80) continue;
+    // Caseless CJK/Kana/Hangul BMP ranges: never JSON-escaped and invariant under case-folding.
+    const caselessCjk =
+      (code >= 0x3000 && code <= 0x9fff) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xff00 && code <= 0xff20) ||
+      (code >= 0xff5b && code <= 0xffef);
+    if (!caselessCjk) return false;
+  }
+  return true;
+}
+
+/// Up to 3 longest LIKE-safe words encoded as `%escaped%` patterns for SQLite `LIKE ... ESCAPE '\'`.
+function archiveLikePatterns(words: readonly string[]): [string, string, string] {
+  const safe: string[] = [];
+  for (const w of words) {
+    if (isLikeSafeWord(w) && !safe.includes(w)) safe.push(w);
+  }
+  safe.sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+  const pat = (w: string | undefined) => (w === undefined ? "" : `%${w.replace(/[%_]/g, "\\$&")}%`);
+  return [pat(safe[0]), pat(safe[1]), pat(safe[2])];
+}
+
+type Candidate = {
+  place: [number, number, number];
+  station: string;
+  id: string;
+  at: number;
+  session: string;
+  thread: J;
+  title: string;
+  lastLine: string;
+  by: J;
+  alone: boolean;
+  found: string | undefined;
+};
+
 export function archive(views: Views, local: Local, scope: string, host: Host, q = "", limit = 0): Value {
   const ws = views.value({ topic: "workspace", workspace: scope });
   if (ws === undefined) return { ok: { days: [], errors: [], note: t("core-views.archive.reading_stations"), total: 0, more: false, wait: waitNote(null) } };
@@ -63,14 +109,13 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
       }
     }
     // The archive's pages still coming: what is not found yet may be in them. One that stopped short: said so.
-    const link = views.value({ topic: "link", station: s.address });
-    const state = link !== undefined && "ok" in link ? link.ok : null;
-    if (needle && get(state, "archiveReading") === true) {
+    // Read only `archiveReading` (when searching) and `archiveFailed` via `archiveLink` so unrelated link updates never recompute `archive`.
+    const alink = views.archiveLink(s.address, needle !== "");
+    if (alink.reading) {
       loading = true;
       if (!waiting.includes(s.name)) waiting.push(s.name);
     }
-    const stopped = get(state, "archiveFailed");
-    if (typeof stopped === "string") errors.push({ station: s.address, text: place !== null ? t("core-views.named_error", { name: place, error: stopped }) : stopped });
+    if (alink.failed !== null) errors.push({ station: s.address, text: place !== null ? t("core-views.named_error", { name: place, error: alink.failed }) : alink.failed });
     const v = views.listKnown(s.address, "archived");
     if (v === undefined) {
       loading = true;
@@ -85,10 +130,10 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     hitsOf.set(s.address, hits);
     read.push(s.address);
   }
-  // The archived chats of the stations read, newest first, of their columns (db/chat-reads.ts `archived`: SQLite reading
-  // what is shown of each of their JSON, the `limit` newest alone where nothing is looked for); those overlaid here read
-  // apart by their keys and judged as their records say (local.ts restoring), and counted with the rest.
-  const sorted: { item: J; place: number[] }[] = [];
+  // The archived chats of the stations read, newest first, of their columns (db/chat-reads.ts `archived` when unfiltered,
+  // or per-station SQL LIKE-prefiltered `stationArchivedSearch` + PK/thread remote-hit lookups when searching so one
+  // station's archive pagination never re-scans unchanged stations); those overlaid here read apart by their keys.
+  const sorted: Candidate[] = [];
   const data = views.data;
   const threads: string[] = [];
   const sessions: string[] = [];
@@ -98,41 +143,86 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     for (const k of o.sessions) sessions.push(`${a}\u0001${k}`);
   }
   const stationOf = new Map(online.map((s) => [s.address, s]));
+  const readIdx = new Map(read.map((a, i) => [a, i]));
   const text = (x: J) => (typeof x === "string" ? x : "");
   const put = (station: string, id: string, at: number, session: string, thread: J, title: string, lastLine: string, by: J, alone: boolean, ord: number) => {
-    const s = stationOf.get(station)!;
-    const hits = hitsOf.get(station) ?? new Map<unknown, string>();
-    const found = hits.get(id) ?? (thread == null ? undefined : hits.get(thread));
+    const hits = hitsOf.get(station);
+    const found = hits === undefined ? undefined : hits.get(id) ?? (thread == null ? undefined : hits.get(thread));
     if (needle && !has(title) && !has(lastLine) && found === undefined) return;
     sorted.push({
-      place: [-at, read.indexOf(station), ord],
-      item: {
-        station,
-        id,
-        session,
-        thread: thread ?? null,
-        title,
-        // Found by a message of it: that message, where the words are, not its last line that has none of them.
-        last: found && !has(lastLine) ? refs.excerpt(found, words).text : lastLine,
-        at,
-        clock: format.clock(at, host.utcOffsetMin(at)),
-        how: by === "auto" ? t("core-views.archive.auto") : t("core-views.archive.manual"),
-        deletable: !alone,
-        place: named ? s.name : null,
-        ...(named && s.emoji ? { stationEmoji: s.emoji } : {}),
-        ...(named && s.icon ? { stationIcon: s.icon } : {}),
-      },
+      place: [-at, readIdx.get(station) ?? -1, ord],
+      station,
+      id,
+      at,
+      session,
+      thread: thread ?? null,
+      title,
+      lastLine,
+      by,
+      alone,
+      found,
     });
   };
   let total = 0;
   if (read.length > 0) {
-    const p = { stations: read, threads, sessions, limit: needle || limit <= 0 ? -1 : limit };
-    for (const f of data.chatCounted(CHAT_READS.archived, p)) {
-      const [station, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
-      put(String(station), String(id), Number(at), text(session), thread, text(title), text(lastLine), by, alone === 1, Number(ord));
-    }
-    // (each station's counted and kept by itself: a chat archived on one counts no other again)
-    if (!needle) {
+    if (needle) {
+      const [p1, p2, p3] = archiveLikePatterns(words);
+      for (const station of read) {
+        const seenIds = new Set<string>();
+        const seenThreads = new Set<number>();
+        for (const f of data.chatCounted(CHAT_READS.stationArchivedSearch, { station, threads, sessions, p1, p2, p3, limit: -1 })) {
+          const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
+          const sid = String(id);
+          seenIds.add(sid);
+          if (typeof thread === "number") seenThreads.add(thread);
+          put(String(st), sid, Number(at), text(session), thread, text(title), text(lastLine), by, alone === 1, Number(ord));
+        }
+        // Remote `stationSearch` message hits may match an older message absent from `title`/`last.text`: fetch any
+        // not already returned above by primary key `(station, archived, id)` or `chat_thread`.
+        const hits = hitsOf.get(station);
+        if (hits !== undefined && hits.size > 0 && p1 !== "") {
+          const missIds: string[] = [];
+          const missThreads: number[] = [];
+          for (const k of hits.keys()) {
+            if (typeof k === "string") {
+              if (!seenIds.has(k)) missIds.push(k);
+            } else if (typeof k === "number") {
+              if (!seenThreads.has(k)) missThreads.push(k);
+            }
+          }
+          if (missIds.length > 0) {
+            missIds.sort();
+            for (const f of data.chatCounted(CHAT_READS.stationArchivedByIds, { station, ids: missIds, threads, sessions })) {
+              const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
+              const sid = String(id);
+              if (seenIds.has(sid)) continue;
+              seenIds.add(sid);
+              if (typeof thread === "number") seenThreads.add(thread);
+              put(String(st), sid, Number(at), text(session), thread, text(title), text(lastLine), by, alone === 1, Number(ord));
+            }
+          }
+          if (missThreads.length > 0) {
+            const remThreads = missThreads.filter((th) => !seenThreads.has(th));
+            if (remThreads.length > 0) {
+              remThreads.sort((a, b) => a - b);
+              for (const f of data.chatCounted(CHAT_READS.stationArchivedByThreads, { station, threadIds: remThreads, threads, sessions })) {
+                const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
+                const sid = String(id);
+                if (seenIds.has(sid)) continue;
+                seenIds.add(sid);
+                put(String(st), sid, Number(at), text(session), thread, text(title), text(lastLine), by, alone === 1, Number(ord));
+              }
+            }
+          }
+        }
+      }
+    } else {
+      const p = { stations: read, threads, sessions, limit: limit <= 0 ? -1 : limit };
+      for (const f of data.chatCounted(CHAT_READS.archived, p)) {
+        const [station, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
+        put(String(station), String(id), Number(at), text(session), thread, text(title), text(lastLine), by, alone === 1, Number(ord));
+      }
+      // (each station's counted and kept by itself: a chat archived on one counts no other again)
       for (const station of read) {
         for (const r of data.chatCounted(CHAT_READS.archivedCount, { station, threads, sessions, from: Number.MAX_SAFE_INTEGER, offset: 0, day: 1 })) if (r[1] === null) total += Number(r[2]);
       }
@@ -151,11 +241,30 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
   }
   sorted.sort((a, b) => {
     for (let i = 0; i < a.place.length; i++) if (a.place[i] !== b.place[i]) return a.place[i] - b.place[i];
-    return a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
-  const items = sorted.map((x) => x.item);
-  if (needle) total = items.length;
-  const shown = limit > 0 ? items.slice(0, limit) : items;
+  if (needle) total = sorted.length;
+  const shownRows = limit > 0 ? sorted.slice(0, limit) : sorted;
+  // Format clock / i18n / excerpt only for the `<= limit` rows actually shown (never for unmatched or truncated tails).
+  const shown: J[] = shownRows.map((c) => {
+    const s = stationOf.get(c.station)!;
+    return {
+      station: c.station,
+      id: c.id,
+      session: c.session,
+      thread: c.thread,
+      title: c.title,
+      // Found by a message of it: that message, where the words are, not its last line that has none of them.
+      last: c.found && !has(c.lastLine) ? refs.excerpt(c.found, words).text : c.lastLine,
+      at: c.at,
+      clock: format.clock(c.at, host.utcOffsetMin(c.at)),
+      how: c.by === "auto" ? t("core-views.archive.auto") : t("core-views.archive.manual"),
+      deletable: !c.alone,
+      place: named ? s.name : null,
+      ...(named && s.emoji ? { stationEmoji: s.emoji } : {}),
+      ...(named && s.icon ? { stationIcon: s.icon } : {}),
+    };
+  });
   const now = host.nowMs();
   const offset = host.utcOffsetMin(now);
   const days: [string, J[]][] = [];

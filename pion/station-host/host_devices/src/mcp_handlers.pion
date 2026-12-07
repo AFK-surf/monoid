@@ -490,6 +490,8 @@ fn handle_ask_phone_grant_for_mcp(
   }
   // P1-1: Reuse existing pending request for `(session, resolved_owner)` instead of duplicating.
   match store.find_pending_phone_request(session, resolved_owner) {
+    // (one past its day let go here, and asked anew)
+    Ok(Some(due)) if expire_phone_if_due(store, due, at_ms, event_subs) => ()
     Ok(Some(existing_pending)) => {
       match store.can_reuse_pending_phone_request(existing_pending, false) {
         Ok(_) => { let _ = reply.send(Ok(phone_request_shown_json(store, existing_pending))) }

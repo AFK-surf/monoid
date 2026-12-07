@@ -232,6 +232,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
     let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:release_stopped_for(box),machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) },update_holds:Mutex::new(Map::new())}
     ins.settle(w)
     gate.reset(host_upkeep::hand_ins_taking(w,data))
+    let fwd_pool = PeerForwardPool::start(s,plane)
     while true {
       let req = match h.peers.recv() { Some(r) => r; None => break }
       if req.is_cancelled() { req.discard_spool(); continue }
@@ -316,7 +317,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           match connect_answer(w,data,plane,box,req,method) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method == "session.message" {
           let (_,home) = here_of(plane)
-          match letter_from_peer(w,data,home,req) { Ok(v) => { req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); changed([]) }; Err(e) => req.answer(Err(e)) }
+          deliver_peer_letter_in_move(w,data,home,req,box,fwd_pool)
         } else {
           req.answer(Err("unknown move request " + method))
         }
@@ -324,6 +325,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       handle_peer()
       peer_hold.release()
     }
+    fwd_pool.close()
     ins.release_all_update_holds()
   })
   // (a hand-over's files written as they come, never held in memory whole: host_mesh peer_stream.pion)

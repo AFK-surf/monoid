@@ -85,7 +85,11 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
   // by its key, told only as that one changes: View::keyed_by)
   let vaults_by = v.keyed_by(fn() { settings::items(shown.get(), "vaults") }, vault_id)
   let named_by = vault_named_by(v, view)
-  sf::page_node(v, fn() { sf::t("web-pages.vault.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.vault.lead") }, fn() { keys.get() }, fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.vault.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.vault.lead") }, fn() {
+    // (the vault decides of the person's own lock: its stations read while it shows)
+    lock_live(core, ws())
+    keys.get()
+  }, fn(b, key) {
     if vault_first_node(b, core, here, view, named_by, key, fn(s, quiet, sample) {
       let sample_by = s.keyed_by(fn() { settings::items(sample, "vaults") }, vault_id)
       s.each(fn() { vault_library_keys(sample) }, fn(k) { k }, fn(sb, k) {
@@ -1257,7 +1261,10 @@ pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> sett
         k.at_moment(k.logic_at(), add, loc="src/sfpages/vault.pion@stillfail") |> ignore
       }
     }, loc="src/sfpages/vault.pion@stillfail")
-  }, fn() { blocks.get() }, fn(b, key) {
+  }, fn() {
+    lock_live(core, ws())
+    blocks.get()
+  }, fn(b, key) {
     if vault_first_node(b, core, here, view, named_by, key, fn(s, quiet, sample) {
       vault_all_node(s, quiet, ws, fn() { sample }, tips)
     }) {

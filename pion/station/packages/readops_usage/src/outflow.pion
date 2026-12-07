@@ -707,7 +707,7 @@ fn normalize_newlines(s : String) -> String {
   while i < b.length() {
     if (b[i].to_int() & 0xFF) == 13 {
       if i > start {
-        sb.write_string(host_shim::str_slice_bytes(s, start, i))
+        sb.write_string(host_shim::slice_bytes_str(b, start, i))
       }
       sb.write_string("\n")
       if i + 1 < b.length() && (b[i + 1].to_int() & 0xFF) == 10 {
@@ -724,7 +724,7 @@ fn normalize_newlines(s : String) -> String {
     return s
   }
   if start < b.length() {
-    sb.write_string(host_shim::str_slice_bytes(s, start, b.length()))
+    sb.write_string(host_shim::slice_bytes_str(b, start, b.length()))
   }
   sb.to_string()
 }

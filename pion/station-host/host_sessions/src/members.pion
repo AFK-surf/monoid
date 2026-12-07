@@ -46,8 +46,8 @@ fn reads_posted(path : String) -> Bool {
   match parts.length() {
     1 => parts[0] == "batch"
     2 => parts[0] == "changed" && (parts[1] == "chats" || parts[1] == "threads" || parts[1] == "sessions" || parts[1] == "shared") ||
-    // (what the scheduler would decide, changing nothing: scheduling_door.pion)
-    (parts[0] == "scheduling" && (parts[1] == "explain" || parts[1] == "simulate"))
+    // (what the scheduler would decide, changing nothing: scheduling_door.pion, scheduling_place.pion)
+    (parts[0] == "scheduling" && (parts[1] == "explain" || parts[1] == "simulate" || parts[1] == "place"))
     _ => false
   }
 }
@@ -228,11 +228,19 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
       }
     }
   }
-  let rep = member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords)
+  if ask.method == "DELETE" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "jobs" {
+    let key = http::url_decode(parts[2].replace("+","%2B"))
+    if key != "" {
+      return clear_ended_jobs_async(db, jobs, remoting.events, key, pool, fn(status : Int, body : String) -> Unit {
+        ask.answer(status, "application/json", body)
+      })
+    }
+  }
+  let rep = member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane)
   defer_said_pending_reply(owner.data, owner.names, owner.stop, pool, ask, path, query, rep)
 }
 
-fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None) -> host_http::Reply {
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None) -> host_http::Reply {
   let viewer = ask.viewer
   let parts = path.split("/")
   let n = parts.length()
@@ -252,7 +260,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   }
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
-    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask))
+    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane)
     ("GET",4) if key != "" && parts[3] == "transcript" => answer_read(w,db,owner.data,owner.names,ask_lang(ask),"transcriptFile",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
     ("GET",4) if key != "" && parts[3] == "widget-state" => {
       let fs : Array[(String,base_codec::Json)] = [("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))]
@@ -274,10 +282,6 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key,jobs) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
-    ("DELETE",4) if key != "" && parts[3] == "jobs" => match clear_ended_jobs(db,jobs,events,key) {
-      Ok(ids) => { let out : Array[base_codec::Json] = []; for id in ids { out.push(base_codec::json_str(id)) }; reply(200,base_codec::json_stringify(base_codec::json_obj([("removed",base_codec::json_arr(out))]))) }
-      Err((code,e)) => said_refusal(code,e)
-    }
     ("POST",3) if parts[1] == "sessions" && parts[2] == "resume-interrupted" => {
       let resumed = resume_interrupted(w,s,engine,db,owner,ask.body,viewer.workspace,viewer.home)
       reply(200,"{\"ok\":true,\"resumed\":" + resumed.to_string() + "}")
@@ -314,7 +318,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
     }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace))
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     _ => match member_read(w,db,owner.data,owner.names,ask,path,query) {
       Some(r) => r

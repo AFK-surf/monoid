@@ -143,6 +143,7 @@ struct MemoEntry {
 /// and preserving independent workspace slots across workspace switches.
 pub struct RowsMemo {
   pub archive_counts : Map[String, Int]
+  pub archive_search : Map[String, (String, Array[Array[base_codec::Json]])]
   lists : Map[String, ListReads]
   list_keys : Array[String]
   mut next_list : Int
@@ -161,7 +162,7 @@ let memo_max_entries : Int = 512
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
-    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(),
+    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(),
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),
@@ -1077,7 +1078,8 @@ pub fn project_chats(
       if apart {
         total += 1
         if filter.group_by_project {
-          group_totals_add_row(totals, entry.row, entry.last_active, Some(chat_asks(db, wr)))
+          let (asks, toned) = chat_asks(db, wr)
+          group_totals_add_row(totals, entry.row, entry.last_active, Some(asks), toned=Some(toned))
         }
       }
       projected.push(ProjectedItem::{

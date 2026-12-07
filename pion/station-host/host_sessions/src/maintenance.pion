@@ -33,6 +33,7 @@ struct RoomUses {
   restoring : Mutex[Map[String,Bool]]
   closing : Mutex[Map[String,Bool]]
   close_waiters : Mutex[Map[String,Array[CloseWaiter]]]
+  recovery_deferred : Mutex[Map[String,(String,Int64)]]
 }
 
 fn RoomUses::new() -> RoomUses {
@@ -42,7 +43,22 @@ fn RoomUses::new() -> RoomUses {
     restoring: Mutex::new(Map::new()),
     closing: Mutex::new(Map::new()),
     close_waiters: Mutex::new(Map::new()),
+    recovery_deferred: Mutex::new(Map::new()),
   }
+}
+
+fn RoomUses::defer_recovery(self : RoomUses, key : String, turn : String, tid : Int64) -> Unit {
+  let m = self.recovery_deferred.lock()
+  m.set(key, (turn, tid))
+  self.recovery_deferred.unlock()
+}
+
+fn RoomUses::take_deferred_recovery(self : RoomUses, key : String) -> Option[(String, Int64)] {
+  let m = self.recovery_deferred.lock()
+  let out = m.get(key)
+  let _ = m.remove(key)
+  self.recovery_deferred.unlock()
+  out
 }
 
 fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
@@ -351,6 +367,10 @@ fn handle_release(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,job
   owner.rooms.end(key)
   complete_pending_closes_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, copies, devices=devices)
   if !owner.rooms.held(key) {
+    match owner.rooms.take_deferred_recovery(key) {
+      Some((turn, tid)) => launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid)
+      None => ()
+    }
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
     if serving { fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L) }
   }
@@ -360,6 +380,10 @@ fn handle_release_stopped(w : World,s : Scope,engine : SessionEngine,db : sql_db
   owner.rooms.end_stopped(key)
   complete_pending_closes_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, copies, devices=devices)
   if !owner.rooms.held(key) {
+    match owner.rooms.take_deferred_recovery(key) {
+      Some((turn, tid)) => launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid)
+      None => ()
+    }
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
     if serving { fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L) }
   }

@@ -598,6 +598,7 @@ pub struct Request {
   runtime : String
   model : String
   explicit_station : String
+  placed_tier : String
   tolerations : Array[Toleration]
   swarm_group : String
   station_id : String
@@ -630,6 +631,7 @@ pub fn request_of(v : form::Json) -> Request {
     runtime: jstr(v, "runtime", ""),
     model: jstr(v, "model", ""),
     explicit_station: jstr(v, "explicitStation", ""),
+    placed_tier: jstr(v, "placedTier", ""),
     tolerations: tolerations_of(jfield(v, "tolerations")),
     swarm_group: jstr(v, "swarmGroupId", ""),
     station_id: jstr(v, "stationId", ""),

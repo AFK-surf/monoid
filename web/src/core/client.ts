@@ -152,6 +152,9 @@ export type Topic =
   // A core from before it has neither.
   | { topic: "lock"; workspace: string }
   | { topic: "lockDraft"; workspace: string }
+  // A page that decides of the lock shown (设置 › 安全, the vault, waiting to be let in): what the lock's stations keep
+  // is read while it shows, `lock` and `vaults` alone reading none of it behind a Hub.
+  | { topic: "lockLive"; workspace: string }
   | { topic: "lockPrompts" }
   // A station in several workspaces (client/core-ts/src/views/memberships.ts): the stations of the viewer's other
   // workspaces that could be added to this one, and the workspaces a station is in. A core from before has neither.

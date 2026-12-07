@@ -20,7 +20,8 @@
 //
 // Members' requests (`GET /plugins`, `POST /plugins/install`, `POST /plugins/clear-quarantine`) and this station's
 // traps go into the box as `Local`s and are taken by the syncing thread holding the workspace (`install.pion`), so
-// the directory keeps its one writer; an install committed there is offered on to the workspace's stations.
+// the directory keeps its one writer; an install committed there is offered on to the workspace's stations. An
+// agent's asks to install wait apart from that directory (`asks.pion`).
 
 import "base_codec"
 import "host_mesh"

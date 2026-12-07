@@ -106,6 +106,9 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "vaultItems" {
     return Some(spec_fields([("items", spec_items("id"))]))
   }
+  if topic_name == "plugins" {
+    return Some(spec_fields([("plugins", spec_items("id"))]))
+  }
   if topic_name == "driveTransfers" {
     return Some(spec_fields([("transfers", rows)]))
   }

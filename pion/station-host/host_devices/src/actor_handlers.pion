@@ -82,6 +82,7 @@ fn handle_command(
       end_session_phone_grants_on_archive(store, doors, phones, Some(phone_displays), Some(grant_servers), event_subs, session, now_ms, workspace=ws_opt)
       handle_session_archived_with(store, rig_reqs, session, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
+    DeviceCommand::ExpirePending(kind, id, quiet) => handle_expire_pending(store, rig_reqs, event_subs, kind, id, now_ms, quiet=quiet)
     DeviceCommand::ReleaseDoorTunnel(gid, tok) => {
       host_runtime::cancel(tok)
       match doors.get(gid) {

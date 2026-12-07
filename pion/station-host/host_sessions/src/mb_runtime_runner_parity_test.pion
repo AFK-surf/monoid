@@ -203,12 +203,32 @@ test "parity(mb-dsh): live stillfail-runner socket roundtrip and crash replay th
   }
   debug_assert(saw_live && saw_ended, "DSH live events and turnEnded emitted")
 
-  // Crash replay: feed partial turn (without turn/end) into parse_dsh::Replay.
+  // Crash replay from real `.out` file on disk (with sparse zero-byte hole + truncated tail).
+  let hole_buf = StringBuilder::new()
+  hole_buf.write_string(lines[0] + "\n" + lines[1] + "\n")
+  let hole_path = data + "/dsh-sparse.out"
+  let p1 = hole_buf.to_string().to_bytes()
+  let p2 = (lines[2] + "\n" + "{\"ev\":\"stream\",\"trunc").to_bytes()
+  let combined = Bytes::new(p1.length() + 16 + p2.length())
+  for i in 0..<p1.length() { combined[i] = p1[i] }
+  for i in 0..<16 { combined[p1.length() + i] = 0 as Byte }
+  for i in 0..<p2.length() { combined[p1.length() + 16 + i] = p2[i] }
+  debug_assert(station_sys::write_file_mode(hole_path, combined, 420, false), "write sparse dsh out")
+  let disk_bytes = match station_sys::read_file_strict(hole_path) { Ok(b) => b; Err(e) => panic(e) }
   let replay = parse_dsh::Replay::new()
-  for i in 0..<(got.length() - 1) {
-    let v = match js_json::parse(got[i]) { Ok(j) => j; Err(e) => panic(e) }
-    replay.line(v)
+  let rp = pieces::Pieces::new()
+  for line in rp.lines(disk_bytes) {
+    let s = line.to_string()
+    let start = s.index_of("{")
+    if start >= 0 {
+      match js_json::parse(s.slice(start, s.length())) {
+        Ok(v) => replay.line(v)
+        Err(_) => ()
+      }
+    }
   }
-  debug_assert(replay.turn.busy, "parse_dsh::Replay marks in-flight turn busy")
+  let live_state = js_json::stringify(replay.live.state())
+  debug_assert(replay.turn.busy && !replay.turn.aborting, "parse_dsh::Replay restores busy turn state across sparse zero hole + truncated tail")
+  debug_assert(live_state.contains("\"a1#1\"") && live_state.contains("\"phase\":\"responding\""), "parse_dsh::Replay preserves open streaming block a1#1 and responding phase across sparse hole + truncated tail: " + live_state)
   rl_rm_tree(data)
 }
