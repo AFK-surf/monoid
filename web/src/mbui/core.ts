@@ -8,6 +8,7 @@ import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
 import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
+import { planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { installWebReports } from "./reports.ts";
 import { putBack, take } from "../login/signin.ts";
 import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
@@ -284,29 +285,49 @@ navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
   if (typeof opens === "string") (host() as (MbHost & MbHostPush) | undefined)?.noticeTapped(opens);
 });
 
-/// The desktop app's URL scheme for this page's host (mac-app.sh, win.sh): `stillfail-beta` on `app.youdid.wtf`,
-/// `monoid-beta` on `app.monoid.zone`, `monoid` on `app.monoid.build`, `stillfail` on `app.still.fail`.
-function appScheme(): string {
-  const monoid = location.hostname.includes("monoid.");
-  return `${monoid ? "monoid" : "stillfail"}${BETA ? "-beta" : ""}`;
-}
-
 /// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's
 /// /w/…/chats/… or /o/… page, or /w/…/login/…, as the app takes one the system opens it with), as it loads and as the
 /// browser goes back or forward to another; the app's own page names nothing. On initial load in a desktop browser,
 /// also hands the link to the desktop app via its URL scheme (`stillfail://…`, `stillfail-beta://…`) so a link clicked
-/// in Slack or another app opens the matching desktop app channel (`still.fail` vs `youdid.wtf`).
+/// in Slack or another app opens the matching desktop app channel (`still.fail` vs `youdid.wtf`), unless the link was
+/// explicitly opened in the browser from the app (`web=1`).
 function tellLink(initial = false): void {
-  const p = location.pathname;
-  if (p === "/" || p === "/mbui.html" || p === "/mbui" || p === "/share") return;
-  host()?.post("system", JSON.stringify({ link: location.href }));
-  if (
-    initial &&
-    !navigator.webdriver &&
-    !/Android|iPhone|iPad/i.test(navigator.userAgent) &&
-    (p.startsWith("/o/") || p.startsWith("/w/") || p === "/invite")
-  ) {
-    location.assign(`${appScheme()}://${p.slice(1)}${location.search}${location.hash}`);
+  let storedStay: string | null = null;
+  try {
+    storedStay = sessionStorage.getItem(STAY_IN_WEB_KEY);
+  } catch {
+    storedStay = null;
+  }
+  const plan = planLinkHandoff({
+    href: location.href,
+    hostname: location.hostname,
+    pathname: location.pathname,
+    search: location.search,
+    hash: location.hash,
+    beta: BETA,
+    initial,
+    webdriver: Boolean(navigator.webdriver),
+    userAgent: navigator.userAgent,
+    storedStay,
+  });
+  if (plan.appLink === null) return;
+  if (plan.saveStay !== null) {
+    try {
+      sessionStorage.setItem(STAY_IN_WEB_KEY, plan.saveStay);
+    } catch {
+      // Storage refused: keep staying in the browser for this load.
+    }
+  }
+  if (plan.replaceUrl !== null) {
+    try {
+      history.replaceState(history.state, "", plan.replaceUrl);
+    } catch {
+      // Address replacement refused: continue with the normalized link.
+    }
+  }
+  host()?.post("system", JSON.stringify({ link: plan.appLink }));
+  if (plan.desktopUrl !== null) {
+    location.assign(plan.desktopUrl);
   }
 }
 tellLink(true);
