@@ -551,7 +551,13 @@ fn MeshStationTransport::note_ordinary_lock_refusal(self : MeshStationTransport,
 }
 
 /// Keep ordinary SSE catch-up in the stream's own cancellable fiber. Requests share its next authorized dial.
-fn MeshStationTransport::events_link_k(self : MeshStationTransport, k : (effect::Exit[mesh::Link]) -> Unit, traceparent : String, trace : Option[(String) -> String]) -> Unit {
+fn MeshStationTransport::events_link_k(
+  self : MeshStationTransport,
+  k : (effect::Exit[mesh::Link]) -> Unit,
+  traceparent : String,
+  trace : Option[(String) -> String],
+  said : Array[(String, String)] = [],
+) -> Unit {
   if self.closed || effect::is_interrupted() {
     k(effect::Exit::Interrupted)
     return
@@ -561,7 +567,7 @@ fn MeshStationTransport::events_link_k(self : MeshStationTransport, k : (effect:
       let changed = self.ordinary_lock_changed
       let again = fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
-          effect::Exit::Succeeded(_) => self.events_link_k(k, traceparent, trace)
+          effect::Exit::Succeeded(_) => self.events_link_k(k, traceparent, trace, said=said)
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         }
@@ -576,18 +582,24 @@ fn MeshStationTransport::events_link_k(self : MeshStationTransport, k : (effect:
         }
         _ => {
           self.ordinary_lock_refusal = None
-          self.events_dial_k(k, traceparent, trace)
+          self.events_dial_k(k, traceparent, trace, said=said)
         }
       }
     }
-    None => self.events_dial_k(k, traceparent, trace)
+    None => self.events_dial_k(k, traceparent, trace, said=said)
   }
 }
 
-fn MeshStationTransport::events_dial_k(self : MeshStationTransport, k : (effect::Exit[mesh::Link]) -> Unit, traceparent : String, trace : Option[(String) -> String]) -> Unit {
+fn MeshStationTransport::events_dial_k(
+  self : MeshStationTransport,
+  k : (effect::Exit[mesh::Link]) -> Unit,
+  traceparent : String,
+  trace : Option[(String) -> String],
+  said : Array[(String, String)] = [],
+) -> Unit {
   self.connect_k(fn(result : effect::Exit[mesh::Link]) -> Unit {
     match result {
-      effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.retry_at.is_some() => self.events_link_k(k, traceparent, trace)
+      effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.retry_at.is_some() => self.events_link_k(k, traceparent, trace, said=said)
       effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.different_lock_at is Some(name) => {
         let origin = match self.config.get_lock_carry {
           Some(carry) => (carry()).cloud_origin
@@ -610,7 +622,7 @@ fn MeshStationTransport::events_dial_k(self : MeshStationTransport, k : (effect:
       }
       _ => k(result)
     }
-  }, traceparent=traceparent, trace_fence=trace)
+  }, traceparent=traceparent, trace_fence=trace, said=said)
 }
 
 /// Deduplicated, scoped post-downgrade admission reconnect driver:
@@ -943,6 +955,7 @@ pub fn MeshStationTransport::connect_k(
   k : (effect::Exit[mesh::Link]) -> Unit,
   traceparent : String = "",
   trace_fence : Option[(String) -> String] = None,
+  said : Array[(String, String)] = [],
 ) -> Unit {
   if self.closed {
     k(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
@@ -1111,6 +1124,7 @@ pub fn MeshStationTransport::connect_k(
               },
               theirs=self.theirs,
               off=self.off,
+              said=said,
             )
           }
         }
@@ -1274,7 +1288,7 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport, may : () -> 
             (tr.request_k)(method_name, path, wire_only_stripped(headers), payload, k)
           }
         }
-      }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace)
+      }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
     },
     stream_k: fn(
       path : String,
@@ -1289,10 +1303,10 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport, may : () -> 
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
           effect::Exit::Succeeded(link) => {
             let tr = StationTransport::from_link(link, trace=trace)
-            (tr.stream_k)(path, headers, on_chunk, k)
+            (tr.stream_k)(path, hub_fallback_stripped(headers), on_chunk, k)
           }
         }
-      }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace)
+      }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
     },
   }
 }
@@ -1315,10 +1329,10 @@ pub fn MeshStationTransport::event_stream(self : MeshStationTransport) -> Statio
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
           effect::Exit::Succeeded(link) => {
             let es = StationEventStream::from_link(link, trace=trace)
-            (es.open_k)(path, headers, on_headers, on_chunk, k)
+            (es.open_k)(path, hub_fallback_stripped(headers), on_headers, on_chunk, k)
           }
         }
-      }, header_said(headers, "traceparent").unwrap_or(""), trace)
+      }, header_said(headers, "traceparent").unwrap_or(""), trace, said=hub_fallback_said(headers))
     },
   }
 }
