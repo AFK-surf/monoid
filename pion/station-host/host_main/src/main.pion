@@ -528,7 +528,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (other stations' reads of the drive with its grants, and the copies into it: drive/module.ts)
     let drives = host_connects::DriveService::start(w,owners,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)
-    spawn(owners, fn() -> Unit { while resources.next_need_session_dir() { host_sessions::enqueue_session_directory() } })
+    wire_process_watch_backfills(owners, resources)
     spawn(owners, fn() -> Unit {
       while true {
         match resources.next_oom_notice() {

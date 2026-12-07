@@ -74,6 +74,8 @@ struct TurnOwner {
   stopping : Map[String,String]
   // When each session was last reminded to post how it goes (silent_progress.pion), wall ms.
   progress_reminded : Map[String,Int64]
+  // Open tool tracking & throttle for mid-turn progress reminders (silent_progress.pion).
+  active_progress : Map[String,ActiveProgress]
   // Sessions whose turn a restart cut off, waiting for a person to take them up again or let them be (hub.ts
   // `interruptedByRestart`).
   interrupted : Map[String,Bool]

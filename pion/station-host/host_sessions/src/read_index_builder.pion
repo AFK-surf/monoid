@@ -28,6 +28,7 @@ let KEY_ARCHIVE_MARKS : String = "\u{0}archive_marks"
 let KEY_SESSION_BINDINGS : String = "\u{0}session_bindings"
 let KEY_SESSION_LIST : String = "\u{0}session_list"
 let KEY_SESSION_DIR : String = "\u{0}session_dir"
+let KEY_PROCESS_JOBS : String = "\u{0}process_jobs"
 let KEY_SESSION_PREFIX : String = "s:"
 let KEY_CHAT_PREFIX : String = "c:"
 let KEY_ARCHIVE_LAST_PREFIX : String = "al:"
@@ -451,6 +452,7 @@ enum ReadIndexWork {
   SessionChat(String)
   LatestThread(String)
   SessionDir
+  ProcessJobs
   JobEnds
   JobEndedTime
   WorkspaceActivity
@@ -595,6 +597,8 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                               ReadIndexWork::LegacySaid
                             } else if p.contains(KEY_SESSION_DIR) {
                               ReadIndexWork::SessionDir
+                            } else if p.contains(KEY_PROCESS_JOBS) {
+                              ReadIndexWork::ProcessJobs
                             } else if self.fg_writes.load() > 0 {
                               ReadIndexWork::NoneWork
                             } else if p.contains(KEY_JOB_ENDS) {
@@ -758,6 +762,10 @@ fn ReadIndexBuilder::run_work_with(
     LatestThread(s) => step_latest_thread(db, s)
     SessionDir => match builders_legacy::directory_install(db) {
       Ok(_) => builders_legacy::directory_step(db, limit=64)
+      Err(e) => Err(e)
+    }
+    ProcessJobs => match builders_legacy::process_jobs_install(db) {
+      Ok(_) => builders_legacy::process_jobs_step(db, limit=64)
       Err(e) => Err(e)
     }
     JobEnds => builders_legacy::job_ends_step(db)
