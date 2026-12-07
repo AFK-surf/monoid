@@ -26,6 +26,7 @@ import { gzipSync, zstdCompressSync } from "node:zlib";
 import { registerRestartTests } from "./live-contract-restart.mjs";
 import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
+import { registerMultiAccountTests } from "./live-contract-multi-account.mjs";
 import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2037,3 +2038,4 @@ for (const refused of [false, true]) {
 registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD });
 registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID, WS, BUILD });
 registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });
+registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });

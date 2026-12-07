@@ -35,6 +35,8 @@ struct ChatOpenSlot {
   mut view_rendered : Bool
   mut view_shown_newest : Int
   mut view_short : Bool
+  /// The last entry its view loaded, its page at its end (`attend.ts` `tail`): what its end laid out reads to.
+  mut view_tail : Int
   mut view_initial_unread_candidate : Option[Int]
   mut visit_started : Bool
   mut visit_visible : Bool
@@ -70,6 +72,7 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     view_rendered: false,
     view_shown_newest: 0,
     view_short: false,
+    view_tail: 0,
     view_initial_unread_candidate: None,
     visit_started: false,
     visit_visible: true,
@@ -535,7 +538,7 @@ pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : Strin
         } else if slot.capped_offline {
           self.refresh_open_chat_subs(st, slot.thread)
         } else if slot.view_rendered {
-          self.attend_check_due_read(st, slot.thread, None, slot.view_shown_newest, slot.view_short)
+          self.attend_check_due_read(st, slot.thread, None, slot.view_shown_newest, slot.view_short, slot.view_tail)
         }
       }
       None => ()

@@ -276,9 +276,10 @@ fn handle_connect_inbound_in_db(
       Some((found_tid, hidden_by)) => {
         tid = found_tid
         // Strictly scope existing session lookup to BOTH (m.connect, session workspace)
-        // so inbound messages never cross connects or workspaces.
+        // so inbound messages never cross connects or workspaces, and prefer an active
+        // (left_at IS NULL) session over a departed one (aligned with hub.ts:1776).
         let joined = t.first(
-          "SELECT m.session, m.left_at, s.archived_by, s.archived_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY m.joined_at DESC LIMIT 1",
+          "SELECT m.session, m.left_at, s.archived_by, s.archived_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
           [
             sql_db::int64_to_json(tid),
             base_codec::json_str(ev.connect_id),

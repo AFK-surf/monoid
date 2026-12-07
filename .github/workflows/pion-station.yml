@@ -262,6 +262,7 @@ on:
       - "station/test/setup-env.mjs"
       - "station/test/pion-pinned.ts"
       - "pion/station-host/tests/e2e/builders-readers-subprocess.test.ts"
+      - "pion/station-host/tests/e2e/builders-readers-parity.test.ts"
       - ".github/workflows/pion-station.yml"
   workflow_dispatch:
 
@@ -1188,6 +1189,13 @@ jobs:
             exit 1
           fi
           check_tap_strict "builders-readers-subprocess.test.ts" "$SUBPROC_OUT"
+
+          if ! PARITY_SUBPROC_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
+            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-readers-parity.test.ts 2>&1)"; then
+            printf '%s\n' "$PARITY_SUBPROC_OUT"
+            exit 1
+          fi
+          check_tap_strict "builders-readers-parity.test.ts" "$PARITY_SUBPROC_OUT"
 
           if ! DATA1_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader.test.ts \

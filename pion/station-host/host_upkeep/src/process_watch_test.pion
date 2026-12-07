@@ -174,3 +174,29 @@ test "production wiring: resolve_session_dir_arguments signals need_session_dir 
   debug_assert(!h.next_need_session_dir(), "closed need_dir channel returns false after stop")
   db.close()
 }
+
+test "parity(resources-watch): followed stream keeps looking past WANTED_MS and stops once unfollowed" {
+  let h = ProcessWatchHandle::new(8)
+  let lp = WatchLoop::new()
+  let looks = AtomicInt::new(0)
+  let notified = AtomicInt::new(0)
+  let look = fn() -> Unit { let _ = looks.fetch_add(1) }
+  let notify = fn() -> Unit { let _ = notified.fetch_add(1) }
+
+  let ch = match h.follow(1L) { Some(c) => c; None => panic("follow 1 failed") }
+  debug_assert(h.has_followers(), "has_followers true after follow")
+  lp.wake_followers(1000L, look, notify)
+  debug_assert(looks.load() == 1 && notified.load() == 1 && lp.due == 1000L + FIRST_MS, "initial follower look")
+
+  // Advance well past WANTED_MS (30s): while a follower is attached, due_now keeps scheduling looks.
+  lp.due_now(60000L, look, has_followers=true, notify=notify)
+  debug_assert(looks.load() == 2 && notified.load() == 2 && lp.due == 60000L + LOOK_MS, "keeps looking past WANTED_MS while followed")
+
+  // Unfollow: next due_now past WANTED_MS stops scheduling looks (`lp.due == -1L`).
+  h.unfollow(1L)
+  debug_assert(!h.has_followers(), "has_followers false after unfollow")
+  lp.due_now(120000L, look, has_followers=false, notify=notify)
+  debug_assert(lp.due == -1L, "stops looking once unfollowed past WANTED_MS")
+  let _ = ch
+  h.stop()
+}

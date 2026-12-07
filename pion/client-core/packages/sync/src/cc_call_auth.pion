@@ -219,6 +219,10 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     let read_only = name == "lock.state" || name == "lock.prompts"
     return call_target(!read_only, ca_str(params, "workspace"))
   }
+  // (a workspace's plugins: every `plugin.*` call writes, held to the workspace it names: `views/plugins.ts`)
+  if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" {
+    return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
+  }
   if name == "auth.signOut" || name == "auth.deleteAccount" {
     // (one naming no account is refused for it as it is read, before what it says it was asked under: `parseCall`)
     return match base_codec::json_get(params, "account") {

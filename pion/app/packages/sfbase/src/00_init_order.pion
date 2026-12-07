@@ -3745,6 +3745,10 @@ pub let sent_out_hold_ms : Double = 0.12 * flight_desk_ms
 // origin: fresh.mbt:32:5:82:89
 pub let fresh_composer_at : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None)
 
+/// The chat made for a new chat whose words did not go, its page the new chat again (new_chat.pion's
+/// return_to_new_chat): what coming back to it keeps (`fresh.made`, sent again there), its key; "" for none.
+pub let fresh_kept_back : signals::Ref[String] = signals::ref_new("")
+
 // origin: fresh.mbt:38:5:57:57
 pub let fresh_composer_over : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
 

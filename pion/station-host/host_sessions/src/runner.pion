@@ -203,7 +203,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             let response = if credential.token.is_some() || !credential.known {
               let refreshed = match w {
                 Some(world) => match setup_token(world,input.profile_home) { Ok(value) => value; Err(_) => None }
-                None => None
+                None => match setup_token_at(input.profile_home, host_shim::wall_ms()) { Ok(value) => value; Err(_) => None }
               }
               credential.renewal(refreshed)
             } else { None }

@@ -74,7 +74,13 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
     "adb.share" => {
       let st = adb_text(params, "station")
       if adb_ws_of(st).is_none() { return err(self.adb_missing("station")) }
-      match self.adb_manual_share(st, params) { Ok(_) => ok(); Err(e) => err(e) }
+      match self.adb_manual_share(st, params) {
+        Ok(_) => {
+          self.adb_stop_manual_elsewhere()
+          ok()
+        }
+        Err(e) => err(e)
+      }
     }
     "adb.stop" => {
       self.adb_stop_manual()
@@ -89,6 +95,7 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
         }
         self.adb.on = on
         self.adb.switched = true
+        self.adb.on_missing = false
         self.adb_keep_on()
         self.adb_sync()
         ok()
@@ -154,6 +161,9 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
       if !self.adb_mounted(adb_text(params, "sub")) {
         return err(self.adb_no_account())
       }
+      if name == "adb.personalJoin" {
+        self.adb_pair_cancel_elsewhere()
+      }
       self.adb_personal_call_k(name, params, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         self.adb.touched = true
         later(r)
@@ -172,8 +182,13 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
       self.adb.touched = true
       ok()
     }
+    // (every account's, each signed in turn: `#confirm`'s `bySub`)
     "adb.personalConfirm" => {
-      self.adb_confirm_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      let cores = match self.all_cores() {
+        Some(cs) => cs
+        None => [self]
+      }
+      self.adb_confirm_each_k(cores, 0, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         later(match r { Ok(_) => Ok(base_codec::json_null()); Err(e) => Err(e) })
       })
       None

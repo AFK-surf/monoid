@@ -219,7 +219,25 @@ fn ClientCore::adb_keep_offer_k(
   })
 }
 
+/// `adb.grant`: asked of the lending the app's switch made, wherever it is, else of the one named, else of the one a
+/// person has something to do for, of every account's (`#focus`): each asked by the core that lends it.
 fn ClientCore::adb_grant_lent_k(self : ClientCore, station : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let cores = self.adb_all_cores()
+  let by = match self.adb_manual_in(cores) {
+    Some((c, _)) => c
+    None => if station == "" {
+      match self.adb_focus_in(cores) {
+        Some((c, _)) => c
+        None => self
+      }
+    } else {
+      self
+    }
+  }
+  by.adb_grant_lent_here_k(station, k)
+}
+
+fn ClientCore::adb_grant_lent_here_k(self : ClientCore, station : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let offer = match self.adb.manual_offer {
     Some(o) if self.adb_offer_valid(o) => Some(o)
     _ => if station == "" { self.adb_focused_offer() } else { self.adb.grant_offers.get(station) }
@@ -236,37 +254,21 @@ fn ClientCore::adb_grant_lent_k(self : ClientCore, station : String, k : (Result
   }
 }
 
+/// The ports adbd's pairing is at (`#pairHere`): the app's, else those of a lending, of every account's
+/// (`[legacy, ...lends].map(ports)`).
 fn ClientCore::adb_pair_ports(self : ClientCore) -> base_codec::Json {
   if self.adb.ports is Some(ports) { return ports }
-  match self.adb.manual_offer {
-    Some(o) if self.adb_offer_valid(o) => return o.ports
-    _ => ()
+  match self.adb_focus_in(self.adb_all_cores()) {
+    Some((_, o)) => o.ports
+    None => base_codec::json_null()
   }
-  for st in self.adb_wanted() {
-    match self.adb.grant_offers.get(st) {
-      Some(o) if self.adb_offer_valid(o) => return o.ports
-      _ => ()
-    }
-  }
-  base_codec::json_null()
 }
 
 fn ClientCore::adb_focused_offer(self : ClientCore) -> Option[AdbOffer] {
-  match self.adb.manual_offer {
-    Some(offer) if self.adb_offer_valid(offer) => return Some(offer)
-    _ => ()
+  match self.adb_focus_in([self]) {
+    Some((_, o)) => Some(o)
+    None => None
   }
-  let mut first : Option[AdbOffer] = None
-  for st in self.adb_wanted() {
-    match self.adb.grant_offers.get(st) {
-      Some(o) if self.adb_offer_valid(o) => {
-        if adb_str(o.state, "adb") == Some("unpaired") { return Some(o) }
-        if first.is_none() { first = Some(o) }
-      }
-      _ => ()
-    }
-  }
-  first
 }
 
 fn adb_offer_fields(offer : AdbOffer) -> Array[(String, base_codec::Json)] {
@@ -286,9 +288,10 @@ fn adb_offer_fields(offer : AdbOffer) -> Array[(String, base_codec::Json)] {
 
 fn ClientCore::adb_card_value(self : ClientCore, station : String) -> base_codec::Json {
   if !self.adb_lends() { return adb_card_unlendable(self.lang) }
+  // (the lending the app's switch made is the device's one, whichever account's core holds it: `elsewhere` of another)
   let offer = match self.adb.grant_offers.get(station) {
     Some(o) if self.adb_offer_valid(o) => Some(o)
-    _ => match self.adb.manual_offer { Some(o) if self.adb_offer_valid(o) => Some(o); _ => None }
+    _ => match self.adb_manual_in(self.adb_all_cores()) { Some((_, o)) => Some(o); None => None }
   }
   let shares = match offer { Some(o) => o.station == station; None => false }
   let line = match offer {

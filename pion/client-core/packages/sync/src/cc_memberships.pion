@@ -106,8 +106,9 @@ fn ClientCore::memberships_env(self : ClientCore, address : String) -> views::Me
   }
   views::MembershipsEnv::{
     places,
-    workspace: fn(ws : String) -> Option[base_codec::Json] { self.mb_workspace(ws) },
-    kept_memberships: fn(ws : String) -> Option[base_codec::Json] { self.mb_pref(ws, "station_memberships") },
+    // (each workspace read of its owner's core: another account's where it owns it, `xshare_places`)
+    workspace: fn(ws : String) -> Option[base_codec::Json] { self.core_of_workspace(ws).mb_workspace(ws) },
+    kept_memberships: fn(ws : String) -> Option[base_codec::Json] { self.core_of_workspace(ws).mb_pref(ws, "station_memberships") },
     held: self.mb_pref(mb_ws_of(address), mb_record_key(address)),
     error: self.memberships.failures.get(address),
     lang: self.lang,

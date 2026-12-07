@@ -31,7 +31,8 @@ struct AdbLendRun {
 fn wire_adb_lending(sess : RuntimeSession) -> Unit {
   let transports = sess.mesh_transports
   let sh = sess.sh
-  let fetching : Map[String, Bool] = Map::new()
+  // (the device's one staging place, every slot's: `SlotSet.adb_fetching`)
+  let fetching = sess.slots.adb_fetching
   sess.core.set_adb_lend_host(sync::AdbLendHost::{
     transport: fn(st : String, may : () -> Bool) -> Option[sync::StationTransport] {
       match transports.get(st) {

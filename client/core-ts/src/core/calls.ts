@@ -1,6 +1,7 @@
 // Named calls and their input validation; execution stays in the core (execute.ts).
 import { parseAdb, type AdbCall } from "../adb-parse.ts";
 import { parseRig, type RigCall } from "../rigs.ts";
+import { parsePlugin, type PluginCall } from "../plugin-parse.ts";
 import { parseDevice, type DeviceCall } from "../devices.ts";
 import { parseAsk, type Ask } from "../asks-parse.ts";
 import { parseAttend, type AttendCall } from "../attend-parse.ts";
@@ -190,6 +191,8 @@ export type Call =
   | { kind: "adb"; call: AdbCall }
   /// A workspace's rigs (rigs.ts): `rig.<name>`.
   | { kind: "rig"; call: RigCall }
+  /// A workspace's plugins on one station (views/plugins.ts): `plugin.<name>`.
+  | { kind: "plugin"; call: PluginCall }
   /// A workspace's devices (devices.ts): `device.<name>`.
   | { kind: "device"; call: DeviceCall }
   /// A station's screen seen and driven (screens.ts): `screen.view` and what goes on it.
@@ -272,6 +275,8 @@ export function callStation(call: Call): string | null {
     }
     case "adb":
       return call.call.kind === "share" ? call.call.offer.station : null;
+    case "plugin":
+      return `${call.call.workspace}/${call.call.station}`;
     case "rig":
       return call.call.kind === "setMode" ? `${call.call.workspace}/${call.call.station}` : call.call.kind === "decide" ? call.call.station : null;
     case "screen":
@@ -345,6 +350,8 @@ export function counts(call: Call, name: string): boolean {
       return call.call.kind === "pair" || call.call.kind === "grant";
     case "rig":
       return call.call.kind !== "log";
+    case "plugin":
+      return true;
     case "lock":
       return call.name !== "state" && call.name !== "toggle" && call.name !== "dismiss" && call.name !== "pair" && call.name !== "pairCode" && call.name !== "pairCancel";
     case "lockPrompt":
@@ -974,6 +981,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       return { kind: "choose", name, params: read(params, [["tui", "bool", "req"]]) };
     case "newChat.pick":
     case "newChat.create":
+    case "newChat.place":
     case "newChat.migrate":
     case "pick.set":
     case "pick.like":
@@ -982,7 +990,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     case "pick.repick":
     case "pick.borrow": {
       const p = orEmpty(params);
-      const needs = name === "newChat.pick" ? ["scope"] : name === "newChat.create" ? ["station"] : name.startsWith("pick.") ? ["station", "of"] : [];
+      const needs = name === "newChat.pick" ? ["scope"] : name === "newChat.create" ? ["station"] : name === "newChat.place" ? ["scope", "key"] : name.startsWith("pick.") ? ["station", "of"] : [];
       const missing = needs.find((f) => {
         const v = get(p, f);
         return typeof v !== "string" || v === "";
@@ -1566,6 +1574,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   if (adb) return { kind: "adb", call: adb };
   const rig = parseRig(name, p);
   if (rig) return { kind: "rig", call: rig };
+  const plugin = parsePlugin(name, p);
+  if (plugin) return { kind: "plugin", call: plugin };
   const device = parseDevice(name, p);
   if (device) return { kind: "device", call: device };
   const screen = parseScreen(name, p, bytes);

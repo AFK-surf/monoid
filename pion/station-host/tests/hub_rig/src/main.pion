@@ -114,6 +114,7 @@ pub fn main(w : World) -> Int {
     ("multi-account", suite_multi_account),
     ("pool-repick", suite_pool_repick),
     ("new-account-cap", suite_new_account_cap),
+    ("session-admit", suite_session_admit),
     ("fb44-accounts-revoked", suite_fb44_accounts_revoked),
     ("multi-workspace-agents", suite_multi_workspace_agents),
     ("context", suite_context_compact),
@@ -124,6 +125,15 @@ pub fn main(w : World) -> Int {
     ("upload-waits", suite_upload_waits),
     ("store-wave2", suite_store_wave2),
     ("fb98-borrowed-recovery", suite_fb98_borrowed_recovery),
+    ("replica-handoff-e2e", suite_replica_handoff),
+    ("peer-handover-nonblocking", suite_peer_handover_nonblocking),
+    ("slack-stop-wave4", suite_slack_stop_wave4),
+    ("slack-routes-wave4", suite_slack_routes_wave4),
+    ("replica-handoff-wave4", suite_replica_handoff_wave4),
+    ("xshare-live-actor-wave4", suite_xshare_live_actor_wave4),
+    ("relay-conversation-wave4", suite_relay_conversation_wave4),
+    ("hub-tools-live-wave4", suite_hub_tools_live_wave4),
+    ("hub-routes-live-wave4", suite_hub_routes_live_wave4),
   ]
   let mut ran = 0
   for item in suites {

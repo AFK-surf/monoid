@@ -205,30 +205,140 @@ fn peer_letter_thread(db : sql_db::Db, target : String, home : String, workspace
   Ok(row)
 }
 
-fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::PeerRequest, only_thread : Option[Int64] = None, share_as : String = "") -> Result[base_codec::Json,String] {
-  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Err("not a message") }
+enum PeerLetterOutcome {
+  Answered(Result[base_codec::Json, String])
+  Forward(String, String, base_codec::Json)
+}
+
+fn letter_from_peer_local(w : World, data : String, home : String, req : host_mesh::PeerRequest, only_thread : Option[Int64] = None, share_as : String = "", has_plane : Bool = false) -> PeerLetterOutcome {
+  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Answered(Err("not a message")) }
   let text = field(request,"text").trim()
   let target = field(request,"to")
   let from = field(request,"session")
-  peer_delivery_workspace(request,req.workspace,req.outside)?
+  match peer_delivery_workspace(request,req.workspace,req.outside) { Ok(_) => (); Err(e) => return Answered(Err(e)) }
   let files = prop(request,"files")
-  if (text == "" && values(files).length() == 0) || target == "" || from == "" { return Err("a message needs to, session and text or files") }
+  if (text == "" && values(files).length() == 0) || target == "" || from == "" { return Answered(Err("a message needs to, session and text or files")) }
   let title = match base_codec::json_get(request,"from") { Some(f) if field(f,"title").trim() != "" => field(f,"title"); _ => from }
   let link = field(prop(request,"from"),"link")
   let lang = host_upkeep::config_lang(w,data)
-  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let ready = match peer_letter_thread(db,target,home,req.workspace,only_thread=only_thread) { Ok(r) => r; Err(e) => { db.close(); return Err(e.message) } }
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Answered(Err(e.message)) }
+  match resolve_handover_delivery(db, home, req, request, target) {
+    Ok(Some((dest_station, forward_ws))) => {
+      db.close()
+      if !has_plane {
+        return Answered(Err("no session " + target + " on this station (it may have been deleted)"))
+      }
+      let fwd : Array[(String, base_codec::Json)] = [
+        ("method", base_codec::json_str("session.message")),
+        ("session", base_codec::json_str(from)),
+        ("to", base_codec::json_str(target)),
+        ("toWorkspace", base_codec::json_str(forward_ws)),
+        ("text", base_codec::json_str(text)),
+        ("from", base_codec::json_obj([("title", base_codec::json_str(title)), ("link", nullable_text(link))])),
+        ("workspace", base_codec::json_str(req.workspace)),
+      ]
+      match files { Arr(_) => fwd.push(("files", files)); _ => () }
+      if prop(request, "opened") is Bool(true) { fwd.push(("opened", base_codec::json_bool(true))) }
+      return Forward(dest_station, forward_ws, base_codec::json_obj(fwd))
+    }
+    Ok(None) => ()
+    Err(e) => { db.close(); return Answered(Err(e.message)) }
+  }
+  let ready = match peer_letter_thread(db,target,home,req.workspace,only_thread=only_thread) { Ok(r) => r; Err(e) => { db.close(); return Answered(Err(e.message)) } }
   let prepared_workspace = text_column(ready,"workspace")
   let claims = match peer_claim_files(data,req.peer,from,target,req.workspace,prepared_workspace,files) {
     Ok(c) => c
-    Err(e) => { db.close(); return Err(e.message) }
+    Err(e) => { db.close(); return Answered(Err(e.message)) }
   }
   let now = clock_now_ms(w)
   let result = db.tx(fn(t : sql_db::Db) -> Result[(base_codec::Json, Bool), sql_db::SqlError] {
     peer_message_tx(t, data, home, req, request, text, target, from, title, link, lang, prepared_workspace, claims, now, only_thread=only_thread, share_as=share_as)
   })
   db.close()
-  finish_peer_claim(data, claims, result)
+  Answered(finish_peer_claim(data, claims, result))
+}
+
+fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::PeerRequest, only_thread : Option[Int64] = None, share_as : String = "", plane : Option[host_mesh::PlaneInbox] = None) -> Result[base_codec::Json,String] {
+  match letter_from_peer_local(w, data, home, req, only_thread=only_thread, share_as=share_as, has_plane=plane.is_some()) {
+    Answered(res) => res
+    Forward(dest_station, forward_ws, fwd) => {
+      match plane {
+        Some(p) => match p.ask(Some(forward_ws), dest_station, fwd, None) { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
+        None => Err("no session on this station (it may have been deleted)")
+      }
+    }
+  }
+}
+
+// Fixed bounded worker pool exclusively for remote stale-link handover `session.message` forwards.
+// Local final deliveries run directly on `MoveHandle`'s peer loop without touching this pool, so even
+// when both stations' forward pools are 100% saturated in mutual A <-> B forwarding, local final
+// deliveries on both sides complete immediately with zero deadlock.
+struct PeerForwardPool {
+  queue : Channel[(host_mesh::PeerRequest, String, String, String)]
+  queued : AtomicInt
+  capacity : Int
+}
+
+fn PeerForwardPool::start(
+  s : Scope,
+  plane : host_mesh::PlaneInbox,
+  workers : Int = 4,
+  capacity : Int = 32,
+) -> PeerForwardPool {
+  let queue : Channel[(host_mesh::PeerRequest, String, String, String)] = Channel::new(capacity)
+  let queued = AtomicInt::new(0)
+  let pool = PeerForwardPool::{ queue: queue, queued: queued, capacity: capacity }
+  for _ in 0..<workers {
+    spawn(s, fn() -> Unit {
+      while true {
+        match queue.recv() {
+          None => break
+          Some((req, dest_station, forward_ws, fwd_raw)) => {
+            let _ = queued.fetch_add(-1)
+            if req.is_cancelled() { continue }
+            let hold = host_runtime::UpdateHold::acquire()
+            match base_codec::json_parse(fwd_raw) {
+              Ok(fwd) => match plane.ask(Some(forward_ws), dest_station, fwd, None) {
+                Ok(ans) => req.answer(Ok(host_mesh::PeerAnswer::of(ans.json(), None)))
+                Err(e) => req.answer(Err(e))
+              }
+              Err(e) => req.answer(Err(e))
+            }
+            hold.release()
+          }
+        }
+      }
+    })
+  }
+  pool
+}
+
+fn PeerForwardPool::submit(self : PeerForwardPool, req : host_mesh::PeerRequest, dest_station : String, forward_ws : String, fwd : base_codec::Json) -> Unit {
+  if self.queued.fetch_add(1) >= self.capacity {
+    let _ = self.queued.fetch_add(-1)
+    req.answer(Err("station is busy; retry shortly"))
+    return
+  }
+  if !self.queue.send((req, dest_station, forward_ws, base_codec::json_stringify(fwd))) {
+    let _ = self.queued.fetch_add(-1)
+    req.answer(Err("station stopping"))
+  }
+}
+
+fn PeerForwardPool::close(self : PeerForwardPool) -> Unit {
+  self.queue.close()
+}
+
+fn deliver_peer_letter_in_move(w : World, data : String, home : String, req : host_mesh::PeerRequest, box : host_runtime::Mailbox[Request], fwd_pool : PeerForwardPool) -> Unit {
+  match letter_from_peer_local(w, data, home, req, has_plane=true) {
+    Answered(Ok(v)) => {
+      req.answer(Ok(host_mesh::PeerAnswer::of(v, None)))
+      if box.send(Request::Moved("")) { wake() }
+    }
+    Answered(Err(e)) => req.answer(Err(e))
+    Forward(dest_station, forward_ws, fwd) => fwd_pool.submit(req, dest_station, forward_ws, fwd)
+  }
 }
 
 fn finish_peer_claim(data : String, claims : PeerClaims, result : Result[(base_codec::Json, Bool), sql_db::SqlError]) -> Result[base_codec::Json, String] {

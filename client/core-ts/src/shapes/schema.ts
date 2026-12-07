@@ -24,6 +24,7 @@ import { PREF_SHAPES } from "./prefs.ts";
 import { USAGE_SHAPES } from "./usage.ts";
 import { HISTORY_SHAPES } from "./history.ts";
 import { PROJECT_SHAPES } from "./projects.ts";
+import { PLUGIN_SHAPES } from "./plugins.ts";
 
 export { LISTED_CHAT } from "./chat.ts";
 
@@ -44,6 +45,7 @@ export const SHAPES: Record<string, Shape> = {
   ...USAGE_SHAPES,
   ...HISTORY_SHAPES,
   ...PROJECT_SHAPES,
+  ...PLUGIN_SHAPES,
 };
 
 /// Each topic's shape: what present.ts conforms its value to before it goes out (topics with none go as they are).
@@ -145,4 +147,6 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   adbCard: "AdbCard",
   rigs: "RigsView",
   devices: "DevicesView",
+  plugins: "PluginsView",
+  plugin: { opt: "PluginView" },
 };

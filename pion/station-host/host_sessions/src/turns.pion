@@ -125,7 +125,10 @@ struct TurnOwner {
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
   match self.app.actors.current.local_store(name,args) {
-    Ok(Some(_)) => Ok(())
+    Ok(Some(_)) => {
+      self.hooks.stored(name,args,self.app.gen().counters.now.to_int64())
+      Ok(())
+    }
     Ok(None) => Err("sessions store unavailable")
     Err(e) => Err(e.message)
   }
@@ -242,6 +245,10 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
 // Resolve whether this turn starts a fresh runtime conversation (actor.ts:545-556):
 // when cleared or when the runtime/profile changed (`starts_afresh_for`), clear `resume`
 // and strip `runtime_session_id` from the row passed to `plan(...)` so the driver opens a new session.
+fn is_steerable_runtime(rt : station_drivers::RuntimeKind, runtime_str : String, compact : Bool) -> Bool {
+  !compact && (rt is Claude || rt is Agy || rt is Devin || rt is Grok || is_bridge_wire_runtime(runtime_str))
+}
+
 fn turn_afresh_plan(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], key : String, compact : Bool) -> (Option[String], String, Map[String, base_codec::Json]) {
   let profile_id = text_column(row, "profile")
   let rsid = text_column(row, "runtime_session_id")
@@ -308,7 +315,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   prior.push(profile_id)
-  let steerable = !compact && (spec.runtime is Claude || is_bridge_wire_runtime(text_column(row,"runtime")))
+  let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
   let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   match owner.hooks {

@@ -374,17 +374,18 @@ test "usage-remote-summary-ready: remote_runs_since errors pending without readi
   debug_assert(outflow_remote_reads == 0, "outflow_usage never reads remote_run_* tables")
   debug_assert(match base_codec::json_get(out_res, "rows") { Some(Arr(xs)) => xs.length() == 0; _ => false }, "outflow_usage returns empty rows")
 
-  // 3. remote_runs_backfill_loop respects handover gate and exits cleanly on cancel without mutating DB.
+  // 3. remote_runs_ready respects handover gate and returns Err("station stopping") on cancel without mutating DB.
   let prev_ho = legacy_edits_handover_ready()
   set_legacy_edits_handover_ready(false)
   let stop_tok = host_runtime::CancelToken::new()
   let mut waits = 0
-  remote_runs_backfill_loop(db, stop_tok, fn() -> Unit {
+  let cancel_res = remote_runs_ready(db, stop_tok, fn() -> Unit {
     waits += 1
     host_runtime::cancel(stop_tok)
   })
   set_legacy_edits_handover_ready(prev_ho)
-  debug_assert(waits == 1, "remote_runs_backfill_loop waited on handover gate before cancel")
+  debug_assert(cancel_res == Err("station stopping"), "cancelled remote_runs_ready rejects handover waiters with station stopping")
+  debug_assert(waits == 1, "remote_runs_ready waited on handover gate before cancel")
   debug_assert(uc_i64(db, "SELECT done AS n FROM remote_run_progress WHERE id = 1") == 0L, "cancelled backfill left progress untouched")
 
   // 4. Ready remote summary (builders_requested::usage_remote_ready) does not wait on unrelated chat statistics even under a write lock.
@@ -418,6 +419,16 @@ test "usage-remote-summary-ready: remote_runs_since errors pending without readi
     _ => false
   }
   debug_assert(!has_lookup, "usage_remote_ready must never backfill or recreate remote_run_lookup")
+  let ok_tok = host_runtime::CancelToken::new()
+  match remote_runs_backfill_loop(miss_db, ok_tok, fn() -> Unit { () }) {
+    Err(msg) => debug_assert(msg.contains("remote") && msg.contains("unavailable"), "remote_runs_backfill_loop returns unavailable on missing remote_run_lookup: " + msg)
+    Ok(_) => panic("expected unavailable error on dropped remote_run_lookup")
+  }
+  let has_lookup2 = match miss_db.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_run_lookup'", []) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  debug_assert(!has_lookup2, "remote_runs_ready must not recreate dropped remote_run_lookup")
   miss_db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(ind_dir)
   db.close()

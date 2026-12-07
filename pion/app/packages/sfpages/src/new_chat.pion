@@ -34,6 +34,16 @@ import "view"
 struct NewChatPage {
   mut asked : String
   mut send_seq : Int
+  /// Where the workspace's scheduler puts the chat being sent is asked (`newChat.place`): another send waits for it.
+  mut placing : Bool
+  /// Which asking is the page's (`newChat.place`): one answered after the page was let go of (`new_chat_reset`) is
+  /// dropped.
+  mut place_seq : Int
+  /// The chat made for the page (its key `made_key`, `fresh.made`'s) and the station it was made on, its name: where
+  /// its words go again where they did not go the first time, whichever station the page shows.
+  mut made_key : String
+  mut made_at : String
+  mut made_name : String
 }
 
 ///|
@@ -46,6 +56,8 @@ struct NewChatPage {
 ///|
 fn new_chat_reset() -> Unit {
   new_chat_state.asked = ""
+  new_chat_state.placing = false
+  new_chat_state.place_seq += 1
   new_chat_asked_seq.set(0)
 }
 
@@ -129,6 +141,11 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     fresh.sent.set(true)
     fresh.made.set(key)
     fresh.made_sig.set(sig)
+    if make {
+      new_chat_state.made_key = key
+      new_chat_state.made_at = station
+      new_chat_state.made_name = r.station_name
+    }
     carries()
     // the page becomes the chat, in place, now: the scene leaving over it from here (new_chat_left), with the words
     // (all of what the chat's page reads as it mounts — its scene, its composer's room and place, its foot, its fly_after —
@@ -196,6 +213,10 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
         composer_take_focus()
       }
       back()
+      // (the chat made kept as its page comes back, its words sent again there: sfdesk's page_switch_to)
+      if !clear_made {
+        sfbase::fresh_kept_back.v = signals::untracked(fn() { fresh.made.get() })
+      }
       sfbase::app.nav.become(sfbase::Page::NewChat)
     }
   }

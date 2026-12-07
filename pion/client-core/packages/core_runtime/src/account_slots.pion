@@ -11,8 +11,9 @@
 // The session the app's calls first reach (`g_session[0]`, the primary slot) is the account in view at start
 // (`core.ts`: the owner of `prefs.workspace` as `device/choice` `workspaceOwners` kept it, else the first signed in),
 // opened first; the others after the first chats went or `PRIMARY_FIRST_MS`, or at once where a page asks for what
-// only they can say (`slot_routing.pion`). One account alone signed in is the primary slot alone: nothing of this
-// is in its way.
+// only they can say (`slot_routing.pion`). What the slots say together (the topics of every account, the workspaces
+// the person is in, the device's one count of waits) is `slot_peers.pion`'s. One account alone signed in is the
+// primary slot alone: nothing of this is in its way.
 
 import "base_codec"
 import "effect"
@@ -62,8 +63,8 @@ struct SlotSet {
   failed : Map[String, Bool]
   /// The slots let go of whose routes a withdrawal on its way still holds (`retire_slot`), closed as the session stops.
   leaving : Array[RuntimeSession]
-  /// The device calls said last (`client.device`, `client.reports`, `client.focus`, `client.attend`, by name and
-  /// window), told again to a slot opened after them (`replay_device_calls`).
+  /// The device calls said last (`TOLD_CALLS`, by name and window), told again to a slot opened after them
+  /// (`replay_device_calls`).
   told : Map[String, (String, base_codec::Json)]
   held : Map[Int64, HeldSub]
   waiting : Array[WaitingSub]
@@ -82,6 +83,9 @@ struct SlotSet {
   mut beta : Bool
   mut verified : Option[vault_core::VerifiedKept]
   mut keys_shown : Option[Array[(String, base_codec::Json)]]
+  /// The files a station sends this phone being fetched now, by name (`adb.ts` `#fetch`): one place they are staged
+  /// on the device, whichever account's slot lends to the station.
+  adb_fetching : Map[String, Bool]
 }
 
 let CALLS_KEPT : Int = 256
@@ -107,6 +111,7 @@ fn SlotSet::new() -> SlotSet {
     beta: false,
     verified: None,
     keys_shown: None,
+    adb_fetching: Map::new(),
   }
 }
 
@@ -275,6 +280,8 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   }
   // (one store of a drive's files kept for the device, the primary's)
   core.drive_kept = dev.core.drive_kept
+  // (one record of what this phone's adb took back for the device, the primary's: `cc_adb_slots.pion`)
+  core.adb_share_device(dev.core)
   wire_app_calls(core)
   core.set_browse_collation(host_collate_names)
   wire_adb_kept(core, dev.sh)
@@ -284,9 +291,14 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
     core.set_cloud_origin(dev.origin)
   }
   core.membership.set_unauthenticated(true)
-  core.set_device_notify(dev.core.device_notify_doc(), fn(kept : base_codec::Json) -> Unit { dev.device_writes.queue(dev.sh, "notify", kept) })
   wire_former_chat_places(core, dev.sh)
   let slot = new_slot_runtime_session(dev, db, core)
+  // (the device's notice settings as the primary holds them, written by the primary alone: `answers_device`)
+  core.set_device_notify(dev.core.device_notify_doc(), fn(kept : base_codec::Json) -> Unit {
+    if is_primary_slot(slot) {
+      slot.device_writes.queue(slot.sh, "notify", kept)
+    }
+  })
   wire_core_session_hooks(slot)
   // (what it answers to a device call told it beside the primary is never said: `tell_other_slots`)
   let told = "{\"id\":" + TOLD_ID.to_string() + ","
@@ -315,6 +327,8 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   })
   wire_slot_identity(slot)
   wire_slot_mesh(slot)
+  // (this phone's adb lent to the stations of the workspaces this account owns, over its own links)
+  wire_adb_lending(slot)
   Ok(slot)
 }
 
@@ -440,6 +454,7 @@ fn open_account_slot_k(sess : RuntimeSession, sub : String, done : (Option[Runti
   dev.slots.others.push(slot)
   share_device_records(dev)
   wire_shared_resolvers(dev)
+  wire_slot_peers(dev)
   mount_slot_account_k(slot, a, fn(r : Result[Unit, String]) -> Unit {
     let opened = match r {
       Ok(_) => Some(slot)
@@ -468,6 +483,7 @@ fn slot_opened(dev : RuntimeSession, sub : String, opened : Option[RuntimeSessio
   let waiting = dev.slots.opening_waiters.get(sub).unwrap_or([])
   dev.slots.opening_waiters.remove(sub)
   slots_changed(dev)
+  sync_shadow_subs(dev)
   for w in waiting {
     w(opened)
   }
@@ -493,7 +509,8 @@ fn wire_shared_resolvers(dev : RuntimeSession) -> Unit {
 }
 
 /// The device's preferences and its last device calls told to a slot just mounted (`client.device`'s build, language
-/// and locale, the reports' switch, attention and focus): a slot opened after them says what the device said.
+/// and locale, the reports' switch, attention and focus, what the system lets notifications do): a slot opened after
+/// them says what the device said.
 fn replay_device_calls(slot : RuntimeSession) -> Unit {
   let dev = slot_dev(slot)
   if !slot.db.is_read_only() && dev.prefs.keys().length() > 0 {
@@ -510,7 +527,7 @@ fn replay_device_calls(slot : RuntimeSession) -> Unit {
       _ => ()
     }
   }
-  for name in ["client.device", "client.reports", "client.attend", "client.focus"] {
+  for name in TOLD_CALLS {
     for key in dev.slots.told.keys() {
       match dev.slots.told.get(key) {
         Some((n, params)) => if n == name {
@@ -685,6 +702,9 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   slot.core.set_on_device_drive_place_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   slot.core.set_on_prefs_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   slot.core.set_workspaces_merge(None)
+  // (what it lent ended, nothing of the device's written by it once it no longer hears of the others)
+  slot.core.adb_leave_device()
+  slot.core.set_slot_peers(None)
   if slot.db.temporary && !slot.db.is_closed() {
     slot.db.close()
   }
@@ -733,6 +753,7 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
   // workspaces said by it)
   wire_workspaces_merge(next)
   wire_shared_resolvers(next)
+  wire_slot_peers(next)
   next.core.changelog_start()
   keep_pair_mesh(next)
 }
@@ -740,8 +761,13 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
 /// Every slot stopped but the primary's (the session stops: `stop_runtime_session` stops the primary).
 fn stop_other_slots(sess : RuntimeSession) -> Unit {
   let dev = slot_dev(sess)
-  // (the routes a withdrawal of a slot let go of still held: closed as the session stops)
+  // (the routes a withdrawal of a slot let go of still held: closed as the session stops, each closing taking its
+  // slot out of those leaving)
+  let leaving : Array[RuntimeSession] = []
   for s in dev.slots.leaving {
+    leaving.push(s)
+  }
+  for s in leaving {
     for epoch in s.sign_out_routes.keys() {
       close_sign_out_routes(s, epoch)
     }
@@ -758,6 +784,7 @@ fn stop_other_slots(sess : RuntimeSession) -> Unit {
   dev.slots.others.clear()
   dev.slots.waiting.clear()
   dev.slots.held.clear()
+  dev.core.set_slot_peers(None)
 }
 
 // ── which slots open when (`core.ts` start) ──
@@ -849,6 +876,7 @@ fn add_account_slot_k(
   dev.slots.others.push(slot)
   share_device_records(dev)
   wire_shared_resolvers(dev)
+  wire_slot_peers(dev)
   finish_verified_auth_complete_k(slot, id, slot.login_gen, req_origin, new_stored, session_id, return_to, answer_null=answer_null, answer_account=answer_account, mount_refresh=true, fn() -> Unit {
     let opened = if slot.stopped || slot.core.db_account_sub != Some(new_stored.sub) {
       retire_slot(slot)
@@ -890,7 +918,17 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
         promote_slot(dev, n)
       }
       retire_slot(slot)
+      // (this phone's adb kept of the accounts left, written by the primary once the one signed out is let go of:
+      // `adb_account_left`)
+      n.core.adb_account_left(sub)
       slots_changed(n)
+      // (what every account's said again without it, whether or not the slots left still need deciding: one with no
+      // workspace of its own moved none)
+      for name in AGGREGATE_TOPICS {
+        emit_topic_refresh(n, name)
+      }
+      // (this phone's adb of every account's, without its grants and lendings: `adb_value`)
+      emit_topic_refresh(n, "adbShare")
       true
     }
   }

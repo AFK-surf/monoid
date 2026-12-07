@@ -106,13 +106,21 @@
       {
         "file": "pion/station/packages/parse_acp/src/cases_test.pion",
         "test": "parse_acp: each line as the TypeScript read it"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/acp_batch3_live_parity_test.pion",
+        "test": "parity(agy): actor deliver_pending_with -> promptTakeover BEFORE+AFTER live+transcript, acp_retune, warm snapshot handover & proxied guard, retry auth short-circuit"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/agy.test.ts:100-2858,2938-3482 (full 138-case ACP driver integration suite: retune model switching, quota/auth error failover, warm process snapshot handover edge cases)"
+    "bugs_fixed": [
+      "host_sessions/src/acp.pion: added AGY promptTakeover mid-turn steering calling kept.write_events(kept.session.injected(sid, true, text)) before takeover so BEFORE+AFTER live output and transcript stay intact without premature end cancelled.",
+      "host_sessions/src/turns.pion: enabled steerable for Agy via is_steerable_runtime."
     ],
-    "notes": "ACP parsing, load-replay ghost guard, Verification Required auth failure, state-dir scoping, and model catalog validation are covered; full 138-test driver suite remains partial."
+    "missing_assertions": [
+      "station/test/agy.test.ts:100-2858: Node-only AGY 4-min auto-reopen stall retry ladder (station/src/agents/AGENTS.md notes auto-reopen is Node-only; Pion keeps 15-min ceiling without auto-reopen)",
+      "station/test/agy.test.ts:2938-3482: refreshAgySkillLinks on mid-turn steer"
+    ],
+    "notes": "ACP parsing, load-replay ghost guard, Verification Required auth failure, state-dir scoping, model catalog validation, actor deliver_pending_with -> turns.pion steerable -> live promptTakeover steer (BEFORE+AFTER live+transcript verified), acp_retune model switching & model_unsupported, warm snapshot handover & proxied HTTP MCP refusal, and login refusal retry short-circuit covered; Node-only auto-reopen ladder and refreshAgySkillLinks on steer remain partial."
   },
   {
     "ts_file": "station/test/agy-download.test.ts",

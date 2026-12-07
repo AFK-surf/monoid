@@ -596,6 +596,13 @@ if part ts; then
     case "$mode" in
       commit) hygiene_base="--base HEAD" ;;
       push|full) hygiene_base="--base ${range%%..*}" ;;
+      all)
+        if base=$(git merge-base origin/main HEAD 2>/dev/null); then
+          hygiene_base="--base $base"
+        else
+          hygiene_base=""
+        fi
+        ;;
       *) hygiene_base="" ;;
     esac
     # shellcheck disable=SC2086
@@ -641,6 +648,12 @@ if part ts; then
   if touches '^client/core-ts/src/passwords/|^pion/client-core/scripts/gen-passwords-parity\.mjs$|^pion/client-core/packages/passwords/'; then
     prep core deps client/core-ts
     step "pion client core passwords parity data from client/core-ts" after core node pion/client-core/scripts/gen-passwords-parity.mjs --check
+  fi
+  # A workspace's plugins as the TypeScript core reads and changes them (pion/client-core/scripts/gen-plugins-parity.mjs,
+  # with client/core-ts's packages): what the Pion core and pion/plugin_registry are held to.
+  if touches '^client/core-ts/src/plugin-registry\.ts$|^client/core-ts/src/plugins-view\.ts$|^client/core-ts/test/plugins-fixture\.ts$|^pion/client-core/scripts/gen-plugins-parity\.mjs$|^pion/client-core/packages/sync/src/plugins_|^pion/plugin_registry/|^pion/plugin_sdk/examples/[^/]*/manifest\.json$'; then
+    prep core deps client/core-ts
+    step "pion client core plugins parity data from client/core-ts" after core node pion/client-core/scripts/gen-plugins-parity.mjs --check
   fi
   # What may be kept of a topic is the TypeScript core's (pion/client-core/scripts/gen-topic-policy-parity.mjs, with
   # client/core-ts's packages).

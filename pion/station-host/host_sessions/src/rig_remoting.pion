@@ -428,7 +428,7 @@ pub fn run_rig_remoting(
     None => { engine.close(); requests.release(w); dummy_admin.release(w); let _ = ready.send(false); return Err("rig database closed") }
   }
   let _ = devices.sync_rigs_from_cloud_json(data)
-  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), next_check: 0L, through: -1L }
+  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), next_check: 0L, through: -1L, hooks: None }
   let notices = InboxNotices::new()
   let jobs = open_jobs(w, data, mcp_port, db, schedule, notices, fence=probed_job_fence(w, stop))
   let comma_bridge = host_connects::CommaBridge::new()

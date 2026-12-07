@@ -809,6 +809,10 @@ const optFlag = (b: boolean | null | undefined): number | null => (b === null ||
 /// A guarded message could not start its transaction because another connection is writing. Nothing was written.
 export class MessageWriteBusy extends Error {}
 
+/// The system cards waiting (pending_system_cards, by its key), with their post (store `waitingSystemCards`).
+export const WAITING_SYSTEM_CARDS = `SELECT s.thread, s.n, e.ts, e.author, e.at, e.card FROM pending_system_cards s
+  JOIN entries e ON e.thread = s.thread AND e.n = s.n AND e.kind = 'message' AND e.author_kind = 'agent'`;
+
 export class Store {
   readonly db: DatabaseSync;
   readonly backfillPriority: SharedArrayBuffer;
@@ -5047,6 +5051,29 @@ export class Store {
     this.#with((changes) => {
       this.#run("INSERT OR IGNORE INTO dismissed (viewer, thread, n, at) VALUES (?, ?, ?, ?)", viewer, thread, n, this.now());
       changes.push({ type: "dismissed", viewer, card: { thread, n } });
+    });
+  }
+
+  /// The system cards still waiting (pending_system_cards), a page at a time after (thread, n), of one chat or all:
+  /// their post's author, ts and card (sessions/system-cards.ts).
+  waitingSystemCards(after: [number, number], limit: number, thread: number | null = null): { thread: number; n: number; ts: string | null; author: string; at: number; card: unknown }[] {
+    const rows = thread === null
+      ? this.#all(`${WAITING_SYSTEM_CARDS} WHERE s.thread > ?1 OR (s.thread = ?1 AND s.n > ?2) ORDER BY s.thread, s.n LIMIT ?3`, after[0], after[1], limit)
+      : this.#all(`${WAITING_SYSTEM_CARDS} WHERE s.thread = ?1 AND s.n > ?2 ORDER BY s.n LIMIT ?3`, thread, thread === after[0] ? after[1] : -1, limit);
+    return rows.map((r) => {
+      let card: unknown = null;
+      try { card = typeof r.card === "string" ? JSON.parse(r.card) : null; } catch {}
+      return { thread: r.thread, n: r.n, ts: r.ts ?? null, author: r.author, at: Number(r.at) || 0, card };
+    });
+  }
+
+  /// Closes a system card whose request no longer waits on this station, as its agent would withdraw it: whether it
+  /// was still waiting (sessions/system-cards.ts).
+  closeStrandedCard(thread: number, n: number, agent: string): boolean {
+    return this.#with((changes) => {
+      const closed = this.#run("INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, ?, ?)", thread, n, agent, this.now()) > 0;
+      if (closed) changes.push({ type: "thread", id: thread, entries: [], closed: n });
+      return closed;
     });
   }
 

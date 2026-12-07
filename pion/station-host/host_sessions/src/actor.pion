@@ -57,7 +57,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     Err(e) => { let _ = ready.send(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
-  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L}
+  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L,hooks:Some(engine.hooks)}
   let notices = InboxNotices::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,fence=probed_job_fence(w,stop))
   let comma_bridge = host_connects::CommaBridge::new()
@@ -65,6 +65,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.xshare = xshare
   remoting.plugins = plugins
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
+  // (the store is ready here: the asks' table made and what no pending ask stages swept, before any agent can ask)
+  match host_plugins::ensure_asks_schema(db) { Ok(_) => host_plugins::sweep_asks(db,data,clock_now_ms(w)); Err(e) => io_eprintln(w,"plugins: " + e) }
   remoting.sched_stands_all()
   remoting.events.status_sink = status_events
   remoting.events.status_procs = status_procs
@@ -145,10 +147,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let grants = WaitPool::new(8,8)
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
     let connect_pool = WaitPool::new(8,32)
+    // (the plugins' event hooks: their own pool, so a hook never waits behind a tool's call or a grant, nor they behind it)
+    let hooks_pool = WaitPool::new(host_plugins::HOOK_THREADS,host_plugins::HOOK_QUEUE_MOST)
     owner.tiers.pool = Some(waits)
     owner.cmft.pool = Some(connect_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) })
-    let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stopped:AtomicInt::new(0)}); None => None }
+    let runs = match vault { Some(door) => Some(VaultRuns::{door:Some(door),plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stops:VaultStopBook::new(),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
     remoting.jobs_ends.waits = Some(waits)
     let awake = AwakeHolder::new()
@@ -194,10 +198,18 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
       restore_arrived_holds(db,jobs,owner,data,fn(m : String) -> Unit { io_eprintln(w,m) })
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
-      waits.start(w,s,runs,devices=devices)
+      waits.start(w,s,runs,devices=devices,with_put_fwd=true)
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
+      match plugins {
+        Some(t) => {
+          hooks_pool.start(w,s,None)
+          let feed = engine.hooks
+          feed.arm(fn(key : String) -> Bool { hooks_pool.submit(Job::PluginHook(PluginHookJob::{feed:feed,tools:t,data:data,key:key})) }, home_workspace(w,data).unwrap_or(""))
+        }
+        None => ()
+      }
       connects_door.start_registrar(w,s)
       if traces.enabled {
         spawn(s, fn() -> Unit {
@@ -229,6 +241,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       spawn(s,fn() -> Unit { run_comma_relayed(w,s,comma_bridge,plane,stop) })
       counter.changed("")
       match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
+      let cards_roster = watch_rosters_for_cards(s,plane,box)
       let plane_said : Option[host_mesh::PlaneSaidLatch] = match plane {
         Some(p) => {
           let latch = host_mesh::PlaneSaidLatch::new()
@@ -365,6 +378,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let mut card_outcomes_ready = false
       let mut expire_next_at = -1L
       let expire_cursor = ExpireArchivedCursor::new()
+      let system_cards = SystemCardsClock::new()
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
@@ -381,6 +395,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if url_changed || tick_changed {
           publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
         }
+        // (the system cards whose request no longer waits closed, the requests whose day ended let go: system_cards.pion)
+        if serving && system_cards.delay(owner.wall_ms(w)) == 0L { system_cards.tick(remoting.system_cards(passwords, vault, quiet=system_cards.first()), owner.wall_ms(w)) }
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -495,6 +511,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let wait_timer_ms = waiting_delay_ms(owner,owner.mono_ms())
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
         }
+        if serving && (wait_ms < 0L || system_cards.delay(now_tick) < wait_ms) { wait_ms = system_cards.delay(now_tick) }
         let trace_ms = traces.next_flush_delay_ms()
         if trace_ms >= 0L && (wait_ms < 0L || trace_ms < wait_ms) { wait_ms = trace_ms }
         watch.at(STEP_WAITING)
@@ -625,9 +642,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
               Some(Moved(keys)) => {
                 for key in keys.split("\n") { if key != "" { cancel_waiting(owner,key); detach_warm_for_retry(owner,key) } }
+                // (a chat come here: its system cards whose request stayed where it was closed before it wakes)
+                settle_moved_cards(db, remoting.system_cards(passwords, vault), keys, owner.wall_ms(w))
                 publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               }
+              Some(RostersChanged) => if serving { remoting.login_cards_gone() }
               Some(SharesChanged(raw)) => {
                 let rows = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
                 if rows.length() > 0 {
@@ -788,7 +808,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
                 let r = match command {
                   Connects(method,path,query,lang,body) => { connects_door.route_local(w,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews); continue }
-                  Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done)) { Some(r) => r; None => continue }
+                  Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs) { Some(r) => r; None => continue }
                   JobUpkeep => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done) { Some(r) => r; None => continue }
                   StopJob(id) => admin_stop_job(w,db,jobs,id)
                   StartJobRaw(sess, name, cmd, cwd, port, watch) => admin_start_job(w,db,jobs,owner,sess,name,cmd,cwd,port,watch)
@@ -829,8 +849,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     }
                   }
                   ListJobs => admin_list_jobs(w,db,jobs)
-                  GetJob(id) => admin_get_job(w,db,jobs,id)
-                  JobLog(id,lines) => admin_job_log(jobs,id,lines)
+                  GetJob(id) => match admin_get_job_async(w,db,jobs,waits,id,done) { Some(r) => r; None => continue }
+                  JobLog(id,lines) => match admin_job_log_async(jobs,waits,id,lines,done) { Some(r) => r; None => continue }
                   ListChats => {
                     record_owner_active(owner, "local", clock_now_ms(w))
                     admin_list_chats(w,db,jobs)
@@ -917,12 +937,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     cancel_waiting(owner,key)
                     match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => reply(409,e.message) }
                   }
-                  Open(body) => open_local(w,db,owner,body,"local",None)
+                  Open(body) => open_local(w,db,owner,body,"local",None,plane=remoting.plane)
                   Entries(id) => {
                     record_owner_active(owner, "local", clock_now_ms(w))
                     entries(db,id)
                   }
-                  CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner))
+                  CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner),hooks=Some(engine.hooks))
                   SetTitle(id,body) => set_thread_title(db,remoting,id,body)
                   Settings(key,body) => match base_codec::json_parse(body) {
                     Ok(args) => match configure_settings(w,db,owner,key,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
@@ -995,7 +1015,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
               Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
               Some(ProfileCreated(id,ask,reserved)) => { let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }; if id != "" { profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live); publish() } }
-              Some(HandoffOpen(raw,back)) => { let _ = back.send(handoff_open(w,db,owner,remoting.events,raw)) }
+              Some(HandoffOpen(raw,back)) => {
+                let _ = back.send(handoff_open(w,db,owner,remoting.events,raw))
+                publish()
+                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+              }
               Some(GoingOn(ticket,going)) => machine.going_on(w,s,db,owner,waits,remoting.events,ticket,going)
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
@@ -1093,10 +1117,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)
       watch.at(STEP_STOPPING)
+      // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)
+      engine.hooks.close()
+      hooks_pool.stop()
       owner.cmft.stop_all()
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box)
       hand_over(w,data,db,owner,left_turns,told)
       profile_logins.close()
+      match cards_roster { Some(l) => l.close(); None => () }
       remoting.close()
       match runs { Some(r) => r.stop(); None => () }
       previews.stop()

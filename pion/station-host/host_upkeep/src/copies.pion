@@ -359,8 +359,9 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
   for ws in self.workspaces { list.push(base_codec::json_obj([("workspace",base_codec::json_str(ws)),("name",base_codec::json_str(name_in(w,self.data,ws)))])) }
   let places = base_codec::json_obj([("home",if self.home == "" { base_codec::json_null() } else { base_codec::json_str(self.home) }),("workspaces",base_codec::json_arr(list))])
   match self.export(base_codec::json_obj([("type",base_codec::json_str("places")),("places",places)])) {
-    Ok(_) => ()
+    Ok(_) => { if self.stop.load() != 0 { return } }
     Err(e) => {
+      if self.stop.load() != 0 { return }
       io_eprintln(w,"copies: the export not told where it is: " + e)
       self.places_due = true
       let wait = RETRY_MS * (1L << (if self.places_tries > 7 { 7 } else { self.places_tries }))

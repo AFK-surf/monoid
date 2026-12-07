@@ -447,16 +447,16 @@ export const CHAT_READS = {
   projectSummary: {
     name: "$chat-project-summary", bound: "count", records: false,
     sql: `SELECT c.project, count(*), sum(c.state IS 'run'), max(c.last_active),
-        sum(c.tone IS 'alert' OR c.state IS 'failed'),
+        sum(c.tone IS 'alert'),
         sum(c.asks = 1),
-        sum(coalesce(c.unread, 0) > 0 OR c.tone IS 'done')
+        sum(c.tone IS 'done')
       FROM chat AS c INDEXED BY chat_listed
       WHERE c.station = ?1 AND c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0
       GROUP BY c.project`,
     params: (p: { station: string }) => [p.station],
     keys: (p: { station: string }): ReadKey[] => [[p.station]],
     of: listedVisible,
-    by: (c) => (c.hidden || c.led ? false : [c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive]),
+    by: (c) => (c.hidden || c.led ? false : [c.project, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive]),
   } satisfies ChatRead<{ station: string }>,
   /// Per-station tag summary (`GROUP BY tag`) using `chat_tag_station` covering index alone.
   tagSummary: {
@@ -480,9 +480,9 @@ export const CHAT_READS = {
         count(*),
         sum(c.state IS 'run'),
         sum(c.asks = 1),
-        sum(coalesce(c.unread, 0) > 0 OR c.tone IS 'done'),
+        sum(c.tone IS 'done'),
         max(c.last_active),
-        sum(c.tone IS 'alert' OR c.state IS 'failed')
+        sum(c.tone IS 'alert')
       FROM chat AS c INDEXED BY chat_listed
       WHERE c.station = ?1 AND c.archived = 0
         AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)
@@ -493,7 +493,7 @@ export const CHAT_READS = {
     params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
     of: listedNonLed,
-    by: (c) => (c.led ? false : [shown(c), c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive]),
+    by: (c) => (c.led ? false : [shown(c), c.project, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive]),
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station full-scope project-group header summary when filtered by tag, using `chat_tag_station` covering index alone.
   groupSummaryTag: {
@@ -504,9 +504,9 @@ export const CHAT_READS = {
         count(*),
         sum(t.state IS 'run'),
         sum(t.asks = 1),
-        sum(coalesce(t.unread, 0) > 0 OR t.tone IS 'done'),
+        sum(t.tone IS 'done'),
         max(t.last_active),
-        sum(t.tone IS 'alert' OR t.state IS 'failed')
+        sum(t.tone IS 'alert')
       FROM chat_tag AS t INDEXED BY chat_tag_station
       WHERE t.station = ?1 AND t.archived = 0 AND t.tag = ?2
         AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)
@@ -517,7 +517,7 @@ export const CHAT_READS = {
     params: (p: StationWindowTag) => [p.station, p.tag, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowTag): ReadKey[] => [[p.station]],
     of: listedTagged,
-    by: (c) => (!c.led && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive] : false),
+    by: (c) => (!c.led && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive] : false),
   } satisfies ChatRead<StationWindowTag>,
   /// Cross-station chat list window filtered to unread chats (`unread = 1`, optionally narrowed by project or unclassified),
   /// walking partial covering index `chat_unread` in `(pinned_at DESC, last_active DESC)` order.
@@ -591,9 +591,9 @@ export const CHAT_READS = {
         count(*),
         sum(c.state IS 'run'),
         sum(c.asks = 1),
-        count(*),
+        sum(c.tone IS 'done'),
         max(c.last_active),
-        sum(c.tone IS 'alert' OR c.state IS 'failed')
+        sum(c.tone IS 'alert')
       FROM chat AS c INDEXED BY chat_listed
       WHERE c.station = ?1 AND c.archived = 0 AND c.unread = 1
         AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)
@@ -604,7 +604,7 @@ export const CHAT_READS = {
     params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
     of: listedUnread,
-    by: (c) => (!c.led && c.record?.unread === true ? [shown(c), c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.lastActive] : false),
+    by: (c) => (!c.led && c.record?.unread === true ? [shown(c), c.project, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive] : false),
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station full-scope project-group header summary when filtered by tag and unread (`unread = 1`), covering `chat_tag_station`.
   groupSummaryTagUnread: {
@@ -615,9 +615,9 @@ export const CHAT_READS = {
         count(*),
         sum(t.state IS 'run'),
         sum(t.asks = 1),
-        count(*),
+        sum(t.tone IS 'done'),
         max(t.last_active),
-        sum(t.tone IS 'alert' OR t.state IS 'failed')
+        sum(t.tone IS 'alert')
       FROM chat_tag AS t INDEXED BY chat_tag_station
       WHERE t.station = ?1 AND t.archived = 0 AND t.tag = ?2 AND t.unread = 1
         AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)
@@ -628,7 +628,7 @@ export const CHAT_READS = {
     params: (p: StationWindowTag) => [p.station, p.tag, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowTag): ReadKey[] => [[p.station]],
     of: listedTaggedUnread,
-    by: (c) => (!c.led && c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.lastActive] : false),
+    by: (c) => (!c.led && c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive] : false),
   } satisfies ChatRead<StationWindowTag>,
   /// Of a station's listed chats, those whose agents run (`state`: their ids and sessions), and whether any was last
   /// active from `from` to before `to` (fleet.ts: the chats at work, the stations used today): of `chat_listed` alone.

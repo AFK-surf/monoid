@@ -11,6 +11,8 @@ fn Remoting::sched_stands(self : Remoting, ws : String, p : SchedPolicy) -> Unit
   if ws == "" || p.epoch < 1L { return }
   // (its account policies are folded into what the station says of its accounts: account_summary.pion)
   account_summary_due()
+  // (members' overviews say whether it is in force: overview_admin.pion `schedulingEnforced`)
+  if self.box.try_send(Request::PublishOverview) { wake() }
   match self.plane { Some(plane) => { let _ = plane.set_sched_policy(ws,p.epoch,p.hash,p.record()) }; None => () }
 }
 

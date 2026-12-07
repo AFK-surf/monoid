@@ -109,15 +109,28 @@ fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[
   match optional(field(login,"accessToken")) { Some(token) => Ok(Some(token)); None => Err("missing session credential") }
 }
 
-fn setup_token(w : World, home : String) -> Result[Option[String],String] {
+fn setup_token_at(home : String, now_ms : Int64) -> Result[Option[String],String] {
   let path = home + "/.credentials.json"
-  if !fs_exists(w,path) { return Ok(None) }
-  let login = prop(disk_json(w,path)?,"claudeAiOauth")
+  let raw = match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(NotFound) => return Ok(None)
+    Err(_) => return Err("cannot read " + path)
+  }
+  let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => return Err(e) }
+  let login = prop(doc,"claudeAiOauth")
   if field(login,"refreshToken") != "" { return Ok(None) }
-  setup_access(w,login)
+  setup_access_at(now_ms,login)
 }
 
-fn setup_access(w : World,login : base_codec::Json) -> Result[Option[String],String] {
+fn setup_token(w : World, home : String) -> Result[Option[String],String] {
+  setup_token_at(home, clock_now_ms(w))
+}
+
+fn setup_access(w : World, login : base_codec::Json) -> Result[Option[String],String] {
+  setup_access_at(clock_now_ms(w), login)
+}
+
+fn setup_access_at(now_ms : Int64, login : base_codec::Json) -> Result[Option[String],String] {
   match prop(login,"scopes") {
     Arr(scopes) => {
       let mut inference = false
@@ -126,7 +139,7 @@ fn setup_access(w : World,login : base_codec::Json) -> Result[Option[String],Str
     }
     _ => return Ok(None)
   }
-  match prop(login,"expiresAt") { Num(n,_) if n > clock_now_ms(w).to_double() => (); _ => return Err("session credential expired") }
+  match prop(login,"expiresAt") { Num(n,_) if n > now_ms.to_double() => (); _ => return Err("session credential expired") }
   match optional(field(login,"accessToken")) { Some(token) => Ok(Some(token)); None => Err("missing session credential") }
 }
 

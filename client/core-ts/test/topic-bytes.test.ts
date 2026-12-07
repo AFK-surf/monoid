@@ -21,6 +21,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { clientMetrics } from "../src/views/admin-client-metrics.ts";
+import { pluginValue, pluginsValue, readOf } from "../src/plugins-view.ts";
+import { diffKeyed, specOf } from "../src/collections.ts";
+import { WS, answerOf, entryOf, manifestOf, registryOf } from "./plugins-fixture.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import type { Ty } from "../src/conform.ts";
 import { shapeOf } from "../src/present.ts";
@@ -118,6 +121,8 @@ const NOT_MEASURED: Record<string, string> = {
   preset: "one preset whole, as the `presets` topic weighed sends each: its name, instructions and folders held to preset-records.ts NAME_MAX, INSTRUCTIONS_MAX, DIRS_MAX",
   hub: "one HubView of fixed fields, its net a StationNet of 30 samples at most (station/hub-shown.ts HUB_KEPT); null where the workspace has no Hub, as the fixture's has none",
   hubNet: "the core's own sampling of the Hub link the `hub` view is made of (station/hub-shown.ts), 30 samples at most",
+  plugins: "a page of a station's plugins, 64 rows of fixed fields at most, each word held to its bytes (plugins-view.ts PAGE_SIZE), measured below",
+  plugin: "one plugin's fixed fields, 32 grants at most within an 8 KB budget of their parameters (plugins-view.ts), measured below",
   passwords: "third-party password manager state and pending requests for one workspace (betaOnly experimental; views/passwords.ts)",
 };
 
@@ -915,4 +920,44 @@ test("a full client metrics week fits in the topic budget", () => {
   const bytes = Buffer.byteLength(JSON.stringify({ kind: "sub", id: 1, ok: value }));
   assert.ok(bytes < 28 * 1024, `${bytes} bytes`);
   if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`adminClientMetrics: ${bytes} bytes`);
+});
+
+test("a station's plugins fit their bars: a page of 128, one turned off, a plugin whose manifest is 64 KiB", () => {
+  const viewer = { locked: true, canWrite: true, canSign: true };
+  const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify({ kind: "sub", id: 1, ok: v }));
+  // (each at its widest: a name of 64 bytes of quotes, the station's words of why at their longest)
+  const wide = (i: number, enabled = true) =>
+    entryOf(i, { id: `dev.example.${"x".repeat(44)}${String(i).padStart(3, "0")}`, enabled, manifest: manifestOf("x", { name: '"'.repeat(64) }) });
+  const all = Array.from({ length: 128 }, (_, i) => wide(i));
+  const why = "\u0001".repeat(4096);
+  const states = Object.fromEntries(all.map((e) => [e.id, ["needs_reapproval", why] as [string, string]]));
+  const read = readOf(answerOf(registryOf(all), { states }), WS)!;
+  for (const page of [0, 1]) {
+    const n = bytes(pluginsValue("st1", read, viewer, page));
+    assert.ok(n <= BAR_KB * 1024, `plugins page ${page}: ${n} bytes`);
+  }
+  // (one turned off: that row's patch alone)
+  const off = all.map((e, i) => (i === 5 ? wide(i, false) : e));
+  const next = readOf(answerOf(registryOf(off, 4), { states }), WS)!;
+  const ops = diffKeyed(pluginsValue("st1", read, viewer, 0), pluginsValue("st1", next, viewer, 0), specOf({ topic: "plugins" }));
+  const delta = Buffer.byteLength(JSON.stringify({ kind: "sub", id: 1, d: ops }));
+  assert.ok(delta <= DELTA_BAR_KB * 1024, `plugins delta: ${delta} bytes`);
+  // (every row of a page changed at once, by changes made elsewhere between two reads: the store sends the page whole
+  // where that is lighter than the ops (collections.ts `heavier`), and the page whole is held to its bar)
+  const allOff = all.map((e, i) => wide(i, false));
+  const flipped = readOf(answerOf(registryOf(allOff, 5), { states }), WS)!;
+  const page = pluginsValue("st1", flipped, viewer, 0);
+  const many = diffKeyed(pluginsValue("st1", read, viewer, 0), page, specOf({ topic: "plugins" }));
+  assert.ok(bytes(page) <= BAR_KB * 1024, `plugins page flipped: ${bytes(page)} bytes`);
+  if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`plugins: 64 rows flipped, ops ${Buffer.byteLength(JSON.stringify(many))}, page ${bytes(page)} bytes`);
+  // (a manifest of 64 KiB, its grants as long as it can ask for)
+  const grants: [string, string[]][] = Array.from({ length: 60 }, (_, i) => ["net.http", Array.from({ length: 3 }, (_, j) => `https://h${i}-${j}.example.com/${'"'.repeat(300)}`)]);
+  const big = entryOf(1, { manifest: manifestOf("dev.example.big", { summary: '"'.repeat(280), pad: 65536 - 400 }), grants });
+  const one = readOf(answerOf(registryOf([big]), { states: { [big.id]: ["invalid", why] }, quarantined: { [big.id]: ["\u0001".repeat(256), 3, 1] } }), WS)!;
+  const v = pluginValue("st1", one, viewer, big.id)!;
+  const n = bytes(v);
+  assert.ok(n <= BAR_KB * 1024, `plugin: ${n} bytes`);
+  assert.equal(v.permissionsTotal, 60);
+  assert.equal((v.permissions as unknown[]).length, 32);
+  if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`plugins: page ${bytes(pluginsValue("st1", read, viewer, 0))}, delta ${delta}, plugin ${n} bytes`);
 });
