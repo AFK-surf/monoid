@@ -214,6 +214,16 @@ pub fn js_text(v : base_codec::Json) -> String {
   }
 }
 
+/// Exact string key for an SQLite integer or text ID, preserving full 64-bit integer
+/// precision (> 2^53) from the raw decimal representation whenever present.
+pub fn id_key(v : base_codec::Json) -> String {
+  match v {
+    base_codec::Json::Str(s) => s
+    base_codec::Json::Num(_, repr) => if repr != "" { repr } else { js_text(v) }
+    _ => js_text(v)
+  }
+}
+
 pub fn num(v : base_codec::Json) -> Double {
   match v {
     base_codec::Json::Num(n, _) => n
