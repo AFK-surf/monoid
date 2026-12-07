@@ -171,16 +171,30 @@ test "添加 station: named, 生成命令 makes the command (workspace.enroll) a
     // the field done with: the keys and the input method let go of
     if t.focus_said().starts_with("TextField") { panic("assertion failed at station_add_test.mbt:162: \{at}: \{t.focus_said()}") }
     if t.ime().0 { panic("assertion failed at station_add_test.mbt:163: " + at) }
-    // the commands to run there, macOS's and Linux's, Windows' and still.fail's container's each under its system's
-    // name, what runs them, the wait; the choices gone, 取消 alone at its foot
+    // the commands to run there are grouped behind one segmented switcher (macOS/Linux default here, Windows, Docker, Token)
     for w in [
-      "在该机器的终端中执行：", "macOS、Linux", "curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b", "Windows（PowerShell）",
-      "& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b", "Windows 需安装 Git for Windows（git-scm.com），否则远程任务和命令无法运行。", "Docker",
-      "docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b",
+      "在该机器的终端中执行：", "macOS、Linux", "Windows", "Docker", "Token",
+      "curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b",
       "等待机器加入… 命令 1 小时内有效",
       "取消",
     ] {
       if !(sa_drawn(t, w)) { panic("assertion failed at station_add_test.mbt:173: \{at}: \{w}") }
+    }
+    if sa_drawn(t, "& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b") {
+      panic("assertion failed at station_add_test.mbt:174: \{at}: Windows command should be hidden on unix tab")
+    }
+    t.tap_text("Windows")
+    t.frame()
+    for w in [
+      "& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b",
+      "Windows 需安装 Git for Windows（git-scm.com），否则远程任务和命令无法运行。",
+    ] {
+      if !(sa_drawn(t, w)) { panic("assertion failed at station_add_test.mbt:175: \{at}: \{w}") }
+    }
+    t.tap_text("Docker")
+    t.frame()
+    if !(sa_drawn(t, "docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b")) {
+      panic("assertion failed at station_add_test.mbt:175b: \{at}: Docker command missing")
     }
     for w in ["新机器", "完整", "名称", "生成命令"] {
       if sa_drawn(t, w) { panic("assertion failed at station_add_test.mbt:176: \{at}: \{w} after the command") }
@@ -349,13 +363,12 @@ test "添加 station: full station shows copyable Token row and copies exact tok
     t.frame()
     t.click(.Button, label="生成命令")
     t.run_for(ui::move_most_ms)
-    if !(sa_drawn(t, "Token")) { panic("assertion failed: \{at}: Token label not drawn") }
-    if !(sa_drawn(t, token)) { panic("assertion failed: \{at}: token value not drawn") }
-    let docker_rect = sa_at(t, "Docker", at)
-    let label_rect = sa_at(t, "Token", at)
+    if !(sa_drawn(t, "Token")) { panic("assertion failed: \{at}: Token tab not drawn") }
+    if sa_drawn(t, token) { panic("assertion failed: \{at}: raw token should stay hidden until Token tab is selected") }
+    t.tap_text("Token")
+    t.frame()
+    if !(sa_drawn(t, token)) { panic("assertion failed: \{at}: token value not drawn after selecting Token tab") }
     let value_rect = sa_at(t, token, at)
-    if !(label_rect.1 > docker_rect.1) { panic("assertion failed: \{at}: Token label should be below Docker") }
-    if !(value_rect.1 > label_rect.1) { panic("assertion failed: \{at}: token value should be below Token label") }
     let btn = sa_copy_button_for(t, value_rect, at)
     t.tap(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
     t.frame()
@@ -393,13 +406,12 @@ test "添加 station: tasks-only station shows copyable Token row and copies exa
     t.click(.Button, label="生成命令")
     t.run_for(ui::move_most_ms)
     if !(collections::arr_filter(calls, fn(m) { m.name == "rig.add" }).length() == 1) { panic("assert_eq failed: \{at}: expected 1 rig.add call") }
-    if !(sa_drawn(t, "Token")) { panic("assertion failed: \{at}: Token label not drawn") }
-    if !(sa_drawn(t, token)) { panic("assertion failed: \{at}: token value not drawn") }
-    let docker_rect = sa_at(t, "Docker", at)
-    let label_rect = sa_at(t, "Token", at)
+    if !(sa_drawn(t, "Token")) { panic("assertion failed: \{at}: Token tab not drawn") }
+    if sa_drawn(t, token) { panic("assertion failed: \{at}: raw token should stay hidden until Token tab is selected") }
+    t.tap_text("Token")
+    t.frame()
+    if !(sa_drawn(t, token)) { panic("assertion failed: \{at}: token value not drawn after selecting Token tab") }
     let value_rect = sa_at(t, token, at)
-    if !(label_rect.1 > docker_rect.1) { panic("assertion failed: \{at}: Token label should be below Docker") }
-    if !(value_rect.1 > label_rect.1) { panic("assertion failed: \{at}: token value should be below Token label") }
     let btn = sa_copy_button_for(t, value_rect, at)
     t.tap(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
     t.frame()
