@@ -958,7 +958,7 @@ fn ClientCore::refresh_station_workloads_shown(self : ClientCore, station : Stri
         Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
         _ => None
       }
-      let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min)
+      let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min, offset_at=self.utc_offset_at)
       self.fetch_station_workload(station, win.from_ms, win.to_ms, win.step_ms, true)
     }
   }

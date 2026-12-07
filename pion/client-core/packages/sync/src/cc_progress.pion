@@ -113,23 +113,35 @@ fn newer_progress(a : ProgressPrefs, b : ProgressPrefs) -> ProgressPrefs {
 
 /// What is kept of workspace `ws` for person `sub` (`heldOf`): its choice and the ids owed a carry and met; another
 /// account's that reached it before is not theirs.
+/// For what only shows it: none read is none.
 fn ClientCore::progress_held(self : ClientCore, ws : String, sub : String) -> (Option[ProgressPrefs], Array[String], Array[String]) {
+  match self.progress_held_read(ws, sub) {
+    Ok(h) => h
+    Err(_) => (None, [], [])
+  }
+}
+
+/// For what writes after it: a record that could not be read, or is not JSON, an error, never taken as none
+/// (`data.record` throws, and nothing is written over it).
+fn ClientCore::progress_held_read(self : ClientCore, ws : String, sub : String) -> Result[(Option[ProgressPrefs], Array[String], Array[String]), String] {
   let raw = match store::get_workspace_pref(self.db, ws, "progressPrefs") {
     sql::SqlResult::Ok(Some(s)) =>
     match base_codec::json_parse(s) {
       base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+      base_codec::JsonParseResult::Err(_) => return Err("progressPrefs: not JSON")
     }
-    _ => base_codec::json_null()
+    sql::SqlResult::Ok(None) => base_codec::json_null()
+    sql::SqlResult::Err(e) => return Err(e.to_string())
   }
   match base_codec::json_get(raw, "sub") {
-    Some(base_codec::Json::Str(s)) => if s != sub { return (None, [], []) }
-    _ => return (None, [], [])
+    Some(base_codec::Json::Str(s)) => if s != sub { return Ok((None, [], [])) }
+    _ => return Ok((None, [], []))
   }
-  (progress_said(base_codec::json_get(raw, "progress")), present::ch_strings(present::cj_arr(raw, "owed")), present::ch_strings(present::cj_arr(raw, "met")))
+  Ok((progress_said(base_codec::json_get(raw, "progress")), present::ch_strings(present::cj_arr(raw, "owed")), present::ch_strings(present::cj_arr(raw, "met"))))
 }
 
-fn ClientCore::progress_write(self : ClientCore, ws : String, sub : String, held : (Option[ProgressPrefs], Array[String], Array[String])) -> Unit {
+/// `#write`: kept whole, the settings told; one that could not be written down an error, nothing told.
+fn ClientCore::progress_write(self : ClientCore, ws : String, sub : String, held : (Option[ProgressPrefs], Array[String], Array[String])) -> Result[Unit, String] {
   let (p, owed, met) = held
   let rec = base_codec::json_obj([
     ("sub", base_codec::json_str(sub)),
@@ -137,8 +149,13 @@ fn ClientCore::progress_write(self : ClientCore, ws : String, sub : String, held
     ("owed", present::ch_str_arr(owed)),
     ("met", present::ch_str_arr(met)),
   ])
-  let _ = store::put_workspace_pref(self.db, ws, "progressPrefs", base_codec::json_stringify(rec))
-  self.progress_seen_moved()
+  match store::put_workspace_pref(self.db, ws, "progressPrefs", base_codec::json_stringify(rec)) {
+    sql::SqlResult::Ok(_) => {
+      self.progress_seen_moved()
+      Ok(())
+    }
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
 }
 
 /// The workspaces the person this account is reaches (`#workspaces`: those it owns).
@@ -187,7 +204,10 @@ pub fn ClientCore::progress_shown(self : ClientCore, ws : String) -> (Int64, Str
 
 /// `#mark`: station `id` put in or taken out of `owed` / `met` where it changed.
 fn ClientCore::progress_mark(self : ClientCore, ws : String, sub : String, owed_list : Bool, id : String, on : Bool) -> Unit {
-  let (p, owed, met) = self.progress_held(ws, sub)
+  let (p, owed, met) = match self.progress_held_read(ws, sub) {
+    Ok(h) => h
+    Err(_) => return
+  }
   let list = if owed_list { owed } else { met }
   if list.contains(id) == on {
     return
@@ -201,21 +221,22 @@ fn ClientCore::progress_mark(self : ClientCore, ws : String, sub : String, owed_
   if on {
     next.push(id)
   }
-  self.progress_write(ws, sub, if owed_list { (p, next, met) } else { (p, owed, next) })
+  let _ = self.progress_write(ws, sub, if owed_list { (p, next, met) } else { (p, owed, next) })
 }
 
 /// `#take`: `given` kept in every workspace of the person's where newer, and brought to their stations but `besides`
-/// (that said it); one not reached is owed it.
-fn ClientCore::progress_take(self : ClientCore, sub : String, given : ProgressPrefs, besides : Option[String]) -> Unit {
+/// (that said it); one not reached is owed it. A record that could not be read or written stops it there, an error,
+/// and nothing is carried (`#write` throws).
+fn ClientCore::progress_take(self : ClientCore, sub : String, given : ProgressPrefs, besides : Option[String]) -> Result[Unit, String] {
   match self.progress_now(sub) {
-    Some(was) => if progress_canonical(newer_progress(was, given)) == progress_canonical(was) { return }
+    Some(was) => if progress_canonical(newer_progress(was, given)) == progress_canonical(was) { return Ok(()) }
     None => ()
   }
   self.progress_seq += 1L
   let wss = self.progress_workspaces()
   for ws in wss {
-    let (_, owed, met) = self.progress_held(ws, sub)
-    self.progress_write(ws, sub, (Some(given), owed, met))
+    let (_, owed, met) = self.progress_held_read(ws, sub)?
+    self.progress_write(ws, sub, (Some(given), owed, met))?
   }
   for ws in wss {
     for s in self.stars_stations(ws) {
@@ -230,6 +251,7 @@ fn ClientCore::progress_take(self : ClientCore, sub : String, given : ProgressPr
       }
     }
   }
+  Ok(())
 }
 
 /// `owedTo`: whether station `address` is owed the choice or was never read of it here.
@@ -271,7 +293,9 @@ fn ClientCore::progress_carry(self : ClientCore, address : String) -> Unit {
         self.progress_mark(ws, sub, false, id, true)
         let there = progress_said(base_codec::json_get(said, "progress"))
         match there {
-          Some(t) => self.progress_take(sub, t, Some(address))
+          Some(t) => {
+            let _ = self.progress_take(sub, t, Some(address))
+          }
           None => ()
         }
         let bring = match (self.progress_now(sub), there) {
@@ -287,7 +311,9 @@ fn ClientCore::progress_carry(self : ClientCore, address : String) -> Unit {
                 StationGot::Answered(s2, back) =>
                 if s2 >= 200 && s2 < 300 {
                   match progress_said(base_codec::json_get(back, "progress")) {
-                    Some(kept) => self.progress_take(sub, kept, Some(address))
+                    Some(kept) => {
+                      let _ = self.progress_take(sub, kept, Some(address))
+                    }
                     None => ()
                   }
                   self.progress_mark(ws, sub, true, id, false)
@@ -342,7 +368,10 @@ fn ClientCore::call_progress_set(self : ClientCore, id : Int64, params : base_co
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.invalid", args=[("error", why)]) }))
   }
   if now.minutes != minutes || now.strength != strength || now.during_turn != during_turn {
-    self.progress_take(sub, now, None)
+    match self.progress_take(sub, now, None) {
+      Ok(_) => ()
+      Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+    }
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true)), ("seq", base_codec::json_int64(self.progress_seq))]), None))
 }

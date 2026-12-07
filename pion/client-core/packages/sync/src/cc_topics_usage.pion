@@ -475,7 +475,7 @@ fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, wan
     accounts=accounts,
     lang=self.lang,
   )
-  let summary_opt = present::usage_summary(sources, now_ms, offset, ws_name, lang=self.lang, brand_origin=self.cloud_origin)
+  let summary_opt = present::usage_summary(sources, now_ms, offset, ws_name, lang=self.lang, brand=self.brand_name_now())
   match summary_opt {
     Some(sum_j) => present::cj_with(base_view, "summary", sum_j)
     None => base_view
@@ -514,7 +514,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let now_ms = self.rt.now()
-  let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min)
+  let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min, offset_at=self.utc_offset_at)
   if self.live && scope_ok {
     for i in 0..<briefs.length() {
       let b = briefs[i]
@@ -531,6 +531,7 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
     briefs,
     now_ms,
     utc_offset_min=self.utc_offset_min,
+    offset_at=self.utc_offset_at,
     lang=self.lang,
     days_asked=days,
     day_opt=day_opt,

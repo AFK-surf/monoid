@@ -205,6 +205,42 @@ pub fn status_station_what(lang : String, method_name : String, path : String) -
   i18n::tr(lang, key, [])
 }
 
+/// What a still.fail cloud request does, in words (`status.ts` `cloudWhat`).
+pub fn status_cloud_what(lang : String, method_name : String, path : String) -> String {
+  let p = match path.index_of("?") {
+    i if i >= 0 => path.slice(0, i)
+    _ => path
+  }
+  let get = ascii_upper_status(method_name) == "GET"
+  let key = if p.ends_with("/credential") {
+    "core-logic.status.what.credential"
+  } else if !get {
+    "core-logic.status.what.write"
+  } else if p == "/v1/me" {
+    "core-logic.status.what.me"
+  } else if p.starts_with("/v1/workspaces/") {
+    "core-logic.status.what.workspace"
+  } else {
+    "core-logic.status.what.read"
+  }
+  i18n::tr(lang, key, [])
+}
+
+fn ascii_upper_status(s : String) -> String {
+  if ascii_lower(s) == "get" { "GET" } else { s }
+}
+
+/// A request to still.fail cloud starts (`cloud.ts` `#status.begin(CLOUD, cloudWhat(...))`): waited on, at the cloud
+/// as the product is named now, until it ends (`status_end`).
+pub fn ClientCore::status_cloud_begin(self : ClientCore, method_name : String, path : String) -> StatusWaiting {
+  self.status_begin("", method_name, path, what=Some(status_cloud_what(self.lang, method_name, path)), place=Some(self.brand_name_now() + " cloud"))
+}
+
+/// A request to still.fail cloud ended, `n` bytes of answer (`waiting.received`, `waiting.end`).
+pub fn ClientCore::status_cloud_end(self : ClientCore, w : StatusWaiting, n : Int64) -> Unit {
+  self.status_end(w, n)
+}
+
 /// The device's count of requests waited on now (what `cc_fill.pion` yields to).
 pub fn ClientCore::waited(self : ClientCore) -> Waited {
   self.status.waited
