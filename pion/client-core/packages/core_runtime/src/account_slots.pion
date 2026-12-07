@@ -276,6 +276,8 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   }
   // (one store of a drive's files kept for the device, the primary's)
   core.drive_kept = dev.core.drive_kept
+  // (one record of what this phone's adb took back for the device, the primary's: `cc_adb_slots.pion`)
+  core.adb_share_device(dev.core)
   wire_app_calls(core)
   core.set_browse_collation(host_collate_names)
   wire_adb_kept(core, dev.sh)
@@ -321,6 +323,8 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   })
   wire_slot_identity(slot)
   wire_slot_mesh(slot)
+  // (this phone's adb lent to the stations of the workspaces this account owns, over its own links)
+  wire_adb_lending(slot)
   Ok(slot)
 }
 
@@ -694,6 +698,8 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   slot.core.set_on_device_drive_place_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   slot.core.set_on_prefs_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   slot.core.set_workspaces_merge(None)
+  // (what it lent ended, nothing of the device's written by it once it no longer hears of the others)
+  slot.core.adb_leave_device()
   slot.core.set_slot_peers(None)
   if slot.db.temporary && !slot.db.is_closed() {
     slot.db.close()
@@ -744,6 +750,7 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
   wire_workspaces_merge(next)
   wire_shared_resolvers(next)
   wire_slot_peers(next)
+  next.core.adb_became_writer()
   next.core.changelog_start()
   keep_pair_mesh(next)
 }
@@ -914,6 +921,8 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
       for name in AGGREGATE_TOPICS {
         emit_topic_refresh(n, name)
       }
+      // (this phone's adb of every account's, without its grants and lendings: `adb_value`)
+      emit_topic_refresh(n, "adbShare")
       true
     }
   }

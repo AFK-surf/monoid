@@ -408,8 +408,16 @@ fn ClientCore::downloads_of_all(self : ClientCore) -> (Array[views::DownloadRow]
 
 /// Whether a call naming a download, a file being kept, a notice or a new device's prompt by its id
 /// (`download.retry|take|read|done|cancel`, `fill.start|stop`, `notice.claim`, `lockPrompt.deny|hide` by its
-/// `device`) names one this core holds: the account's slot that holds it answers it.
+/// `device`), or this device's try to join a lock (`adb.personalCode|personalCancel`), names one this core holds: the
+/// account's slot that holds it answers it.
 fn ClientCore::holds_call_id(self : ClientCore, name : String, params : base_codec::Json) -> Option[Bool] {
+  // (a code typed for, or the end of, this device's try to join a lock face to face: the core trying, `pair.code`)
+  if name == "adb.personalCode" || name == "adb.personalCancel" {
+    return Some(match self.pair.trying {
+      Some(y) => self.pair_current(y)
+      None => false
+    })
+  }
   if name == "lockPrompt.deny" || name == "lockPrompt.hide" {
     let device = match base_codec::json_get(params, "device") {
       Some(base_codec::Json::Str(s)) => s
@@ -440,11 +448,13 @@ fn ClientCore::holds_call_id(self : ClientCore, name : String, params : base_cod
   }
 }
 
-/// Whether a file being kept by this core is `id` (`fill.start`, `fill.stop`).
+/// Whether a file being kept by this core is `id` (`fill.start`, `fill.stop`): of a workspace two accounts are in, its
+/// owner's core alone, as `downloads_of_all` says it (one naming no station, whichever holds it).
 fn ClientCore::fill_holds(self : ClientCore, id : String) -> Bool {
   for u in self.fill.list {
     if u.id == id {
-      return true
+      let st = fill_station_of(id)
+      return st.length() == 0 || self.peer_owns(self, xshare_ws_of(st))
     }
   }
   false

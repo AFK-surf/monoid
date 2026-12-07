@@ -127,3 +127,33 @@ test "slot peers: a root's confirmation goes to the core of the workspace it nam
   ])
   sp_must(a.call_workspace("chat.xshareAdd", add) == Some("wb"), "by the chat's own workspace, not the one it is shared with")
 }
+
+test "slot peers: a file kept of a workspace both accounts are in is started and stopped by its owner's core, the primary before it or not" {
+  let (a, b) = sp_two()
+  // (`wb` is b's; a, the primary and first in the slots' order, holds the same file too)
+  let shared = "chat\nwb/st\nk\nshared.txt"
+  a.fill.list.push(sp_unfinished(shared))
+  b.fill.list.push(sp_unfinished(shared))
+  let p = base_codec::json_obj([("id", base_codec::json_str(shared))])
+  for name in ["fill.start", "fill.stop"] {
+    sp_must(a.holds_call_view(name, p) == Some(false) && b.holds_call_view(name, p) == Some(true), name + ": the owner's core alone")
+  }
+  // (a workspace whose owner none knows, and a file naming no station: whichever holds it)
+  let unowned = "chat\nwz/st\nk\nfree.txt"
+  a.fill.list.push(sp_unfinished(unowned))
+  sp_must(a.holds_call_view("fill.start", base_codec::json_obj([("id", base_codec::json_str(unowned))])) == Some(true), "no owner known: the core that holds it")
+  // (one account alone: its core whatever the workspace)
+  let (c, _) = sp_two()
+  c.set_slot_peers(None)
+  c.fill.list.push(sp_unfinished(shared))
+  sp_must(c.holds_call_view("fill.stop", p) == Some(true), "one account alone: its own")
+}
+
+test "slot peers: a code typed for this device's try to join a lock goes to the core trying" {
+  let (a, b) = sp_two()
+  let p = base_codec::json_obj([("code", base_codec::json_str("123456"))])
+  for name in ["adb.personalCode", "adb.personalCancel"] {
+    sp_must(a.holds_call_view(name, p) == Some(false) && b.holds_call_view(name, p) == Some(false), name + ": none trying, none holds it")
+  }
+  sp_must(a.holds_call_view("adb.personalConfirm", base_codec::json_obj([])).is_none(), "the grants confirmed: the primary's, every account's")
+}

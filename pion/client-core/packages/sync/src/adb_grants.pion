@@ -81,7 +81,8 @@ struct AdbState {
   mut ports : Option[base_codec::Json]
   mut buckets : form::OrderedMap[AdbBucket]
   refreshing : Map[String, AdbRefresh]
-  revoked : Map[String, Int64]
+  /// What was taken back here (`#revoked`): the device's one record, every account's core holding the same map.
+  mut revoked : Map[String, Int64]
   mut revoked_known : Bool
   mut revoked_load_seq : Int
   revoked_write : AdbKeptWrite
@@ -114,6 +115,8 @@ struct AdbState {
   mut touched : Bool
   /// The read of what is kept now out: an earlier one landing after it is dropped.
   mut load_seq : Int
+  /// This core's slot let go of while other accounts' run on: it writes nothing of the device's any more.
+  mut left : Bool
 }
 
 fn AdbState::new() -> AdbState {
@@ -152,6 +155,7 @@ fn AdbState::new() -> AdbState {
     wake_at: None,
     touched: false,
     load_seq: 0,
+    left: false,
   }
 }
 

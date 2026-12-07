@@ -1,0 +1,166 @@
+// This phone's adb with two accounts' cores told of each other (`cc_adb_slots.pion`): alice's (the primary, owner of
+// `LW_WS`, `adb_test.pion`'s `ad_core`) and bob's (owner of `AS_WB`, a member of `LW_WS` too), over one device storage:
+// the `adbShare` topic said whole by the primary, each station's grants by its workspace's owner alone, and the
+// device's records written by the primary alone, every account's rows in them.
+
+import "base_codec"
+import "effect"
+import "sql"
+
+let AS_WB : String = "01CX5ZZKBKACTAV9WEVGEMMVRZ"
+
+/// One device storage written through `who`'s core: each write noted as `<who>:<key>`.
+fn as_host(kept : AdKept, who : String, writes : Array[String]) -> KeptHost {
+  let host = kept.host()
+  KeptHost::{
+    ..host,
+    set_k: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+      writes.push(who + ":" + key)
+      (host.set_k)(key, v, k)
+    },
+  }
+}
+
+fn as_count(writes : Array[String], what : String) -> Int {
+  let mut n = 0
+  for w in writes {
+    if w == what {
+      n += 1
+    }
+  }
+  n
+}
+
+fn as_ids(v : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for r in ad_rows(v) {
+    out.push(adb_str(r, "id").unwrap_or(""))
+  }
+  out
+}
+
+/// Bob's core: his own workspace `AS_WB`, and alice's `LW_WS` beside it.
+fn as_bob(rt : effect::Runtime, st : LwStation) -> ClientCore {
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "adb-slots-bob") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+  let core = ClientCore::new(AS_WB, AS_WB + "/" + LW_ST2, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-bob")
+  core.set_viewer("bob@example.com", sub="u-bob", role="owner")
+  core.membership.set_role(AS_WB, "owner")
+  core.membership.set_role(LW_WS, "member")
+  core
+}
+
+/// Alice's core (the primary) and bob's, told of each other, over one device storage `kept`.
+fn as_two(rt : effect::Runtime, kept : AdKept, writes : Array[String]) -> (ClientCore, ClientCore, LwStation, LwStation) {
+  let sa = LwStation::new(rt)
+  let sb = LwStation::new(rt)
+  let (a, _) = ad_core(rt, "adb-slots-alice", lw_seed(231), sa, kept)
+  // (the switch as a device from before it kept none: inferred again below, with every account's core running)
+  kept.kv.remove(ADB_ON_KEY)
+  let b = as_bob(rt, sb)
+  let owner = fn(ws : String) -> Option[ClientCore] { if ws == LW_WS { Some(a) } else if ws == AS_WB { Some(b) } else { None } }
+  a.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { true } }))
+  b.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { false } }))
+  b.adb_share_device(a)
+  a.set_adb_host(as_host(kept, "alice", writes))
+  b.set_adb_host(as_host(kept, "bob", writes))
+  let _ = rt.run_ready()
+  (a, b, sa, sb)
+}
+
+test "adb slots: adbShare is every account's from the primary, each station's grants its workspace owner's alone" {
+  let rt = effect::Runtime::new()
+  let kept = AdKept::new()
+  let writes : Array[String] = []
+  let (a, b, _, _) = as_two(rt, kept, writes)
+  let mine = LW_WS + "/" + LW_ST
+  let bobs = AS_WB + "/" + LW_ST2
+  a.station_memory_told(mine, "adb-grant", ad_grant("g-alice", mine + "/c1", "pending", 1, []))
+  b.station_memory_told(bobs, "adb-grant", ad_grant("g-bob", bobs + "/c2", "pending", 2, []))
+  // (alice's workspace's station heard by bob's core too: alice's to say, never his)
+  b.station_memory_told(mine, "adb-grant", ad_grant("g-twice", mine + "/c3", "pending", 3, []))
+  let v = ad_value(a)
+  let ids = as_ids(v)
+  ad_must(ids.length() == 2 && ids.contains("g-alice") && ids.contains("g-bob"), "every account's, each once: " + ids.join(","))
+  ad_must(adb_str(ad_row(v, "g-bob"), "sub") == Some("u-bob") && adb_str(ad_row(v, "g-alice"), "sub") == Some("u-alice"), "each of its owner")
+  let subs : Array[String] = []
+  match base_codec::json_get(v, "personal") {
+    Some(base_codec::Json::Arr(ps)) => {
+      for p in ps {
+        subs.push(adb_str(p, "sub").unwrap_or(""))
+      }
+    }
+    _ => ()
+  }
+  ad_must(subs == ["u-alice", "u-bob"], "every account's own lock, in sign-in order: " + subs.join(","))
+  ad_must(ad_bool(v, "known"), "both read what is kept")
+  // (bob's core alone, not the primary: his own)
+  ad_must(as_ids(ad_value(b)) == ["g-bob"], "bob's core says his own: " + as_ids(ad_value(b)).join(","))
+  // (the device's record written by the primary alone, every account's rows in it)
+  ad_must(as_count(writes, "bob:" + ADB_GRANTS_KEY) == 0 && as_count(writes, "alice:" + ADB_GRANTS_KEY) > 0, "written by alice's core alone: " + writes.join(","))
+  let disk = ad_t(kept.kv.get(ADB_GRANTS_KEY))
+  ad_must(disk.contains("\"" + bobs + "\":{\"sub\":\"u-bob\"") && disk.contains("\"" + mine + "\":{\"sub\":\"u-alice\"") && disk.contains("g-bob") &&
+    disk.contains("g-alice") && !disk.contains("g-twice"), "both accounts' rows kept, the shared one its owner's: " + disk)
+  a.stop()
+  b.stop()
+}
+
+test "adb slots: what bob's core lets go of goes from the device's record; what he takes back is kept once, in the one map" {
+  let rt = effect::Runtime::new()
+  let kept = AdKept::new()
+  let bobs = AS_WB + "/" + LW_ST2
+  // (bob's row as the primary last wrote it, read by both)
+  kept.kv.set(ADB_GRANTS_KEY, "{\"" + bobs + "\":{\"sub\":\"u-bob\",\"grants\":[" + base_codec::json_stringify(ad_grant("g-old", bobs + "/c9", "pending", 1, [])) + "]}}")
+  let writes : Array[String] = []
+  let (a, b, _, sb) = as_two(rt, kept, writes)
+  ad_must(as_ids(ad_value(a)) == ["g-old"], "bob's kept row read by his core: " + as_ids(ad_value(a)).join(","))
+  b.station_memory_told(bobs, "adb-grant", ad_grant("g-old", bobs + "/c9", "ended", 1, []))
+  let _ = rt.run_ready()
+  ad_must(as_ids(ad_value(a)).length() == 0, "ended")
+  ad_must(!ad_t(kept.kv.get(ADB_GRANTS_KEY)).contains("g-old"), "gone from the device's record, not written back as alice read it: " + ad_t(kept.kv.get(ADB_GRANTS_KEY)))
+  // (a grant taken back in bob's core: one map for the device, written by alice's core)
+  b.station_memory_told(bobs, "adb-grant", ad_grant("g-new", bobs + "/c8", "pending", 2, []))
+  let _ = lw_call(b, 1, "adb.revoke", "{\"station\":\"" + bobs + "\",\"request\":\"g-new\"}")
+  let _ = rt.run_ready()
+  ad_answer(sb, 200, "{}")
+  ad_must(ad_t(kept.kv.get(ADB_REVOKED_KEY)).contains("g-new"), "kept: " + ad_t(kept.kv.get(ADB_REVOKED_KEY)))
+  ad_must(as_count(writes, "bob:" + ADB_REVOKED_KEY) == 0 && as_count(writes, "alice:" + ADB_REVOKED_KEY) > 0, "by alice's core alone: " + writes.join(","))
+  ad_must(a.adb.revoked.contains("g-new"), "the one map")
+  // (bob's slot let go of: nothing of the device's written by it after)
+  b.adb_leave_device()
+  b.set_slot_peers(None)
+  let before = writes.length()
+  b.adb_keep()
+  b.adb_keep_revoked()
+  b.adb_keep_on()
+  let _ = rt.run_ready()
+  ad_must(writes.length() == before, "nothing written by a slot let go of: " + writes.join(","))
+  a.stop()
+  b.stop()
+}
+
+test "adb slots: the switch is written by the primary alone; a missing one inferred there and told to the others" {
+  let rt = effect::Runtime::new()
+  let kept = AdKept::new()
+  let writes : Array[String] = []
+  let (a, b, _, _) = as_two(rt, kept, writes)
+  ad_must(as_count(writes, "bob:" + ADB_ON_KEY) == 0, "never by bob's core: " + writes.join(","))
+  ad_must(as_count(writes, "alice:" + ADB_ON_KEY) == 1 && kept.kv.get(ADB_ON_KEY) == Some("false"), "inferred once, off, by alice's: " + writes.join(","))
+  ad_must(!b.adb.on_missing && !b.adb.on, "bob's core told")
+  // (told every core, as `core_runtime` tells the device's calls; written once)
+  a.device_app = "android"
+  b.device_app = "android"
+  for c in [a, b] {
+    c.adb.switched = true
+    c.adb.on = true
+    c.adb_keep_on()
+  }
+  let _ = rt.run_ready()
+  ad_must(as_count(writes, "alice:" + ADB_ON_KEY) == 2 && as_count(writes, "bob:" + ADB_ON_KEY) == 0 && kept.kv.get(ADB_ON_KEY) == Some("true"), "once more, by alice's: " + writes.join(","))
+  a.stop()
+  b.stop()
+}

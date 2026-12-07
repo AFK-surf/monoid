@@ -191,7 +191,12 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   }
   if sess.core.take_adb_touched() {
     emit_topic_refresh(sess, "adbShare")
-    emit_topic_refresh(sess, "adbCard")
+    // (a station's card says the lending the app's switch made, whichever account's slot holds it: every slot's)
+    for s in all_slots(sess) {
+      if !s.stopped {
+        emit_topic_refresh(s, "adbCard")
+      }
+    }
   }
   // a station's cloud moved: the lock's `monoidHint` (`cc_lock_brands.pion`)
   if sess.core.take_lock_brands_touched() {

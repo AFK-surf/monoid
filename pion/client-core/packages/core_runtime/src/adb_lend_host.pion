@@ -28,10 +28,14 @@ struct AdbLendRun {
   mut refused : Bool
 }
 
+/// The files a station sends this phone being fetched now, by name (`#fetch`): one place they are staged on the device,
+/// whichever account's slot lends to the station.
+let g_adb_fetching : Map[String, Bool] = Map::new()
+
 fn wire_adb_lending(sess : RuntimeSession) -> Unit {
   let transports = sess.mesh_transports
   let sh = sess.sh
-  let fetching : Map[String, Bool] = Map::new()
+  let fetching = g_adb_fetching
   sess.core.set_adb_lend_host(sync::AdbLendHost::{
     transport: fn(st : String, may : () -> Bool) -> Option[sync::StationTransport] {
       match transports.get(st) {
