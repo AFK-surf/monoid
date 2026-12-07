@@ -3134,3 +3134,59 @@ test "sessions_remote: FB-123 sync lease renewal, expiry in task.mirrors/clean, 
   }
   assert(sessions_core::truthy(sessions_core::field_of(cleaned, "removed")))
 }
+
+test "sessions_remote: station_task's account goes in the task's spec, trimmed; an empty one is left out" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+  let specs : Array[base_codec::Json] = []
+  let rpc_handler = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "store.now" { return sessions_core::jnum(50000.0) }
+    if f == "store.getSession" {
+      return base_codec::json_obj([("ws", sessions_core::jstr("ws1")), ("workspace", sessions_core::jstr("/ws")), ("createdBy", sessions_core::jstr("u1"))])
+    }
+    if f == "node.cloudState" { return base_codec::json_obj([("workspace", sessions_core::jstr("ws1")), ("station", sessions_core::jstr("st0"))]) }
+    if f == "node.sandboxes" || f == "node.remoteSandboxes" { return base_codec::json_arr([]) }
+    if f == "node.ask" {
+      let req = args[1]
+      let m = sessions_core::text_of(req, "method")
+      if m == "peers" { return base_codec::json_obj([("stations", base_codec::json_arr([]))]) }
+      if m == "task.prepare" {
+        specs.push(sessions_core::field_of(req, "spec"))
+        return base_codec::json_obj([("key", sessions_core::field_of(req, "key")), ("prepared", sessions_core::jbool(true))])
+      }
+    }
+    base_codec::json_null()
+  }
+  let prepare = fn(key : String, account : String) -> Unit {
+    fork_test(host, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.tool_k(
+        "station_task",
+        "s1",
+        base_codec::json_obj([
+          ("station", sessions_core::jstr("sandbox:st1:colab-g4")),
+          ("key", sessions_core::jstr(key)),
+          ("action", sessions_core::jstr("prepare")),
+          ("name", sessions_core::jstr("n")),
+          ("command", sessions_core::jstr("nvidia-smi")),
+          ("account", sessions_core::jstr(account)),
+        ]),
+        fn(_ex : effect::Exit[base_codec::Json]) -> Unit { tk(effect::Exit::Succeeded(())) },
+      )
+    })
+    pump_all(host, gen, mem, fs, cur, rpc_handler)
+  }
+  prepare("ka", "  lin@example.com ")
+  prepare("kb", "   ")
+  assert(specs.length() == 2)
+  assert(sessions_core::text_of(specs[0], "account") == "lin@example.com")
+  match sessions_core::field_of(specs[1], "account") {
+    base_codec::Json::Null => ()
+    _ => panic("an empty account is left out")
+  }
+}

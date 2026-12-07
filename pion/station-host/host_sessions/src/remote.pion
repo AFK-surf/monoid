@@ -18,7 +18,7 @@ import "station_sys"
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
 // Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer` + comma/peer.ts + rig/module.ts).
-let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed", "comma.task", "comma.task_back", "connect.event", "connect.bots", "connect.route", "connect.call", "sched.policy"]
+let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "colab.drivemount", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed", "comma.task", "comma.task_back", "connect.event", "connect.bots", "connect.route", "connect.call", "sched.policy"]
 fn served_remote_methods() -> Array[String] {
   let methods : Array[String] = []
   for method in SERVED { methods.push(method) }
@@ -318,6 +318,7 @@ fn Remoting::ask(self : Remoting, ws : Option[String], peer : String, request : 
     }
     if field(request,"method") == "task.start" { let _ = hosts.jobs.memory_seen(self.host_pressure(),fn(_ : Result[base_codec::Json,String]) -> Unit { () }) }
     let from_peer = if peer.starts_with("sandbox:") { peer } else if own != "" { own } else { "self" }
+    let request = match self.colab_account_checked(target_ws, sandbox, request) { Ok(r) => r; Err(e) => { done(Err(e)); return } }
     hosts.remote.handle_peer_request(target_ws, from_peer, request, bytes, fn(r : Result[station_sessions_host::HandleResult, station_sessions_host::RpcError]) -> Unit {
       match r {
         Ok(h) => done(Ok(host_mesh::PeerAnswer::of(h.response, h.out_bytes)))
@@ -446,6 +447,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   // (heard from: what is owed to it told, the cards here waiting on its logins asked of it: logins_cards.pion)
   self.login_heard(req.peer)
   if req.method().starts_with("login.") { self.login_request(req,request); return }
+  if req.method() == "colab.drivemount" { self.drive_mount_request(req,request); return }
   // (a station moving its vault items here a page at a time, and taking back what it put: move/vault.ts `answer`)
   let method = req.method()
   if method == "move.vault.put" {
@@ -590,6 +592,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
       Err(e) => Err(e)
     }
   }
+  let request = match self.colab_account_checked(req.workspace,field(request,"sandbox"),request) { Ok(r) => r; Err(e) => { req.discard_spool(); req.answer(Err(e)); return } }
   hosts.remote.handle_peer_request(req.workspace,req.peer,request,req.bytes(),fn(r : Result[station_sessions_host::HandleResult,station_sessions_host::RpcError]) -> Unit {
     if r.is_err() { req.discard_spool() }
     if is_rig_ws && r.is_ok() { record_rig_prepare_command(devs, req.workspace, req.peer, request) }

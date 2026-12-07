@@ -14,6 +14,8 @@ import {
   checkSandboxes,
   colabAccountsFor,
   colabPool,
+  colabPublicAccounts,
+  resolveColabAccount,
   effectiveSandboxes,
   parseRemoteSandbox,
   sandboxCommand,
@@ -189,5 +191,55 @@ describe("sandboxes", () => {
     assert.equal(parseRemoteSandbox("sandbox:abc:"), null);
     assert.equal(parseRemoteSandbox("sandbox:abc:a:b"), null);
     assert.equal(parseRemoteSandbox("abc123"), null);
+  });
+
+  test("Colab accounts carry their profile's name and the email colab-auth.json names, read again only as it changes; agents see id, name and email, never a token or file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "colab-named-"));
+    try {
+      const home = join(dir, "p1");
+      mkdirSync(home, { recursive: true });
+      const auth = join(home, COLAB_AUTH_FILE);
+      writeFileSync(auth, JSON.stringify({ token: "ya29.secret", refresh_token: "1//refresh", client_secret: "shh", email: " lin@example.com " }));
+      const bare = join(dir, "p2");
+      mkdirSync(bare, { recursive: true });
+      writeFileSync(join(bare, COLAB_AUTH_FILE), "not json");
+      const profiles = [makeProfile({ id: "p1", home, name: "Render farm" }), makeProfile({ id: "p2", home: bare, name: "" })];
+      const accounts = colabAccountsFor(profiles, "ws", "ws");
+      assert.deepEqual(accounts, [
+        { id: "p1", authFile: auth, name: "Render farm", email: "lin@example.com" },
+        { id: "p2", authFile: join(bare, COLAB_AUTH_FILE), email: null },
+      ]);
+      const shown = colabPublicAccounts(accounts);
+      assert.deepEqual(shown, [{ id: "p1", name: "Render farm", email: "lin@example.com" }, { id: "p2" }]);
+      assert.doesNotMatch(JSON.stringify(shown), /ya29|refresh|shh|colab-auth/);
+      // Changed (a sign-in again as another account): read again.
+      writeFileSync(auth, JSON.stringify({ token: "t", email: "ann@example.com", more: "x".repeat(40) }));
+      assert.equal(colabAccountsFor(profiles, "ws", "ws")[0]!.email, "ann@example.com");
+      // Named by id, email or name; refused naming the accounts there are.
+      assert.equal(resolveColabAccount(shown, "LIN@Example.com").id, "p1");
+      assert.equal(resolveColabAccount(shown, "render FARM").id, "p1");
+      assert.equal(resolveColabAccount(shown, "p2").id, "p2");
+      assert.throws(() => resolveColabAccount(shown, "bob@example.com"), /no Google Colab account bob@example\.com on this station for this workspace; its accounts: p1 \(lin@example\.com\), p2/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a Colab sandbox's description lists its accounts (accountList) beside their count, says how to pick one and mount Drive; its task's command names the account asked", () => {
+    const d = { name: "colab-g4", kind: "colab" as const, gpu: "G4" as const };
+    const list = [{ id: "p1", email: "lin@example.com" }, { id: "p2", name: "Team" }];
+    const described = sandboxDescribed(d, { accounts: 2, accountList: list }) as any;
+    assert.equal(described.accounts, 2);
+    assert.deepEqual(described.accountList, list);
+    assert.match(described.note, /accountList/);
+    assert.match(described.note, /STILLFAIL_COLAB_/);
+    assert.match(described.note, /drivemount/);
+    // A station from before says only the count: none listed.
+    assert.equal((sandboxDescribed(d, { accounts: 1 }) as any).accountList, undefined);
+    const command = sandboxCommand("/data", d, { sandbox: "colab-g4", session: "s1", back: [], workspace: "ws", account: "p2" }, "nvidia-smi", "/w", [], "/l", "node", []);
+    const words = [...command.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1]!.replaceAll(`'\\''`, "'"));
+    assert.equal(JSON.parse(words[3]!).account, "p2");
+    const none = sandboxCommand("/data", d, { sandbox: "colab-g4", session: "s1", back: [], workspace: "ws" }, "nvidia-smi", "/w", [], "/l", "node", []);
+    assert.equal("account" in JSON.parse([...none.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1]!)[3]!), false);
   });
 });

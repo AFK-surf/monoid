@@ -1,0 +1,271 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "nodepath"
+import "station_common"
+import "station_devices"
+import "station_drivers"
+import "station_sys"
+
+// The Colab accounts a station names to agents and to the others (agents/sandbox.ts `colabAccountsFor`,
+// `colabPublicAccounts`: id, profile name and the Google account's email, never a file of theirs), and station_task's
+// drivemount (jobs/remote.ts `driveMount`, logins/colab-drive.ts): `colab-sandbox.mjs drivemount-file` run as one of
+// this station's logins, its consent page on the login's card, here or for the station that asked (`colab.drivemount`).
+
+// The email a colab-auth.json names (accounts/colab.ts writes it beside the token), "" when none.
+fn colab_auth_email(auth : String) -> String {
+  match station_sys::read_file_strict(auth) {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => field(j,"email").trim(); Err(_) => "" }
+    Err(_) => ""
+  }
+}
+
+fn colab_config(data : String) -> Result[base_codec::Json,String] {
+  match station_sys::read_file_strict(data + "/config.json") {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => Ok(j); Err(e) => Err(e) }
+    Err(_) => Err("cannot read config.json")
+  }
+}
+
+// The usable Colab accounts of `ws`, sorted by id: `{id, authFile, name?, email?}` (colab-sandbox.mjs takes them so).
+fn colab_account_rows(data : String, cfg : base_codec::Json, ws : Option[String], home : Option[String]) -> Array[base_codec::Json] {
+  let rows : Array[base_codec::Json] = []
+  for item in usable_colab_profiles(data,cfg) {
+    let (profile,auth) = item
+    if !profile_serves_ws(profile,ws,home) { continue }
+    let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(field(profile,"id"))),("authFile",base_codec::json_str(auth))]
+    let name = field(profile,"name").trim()
+    if name != "" { fields.push(("name",base_codec::json_str(name))) }
+    let email = colab_auth_email(auth)
+    if email != "" { fields.push(("email",base_codec::json_str(email))) }
+    rows.push(base_codec::json_obj(fields))
+  }
+  // (sorted by id, as colabAccountsFor)
+  let mut i = 1
+  while i < rows.length() {
+    let cur = rows[i]
+    let mut j = i - 1
+    while j >= 0 && field(rows[j],"id") > field(cur,"id") { rows[j + 1] = rows[j]; j = j - 1 }
+    rows[j + 1] = cur
+    i = i + 1
+  }
+  rows
+}
+
+// The accounts as agents and other stations see them (`accountList`).
+fn colab_public_accounts(rows : Array[base_codec::Json]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for row in rows {
+    let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(field(row,"id")))]
+    for key in ["name","email"] { let v = field(row,key); if v != "" { fields.push((key,base_codec::json_str(v))) } }
+    out.push(base_codec::json_obj(fields))
+  }
+  base_codec::json_arr(out)
+}
+
+// The spec file of a mount, named by what it asks (logins/colab-drive.ts `driveSpecName`, the same): asked again while
+// its login runs, the same command is the same login.
+fn drive_spec_name(chat : String, sandbox : String, path : String, account : String) -> String {
+  crypto::sha256_hex((chat + "\u{0}" + sandbox + "\u{0}" + path + "\u{0}" + account).to_bytes()).slice(0,32) + ".json"
+}
+
+// What the agent does next with a mount's login (colab-drive.ts `driveNext`).
+fn drive_next(status : String, login : String, email : String, station : String) -> String {
+  let card = "{type: \"login\", login: \"" + login + "\"" + (if station != "" { ", station: \"" + station + "\"" } else { "" }) + ", assignee}"
+  if status == "auth_required" {
+    "Post a chat_post card " + card + ", tell the person to consent " + (if email != "" { "as " + email + " (pick that account in Google's chooser)" } else { "as the Colab profile's Google account" }) + ", and end need_human. You are told when the mount ends."
+  } else {
+    "The mount is still starting (setting up Colab CLI or VM): end waiting; you will be told as soon as Google asks for consent (with the login card to post) or the mount finishes."
+  }
+}
+
+// What the agent of a mount is told once it asks for consent after its call answered `mounting` (colab-drive.ts
+// `driveConsentNotice`, the same words).
+fn drive_consent_notice(id : String, link : Option[String], where_station : Option[(String,String)]) -> String {
+  let card = "{type: \"login\", login: \"" + id + "\"" + (match where_station { Some((sid,_)) => ", station: \"" + sid + "\""; None => "" }) + ", assignee}"
+  let place = match where_station { Some((_,name)) => "on " + name; None => "on this station" }
+  "The Google Drive mount you asked for (login " + id + " " + place + ") now asks for the person's consent at Google. Post a chat_post card " + card + ", tell the person to consent as the Google account drivemount named (pick it in Google's chooser), and end need_human." + (match link { Some(l) => " (Its link: " + l + ".)"; None => "" }) + " You are told when the mount ends."
+}
+
+// The account the chat's VM of `gpu` is of (one with Drive first), else the one the chat used last, else the only one.
+fn drive_chat_account(pool : String, chat : String, gpu : String, rows : Array[base_codec::Json]) -> Option[base_codec::Json] {
+  let st = match station_sys::read_file_strict(pool + "/state.json") {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+    Err(_) => base_codec::json_obj([])
+  }
+  let mut id = ""
+  match prop(st,"vms") {
+    Obj(vms) => {
+      for kv in vms {
+        let v = kv.1
+        if field(v,"chat") != chat || field(v,"gpu") != gpu { continue }
+        if id == "" || prop(v,"driveMounted") is Bool(true) { id = field(v,"account") }
+      }
+    }
+    _ => ()
+  }
+  if id == "" { id = field(prop(st,"chatAccounts"),chat) }
+  for row in rows { if field(row,"id") == id { return Some(row) } }
+  if rows.length() == 1 { Some(rows[0]) } else { None }
+}
+
+// The mount a chat (`chat`, as its tasks name it here) of `ws` asks of this station's Colab sandbox `sandbox`, started
+// as a login (`peer`: of another station's agent): mounted, needing consent (its login), or why not.
+fn Remoting::drive_mount_here(self : Remoting, ws : String, chat : String, sandbox : String, account : String, path : String, starter : station_devices::LoginStarter, peer : Option[LoginPeer], done : (Result[base_codec::Json,String]) -> Unit) -> Unit {
+  let box = match colab_name(self.colab_boxes(ws),sandbox) { Some(b) => b; None => { done(Err("no Google Colab sandbox " + sandbox + " on this station for this workspace (station_list names them)")); return } }
+  let cfg = match colab_config(self.data) { Ok(c) => c; Err(e) => { done(Err(e)); return } }
+  let rows = colab_account_rows(self.data,cfg,optional(ws),home_of(self.data))
+  if rows.length() == 0 { done(Err("Google Colab sandbox " + sandbox + " has no account for this workspace: add one in Settings → Profiles → Add Account → Google → Google Colab")); return } // non-ui: an agent's error, as station/src/logins/colab-drive.ts says it
+  let picked = if account == "" { None } else {
+    match station_drivers::resolve_colab_account(rows,account) { Ok(a) => Some(a); Err(e) => { done(Err(e)); return } }
+  }
+  let mount_path = match station_drivers::colab_drive_path(path) { Ok(p) => p; Err(e) => { done(Err(e)); return } }
+  let gpu = field(box,"gpu")
+  let pool = self.data + "/colab"
+  let dir = pool + "/mount-specs"
+  let _ = station_sys::mkdir_mode(pool,mode=448)
+  let _ = station_sys::mkdir_mode(dir,mode=448)
+  let picked_id = match picked { Some(a) => field(a,"id"); None => "" }
+  let file = dir + "/" + drive_spec_name(chat,field(box,"name"),mount_path,picked_id)
+  let spec_fields : Array[(String,base_codec::Json)] = [
+    ("pool",base_codec::json_str(pool)),("gpu",base_codec::json_str(gpu)),("chat",base_codec::json_str(chat)),("accounts",base_codec::json_arr(rows)),
+  ]
+  if picked_id != "" { spec_fields.push(("account",base_codec::json_str(picked_id))) }
+  spec_fields.push(("path",base_codec::json_str(mount_path)))
+  if !station_sys::write_file_atomic(file,base_codec::json_stringify(base_codec::json_obj(spec_fields)).to_bytes(),mode=384) { done(Err("could not write the mount's spec")); return }
+  let node = colab_node(self.assets)
+  if station_sys::stat_raw(node).is_none() || station_sys::stat_raw(self.assets + "/colab-sandbox.mjs").is_none() { done(Err("the station release's Colab worker is unavailable")); return }
+  let view = match self.logins.start([node,self.assets + "/colab-sandbox.mjs","drivemount-file",file],None,starter,peer) { Ok(v) => v; Err(e) => { done(Err(e)); return } }
+  self.logins_said()
+  let id = view.id
+  self.logins.after_ready(id,22000L,fn() {
+    let now = match self.logins.manager.get(id) { Some(v) => v; None => { done(Err("no login " + id)); return } }
+    // (whose Drive, the account named or the chat's VM's: read once the mount has taken its VM, as colab-drive.ts reads it)
+    let who = match picked { Some(a) => Some(a); None => drive_chat_account(pool,chat,gpu,rows) }
+    let fields : Array[(String,base_codec::Json)] = []
+    let email = match who { Some(a) => field(a,"email"); None => "" }
+    match who {
+      Some(a) => {
+        fields.push(("account",base_codec::json_str(field(a,"id"))))
+        for key in ["email","name"] { let v = field(a,key); if v != "" { fields.push((key,base_codec::json_str(v))) } }
+      }
+      None => ()
+    }
+    fields.push(("path",base_codec::json_str(mount_path)))
+    let state = now.state.as_str()
+    if state == "done" {
+      let out : Array[(String,base_codec::Json)] = [("status",base_codec::json_str("mounted"))]
+      for f in fields { out.push(f) }
+      out.push(("message",base_codec::json_str("Google Drive is mounted at " + mount_path + " on this chat's " + field(box,"name") + " VM: tasks there see it (STILLFAIL_COLAB_DRIVE_MOUNT).")))
+      done(Ok(base_codec::json_obj(out)))
+      return
+    }
+    if state == "failed" || state == "cancelled" {
+      let why = if state == "cancelled" { "it was cancelled" } else {
+        let kept : Array[String] = []
+        for line in now.error.unwrap_or("it failed").split("\n") { if !line.contains("http://") && !line.contains("https://") { kept.push(line) } }
+        let last : Array[String] = []
+        for k in (if kept.length() > 4 { kept.length() - 4 } else { 0 })..<kept.length() { last.push(kept[k]) }
+        last.join(" / ")
+      }
+      done(Err("Google Drive was not mounted on " + field(box,"name") + ": " + why + ". Call drivemount again if it is still needed."))
+      return
+    }
+    let status = if state == "browser" || state == "code" { "auth_required" } else { "mounting" }
+    let out : Array[(String,base_codec::Json)] = [("status",base_codec::json_str(status)),("login",base_codec::json_str(id))]
+    match self.logins.link(optional(ws),id) { Some(l) => out.push(("link",base_codec::json_str(l))); None => () }
+    for f in fields { out.push(f) }
+    out.push(("next",base_codec::json_str(drive_next(status,id,email,""))))
+    done(Ok(base_codec::json_obj(out)))
+  })
+}
+
+// station_task's drivemount of `session`: on this station's Colab sandbox, or asked of the station whose it is (named
+// by its id, `sandbox:<hostId>:<name>`, or by its name alone where one other station has it: jobs/remote.ts `driveMount`).
+fn Remoting::drive_mount_tool(self : Remoting, session : String, args : base_codec::Json, done : (Result[base_codec::Json,String]) -> Unit) -> Unit {
+  let home = home_of(self.data)
+  let starter = login_starter(self.db,session,home)
+  let ws = starter.workspace.unwrap_or("")
+  let named = field(args,"station").trim()
+  let account = field(args,"account").trim()
+  let path = field(args,"path").trim()
+  let own = field(self.cloud_state(),"station")
+  let ask_there = fn(host : String, host_name : String, name : String) -> Unit {
+    let request = base_codec::json_obj([
+      ("method",base_codec::json_str("colab.drivemount")),("workspace",base_codec::json_str(ws)),("session",base_codec::json_str(session)),
+      ("sandbox",base_codec::json_str(name)),("account",nullable_text(account)),("path",nullable_text(path)),
+      ("by",base_codec::json_obj([("email",base_codec::json_str(starter.by.email)),("name",base_codec::json_str(starter.by.name))])),
+      ("chatTitle",match starter.chat_title { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }),
+    ])
+    self.ask(if ws != "" { Some(ws) } else { None },host,request,None,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+      match r {
+        Err(e) => done(Err(if e.contains("unknown method") || e.contains("no such method") { host + " runs a still.fail that cannot mount Google Drive yet: update it" } else { e }))
+        Ok(a) => {
+          let answer = a.json()
+          let login = field(answer,"login")
+          if field(answer,"status") == "" { done(Err(host + " gave no answer")); return }
+          if login == "" { done(Ok(answer)); return }
+          // (its login's end told here, `login.told`: kept as this chat's while it runs)
+          self.logins.sent.set(login_sent_key(host,login),LoginPeer::{station:host,workspace:ws,session:session})
+          let fields = match answer { Obj(fs) => fs; _ => [] }
+          base_codec::json_obj_set(fields,"station",base_codec::json_str(host))
+          if host_name != "" { base_codec::json_obj_set(fields,"stationName",base_codec::json_str(host_name)) }
+          base_codec::json_obj_set(fields,"next",base_codec::json_str(drive_next(field(answer,"status"),login,field(answer,"email"),host)))
+          done(Ok(base_codec::json_obj(fields)))
+        }
+      }
+    })
+  }
+  let not_colab = "drivemount is for a Google Colab sandbox (station_list: sandboxKind \"colab\"), not " + (if named == "" { "no station" } else { named })
+  match remote_colab_id(named) {
+    Some((host,name)) if host != own => { ask_there(host,"",name); return }
+    _ => ()
+  }
+  let name = match remote_colab_id(named) {
+    Some((_,n)) => n
+    None => if named.starts_with("sandbox:") { named.slice(8,named.length()) } else { named }
+  }
+  match colab_name(self.colab_boxes(ws),name) {
+    Some(box) => { self.drive_mount_here(ws,session,field(box,"name"),account,path,starter,None,done); return }
+    None => ()
+  }
+  if name == "" || remote_colab_id(named).is_some() { done(Err(not_colab)); return }
+  // Another station's, by its name alone (as station_task takes it): the one station_list lists.
+  self.station_directory(optional(ws),fn(r : Result[Array[base_codec::Json],String]) -> Unit {
+    match r {
+      Err(e) => done(Err(e))
+      Ok(rows) => {
+        let lower = station_common::ascii_lower(name)
+        let found : Array[base_codec::Json] = []
+        for row in listed_colab_sandboxes(rows,false) { if station_common::ascii_lower(field(row,"name")) == lower { found.push(row) } }
+        if found.length() > 1 {
+          let ids : Array[String] = []
+          for row in found { ids.push(field(row,"id")) }
+          done(Err(found.length().to_string() + " stations have a sandbox " + named + ": give the id station_list shows (" + ids.join(", ") + ")"))
+        } else if found.length() == 1 {
+          ask_there(field(found[0],"hostId"),field(found[0],"host"),field(found[0],"name"))
+        } else {
+          done(Err(not_colab))
+        }
+      }
+    }
+  })
+}
+
+// Another station's agent's drivemount (`colab.drivemount`): its chat's VM here, as its tasks from there name it.
+fn Remoting::drive_mount_request(self : Remoting, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
+  let session = field(request,"session")
+  let sandbox = field(request,"sandbox")
+  if session == "" || sandbox == "" { req.answer(Err("colab.drivemount needs session and sandbox")); return }
+  let by = prop(request,"by")
+  let starter = station_devices::LoginStarter::{by:station_devices::LoginPerson::{email:field(by,"email"),name:field(by,"name")},workspace:optional(req.workspace),chat:Some("peer:" + req.peer + ":" + session),chat_title:optional(field(request,"chatTitle"))}
+  let peer = LoginPeer::{station:req.peer,workspace:req.workspace,session:session}
+  self.drive_mount_here(req.workspace,req.peer + ":" + session,sandbox,field(request,"account").trim(),field(request,"path").trim(),starter,Some(peer),fn(r : Result[base_codec::Json,String]) -> Unit {
+    req.answer(match r { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
+  })
+}
+
+// The release's Node, which runs its Colab worker.
+fn colab_node(assets : String) -> String {
+  nodepath::join("/",[assets,"..",if station_sys::os_name() == "win32" { "node/node.exe" } else { "node/bin/node" }])
+}

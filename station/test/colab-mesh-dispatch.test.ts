@@ -11,7 +11,7 @@ import { after, describe, test } from "node:test";
 import { COLAB_AUTH_FILE } from "../src/accounts/colab.ts";
 import { type SandboxPlace, colabAccountsFor, effectiveSandboxes } from "../src/agents/sandbox.ts";
 import { Jobs } from "../src/jobs/jobs.ts";
-import { Refused, Remote, answerPeer, type PeerCall } from "../src/jobs/remote.ts";
+import { type DriveMountAsk, Refused, Remote, answerPeer, type PeerCall } from "../src/jobs/remote.ts";
 import { bytesOf, withBytes } from "../src/mesh/bus.ts";
 import type { Profile } from "../src/sessions/config.ts";
 import { type JobRow, type Json, Store } from "../src/store/store.ts";
@@ -90,13 +90,13 @@ function wireMesh(a: ReturnType<typeof makeStation>, b: ReturnType<typeof makeSt
   b.remote.attach(callFrom(b, a));
 }
 
-function makeColabProfile(dir: string, id: string, opts: { enabled?: boolean; withheld?: string[] } = {}): Profile {
+function makeColabProfile(dir: string, id: string, opts: { enabled?: boolean; withheld?: string[]; email?: string; name?: string } = {}): Profile {
   const home = join(dir, "homes", id);
   mkdirSync(home, { recursive: true });
-  writeFileSync(join(home, COLAB_AUTH_FILE), JSON.stringify({ token: "tok", refresh_token: "ref" }));
+  writeFileSync(join(home, COLAB_AUTH_FILE), JSON.stringify({ token: "tok", refresh_token: "ref", ...(opts.email ? { email: opts.email } : {}) }));
   return {
     id,
-    name: id,
+    name: opts.name ?? id,
     home,
     runtimes: [],
     models: [],
@@ -259,5 +259,80 @@ describe("cross-station Colab sandbox mesh dispatch", () => {
     await a.remote.closeSession("s1");
     await until(() => readdirSync(sessionsDir).length === 0);
     assert.equal(readdirSync(sessionsDir).length, 0);
+  });
+
+  test("a Colab sandbox's accounts are listed across stations, a task names one by email (refused at once when none is so named), and drivemount reaches the sandbox's station", async () => {
+    const a = makeStation(ID_A, "station-a", WS_HOME);
+    const b = makeStation(ID_B, "station-b", WS_HOME);
+    wireMesh(a, b);
+    const bProfiles: Profile[] = [
+      makeColabProfile(b.dir, "colab-1", { email: "lin@example.com", name: "Lin" }),
+      makeColabProfile(b.dir, "colab-2", { email: "ann@example.com", name: "Render" }),
+    ];
+    const bColabFor = (ws?: string) => colabAccountsFor(bProfiles, ws ?? null, WS_HOME);
+    const bSandboxesFor = (ws?: string) => effectiveSandboxes({}, bColabFor(ws).length);
+    b.remote.setColabAccounts(bColabFor);
+    b.remote.setSandboxes(bSandboxesFor);
+    b.jobs.setColabAccounts(bColabFor);
+    b.jobs.setSandboxes((name, ws) => bSandboxesFor(ws).find((s) => s.name === name) ?? null);
+    const spawnedSandboxes: SandboxPlace[] = [];
+    const origSpawn = (b.jobs as any).spawn.bind(b.jobs);
+    (b.jobs as any).spawn = async (job: JobRow, restarted: boolean, extra: Record<string, string>) => {
+      if (job.sandbox !== undefined) spawnedSandboxes.push(job.sandbox);
+      return await origSpawn({ ...job, sandbox: undefined }, restarted, extra);
+    };
+    const sessionWs = join(a.dir, "sessions", "s2");
+    mkdirSync(sessionWs, { recursive: true });
+    a.store.insertSession({ key: "s2", connect: "ds", runtime: "claude", profile: "cc", workspace: sessionWs, ws: WS_HOME, token: "t2", createdBy: "ann", createdAt: Date.now(), lastActiveAt: Date.now() });
+
+    // Listed with their accounts: id, profile name and email, nothing of their credentials.
+    const listed = await callTool(a.remote, "station_list", "s2", {});
+    const g4 = (listed.stations as Json[]).find((s) => s.id === `sandbox:${ID_B}:colab-g4`)!;
+    const accountList = [{ id: "colab-1", name: "Lin", email: "lin@example.com" }, { id: "colab-2", name: "Render", email: "ann@example.com" }];
+    assert.equal(g4.accounts, 2);
+    assert.deepEqual(g4.accountList, accountList);
+    assert.doesNotMatch(JSON.stringify(listed), /colab-auth|refresh/);
+    const detail = await callTool(a.remote, "station_list", "s2", { station: `sandbox:${ID_B}:colab-g4` });
+    assert.deepEqual(detail.accountList, accountList);
+    // B's own listing of its sandbox says the same.
+    const own = await b.remote.ask("sandbox:colab-g4", { method: "describe", workspace: WS_HOME });
+    assert.deepEqual(own.accountList, accountList);
+
+    // An account by its email: B takes it as its profile id, which the job is placed with.
+    const prep = await callTool(a.remote, "station_task", "s2", { station: "colab-g4", action: "run", key: "on-ann", name: "on ann", command: "printf ok", account: "ANN@example.com" });
+    assert.ok(prep.job, JSON.stringify(prep));
+    await until(() => a.told.some(([, text]) => text.includes("on-ann") && text.includes("exited")));
+    assert.deepEqual(spawnedSandboxes.at(-1), { sandbox: "colab-g4", session: `${ID_A}:s2`, back: [], workspace: WS_HOME, account: "colab-2" });
+    // One no account is named: refused as it is prepared, naming those there are; no job made.
+    const jobsBefore = b.store.listJobs(null).length;
+    await assert.rejects(
+      () => callTool(a.remote, "station_task", "s2", { station: `sandbox:${ID_B}:colab-g4`, action: "prepare", key: "on-nobody", name: "x", command: "true", account: "nobody@example.com" }),
+      /no Google Colab account nobody@example\.com on this station for this workspace; its accounts: colab-1 \(lin@example\.com\), colab-2 \(ann@example\.com\)/,
+    );
+    assert.equal(b.store.listJobs(null).length, jobsBefore);
+    // An account named of a station's own sandbox that is not Colab is refused too.
+    await assert.rejects(
+      () => b.remote.handle(WS_HOME, ID_A, { method: "task.prepare", workspace: WS_HOME, session: "s2", key: "k", sandbox: "colab-g4", spec: { command: "true", account: 7 } }),
+      /account must be a Colab profile id, email or name/,
+    );
+
+    // drivemount: by the sandbox's id or its name alone, it is asked of B (whose sandbox it is), with what it names.
+    const asked: DriveMountAsk[] = [];
+    a.remote.setDriveMounter(async (ask) => (asked.push(ask), { status: "auth_required", login: "lg1" }));
+    await callTool(a.remote, "station_task", "s2", { station: `sandbox:${ID_B}:colab-g4`, action: "drivemount", account: "lin@example.com", path: "/content/gdrive" });
+    await callTool(a.remote, "station_task", "s2", { station: "colab-g4", action: "drivemount" });
+    assert.deepEqual(asked, [
+      { session: "s2", workspace: WS_HOME, sandbox: "colab-g4", hostId: ID_B, account: "lin@example.com", path: "/content/gdrive" },
+      { session: "s2", workspace: WS_HOME, sandbox: "colab-g4", hostId: ID_B, account: null, path: null },
+    ]);
+    // On B its own sandbox is its own; a station that is no Colab sandbox is refused.
+    const bAsked: DriveMountAsk[] = [];
+    b.remote.setDriveMounter(async (ask) => (bAsked.push(ask), { status: "mounted" }));
+    const bs = join(b.dir, "sessions", "sb");
+    mkdirSync(bs, { recursive: true });
+    b.store.insertSession({ key: "sb", connect: "ds", runtime: "claude", profile: "cc", workspace: bs, ws: WS_HOME, token: "tb", createdBy: "ann", createdAt: Date.now(), lastActiveAt: Date.now() });
+    await callTool(b.remote, "station_task", "sb", { station: "sandbox:COLAB-T4", action: "drivemount" });
+    assert.deepEqual(bAsked, [{ session: "sb", workspace: WS_HOME, sandbox: "colab-t4", hostId: null, account: null, path: null }]);
+    await assert.rejects(() => callTool(a.remote, "station_task", "s2", { station: ID_B, action: "drivemount" }), /drivemount is for a Google Colab sandbox/);
   });
 });

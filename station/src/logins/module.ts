@@ -18,6 +18,7 @@ import { act, againNotice, endedNotice, loginTools, promptNotice, type Where } f
 import { Logins, slackPage, type Starter } from "./index.ts";
 import { LoginPages } from "./pages.ts";
 import { wireLoginCards } from "./card-sync.ts";
+import { driveConsentNotice, driveConsentTold, driveMount, driveMountAsked, driveMountThere } from "./colab-drive.ts";
 import { Fibers } from "../ops/fibers.ts";
 
 export const LoginsLive = Layer.effectDiscard(
@@ -30,7 +31,7 @@ export const LoginsLive = Layer.effectDiscard(
     const parts = yield* Parts;
     const bus = yield* Peers;
     const cloud = plane.state;
-    const { hub, place, pages: pageBase, accounts } = yield* Agents;
+    const { hub, place, pages: pageBase, accounts, remote } = yield* Agents;
     const browser = yield* Browser;
     const screens = yield* ScreenRegistry;
     const pages = new LoginPages(browser.station, (changed) => screens.watch(() => changed()));
@@ -100,6 +101,16 @@ export const LoginsLive = Layer.effectDiscard(
         if (asks) asking.add(login.id);
         else asking.delete(login.id);
       }),
+      // A drivemount that asks for consent after its call answered (colab-drive.ts): its agent told, here or there.
+      driveConsentTold(logins, (login, starter) => {
+        if (starter.peer) return tellPeer(starter, login.id, driveConsentNotice(login, loginLink(null, login.id), here()), false);
+        if (!starter.chat) return;
+        try {
+          hub.notify(starter.chat, driveConsentNotice(login, loginLink(starter.chat, login.id), null));
+        } catch (error) {
+          log.warn("logins", "an agent was not told its Drive mount asks for consent", { login: login.id, error: (error as Error).message });
+        }
+      }),
       // Started again by a person from its card: the agent it is for answers what it asks, its card already following it.
       logins.onAgain(({ from, login, starter, by, byCode }) => {
         if (starter.peer) return tellPeer(starter, login.id, againNotice(from, login, by, here(), byCode), false);
@@ -166,6 +177,30 @@ export const LoginsLive = Layer.effectDiscard(
       if (chatTitle === session) chatTitle = null;
       return { by: { email, name: readers.names.get(email) ?? "" }, workspace: row?.ws ?? place()?.workspace ?? null, chat: session, chatTitle };
     };
+    // station_task's drivemount (colab-drive.ts): a login here for this station's Colab sandbox, or asked of the station
+    // whose sandbox it is (`colab.drivemount`), its card then naming that station.
+    const mountDeps = { data, logins, colabSandbox: (ws: string, name: string) => remote.colabSandbox(ws, name), link: (id: string) => loginLink(null, id) };
+    remote.setDriveMounter(async (ask) => {
+      const starter = starterOf(ask.session);
+      if (ask.hostId === null) {
+        return await driveMount({ ...mountDeps, link: (id) => loginLink(ask.session, id) }, { workspace: ask.workspace, chat: ask.session, sandbox: ask.sandbox, account: ask.account, path: ask.path, starter });
+      }
+      const { id: hostId } = peerNamed(cloud, ask.hostId, ask.workspace);
+      try {
+        return await driveMountThere((id, request) => bus.ask(id, request), hostId, nameOf(cloud, hostId), { ...ask, starter });
+      } catch (error) {
+        // A station from before this has no `colab.drivemount`: told so, not as the mount's own failure.
+        if (error instanceof Refused && /unknown|no such method/i.test(error.message)) throw new Error(`${nameOf(cloud, hostId)} runs a still.fail that cannot mount Google Drive yet: update it`);
+        throw error;
+      }
+    });
+    bus.on("colab.drivemount", async (peer, request, workspace) => {
+      try {
+        return await driveMountAsked(mountDeps, peer, request, workspace ?? "");
+      } catch (error) {
+        throw error instanceof Refused ? error : new Refused((error as Error).message);
+      }
+    });
     // Another station's agent logging this one in: its call acted on here, on the logins it started; and a login of
     // this station's agents on another one telling them of it.
     bus.on("login.", async (peer, request, workspace) => {
