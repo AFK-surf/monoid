@@ -24,3 +24,11 @@ test "B10b drive: a station typed by its name in another case past ASCII, after 
   let start = browse_resolve_typed("ÉQ:~", stations, "ws/s1", "/Users/lin")
   b10d_must(base_codec::json_stringify(start).contains("\"station\":\"ws/s2\""), "by the start of its name: " + base_codec::json_stringify(start))
 }
+
+test "B10b R2 drive: names ordered and paths matched with letters past ASCII folded as JavaScript folds them" {
+  b10d_must(browse_compare("ÉTÉ", "été") == 0, "the same name in either case")
+  b10d_must(browse_compare("été 2", "ÉTÉ 10") < 0, "its numbers as numbers, case aside")
+  let items = [BrowseMoving::{ station: "ws/s1", root: "C:\\Users\\Lin", abs: "C:\\Users\\Lin\\Équipe\\a.txt", name: "a.txt" }]
+  let moves = browse_moves_of(items, "ws/s1", "C:\\Users\\Lin", "équipe", false)
+  b10d_must(moves.length() == 0, "already where it goes, its folder in another case on Windows: " + moves.length().to_string())
+}

@@ -391,12 +391,14 @@ fn ClientCore::push_shows(self : ClientCore) -> base_codec::Json {
 /// that account here holds its `/v1/me` (each account's own database: `#meOf`); one whose core does not run here, or
 /// whose `/v1/me` is not kept yet, is taken as none, as a cloud from before.
 fn ClientCore::push_console(self : ClientCore, sub : String) -> Bool {
-  let mut core : Option[ClientCore] = if sub == self.viewer_sub { Some(self) } else { None }
+  // (a core is its account's as soon as its database is bound to it, before it says who views it)
+  let of = fn(c : ClientCore) -> Bool { c.viewer_sub == sub || c.db_account_sub == Some(sub) }
+  let mut core : Option[ClientCore] = if of(self) { Some(self) } else { None }
   if core.is_none() {
     match self.all_cores() {
       Some(cs) => {
         for c in cs {
-          if c.viewer_sub == sub && core.is_none() {
+          if of(c) && core.is_none() {
             core = Some(c)
           }
         }

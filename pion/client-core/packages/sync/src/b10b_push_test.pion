@@ -15,14 +15,16 @@ fn b10p_must(cond : Bool, msg : String) -> Unit {
 }
 
 /// A core of `sub`'s own, whose kept `/v1/me` is `me`.
-fn b10p_core_of(rt : effect::Runtime, sub : String, me : String) -> ClientCore {
+fn b10p_core_of(rt : effect::Runtime, sub : String, me : String, viewer : Bool = true) -> ClientCore {
   let db = match sql::Sql::open(SimAccountDb::new(rt).sh, "b10p-" + sub) {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
   let c = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, HeldStation::new().transport(), fn() -> Unit {})
   let _ = c.set_db_account_sub(sub)
-  c.set_viewer(sub + "@example.com", sub=sub)
+  if viewer {
+    c.set_viewer(sub + "@example.com", sub=sub)
+  }
   let _ = store::put_account_doc(c.db, "me", me)
   c
 }
@@ -72,7 +74,8 @@ test "B10b push: an account signed in on a console (its own /v1/me says console)
   let core = b10p_core(rt, kept, asked)
   core.auth_store.register_account(views::StoredAccount::{ sub: "u-ops", email: "ops@example.com", name: "Ops", picture: "", access: "a", refresh: "r", access_expires: 0L })
   core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
-  let ops = b10p_core_of(rt, "u-ops", "{\"sub\":\"u-ops\",\"console\":true}")
+  // (its core bound to its database, not yet told who views it: as accounts are said before `set_viewer`)
+  let ops = b10p_core_of(rt, "u-ops", "{\"sub\":\"u-ops\",\"console\":true}", viewer=false)
   let bob = b10p_core_of(rt, "u-bob", "{\"sub\":\"u-bob\",\"workspaces\":[]}")
   core.set_slot_peers(Some(SlotPeers::{
     cores: fn() -> Array[ClientCore] { [core, ops, bob] },

@@ -34,10 +34,11 @@ pub struct AccountRefreshHost {
 pub struct AccountRefreshCoordinator {
   lock : effect::Semaphore
   in_flight : Map[String, Array[(AccountRefreshOutcome) -> Unit]]
-  /// Tokens refreshed this run that could not be written down, by `sub`, with their session: in use all the same
-  /// (`accounts.ts` `#commitRefresh`: "the new tokens are good even if they cannot be written down"), the disk known
-  /// to hold the ones they replaced, and written again as the next refresh of that session reads the disk.
-  unwritten : Map[String, (String, views::StoredAccount)]
+  /// Tokens refreshed this run that could not be written down, by `sub`: their session, the account with them, and
+  /// the refresh token the disk holds in their place. In use all the same (`accounts.ts` `#commitRefresh`: "the new
+  /// tokens are good even if they cannot be written down"): every read of the disk under `lock` sees them in place of
+  /// the ones they replaced (`disk_accounts`), so no write takes the spent token back, and the next write puts them down.
+  unwritten : Map[String, (String, views::StoredAccount, String)]
 }
 
 pub fn AccountRefreshCoordinator::new() -> AccountRefreshCoordinator {
@@ -48,21 +49,38 @@ pub fn AccountRefreshCoordinator::new() -> AccountRefreshCoordinator {
   }
 }
 
-/// The tokens of `sub` refreshed and not written down, where they are still the ones held for `session` / `refresh`.
-fn AccountRefreshCoordinator::unwritten_of(self : AccountRefreshCoordinator, sub : String, session : String, refresh : String) -> Option[views::StoredAccount] {
-  match self.unwritten.get(sub) {
-    Some((sid, acct)) => if sid == session && acct.refresh == refresh { Some(acct) } else { None }
-    None => None
+/// The accounts a disk document `doc` holds (none where it is not of the shape written), each with the tokens refreshed
+/// here and not written down in place of the ones they replaced: only where the disk still holds the very token they
+/// replaced, of the same session (another process's later rotation of it is never written over).
+fn AccountRefreshCoordinator::disk_accounts(self : AccountRefreshCoordinator, doc : base_codec::Json) -> Option[Array[views::StoredAccount]] {
+  let list = match parse_stored_accounts_strict(doc) {
+    Some(l) => l
+    None => return None
   }
-}
-
-/// `list` with the account of `acct.sub` put in its place.
-fn stored_list_with(list : Array[views::StoredAccount], acct : views::StoredAccount) -> Array[views::StoredAccount] {
+  if self.unwritten.length() == 0 {
+    return Some(list)
+  }
+  let sessions = parse_stored_account_sessions(doc)
   let out : Array[views::StoredAccount] = []
   for a in list {
-    out.push(if a.sub == acct.sub { acct } else { a })
+    match self.unwritten.get(a.sub) {
+      Some((sid, held, replaced)) if sessions.get(a.sub).unwrap_or("") == sid && a.refresh == replaced =>
+      out.push(views::StoredAccount::{ ..a, access: held.access, refresh: held.refresh, access_expires: held.access_expires })
+      _ => out.push(a)
+    }
   }
-  out
+  Some(out)
+}
+
+/// `write` of `doc` to the disk under `lock`: once it is down, every token refreshed and not written down is (each was
+/// put in what was written, `disk_accounts`), or no longer of any use (replaced, signed out, rotated elsewhere).
+fn AccountRefreshCoordinator::write_disk_k(self : AccountRefreshCoordinator, write : (base_codec::Json, (Result[Unit, String]) -> Unit) -> Unit, doc : base_codec::Json, k : (Result[Unit, String]) -> Unit) -> Unit {
+  write(doc, fn(r : Result[Unit, String]) -> Unit {
+    if r.is_ok() {
+      self.unwritten.clear()
+    }
+    k(r)
+  })
 }
 
 fn ma_effect_err_msg(e : effect::EffectError) -> String {
@@ -123,7 +141,7 @@ pub fn AccountRefreshCoordinator::upsert_account_cas_k(
             return
           }
           HostStorageRead::Absent => ([], Map::new())
-          HostStorageRead::Found(doc) => match parse_stored_accounts_strict(doc) {
+          HostStorageRead::Found(doc) => match self.disk_accounts(doc) {
             None => {
               lk(effect::Exit::Succeeded(Err("accounts disk invalid json")))
               return
@@ -155,7 +173,7 @@ pub fn AccountRefreshCoordinator::upsert_account_cas_k(
           disk_sessions.set(account.sub, session_id)
         }
         let encoded = serialize_stored_accounts(next_list, sessions=Some(disk_sessions))
-        write_accounts_k(encoded, fn(wres : Result[Unit, String]) -> Unit {
+        self.write_disk_k(write_accounts_k, encoded, fn(wres : Result[Unit, String]) -> Unit {
           match wres {
             Ok(_) => lk(effect::Exit::Succeeded(Ok((next_list, disk_sessions))))
             Err(e) => lk(effect::Exit::Succeeded(Err(e)))
@@ -207,7 +225,7 @@ pub fn AccountRefreshCoordinator::migrate_account_cas_k(
             return
           }
           HostStorageRead::Absent => ([], Map::new())
-          HostStorageRead::Found(doc) => match parse_stored_accounts_strict(doc) {
+          HostStorageRead::Found(doc) => match self.disk_accounts(doc) {
             None => {
               lk(effect::Exit::Succeeded(Err("accounts disk invalid json")))
               return
@@ -231,7 +249,7 @@ pub fn AccountRefreshCoordinator::migrate_account_cas_k(
             disk_sessions.set(account.sub, session_id)
           }
         }
-        write_accounts_k(serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
+        self.write_disk_k(write_accounts_k, serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
           match wres {
             Ok(_) => lk(effect::Exit::Succeeded(Ok((next_list, disk_sessions))))
             Err(e) => lk(effect::Exit::Succeeded(Err(e)))
@@ -278,7 +296,7 @@ pub fn AccountRefreshCoordinator::rollback_account_cas_k(
           }
           HostStorageRead::Found(doc) => {
             let disk_sessions = parse_stored_account_sessions(doc)
-            match parse_stored_accounts_strict(doc) {
+            match self.disk_accounts(doc) {
               None => {
                 lk(effect::Exit::Succeeded(Err("accounts disk invalid json")))
               }
@@ -315,7 +333,7 @@ pub fn AccountRefreshCoordinator::rollback_account_cas_k(
                   }
                 }
                 let encoded = serialize_stored_accounts(next_list, sessions=Some(disk_sessions))
-                write_accounts_k(encoded, fn(wres : Result[Unit, String]) -> Unit {
+                self.write_disk_k(write_accounts_k, encoded, fn(wres : Result[Unit, String]) -> Unit {
                   match wres {
                     Ok(_) => lk(effect::Exit::Succeeded(Ok(true)))
                     Err(e) => lk(effect::Exit::Succeeded(Err(e)))
@@ -363,7 +381,7 @@ pub fn AccountRefreshCoordinator::promote_account_cas_k(
             return
           }
           HostStorageRead::Absent => ([], Map::new())
-          HostStorageRead::Found(doc) => match parse_stored_accounts_strict(doc) {
+          HostStorageRead::Found(doc) => match self.disk_accounts(doc) {
             None => {
               lk(effect::Exit::Succeeded(Err("accounts disk invalid json")))
               return
@@ -387,7 +405,7 @@ pub fn AccountRefreshCoordinator::promote_account_cas_k(
             next_list.push(disk_list[i])
           }
         }
-        write_accounts_k(serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
+        self.write_disk_k(write_accounts_k, serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
           match wres {
             Ok(_) => lk(effect::Exit::Succeeded(Ok((next_list, disk_sessions, head, head_sid))))
             Err(e) => lk(effect::Exit::Succeeded(Err(e)))
@@ -440,7 +458,7 @@ pub fn AccountRefreshCoordinator::forget_account_cas_k(
           }
           HostStorageRead::Found(d) => d
         }
-        let disk_list = match parse_stored_accounts_strict(doc) {
+        let disk_list = match self.disk_accounts(doc) {
           Some(l) => l
           None => {
             lk(effect::Exit::Succeeded(Err("accounts disk invalid json")))
@@ -465,7 +483,7 @@ pub fn AccountRefreshCoordinator::forget_account_cas_k(
           }
         }
         disk_sessions.remove(sub)
-        write_accounts_k(serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
+        self.write_disk_k(write_accounts_k, serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
           match wres {
             Ok(_) => lk(effect::Exit::Succeeded(Ok(ForgetOutcome::Removed)))
             Err(e) => lk(effect::Exit::Succeeded(Err(e)))
@@ -493,7 +511,8 @@ enum RefreshPostLockAction {
 /// - Phase 1 (`#adoptStored`): under `self.lock`, adopts any newer disk token for the same session.
 /// - Phase 2: deduplicated `POST /v1/auth/refresh` outside `self.lock`.
 /// - Phase 3A (200): under `self.lock`, CAS-writes rotated tokens, then advances memory; a write that fails still
-///   advances memory (the old refresh token is spent), kept in `unwritten` and written again on the next refresh.
+///   advances memory (the old refresh token is spent), kept in `unwritten`: every read under `lock` sees it and the next
+///   write of the disk, whichever, puts it down.
 /// - Phase 3B (401): under `self.lock`, CAS-removes matching `(expected_session, eff_refresh)` from disk;
 ///   releases `self.lock` then invokes `on_invalidated` (even on disk write error, so live read gate closes
 ///   immediately with `removed=false`, matching TS `accounts.ts:678-681`!).
@@ -585,7 +604,7 @@ pub fn AccountRefreshCoordinator::refresh_k(
           }
           HostStorageRead::Found(doc) => {
             let disk_sessions = parse_stored_account_sessions(doc)
-            match parse_stored_accounts_strict(doc) {
+            match self.disk_accounts(doc) {
               None => {
                 lk(effect::Exit::Succeeded((Err(AccountRefreshOutcome::Transient("accounts disk invalid json")), RefreshPostLockAction::None)))
               }
@@ -600,23 +619,6 @@ pub fn AccountRefreshCoordinator::refresh_k(
                 if disk_sid != expected_session {
                   lk(effect::Exit::Succeeded((Err(AccountRefreshOutcome::Stale("stale_session")), RefreshPostLockAction::None)))
                   return
-                }
-                match self.unwritten_of(sub, expected_session, expected_refresh) {
-                  Some(held) =>
-                  if theirs.refresh != expected_refresh {
-                    // (the disk holds what this run's refresh replaced: never taken back; what is held written again,
-                    // and refreshed from it whether or not it is written down)
-                    let next_list = stored_list_with(disk_list, held)
-                    write_disk(serialize_stored_accounts(next_list, sessions=Some(disk_sessions)), fn(wres : Result[Unit, String]) -> Unit {
-                      match wres {
-                        Ok(_) => self.unwritten.remove(sub)
-                        Err(_) => ()
-                      }
-                      lk(effect::Exit::Succeeded((Ok((false, expected_refresh)), RefreshPostLockAction::None)))
-                    })
-                    return
-                  }
-                  None => ()
                 }
                 if theirs.refresh != expected_refresh {
                   let act = RefreshPostLockAction::Adopt(theirs, disk_sid, disk_list, disk_sessions)
@@ -680,7 +682,7 @@ pub fn AccountRefreshCoordinator::refresh_k(
                             }
                             HostStorageRead::Found(doc) => {
                               let disk_sessions = parse_stored_account_sessions(doc)
-                              match parse_stored_accounts_strict(doc) {
+                              match self.disk_accounts(doc) {
                                 None => {
                                   clk(effect::Exit::Succeeded((AccountRefreshOutcome::Transient("accounts disk invalid json"), RefreshPostLockAction::None)))
                                 }
@@ -696,7 +698,7 @@ pub fn AccountRefreshCoordinator::refresh_k(
                                     clk(effect::Exit::Succeeded((AccountRefreshOutcome::Stale("stale_session"), RefreshPostLockAction::None)))
                                     return
                                   }
-                                  if cur.refresh != eff_refresh && self.unwritten_of(sub, expected_session, eff_refresh).is_none() {
+                                  if cur.refresh != eff_refresh {
                                     let act = RefreshPostLockAction::Adopt(cur, disk_sid, disk_list, disk_sessions)
                                     clk(effect::Exit::Succeeded((AccountRefreshOutcome::Ok(cur.access, true), act)))
                                     return
@@ -723,12 +725,19 @@ pub fn AccountRefreshCoordinator::refresh_k(
                                     }
                                   }
                                   let encoded = serialize_stored_accounts(next_list, sessions=Some(disk_sessions))
-                                  write_disk(encoded, fn(wres : Result[Unit, String]) -> Unit {
+                                  self.write_disk_k(write_disk, encoded, fn(wres : Result[Unit, String]) -> Unit {
                                     // (the new tokens are good even if they cannot be written down: in use this run,
                                     // and written again as the next refresh reads the disk)
                                     match wres {
-                                      Err(_) => self.unwritten.set(sub, (disk_sid, updated))
-                                      Ok(_) => self.unwritten.remove(sub)
+                                      Err(_) => {
+                                        // (what the disk holds in their place: the token it was read with)
+                                        let on_disk = match parse_stored_accounts_strict(doc) {
+                                          Some(raw) => { let i = find_stored_idx(raw, sub); if i >= 0 { raw[i].refresh } else { "" } }
+                                          None => ""
+                                        }
+                                        self.unwritten.set(sub, (disk_sid, updated, on_disk))
+                                      }
+                                      Ok(_) => ()
                                     }
                                     let act = RefreshPostLockAction::Adopt(updated, disk_sid, next_list, disk_sessions)
                                     clk(effect::Exit::Succeeded((AccountRefreshOutcome::Ok(updated.access, false), act)))
@@ -780,7 +789,7 @@ pub fn AccountRefreshCoordinator::refresh_k(
                             }
                             HostStorageRead::Found(doc) => {
                               let disk_sessions = parse_stored_account_sessions(doc)
-                              match parse_stored_accounts_strict(doc) {
+                              match self.disk_accounts(doc) {
                                 None => {
                                   // Corrupt disk JSON (`None`): preserve unrelated sibling accounts in memory!
                                   let act = RefreshPostLockAction::Invalidate(sub, expected_session, eff_refresh, None)
@@ -797,7 +806,7 @@ pub fn AccountRefreshCoordinator::refresh_k(
                                   let cur = disk_list[idx]
                                   let disk_sid = match disk_sessions.get(sub) { Some(s) => s; None => "" }
                                   // (a disk behind tokens refreshed and not written down holds the session all the same)
-                                  if disk_sid != expected_session || (cur.refresh != eff_refresh && self.unwritten_of(sub, expected_session, eff_refresh).is_none()) {
+                                  if disk_sid != expected_session || cur.refresh != eff_refresh {
                                     clk(effect::Exit::Succeeded((AccountRefreshOutcome::Stale("stale_401"), RefreshPostLockAction::None)))
                                     return
                                   }
@@ -809,10 +818,9 @@ pub fn AccountRefreshCoordinator::refresh_k(
                                   }
                                   disk_sessions.remove(sub)
                                   let encoded = serialize_stored_accounts(next_list, sessions=Some(disk_sessions))
-                                  write_disk(encoded, fn(wres : Result[Unit, String]) -> Unit {
+                                  self.write_disk_k(write_disk, encoded, fn(wres : Result[Unit, String]) -> Unit {
                                     match wres {
                                       Ok(_) => {
-                                        self.unwritten.remove(sub)
                                         let act = RefreshPostLockAction::Invalidate(sub, expected_session, eff_refresh, Some((next_list, disk_sessions)))
                                         clk(effect::Exit::Succeeded((AccountRefreshOutcome::InvalidSession(status, msg, true), act)))
                                       }

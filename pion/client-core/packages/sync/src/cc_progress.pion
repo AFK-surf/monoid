@@ -190,6 +190,19 @@ fn ClientCore::progress_now(self : ClientCore, sub : String) -> Option[ProgressP
   out
 }
 
+/// `#of` for what decides or writes after it: a record of the person's workspaces that could not be read an error,
+/// never taken as none (`data.record` throws).
+fn ClientCore::progress_now_read(self : ClientCore, sub : String) -> Result[Option[ProgressPrefs], String] {
+  let mut out : Option[ProgressPrefs] = None
+  for ws in self.progress_workspaces() {
+    match self.progress_held_read(ws, sub)?.0 {
+      Some(p) => out = Some(match out { Some(o) => newer_progress(o, p); None => p })
+      None => ()
+    }
+  }
+  Ok(out)
+}
+
 /// `shown`: the choice of the person `ws` is reached as (the default where none), and its publication this run.
 pub fn ClientCore::progress_shown(self : ClientCore, ws : String) -> (Int64, String, Bool, Int64) {
   let p = match self.progress_who(ws) {
@@ -228,14 +241,20 @@ fn ClientCore::progress_mark(self : ClientCore, ws : String, sub : String, owed_
 /// (that said it); one not reached is owed it. A record that could not be read or written stops it there, an error,
 /// and nothing is carried (`#write` throws).
 fn ClientCore::progress_take(self : ClientCore, sub : String, given : ProgressPrefs, besides : Option[String]) -> Result[Unit, String] {
-  match self.progress_now(sub) {
+  match self.progress_now_read(sub)? {
     Some(was) => if progress_canonical(newer_progress(was, given)) == progress_canonical(was) { return Ok(()) }
     None => ()
   }
-  self.progress_seq += 1L
+  // (every workspace's record read before anything is published or written: one that cannot be read stops it whole)
   let wss = self.progress_workspaces()
+  let held : Array[(String, Array[String], Array[String])] = []
   for ws in wss {
     let (_, owed, met) = self.progress_held_read(ws, sub)?
+    held.push((ws, owed, met))
+  }
+  self.progress_seq += 1L
+  for h in held {
+    let (ws, owed, met) = h
     self.progress_write(ws, sub, (Some(given), owed, met))?
   }
   for ws in wss {
@@ -298,7 +317,12 @@ fn ClientCore::progress_carry(self : ClientCore, address : String) -> Unit {
           }
           None => ()
         }
-        let bring = match (self.progress_now(sub), there) {
+        // (what is kept could not be read: nothing brought, nothing taken for owed nothing; carried again later)
+        let kept = match self.progress_now_read(sub) {
+          Ok(k) => k
+          Err(_) => return
+        }
+        let bring = match (kept, there) {
           (Some(now), None) => Some(now)
           (Some(now), Some(t)) => if progress_canonical(newer_progress(t, now)) != progress_canonical(t) { Some(now) } else { None }
           _ => None
@@ -345,7 +369,10 @@ fn ClientCore::call_progress_set(self : ClientCore, id : Int64, params : base_co
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.presets.signedOut") }))
   }
-  let was = self.progress_now(sub)
+  let was = match self.progress_now_read(sub) {
+    Ok(w) => w
+    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
   let (minutes, strength, during_turn) = match was {
     Some(w) => (w.minutes, w.strength, w.during_turn)
     None => (PROGRESS_DEFAULT_MINUTES, "require", false)

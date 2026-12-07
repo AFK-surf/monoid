@@ -119,3 +119,18 @@ test "B10b kept cards: a file's peeks kept on the disk to their most; none read 
   b10c_must(!bc_s(ch_topic(again, 1, "{\"topic\":\"filePeek\",\"station\":\"" + st + "\",\"key\":\"s1\",\"path\":\"f" + (FILE_PEEKS_KEPT + 2).to_string() + ".md\"}")).contains("\"text\""), "fenced: nothing off the disk")
   again.stop()
 }
+
+test "B10b R2 kept cards: the agents' memory held of another authorization is not read again of the disk" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1, backing=Some(sim))
+  let t = "{\"topic\":\"memory\",\"station\":\"" + ch_st("st1") + "\"}"
+  let _ = ch_topic(core, 1, t)
+  let _ = rt.run_ready()
+  st1.answer("GET", "/memory", 200, "{\"global\":{\"text\":\"- old\\n\",\"hash\":\"hold\"},\"skills\":[]}")
+  let _ = rt.run_ready()
+  b10c_must(bc_s(ch_topic(core, 2, t)).contains("hold"), "held")
+  let _ = core.auth.bump_workspace(CH_WS)
+  b10c_must(!bc_s(ch_topic(core, 3, t)).contains("hold"), "another authorization: nothing of before, held or kept")
+}

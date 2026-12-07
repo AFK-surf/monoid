@@ -45,8 +45,9 @@ let AGENT_MEMORY : String = "agentMemory"
 /// What is held of station `st`'s memory now: said in its workspace's current authorization, else what the account's
 /// database kept of it (read once, not while its workspace's authorization is being confirmed again), else nothing.
 fn ClientCore::memory_doc_now(self : ClientCore, st : String) -> Option[MemoryDoc] {
+  // (one held of another authorization is not read again of the disk: as `card_held`, nothing until it is read anew)
   match self.memory_docs.held.get(st) {
-    Some(d) => if d.gen == self.station_gen(st) { return Some(d) }
+    Some(d) => return if d.gen == self.station_gen(st) { Some(d) } else { None }
     None => ()
   }
   if !self.station_read_open(st) {

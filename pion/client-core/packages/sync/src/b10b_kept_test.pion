@@ -98,7 +98,7 @@ test "B10b board drafts: a read of the record that failed is not taken as none: 
     None
   })
   let shown = sr_sub(core, 1, "boardDrafts", "\"scope\":\"" + OPS_WS + "\"")
-  b10k_must(!shown.contains("old-1"), "nothing taken in while unread: " + shown)
+  b10k_must(shown.contains("\"sql_error\"") && !shown.contains("\"drafts\":[]") && !shown.contains("old-1"), "an unread record is an error, never an empty list: " + shown)
   let put = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + OPS_WS + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"New\",\"station\":\"" + OPS_WS + "/st1\"}]}")
   b10k_must(put.contains("\"sql_error\"") && !put.contains("\"ok\":true"), "an edit over an unread record is refused: " + put)
   core.board_carry(OPS_WS + "/st1")
@@ -111,6 +111,10 @@ test "B10b board drafts: a read of the record that failed is not taken as none: 
   let kept = bp_pref(core, "boardDrafts")
   b10k_must(kept.contains("\"old-1\"") && kept.contains("\"d1\"") && kept.contains("\"took\":true"), "the prefs' drafts taken in with the edit: " + kept)
   b10k_must(!b10k_prefs(core).contains("old-1"), "then left out of the prefs: " + b10k_prefs(core))
+  // taken in already: a read that fails now is an error all the same
+  down[0] = true
+  let busy = sr_sub(core, 4, "boardDrafts", "\"scope\":\"" + OPS_WS + "\"")
+  b10k_must(busy.contains("\"sql_error\"") && !busy.contains("\"drafts\""), "busy: " + busy)
 }
 
 test "B10b board drafts: a write that failed is an error, and the prefs let go of nothing it did not write down" {
@@ -186,4 +190,63 @@ test "B10b progress: a record that could not be read is not written over by a st
   b10k_must(wrote[0] == 0, "nothing written over what was not read")
   down[0] = false
   b10k_must(bp_pref(core, "progressPrefs") == before, "the record as it was: " + bp_pref(core, "progressPrefs"))
+}
+
+test "B10b R2 progress.set: a record that could not be read is an error, never a default: nothing written, nothing published" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let sim = SimAccountDb::new(rt)
+  let core = b10k_board_core(rt, st, sim)
+  let _ = bp_call(core, 1, "progress.set", "{\"workspace\":\"" + OPS_WS + "\",\"minutes\":20}")
+  let before = bp_pref(core, "progressPrefs")
+  let seq = core.progress_seq
+  let down = [true]
+  let wrote = [0]
+  b10k_guard(rt, core, sim, "b10k-progress-now", fn(_op : String, text : String, ps : Array[base_codec::Json]) -> Option[String] {
+    if text == store::sql_pref_get() && b10k_param(ps, 1) == "progressPrefs" && down[0] {
+      return Some("SQLITE_BUSY: injected read failure")
+    }
+    if text == store::sql_pref_put() && b10k_param(ps, 1) == "progressPrefs" {
+      wrote[0] += 1
+    }
+    None
+  })
+  // the strength alone: its minutes must never become the default's
+  let set = bp_call(core, 2, "progress.set", "{\"workspace\":\"" + OPS_WS + "\",\"strength\":\"remind\"}")
+  b10k_must(set.contains("\"sql_error\"") && !set.contains("\"ok\":true"), "refused: " + set)
+  b10k_must(wrote[0] == 0 && core.progress_seq == seq, "nothing written or published")
+  down[0] = false
+  b10k_must(bp_pref(core, "progressPrefs") == before, "as it was")
+  let again = bp_call(core, 3, "progress.set", "{\"workspace\":\"" + OPS_WS + "\",\"strength\":\"remind\"}")
+  b10k_must(again.contains("\"ok\":true") && bp_pref(core, "progressPrefs").contains("\"minutes\":20") && bp_pref(core, "progressPrefs").contains("\"strength\":\"remind\""), "its minutes kept: " + bp_pref(core, "progressPrefs"))
+}
+
+test "B10b R2 progress: one workspace of the person's that cannot be read stops the choice whole, before any is written" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let core = pr_core(rt, ChStation::new())
+  let wrote : Array[String] = []
+  let down = [true]
+  b10k_guard(rt, core, sim, "b10k-progress-two", fn(_op : String, text : String, ps : Array[base_codec::Json]) -> Option[String] {
+    if text == store::sql_pref_get() && b10k_param(ps, 0) == PR_WS2 && b10k_param(ps, 1) == "progressPrefs" && down[0] {
+      return Some("SQLITE_BUSY: injected read failure")
+    }
+    if text == store::sql_pref_put() && b10k_param(ps, 1) == "progressPrefs" {
+      wrote.push(b10k_param(ps, 0))
+    }
+    None
+  })
+  b10k_must(core.progress_workspaces().length() == 2, "two workspaces of the person's")
+  let seq = core.progress_seq
+  match core.progress_take("u-alice", ProgressPrefs::{ minutes: 20L, strength: "remind", during_turn: false, rev: 5L, at: 5L }, None) {
+    Ok(_) => panic("taken over an unread record")
+    Err(_) => ()
+  }
+  b10k_must(wrote.length() == 0 && core.progress_seq == seq, "nothing written nor published: " + wrote.join(","))
+  down[0] = false
+  match core.progress_take("u-alice", ProgressPrefs::{ minutes: 20L, strength: "remind", during_turn: false, rev: 5L, at: 5L }, None) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  b10k_must(wrote.length() == 2 && core.progress_seq == seq + 1L, "both written once read: " + wrote.join(","))
 }

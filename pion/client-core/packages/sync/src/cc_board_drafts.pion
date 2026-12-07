@@ -756,14 +756,17 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
 }
 
 /// The `boardDrafts` topic (`compute`): the person's live drafts of `ws`, newest first; none where the account does not
-/// reach it. Its first showing takes in what the prefs kept before (`start`'s `#takeKept`).
-fn ClientCore::board_drafts_value(self : ClientCore, ws : String) -> base_codec::Json {
+/// reach it. Its first showing takes in what the prefs kept before (`start`'s `#takeKept`). A record that could not be
+/// read is an error, never an empty list: the board answers its list whole (`board.drafts`), and an empty one taken for
+/// it would end every draft kept.
+fn ClientCore::board_drafts_value(self : ClientCore, ws : String) -> Result[base_codec::Json, String] {
   match self.progress_who(ws) {
     Some(sub) => {
-      let _ = self.board_take_kept(ws)
-      views::project_board_drafts(self.board_held(ws).drafts, sub)
+      self.board_take_kept(ws)?
+      let h = self.board_held_read(ws)?
+      Ok(views::project_board_drafts(h.drafts, sub))
     }
-    None => views::project_board_drafts([], "")
+    None => Ok(views::project_board_drafts([], ""))
   }
 }
 
