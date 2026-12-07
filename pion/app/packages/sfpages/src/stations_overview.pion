@@ -2,7 +2,9 @@ import "codec"
 import "collections"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
+import "ui"
 import "utf16"
 import "view"
 
@@ -116,7 +118,7 @@ pub fn station_workspace_note(w : Option[codec::Json], current_station_name : St
 /// Stations overview page in node `v`, laid out by `width`: lists every full station (this machine first, then join
 /// order) and every tasks-only rig, each in its own card with a clickable header leading to the station's detail page
 /// and rows beneath showing every workspace it belongs to along with that workspace's owner(s).
-pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, open_station? : (String) -> Unit, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+pub fn stations_overview_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, open_station? : (String) -> Unit, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let topic = fn() { settings::stations_of(core, here()) }
   let stations_now : signals::Computed[Option[Array[codec::Json]]] = signals::computed(fn(_) {
     match topic().value {
@@ -212,7 +214,7 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       k if k.starts_with("station/") => {
         let address = utf16::exact_view(k, start=8)
         let st = fn() { stations_by.get(address) }
-        ov_station_card_node(b, core, here, ws_view, address, st, manager, fn() { open(address) })
+        ov_station_card_node(b, core, src, here, ws_view, address, st, manager, fn() { open(address) })
       }
       k if k.starts_with("rig/") => {
         let id = utf16::exact_view(k, start=4)
@@ -226,8 +228,20 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
 }
 
 ///|
-/// One full station's card on the Stations overview: clickable station header row + its workspace membership rows.
-fn ov_station_card_node(b : view::View, core : settings::Core, here : () -> settings::Here, ws_view : () -> Option[codec::Json], address : String, st : () -> Option[codec::Json], manager : () -> Bool, open : () -> Unit) -> Unit {
+/// One full station's card on the Stations overview: clickable station header row with hardware summary,
+/// live resource dials, and compact workspace membership rows.
+fn ov_station_card_node(b : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, ws_view : () -> Option[codec::Json], address : String, st : () -> Option[codec::Json], manager : () -> Bool, open : () -> Unit) -> Unit {
+  let full = fn() { settings::station_of(core, here(), address) }
+  let host = fn() {
+    match settings::field(full(), "host") {
+      Some(h) => Some(h)
+      Option::None => settings::field(st(), "host")
+    }
+  }
+  let has_host = fn() {
+    let h = host()
+    settings::items(h, "meters").length() > 0 || settings::items(h, "gpus").length() > 0
+  }
   let m = fn() {
     if manager() && (core.workspaces_on)() {
       station_part_read(core, address, station_memberships_ask(address)).value
@@ -257,6 +271,10 @@ fn ov_station_card_node(b : view::View, core : settings::Core, here : () -> sett
         parts.push(jt)
       }
     }
+    let made = settings::text(host(), "madeOf")
+    if made != "" {
+      parts.push(made)
+    }
     settings::join(parts, " · ")
   }
   sf::group_node(b, fn(g) {
@@ -269,38 +287,62 @@ fn ov_station_card_node(b : view::View, core : settings::Core, here : () -> sett
         }
       }, loc="src/sfpages/stations_overview.pion@stillfail")
     }), loc="src/sfpages/stations_overview.pion@stillfail")
-    sf::panel_rule_node(g, loc="src/sfpages/stations_overview.pion@stillfail")
-    g.show(fn() { manager() && settings::flag(m(), "manages") && unavail() != "" }, fn(uv) {
-      said_row_node(uv, unavail)
+    g.show(has_host, fn(res) {
+      res.box(fn(k) {
+        k.padding(.Is((16.0, 2.0, 16.0, 12.0))) |> ignore
+        station_dials_node(k, src, host)
+      })
+      |> ignore
     }, loc="src/sfpages/stations_overview.pion@stillfail")
-    g.show(fn() { manager() && settings::flag(m(), "manages") && unavail() == "" && ws_list().length() > 0 }, fn(rows) {
-      rows.each(fn() { collections::arr_mapi(ws_list(), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
-        let wv = fn() { Some(x.get().1) }
-        row.pick(fn() { sf::has_station_mark(settings::text(wv(), "emoji"), settings::text(wv(), "icon")) }, fn(r, marked) {
-          said_row_node(r, fn() { settings::text(wv(), "name") }, note=fn() { station_workspace_note(wv(), name(), ws_list().length()) }, lead=if marked {
-            .LeadLine(fn(l) { sf::station_mark_node(l, fn() { settings::text(wv(), "emoji") }, fn() { settings::text(wv(), "icon") }, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail") })
-          } else {
-            .NoLead
+    sf::panel_rule_node(g, loc="src/sfpages/stations_overview.pion@stillfail")
+    g.box(fn(ws_box) {
+      ws_box.padding(.Is((16.0, 8.0, 16.0, 8.0))).gap(.Is(4.0)) |> ignore
+      ws_box.show(fn() { manager() && settings::flag(m(), "manages") && unavail() != "" }, fn(uv) {
+        sf::words_node(uv, unavail, fn() { st_made_of }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      ws_box.show(fn() { manager() && settings::flag(m(), "manages") && unavail() == "" && ws_list().length() > 0 }, fn(rows) {
+        rows.gap(.Is(4.0)) |> ignore
+        rows.each(fn() { collections::arr_mapi(ws_list(), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
+          let wv = fn() { Some(x.get().1) }
+          let wnote = fn() { station_workspace_note(wv(), name(), ws_list().length()) }
+          row.box(fn(line) {
+            line.row(.Is(true)).gap(.Is(6.0)).wraps(.Is(Some(2.0))).lines_up(.Is(Some(.Middle))) |> ignore
+            line.show(fn() { sf::has_station_mark(settings::text(wv(), "emoji"), settings::text(wv(), "icon")) }, fn(l) {
+              sf::station_mark_node(l, fn() { settings::text(wv(), "emoji") }, fn() { settings::text(wv(), "icon") }, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+            sf::words_node(line, fn() { settings::text(wv(), "name") }, fn() { ui::text_style(size=.Meta, weight=.Medium, leading=.L5, color=.Fg) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            line.show(fn() { wnote() != "" }, fn(n) {
+              sf::words_node(n, wnote, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
           })
+          |> ignore
         }, loc="src/sfpages/stations_overview.pion@stillfail")
       }, loc="src/sfpages/stations_overview.pion@stillfail")
-    }, loc="src/sfpages/stations_overview.pion@stillfail")
-    // Fallback for non-managers (or while memberships has not loaded): show the current workspace and its owner(s).
-    g.show(fn() { !(manager() && settings::flag(m(), "manages") && (unavail() != "" || ws_list().length() > 0)) }, fn(fallback) {
-      let cur_note = fn() {
-        let parts : Array[String] = []
-        let jt = joined_text(st())
-        if jt != "" {
-          parts.push(jt)
+      // Fallback for non-managers (or while memberships has not loaded): show the current workspace and its owner(s).
+      ws_box.show(fn() { !(manager() && settings::flag(m(), "manages") && (unavail() != "" || ws_list().length() > 0)) }, fn(fallback) {
+        let cur_note = fn() {
+          let parts : Array[String] = []
+          let jt = joined_text(st())
+          if jt != "" {
+            parts.push(jt)
+          }
+          let owners = workspace_owners_from_view(ws_view())
+          if owners != "" {
+            parts.push(sf::t("web-pages.stations.workspaceOwner", args=[("owner", owners)]))
+          }
+          settings::join(parts, " · ")
         }
-        let owners = workspace_owners_from_view(ws_view())
-        if owners != "" {
-          parts.push(sf::t("web-pages.stations.workspaceOwner", args=[("owner", owners)]))
-        }
-        settings::join(parts, " · ")
-      }
-      said_row_node(fallback, fn() { here().name }, note=cur_note)
-    }, loc="src/sfpages/stations_overview.pion@stillfail")
+        fallback.box(fn(line) {
+          line.row(.Is(true)).gap(.Is(6.0)).wraps(.Is(Some(2.0))).lines_up(.Is(Some(.Middle))) |> ignore
+          sf::words_node(line, fn() { here().name }, fn() { ui::text_style(size=.Meta, weight=.Medium, leading=.L5, color=.Fg) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          line.show(fn() { cur_note() != "" }, fn(n) {
+            sf::words_node(n, cur_note, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          }, loc="src/sfpages/stations_overview.pion@stillfail")
+        })
+        |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+    })
+    |> ignore
   }, loc="src/sfpages/stations_overview.pion@stillfail")
 }
 
