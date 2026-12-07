@@ -101,6 +101,14 @@ const stringAt = (ls, ident) => {
   const [text, end] = unquote(ls[at], pre.length);
   return [at, text, end === ls[at].length];
 };
+// whether the declaration at `at` goes on past its line: the next line that is not blank or a comment starts no
+// declaration of its own (Pion reads a `+ "…"` there as more of the string)
+const DECL = /^(let |pub |fn |struct |enum |type |impl |trait |import |const |#)/;
+const continues = (ls, at) => {
+  let i = at + 1;
+  while (i < ls.length && (ls[i].trim() === "" || ls[i].trimStart().startsWith("//"))) i++;
+  return i < ls.length && !DECL.test(ls[i]);
+};
 const writeString = (ident, text) => `let ${ident} : String = "${body(text)}"`;
 const split = (text, sep) => (text === "" ? [] : text.split(sep));
 
@@ -114,9 +122,10 @@ const lines = (rel) => {
 for (const pkg of PACKAGES) {
   const rel = `${pkg}/src/00_init_order.pion`;
   const ls = lines(rel);
-  const [, keysText, keysWhole] = stringAt(ls, "words_keys");
+  const [keysAt, keysText, keysWhole] = stringAt(ls, "words_keys");
   if (keysText === undefined) { fatal.push(`${rel}: no words_keys`); continue; }
   if (!keysWhole) { fatal.push(`${rel}: words_keys is more than one string literal`); continue; }
+  if (continues(ls, keysAt)) { fatal.push(`${rel}: words_keys continues on the next line`); continue; }
   const keys = split(keysText, "\u{1e}");
   const seen = new Set();
   for (const k of keys) {
@@ -126,6 +135,7 @@ for (const pkg of PACKAGES) {
   for (const [ident, dir] of LANGS) {
     const [at, have] = stringAt(ls, `${ident}_packed`);
     if (at < 0) { fatal.push(`${rel}: no ${ident}_packed`); continue; }
+    if (continues(ls, at)) { fatal.push(`${rel}: ${ident}_packed continues on the next line`); continue; }
     const cat = cats.get(dir);
     const want = [];
     for (const k of keys) {

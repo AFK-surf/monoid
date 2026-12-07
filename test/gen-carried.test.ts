@@ -113,3 +113,26 @@ test("an expression after the keys' string: fails, nothing written", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an expression on the line after a words string: fails, nothing written", () => {
+  for (const [ident, more] of [["en_packed", '  + "!"'], ["words_keys", '  + "\\u{1e}x"']] as const) {
+    const dir = copy();
+    try {
+      const f = join(dir, TABLES[0]!);
+      const lines = readFileSync(f, "utf8").split("\n");
+      const at = lines.findIndex((l) => l.startsWith(`let ${ident} : String = `));
+      assert.ok(at >= 0, `sfbase says ${ident}`);
+      lines.splice(at + 1, 0, "", "// (more words)", more);
+      writeFileSync(f, lines.join("\n"));
+      const before = tables(dir);
+      for (const args of [[], ["--check"]]) {
+        const r = run(dir, ...args);
+        assert.equal(r.status, 1, `${ident} ${args.join(" ") || "write"}: ${r.stdout}`);
+        assert.match(r.stderr, new RegExp(`${ident} continues on the next line`));
+        tables(dir).forEach((t, i) => assert.ok(t.equals(before[i]!), `${TABLES[i]} changed`));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
