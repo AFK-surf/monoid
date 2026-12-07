@@ -226,23 +226,16 @@ fn ClientCore::lock_read_decide_k(
     }
   }
   let resets : Map[String, LockResetReceipt] = Map::new()
-  // (of a linear lock: a station it names that answered none with a receipt that does not hold for its genesis, its
-  // station or its signature: forged or of another lock, and no end taken on this read; one giving none at all is a
-  // station from before receipts)
+  // (of a linear lock: a station it names that answered none with a forged receipt ends nothing on this read; one
+  // giving none, or a true one of its own for an earlier lock, gives none of this one: `linear_reset_forged`)
   let mut forged_reset = false
   if was.head.is_some() && lr_hex64(was_g) {
     for i in 0..<served.length() {
       if served[i].head.is_none() {
         match verify_lock_reset_receipt(ws, served[i].id, was_g, served[i].reset) {
           Some(r) => resets.set(served[i].id, r)
-          None => {
-            let given = match served[i].reset {
-              Some(base_codec::Json::Null) | None => false
-              _ => true
-            }
-            if !is_moved_was && given && named.contains(served[i].id) {
-              forged_reset = true
-            }
+          None => if !is_moved_was && named.contains(served[i].id) && linear_reset_forged(ws, served[i].id, was_g, served[i].reset) {
+            forged_reset = true
           }
         }
       }

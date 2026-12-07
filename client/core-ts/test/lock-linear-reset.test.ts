@@ -76,11 +76,23 @@ test("a linear lock's station from before receipts (none given) still ends it by
   assert.deepEqual(deletes, [{ genesis: head.genesis, body: null }], "nothing to send: no resets");
 });
 
-test("a linear lock's station answering with a receipt that does not hold (forged, another genesis, another station's) ends nothing", async () => {
+test("a linear lock's station answering with a true receipt of its own for an earlier lock gives none of this one: the lock ends by genesis and head alone", async () => {
+  const { r, inner, head, station, deletes } = await linearRig();
+  station.chain = [];
+  station.reset = receipt("ws", "ab".repeat(32));
+  await inner.runner.run(read(inner, "ws"));
+  await r.host.time.pass(200);
+  assert.equal(held(inner, "ws")?.head ?? null, null, "ended, not stuck");
+  assert.deepEqual(deletes, [{ genesis: head.genesis, body: null }], "the earlier lock's receipt is not sent");
+});
+
+test("a linear lock's station answering with a forged receipt (a signature that does not hold, of this lock or another, another station's or workspace's) ends nothing", async () => {
   for (const bad of [
     (g: string) => ({ ...receipt("ws", g), sig: "00".repeat(64) }),
-    (_g: string) => receipt("ws", "ab".repeat(32)),
+    (_g: string) => ({ ...receipt("ws", "ab".repeat(32)), sig: "00".repeat(64) }),
+    (g: string) => ({ ...receipt("ws", g, OTHER_SEED), genesis: "ab".repeat(32) }),
     (g: string) => receipt("ws", g, OTHER_SEED, hex(ed25519.getPublicKey(OTHER_SEED))),
+    (_g: string) => receipt("ws", "ab".repeat(32), OTHER_SEED, hex(ed25519.getPublicKey(OTHER_SEED))),
     (g: string) => receipt("other", g),
     (_g: string) => "not a receipt",
   ]) {
@@ -170,4 +182,47 @@ test("background reads of the lock never ask the person", async () => {
   await r.core.inner.runner.run(read(r.core.inner, "ws"));
   await r.host.time.pass(30_000);
   assert.equal(r.host.secureAsked.length, before);
+});
+
+test("open() retrying the cleanup of its own refused genesis: a station holding a true receipt of an earlier lock does not keep it at 409", async () => {
+  // (the seq-0 cleanup of a genesis B every station refused, its DELETE lost: kept to finish, `allowOther`; the station
+  // was reset of an earlier lock A and keeps A's receipt until it pins another)
+  const g = grant();
+  const r = await rig((signer) => ({
+    ws: wsGenesis("ws", signer, true, [{ key: ST, name: "studio" }], g.keys, ME, []),
+  }), undefined, ST, [], undefined, [], { members: [{ sub: "s1", email: "a@x.com", role: "owner" }] });
+  const inner = r.core.inner;
+  const b = r.cloud.chains.get("ws")![0]!;
+  const bHash = entryHash(b);
+  inner.data.put("lockServes", "ws", { resetGenesis: { genesis: bHash, head: bHash, allowOther: true } });
+  let stationChain: Entry[] = [];
+  inner.stations.requests.call = (addr, method, path, body) => {
+    if (addr.station === ST && path.startsWith("/lock")) {
+      if (method === "GET") {
+        const h = stationChain.length === 0 ? null : { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
+        return Effect.succeed({ head: h, entries: [...stationChain], serves: ["told", "forks"], ...(h === null ? { reset: receipt("ws", "cd".repeat(32)) } : {}) });
+      }
+      if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        stationChain = [...(body as { entries: Entry[] }).entries];
+        const h = { seq: stationChain.length - 1, hash: entryHash(stationChain.at(-1)!), genesis: entryHash(stationChain[0]!) };
+        return Effect.succeed({ taken: stationChain.length, head: h });
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  const deletes: { genesis: string | null; body: unknown }[] = [];
+  stationReplies(r.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      const text = req.body === null ? "" : new TextDecoder().decode(req.body);
+      deletes.push({ genesis: new URL(req.url).searchParams.get("genesis"), body: text === "" ? null : JSON.parse(text) });
+      r.cloud.chains.delete("ws");
+      return { ok: true };
+    }
+    return r.cloud.reply(req);
+  });
+  const opened = (await r.ask("lock.open", { workspace: "ws" })) as { head: Head };
+  assert.deepEqual(deletes, [{ genesis: bHash, body: null }], "B cleaned up, A's receipt not sent");
+  assert.notEqual(opened.head.genesis, bHash);
+  assert.equal(entryHash(r.cloud.chains.get("ws")![0]!), opened.head.genesis, "the new genesis on the cloud");
 });

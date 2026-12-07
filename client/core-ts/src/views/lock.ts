@@ -33,7 +33,7 @@ import type { Call } from "../core/calls.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
-import { CARRY_BYTES, type Entry, type Head, type LockResetReceipt, Signer, WEB_DEVICE_SECS, entryHash, next, readHead, shortCode, signedBytes, verifyLockResetReceipt } from "../lock.ts";
+import { CARRY_BYTES, type Entry, type Head, type LockResetReceipt, Signer, WEB_DEVICE_SECS, entryHash, next, parseLockResetReceipt, readHead, shortCode, signedBytes, verifyLockResetReceipt } from "../lock.ts";
 import * as brand from "../brand.ts";
 import * as format from "../format.ts";
 import * as prefs from "../prefs.ts";
@@ -1436,16 +1436,20 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     const wasForce = isMovedWas ? inForceOf(inner, ws, was!.entries) : null;
     const named = !was?.head ? [] : wasForce !== null && wasForce.said !== "waiting" ? [...wasForce.f.stations.keys()] : isMovedWas ? [] : [...fold(was.entries).stations.keys()];
     const resetByStation = new Map<string, LockResetReceipt>();
-    // (of a linear lock: a station it names that answered none with a receipt that does not hold for its genesis, its
-    // station or its signature: forged or of another lock, and no end is taken on that read; one that gives none at
-    // all is a station from before receipts)
+    // (of a linear lock: a station it names that answered none with a forged receipt ends nothing on that read; one
+    // that gives none, or a true one of its own for an earlier lock, gives none of this one: `linearReset`)
     let forgedReset = false;
     if (was?.head != null && HEX64.test(was.head.genesis)) {
       for (const a of served) {
         if (a.head !== null) continue;
-        const verified = verifyLockResetReceipt(ws, a.id, was.head.genesis, a.reset);
-        if (verified !== null) resetByStation.set(a.id, verified);
-        else if (!isMovedWas && a.reset != null && named.includes(a.id)) forgedReset = true;
+        if (isMovedWas) {
+          const verified = verifyLockResetReceipt(ws, a.id, was.head.genesis, a.reset);
+          if (verified !== null) resetByStation.set(a.id, verified);
+          continue;
+        }
+        const said = linearReset(ws, a.id, was.head.genesis, a.reset);
+        if (typeof said === "object") resetByStation.set(a.id, said.receipt);
+        else if (said === "forged" && named.includes(a.id)) forgedReset = true;
       }
     }
     const resetStationIds = new Set(resetByStation.keys());
@@ -5788,6 +5792,18 @@ function movedRosterCovered(
   return true;
 }
 const HEX64 = /^[0-9a-f]{64}$/;
+
+/// What a station's `reset` says of a linear lock of `genesis` it keeps none of: its receipt for that lock (`receipt`);
+/// none (`none`: a station from before receipts, or one that holds a true receipt of its own for an earlier lock it was
+/// reset of, kept until it pins another, which says nothing of this one); else `forged` (no receipt's shape, another
+/// workspace's or station's, or a signature that does not hold).
+function linearReset(ws: string, station: string, genesis: string, raw: unknown): { receipt: LockResetReceipt } | "none" | "forged" {
+  if (raw == null) return "none";
+  const receipt = verifyLockResetReceipt(ws, station, genesis, raw);
+  if (receipt !== null) return { receipt };
+  const r = parseLockResetReceipt(raw);
+  return r !== null && r.ws === ws && r.station === station && r.genesis !== genesis && verifyLockResetReceipt(ws, station, r.genesis, raw) !== null ? "none" : "forged";
+}
 /// Strict head classifier shared across `readLockOnce`, `open()` probes, and `#allCloudNamedReset`:
 /// explicit `head: null` is `"empty"`, a complete valid `Head` (`seq >= 0` with 64-hex `hash` and `genesis`) is
 /// `"head"`, and missing/malformed `head` (negative seq, empty/non-hex hash or genesis) is `"unknown"`.
@@ -6757,10 +6773,13 @@ export class Lock {
                 if (r._tag !== "Success") return null;
                 const c = classifyLockHead(r.success);
                 if (c.kind === "empty") {
-                  // (a linear lock's station from before receipts gives none and still counts; one that gives a
-                  // receipt not holding for this lock, forged or of another genesis, counts as no proof at all)
+                  // (of a linear lock, a station giving none of this lock, from before receipts or holding a true
+                  // one of an earlier lock, still counts; a forged one is no proof at all: `linearReset`)
                   const raw = get(r.success, "reset");
-                  if (!isMoved && raw == null) return { ok: true };
+                  if (!isMoved) {
+                    const said = linearReset(self.ws, id, genesis, raw);
+                    return said === "forged" ? null : said === "none" ? { ok: true } : { ok: true, receipt: said.receipt };
+                  }
                   const receipt = verifyLockResetReceipt(self.ws, id, genesis, raw);
                   return receipt !== null ? { ok: true, receipt } : null;
                 }
