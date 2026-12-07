@@ -1038,18 +1038,24 @@ fn xml_unescape(s: &str) -> String {
     s.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
-/// Whether the logon task (`schtasks /Query /XML`) is this station's, as `install-windows.ts` makes it: one action alone,
-/// the release's launcher under this data directory (`<data>\app\mesh\target\release\stillfail-station(-w).exe`)
-/// `run` with `--data` this data directory. Another station's task of the same name, or another command of this one's
-/// (`status`), is never ended or run. Why not is said without the task's own arguments, which may hold what is none of
-/// the asker's (the answer and the audit log keep it).
+/// Whether the logon task (`schtasks /Query /XML`) is this station's, as `install-windows.ts` makes it: its actions one
+/// `<Exec>` alone, the release's launcher under this data directory
+/// (`<data>\app\mesh\target\release\stillfail-station(-w).exe`) by its full path, told `run --app <data>\app --data
+/// <data>` and nothing else (`--app` and `--data` either way round, as launcher/src/main.rs reads them). Another
+/// station's task of the same name, or another command of this one's (`status`), is never ended or run. Why not is said
+/// without the task's own arguments, which may hold what is none of the asker's (the answer and the audit log keep it).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn task_runs_data(xml: &str, data_dir: &Path) -> Result<(), String> {
-    let execs: Vec<&str> = xml.split("<Exec>").skip(1).map(|e| &e[..e.find("</Exec>").unwrap_or(e.len())]).collect();
-    if execs.len() != 1 {
-        return Err(format!("it has {} exec actions instead of 1", execs.len()));
-    }
-    let exec = execs[0];
+    let actions = xml
+        .find("<Actions")
+        .and_then(|at| Some(&xml[at + xml[at..].find('>')? + 1..at + xml[at..].find("</Actions>")?]))
+        .ok_or("it has no actions")?
+        .trim();
+    let exec = actions
+        .strip_prefix("<Exec>")
+        .and_then(|rest| rest.strip_suffix("</Exec>"))
+        .filter(|inner| !inner.contains("<Exec>"))
+        .ok_or("its actions are not one Exec alone")?;
     let field = |tag: &str| {
         let open = format!("<{tag}>");
         let start = exec.find(&open)? + open.len();
@@ -1063,19 +1069,18 @@ fn task_runs_data(xml: &str, data_dir: &Path) -> Result<(), String> {
         return Err("its command is not this data directory's launcher".to_string());
     }
     let args = split_arguments(&field("Arguments").unwrap_or_default());
-    if args.first().map(String::as_str) != Some("run") {
-        return Err("its first argument is not run".to_string());
-    }
-    let want = windows_path_key(&data_dir.to_string_lossy());
-    let data = args.iter().enumerate().find_map(|(i, a)| match a.strip_prefix("--data") {
-        Some("") => args.get(i + 1).cloned(),
-        Some(rest) => rest.strip_prefix('=').map(str::to_string),
-        None => None,
-    });
-    match data {
-        Some(d) if windows_path_key(&d) == want => Ok(()),
-        Some(_) => Err("its --data does not match this data directory".to_string()),
-        None => Err("it says no --data".to_string()),
+    let app = windows_path_key(&data_dir.join("app").to_string_lossy());
+    let data = windows_path_key(&data_dir.to_string_lossy());
+    let ok = |a: &[String]| a[0] == "--app" && windows_path_key(&a[1]) == app && a[2] == "--data" && windows_path_key(&a[3]) == data;
+    match args.split_first() {
+        Some((first, rest)) if first == "run" => {
+            if rest.len() == 4 && (ok(rest) || ok(&[rest[2].clone(), rest[3].clone(), rest[0].clone(), rest[1].clone()])) {
+                Ok(())
+            } else {
+                Err("its arguments are not run --app <data>\\app --data <data> for this data directory".to_string())
+            }
+        }
+        _ => Err("its first argument is not run".to_string()),
     }
 }
 
@@ -2224,31 +2229,38 @@ mod tests {
     fn the_logon_task_is_ours_only_as_the_installer_makes_it_and_its_refusal_keeps_its_arguments_to_itself() {
         let data = Path::new(r"C:\Users\a\.stillfail");
         let exec = |command: &str, args: &str| format!("<Exec><Command>{command}</Command><Arguments>{args}</Arguments><WorkingDirectory>C:\\x</WorkingDirectory></Exec>");
-        let task = |execs: &[String]| format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task><Actions Context=\"Author\">{}</Actions></Task>", execs.concat());
+        let task = |actions: &str| format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task><Actions Context=\"Author\">\r\n    {actions}\r\n  </Actions></Task>");
         let launcher = r"C:\Users\a\.stillfail\app\mesh\target\release\stillfail-station-w.exe";
         let run_args = r#"run --app &quot;C:\Users\a\.stillfail\app&quot; --data &quot;C:\Users\a\.stillfail&quot;"#;
+        let not_run = Err("its arguments are not run --app <data>\\app --data <data> for this data directory".to_string());
         // install-windows.ts's own: `run --app "<data>\app" --data "<data>"`.
-        let ours = task(&[exec(launcher, run_args)]);
+        let ours = task(&exec(launcher, run_args));
         assert_eq!(task_runs_data(&ours, data), Ok(()));
         assert_eq!(task_runs_data(&ours, Path::new(r"c:/users/A/.stillfail/")), Ok(()), "case and slashes alike");
-        assert_eq!(task_runs_data(&task(&[exec(&format!("&quot;{launcher}&quot;"), r"run --data=C:\Users\a\.stillfail")]), data), Ok(()), "quoted command, --data=");
-        assert_eq!(task_runs_data(&task(&[exec(r"C:\Users\a\.stillfail\app\mesh\target\release\stillfail-station.exe", r"run --data C:\Users\a\.stillfail")]), data), Ok(()));
-        // Two actions: never taken for ours.
-        assert_eq!(task_runs_data(&task(&[exec(launcher, run_args), exec(r"C:\Windows\System32\cmd.exe", "/c secret-token=abc")]), data), Err("it has 2 exec actions instead of 1".into()));
-        assert_eq!(task_runs_data("<Task></Task>", data), Err("it has 0 exec actions instead of 1".into()));
+        assert_eq!(task_runs_data(&task(&exec(&format!("&quot;{launcher}&quot;"), r"run --data C:\Users\a\.stillfail --app C:\Users\a\.stillfail\app")), data), Ok(()), "quoted command, --data before --app");
+        assert_eq!(task_runs_data(&task(&exec(r"C:\Users\a\.stillfail\app\mesh\target\release\stillfail-station.exe", run_args)), data), Ok(()));
+        // Anything beside its one Exec, or none: never taken for ours.
+        assert_eq!(task_runs_data(&task(&format!("{}{}", exec(launcher, run_args), exec(r"C:\Windows\System32\cmd.exe", "/c secret-token=abc"))), data), Err("its actions are not one Exec alone".into()));
+        assert_eq!(task_runs_data(&task(&format!("{}<ComHandler><ClassId>{{x}}</ClassId></ComHandler>", exec(launcher, run_args))), data), Err("its actions are not one Exec alone".into()));
+        assert_eq!(task_runs_data(&task("<ShowMessage><Title>t</Title></ShowMessage>"), data), Err("its actions are not one Exec alone".into()));
+        assert_eq!(task_runs_data("<Task></Task>", data), Err("it has no actions".into()));
         // A launcher of the same name elsewhere (another station's release), or another program.
-        let elsewhere = task(&[exec(r"C:\Users\a\.monoid\app\mesh\target\release\stillfail-station-w.exe", run_args)]);
+        let elsewhere = task(&exec(r"C:\Users\a\.monoid\app\mesh\target\release\stillfail-station-w.exe", run_args));
         assert_eq!(task_runs_data(&elsewhere, data), Err("its command is not this data directory's launcher".into()));
-        assert!(task_runs_data(&task(&[exec(r"C:\tmp\stillfail-station-w.exe", run_args)]), data).is_err());
+        assert!(task_runs_data(&task(&exec(r"C:\tmp\stillfail-station-w.exe", run_args)), data).is_err());
         // Another command for this data directory (a maintenance task's `status`): not the one that starts it.
-        assert_eq!(task_runs_data(&task(&[exec(launcher, r"status --data C:\Users\a\.stillfail")]), data), Err("its first argument is not run".into()));
-        // --data for another directory, a longer one, a substring of an argument, or none.
-        let other = task(&[exec(launcher, r#"run --data &quot;C:\Users\a\.stillfail-2&quot; --token s3cr3t"#)]);
-        let refused = task_runs_data(&other, data).unwrap_err();
-        assert_eq!(refused, "its --data does not match this data directory");
-        assert!(!refused.contains("s3cr3t") && !refused.contains(".stillfail-2"), "the task's arguments never said");
-        assert_eq!(task_runs_data(&task(&[exec(launcher, r"run --database C:\Users\a\.stillfail")]), data), Err("it says no --data".into()));
-        assert_eq!(task_runs_data(&task(&[exec(launcher, "run")]), data), Err("it says no --data".into()));
+        assert_eq!(task_runs_data(&task(&exec(launcher, r"status --app C:\Users\a\.stillfail\app --data C:\Users\a\.stillfail")), data), Err("its first argument is not run".into()));
+        // Not the launcher's own arguments: --data for another directory, a wrong --app, no --app, --data= (which the
+        // launcher does not read), one more argument.
+        let other = task(&exec(launcher, r#"run --app &quot;C:\Users\a\.stillfail-2\app&quot; --data &quot;C:\Users\a\.stillfail-2&quot;"#));
+        assert_eq!(task_runs_data(&other, data), not_run);
+        assert_eq!(task_runs_data(&task(&exec(launcher, r"run --app C:\elsewhere\app --data C:\Users\a\.stillfail")), data), not_run);
+        assert_eq!(task_runs_data(&task(&exec(launcher, r"run --data C:\Users\a\.stillfail")), data), not_run);
+        assert_eq!(task_runs_data(&task(&exec(launcher, r"run --app C:\Users\a\.stillfail\app --data=C:\Users\a\.stillfail")), data), not_run);
+        let extra = task(&exec(launcher, r"run --app C:\Users\a\.stillfail\app --data C:\Users\a\.stillfail --token s3cr3t"));
+        let refused = task_runs_data(&extra, data).unwrap_err();
+        assert_eq!(Err(refused.clone()), not_run);
+        assert!(!refused.contains("s3cr3t"), "the task's arguments never said");
         // schtasks /XML as it may come: UTF-16 with a BOM, or UTF-8.
         let mut utf16 = vec![0xFF, 0xFE];
         for u in ours.encode_utf16() {
