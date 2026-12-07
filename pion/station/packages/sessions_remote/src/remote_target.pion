@@ -657,6 +657,12 @@ fn RemoteCtx::task_prepare_k(
   let small = match sessions_core::field_of(spec, "small") { base_codec::Json::Bool(true) => true; _ => false }
   let screen = match sessions_core::field_of(spec, "screen") { base_codec::Json::Bool(true) => true; _ => false }
   if small && screen { k(effect::Exit::Failed(refusal("a small task cannot use the screen"))); return }
+  // (the Colab account a sandbox's task names: a profile id the station checked as it took the task, jobs/remote.ts)
+  match sessions_core::field_of(spec, "account") {
+    base_codec::Json::Null => ()
+    base_codec::Json::Str(a) => if bytes_len(a) > 320 { k(effect::Exit::Failed(refusal("account must be a Colab profile id, email or name"))); return }
+    _ => { k(effect::Exit::Failed(refusal("account must be a Colab profile id, email or name"))); return }
+  }
   match spec_resources(spec) { Some(why) => { k(effect::Exit::Failed(refusal(why))); return }; None => () }
   let from = sessions_core::field_of(spec, "dir")
   match from {
@@ -952,6 +958,16 @@ fn RemoteCtx::task_existing_k(
             resolve_cmd(fn(cmdex : effect::Exit[base_codec::Json]) -> Unit {
               bind_k(cmdex, k, fn(command) {
                 let sbx_session = if sandbox_arg != "" { peer + ":" + session } else { session }
+                let place_fields : Array[(String, base_codec::Json)] = [
+                  ("sandbox", sessions_core::jstr(sandbox_target)),
+                  ("session", sessions_core::jstr(sbx_session)),
+                  ("back", back),
+                  ("workspace", sessions_core::jstr(workspace)),
+                ]
+                match sessions_core::field_of(spec, "account") {
+                  base_codec::Json::Str(a) => if a != "" { place_fields.push(("account", sessions_core::jstr(a))) }
+                  _ => ()
+                }
                 let start_args = if in_sandbox {
                   [
                     sessions_core::jstr(owner),
@@ -963,12 +979,7 @@ fn RemoteCtx::task_existing_k(
                     sessions_core::jstr(job_id),
                     sessions_core::jbool(false),
                     base_codec::json_null(),
-                    base_codec::json_obj([
-                      ("sandbox", sessions_core::jstr(sandbox_target)),
-                      ("session", sessions_core::jstr(sbx_session)),
-                      ("back", back),
-                      ("workspace", sessions_core::jstr(workspace)),
-                    ]),
+                    base_codec::json_obj(place_fields),
                   ]
                 } else {
                   [

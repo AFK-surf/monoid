@@ -117,3 +117,41 @@ test "parity(colab-sandbox): colab_command builds spec, enforces workspace/worke
 
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "parity(colab-sandbox): accounts carry profile name and email (never a token) to agents and to the worker; a task's account is passed on; a mount's spec file is named as Node names it" {
+  let root = station_sys::tmpdir() + "/sf-colab-acct-" + clock_monotonic_us().to_string()
+  let data = root + "/data"
+  let assets = root + "/app/station"
+  let home1 = data + "/homes/colab1"
+  let home2 = data + "/homes/colab2"
+  for d in [data + "/mesh", home1, home2, assets, root + "/app/node/bin"] { debug_assert(station_sys::mkdir_p(d), "mkdir " + d) }
+  debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st1\"}".to_bytes()), "cloud.json")
+  debug_assert(station_sys::write_file_atomic(home1 + "/colab-auth.json", "{\"token\":\"ya29.secret\",\"refresh_token\":\"r\",\"email\":\" lin@example.com \"}".to_bytes()), "auth 1")
+  debug_assert(station_sys::write_file_atomic(home2 + "/colab-auth.json", "not json".to_bytes()), "auth 2")
+  let cfg_json = "{\"profiles\":[{\"id\":\"colab2\",\"name\":\"\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"},\"home\":\"" + home2 + "\"},{\"id\":\"colab1\",\"name\":\"Render\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"},\"home\":\"" + home1 + "\"}],\"sandboxes\":[{\"name\":\"colab-g4\",\"kind\":\"colab\",\"gpu\":\"G4\"}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes()), "config.json")
+  let cfg = match colab_config(data) { Ok(c) => c; Err(e) => panic(e) }
+  let rows = colab_account_rows(data, cfg, Some("ws1"), Some("ws1"))
+  debug_assert(rows.length() == 2 && field(rows[0], "id") == "colab1" && field(rows[1], "id") == "colab2", "sorted by id")
+  debug_assert(field(rows[0], "email") == "lin@example.com" && field(rows[0], "name") == "Render", "name and email: " + base_codec::json_stringify(rows[0]))
+  let shown = base_codec::json_stringify(colab_public_accounts(rows))
+  debug_assert(shown == "[{\"id\":\"colab1\",\"name\":\"Render\",\"email\":\"lin@example.com\"},{\"id\":\"colab2\"}]", "public accounts: " + shown)
+  debug_assert(!shown.contains("ya29") && !shown.contains("colab-auth"), "no credential shown")
+
+  let fake_node = root + "/app/node/bin/node"
+  debug_assert(station_sys::write_file_atomic(fake_node, "#!/bin/sh\nexit 0\n".to_bytes()), "node")
+  let _ = station_sys::chmod(fake_node, 493)
+  debug_assert(station_sys::write_file_atomic(assets + "/colab-sandbox.mjs", "".to_bytes()), "worker")
+  let place = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws1")), ("sandbox", base_codec::json_str("colab-g4")), ("session", base_codec::json_str("chat-1")),
+    ("back", base_codec::json_arr([])), ("account", base_codec::json_str("colab1")),
+  ])
+  let cmd = match colab_command(data, assets, place, "nvidia-smi", "/work", [], data + "/lost") { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(cmd.contains("\"account\":\"colab1\"") && cmd.contains("\"email\":\"lin@example.com\"") && cmd.contains("\"name\":\"Render\"") && cmd.contains("\"authFile\""), "worker spec: " + cmd)
+
+  // logins/colab-drive.ts `driveSpecName` gives the same names.
+  debug_assert(drive_spec_name("s1", "colab-g4", "/content/drive", "ann") == "9bbe47e5beee2d92e45a7d2b2c0b544c.json", "spec name 1")
+  debug_assert(drive_spec_name("peer:s", "colab-t4", "/mnt/x", "") == "31b3e114c1b40b05478cc6afb03c1d23.json", "spec name 2")
+  debug_assert(drive_next("auth_required", "lg1", "lin@example.com", "st2") == "Post a chat_post card {type: \"login\", login: \"lg1\", station: \"st2\", assignee}, tell the person to consent as lin@example.com (pick that account in Google's chooser), and end need_human. You are told when the mount ends.", "next")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

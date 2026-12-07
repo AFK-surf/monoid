@@ -1236,7 +1236,7 @@ test "station_task declares run first, no wait" {
   let s = base_codec::json_stringify(t.input_schema)
   assert_true(s.contains("\"enum\":[\"run\",\"prepare\",\"start\","), "run first in action enum: " + s)
   assert_true(!s.contains("\"wait\""), "no wait property: " + s)
-  assert_true(t.description.contains("action run prepares command and name under a key you choose and starts it once"), "description names run")
+  assert_true(t.description.contains("action run prepares command and name under your key and starts it once"), "description names run")
 }
 
 test "run_station_task prepares then starts with the same inputs, stops on a refused prepare, passes start back" {

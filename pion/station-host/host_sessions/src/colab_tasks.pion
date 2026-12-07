@@ -40,7 +40,7 @@ fn colab_row(box : base_codec::Json, host : String, host_name : String) -> base_
   base_codec::json_obj([
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(name)),
     ("kind",base_codec::json_str("sandbox")),("sandboxKind",base_codec::json_str("colab")),("gpu",base_codec::json_str(gpu)),
-    ("accounts",prop(box,"accounts")),("host",nullable_text(host_name)),("hostId",nullable_text(host)),
+    ("accounts",prop(box,"accounts")),("accountList",match prop(box,"accountList") { Arr(a) => base_codec::json_arr(a); _ => base_codec::json_arr([]) }),("host",nullable_text(host_name)),("hostId",nullable_text(host)),
     ("protocol",base_codec::json_int(1)),("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),
     ("sync",base_codec::json_int(1)),("smallTasks",base_codec::json_int(1)),
     ("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
@@ -77,16 +77,8 @@ fn colab_command(data : String, assets : String, place : base_codec::Json, comma
     }
     Err(_) => None
   }
-  let cfg = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
-    Err(_) => return Err("cannot read config.json")
-  }
-  let profiles = usable_colab_profiles(data,cfg)
-  let accounts : Array[host_upkeep::ColabAccount] = []
-  for item in profiles {
-    let (profile,auth) = item
-    if profile_serves_ws(profile,optional(ws),home) { accounts.push(host_upkeep::ColabAccount::{id:field(profile,"id"),auth_file:auth}) }
-  }
+  let cfg = match colab_config(data) { Ok(c) => c; Err(e) => return Err(e) }
+  let accounts = colab_account_rows(data,cfg,optional(ws),home)
   if accounts.length() == 0 { return Err("no Colab account available in this workspace") }
   let name = field(place,"sandbox")
   let mut gpu = ""
@@ -96,16 +88,36 @@ fn colab_command(data : String, assets : String, place : base_codec::Json, comma
   if gpu == "" { return Err("no Colab sandbox "+name+" in this station's config.json any more") }
   let argv_ports : Array[base_codec::Json] = []
   for port in ports { argv_ports.push(base_codec::json_int(port)) }
-  let pool = host_upkeep::ColabLeasePool::{pool:data+"/colab",accounts:accounts}.to_json_value()
-  let spec = base_codec::json_obj([
-    ("pool",prop(pool,"pool")),("accounts",prop(pool,"accounts")),("data",base_codec::json_str(data)),
+  let fields : Array[(String,base_codec::Json)] = [
+    ("pool",base_codec::json_str(data+"/colab")),("accounts",base_codec::json_arr(accounts)),("data",base_codec::json_str(data)),
     ("gpu",base_codec::json_str(gpu)),("chat",prop(place,"session")),("command",base_codec::json_str(command)),
     ("cwd",base_codec::json_str(cwd)),("ports",base_codec::json_arr(argv_ports)),("lostFile",base_codec::json_str(lost_file)),
     ("back",base_codec::json_arr(values(prop(place,"back")))),("bridge",base_codec::json_str(assets+"/sandbox-bridge.mjs")),
-  ])
-  let node = nodepath::join("/",[assets,"..",if station_sys::os_name() == "win32" { "node/node.exe" } else { "node/bin/node" }])
+  ]
+  // (the account the task named: a profile id its station checked as it took the task, `colab_account_checked`)
+  if field(place,"account") != "" { fields.push(("account",base_codec::json_str(field(place,"account")))) }
+  let spec = base_codec::json_obj(fields)
+  let node = colab_node(assets)
   if station_sys::stat_raw(node).is_none() || station_sys::stat_raw(assets+"/colab-sandbox.mjs").is_none() { return Err("the station release's Colab worker is unavailable") }
   let args : Array[String] = []
   for arg in [node,assets+"/colab-sandbox.mjs","run",base_codec::json_stringify(spec)] { args.push(sh_quote(arg)) }
   Ok(args.join(" "))
+}
+
+// A task asked of this station's Colab sandbox `sandbox` naming an account (station_task `account`, its prepare's spec):
+// refused at once when there is no such account here for `ws` (or several by that name), else named by its profile id
+// (jobs/remote.ts `answer`). Any other request goes on as it came.
+fn Remoting::colab_account_checked(self : Remoting, ws : String, sandbox : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
+  if field(request,"method") != "task.prepare" { return Ok(request) }
+  let spec = prop(request,"spec")
+  let asked = match prop(spec,"account") { Null => return Ok(request); Str(a) => a.trim(); _ => return Err("account must be a Colab profile id, email or name") }
+  if asked == "" { return Ok(request) }
+  if colab_name(self.colab_boxes(ws),sandbox).is_none() { return Err("account names a Google Colab account: only a Colab sandbox takes it") }
+  let cfg = match colab_config(self.data) { Ok(c) => c; Err(e) => return Err(e) }
+  let picked = match station_drivers::resolve_colab_account(colab_account_rows(self.data,cfg,optional(ws),home_of(self.data)),asked) { Ok(a) => a; Err(e) => return Err(e) }
+  let spec_fields = match spec { Obj(fs) => fs; _ => [] }
+  base_codec::json_obj_set(spec_fields,"account",base_codec::json_str(field(picked,"id")))
+  let fields = match request { Obj(fs) => fs; _ => [] }
+  base_codec::json_obj_set(fields,"spec",base_codec::json_obj(spec_fields))
+  Ok(base_codec::json_obj(fields))
 }

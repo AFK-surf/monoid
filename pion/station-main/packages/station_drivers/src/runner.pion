@@ -359,6 +359,75 @@ pub fn colab_accounts_for(
   sort_colab_accounts(out)
 }
 
+fn colab_text_field(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(v)) => v.trim()
+    _ => ""
+  }
+}
+
+fn colab_accounts_named(list : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  for i in 0..<list.length() {
+    let id = colab_text_field(list[i], "id")
+    let email = colab_text_field(list[i], "email")
+    out.push(if email != "" { id + " (" + email + ")" } else { id })
+  }
+  if out.length() == 0 { "none" } else { out.join(", ") }
+}
+
+/// The Colab account `requested` names among `accounts` (`{id, name?, email?}`; agents/sandbox.ts
+/// `resolveColabAccount`, colab-sandbox.mjs `resolveAccount`): its profile id exactly, else its email, else its
+/// profile name, either ignoring case; why not, naming the accounts there are, when none or several match.
+pub fn resolve_colab_account(accounts : Array[base_codec::Json], requested : String) -> Result[base_codec::Json, String] {
+  let want = requested.trim()
+  if want == "" {
+    return Err("name a Google Colab account by its profile id, email or name: " + colab_accounts_named(accounts))
+  }
+  let lower = station_common::ascii_lower(want)
+  for rule in 0..<3 {
+    let found : Array[base_codec::Json] = []
+    for i in 0..<accounts.length() {
+      let a = accounts[i]
+      let hit = if rule == 0 {
+        colab_text_field(a, "id") == want
+      } else if rule == 1 {
+        let e = colab_text_field(a, "email")
+        e != "" && station_common::ascii_lower(e) == lower
+      } else {
+        let n = colab_text_field(a, "name")
+        n != "" && station_common::ascii_lower(n) == lower
+      }
+      if hit { found.push(a) }
+    }
+    if found.length() == 1 { return Ok(found[0]) }
+    if found.length() > 1 {
+      return Err(found.length().to_string() + " Google Colab accounts are named " + want + ": give one's profile id (" + colab_accounts_named(found) + ")")
+    }
+  }
+  Err("no Google Colab account " + want + " on this station for this workspace; its accounts: " + colab_accounts_named(accounts))
+}
+
+/// Where `drivemount` mounts Drive (colab-sandbox.mjs `drivePathOf`): the path given (none: `/content/drive`) when it is
+/// an absolute path of letters, digits, `.`, `_`, `-` and `/` with no `.` or `..` in it, trailing `/` dropped.
+pub fn colab_drive_path(path : String) -> Result[String, String] {
+  if path == "" { return Ok("/content/drive") }
+  let mut words = path
+  while words.length() > 1 && words.ends_with("/") { words = words.slice(0, words.length() - 1) }
+  let bad = Err("path \"" + path + "\" is not one Drive can be mounted at: an absolute path of letters, digits, ., _, - and /, like /content/drive")
+  if !words.starts_with("/") || words.length() < 2 || words.length() > 255 { return bad }
+  let raw = words.to_bytes()
+  for i in 0..<raw.length() {
+    let c = raw[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 47 || c == 45
+    if !ok { return bad }
+  }
+  for part in words.split("/") {
+    if part == "." || part == ".." { return bad }
+  }
+  Ok(words)
+}
+
 /// Per-account 3-VM lease pool for Colab sandboxes.
 pub struct ColabLeasePool {
   pub leases : Array[(String, String)] // (account_id, lease_id)

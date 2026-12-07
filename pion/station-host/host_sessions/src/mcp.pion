@@ -413,6 +413,16 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         })
         return None
       }
+      // (a Colab sandbox's Google Drive mounted by a login: colab_drive.pion)
+      "station_task" if field(coerced,"action").trim() == "drivemount" => {
+        let rid=base_codec::json_stringify(id)
+        remoting.drive_mount_tool(session,coerced,fn(r : Result[base_codec::Json,String]) -> Unit {
+          let body=match r { Ok(v) => text_result(base_codec::json_stringify(v),false); Err(e) => text_result(e,true) }
+          let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
+          let _=done.send(reply(200,rpc.to_json()))
+        })
+        return None
+      }
       // (no station named: the workspace's scheduler names it, scheduling_task.pion)
       "station_task" if sched_task_auto(coerced) => { remoting.task_auto(w,owner,waits,session,workspace,coerced,base_codec::json_stringify(id),done); return None }
       "station_task" | "station_file" => {

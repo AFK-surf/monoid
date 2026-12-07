@@ -11,7 +11,7 @@
 // task there. When a station has at least one Google Colab profile and no explicit `kind: "colab"` entry in config.json,
 // `colab-g4`, `colab-l4` and `colab-t4` are exposed automatically and advertised over the workspace mesh.
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { access, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,12 +55,16 @@ export const DEFAULT_COLAB_SANDBOXES: readonly Extract<Sandbox, { kind: "colab" 
   { name: "colab-t4", kind: "colab", gpu: "T4" },
 ];
 
-/// One Colab profile's credential file passed to colab-sandbox.mjs.
-export type ColabAccount = { id: string; authFile: string };
+/// One Colab profile's credential file passed to colab-sandbox.mjs, with what names it to agents (its profile's name
+/// and the Google account's email: `colabPublicAccounts`, never its file).
+export type ColabAccount = { id: string; authFile: string; name?: string; email?: string | null };
+/// A Colab account as station_list says it to agents and other stations.
+export type ColabPublicAccount = { id: string; name?: string; email?: string };
 
 /// Where a job runs in a sandbox: which (by its name), the chat (each has a sandbox of its own there), what is
-/// brought back, and optionally the workspace (used to filter Colab profiles on spawn).
-export type SandboxPlace = { sandbox: string; session: string; back: string[]; workspace?: string };
+/// brought back, optionally the workspace (used to filter Colab profiles on spawn) and the Colab account the task named
+/// (a profile id, `resolveColabAccount`).
+export type SandboxPlace = { sandbox: string; session: string; back: string[]; workspace?: string; account?: string };
 
 /// Parses a cross-station sandbox target `sandbox:<hostId>:<name>`; returns null for local `sandbox:<name>` or non-sandbox ids.
 export function parseRemoteSandbox(station: string): { hostId: string; name: string } | null {
@@ -112,6 +116,36 @@ const isColabProfile = (p: Profile): boolean => {
   return access?.kind === "service" && access.service === COLAB_SERVICE_ID;
 };
 
+/// The email of each `colab-auth.json` read, by the file's `mtimeMs:size` (read again only once it changed).
+const colabEmails = new Map<string, { stamp: string; email: string | null }>();
+
+/// The Google account's email `authFile` names (accounts/colab.ts writes it beside the token), null when it says none
+/// or cannot be read; nothing else of the file is kept.
+function colabEmailOf(authFile: string): string | null {
+  let stamp: string;
+  try {
+    const st = statSync(authFile); // sync: one stat per Colab profile, its file read again only once it changed
+    stamp = `${st.mtimeMs}:${st.size}`;
+  } catch {
+    colabEmails.delete(authFile);
+    return null;
+  }
+  const kept = colabEmails.get(authFile);
+  if (kept?.stamp === stamp) return kept.email;
+  let email: string | null = null;
+  try {
+    const raw = JSON.parse(readFileSync(authFile, "utf8")); // sync: a small file, read once per change
+    email = typeof raw?.email === "string" && raw.email.trim() !== "" ? raw.email.trim() : null;
+  } catch {}
+  colabEmails.set(authFile, { stamp, email });
+  return email;
+}
+
+const colabAccountOf = (p: Profile, authFile: string): ColabAccount => {
+  const name = typeof p.name === "string" && p.name.trim() !== "" ? p.name.trim() : undefined;
+  return { id: p.id, authFile, ...(name !== undefined ? { name } : {}), email: colabEmailOf(authFile) };
+};
+
 /// Usable Google Colab accounts for `workspace`: enabled service:colab profiles serving `workspace` whose
 /// `colab-auth.json` exists on disk, sorted by id.
 export function colabAccountsFor(profiles: readonly Profile[], workspace?: string | null, homeWorkspace?: string | null): ColabAccount[] {
@@ -120,7 +154,7 @@ export function colabAccountsFor(profiles: readonly Profile[], workspace?: strin
     if (!isColabProfile(p) || p.enabled === false || !profileServes(p, workspace, homeWorkspace)) continue;
     const authFile = join(p.home, COLAB_AUTH_FILE);
     if (!existsSync(authFile)) continue; // sync: one stat per configured Colab profile
-    out.push({ id: p.id, authFile });
+    out.push(colabAccountOf(p, authFile));
   }
   return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
@@ -133,9 +167,35 @@ export function allColabAccounts(profiles: readonly Profile[]): ColabAccount[] {
     if (!isColabProfile(p)) continue;
     const authFile = join(p.home, COLAB_AUTH_FILE);
     if (!existsSync(authFile)) continue; // sync: one stat per configured Colab profile
-    out.push({ id: p.id, authFile });
+    out.push(colabAccountOf(p, authFile));
   }
   return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/// The accounts as agents and other stations see them: the profile's id, name and email, never a file of it.
+export function colabPublicAccounts(accounts: readonly ColabAccount[]): ColabPublicAccount[] {
+  return accounts.map((a) => ({
+    id: a.id,
+    ...(typeof a.name === "string" && a.name !== "" ? { name: a.name } : {}),
+    ...(typeof a.email === "string" && a.email !== "" ? { email: a.email } : {}),
+  }));
+}
+
+/// The account `requested` names among `accounts` (colab-sandbox.mjs `resolveAccount`, the same rules): its profile id
+/// exactly, else its email, else its profile name, either ignoring case. Throws, naming the accounts there are, when
+/// none or several match.
+export function resolveColabAccount<A extends ColabPublicAccount | ColabAccount>(accounts: readonly A[], requested: string): A {
+  const named = (list: readonly A[]) => list.map((a) => (a.email ? `${a.id} (${a.email})` : a.id)).join(", ") || "none";
+  const want = requested.trim();
+  if (want === "") throw new Error(`name a Google Colab account by its profile id, email or name: ${named(accounts)}`);
+  const lower = want.toLowerCase();
+  const rules: ((a: A) => boolean)[] = [(a) => a.id === want, (a) => a.email?.toLowerCase() === lower, (a) => a.name?.toLowerCase() === lower];
+  for (const rule of rules) {
+    const found = accounts.filter(rule);
+    if (found.length === 1) return found[0]!;
+    if (found.length > 1) throw new Error(`${found.length} Google Colab accounts are named ${want}: give one's profile id (${named(found)})`);
+  }
+  throw new Error(`no Google Colab account ${want} on this station for this workspace; its accounts: ${named(accounts)}`);
 }
 
 /// Throws what is wrong with config.json's `sandboxes`.
@@ -164,10 +224,11 @@ function sandboxRefusal(s: any): string | null {
   return null;
 }
 
-/// What `describe` says of a sandbox in station_list.
-export function sandboxDescribed(d: Sandbox, opts?: { accounts?: number; host?: string }): Json {
+/// What `describe` says of a sandbox in station_list. `accounts`: how many Colab accounts (a station from before says
+/// only that); `accountList`: which.
+export function sandboxDescribed(d: Sandbox, opts?: { accounts?: number; accountList?: readonly ColabPublicAccount[]; host?: string }): Json {
   if (isColab(d)) {
-    const accounts = opts?.accounts ?? 0;
+    const accounts = opts?.accounts ?? opts?.accountList?.length ?? 0;
     const host = opts?.host;
     const where = host ? `station ${host}'s` : "this station's";
     return {
@@ -175,6 +236,7 @@ export function sandboxDescribed(d: Sandbox, opts?: { accounts?: number; host?: 
       sandboxKind: "colab",
       gpu: d.gpu,
       accounts,
+      ...(opts?.accountList !== undefined ? { accountList: opts.accountList as unknown as Json } : {}),
       ...(host !== undefined ? { host } : {}),
       tasks: true,
       files: true,
@@ -183,7 +245,7 @@ export function sandboxDescribed(d: Sandbox, opts?: { accounts?: number; host?: 
       messages: false,
       reads: false,
       chats: false,
-      note: `A Google Colab VM with a ${d.gpu} GPU (Linux, root, x86-64), from ${where} Google Colab profile pool (${accounts} account${accounts === 1 ? "" : "s"}): started for this chat's first task (about 10 s; tasks wait in turn while every account holds its 3 of this GPU), kept 3 minutes after a task for the next, then stopped. Run GPU work there with station_task (dir to sync, back to bring results here); no screen. Manage Colab accounts in Settings → Profiles → Add Account → Google → Google Colab.`,
+      note: `A Google Colab VM with a ${d.gpu} GPU (Linux, root, x86-64), from ${where} Google Colab profile pool (${accounts} account${accounts === 1 ? "" : "s"}, accountList): started for this chat's first task (about 10 s; tasks wait in turn while every account holds its 3 of this GPU), kept 3 minutes after a task for the next, then stopped. Run GPU work there with station_task (dir to sync, back to bring results here; account to pick one by id, email or name); the task's env has STILLFAIL_COLAB_* (account, email, VM, Drive path). For the account's Google Drive call station_task action drivemount first: its login card asks a person to consent; Drive stays this chat's (with several accounts' Drive mounted, name account in later tasks). No screen. Manage Colab accounts in Settings → Profiles → Add Account → Google → Google Colab.`,
     };
   }
   return {
@@ -247,6 +309,7 @@ export function sandboxCommand(
       back: place.back,
       bridge: BRIDGE,
       accounts,
+      ...(typeof place.account === "string" && place.account !== "" ? { account: place.account } : {}),
     };
     return [node, COLAB, "run", JSON.stringify(spec)].map(quoted).join(" ");
   }

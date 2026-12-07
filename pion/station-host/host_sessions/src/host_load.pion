@@ -61,20 +61,20 @@ fn usable_colab_profiles(data : String, cfg : base_codec::Json) -> Array[(base_c
 }
 
 fn colab_advertisements(data : String, cfg : base_codec::Json, cloud : base_codec::Json) -> base_codec::Json {
-  let profiles = usable_colab_profiles(data,cfg)
   let configured = configured_sandboxes(cfg)
   let home = field(cloud,"workspace")
   let workspaces = [home]
   match prop(cloud,"joined") { Arr(items) => { for j in items { let ws = field(j,"workspace"); if ws != "" { workspaces.push(ws) } } }; _ => () }
   let all : Array[(String,base_codec::Json)] = []
   for ws in workspaces {
-    let mut count = 0
-    for item in profiles { if profile_serves_ws(item.0,optional(ws),optional(home)) { count += 1 } }
+    let rows = colab_account_rows(data,cfg,optional(ws),optional(home))
+    let count = rows.length()
     if count == 0 { continue }
+    let account_list = colab_public_accounts(rows)
     let ads : Array[base_codec::Json] = []
     for sandbox in station_drivers::effective_sandboxes(configured,count) {
       match sandbox.kind {
-        Colab(gpu) => ads.push(base_codec::json_obj([("name",base_codec::json_str(sandbox.name)),("kind",base_codec::json_str("colab")),("gpu",base_codec::json_str(gpu)),("accounts",base_codec::json_int(count))]))
+        Colab(gpu) => ads.push(base_codec::json_obj([("name",base_codec::json_str(sandbox.name)),("kind",base_codec::json_str("colab")),("gpu",base_codec::json_str(gpu)),("accounts",base_codec::json_int(count)),("accountList",account_list)]))
         _ => ()
       }
     }

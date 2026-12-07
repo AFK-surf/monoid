@@ -43,6 +43,8 @@ struct LoginWait {
   id : String
   deadline : Int64
   done : () -> Unit
+  // Answered only once it asks for a person's browser step or ends (`after_ready`), not at every quiet.
+  ready_only : Bool
 }
 
 // The agent on another station a login here was started for (`login.call`): its station, workspace and session.
@@ -86,6 +88,8 @@ struct Logins {
   owed : Map[String,LoginOwed]
   asked_at : Map[String,Int64]
   mut told_seq : Int64
+  // The Drive mounts whose asking for consent was looked at (once each: colab_drive.pion `drive_consent_notice`).
+  browser_told : Map[String,Bool]
 }
 
 fn open_logins(data : String, connects : Option[host_connects::ConnectsHandle] = None) -> Logins {
@@ -97,7 +101,7 @@ fn open_logins(data : String, connects : Option[host_connects::ConnectsHandle] =
     }
     Err(_) => ()
   }
-  Logins::{data:data,connects,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),next_event:LOGIN_EVENTS,tells:[],owed:Map::new(),asked_at:Map::new(),told_seq:0L}
+  Logins::{data:data,connects,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),next_event:LOGIN_EVENTS,tells:[],owed:Map::new(),asked_at:Map::new(),told_seq:0L,browser_told:Map::new()}
 }
 
 fn login_now() -> Int64 { host_shim::wall_ms() }
@@ -239,6 +243,17 @@ fn Logins::tick(self : Logins, now : Int64) -> Unit {
 fn Logins::settled(self : Logins, id : String) -> Unit {
   let heard = self.wake(id)
   let view = match self.manager.get(id) { Some(v) => v; None => return }
+  // (a Drive mount asking for consent after its call answered `mounting`: its agent told, once; colab-drive.ts
+  // `driveConsentTold`)
+  let state = view.state.as_str()
+  if view.ended_at.is_none() && (state == "browser" || state == "code") && view.command.contains("drivemount-file") && !self.browser_told.contains(id) {
+    self.browser_told.set(id,true)
+    if !heard {
+      let where_station = if self.peers.contains(id) { Some(self.here()) } else { None }
+      let link = self.link(match self.peers.get(id) { Some(p) => Some(p.workspace); None => view.workspace },id)
+      self.tell(id,view,drive_consent_notice(id,link,where_station),false)
+    }
+  }
   let run = match self.manager.get_run(id) { Some(r) => r; None => return }
   let asks = view.waiting && !view.paste && view.ended_at.is_none() && run.had_browser_step
   if asks && !self.asking.contains(id) && !heard {
@@ -248,20 +263,44 @@ fn Logins::settled(self : Logins, id : String) -> Unit {
   if asks { self.asking.set(id,true) } else { let _ = self.asking.remove(id) }
 }
 
-// The calls waiting on a login answered; whether any was.
+// The calls waiting on a login answered (one waiting `after_ready` only once it asks for a browser step or ended);
+// whether any waits on it, answered now or still waiting.
 fn Logins::wake(self : Logins, id : String) -> Bool {
+  let ready = match self.manager.get(id) {
+    Some(v) => { let st = v.state.as_str(); v.ended_at.is_some() || st == "browser" || st == "code" || st == "done" || st == "failed" || st == "cancelled" }
+    None => true
+  }
   let due : Array[LoginWait] = []
   let kept : Array[LoginWait] = []
-  for w in self.waits { if w.id == id { due.push(w) } else { kept.push(w) } }
+  let mut waiting = false
+  for w in self.waits {
+    if w.id == id && (!w.ready_only || ready) { due.push(w) } else {
+      if w.id == id { waiting = true }
+      kept.push(w)
+    }
+  }
   self.waits = kept
   for w in due { (w.done)() }
-  due.length() > 0
+  due.length() > 0 || waiting
 }
 
 // `done` once the login has settled or ended, or `ms` passed.
 fn Logins::after_settled(self : Logins, id : String, ms : Int64, done : () -> Unit) -> Unit {
   match self.manager.get(id) {
-    Some(v) if v.ended_at.is_none() => self.waits.push(LoginWait::{id:id,deadline:login_now()+ms,done:done})
+    Some(v) if v.ended_at.is_none() => self.waits.push(LoginWait::{id:id,deadline:login_now()+ms,done:done,ready_only:false})
+    _ => done()
+  }
+}
+
+// `done` once the login asks for a person's browser step or ends, or `ms` passed (colab-drive.ts `waitUntil`): past
+// the quiet of a VM starting.
+fn Logins::after_ready(self : Logins, id : String, ms : Int64, done : () -> Unit) -> Unit {
+  match self.manager.get(id) {
+    Some(v) if v.ended_at.is_none() => {
+      let st = v.state.as_str()
+      if st == "browser" || st == "code" { done(); return }
+      self.waits.push(LoginWait::{id:id,deadline:login_now()+ms,done:done,ready_only:true})
+    }
     _ => done()
   }
 }
@@ -318,6 +357,7 @@ fn Logins::ended(self : Logins, view : station_devices::LoginView) -> Unit {
   self.record(view)
   let _ = self.wake(id)
   let _ = self.asking.remove(id)
+  let _ = self.browser_told.remove(id)
   // (switched to its code-pasting login from its card: its agent is told of that one)
   if view.state == station_devices::LoginState::Cancelled && view.again.is_some() { return }
   let where_station = if self.peers.contains(id) { Some(self.here()) } else { None }

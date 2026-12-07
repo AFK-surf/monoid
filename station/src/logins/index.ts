@@ -513,6 +513,37 @@ export class Logins {
     return this.get(id);
   }
 
+  /// Waits until the login is as `ready` says, ends, or `ms` passed (its changes heard, no polling): what a call that
+  /// must see a step further than its first quiet output waits on (colab-drive.ts: Google's page, after a VM starts).
+  /// Its agent's call waits on it meanwhile (`heard`).
+  async waitUntil(id: string, ms: number, ready: (login: Login) => boolean): Promise<Login | null> {
+    const now = this.get(id);
+    if (now === null || now.endedAt !== undefined || ready(now)) return now;
+    this.#heard.set(id, (this.#heard.get(id) ?? 0) + 1);
+    try {
+      await new Promise<void>((resolve) => {
+        let stop = () => {};
+        let off = () => {};
+        const finish = () => {
+          stop();
+          off();
+          resolve();
+        };
+        off = this.changes((change) => {
+          if (change.login !== id) return;
+          const v = this.get(id);
+          if (v === null || v.endedAt !== undefined || ready(v)) finish();
+        });
+        stop = this.#fibers.after(ms, finish);
+      });
+    } finally {
+      const n = (this.#heard.get(id) ?? 1) - 1;
+      if (n > 0) this.#heard.set(id, n);
+      else this.#heard.delete(id);
+    }
+    return this.get(id);
+  }
+
   /// Whether its agent's call waits on it now (settle): what it asks is told in that call's answer, not a notice.
   heard(id: string): boolean {
     return this.#heard.has(id);

@@ -133,7 +133,22 @@ builds. Any station in the same workspace with at least one enabled Colab profil
 the workspace mesh, so other stations in the workspace discover them in `station_list` (as `sandbox:<hostId>:<name>`)
 and can dispatch `station_task` / `station_file` by name or full id while credentials and per-account 3-VM limits stay
 on the host station. The chat's next task gets the same VM while it is kept (3 minutes after a task), with what earlier
-tasks left in it; tasks wait in turn when every account holds its 3 of that GPU. All tasks of this session share one directory on the target (the working
+tasks left in it; tasks wait in turn when every account holds its 3 of that GPU.
+
+A Colab sandbox's `accountList` (in `station_list`) names its accounts: profile `id`, `name`, Google `email`. Give
+`station_task` `account` (any of the three, any case) to run on that account alone; with none, the chat's own warm VM,
+else another free VM with no Drive mounted, else a new VM on the account the chat used last, else on the one holding
+fewest. A task's environment names where it runs:
+`STILLFAIL_COLAB_ACCOUNT`, `STILLFAIL_COLAB_EMAIL`, `STILLFAIL_COLAB_PROFILE`, `STILLFAIL_COLAB_VM`, `STILLFAIL_COLAB_GPU`
+and `STILLFAIL_COLAB_DRIVE_MOUNT` (where Google Drive is mounted, empty when it is not); its log's first line says the
+same. For the account's Google Drive call `station_task {action: "drivemount", station, account?, path?}` (path
+`/content/drive` by default) before the tasks that need it. `status: "mounted"` needs nothing more. `status:
+"auth_required"` gives a `login` (and, for another station's sandbox, its `station`): post a `chat_post` card `{type:
+"login", login, station?, assignee}`, tell the person which Google account to pick in Google's chooser (`email`: the
+consent fails for any other), and end `need_human`; you are told when the mount ends. `status: "mounting"` (the CLI
+or a VM slow to start): end waiting, you are told when it asks for consent. A VM with Drive mounted is this chat's
+alone (never another chat's) and kept 30 minutes after its last task. With Drive of several accounts mounted in this
+chat, give later tasks `account`: with none, the VM mounted or used last goes first. All tasks of this session share one directory on the target (the working
 directory of each task), so a later task can build in what an earlier one cloned. Keep checkouts, worktrees and build
 output inside it rather than elsewhere on that machine (or over ssh): it is removed with anything still running when
 this chat is archived or deleted, or after 14 days unused, which is what keeps the target's disk free. Pin inputs and
