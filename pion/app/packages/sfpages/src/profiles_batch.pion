@@ -236,7 +236,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.batch.stop"), fn() { stop_sharing_many(core, now, batch.busy, finished, still_here=still_here) }, icon="share", disabled=!any_shared),), Some(sf::menu_item_of(sf::t("web-pages.profiles.maxConcurrentSessions"), fn() { set_max_sessions_many(core, now, batch.busy, finished, still_here=still_here) }, icon="settings", disabled=!any_cap, further=true),)], from=sf::Beside::Node(at), side=view::Side::Top)
     }, fn(btn) {
       let bh = sf::button_height()
-      sf::style_node(btn, fn() { pb_more_btn.then(ui::style(min_w=.Fixed(bh), min_h=.Fixed(bh))) }, in_row=true, loc="src/sfpages/profiles_batch.pion@stillfail")
+      sf::style_node(btn, fn() { pb_more_btn().then(ui::style(min_w=.Fixed(bh), min_h=.Fixed(bh))) }, in_row=true, loc="src/sfpages/profiles_batch.pion@stillfail")
       sf::hover_ground_node(btn)
       sf::icon_node(btn, "more", 18.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/profiles_batch.pion@stillfail") |> ignore
     }, disabled=fn() { batch.busy.get() || picked().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
@@ -258,7 +258,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       .shrink(.Is(0.0), loc="src/sfpages/profiles_batch.pion@stillfail")
       |> ignore
       head.box(fn(cnt) {
-        sf::style_node(cnt, fn() { pb_count_box }, in_row=true, loc="src/sfpages/profiles_batch.pion@stillfail")
+        sf::style_node(cnt, fn() { pb_count_box() }, in_row=true, loc="src/sfpages/profiles_batch.pion@stillfail")
         sf::words_node(cnt, fn() { sf::t("web-pages.profiles.batch.selected", args=[("n", picked().length().to_string())]) }, fn() { pb_count_words }, loc="src/sfpages/profiles_batch.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/profiles_batch.pion@stillfail")

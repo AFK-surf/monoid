@@ -483,6 +483,8 @@ fn StationEvents::reproject_shared_marks_in_burst(
 }
 
 pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
+  self.build_said.lang = lang
+  self.local_outbox.lang = lang
   self.events.shared_lang = lang
   for station in self.extra_events.keys() {
     match self.extra_events.get(station) {

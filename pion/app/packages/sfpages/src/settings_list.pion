@@ -407,7 +407,7 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
     true
   }
   parent.box(fn(page) {
-    sf::style_node(page, fn() { if on_page { settings_search_page } else { settings_search_side } }, loc="src/sfpages/settings_list.pion@stillfail")
+    sf::style_node(page, fn() { if on_page { settings_search_page() } else { settings_search_side() } }, loc="src/sfpages/settings_list.pion@stillfail")
     page.reacts(fn() { own.text() }, fn(w) { settings_search_field.set(w) })
     page.reacts(fn() { settings_search_field.text() }, fn(w) {
       if signals::untracked(fn() { own.text() }) != w {
@@ -841,7 +841,7 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
       let heading = signals::computed(fn(_) { collections::opt_map(part_of(key), fn(p) { p.heading }).unwrap_or("") }, loc="src/sfpages/settings_list.pion@stillfail")
       sf::list_heading_node(line, fn() { heading.get() }, at, loc="src/sfpages/settings_list.pion@stillfail")
     } else if k.starts_with("apart/") {
-      line.box(fn(a) { sf::style_node(a, fn() { settings_side_apart }, loc="src/sfpages/settings_list.pion@stillfail") }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      line.box(fn(a) { sf::style_node(a, fn() { settings_side_apart() }, loc="src/sfpages/settings_list.pion@stillfail") }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
     } else {
       settings_side_row_node(line, utf16::substr(k, start=4, end=utf16::len(k)), row_of, lights, open, at)
     }
@@ -883,11 +883,11 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
       if collections::opt_map(held.get(), fn(r) { r.1 }).unwrap_or(false) {
         sf::list_more(at)
       } else {
-        settings_side_last
+        settings_side_last()
       }
     }, loc="src/sfpages/settings_list.pion@stillfail")
     o.box(fn(r) {
-      sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across).then(sf::row_least_h()) }, loc="src/sfpages/settings_list.pion@stillfail")
+      sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across()).then(sf::row_least_h()) }, loc="src/sfpages/settings_list.pion@stillfail")
       r.fits(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       sf::presses_node(r, fn() {
         match signals::untracked(row) {
@@ -908,7 +908,7 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
         sf::icon_node(r, icon, settings_side_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       }
       r.box(fn(w) {
-        sf::style_node(w, fn() { settings_side_words }, in_row=true, loc="src/sfpages/settings_list.pion@stillfail")
+        sf::style_node(w, fn() { settings_side_words() }, in_row=true, loc="src/sfpages/settings_list.pion@stillfail")
         sf::words_node(w, said(fn(x) { x.title }), fn() { sf::theme().chat_list.title.then(settings_side_title) }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       }, loc="src/sfpages/settings_list.pion@stillfail")
       |> ignore
@@ -916,7 +916,7 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
         // (what the row holds itself leaves where it has not the room: what is at its end, before its title is cut)
         e.drops(.Is(1), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
         e.box(fn(end) {
-          sf::style_node(end, fn() { settings_side_end }, loc="src/sfpages/settings_list.pion@stillfail")
+          sf::style_node(end, fn() { settings_side_end() }, loc="src/sfpages/settings_list.pion@stillfail")
           end.show(fn() { collections::opt_map(row(), fn(x) { x.dot }).unwrap_or(false) }, fn(d) { sf::state_dot_node(d, fn() { "error" }, loc="src/sfpages/settings_list.pion@stillfail") }, loc="src/sfpages/settings_list.pion@stillfail")
           sf::words_node(end, said(fn(x) { x.value }), fn() {
             let words = sf::theme().chat_list.last.then(settings_side_said)

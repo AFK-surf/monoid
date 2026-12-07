@@ -47,7 +47,7 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
   // what is under its name: the first line (what it is), the others, its tags, how it stands
   let below = fn(b : view::View) {
     b.show(fn() { shown().length() > 0 || dot() != "" }, fn(r) {
-      style_node(r, fn() { head_line_row }, loc="src/controls/own_head_node.pion@ui")
+      style_node(r, fn() { head_line_row() }, loc="src/controls/own_head_node.pion@ui")
       r.show(fn() { dot() != "" }, fn(d) { state_dot_node(d, dot, loc="src/controls/own_head_node.pion@ui") }, loc="src/controls/own_head_node.pion@ui")
       r.show(fn() { shown().length() > 0 }, fn(w) {
         w.grow(.Is(1.0), loc="src/controls/own_head_node.pion@ui").shrink(.Is(1.0), loc="src/controls/own_head_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/own_head_node.pion@ui") |> ignore
@@ -64,7 +64,7 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
     match state {
       Some(f) =>
       b.show(state_shown, fn(s) {
-        style_node(s, fn() { head_state }, loc="src/controls/own_head_node.pion@ui")
+        style_node(s, fn() { head_state() }, loc="src/controls/own_head_node.pion@ui")
         // (going on in the next line where its line has not the room: head_state's flow)
         s.wraps(view::Live::Is(Some(0.0)), loc="src/controls/own_head_node.pion@ui") |> ignore
         f(s)
@@ -80,7 +80,7 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
     match actions {
       Some(f) =>
       e.box(fn(a) {
-        style_node(a, fn() { head_actions }, loc="src/controls/own_head_node.pion@ui")
+        style_node(a, fn() { head_actions() }, loc="src/controls/own_head_node.pion@ui")
         f(a)
       }, loc="src/controls/own_head_node.pion@ui")
       |> ignore
@@ -91,10 +91,10 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
     let at_back = parent.lent(head_back_holds).unwrap_or(fn() { false })
     parent.box(made_for=loc, fn(h) {
       // (16 over what follows; under a state's line, its button's room is that room already)
-      style_node(h, fn() { if state is Option::None || !state_shown() { head_narrow.then(head_narrow_foot) } else { head_narrow } }, loc="src/controls/own_head_node.pion@ui")
+      style_node(h, fn() { if state is Option::None || !state_shown() { head_narrow().then(head_narrow_foot()) } else { head_narrow() } }, loc="src/controls/own_head_node.pion@ui")
       h.box(fn(top) {
-        style_node(top, fn() { head_top_narrow }, loc="src/controls/own_head_node.pion@ui")
-        mark_in(top, fn() { head_mark_narrow }, head_mark_narrow_side)
+        style_node(top, fn() { head_top_narrow() }, loc="src/controls/own_head_node.pion@ui")
+        mark_in(top, fn() { head_mark_narrow() }, head_mark_narrow_side)
         top.box(fn(words) {
           style_node(words, fn() { pg_row_words }, in_row=true, loc="src/controls/own_head_node.pion@ui")
           words.shrink(.Is(1.0), loc="src/controls/own_head_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/own_head_node.pion@ui") |> ignore
@@ -131,13 +131,13 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
     return
   }
   parent.box(made_for=loc, fn(h) {
-    style_node(h, fn() { head_wide }, loc="src/controls/own_head_node.pion@ui")
+    style_node(h, fn() { head_wide() }, loc="src/controls/own_head_node.pion@ui")
     // its mark, its name and what it does on the name's line, the lines under them from the mark's start
     h.box(fn(row) {
-      style_node(row, fn() { head_name_row }, loc="src/controls/own_head_node.pion@ui")
-      mark_in(row, fn() { head_mark_wide }, head_mark_wide_side)
+      style_node(row, fn() { head_name_row() }, loc="src/controls/own_head_node.pion@ui")
+      mark_in(row, fn() { head_mark_wide() }, head_mark_wide_side)
       row.box(fn(l) {
-        style_node(l, fn() { head_name_line.then(head_name_grow) }, in_row=true, loc="src/controls/own_head_node.pion@ui")
+        style_node(l, fn() { head_name_line().then(head_name_grow()) }, in_row=true, loc="src/controls/own_head_node.pion@ui")
         l.shrink(.Is(1.0), loc="src/controls/own_head_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/own_head_node.pion@ui") |> ignore
         // (short of room, its name is cut short, what follows it kept)
         words_node(l, name, fn() { head_name_wide }, loc="src/controls/own_head_node.pion@ui").shrink(.Is(1.0), loc="src/controls/own_head_node.pion@ui") |> ignore
@@ -226,7 +226,7 @@ pub fn action_node(parent : view::View, label : () -> String, press : () -> Unit
         0 => spinner_node(p, size=spinner_inline, loc="src/controls/own_head_node.pion@ui") |> ignore
         _ =>
         p.box(fn(a) {
-          style_node(a, fn() { pg_action }, loc="src/controls/own_head_node.pion@ui")
+          style_node(a, fn() { pg_action() }, loc="src/controls/own_head_node.pion@ui")
           if what == 2 {
             pressed_node(a, press, .Is(1.0e6), .Button, label, loc="src/controls/own_head_node.pion@ui")
           }
@@ -246,7 +246,7 @@ pub fn action_node(parent : view::View, label : () -> String, press : () -> Unit
 pub fn loose_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let narrow = look_node(parent) is .Narrow
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { if narrow { pg_loose } else { wide_block } }, loc="src/controls/own_head_node.pion@ui")
+    style_node(b, fn() { if narrow { pg_loose() } else { wide_block() } }, loc="src/controls/own_head_node.pion@ui")
     body(b)
   }, loc="src/controls/own_head_node.pion@ui")
   |> ignore

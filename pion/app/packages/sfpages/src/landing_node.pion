@@ -243,7 +243,7 @@ fn invite_code_form_node(body : view::View, src : sfbase::Source, account : () -
         // (what its row leaves after the button: none of its own before that is shared out; on the surface, a hairline
         // round it, its words 12 and 10 in: code_field_box, as tall as its line laid out and that)
         f.grow(.Is(1.0), loc="src/sfpages/landing_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/landing_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/landing_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/landing_node.pion@stillfail") |> ignore
-        sf::style_node(f, fn() { code_field_box }, loc="src/sfpages/landing_node.pion@stillfail")
+        sf::style_node(f, fn() { code_field_box() }, loc="src/sfpages/landing_node.pion@stillfail")
         // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
         ui::field_backdrop(f, landing.code)
         let field = ui::field(f, landing.code, placeholder="XXXX-XXXX-XXXX", font_size=15.0, line=21.0, max_lines=1, enter_sends=true, submitted=fn(_) {

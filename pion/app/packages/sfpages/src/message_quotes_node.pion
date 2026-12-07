@@ -32,9 +32,9 @@ fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeH
   v.show(fn() { quotes().length() > 0 }, fn(cards) {
     sf::style_node(cards, fn() {
       if mine {
-        quote_cards_end.then(ui::style(max_w=.Fixed(mine_most_of((here.width)()))))
+        quote_cards_end().then(ui::style(max_w=.Fixed(mine_most_of((here.width)()))))
       } else {
-        quote_cards
+        quote_cards()
       }
     }, loc="src/sfpages/message_quotes_node.pion@stillfail")
     let keys = fn() {
@@ -43,7 +43,7 @@ fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     }
     cards.each(keys, fn(k) { k }, fn(slot, k) {
       // (its row as wide as the cards' column, as the old card is, w=Full in it: quote_box)
-      sf::style_node(slot, fn() { quote_card_row }, loc="src/sfpages/message_quotes_node.pion@stillfail")
+      sf::style_node(slot, fn() { quote_card_row() }, loc="src/sfpages/message_quotes_node.pion@stillfail")
       // (sent from here a moment ago: the id its card in the composer was shared by, taken once as it is made)
       let made_i = signals::untracked(fn() { collections::arr_search(keys(), k.get()).unwrap_or(0) })
       let shared_id = collections::arr_get(shared_ids, made_i).unwrap_or("")
@@ -107,7 +107,7 @@ fn quote_picture_node(b : view::View, src : sfbase::Source, here : MessageNodeHe
   }
   let by = fn() -> Option[(String, String, String)] { Option::None }
   b.box(fn(column) {
-    sf::style_node(column, fn() { files_column }, loc="src/sfpages/message_quotes_node.pion@stillfail")
+    sf::style_node(column, fn() { files_column() }, loc="src/sfpages/message_quotes_node.pion@stillfail")
     column.by_room(fn(r, room) {
       // (sent from here a moment ago: where its square stood in the composer's card, which it flies from as it is made;
       // taken once, and only in the change it was made in, the send's: made again later, there as it is)

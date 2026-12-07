@@ -372,9 +372,9 @@ fn check_cursor_subscription_core(
   check_result_at(now, "ok", detail, models, None)
 }
 
-fn check_api_provider(w : World, stop : host_runtime::CancelToken, source : station_drivers::Source, endpoint : Option[String], protocol : Option[String], key : String, is_login : Bool, words : host_upkeep::Words) -> base_codec::Json {
+fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String, source : station_drivers::Source, endpoint : Option[String], protocol : Option[String], key : String, is_login : Bool, words : host_upkeep::Words) -> base_codec::Json {
   let http_fn = fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
-    let (st, body, _) = host_connects::http_request_cancel(w, stop, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
     Ok((st, body))
   }
   check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn)
@@ -391,7 +391,7 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
   let is_login = prop(access, "login") is Bool(true)
   let raw_key = field(access, "key").trim()
   let live_http = fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
-    let (st, body, _) = host_connects::http_request_cancel(w, stop, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
     Ok((st, body))
   }
 
@@ -431,7 +431,7 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
     let ep = if ep_raw == "" { None } else { station_drivers::clean_endpoint(ep_raw) }
     let proto_raw = field(access, "protocol")
     let proto = if proto_raw == "" { None } else { Some(proto_raw) }
-    return check_api_provider(w, stop, source, ep, proto, key, is_login, words)
+    return check_api_provider(w, stop, data, source, ep, proto, key, is_login, words)
   }
 
   if kind == "subscription" {

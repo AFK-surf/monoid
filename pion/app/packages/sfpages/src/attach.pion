@@ -69,13 +69,13 @@ fn attach_body_node(v : view::View, src : sfbase::Source, key : String, close : 
     let corner = attach_block_corner(small)
     p.box(fn(row) {
       sf::style_node(row, fn() {
-        let base = attach_tiles.then(ui::style(pb=sf::room_of(attach_foot(small))))
+        let base = attach_tiles().then(ui::style(pb=sf::room_of(attach_foot(small))))
         if small { base } else { base.then(sf::panel_card_out_node(row)).then(sf::panel_card_last_node(row)) }
       }, loc="src/sfpages/attach.pion@stillfail")
       let tile_node = fn(words : String, icon : String, press : () -> Unit) {
         let label = fn() { sf::t(words) }
         row.box(fn(tile) {
-          sf::style_node(tile, fn() { attach_tile }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
+          sf::style_node(tile, fn() { attach_tile() }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
           tile.radius(.Is(attach_block_corner(small)), loc="src/sfpages/attach.pion@stillfail") |> ignore
           sf::icon_node(tile, icon, attach_icon, .By(fn() { sf::theme().p.text }), loc="src/sfpages/attach.pion@stillfail") |> ignore
           sf::words_node(tile, label, fn() { attach_words }, loc="src/sfpages/attach.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/attach.pion@stillfail") |> ignore
@@ -139,7 +139,7 @@ fn attach_floating_node(v : view::View, src : sfbase::Source, key : String, clos
   let shift = signals::signal((0.0, 0.0))
   let key_room : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   v.box(fn(all) {
-    sf::style_node(all, fn() { attach_wave_box }, loc="src/sfpages/attach.pion@stillfail")
+    sf::style_node(all, fn() { attach_wave_box() }, loc="src/sfpages/attach.pion@stillfail")
     all.margin(.By(fn() {
       let (dx, dy) = shift.get()
       (dx, dy, -dx, -dy)
@@ -147,8 +147,8 @@ fn attach_floating_node(v : view::View, src : sfbase::Source, key : String, clos
     |> ignore
     let v = all
     // the files' card, as far down as the strip's top would be in a sheet
-    attach_band(v, attach_files_col.then(ui::style(pt=sf::room_of(top + attach_files_over))), fn(col) {
-      attach_wave(col, risen, attach_wave_files, attach_wave_files_up, look=attach_wave_start, fn(m) {
+    attach_band(v, attach_files_col().then(ui::style(pt=sf::room_of(top + attach_files_over))), fn(col) {
+      attach_wave(col, risen, attach_wave_files, attach_wave_files_up, look=attach_wave_start(), fn(m) {
         attach_menu_card_node(m, fn() { ask(.Files) }, st_name, station)
       })
     })
@@ -158,21 +158,21 @@ fn attach_floating_node(v : view::View, src : sfbase::Source, key : String, clos
         if reads {
           recent_floating_strip_node(p, tapped, fn() { shift.get().0 })
         } else {
-          attach_band(p, attach_ask_band, fn(b) { attach_ask_pill_node(b, fn() { tapped(-1) }) })
+          attach_band(p, attach_ask_band(), fn(b) { attach_ask_pill_node(b, fn() { tapped(-1) }) })
         }
       }, loc="src/sfpages/attach.pion@stillfail")
     })
     // the foot: × where ＋ is, and the photos' own two (or 添加 n 个) grown out of it
-    attach_band(v, attach_foot_row, last=true, fn(row) {
+    attach_band(v, attach_foot_row(), last=true, fn(row) {
       row.box(fn(xk) {
         key_room.v = Some(xk)
-        sf::style_node(xk, fn() { attach_key_box }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
+        sf::style_node(xk, fn() { attach_key_box() }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
         xk.shrink(.Is(0.0), loc="src/sfpages/attach.pion@stillfail") |> ignore
         attach_wave(xk, risen, attach_wave_foot, attach_wave_close, fn(m) { attach_close_key_node(m, close) })
       }, loc="src/sfpages/attach.pion@stillfail")
       |> ignore
       row.box(fn(slot) {
-        sf::style_node(slot, fn() { attach_foot_slot }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
+        sf::style_node(slot, fn() { attach_foot_slot() }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
         attach_wave(slot, risen, attach_wave_foot, attach_wave_photos, fn(m) {
           attach_photos_node(m, key, close, fn() { tapped(0) }, fn() { ask(.Photos) })
         })
@@ -265,7 +265,7 @@ fn attach_band(v : view::View, look : ui::Style, body : (view::View) -> Unit, la
 /// A capsule laid out as `look` says, its glass under what `body` makes in it; pressed as a button called `label`.
 fn attach_pill_box(parent : view::View, label : () -> String, press : () -> Unit, look : ui::Style, body : (view::View) -> Unit) -> Unit {
   sf::action_box_node(parent, label, fn(_) { press() }, fn(b) {
-    sf::style_node(b, fn() { attach_pill_row.then(look) }, loc="src/sfpages/attach.pion@stillfail")
+    sf::style_node(b, fn() { attach_pill_row().then(look) }, loc="src/sfpages/attach.pion@stillfail")
     b.radius(.Is(attach_capsule_r), loc="src/sfpages/attach.pion@stillfail") |> ignore
     sf::glass_capsule_node(b, min_height=Some(attach_capsule_h), radius=Some(attach_capsule_r), interactive=true)
     |> ignore
@@ -326,11 +326,11 @@ fn attach_chevron_node(parent : view::View) -> Unit {
 /// corners.
 fn attach_menu_card_node(parent : view::View, files : () -> Unit, st_name : () -> String, station : () -> Unit) -> Unit {
   parent.box(fn(card) {
-    sf::style_node(card, fn() { attach_card }, loc="src/sfpages/attach.pion@stillfail")
+    sf::style_node(card, fn() { attach_card() }, loc="src/sfpages/attach.pion@stillfail")
     card.radius(.Is(attach_card_r), loc="src/sfpages/attach.pion@stillfail").width(.By(fn() { Some(sf::node_sp(card, attach_card_w)) }), loc="src/sfpages/attach.pion@stillfail") |> ignore
     sf::glass_capsule_node(card, radius=Some(attach_card_r)) |> ignore
     attach_card_row(card, "android-chat.attach.files", "file", files)
-    card.box(fn(r) { sf::style_node(r, fn() { attach_card_rule }, loc="src/sfpages/attach.pion@stillfail") }, loc="src/sfpages/attach.pion@stillfail") |> ignore
+    card.box(fn(r) { sf::style_node(r, fn() { attach_card_rule() }, loc="src/sfpages/attach.pion@stillfail") }, loc="src/sfpages/attach.pion@stillfail") |> ignore
     attach_card_row(card, "web-pages.chat.files", "server", station, further=Some(st_name))
   }, loc="src/sfpages/attach.pion@stillfail")
   |> ignore
@@ -347,12 +347,12 @@ fn attach_card_row(card : view::View, words : String, icon : String, press : () 
 
   let label = fn() { sf::t(words) }
   card.box(fn(k) {
-    sf::style_node(k, fn() { attach_card_row_look }, loc="src/sfpages/attach.pion@stillfail")
+    sf::style_node(k, fn() { attach_card_row_look() }, loc="src/sfpages/attach.pion@stillfail")
     attach_pill_icon_node(k, icon)
     attach_spaced_words(k, label, attach_menu_words_in, 0.0).shrink(.Is(0.0), loc="src/sfpages/attach.pion@stillfail") |> ignore
     if further is Some(said) {
       k.box(fn(r) {
-        sf::style_node(r, fn() { attach_beside_room }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
+        sf::style_node(r, fn() { attach_beside_room() }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
         r.min_width(.Is(Some(0.0)), loc="src/sfpages/attach.pion@stillfail") |> ignore
         // (in the room the row leaves it, at its end; unseen where that is less than attach_card_name_least, never
         // cut down to an ellipsis alone)
@@ -426,7 +426,7 @@ fn attach_ask_pill_node(parent : view::View, press : () -> Unit) -> Unit {
       _ => sf::t("android-chat.attach.recent.allow")
     }
   }
-  attach_pill_box(parent, words, press, attach_ask_pill, fn(k) {
+  attach_pill_box(parent, words, press, attach_ask_pill(), fn(k) {
     attach_pill_icon_node(k, "photo")
     attach_spaced_words(k, words, 6.0, 2.0) |> ignore
     attach_chevron_node(k)
@@ -441,7 +441,7 @@ fn attach_ask_pill_node(parent : view::View, press : () -> Unit) -> Unit {
 /// × in its room: round glass, a capsule's height across; its mark turned from ＋'s (-45°) to ×'s as it comes in.
 fn attach_close_key_node(parent : view::View, close : () -> Unit) -> Unit {
   sf::action_box_node(parent, fn() { sf::t("common.close") }, fn(_) { close() }, fn(x) {
-    sf::style_node(x, fn() { attach_close_key }, loc="src/sfpages/attach.pion@stillfail")
+    sf::style_node(x, fn() { attach_close_key() }, loc="src/sfpages/attach.pion@stillfail")
     x.radius(.Is(attach_capsule_r), loc="src/sfpages/attach.pion@stillfail") |> ignore
     sf::glass_capsule_node(x, min_height=Some(attach_capsule_h), radius=Some(attach_capsule_r), interactive=true)
     |> ignore
@@ -474,7 +474,7 @@ fn attach_photos_node(m : view::View, key : String, close : () -> Unit, camera :
   m.reacts(at_start=false, chosen, fn(on) { sel.go(m, if on { 1.0 } else { 0.0 }, attach_swap_spec, loc="src/sfpages/attach.pion@stillfail") }) |> ignore
   // the two
   m.box(fn(a) {
-    sf::style_node(a, fn() { attach_two_room }, loc="src/sfpages/attach.pion@stillfail")
+    sf::style_node(a, fn() { attach_two_room() }, loc="src/sfpages/attach.pion@stillfail")
     a
     .alpha(.By(fn() { attach_swap_words(1.0 - sel.shown(a)) }), loc="src/sfpages/attach.pion@stillfail")
     .scale(.By(fn() { 1.0 - (1.0 - attach_swap_from) * sel.shown(a) }), about=.At(0.0, 0.5), loc="src/sfpages/attach.pion@stillfail")
@@ -509,7 +509,7 @@ fn attach_photos_node(m : view::View, key : String, close : () -> Unit, camera :
       recent.chosen.clear(loc="src/sfpages/attach.pion@stillfail")
       ui::pick_photos(picked, on_got=fn(files) { picked_into(key, files) }) |> ignore
     }, fn(k) {
-      sf::style_node(k, fn() { attach_add }, loc="src/sfpages/attach.pion@stillfail")
+      sf::style_node(k, fn() { attach_add() }, loc="src/sfpages/attach.pion@stillfail")
       k.radius(.Is(attach_capsule_r), loc="src/sfpages/attach.pion@stillfail") |> ignore
       sf::words_node(k, words, fn() { recent_add_words }, loc="src/sfpages/attach.pion@stillfail")
       // (as seen as attach_swap_words has them, under its ground's own fade)
@@ -544,17 +544,17 @@ fn attach_photos_node(m : view::View, key : String, close : () -> Unit, camera :
 /// 照片和视频's whole.
 fn attach_paired_pill_node(parent : view::View, camera : () -> Unit, photos : () -> Unit) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { attach_pill_row }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
+    sf::style_node(b, fn() { attach_pill_row() }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
     b.radius(.Is(attach_capsule_r), loc="src/sfpages/attach.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/attach.pion@stillfail") |> ignore
     sf::glass_capsule_node(b, min_height=Some(attach_capsule_h), radius=Some(attach_capsule_r)) |> ignore
     for i, half in [("android-chat.attach.camera", "camera", camera), ("android-chat.attach.photos", "photo", photos)] {
       let (words, icon, press) = half
       let label = fn() { sf::t(words) }
       if i > 0 {
-        b.box(fn(r) { sf::style_node(r, fn() { attach_pair_rule }, loc="src/sfpages/attach.pion@stillfail") }, loc="src/sfpages/attach.pion@stillfail") |> ignore
+        b.box(fn(r) { sf::style_node(r, fn() { attach_pair_rule() }, loc="src/sfpages/attach.pion@stillfail") }, loc="src/sfpages/attach.pion@stillfail") |> ignore
       }
       sf::action_box_node(b, label, fn(_) { press() }, fn(k) {
-        sf::style_node(k, fn() { attach_pair_half }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
+        sf::style_node(k, fn() { attach_pair_half() }, in_row=true, loc="src/sfpages/attach.pion@stillfail")
         k.radius(.Is(attach_capsule_r), loc="src/sfpages/attach.pion@stillfail") |> ignore
         if i == 0 {
           k.fits(.Is(true), loc="src/sfpages/attach.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/attach.pion@stillfail") |> ignore
@@ -676,7 +676,7 @@ fn attach_wave_lent_of(v : view::View) -> () -> Double {
 /// A part of ＋'s in `v`, `delay` after the sheet stands risen (`risen`), coming in from `wave`'s place and size, faded
 /// in attach_fade_faster as fast as it moves; back the way it came as it closes, all at once. What `body` makes in it.
 fn attach_wave(v : view::View, risen : () -> Bool, delay : Double, wave : AttachWave, body : (view::View) -> Unit, look? : ui::Style) -> Unit {
-  let look = match look { Some(x) => x, None => attach_wave_box }
+  let look = match look { Some(x) => x, None => attach_wave_box() }
 
   v.box(fn(m) {
     sf::style_node(m, fn() { look }, loc="src/sfpages/attach.pion@stillfail")

@@ -25,7 +25,7 @@ struct Fit {
 
 fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
   let tols = self.tolerations_for(rule)
-  let scorers = rule_scorers(rule, self.req.kind)
+  let scorers = rule_scorers(rule, self.req)
   if fair.limit {
     self.refuse("*", "", "fair-share", "FAIR_SHARE_LIMIT", self.req.requester + " is over its fair share")
     return self.result(rule.id, "queue", None, false, [], [], form::Json::Str("fair_share"), fair.trace)

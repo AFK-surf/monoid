@@ -35,34 +35,34 @@ pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> Stri
   let pin = fn() { pin_of(author(), role()) }
   if embedded {
     return parent.box(made_for=loc, fn(card) {
-      style_node(card, fn() { quote_box_embedded }, loc="src/controls/quote_card_node.pion@ui")
+      style_node(card, fn() { quote_box_embedded() }, loc="src/controls/quote_card_node.pion@ui")
       card.ground(.By(fn() { if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/quote_card_node.pion@ui") |> ignore
       // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
       card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
-      quote_source_node(card, tips, author, words, pin, jumps, jump, fn() { quote_source_embedded }, loc="src/controls/quote_card_node.pion@ui")
+      quote_source_node(card, tips, author, words, pin, jumps, jump, fn() { quote_source_embedded() }, loc="src/controls/quote_card_node.pion@ui")
       card.show(fn() { comment() != "" }, fn(b) {
-        style_node(b, fn() { quote_embedded_comment }, loc="src/controls/quote_card_node.pion@ui")
+        style_node(b, fn() { quote_embedded_comment() }, loc="src/controls/quote_card_node.pion@ui")
         quote_prose_node(b, comment, fn() { quote_said }, loc="src/controls/quote_card_node.pion@ui")
       }, loc="src/controls/quote_card_node.pion@ui")
     }, loc="src/controls/quote_card_node.pion@ui")
   }
   parent.box(made_for=loc, fn(card) {
-    style_node(card, fn() { quote_box_message.then(ui::style(clip=true)) }, loc="src/controls/quote_card_node.pion@ui")
+    style_node(card, fn() { quote_box_message().then(ui::style(clip=true)) }, loc="src/controls/quote_card_node.pion@ui")
     // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
     card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
     quote_source_node(card, tips, author, words, pin, jumps, jump, fn() {
       if pin() != "" {
-        quote_source_pin
+        quote_source_pin()
       } else {
-        quote_source
+        quote_source()
       }
     }, loc="src/controls/quote_card_node.pion@ui")
     card.show(pictured, fn(b) {
-      style_node(b, fn() { quote_picture }, loc="src/controls/quote_card_node.pion@ui")
+      style_node(b, fn() { quote_picture() }, loc="src/controls/quote_card_node.pion@ui")
       picture(b)
     }, loc="src/controls/quote_card_node.pion@ui")
     card.show(fn() { comment() != "" }, fn(b) {
-      style_node(b, fn() { quote_comment }, loc="src/controls/quote_card_node.pion@ui")
+      style_node(b, fn() { quote_comment() }, loc="src/controls/quote_card_node.pion@ui")
       quote_prose_node(b, comment, fn() { quote_said }, loc="src/controls/quote_card_node.pion@ui")
     }, loc="src/controls/quote_card_node.pion@ui")
   }, loc="src/controls/quote_card_node.pion@ui")
@@ -117,10 +117,10 @@ fn quote_source_node(card : view::View, tips : TipLayer, author : () -> String, 
     }, fills=true, over=true, plain=false, loc="src/controls/quote_card_node.pion@ui")
     // (its words' row, made anew as it comes to be a pin's or not: the pick's own box is the row, as quote_words')
     source.pick(fn() { pin() != "" }, fn(p, pinned) {
-      style_node(p, fn() { quote_words }, loc="src/controls/quote_card_node.pion@ui")
+      style_node(p, fn() { quote_words() }, loc="src/controls/quote_card_node.pion@ui")
       if pinned {
         p.box(fn(mark) {
-          style_node(mark, fn() { quote_pin }, loc="src/controls/quote_card_node.pion@ui")
+          style_node(mark, fn() { quote_pin() }, loc="src/controls/quote_card_node.pion@ui")
           // (its number part of a mark of a size said: at its size whatever the system's size of words, as a
           // badge's, apps/mbui/AGENTS.md; the old pin's grew out of it at 1.3, the coordinator of the migration,
           // 2026-11-12)
@@ -132,7 +132,7 @@ fn quote_source_node(card : view::View, tips : TipLayer, author : () -> String, 
         }, loc="src/controls/quote_card_node.pion@ui")
       } else {
         p.box(fn(mark) {
-          style_node(mark, fn() { quote_mark }, loc="src/controls/quote_card_node.pion@ui")
+          style_node(mark, fn() { quote_mark() }, loc="src/controls/quote_card_node.pion@ui")
           icon_node(mark, "quote-open", quote_icon, .By(fn() { theme().p.accent }), loc="src/controls/quote_card_node.pion@ui") |> ignore
         }, loc="src/controls/quote_card_node.pion@ui")
         |> ignore
@@ -187,17 +187,17 @@ pub fn composer_quote_card_node(parent : view::View, tips : TipLayer, author : (
       card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
       quote_source_node(card, tips, author, words, pin, fn() { false }, fn() { }, fn() {
         if pin() != "" {
-          quote_source_hung_pin
+          quote_source_hung_pin()
         } else {
-          quote_source_hung
+          quote_source_hung()
         }
       }, loc="src/controls/quote_card_node.pion@ui")
       card.show(pictured, fn(b) {
-        style_node(b, fn() { quote_picture_composer }, loc="src/controls/quote_card_node.pion@ui")
+        style_node(b, fn() { quote_picture_composer() }, loc="src/controls/quote_card_node.pion@ui")
         picture(b)
       }, loc="src/controls/quote_card_node.pion@ui")
       card.box(fn(b) {
-        style_node(b, fn() { quote_comment_composer }, loc="src/controls/quote_card_node.pion@ui")
+        style_node(b, fn() { quote_comment_composer() }, loc="src/controls/quote_card_node.pion@ui")
         comment_field(b)
       }, loc="src/controls/quote_card_node.pion@ui")
       |> ignore

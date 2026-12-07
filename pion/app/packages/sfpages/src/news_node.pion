@@ -123,7 +123,7 @@ pub fn stale_build_card_node(parent : view::View, src : sfbase::Source) -> Unit 
       sfbase::stale_build_kind() == "feed" &&
       ((match sfbase::update_now() { .Coming(_, _) | .Installing(_) => true, _ => false }) || sfbase::update.checking.get())
     }, fn(p) {
-      sf::style_node(p, fn() { stale_build_progress }, loc="src/sfpages/news_node.pion@stillfail")
+      sf::style_node(p, fn() { stale_build_progress() }, loc="src/sfpages/news_node.pion@stillfail")
       sf::progress_node(p, progress_part, fn() { ui::tree_theme().line }, fn() { sf::theme().p.accent }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/news_node.pion@stillfail")
   }, loc="src/sfpages/news_node.pion@stillfail")
@@ -272,24 +272,24 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
   // (taken away by its part's key leaving the list (restart_interrupted_parts), drawn as it goes: emptied here at
   // once, its key would go with nothing left to draw and the rows under it jump up)
   parent.box(fn(room) {
-    sf::style_node(room, fn() { restart_card_room.then(ui::style(px=sf::room_of(sf::theme().chat_list.band_in))) }, loc="src/sfpages/news_node.pion@stillfail")
+    sf::style_node(room, fn() { restart_card_room().then(ui::style(px=sf::room_of(sf::theme().chat_list.band_in))) }, loc="src/sfpages/news_node.pion@stillfail")
     room.box(fn(k) {
-      sf::style_node(k, fn() { restart_card_surface }, loc="src/sfpages/news_node.pion@stillfail")
+      sf::style_node(k, fn() { restart_card_surface() }, loc="src/sfpages/news_node.pion@stillfail")
       k
       .radius(.Is(sf::card_corner), loc="src/sfpages/news_node.pion@stillfail")
       .ground(.By(fn() { sf::theme().p.card }), loc="src/sfpages/news_node.pion@stillfail")
       .clips(.Is(true), loc="src/sfpages/news_node.pion@stillfail")
       |> ignore
       k.box(fn(body) {
-        sf::style_node(body, fn() { restart_card_body }, loc="src/sfpages/news_node.pion@stillfail")
+        sf::style_node(body, fn() { restart_card_body() }, loc="src/sfpages/news_node.pion@stillfail")
         // Row 1: amber dot + station name (2 elements only, single line with ellipsis)
         body.box(fn(top) {
-          sf::style_node(top, fn() { restart_card_top }, loc="src/sfpages/news_node.pion@stillfail")
+          sf::style_node(top, fn() { restart_card_top() }, loc="src/sfpages/news_node.pion@stillfail")
           top.box(fn(m) {
-            sf::style_node(m, fn() { restart_card_dot_box }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
+            sf::style_node(m, fn() { restart_card_dot_box() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
             m.height(.By(fn() { Some(sf::node_sp(m, ui::tree_theme().text_size(.Ui).1)) }), loc="src/sfpages/news_node.pion@stillfail") |> ignore
             m.box(fn(dot) {
-              sf::style_node(dot, fn() { restart_card_dot.then(ui::style(bg=.Warn)) }, loc="src/sfpages/news_node.pion@stillfail")
+              sf::style_node(dot, fn() { restart_card_dot().then(ui::style(bg=.Warn)) }, loc="src/sfpages/news_node.pion@stillfail")
             }, loc="src/sfpages/news_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/news_node.pion@stillfail")
@@ -303,13 +303,13 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
         body.switch_by(fn() { shown_chats().length() > 0 }, fn(slot, expandable) {
           if expandable {
             sf::action_box_node(slot, summary, fn(_) { expanded.set(!expanded.untracked()) }, fn(btn) {
-              sf::style_node(btn, fn() { restart_card_summary_row }, loc="src/sfpages/news_node.pion@stillfail")
+              sf::style_node(btn, fn() { restart_card_summary_row() }, loc="src/sfpages/news_node.pion@stillfail")
               sf::words_node(btn, summary, fn() {
                 if sf::lit_node(btn) { restart_card_summary_lit } else { restart_card_summary }
               }, loc="src/sfpages/news_node.pion@stillfail")
               |> ignore
               btn.box(fn(cm) {
-                sf::style_node(cm, fn() { restart_card_chev }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
+                sf::style_node(cm, fn() { restart_card_chev() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
                 cm.height(.By(fn() { Some(sf::node_sp(cm, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/news_node.pion@stillfail") |> ignore
                 sf::icon_node(cm, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() {
                   if expanded.get() { "chevron-down" } else { "chevron-right" }
@@ -325,11 +325,11 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
         }, loc="src/sfpages/news_node.pion@stillfail")
         // Expanded interrupted chat preview list (aligned to body left padding)
         body.show(at_once=true, fn() { expanded.get() && shown_chats().length() > 0 }, fn(col) {
-          sf::style_node(col, fn() { restart_card_list }, loc="src/sfpages/news_node.pion@stillfail")
+          sf::style_node(col, fn() { restart_card_list() }, loc="src/sfpages/news_node.pion@stillfail")
           col.box(fn(items_col) {
-            sf::style_node(items_col, fn() { restart_card_list }, loc="src/sfpages/news_node.pion@stillfail")
+            sf::style_node(items_col, fn() { restart_card_list() }, loc="src/sfpages/news_node.pion@stillfail")
             items_col.each(shown_chats, fn(c) { c.key }, at_once=true, fn(item_view, sig) {
-              sf::style_node(item_view, fn() { restart_card_full }, loc="src/sfpages/news_node.pion@stillfail")
+              sf::style_node(item_view, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
               let label = fn() {
                 let c = sig.get()
                 if c.title != "" { c.title } else { sf::t("web-main.attention.untitled") }
@@ -338,7 +338,7 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
                 let c = sig.untracked()
                 sfbase::open_chat(sfbase::ChatRef::{ station: station, session: c.key, title: label(), station_name: station_name() })
               }, fn(row) {
-                sf::style_node(row, fn() { restart_card_item_row }, loc="src/sfpages/news_node.pion@stillfail")
+                sf::style_node(row, fn() { restart_card_item_row() }, loc="src/sfpages/news_node.pion@stillfail")
                 sf::words_node(row, label, fn() {
                   if sf::lit_node(row) { restart_card_item_lit } else { restart_card_item }
                 }, loc="src/sfpages/news_node.pion@stillfail")
@@ -350,7 +350,7 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
           }, loc="src/sfpages/news_node.pion@stillfail")
           |> ignore
           col.show(at_once=true, fn() { more_count() > 0 }, fn(more_box) {
-            sf::style_node(more_box, fn() { restart_card_full }, loc="src/sfpages/news_node.pion@stillfail")
+            sf::style_node(more_box, fn() { restart_card_full() }, loc="src/sfpages/news_node.pion@stillfail")
             sf::words_node(more_box, fn() {
               sf::t("web-main.restartInterrupted.more", args=[("count", more_count().to_string())])
             }, fn() { restart_card_more }, loc="src/sfpages/news_node.pion@stillfail")
@@ -363,7 +363,7 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
       k.box(fn(foot) {
         sf::style_node(foot, fn() {
           let inset = sf::room_of(sf::card_foot_in(sf::button_height()))
-          restart_card_foot.then(ui::style(px=inset, pb=inset))
+          restart_card_foot().then(ui::style(px=inset, pb=inset))
         }, loc="src/sfpages/news_node.pion@stillfail")
         foot.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/news_node.pion@stillfail") |> ignore
         sf::button_node(foot, fn() { sf::t("web-main.restartInterrupted.resumeAll") }, fn() {

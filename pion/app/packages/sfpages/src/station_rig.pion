@@ -130,7 +130,7 @@ fn open_rig_vouch(core : settings::Core, workspace : String, id : String, from~ 
 fn rig_vouch_body(v : view::View, field : ui::Field, said : () -> Unit) -> Unit {
   // (in from the panel's sides as its words are, on a sheet as in a dialog: lined up under its title and its words)
   v.box(fn(c) {
-    sf::style_node(c, fn() { sf::panel_words_in_node(c).then(rig_vouch_column) }, loc="src/sfpages/station_rig.pion@stillfail")
+    sf::style_node(c, fn() { sf::panel_words_in_node(c).then(rig_vouch_column()) }, loc="src/sfpages/station_rig.pion@stillfail")
     c.box(fn(b) { sf::code_block_node(b, fn() { sf::branded("stillfail lock status") }, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfpages/station_rig.pion@stillfail") }, loc="src/sfpages/station_rig.pion@stillfail")
     |> ignore
     sf::field_node(c, fn() { sf::t("web-pages.rigs.vouch.code") }, fn(b) {

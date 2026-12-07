@@ -32,13 +32,17 @@ fn InferJob::run(self : InferJob, w : World) -> Unit {
         }
         Err(problem) => {
           release_title_ask(self.thread, id)
-          self.ask.answer(if problem == "changed" { 409 } else { 400 },"application/json",said_body(words(w,self.data,self.lang,"station.title." + problem)))
+          let key = "station.title." + problem
+          self.ask.answer(if problem == "changed" { 409 } else { 400 },"application/json",coded_body(words(w,self.data,self.lang,key),key))
         }
       }
     }
     Intent(selection,ts,author) => match self.intent(w,db,selection,ts,author) {
       Ok(answer) => self.ask.answer(200,"application/json",base_codec::json_stringify(answer))
-      Err(problem) => self.ask.answer(400,"application/json",said_body(words(w,self.data,self.lang,"station.intent." + problem)))
+      Err(problem) => {
+        let key = "station.intent." + problem
+        self.ask.answer(400,"application/json",coded_body(words(w,self.data,self.lang,key),key))
+      }
     }
   }
   db.close()

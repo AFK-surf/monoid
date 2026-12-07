@@ -135,7 +135,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     // (made by the room the row gives it: how much of the line its words have, activity_visible_width's)
     r.by_room(fn(held, room) {
       held.box(fn(area) {
-        sf::style_node(area, fn() { activity_row_box }, loc="src/sfpages/message_working_node.pion@stillfail")
+        sf::style_node(area, fn() { activity_row_box() }, loc="src/sfpages/message_working_node.pion@stillfail")
         // (where it is in the list with words sent from here as they fly: none of it seen till they land, its room
         // taken all along, chat_body_node's working_shows_at; fades in from shows_at over row_size_ms)
         let show_at = shows_at()
@@ -171,12 +171,12 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         sf::action_box_node(area, fn() { a().who + "：" + said().words }, fn(_) {
           sfbase::open_detail(src, message_node_ref(here), signals::untracked(a).key)
         }, fn(line) {
-          sf::style_node(line, fn() { if message_inline(here) { activity_line_narrow } else { activity_line } }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
+          sf::style_node(line, fn() { if message_inline(here) { activity_line_narrow() } else { activity_line() } }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
           // (giving way where the row has not the room, down to nothing: what it does now is cut short, as its stop
           // shows beside it, the rest whole)
           line.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
           line.box(fn(face) {
-            sf::style_node(face, fn() { activity_face }, loc="src/sfpages/message_working_node.pion@stillfail")
+            sf::style_node(face, fn() { activity_face() }, loc="src/sfpages/message_working_node.pion@stillfail")
             // (away, its picture and its ring with it drawn nowhere, its room kept: one binding for all of it, bound once a
             // message's picture first flies from it, at that cause; there in full till then)
             let faded = signals::ref_new(false)
@@ -228,10 +228,10 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
               // ring_alpha is bound lazily on first `away` to keep resting binding count at 0 overhead)
               ring_box.v = Some(ring)
               ring.over(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
-              sf::style_node(ring, fn() { ring_room_style }, loc="src/sfpages/message_working_node.pion@stillfail")
+              sf::style_node(ring, fn() { ring_room_style() }, loc="src/sfpages/message_working_node.pion@stillfail")
               ring.pick(fn() { a().wait is Some(_) || a().cap_queued }, fn(k, waiting) {
                 if waiting {
-                  k.box(fn(w) { sf::style_node(w, fn() { ring_waiting }, loc="src/sfpages/message_working_node.pion@stillfail") }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
+                  k.box(fn(w) { sf::style_node(w, fn() { ring_waiting() }, loc="src/sfpages/message_working_node.pion@stillfail") }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
                 } else {
                   sf::segments_node(k, ring_side, ring_stroke, fn() { sf::theme().p.accent }, fn() { sf::theme().p.bg }, loc="src/sfpages/message_working_node.pion@stillfail")
                   |> ignore
@@ -243,7 +243,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
           |> ignore
           // what it does now, and how long
           line.box(fn(tail) {
-            sf::style_node(tail, fn() { activity_tail }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
+            sf::style_node(tail, fn() { activity_tail() }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
             // (giving way as the line does, its words cut short and its clock whole: a box in a row that says nothing
             // of it is laid out as wide as what it holds, whatever the room)
             tail.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
@@ -318,7 +318,7 @@ fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"))
   }, fn(b) {
     let hot = fn() { sf::hovered_node(b) }
-    sf::style_node(b, fn() { if hot() { activity_stop_hot } else { activity_stop } }, loc="src/sfpages/message_working_node.pion@stillfail")
+    sf::style_node(b, fn() { if hot() { activity_stop_hot() } else { activity_stop() } }, loc="src/sfpages/message_working_node.pion@stillfail")
     sf::icon_node(b, "stop", stop_icon, .By(fn() {
       let p = sf::theme().p
       if hot() {
@@ -415,7 +415,7 @@ fn working_glyph_in(reveal : Double, w : Double, salt : Int, at : view::GlyphAt)
 /// active morph, the new text shows at full contrast once that morph ends while its width glides smoothly to the new
 /// width (and still shows at once when no morph is under way). `salt`: its row's noise (glyph_noise).
 fn working_words_node(v : view::View, shown : () -> ActivityShown, came : () -> Option[Double], style : () -> ui::TextStyle, visible : () -> Double, salt : Int) -> Unit {
-  sf::style_node(v, fn() { now_room }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
+  sf::style_node(v, fn() { now_room() }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
   v.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
   let arrive = motion::Way::new(1.0)
   let reveal = motion::Way::new(1.0)
@@ -557,7 +557,7 @@ fn working_words_node(v : view::View, shown : () -> ActivityShown, came : () -> 
             |> ignore
             both.box(fn(layer) {
               layer.over(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
-              sf::style_node(layer, fn() { now_glyph_layer }, loc="src/sfpages/message_working_node.pion@stillfail")
+              sf::style_node(layer, fn() { now_glyph_layer() }, loc="src/sfpages/message_working_node.pion@stillfail")
               layer.box(fn(w) {
                 working_words(w, fn() { ch.now }, fn() { ch.now_mono }, style).glyphs_by(view::Live::By(fn() { (reveal.shown_on(w), swap.shown_on(w)) }), fn(st, at) { ch.look(st.0, st.1, at, true) }, loc="src/sfpages/message_working_node.pion@stillfail")
                 |> ignore

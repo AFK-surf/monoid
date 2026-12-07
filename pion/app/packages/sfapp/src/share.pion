@@ -421,7 +421,7 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
   }
   v.box(fn(col) {
     // (a sheet's on its words' line, as the old sheet's body stood: its words and its rows' marks 20 in)
-    sf::style_node(col, fn() { if look.wide { share_whole } else { share_whole.then(sf::panel_words_in_node(col)) } }, loc="src/sfapp/share.pion@stillfail")
+    sf::style_node(col, fn() { if look.wide { share_whole() } else { share_whole().then(sf::panel_words_in_node(col)) } }, loc="src/sfapp/share.pion@stillfail")
     col.pick(fn() { (share_in.shared.get() is Some(_), scope_()) }, fn(p, said) {
       guard said.0 else { return }
       match said.1 {
@@ -429,7 +429,7 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
           shared_head_node(p, Option::None, look)
           share_note_node(p, fn() { sh("android-misc.shareIn.signIn") }, look)
           p.box(fn(b) {
-            sf::style_node(b, fn() { open_app_box }, loc="src/sfapp/share.pion@stillfail")
+            sf::style_node(b, fn() { open_app_box() }, loc="src/sfapp/share.pion@stillfail")
             sf::presses_node(b, fn() { ui::over_done(open_app=true) })
             b.says(.Is(Some(view::said(.Link, label=sh("android-misc.shareIn.openApp")))), loc="src/sfapp/share.pion@stillfail") |> ignore
             sf::words_node(b, fn() { sh("android-misc.shareIn.openApp") }, fn() { open_app_words }, loc="src/sfapp/share.pion@stillfail") |> ignore
@@ -440,7 +440,7 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
         None => {
           shared_head_node(p, Option::None, look)
           p.box(fn(b) {
-            sf::style_node(b, fn() { share_reading_box }, loc="src/sfapp/share.pion@stillfail")
+            sf::style_node(b, fn() { share_reading_box() }, loc="src/sfapp/share.pion@stillfail")
             sf::wait_line_node(b, fn() { sh("common.reading") }, loc="src/sfapp/share.pion@stillfail") |> ignore
           }, loc="src/sfapp/share.pion@stillfail")
           |> ignore
@@ -521,10 +521,10 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
   // 发到, and at its end 搜索 (取消 while searching)
   v.box(fn(line) {
     sf::style_node(line, fn() {
-      share_label_line.then(ui::style(px=sf::room_of(look.side), pt=sf::room_of(look.label_pt), pb=sf::room_of(look.label_pb)))
+      share_label_line().then(ui::style(px=sf::room_of(look.side), pt=sf::room_of(look.label_pt), pb=sf::room_of(look.label_pb)))
     }, loc="src/sfapp/share.pion@stillfail")
     line.box(fn(w) {
-      sf::style_node(w, fn() { share_whole }, in_row=true, loc="src/sfapp/share.pion@stillfail")
+      sf::style_node(w, fn() { share_whole() }, in_row=true, loc="src/sfapp/share.pion@stillfail")
       sf::words_node(w, fn() { sh("android-misc.shareIn.to") }, fn() { share_label_words }, loc="src/sfapp/share.pion@stillfail") |> ignore
     }, loc="src/sfapp/share.pion@stillfail")
     |> ignore
@@ -545,7 +545,7 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
   }, loc="src/sfapp/share.pion@stillfail")
   |> ignore
   v.show(at_once=true, fn() { share_in.searching.get() }, fn(f) {
-    sf::style_node(f, fn() { look.inset.then(share_find_room) }, loc="src/sfapp/share.pion@stillfail")
+    sf::style_node(f, fn() { look.inset.then(share_find_room()) }, loc="src/sfapp/share.pion@stillfail")
     sf::input_node(f, share_in.find, placeholder=sh("android-misc.shareIn.find"), edited=fn(words) { share_in.query.set(words) })
     |> ignore
   }, loc="src/sfapp/share.pion@stillfail")
@@ -586,7 +586,7 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
   // (read meanwhile, its line in the rows' place till the core says them; the rows then coming to their height from
   // its, one way, the sheet going with them: never a step while it still rises)
   swap_part_node(v, fn() { value() is Option::Some(_) }, fn(w) {
-    sf::style_node(w, fn() { look.inset.then(share_wait_room) }, loc="src/sfapp/share.pion@stillfail")
+    sf::style_node(w, fn() { look.inset.then(share_wait_room()) }, loc="src/sfapp/share.pion@stillfail")
     // (what failed said; read meanwhile, a spinner alone, its words said only to a screen reader: what is shared comes
     // in a moment, nothing of it a line of words that goes again at once)
     w.pick(fn() { topic().error is Some(_) }, fn(p, failed) {
@@ -597,7 +597,7 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
       }
     }, loc="src/sfapp/share.pion@stillfail")
   }, fn(list) {
-    sf::style_node(list, fn() { share_whole }, loc="src/sfapp/share.pion@stillfail")
+    sf::style_node(list, fn() { share_whole() }, loc="src/sfapp/share.pion@stillfail")
     // (its chats by station and id once: each row reads its own, told only as that one changes)
     let by_chat = list.keyed_by(rows, fn(i) {
       share_chat_key(settings::text(Some(i), "station"), settings::text(Some(i), "id"))
@@ -646,7 +646,7 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
   })
   v.box(fn(f) { f.height(.Is(Some(look.list_pb)), loc="src/sfapp/share.pion@stillfail") |> ignore }, loc="src/sfapp/share.pion@stillfail") |> ignore
   v.show(at_once=true, fn() { share_in.error.get() != "" }, fn(e) {
-    sf::style_node(e, fn() { look.inset.then(share_error_room) }, loc="src/sfapp/share.pion@stillfail")
+    sf::style_node(e, fn() { look.inset.then(share_error_room()) }, loc="src/sfapp/share.pion@stillfail")
     sf::words_node(e, fn() { share_in.error.get() }, fn() { share_error_words }, loc="src/sfapp/share.pion@stillfail") |> ignore
   }, loc="src/sfapp/share.pion@stillfail")
 }
@@ -721,7 +721,7 @@ fn shared_words_head_node(h : view::View, source : String, head : Option[String]
   }
   h.box(fn(row) {
     sf::style_node(row, fn() {
-      share_head_row.then(ui::style(pl=sf::room_of(look.side), pr=sf::room_of(look.side), pt=sf::room_of(look.head_pt), pb=sf::room_of(look.head_pb), gap=sf::room_of(look.gap)))
+      share_head_row().then(ui::style(pl=sf::room_of(look.side), pr=sf::room_of(look.side), pt=sf::room_of(look.head_pt), pb=sf::room_of(look.head_pb), gap=sf::room_of(look.gap)))
     }, loc="src/sfapp/share.pion@stillfail")
     // (its mark on the first line of its words, whichever it is: its title's, what is shared alone's, its link's; as far
     // down as that line, as tall as it at the system's size of words, never on the middle of all its lines)
@@ -744,7 +744,7 @@ fn shared_words_head_node(h : view::View, source : String, head : Option[String]
     }, loc="src/sfapp/share.pion@stillfail")
     |> ignore
     row.box(fn(w) {
-      sf::style_node(w, fn() { share_whole.then(ui::style(gap=sf::room_of(share_wide_look.row_gap), pt=sf::room_of(look.head_words_pt))) }, in_row=true, loc="src/sfapp/share.pion@stillfail")
+      sf::style_node(w, fn() { share_whole().then(ui::style(gap=sf::room_of(share_wide_look.row_gap), pt=sf::room_of(look.head_words_pt))) }, in_row=true, loc="src/sfapp/share.pion@stillfail")
       match head {
         Some(t) =>
         job_runs_node(w, fn() { [text::span(t)] }, fn() {
@@ -754,7 +754,7 @@ fn shared_words_head_node(h : view::View, source : String, head : Option[String]
       }
       if alone {
         w.box(fn(b) {
-          sf::style_node(b, fn() { if look.wide { share_whole } else { share_alone_box } }, loc="src/sfapp/share.pion@stillfail")
+          sf::style_node(b, fn() { if look.wide { share_whole() } else { share_alone_box() } }, loc="src/sfapp/share.pion@stillfail")
           sf::words_node(b, fn() { source }, fn() { share_alone_words }, loc="src/sfapp/share.pion@stillfail") |> ignore
         }, loc="src/sfapp/share.pion@stillfail")
         |> ignore
@@ -796,7 +796,7 @@ fn shared_files_head_node(h : view::View, files : Array[SharedFile], words : Str
   if pictures.length() > 0 {
     h.box(fn(row) {
       sf::style_node(row, fn() {
-        share_tiles.then(ui::style(pl=sf::room_of(look.files_in), pr=sf::room_of(look.files_in), mt=sf::room_of(look.files_top)))
+        share_tiles().then(ui::style(pl=sf::room_of(look.files_in), pr=sf::room_of(look.files_in), mt=sf::room_of(look.files_top)))
       }, loc="src/sfapp/share.pion@stillfail")
       for f in pictures {
         row.box(fn(t) {
@@ -827,9 +827,9 @@ fn shared_files_head_node(h : view::View, files : Array[SharedFile], words : Str
     Option::None => words.trim()
   }
   h.box(fn(row) {
-    sf::style_node(row, fn() { share_files_row.then(ui::style(pl=sf::room_of(look.side), pr=sf::room_of(look.side))) }, loc="src/sfapp/share.pion@stillfail")
+    sf::style_node(row, fn() { share_files_row().then(ui::style(pl=sf::room_of(look.side), pr=sf::room_of(look.side))) }, loc="src/sfapp/share.pion@stillfail")
     row.box(fn(m) {
-      sf::style_node(m, fn() { share_files_mark }, loc="src/sfapp/share.pion@stillfail")
+      sf::style_node(m, fn() { share_files_mark() }, loc="src/sfapp/share.pion@stillfail")
       sf::icon_node(m, if pictures.length() == files.length() { "photo" } else { "file" }, share_files_icon, .By(fn() {
         sf::theme().p.muted
       }), loc="src/sfapp/share.pion@stillfail")
@@ -837,7 +837,7 @@ fn shared_files_head_node(h : view::View, files : Array[SharedFile], words : Str
     }, loc="src/sfapp/share.pion@stillfail")
     |> ignore
     row.box(fn(w) {
-      sf::style_node(w, fn() { share_whole }, in_row=true, loc="src/sfapp/share.pion@stillfail")
+      sf::style_node(w, fn() { share_whole() }, in_row=true, loc="src/sfapp/share.pion@stillfail")
       job_runs_node(w, fn() { [text::span(head)] }, fn() { job_words(sf::theme().t.title, weight=700, wrap=false, line=share_files_title_line) }, fn() {
         sf::theme().p.text
       })
@@ -884,7 +884,7 @@ fn shared_files_head_node(h : view::View, files : Array[SharedFile], words : Str
 /// A line in the rows' place (share_note's, as a node) in `v`: why there are none, or what to do first.
 fn share_note_node(v : view::View, words : () -> String, look : ShareLook) -> Unit {
   v.box(fn(b) {
-    sf::style_node(b, fn() { share_note_box.then(ui::style(px=sf::room_of(look.side))) }, loc="src/sfapp/share.pion@stillfail")
+    sf::style_node(b, fn() { share_note_box().then(ui::style(px=sf::room_of(look.side))) }, loc="src/sfapp/share.pion@stillfail")
     sf::words_node(b, words, fn() { if look.wide { share_note_wide } else { share_note_narrow } }, loc="src/sfapp/share.pion@stillfail") |> ignore
   }, loc="src/sfapp/share.pion@stillfail")
   |> ignore
@@ -910,7 +910,7 @@ fn share_row_node(b : view::View, look : ShareLook, title : () -> String, sub : 
   let enabled = fn() { share_in.opening.get() is Option::None }
   sf::action_box_node(b, title, fn(_) { if enabled() { press() } }, disabled=fn() { !enabled() }, fn(r) {
     sf::style_node(r, fn() {
-      (if look.wide { share_row_look_wide } else { share_row_look }).then(ui::style(min_h=.Fixed(look.row_h), px=sf::room_of(look.row_padx), py=sf::room_of(look.row_pady), gap=sf::room_of(look.gap)))
+      (if look.wide { share_row_look_wide() } else { share_row_look() }).then(ui::style(min_h=.Fixed(look.row_h), px=sf::room_of(look.row_padx), py=sf::room_of(look.row_pady), gap=sf::room_of(look.gap)))
     }, loc="src/sfapp/share.pion@stillfail")
     r
     .radius(.Is(look.row_corner), loc="src/sfapp/share.pion@stillfail")
@@ -933,7 +933,7 @@ fn share_row_node(b : view::View, look : ShareLook, title : () -> String, sub : 
     }, loc="src/sfapp/share.pion@stillfail")
     |> ignore
     r.box(fn(w) {
-      sf::style_node(w, fn() { share_cut.then(ui::style(gap=sf::room_of(look.row_gap))) }, in_row=true, loc="src/sfapp/share.pion@stillfail")
+      sf::style_node(w, fn() { share_cut().then(ui::style(gap=sf::room_of(look.row_gap))) }, in_row=true, loc="src/sfapp/share.pion@stillfail")
       job_runs_node(w, fn() { [text::span(title())] }, fn() { job_words(sf::theme().t.ui, wrap=false, line=look.row_line) }, fn() {
         sf::theme().p.text
       })

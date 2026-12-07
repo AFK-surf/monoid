@@ -4,6 +4,24 @@ import "host_runtime"
 import "http"
 import "station_connects"
 
+extern "C" fn hc_http_request_hdr_proxy(
+  method : Ptr,
+  url : Ptr,
+  headers_nl : Ptr,
+  body : Ptr,
+  body_len : Int,
+  timeout_ms : Int,
+  cancel_fd : Int,
+  max_bytes : Int,
+  want_hdr : Ptr,
+  proxy_mode : Int,
+  proxy : Ptr,
+  out_status : Ptr,
+  out_len : Ptr,
+  out_hdr : Ptr,
+  out_hdr_cap : Int,
+) -> Ptr
+
 extern "C" fn hc_http_request_hdr(
   method : Ptr,
   url : Ptr,
@@ -377,6 +395,82 @@ pub fn http_request_cancel(
   timeout_ms : Int,
 ) -> Result[(Int, String, String), String] {
   http_request_cancel_most(w, stop, method, url, headers, body, timeout_ms, 16 * 1024 * 1024)
+}
+
+pub enum HttpProxyMode {
+  UseProcessDefault
+  Proxy(String)
+  ExplicitDirect
+}
+
+pub fn http_request_cancel_proxy(
+  w : World,
+  stop : host_runtime::CancelToken,
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  proxy_mode : HttpProxyMode,
+) -> Result[(Int, String, String), String] {
+  let (mode_code, proxy_url) = match proxy_mode {
+    UseProcessDefault => return http_request_cancel(w, stop, method, url, headers, body, timeout_ms)
+    Proxy(u) => if u == "" { return http_request_cancel(w, stop, method, url, headers, body, timeout_ms) } else { (1, u) }
+    ExplicitDirect => (2, "")
+  }
+  if host_runtime::cancelled(stop) {
+    return Err("HTTP request cancelled")
+  }
+  let cancel_fd = host_runtime::subscribe(stop)
+  if cancel_fd < 0 {
+    return Err("HTTP request cancel subscribe failed")
+  }
+  let sb = StringBuilder()
+  for h in headers {
+    if h.0.contains("\r") || h.0.contains("\n") || h.1.contains("\r") || h.1.contains("\n") {
+      host_runtime::unsubscribe(w, stop, cancel_fd)
+      return Err("invalid HTTP header")
+    }
+    sb.write_string(h.0 + ": " + h.1 + "\n")
+  }
+  let hdrs_str = sb.to_string()
+  let st_ptr = ptr_alloc(4L)
+  let len_ptr = ptr_alloc(4L)
+  let etag_ptr = ptr_alloc(256L)
+  ptr_write_i32(st_ptr, 0L, 0)
+  ptr_write_i32(len_ptr, 0L, 0)
+  ptr_write_i32(etag_ptr, 0L, 0)
+  let body_bytes = body.to_bytes()
+  let raw = hc_http_request_hdr_proxy(
+    method.as_cstr(),
+    url.as_cstr(),
+    hdrs_str.as_cstr(),
+    body.as_cstr(),
+    body_bytes.length(),
+    timeout_ms,
+    cancel_fd,
+    16 * 1024 * 1024,
+    "etag".as_cstr(),
+    mode_code,
+    proxy_url.as_cstr(),
+    st_ptr,
+    len_ptr,
+    etag_ptr,
+    256,
+  )
+  let status = ptr_read_i32(st_ptr, 0L)
+  let rlen = ptr_read_i32(len_ptr, 0L)
+  let etag = cstr_to_string(etag_ptr)
+  ptr_free(st_ptr)
+  ptr_free(len_ptr)
+  ptr_free(etag_ptr)
+  host_runtime::unsubscribe(w, stop, cancel_fd)
+  if ptr_is_null(raw) {
+    return Err("HTTP request failed")
+  }
+  let text = if rlen > 0 { bytes_from_ptr(raw, rlen).to_string() } else { "" }
+  ptr_free(raw)
+  Ok((status, text, etag))
 }
 
 fn http_multipart_upload(

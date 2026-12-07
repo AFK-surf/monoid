@@ -186,10 +186,10 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   |> ignore
   // (one column, its parts as close as they are laid out: not the panel's own gap between them)
   v.box(fn(col) {
-    sf::style_node(col, fn() { title_row_whole }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(col, fn() { title_row_whole() }, loc="src/sfapp/sheets.pion@stillfail")
     // its name and ✎, clear of an untitled dialog's close button over its end
     col.box(fn(h) {
-      sf::style_node(h, fn() { sf::untitled_clear_node(h).then(title_row_whole) }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(h, fn() { sf::untitled_clear_node(h).then(title_row_whole()) }, loc="src/sfapp/sheets.pion@stillfail")
       info_title_node(h, src, r, fn() { settings::text(chat(), "title") }, open, fn() { sfbase::opt_number(thread(), "id") })
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
@@ -202,7 +202,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     }, fn(p, opener) {
       guard opener is Some((to, said)) else { return }
       p.box(fn(b) {
-        sf::style_node(b, fn() { info_opener }, loc="src/sfapp/sheets.pion@stillfail")
+        sf::style_node(b, fn() { info_opener() }, loc="src/sfapp/sheets.pion@stillfail")
         b.radius(.Is(info_opener_corner), loc="src/sfapp/sheets.pion@stillfail") |> ignore
         sf::rippled_node(b, fn() {
           close()
@@ -220,9 +220,9 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     col.box(fn(line) {
       sf::style_node(line, fn() {
         if sf::in_small_panel_node(line) {
-          info_facts_line.then(sf::panel_words_in_node(line)).then(ui::css("pb=S2"))
+          info_facts_line().then(sf::panel_words_in_node(line)).then(ui::css("pb=S2"))
         } else {
-          info_facts_line
+          info_facts_line()
         }
       }, loc="src/sfapp/sheets.pion@stillfail")
       let faces = fn() {
@@ -238,7 +238,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
         sf::avatar_stack_node(s, stack_faces(src, shown, fn() { 0 }), info_face, fn() { sf::theme().p.card }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
       line.box(fn(w) {
-        sf::style_node(w, fn() { info_fill }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+        sf::style_node(w, fn() { info_fill() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
         // (in as many lines as they take: words of no length known, none of them cut)
         sf::words_node(w, fn() { info_facts_said(chat(), view()) }, fn() { info_facts_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
@@ -292,10 +292,10 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
       }
       info_section_node(p, fn(k) {
         let at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-        at.v = Some(sf::quiet_row_node(k, fn() { words }, look=info_flat_row, fn(row) {
+        at.v = Some(sf::quiet_row_node(k, fn() { words }, look=info_flat_row(), fn(row) {
           sf::icon_node(row, "spawned", info_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
           row.box(fn(w) {
-            sf::style_node(w, fn() { info_fill }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+            sf::style_node(w, fn() { info_fill() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
             sf::words_node(w, fn() { words }, fn() { info_opened_title }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
           }, loc="src/sfapp/sheets.pion@stillfail")
           |> ignore
@@ -489,7 +489,7 @@ fn info_facts_said(chat : Option[codec::Json], view : Option[sfbase::ChatView]) 
 /// (`16pt` from edge) with `px=S1` (`4pt`) inside each row so icons/text align at `20pt` with the title and facts.
 fn info_section_node(parent : view::View, rows : (view::View) -> Unit) -> Unit {
   parent.box(fn(k) {
-    sf::style_node(k, fn() { title_row_whole.then(sf::panel_card_out_node(k)) }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(k, fn() { title_row_whole().then(sf::panel_card_out_node(k)) }, loc="src/sfapp/sheets.pion@stillfail")
     rows(k)
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
@@ -502,9 +502,9 @@ fn info_agent_section_node(parent : view::View, rows : (view::View) -> Unit) -> 
   parent.box(fn(k) {
     sf::style_node(k, fn() {
       if sf::in_small_panel_node(k) {
-        title_row_whole
+        title_row_whole()
       } else {
-        title_row_whole.then(ui::style(mx=sf::room_of(-sf::corner_inset)))
+        title_row_whole().then(ui::style(mx=sf::room_of(-sf::corner_inset)))
       }
     }, loc="src/sfapp/sheets.pion@stillfail")
     rows(k)
@@ -521,7 +521,7 @@ fn info_agent_section_node(parent : view::View, rows : (view::View) -> Unit) -> 
 /// `@sf.rule_line` aligned to the `20pt` content axis.
 fn info_rule_node(p : view::View, over : () -> Bool) -> Unit {
   p.show(over, fn(r) {
-    sf::style_node(r, fn() { info_rule_box }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(r, fn() { info_rule_box() }, loc="src/sfapp/sheets.pion@stillfail")
     r.box(fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
   }, loc="src/sfapp/sheets.pion@stillfail")
 }
@@ -545,7 +545,7 @@ fn info_gap_node(p : view::View, over : () -> Bool) -> Unit {
       sf::style_node(g, fn() { ui::css("w=Full py=S1_5").then(ui::style(px=sf::room_of(sf::text_in))) }, loc="src/sfapp/sheets.pion@stillfail")
       g.box(fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     } else {
-      sf::style_node(g, fn() { info_lists_gap }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(g, fn() { info_lists_gap() }, loc="src/sfapp/sheets.pion@stillfail")
     }
   }, loc="src/sfapp/sheets.pion@stillfail")
 }
@@ -555,17 +555,17 @@ fn info_gap_node(p : view::View, over : () -> Bool) -> Unit {
 /// something: under its words where the line has not the room, their words whole), its chevron, the icon and the
 /// chevron on its words' first line; pressed, `press`. Its node.
 fn info_more_row_node(k : view::View, icon : String, words : () -> String, end : () -> String, press : () -> Unit) -> view::View {
-  sf::quiet_row_node(k, words, look=info_flat_row, press=press, fn(row) {
+  sf::quiet_row_node(k, words, look=info_flat_row(), press=press, fn(row) {
     // (one line on the row's middle; more, the icon and the chevron on the first of them)
     row.box(fn(line) {
-      sf::style_node(line, fn() { info_more_line }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(line, fn() { info_more_line() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
       line.box(fn(i) {
         sf::quiet_first_line(i)
         sf::icon_node(i, icon, info_icon, .By(fn() { sf::theme().p.text }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
       |> ignore
       line.box(fn(w) {
-        sf::style_node(w, fn() { info_more_flow }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+        sf::style_node(w, fn() { info_more_flow() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
         w.wraps(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
         sf::words_node(w, words, fn() { info_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
         w.show(at_once=true, fn() { end() != "" }, fn(e) { sf::words_node(e, end, fn() { info_meta }, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
@@ -601,7 +601,7 @@ fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef,
   let url = fn() { settings::text(pull(), "url") }
   k.box(fn(b) {
     let corner = if sf::in_small_panel_node(b) { sf::small_panel_inner(sf::r_menu) } else { sf::quiet_row_corner }
-    sf::style_node(b, fn() { info_flat_row }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(b, fn() { info_flat_row() }, loc="src/sfapp/sheets.pion@stillfail")
     b
     .radius(.Is(corner), loc="src/sfapp/sheets.pion@stillfail")
     .says(.By(fn() { Some(view::said(.Link, label=title())) }), loc="src/sfapp/sheets.pion@stillfail")
@@ -619,7 +619,7 @@ fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     })
     sfpages::pull_mark_node(b, pull, info_icon, loc="src/sfapp/sheets.pion@stillfail")
     b.box(fn(w) {
-      sf::style_node(w, fn() { info_fill }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(w, fn() { info_fill() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(w, title, fn() { info_pull_title }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
@@ -640,7 +640,7 @@ fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[co
   let s = fn() { settings::field(a(), "session") }
   let small = sf::in_small_panel_node(k)
   let look = if flat {
-    info_flat_agent_row
+    info_flat_agent_row()
   } else if small {
     sf::quiet_row_style.then(ui::css("py=S2 align=AStart"))
   } else {
@@ -663,7 +663,7 @@ fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[co
       }, corner=paint::concentric(sf::quiet_row_corner, sf::corner_inset))
     }
     row.box(fn(w) {
-      sf::style_node(w, fn() { info_fill }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(w, fn() { info_fill() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(w, fn() { settings::text(s(), "agentText") }, fn() { info_agent_name }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
       let since = sfpages::agent_since_node(w, src, a)
       sf::words_node(w, fn() {
@@ -691,7 +691,7 @@ fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[co
 /// under what names it, 4 under it; nothing where it says none.
 fn allowance_node(v : view::View, quota : () -> Option[codec::Json]) -> Unit {
   v.show(fn() { sfbase::has_quota(quota()) }, fn(b) {
-    sf::style_node(b, fn() { allowance_box }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(b, fn() { allowance_box() }, loc="src/sfapp/sheets.pion@stillfail")
     sfbase::quota_chips_node(b, quota)
   }, loc="src/sfapp/sheets.pion@stillfail")
 }
@@ -719,15 +719,15 @@ fn info_title_node(h : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
   // (its rename right after its name, on the name's first line, not in the corner over the close button: the user,
   // 2026-11-03, 那个改名的图标显然不能放那)
   h.box(fn(line) {
-    sf::style_node(line, fn() { info_title_line }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(line, fn() { info_title_line() }, loc="src/sfapp/sheets.pion@stillfail")
     // (two lines at most, the last ending in an ellipsis: not a third cut off below them)
     line.box(fn(w) {
-      sf::style_node(w, fn() { info_title_words }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(w, fn() { info_title_words() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(w, title, fn() { info_title }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     line.show(at_once=true, open, fn(b) {
-      sf::style_node(b, fn() { info_rename.then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, info_rename_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(b, fn() { info_rename().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, info_rename_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
       sf::rippled_node(b, fn() { open_rename(src, r, signals::untracked(thread), signals::untracked(title), from=.Node(b)) }, ({ let v : Double = info_rename_side; v }) / 2.0, fn() { sfbase::tr("android-chat.rename.title") }, loc="src/sfapp/sheets.pion@stillfail")
       sf::icon_node(b, "edit", info_icon, .By(fn() { sf::theme().p.text }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
@@ -800,7 +800,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
   let entry = context_entry_node(v, src, r, key, s, close)
   // (one column, its parts as close as they are laid out: not the panel's own gap between them)
   v.box(fn(col) {
-    sf::style_node(col, fn() { title_row_whole }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(col, fn() { title_row_whole() }, loc="src/sfapp/sheets.pion@stillfail")
     // (its head: Row 1 clears an untitled dialog's close button; Row 2 title and Row 3 status span full width)
     agent_title_node(col, src, r, key, a)
     // (no outer card around them: its latest lines and what is wrong on the panel's ground, at its figures' words,
@@ -882,7 +882,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         sf::quiet_row_node(p, fn() { sfbase::tr("android-chat.agent.station") + " " + st.name }, fn(row) {
           sf::row_label_node(row, sfbase::tr("android-chat.agent.station"), label_w, loc="src/sfapp/sheets.pion@stillfail")
           row.box(fn(w) {
-            sf::style_node(w, fn() { agent_station_line }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+            sf::style_node(w, fn() { agent_station_line() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
             sfbase::station_mark_at_node(w, fn() { st.address }, fn() { st.emoji }, fn() { st.icon }, sfbase::StationMarkAt::Row, loc="src/sfapp/sheets.pion@stillfail")
             sf::words_node(w, fn() { st.name }, fn() { agent_row_value }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
           }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1019,7 +1019,7 @@ fn agent_row_node(p : view::View, label : String, value : () -> String, label_w 
   sf::quiet_row_node(p, label_said, look=look, press=press, fn(row) {
     sf::row_label_node(row, label, label_w, loc="src/sfapp/sheets.pion@stillfail")
     row.box(fn(w) {
-      sf::style_node(w, fn() { agent_row_body_style }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(w, fn() { agent_row_body_style() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
       match tag {
         Some(t) => tagged_words_node(w, value, fn() { agent_row_value }, t)
         Option::None => sf::words_node(w, value, fn() { agent_row_value }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
@@ -1065,11 +1065,11 @@ fn agent_row_node(p : view::View, label : String, value : () -> String, label_w 
 fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json]) -> Unit {
   let s = fn() { settings::field(a(), "session") }
   col.box(fn(head) {
-    sf::style_node(head, fn() { agent_title_head }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(head, fn() { agent_title_head() }, loc="src/sfapp/sheets.pion@stillfail")
     head.box(fn(clear_wrap) {
-      sf::style_node(clear_wrap, fn() { sf::untitled_clear_node(clear_wrap).then(title_row_whole) }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(clear_wrap, fn() { sf::untitled_clear_node(clear_wrap).then(title_row_whole()) }, loc="src/sfapp/sheets.pion@stillfail")
       clear_wrap.box(fn(row) {
-        sf::style_node(row, fn() { agent_title_row1 }, loc="src/sfapp/sheets.pion@stillfail")
+        sf::style_node(row, fn() { agent_title_row1() }, loc="src/sfapp/sheets.pion@stillfail")
         model_mark_big_node(row, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, agent_title_mark, fn() { state_of_badge(settings::text(a(), "badge")) }, around=fn() {
           let t = sf::theme()
           sf::over(t.p.bg, sf::alpha(t.p.card, 0.8))
@@ -1083,12 +1083,12 @@ fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     head.box(fn(t) {
-      sf::style_node(t, fn() { agent_title_name_box }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(t, fn() { agent_title_name_box() }, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(t, fn() { settings::text(s(), "agentText") }, fn() { agent_title_name }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     head.box(fn(st) {
-      sf::style_node(st, fn() { agent_title_status_box }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(st, fn() { agent_title_status_box() }, loc="src/sfapp/sheets.pion@stillfail")
       sfpages::agent_status_node(st, src, a)
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
@@ -1159,7 +1159,7 @@ fn swap_part_node(parent : view::View, second : () -> Bool, first : (view::View)
 fn stop_button_node(v : view::View, src : sfbase::Source, station : String, key : String) -> Unit {
   let skey = "stop/" + station + "/" + key
   v.box(fn(b) {
-    sf::style_node(b, fn() { agent_stop.then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, agent_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(b, fn() { agent_stop().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, agent_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
     sf::rippled_node(b, fn() {
       if !sfbase::doing(skey) {
         sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
@@ -1206,7 +1206,7 @@ fn stop_button_node(v : view::View, src : sfbase::Source, station : String, key 
 /// Its latest lines (agent_lines', as a node) in `v`, the core's card as `card` has it now: the things it did, then
 /// what it does now, in the ink; each on one line of 18, cut short where it runs past it (an agent's own words).
 fn agent_lines_node(v : view::View, card : () -> Option[codec::Json]) -> Unit {
-  sf::style_node(v, fn() { agent_lines }, loc="src/sfapp/sheets.pion@stillfail")
+  sf::style_node(v, fn() { agent_lines() }, loc="src/sfapp/sheets.pion@stillfail")
   // (its lines made with it, all at once: the block comes in whole as the card is read, never its room first and its
   // lines a frame after; each by its place, what it says bound: a line said anew makes nothing again)
   v.box(fn(col) {
@@ -1297,14 +1297,14 @@ fn station_agents_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
   }
   let agent_key = fn(a : codec::Json) { settings::text(settings::field(Some(a), "session"), "key") }
   v.box(fn(col) {
-    sf::style_node(col, fn() { title_row_whole }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(col, fn() { title_row_whole() }, loc="src/sfapp/sheets.pion@stillfail")
     col.pick(fn() { collections::opt_map(station(), fn(st) { (st.address, st.name, st.emoji, st.icon) }) }, fn(p, said) {
       guard said is Some((address, name, emoji, icon)) else { return }
       sf::quiet_card_node(p, fn(k) {
         sf::quiet_row_node(k, fn() { name }, fn(row) {
           sfbase::station_mark_at_node(row, fn() { address }, fn() { emoji }, fn() { icon }, sfbase::StationMarkAt::Row, loc="src/sfapp/sheets.pion@stillfail")
           row.box(fn(w) {
-            sf::style_node(w, fn() { info_fill }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+            sf::style_node(w, fn() { info_fill() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
             sf::words_node(w, fn() { name }, fn() { info_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
           }, loc="src/sfapp/sheets.pion@stillfail")
           |> ignore
@@ -1460,13 +1460,13 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
     if !told {
       // (its rows of made-up services and jobs, in their bones, what went wrong over them in red)
       p.box(fn(w) {
-        sf::style_node(w, fn() { jobs_waiting }, loc="src/sfapp/sheets.pion@stillfail")
+        sf::style_node(w, fn() { jobs_waiting() }, loc="src/sfapp/sheets.pion@stillfail")
         sf::waiting_node(w, fn(s) {
           let sample = jobs_sample()
           let rows = jobs_rows(sample, scope_)
           s.each_of(fn() { rows }, at_once=true, fn(row_at, row) {
             row_at.box(fn(b) {
-              sf::style_node(b, fn() { info_fill }, loc="src/sfapp/sheets.pion@stillfail")
+              sf::style_node(b, fn() { info_fill() }, loc="src/sfapp/sheets.pion@stillfail")
               jobs_row_node(b, src, r, row, fn() { Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("jobs", codec::Json::Array(sample))]; collections::ordered_map_from_array(pairs) }))) }, fn() { }, scope_=scope_)
             }, loc="src/sfapp/sheets.pion@stillfail")
             |> ignore
@@ -1510,7 +1510,7 @@ fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row 
   match row {
     .JobsNone =>
     b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(jobs_none) }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(jobs_none()) }, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(n, fn() { sfbase::tr("android-misc.jobs.none") }, fn() { jobs_none_title }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
       sf::words_node(n, fn() { sfbase::tr("android-misc.jobs.none.text") }, fn() { jobs_none_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1518,7 +1518,7 @@ fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row 
     .JobsHead(service) =>
     // (13, muted, 14 above it and 4 under, how many are up or alive after it)
     b.box(fn(h) {
-      sf::style_node(h, fn() { sf::panel_words_in_node(h).then(jobs_head) }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(h, fn() { sf::panel_words_in_node(h).then(jobs_head()) }, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(h, fn() {
         let (key, note) = if service {
           ("android-misc.jobs.services", settings::text(view(), "servicesNote"))
@@ -1585,7 +1585,7 @@ fn job_press(src : sfbase::Source, r : sfbase::ChatRef, j : Option[codec::Json],
 /// it is up to under it, its chevron; an over one's name stepped back to the muted grey, not faded (at 55% its words
 /// were 2.3 to 1: mbui ui/contrast.mbt). Pressed, `press`.
 fn job_row_node(k : view::View, job : () -> Option[codec::Json], press : () -> Unit) -> Unit {
-  sf::quiet_row_node(k, fn() { settings::text(job(), "name") }, look=job_row_look, press=press, fn(row) {
+  sf::quiet_row_node(k, fn() { settings::text(job(), "name") }, look=job_row_look(), press=press, fn(row) {
     // (its dot and its chevron each down the middle of its name's first line, at the system's size of words)
     row.box(fn(d) {
       sf::quiet_first_line(d)
@@ -1593,7 +1593,7 @@ fn job_row_node(k : view::View, job : () -> Option[codec::Json], press : () -> U
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     row.box(fn(w) {
-      sf::style_node(w, fn() { job_row_words }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(w, fn() { job_row_words() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(w, fn() { settings::text(job(), "name") }, fn() {
         if job_tint(settings::text(job(), "tone")) is Option::None {
           job_name_off
@@ -1903,7 +1903,7 @@ struct SubchatsSheet {
 /// and a chevron down to open it in place, up to fold it.
 fn subchats_sheet_group_head_node(b : view::View, label : () -> String, icon : String, count : () -> Int, group : SubchatsGroupOpen, on_last : () -> Bool, piece : () -> sf::CardPiece, line : () -> Bool) -> Unit {
   b.box(fn(slot) {
-    sf::style_node(slot, fn() { info_fill }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(slot, fn() { info_fill() }, loc="src/sfapp/sheets.pion@stillfail")
     slot.box(fn(gap) {
       gap.height(.By(fn() { Some(if on_last() { 0.0 } else { 10.0 }) }), loc="src/sfapp/sheets.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/sheets.pion@stillfail") |> ignore
       gap.reacts(on_last, fn(_) { gap.resizes(loc="src/sfapp/sheets.pion@stillfail") |> ignore }, at_start=false) |> ignore
@@ -1923,7 +1923,7 @@ fn subchats_sheet_group_head_node(b : view::View, label : () -> String, icon : S
         }, loc="src/sfapp/sheets.pion@stillfail")
         |> ignore
         h.box(fn(end) {
-          sf::style_node(end, fn() { subchats_fold_left }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+          sf::style_node(end, fn() { subchats_fold_left() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
           end.shrink(.Is(0.0), loc="src/sfapp/sheets.pion@stillfail") |> ignore
           sf::words_node(end, fn() { count().to_string() }, fn() { subchats_archived_count_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
           sf::icon_node(end, "", 14.0, .By(fn() { if lit() { sf::theme().p.text } else { sf::theme().p.subtle } }), name_now=fn() { if group.open.get() { "chevron-up" } else { "chevron-down" } }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1932,7 +1932,7 @@ fn subchats_sheet_group_head_node(b : view::View, label : () -> String, icon : S
         |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
       |> ignore
-      k.show(at_once=true, line, fn(l) { sf::style_node(l, fn() { subchats_head_rule }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail")
+      k.show(at_once=true, line, fn(l) { sf::style_node(l, fn() { subchats_head_rule() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail")
     }, loc="src/sfapp/sheets.pion@stillfail")
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
@@ -1949,7 +1949,7 @@ fn subchats_sheet_more_node(b : view::View, sheet : SubchatsSheet) -> Unit {
   }
   let words = fn() { sfpages::subchats_more_words(past(), (sheet.more_now)()) }
   sf::card_piece_node(b, fn() { sf::CardFoot }, fn(k) {
-    k.box(fn(l) { sf::style_node(l, fn() { subchats_more_line }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    k.box(fn(l) { sf::style_node(l, fn() { subchats_more_line() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     sf::action_box_node(k, words, fn(_) { (sheet.toggle_more)() }, expanded=sheet.more_now, fn(h) {
       sf::style_node(h, fn() { sf::quiet_row_middle.then(sf::list_row_in(.Side)) }, loc="src/sfapp/sheets.pion@stillfail")
       h.radius(.Is(sf::quiet_row_corner), loc="src/sfapp/sheets.pion@stillfail") |> ignore
@@ -1966,7 +1966,7 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
   match row {
     .SubchatsSearch =>
     b.box(fn(sw) {
-      sf::style_node(sw, fn() { subchats_sheet_search_wrap }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(sw, fn() { subchats_sheet_search_wrap() }, loc="src/sfapp/sheets.pion@stillfail")
       let field_view = sf::search_input_node(sw, sheet.search_field, fn() { sfbase::tr("web-pages.chat.subchatsSearch") }, at=.Side, edited=fn(s) { sheet.query.set(s) }, cleared=fn() { sheet.query.set("") }, escape=fn() {
         if sheet.search_field.text() != "" {
           sheet.search_field.set("")
@@ -1985,13 +1985,13 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
     |> ignore
     .SubchatsEmpty =>
     b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(jobs_none) }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(jobs_none()) }, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(n, fn() { sfbase::tr("web-pages.chat.subchatsNone") }, fn() { jobs_none_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     .SubchatsSearchEmpty =>
     b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(jobs_none) }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(jobs_none()) }, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(n, fn() {
         if (sheet.reading)() {
           sfbase::tr("web-pages.chat.subchatsSearching")
@@ -2123,7 +2123,7 @@ fn subchat_sheet_item_node(k : view::View, item : () -> Option[sfbase::OpenedCha
       Option::None => ""
     }
   }
-  sf::quiet_row_node(k, title, look=subchats_sheet_row_look, press=fn() {
+  sf::quiet_row_node(k, title, look=subchats_sheet_row_look(), press=fn() {
     match signals::untracked(item) {
       Some(o) => {
         close()
@@ -2270,14 +2270,14 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
   let running = fn() { settings::text(j(), "state") == "running" }
   // (on its panel's words' line, clear of an untitled dialog's close button)
   v.box(fn(h) {
-    sf::style_node(h, fn() { sf::panel_words_in_node(h).then(sf::untitled_clear_node(h)).then(job_head_at) }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(h, fn() { sf::panel_words_in_node(h).then(sf::untitled_clear_node(h)).then(job_head_at()) }, loc="src/sfapp/sheets.pion@stillfail")
     h.box(fn(b) {
-      sf::style_node(b, fn() { job_head_dot }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(b, fn() { job_head_dot() }, loc="src/sfapp/sheets.pion@stillfail")
       sf::state_dot_node(b, fn() { settings::text(j(), "tone") }, size=job_dot_side, breathes=true, loc="src/sfapp/sheets.pion@stillfail")
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     h.box(fn(b) {
-      sf::style_node(b, fn() { job_head_words }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(b, fn() { job_head_words() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
       job_words_node(b, fn() { settings::text(j(), "name") }, fn() { job_words(sf::theme().t.title, weight=600) }, fn() {
         sf::theme().p.text
       })
@@ -2287,7 +2287,7 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
   v.box(fn(col) {
-    sf::style_node(col, fn() { sf::panel_words_in_node(col).then(job_body_at) }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(col, fn() { sf::panel_words_in_node(col).then(job_body_at()) }, loc="src/sfapp/sheets.pion@stillfail")
     // (filling what its head leaves (job_body_at's h=Full, an old view's Fill), from none: never pushed past it by a
     // long output)
     col.height(.Is(Option::None), loc="src/sfapp/sheets.pion@stillfail").grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
@@ -2321,16 +2321,16 @@ fn job_said_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
   // (in the column of what it shows, 14 apart as that has them: none of its own)
   v.gap(.Is(job_body_gap), loc="src/sfapp/sheets.pion@stillfail") |> ignore
   v.box(fn(list) {
-    sf::style_node(list, fn() { job_notices }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(list, fn() { job_notices() }, loc="src/sfapp/sheets.pion@stillfail")
     list.show(fn() { settings::items(j(), "notices").length() == 0 }, fn(none) {
-      sf::style_node(none, fn() { job_no_notices }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(none, fn() { job_no_notices() }, loc="src/sfapp/sheets.pion@stillfail")
       job_words_node(none, fn() { sfbase::tr("android-misc.jobs.noNotices") }, fn() { job_words(sf::theme().t.meta) }, fn() {
         sf::theme().p.muted
       })
     }, loc="src/sfapp/sheets.pion@stillfail")
     list.each(fn() { collections::arr_mapi(settings::items(j(), "notices"), fn(i, n) { (i, n) }) }, fn(x) { x.0 }, fn(row, n) {
       let nv = fn() { Some(n.get().1) }
-      sf::style_node(row, fn() { job_notice }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::style_node(row, fn() { job_notice() }, loc="src/sfapp/sheets.pion@stillfail")
       row.box(fn(b) {
         b.width(.Is(Some(job_clock_w)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
         job_words_node(b, fn() { settings::text(nv(), "clock") }, fn() { job_words(sf::theme().t.meta, wrap=false) }, fn() {
@@ -2339,7 +2339,7 @@ fn job_said_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
       }, loc="src/sfapp/sheets.pion@stillfail")
       |> ignore
       row.box(fn(b) {
-        sf::style_node(b, fn() { job_notice_words }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+        sf::style_node(b, fn() { job_notice_words() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
         job_words_node(b, fn() { settings::text(nv(), "text") }, fn() { job_words(sf::theme().t.ui) }, fn() { sf::theme().p.text })
       }, loc="src/sfapp/sheets.pion@stillfail")
       |> ignore
@@ -2355,7 +2355,7 @@ fn job_said_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
     }
   }
   v.show(fn() { said() != "" }, fn(b) {
-    sf::style_node(b, fn() { job_last }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(b, fn() { job_last() }, loc="src/sfapp/sheets.pion@stillfail")
     job_words_node(b, said, fn() { job_words(sf::theme().t.caption) }, fn() { sf::theme().p.subtle })
     b.show(fn() { settings::text(last.get().value, "last") != "" }, fn(w) {
       job_runs_node(w, fn() { [text::span(settings::text(last.get().value, "last"), mono=true)] }, fn() { job_words(sf::theme().t.caption, wrap=false) }, fn() { sf::theme().p.muted })
@@ -2378,12 +2378,12 @@ fn job_output_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
     let t = sf::theme()
     Some(sfbase::job_output_of(src, params, t.p.text, t.dark))
   }, loc="src/sfapp/sheets.pion@stillfail")
-  sf::style_node(v, fn() { job_output_box.then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, job_output_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
+  sf::style_node(v, fn() { job_output_box().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, job_output_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
   // (filling what is left of its column (job_output_box's h=Full, an old view's Fill), at least its min_h, from none:
   // as tall whatever it holds, its lines scrolling in it)
   v.height(.Is(Option::None), loc="src/sfapp/sheets.pion@stillfail").grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
   v.show(fn() { lines.get() is Option::None }, fn(w) {
-    sf::style_node(w, fn() { job_output_wait }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(w, fn() { job_output_wait() }, loc="src/sfapp/sheets.pion@stillfail")
     sf::spinner_node(w, size=job_output_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore
   }, loc="src/sfapp/sheets.pion@stillfail")
   v.show(fn() { lines.get() is Some(_) }, fn(b) {
@@ -2417,7 +2417,7 @@ fn job_output_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
         }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfapp/sheets.pion@stillfail")
         let top = signals::computed(fn(_) { first() == n }, same=fn(a, b) { a == b }, loc="src/sfapp/sheets.pion@stillfail")
         sf::style_node(row, fn() {
-          if top.get() { job_output_first } else { job_output_line }
+          if top.get() { job_output_first() } else { job_output_line() }
         }, loc="src/sfapp/sheets.pion@stillfail")
         job_runs_node(row, fn() { runs.get() }, fn() { job_words(sf::theme().t.caption, line=job_code_line) }, fn() {
           sf::theme().p.text
@@ -2442,7 +2442,7 @@ fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
   let skey = "job-stop/" + r.station + "/" + id
   let busy = fn() { sfbase::doing(skey) }
   v.box(fn(b) {
-    sf::style_node(b, fn() { job_stop.then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, job_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::style_node(b, fn() { job_stop().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, job_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
     sf::rippled_node(b, fn() {
       if !signals::untracked(busy) {
         ui::haptic(.Confirm)

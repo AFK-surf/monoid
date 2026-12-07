@@ -71,7 +71,7 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
     // under it stay the spacing scale's)
     let reach = dmax(0.0, glass::slider_held_reach(thumb_h) - pad)
     let high_held = fn() { button_height() + 2.0 * reach }
-    style_node(wrap, fn() { stops_track.then(ui::style(h=.Fixed(high_held()))) }, in_row=true, loc="src/controls/stops_node.pion@ui")
+    style_node(wrap, fn() { stops_track().then(ui::style(h=.Fixed(high_held()))) }, in_row=true, loc="src/controls/stops_node.pion@ui")
     wrap.ground(.Is(0L), loc="src/controls/stops_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/stops_node.pion@ui").padding(.Is((pad, pad + reach, pad, pad + reach)), loc="src/controls/stops_node.pion@ui") |> ignore
     wrap.reacts(at_start=false, fn() { (chosen(), state.resets.get()) }, fn(k) { told(k.0) })
     let sl = glass::liquid_slider_node(wrap, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) }, fn() { said }, least=0.0, most=last, track_h=10.0, thumb_w_px=40.0, thumb_h_px=thumb_h, track_color=track_glass_ink, fill_color=fn() { alpha(theme().p.accent, 0.45) }, stops=count, thumb_label=fn(v) {

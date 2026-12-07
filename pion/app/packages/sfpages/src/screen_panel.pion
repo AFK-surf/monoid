@@ -364,8 +364,8 @@ fn screen_panel_side() -> view::Side {
 /// Three bars (signal_bars') as nodes in `parent`, as the round trip's `level` is now.
 fn signal_bars_node(parent : view::View, level : () -> String) -> Unit {
   parent.box(fn(row) {
-    sf::style_node(row, fn() { bars_row }, in_row=true, loc="src/sfpages/screen_panel.pion@stillfail")
-    for i, bar in [bar_low, bar_mid, bar_high] {
+    sf::style_node(row, fn() { bars_row() }, in_row=true, loc="src/sfpages/screen_panel.pion@stillfail")
+    for i, bar in [bar_low(), bar_mid(), bar_high()] {
       row.box(fn(b) {
         sf::style_node(b, fn() {
           let ink = level_color(level(), .Muted)
@@ -407,9 +407,9 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let copied = signals::signal(false, same=fn(a, b) { a == b })
   let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   v.box(fn(b) {
-    sf::style_node(b, fn() { net_panel_box }, loc="src/sfpages/screen_panel.pion@stillfail")
+    sf::style_node(b, fn() { net_panel_box() }, loc="src/sfpages/screen_panel.pion@stillfail")
     b.box(fn(head) {
-      sf::style_node(head, fn() { net_head_box }, loc="src/sfpages/screen_panel.pion@stillfail")
+      sf::style_node(head, fn() { net_head_box() }, loc="src/sfpages/screen_panel.pion@stillfail")
       signal_bars_node(head, fn() { screen_link_level(st(), net()) })
       sf::words_node(head, fn() {
         sf::t("web-pages.screen.stat.rttHead").replace("{rtt}", or_dash(settings::text(settings::field(net(), "rtt"), "text")))
@@ -419,15 +419,15 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     |> ignore
     let group = fn(rows : Array[(String, () -> String, () -> String)]) {
       b.box(fn(g) {
-        sf::style_node(g, fn() { net_group_box }, loc="src/sfpages/screen_panel.pion@stillfail")
+        sf::style_node(g, fn() { net_group_box() }, loc="src/sfpages/screen_panel.pion@stillfail")
         g.box(fn(col) {
-          sf::style_node(col, fn() { net_rows }, loc="src/sfpages/screen_panel.pion@stillfail")
+          sf::style_node(col, fn() { net_rows() }, loc="src/sfpages/screen_panel.pion@stillfail")
           for r in rows {
             let (name, value, level) = r
             col.box(fn(row) {
-              sf::style_node(row, fn() { net_row_box }, loc="src/sfpages/screen_panel.pion@stillfail")
+              sf::style_node(row, fn() { net_row_box() }, loc="src/sfpages/screen_panel.pion@stillfail")
               row.box(fn(n) {
-                sf::style_node(n, fn() { net_row_name }, in_row=true, loc="src/sfpages/screen_panel.pion@stillfail")
+                sf::style_node(n, fn() { net_row_name() }, in_row=true, loc="src/sfpages/screen_panel.pion@stillfail")
                 sf::words_node(n, fn() { sf::t(name) }, fn() { net_name_words }, loc="src/sfpages/screen_panel.pion@stillfail") |> ignore
               }, loc="src/sfpages/screen_panel.pion@stillfail")
               |> ignore
@@ -478,7 +478,7 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     }, plain)])
     // everything above as figures (no screen, no names), for a report; 已复制 for a moment after
     b.box(fn(at) {
-      sf::style_node(at, fn() { net_diag_place }, loc="src/sfpages/screen_panel.pion@stillfail")
+      sf::style_node(at, fn() { net_diag_place() }, loc="src/sfpages/screen_panel.pion@stillfail")
       sf::panel_button_node(at, fn() { sf::t(if copied.get() { "web-pages.screen.stat.copied" } else { "web-pages.screen.stat.copy" }) }, fn() {
         let n = signals::untracked(net)
         ui::clipboard_set(diagnosis(s, u, n, screen_os(s.src, s.station)).stringify(), label=sf::product())

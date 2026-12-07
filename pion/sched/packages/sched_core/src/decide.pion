@@ -209,11 +209,12 @@ fn Ctx::matched_rule(self : Ctx) -> Rule {
   builtin_rule(self.req.kind)
 }
 
-pub fn rule_scorers(rule : Rule, kind : String) -> Array[Scorer] {
+///| A rule's own scorers, else the workload's defaults (`default_scorers_for`).
+pub fn rule_scorers(rule : Rule, req : Request) -> Array[Scorer] {
   if rule.scorers.length() > 0 {
     rule.scorers
   } else {
-    default_scorers(kind)
+    default_scorers_for(req)
   }
 }
 
@@ -446,7 +447,7 @@ pub fn admit_action(c : Candidate) -> String {
 ///| is scored together, so locality, prepaid-first, quota pace and station load are weighed in one ranking.
 fn Ctx::place(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
   let tols = self.tolerations_for(rule)
-  let scorers = rule_scorers(rule, self.req.kind)
+  let scorers = rule_scorers(rule, self.req)
   if fair.limit {
     self.refuse("*", "", "fair-share", "FAIR_SHARE_LIMIT", self.req.requester + " is over its fair share")
     return self.result(rule.id, "reject", None, false, [], [], form::Json::Str("fair_share"), fair.trace)
@@ -483,6 +484,40 @@ fn Ctx::place(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
   self.result(rule.id, "reject", None, false, [], [], form::Json::Str(last_reason), fair.trace)
 }
 
+///| The place in `ts` of the target `id` names, by `order` (indices of `ts` sorted by id), or -1.
+fn find_target_sorted(ts : Array[Target], order : Array[Int], id : String) -> Int {
+  let mut lo = 0
+  let mut hi = order.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if str_cmp(ts[order[mid]].id, id) < 0 { lo = mid + 1 } else { hi = mid }
+  }
+  if lo < order.length() && ts[order[lo]].id == id { order[lo] } else { -1 }
+}
+
+///| Whether any of `ts` may run an account at all (`scope_blocker`).
+fn Ctx::runs_on_any(self : Ctx, a : Account, ts : Array[Target]) -> Bool {
+  let mut i = 0
+  while i < ts.length() {
+    if self.scope_blocker(ts[i], a).0 == "" {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+///| The first place in `homed` (indices of `accounts` ordered by host) whose account `host` hosts, or where it would be.
+fn first_homed(accounts : Array[Account], homed : Array[Int], host : String) -> Int {
+  let mut lo = 0
+  let mut hi = homed.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if str_cmp(accounts[homed[mid]].host, host) < 0 { lo = mid + 1 } else { hi = mid }
+  }
+  lo
+}
+
 ///| What a decision keeps of its scored pairs while it scores (bounded; the best are kept).
 pub fn Ctx::keep_most(self : Ctx) -> Int {
   if self.req.top_k > max_scored { self.req.top_k } else { max_scored }
@@ -503,12 +538,28 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
     }
     i = i + 1
   }
+  // An account that lends itself nowhere (`host_only`) is judged where its host is a live target of the branch alone,
+  // and paired with it alone: S stations of one such account each make S pairs, not S × S. Every other account is
+  // judged and paired everywhere, its own refusals feeding the reason only where a live target may run it at all.
+  let order : Array[Int] = []
+  i = 0
+  while i < ok_targets.length() {
+    order.push(i)
+    i = i + 1
+  }
+  stable_sort(order, fn(x : Int, y : Int) -> Int { str_cmp(ok_targets[x].id, ok_targets[y].id) })
   let ok_accounts : Array[Account] = []
   if ok_targets.length() > 0 {
     i = 0
     while i < self.accounts.length() {
-      if self.account_ok(self.accounts[i], tier, tols) {
-        ok_accounts.push(self.accounts[i])
+      let a = self.accounts[i]
+      let k = if host_only(a) { find_target_sorted(ok_targets, order, a.host) } else { -2 }
+      // (a host-only account whose host is not live here is passed over before anything is asked of it)
+      if k != -1 {
+        let counts = if k >= 0 { self.scope_blocker(ok_targets[k], a).0 == "" } else { self.runs_on_any(a, ok_targets) }
+        if self.account_ok(a, tier, tols, counts) {
+          ok_accounts.push(a)
+        }
       }
       i = i + 1
     }
@@ -517,19 +568,33 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
         (if self.req.runtime == "" { "the request" } else { self.req.runtime }))
     }
   }
+  // (the indices of ok_accounts lent beyond their host, and of host-only ones ordered by host, then index)
+  let lent : Array[Int] = []
+  let homed : Array[Int] = []
+  i = 0
+  while i < ok_accounts.length() {
+    if host_only(ok_accounts[i]) { homed.push(i) } else { lent.push(i) }
+    i = i + 1
+  }
+  stable_sort(homed, fn(x : Int, y : Int) -> Int { str_cmp(ok_accounts[x].host, ok_accounts[y].host) })
   let most = self.keep_most()
   let mut out : Array[Candidate] = []
   i = 0
   while i < ok_targets.length() {
-    let mut j = 0
-    while j < ok_accounts.length() {
-      if self.pair_ok(ok_targets[i], ok_accounts[j], tier, cs) {
-        out.push(self.score(ok_targets[i], Some(ok_accounts[j]), tier, scorers, tols, fair_penalty))
+    let t = ok_targets[i]
+    // (the target's own host-only accounts and every lent one, in the order the world gave them)
+    let mut h = first_homed(ok_accounts, homed, t.id)
+    let mut l = 0
+    while l < lent.length() || (h < homed.length() && ok_accounts[homed[h]].host == t.id) {
+      let own = h < homed.length() && ok_accounts[homed[h]].host == t.id && (l >= lent.length() || homed[h] < lent[l])
+      let j = if own { homed[h] } else { lent[l] }
+      if own { h = h + 1 } else { l = l + 1 }
+      if self.pair_ok(t, ok_accounts[j], tier, cs) {
+        out.push(self.score(t, Some(ok_accounts[j]), tier, scorers, tols, fair_penalty))
         if out.length() >= most * 2 {
           out = keep_best(out, most, strict)
         }
       }
-      j = j + 1
     }
     i = i + 1
   }

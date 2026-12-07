@@ -744,44 +744,37 @@ while True:
     request: "req-only-1", title: "Rig Only Chat", by: "lin@example.com",
     timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: devId,
   });
-  // P1-4: short-TTL fixed grant (60s duration starting at nowSecs-57, expiring in ~3s) to verify automatic active-tunnel cut on expiry.
-  const gShort = owner.signRig("grant", {
-    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short", chat: "CHAT/s-short",
-    request: "req-short-1", title: "Short TTL Chat", by: "lin@example.com",
-    timeout: { kind: "fixed", seconds: 60 }, at: nowSecs - 57, exp: nowSecs + 3, device: devId,
-  });
   const gAdb = owner.signRig("grant", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-adb", chat: "CHAT/s-adb",
     request: "req-adb-1", title: "ADB Chat", by: "lin@example.com",
     timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
   });
-  const gShortTask = owner.signRig("grant", {
-    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short-task", chat: "CHAT/s-short-task",
-    request: "req-short-task-1", title: "Short Task Chat", by: "lin@example.com",
-    timeout: { kind: "fixed", seconds: 60 }, at: nowSecs - 53, exp: nowSecs + 7,
-  });
-  await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
-    chains: { [owner.genesis]: owner.chain },
-    devices: {
-      "ws-rig-only": {
-        [devId]: dSigned,
-        [adbDevId]: dAdbSigned,
-        [adbNetDevId]: dAdbNetSigned,
-        [serialDevId]: dSerialSigned,
-        [airplayDevId]: dAirplaySigned,
-        [androidTvDevId]: dAndroidTvSigned,
-        [androidTvAdbDevId]: dAndroidTvAdbSigned,
+  const writeRigGrants = async (extraScoped = {}) => {
+    const tmp = join(rigDir, "rig/grants.json.tmp");
+    await writeFile(tmp, JSON.stringify({
+      chains: { [owner.genesis]: owner.chain },
+      devices: {
+        "ws-rig-only": {
+          [devId]: dSigned,
+          [adbDevId]: dAdbSigned,
+          [adbNetDevId]: dAdbNetSigned,
+          [serialDevId]: dSerialSigned,
+          [airplayDevId]: dAirplaySigned,
+          [androidTvDevId]: dAndroidTvSigned,
+          [androidTvAdbDevId]: dAndroidTvAdbSigned,
+        },
       },
-    },
-    scopedGrants: {
-      "ws-rig-only": {
-        "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 },
-        "req-short-1": { signed: gShort, usedAt: nowSecs * 1000 },
-        "req-adb-1": { signed: gAdb, usedAt: (nowSecs - 60) * 1000 },
-        "req-short-task-1": { signed: gShortTask, usedAt: nowSecs * 1000 },
+      scopedGrants: {
+        "ws-rig-only": {
+          "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 },
+          "req-adb-1": { signed: gAdb, usedAt: (nowSecs - 60) * 1000 },
+          ...extraScoped,
+        },
       },
-    },
-  }));
+    }));
+    await rename(tmp, join(rigDir, "rig/grants.json"));
+  };
+  await writeRigGrants();
 
   // Pure rig-only state: top-level workspace has `rig` object, 0 full workspaces!
   const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
@@ -892,6 +885,18 @@ while True:
     await serialStream.finish();
 
     // 1c. P1-4: Short-TTL fixed grant opens cleanly, then is AUTOMATICALLY cut on expiry while `devStream` (long grant) stays alive!
+    // Issue via atomic grants.json hot-reload right before opening so process startup and prior checks cannot consume its 3s TTL.
+    const shortNow = Math.floor(Date.now() / 1000);
+    const gShort = owner.signRig("grant", {
+      v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short", chat: "CHAT/s-short",
+      request: "req-short-1", title: "Short TTL Chat", by: "lin@example.com",
+      timeout: { kind: "fixed", seconds: 60 }, at: shortNow - 57, exp: shortNow + 3, device: devId,
+    });
+    await writeRigGrants({ "req-short-1": { signed: gShort, usedAt: shortNow * 1000 } });
+    await until(async () => {
+      const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`)).json();
+      assert.ok(doc.rigs[0]?.grants?.some((g) => g.session === "s-short"), "short-TTL grant hot-reloaded");
+    }, 5000);
     const shortStream = await httpConn.openBi();
     await shortStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: devId, session: "s-short", tcp: true }) + "\n"));
     const shortHead = await readHead(shortStream);
@@ -1032,6 +1037,18 @@ while True:
       }, 10000);
 
       // R8: Grant expiry stops in-flight task WITHOUT deleting work dir (UNGATED file.get still reads output).
+      // Issue via atomic grants.json hot-reload right before task.prepare so prior RPCs cannot consume its TTL.
+      const taskNow = Math.floor(Date.now() / 1000);
+      const gShortTask = owner.signRig("grant", {
+        v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short-task", chat: "CHAT/s-short-task",
+        request: "req-short-task-1", title: "Short Task Chat", by: "lin@example.com",
+        timeout: { kind: "fixed", seconds: 60 }, at: taskNow - 57, exp: taskNow + 3,
+      });
+      await writeRigGrants({ "req-short-task-1": { signed: gShortTask, usedAt: taskNow * 1000 } });
+      await until(async () => {
+        const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`)).json();
+        assert.ok(doc.rigs[0]?.grants?.some((g) => g.session === "s-short-task"), "short-TTL task grant hot-reloaded");
+      }, 5000);
       const prepExp = await peerRpc({ method: "task.prepare", session: "s-short-task", key: "k-exp-1", spec: { name: "exp", command: "printf KEPT-OUTPUT > kept.txt; sleep 30", small: true } });
       assert.equal(prepExp.error, undefined, `task.prepare exp failed: ${JSON.stringify(prepExp)}`);
       const startExp = await peerRpc({ method: "task.start", session: "s-short-task", key: "k-exp-1" });

@@ -334,11 +334,11 @@ fn recent_adding_node(v : view::View, add : (Array[hostapi::Picked]) -> Unit, cl
   }
   v.box(fn(row) {
     sf::style_node(row, fn() {
-      let base = recent_add_row.then(ui::style(pb=sf::room_of(attach_foot(small))))
+      let base = recent_add_row().then(ui::style(pb=sf::room_of(attach_foot(small))))
       if small { base } else { base.then(sf::panel_card_out_node(row)).then(sf::panel_card_last_node(row)) }
     }, loc="src/sfpages/recent.pion@stillfail")
     row.box(fn(b) {
-      sf::style_node(b, fn() { recent_add }, in_row=true, loc="src/sfpages/recent.pion@stillfail")
+      sf::style_node(b, fn() { recent_add() }, in_row=true, loc="src/sfpages/recent.pion@stillfail")
       b.radius(.Is(attach_block_corner(small)), loc="src/sfpages/recent.pion@stillfail") |> ignore
       sf::words_node(b, words, fn() { recent_add_words }, loc="src/sfpages/recent.pion@stillfail") |> ignore
       sf::rippled_node(b, press, attach_block_corner(small), words, loc="src/sfpages/recent.pion@stillfail")
@@ -442,7 +442,7 @@ fn recent_strip_node(v : view::View, tapped : (Int) -> Unit) -> Unit {
     sf::style_node(bleed, fn() { sf::panel_bleed_node(v) }, loc="src/sfpages/recent.pion@stillfail")
     bleed.box(fn(strip) {
       strip.scrolls(scroll, slop=ui::touch_slop(), fn(held) {
-        sf::style_node(held, fn() { recent_strip_row.then(ui::style(pl=sf::room_of(side), pr=sf::room_of(side), pt=sf::room_of(top))) }, loc="src/sfpages/recent.pion@stillfail")
+        sf::style_node(held, fn() { recent_strip_row().then(ui::style(pl=sf::room_of(side), pr=sf::room_of(side), pt=sf::room_of(top))) }, loc="src/sfpages/recent.pion@stillfail")
         let shown = recent_lazy_window(held, scroll, recent_step)
         // the camera
         recent_tile_node(held, small, fn() { sf::t("android-chat.attach.camera") }, fn() { tapped(0) }, fn(t) {
@@ -456,7 +456,7 @@ fn recent_strip_node(v : view::View, tapped : (Int) -> Unit) -> Unit {
           let words = fn() { ask().unwrap_or("") }
           recent_tile_node(s, small, words, fn() { tapped(-1) }, fn(t) {
             t.box(fn(b) {
-              sf::style_node(b, fn() { recent_ask }, loc="src/sfpages/recent.pion@stillfail")
+              sf::style_node(b, fn() { recent_ask() }, loc="src/sfpages/recent.pion@stillfail")
               sf::icon_node(b, "photo", 22.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/recent.pion@stillfail") |> ignore
               // (its lines each in the middle, as recent_ask_words says)
               sf::words_node(b, words, fn() { recent_ask_words }, loc="src/sfpages/recent.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/recent.pion@stillfail") |> ignore
@@ -477,7 +477,7 @@ fn recent_strip_node(v : view::View, tapped : (Int) -> Unit) -> Unit {
 /// what it holds in it. Pressed as a button called `label` (the strip's tiles answer nothing more of the hand: the
 /// strip glides under it), `press` done then.
 fn recent_tile_node(parent : view::View, small : Bool, label : () -> String, press : () -> Unit, body : (view::View) -> Unit, look? : ui::Style) -> Unit {
-  let look = match look { Some(v) => v, None => recent_tile_box }
+  let look = match look { Some(v) => v, None => recent_tile_box() }
 
   sf::action_box_node(parent, label, fn(_) { press() }, fn(t) {
     sf::style_node(t, fn() { look }, in_row=true, loc="src/sfpages/recent.pion@stillfail")
@@ -544,16 +544,16 @@ fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], s
       t.shadow(.Is(recent_floating_shadow), loc="src/sfpages/recent.pion@stillfail").shadow_outside(.Is(true), loc="src/sfpages/recent.pion@stillfail") |> ignore
       t.box(fn(o) {
         o.over(.Is(true), loc="src/sfpages/recent.pion@stillfail").radius(.Is(corner), loc="src/sfpages/recent.pion@stillfail") |> ignore
-        sf::style_node(o, fn() { recent_floating_edge }, loc="src/sfpages/recent.pion@stillfail")
+        sf::style_node(o, fn() { recent_floating_edge() }, loc="src/sfpages/recent.pion@stillfail")
       }, loc="src/sfpages/recent.pion@stillfail")
       |> ignore
     }
     // (over the picture: its ring, chosen its number, and a video's play mark)
     t.box(fn(m) {
       m.over(.Is(true), loc="src/sfpages/recent.pion@stillfail") |> ignore
-      sf::style_node(m, fn() { recent_marks.then(ui::style(p=sf::room_of(recent_mark_in(corner)))) }, loc="src/sfpages/recent.pion@stillfail")
+      sf::style_node(m, fn() { recent_marks().then(ui::style(p=sf::room_of(recent_mark_in(corner)))) }, loc="src/sfpages/recent.pion@stillfail")
       m.box(fn(room) {
-        sf::style_node(room, fn() { recent_ring_room }, loc="src/sfpages/recent.pion@stillfail")
+        sf::style_node(room, fn() { recent_ring_room() }, loc="src/sfpages/recent.pion@stillfail")
         sf::select_ring_node(room, fn() { sf::t("android-chat.marks.tool.select") }, n, fn() { recent_choose(signals::untracked(src)) }, side=recent_mark_side, loc="src/sfpages/recent.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/recent.pion@stillfail")
@@ -561,7 +561,7 @@ fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], s
       m.show(fn() { p.get().1 }, fn(k) { sf::play_mark_node(k, recent_mark_side, .A(.Theater, .O45), loc="src/sfpages/recent.pion@stillfail") |> ignore }, at_once=true, loc="src/sfpages/recent.pion@stillfail")
     }, loc="src/sfpages/recent.pion@stillfail")
     |> ignore
-  }, look=if floating { recent_floating_box } else { recent_tile_box })
+  }, look=if floating { recent_floating_box() } else { recent_tile_box() })
 }
 
 ///|
@@ -584,7 +584,7 @@ fn recent_floating_strip_node(v : view::View, tapped : (Int) -> Unit, off : () -
     bleed.box(fn(strip) {
       strip.scrolls(scroll, slop=ui::touch_slop(), fn(held) {
         sf::style_node(held, fn() {
-          recent_floating_row.then(ui::style(pl=sf::room_of(side + off()), pr=sf::room_of(side)))
+          recent_floating_row().then(ui::style(pl=sf::room_of(side + off()), pr=sf::room_of(side)))
         }, loc="src/sfpages/recent.pion@stillfail")
         let shown = recent_lazy_window(held, scroll, stride)
         // Reserve full tile height only while the very first gallery read is in flight
@@ -602,7 +602,7 @@ fn recent_floating_strip_node(v : view::View, tapped : (Int) -> Unit, off : () -
         held.show(fn() { recent.access.get() is .Chosen }, fn(s) {
           let words = fn() { sf::t("android-chat.attach.recent.more") }
           sf::action_box_node(s, words, fn(_) { tapped(-1) }, fn(t) {
-            sf::style_node(t, fn() { recent_more_box }, in_row=true, loc="src/sfpages/recent.pion@stillfail")
+            sf::style_node(t, fn() { recent_more_box() }, in_row=true, loc="src/sfpages/recent.pion@stillfail")
             t.radius(.Is(corner), loc="src/sfpages/recent.pion@stillfail") |> ignore
             sf::glass_capsule_node(t, radius=Some(corner), interactive=true) |> ignore
             sf::icon_node(t, "photo", attach_icon, .By(fn() { sf::theme().p.text }), loc="src/sfpages/recent.pion@stillfail") |> ignore

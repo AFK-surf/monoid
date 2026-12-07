@@ -47,6 +47,12 @@ CONTRACT_PREFIXES = (
     "client/core-ts/src/station/",
 )
 
+CONTRACT_EXACT = frozenset({
+    "station/src/agents/runtime.ts",
+    "station/src/read/runtime-view.ts",
+    "pion/station-host/host_sessions/src/runtime_compat.pion",
+})
+
 
 def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
     if force_all:
@@ -115,7 +121,7 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
         if p == ".node-version":
             out["client_core_test"] = True
             out["client_core_contract"] = True
-        elif p.startswith(CONTRACT_PREFIXES):
+        elif p.startswith(CONTRACT_PREFIXES) or p in CONTRACT_EXACT:
             out["client_core_contract"] = True
 
     return out

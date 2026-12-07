@@ -155,18 +155,22 @@ fn sim_plist(w : World, stop : host_runtime::CancelToken, file : String) -> base
 }
 
 fn sim_device_type(w : World, stop : host_runtime::CancelToken, types : Array[base_codec::Json], id : String) -> SimDeviceType {
+  sim_device_type_from(types,id,fn(file : String) -> base_codec::Json { sim_plist(w,stop,file) })
+}
+
+fn sim_device_type_from(types : Array[base_codec::Json], id : String, read_plist : (String) -> base_codec::Json) -> SimDeviceType {
   for entry in types {
     if tab_string(entry,"identifier") != id { continue }
     let name = tab_string(entry,"name")
     let bundle = tab_string(entry,"bundlePath")
     if bundle == "" || !bundle.starts_with("/") { break }
     let root = bundle+"/Contents/Resources"
-    let raw_caps = sim_plist(w,stop,root+"/capabilities.plist")
+    let raw_caps = read_plist(root+"/capabilities.plist")
     let caps = base_codec::json_get(raw_caps,"capabilities").unwrap_or(raw_caps)
     let dims = sim_part(caps,"ScreenDimensionsCapability")
     let width = sim_num(dims,"main-screen-width").to_int()
     let height = sim_num(dims,"main-screen-height").to_int()
-    let profile = sim_plist(w,stop,root+"/profile.plist")
+    let profile = read_plist(root+"/profile.plist")
     let sensor = tab_string(profile,"sensorBarImage")
     let masks : Map[String,SimMask] = Map::new()
     let panels : Array[SimMask] = []

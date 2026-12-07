@@ -734,8 +734,8 @@ pub fn rows_head_node(parent : view::View, body : (view::View) -> Unit, first? :
   parent.box(made_for=loc, fn(h) {
     style_node(h, fn() {
       match look_node(h) {
-        .Narrow => if first { rows_head_narrow_first } else { rows_head_narrow }
-        Look::Wide => if first { rows_head_wide_first } else { rows_head_wide }
+        .Narrow => if first { rows_head_narrow_first() } else { rows_head_narrow() }
+        Look::Wide => if first { rows_head_wide_first() } else { rows_head_wide() }
       }
     }, loc="src/controls/page.pion@ui")
     body(h)

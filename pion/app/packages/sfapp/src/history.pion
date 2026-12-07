@@ -137,7 +137,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       // the first to give way)
       sf::fact_row_node(b, labels[2], fn(w) {
         w.box(fn(t) {
-          sf::style_node(t, fn() { details_turns }, in_row=true, loc="src/sfapp/history.pion@stillfail")
+          sf::style_node(t, fn() { details_turns() }, in_row=true, loc="src/sfapp/history.pion@stillfail")
           t.fits(.Is(true), loc="src/sfapp/history.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/history.pion@stillfail") |> ignore
           sf::words_node(t, fn() { settings::text(card(), "work") }, fn() { details_turns_words }, loc="src/sfapp/history.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfapp/history.pion@stillfail")
@@ -165,7 +165,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
           let one = fn() { collections::arr_get(usage(), k) }
           // (the row in its slot: as tall as a fact's at least, by what it holds)
           x.box(fn(f) {
-            sf::style_node(f, fn() { details_figure }, loc="src/sfapp/history.pion@stillfail")
+            sf::style_node(f, fn() { details_figure() }, loc="src/sfapp/history.pion@stillfail")
             sf::words_node(f, fn() { settings::text(one(), "label") }, fn() { details_figure_label }, loc="src/sfapp/history.pion@stillfail")
             .width(.By(fn() { Some(label_w(f)) }), loc="src/sfapp/history.pion@stillfail")
             .shrink(.Is(0.0), loc="src/sfapp/history.pion@stillfail")

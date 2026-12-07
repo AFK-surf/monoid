@@ -207,7 +207,7 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
   let tall = match tall { Some(x) => x, None => 0.98 }
   let hugs = match hugs { Some(x) => x, None => true }
   let grows = match grows { Some(x) => x, None => false }
-  let foot_style = match foot_style { Some(x) => x, None => att_foot }
+  let foot_style = match foot_style { Some(x) => x, None => att_foot() }
   let gone = match gone { Some(x) => x, None => fn() { } }
 
   attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
@@ -224,7 +224,7 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
   sf::panel_nodes(title, fn(v, close) { attention_rows_node(v, src, w, railed, closes(close)) }, from=from, w=width, side=side, along=along, offset=offset, tall=tall, hugs=hugs, hugs_wide=true, grows=grows, foot=fn(v, close) {
     // (across the foot's row, its words at its start as the old foot's were)
     v.box(fn(b) {
-      sf::style_node(b, fn() { att_sheet }, in_row=true, loc="src/sfdesk/attention.pion@stillfail")
+      sf::style_node(b, fn() { att_sheet() }, in_row=true, loc="src/sfdesk/attention.pion@stillfail")
       attention_foot_node(b, src, w, closes(close), style=foot_style)
     }, loc="src/sfdesk/attention.pion@stillfail")
     |> ignore
@@ -433,7 +433,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
   v.pick(at_once=true, fn() { keys.get().length() == 0 }, fn(slot, empty) {
     if empty {
       slot.box(fn(b) {
-        sf::style_node(b, fn() { att_empty }, loc="src/sfdesk/attention.pion@stillfail")
+        sf::style_node(b, fn() { att_empty() }, loc="src/sfdesk/attention.pion@stillfail")
         sf::words_node(b, fn() { sf::t("web-main.attention.empty") }, fn() { att_empty_words }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
       }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
@@ -546,7 +546,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
   let tips = sf::panel_tips_of(row)
   sf::action_box_node(row, title, fn(_) { go() }, fn(r) {
     sf::style_node(r, fn() {
-      let base = if sf::lit_in_node(r) { att_item_on } else { att_item }
+      let base = if sf::lit_in_node(r) { att_item_on() } else { att_item() }
       match top_gap() {
         Some(sp) => base.then(ui::style(mt=sp))
         Option::None => base
@@ -555,9 +555,9 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     // (its first line: the dot, the title and 忽略, their middles on one line; the line under it from the title's edge,
     // never the dot centred on both: the user, 2026-11-14)
     r.box(fn(head) {
-      sf::style_node(head, fn() { att_head }, loc="src/sfdesk/attention.pion@stillfail")
+      sf::style_node(head, fn() { att_head() }, loc="src/sfdesk/attention.pion@stillfail")
       head.box(fn(m) {
-        sf::style_node(m, fn() { att_mark }, loc="src/sfdesk/attention.pion@stillfail")
+        sf::style_node(m, fn() { att_mark() }, loc="src/sfdesk/attention.pion@stillfail")
         m.box(fn(dot) {
           let look = fn() -> (ui::Color, String) {
             match settings::text(v(), "kind") {
@@ -568,7 +568,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
           }
           sf::style_node(dot, fn() {
             let (ground, _) = look()
-            att_dot.then(ui::style(bg=ground))
+            att_dot().then(ui::style(bg=ground))
           }, loc="src/sfdesk/attention.pion@stillfail")
           dot.says(.By(fn() { Some(view::said(.Image, label=sf::t(look().1))) }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
         }, loc="src/sfdesk/attention.pion@stillfail")
@@ -588,7 +588,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
             Option::None => ()
           }
         }, fn(x) {
-          sf::style_node(x, fn() { if sf::lit_node(x) { att_dismiss_on } else { att_dismiss } }, loc="src/sfdesk/attention.pion@stillfail")
+          sf::style_node(x, fn() { if sf::lit_node(x) { att_dismiss_on() } else { att_dismiss() } }, loc="src/sfdesk/attention.pion@stillfail")
           sf::words_node(x, fn() { sf::t("web-main.attention.dismiss") }, fn() {
             if sf::lit_node(x) {
               att_dismiss_on_words
@@ -619,7 +619,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
 /// 待处理's foot in node `v`: 全部已读 while it lists unread, 通知设置, small words, quiet, in ink
 /// under the hand; following what it lists as that changes.
 fn attention_foot_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit, style? : ui::Style) -> Unit {
-  let style = match style { Some(x) => x, None => att_foot }
+  let style = match style { Some(x) => x, None => att_foot() }
 
   v.box(fn(f) {
     sf::style_node(f, fn() { style }, loc="src/sfdesk/attention.pion@stillfail")

@@ -38,9 +38,9 @@ fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
 fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> Unit {
   let open = fn() { opened.get(m().ts).unwrap_or(false) }
   v.box(fn(across) {
-    sf::style_node(across, fn() { notice_across }, loc="src/sfpages/message_notice_node.pion@stillfail")
+    sf::style_node(across, fn() { notice_across() }, loc="src/sfpages/message_notice_node.pion@stillfail")
     across.box(fn(beside) {
-      sf::style_node(beside, fn() { notice_with_action }, loc="src/sfpages/message_notice_node.pion@stillfail")
+      sf::style_node(beside, fn() { notice_with_action() }, loc="src/sfpages/message_notice_node.pion@stillfail")
       beside.fits(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
       notice_pill_node(beside, src, here, m, open, opened, copied, across)
     }, loc="src/sfpages/message_notice_node.pion@stillfail")
@@ -220,18 +220,18 @@ fn notice_words_node(v : view::View, here : MessageNodeHere, m : () -> sfbase::M
       // (where the line has not the room for both, what it ran on left out and what it runs on now led by 换成:
       // View::fits, View::drops; set directly on the pick's structure_box `v` so the pill's closed `fits` row
       // sees the nested `fits` row directly and never counts the `drops(-1)` lead in its wide intrinsic width)
-      sf::style_node(v, fn() { notice_sides }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
+      sf::style_node(v, fn() { notice_sides() }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
       v.fits(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/message_notice_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
       let sides = fn() { m().notice_sides.unwrap_or(no_sides) }
       let st = fn() { style(false) }
       v.box(fn(lead) {
-        sf::style_node(lead, fn() { notice_sides_part }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
+        sf::style_node(lead, fn() { notice_sides_part() }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
         lead.drops(.Is(-1), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
         sf::words_node(lead, fn() { sides().to }, st, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/message_notice_node.pion@stillfail")
       |> ignore
       v.box(fn(was) {
-        sf::style_node(was, fn() { notice_sides_part }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
+        sf::style_node(was, fn() { notice_sides_part() }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
         was.drops(.Is(1), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
         notice_side_node(was, fn() { (sides().was_maker, sides().was_runtime) }, fn() { sides().was }, st, cuts=false)
         sf::words_node(was, fn() { "→" }, st, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
@@ -399,7 +399,7 @@ fn notice_copy_node(v : view::View, m : () -> sfbase::Message, ink : () -> ui::C
     copied.put(now.ts, at)
     said_from(at)
   }, fn(b) {
-    sf::style_node(b, fn() { notice_copy_room }, loc="src/sfpages/message_notice_node.pion@stillfail")
+    sf::style_node(b, fn() { notice_copy_room() }, loc="src/sfpages/message_notice_node.pion@stillfail")
     let look = fn() { if ink() == .Danger { notice_act_failed } else { notice_act } }
     b.box(fn(w) {
       w

@@ -547,7 +547,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
   // the field, its count at its end
   v.box(fn(fb) {
     // (where the library stands a field over a panel's rows: a pick's search's line in a small panel, a sheet's words')
-    sf::style_node(fb, fn() { outline_field_at.then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/outline.pion@stillfail")
+    sf::style_node(fb, fn() { outline_field_at().then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/outline.pion@stillfail")
     let f = sf::input_node(fb, at.field, placeholder=sf::t("web-main.outline.placeholder"), small=true, leaves=[ui::key_code_down, ui::key_code_up], submitted=fn(_) { go_key(at.lit.untracked()) }, edited=typed, end=fn(e) {
       sf::words_node(e, fn() { outline_count(at, searching()) }, fn() { outline_count_words }, loc="src/sfpages/outline.pion@stillfail") |> ignore
     })

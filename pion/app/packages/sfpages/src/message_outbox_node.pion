@@ -98,7 +98,7 @@ fn outbox_uploads_node(v : view::View, here : MessageNodeHere, out : () -> Optio
     }
   }
   v.show(fn() { ups().length() > 0 }, fn(s) {
-    sf::style_node(s, fn() { outbox_uploads }, loc="src/sfpages/message_outbox_node.pion@stillfail")
+    sf::style_node(s, fn() { outbox_uploads() }, loc="src/sfpages/message_outbox_node.pion@stillfail")
     let keys = fn() { collections::arr_mapi(ups(), fn(i, u) { i.to_string() + "\u{1}" + u.0 }) }
     s.each(keys, fn(k) { k }, fn(slot, k) {
       // (read through its key, never kept: its place among them)
@@ -152,9 +152,9 @@ fn outbox_unsent_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     }
   }
   v.box(fn(row) {
-    sf::style_node(row, fn() { unsent_row }, loc="src/sfpages/message_outbox_node.pion@stillfail")
+    sf::style_node(row, fn() { unsent_row() }, loc="src/sfpages/message_outbox_node.pion@stillfail")
     row.box(fn(note) {
-      sf::style_node(note, fn() { unsent_note }, loc="src/sfpages/message_outbox_node.pion@stillfail")
+      sf::style_node(note, fn() { unsent_note() }, loc="src/sfpages/message_outbox_node.pion@stillfail")
       sf::icon_node(note, "info", unsent_icon, .By(fn() { sf::theme().p.red }), loc="src/sfpages/message_outbox_node.pion@stillfail") |> ignore
       sf::words_node(note, fn() {
         let now = o()
@@ -232,7 +232,7 @@ fn outbox_node_call(v : view::View, src : sfbase::Source, here : MessageNodeHere
 fn unsent_button_node(v : view::View, tips : sf::TipLayer, icon : String, label : String, enabled : () -> Bool, busy : () -> Bool, failed : () -> Option[String], press : () -> Unit) -> Unit {
   sf::action_box_node(v, fn() { label }, disabled=fn() { !enabled() }, fn(_) { if signals::untracked(enabled) { press() } }, fn(b) {
     let hot = fn() { enabled() && sf::hovered_node(b) }
-    sf::style_node(b, fn() { if hot() { unsent_button_hot } else { unsent_button_box } }, loc="src/sfpages/message_outbox_node.pion@stillfail")
+    sf::style_node(b, fn() { if hot() { unsent_button_hot() } else { unsent_button_box() } }, loc="src/sfpages/message_outbox_node.pion@stillfail")
     // (unsent_button_off's 55%: a style's opacity is a node's alpha)
     b.alpha(.By(fn() { if enabled() { 1.0 } else { unsent_off_alpha } }), loc="src/sfpages/message_outbox_node.pion@stillfail") |> ignore
     b.pick(fn() {

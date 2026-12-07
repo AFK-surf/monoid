@@ -525,7 +525,7 @@ fn jobs_toggle() -> Unit {
 /// makes it concentric with them, @sf.pick_reach)
 fn info_tools(last : Bool) -> ui::Style {
   // (beside the system's tabs, a phone's room: the groups nearer, the user 2026-11-01, 收紧内容)
-  let base = if sf::native_on() { info_tools_near } else { info_tools_base }
+  let base = if sf::native_on() { info_tools_near() } else { info_tools_base() }
   if last {
     base.then(ui::style(mb=sf::room_of(-sf::menu_row_reach(sf::theme().rows.pick))))
   } else {
@@ -541,7 +541,7 @@ fn info_tools(last : Bool) -> ui::Style {
 
 ///|
 fn info_tool() -> ui::Style {
-  info_tool_base.then(sf::pick_high()).then(sf::pick_reach())
+  info_tool_base().then(sf::pick_high()).then(sf::pick_reach())
 }
 
 ///|

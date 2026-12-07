@@ -299,7 +299,7 @@ fn go_body(v : view::View, src : sfbase::Source, ws : String, here : sfbase::Dri
   // window's keymap's where the field has the keys (combobox_bindings), the field's caret left where it is; Enter goes)
   sf::combo_node(v, fn() { sf::t("web-pages.files.goTo") }, fn() { collections::arr_map(rows(), fn(x) { x.0 }) }, go.at, fn(at, picked) { enter_now(at, picked) }, fn(c) {
     c.box(fn(b) {
-      sf::style_node(b, fn() { go_field_box }, loc="src/sfpages/files_go_node.pion@stillfail")
+      sf::style_node(b, fn() { go_field_box() }, loc="src/sfpages/files_go_node.pion@stillfail")
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(b, go.field)
       let f = ui::field(b, go.field, placeholder=sf::t("web-pages.files.goToPlaceholder"), font_size=go_font, line=go_line, max_lines=1, enter_sends=true, leaves=[ui::key_code_down, ui::key_code_up, ui::key_tab], colors_by=fn() {
@@ -315,7 +315,7 @@ fn go_body(v : view::View, src : sfbase::Source, ws : String, here : sfbase::Dri
     }, loc="src/sfpages/files_go_node.pion@stillfail")
     |> ignore
     c.show(fn() { resolved() is Some(_) && named() is Some(_) }, fn(w) {
-      sf::style_node(w, fn() { go_where_box }, loc="src/sfpages/files_go_node.pion@stillfail")
+      sf::style_node(w, fn() { go_where_box() }, loc="src/sfpages/files_go_node.pion@stillfail")
       sf::words_node(w, fn() {
         match (resolved(), named()) {
           (Some(r), Some(n)) => n.name + " › " + r.abs
@@ -325,18 +325,18 @@ fn go_body(v : view::View, src : sfbase::Source, ws : String, here : sfbase::Dri
       |> ignore
     }, loc="src/sfpages/files_go_node.pion@stillfail")
   }, fn(label) { label }, fn(row, label, on) {
-    sf::style_node(row, fn() { if on() { go_row_on } else { go_row } }, loc="src/sfpages/files_go_node.pion@stillfail")
+    sf::style_node(row, fn() { if on() { go_row_on() } else { go_row() } }, loc="src/sfpages/files_go_node.pion@stillfail")
     sf::icon_node(row, "folder", go_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/files_go_node.pion@stillfail") |> ignore
     // (as wide as the row leaves it: go_row_words' w=grow)
     sf::words_node(row, fn() { label }, fn() { go_row_words }, loc="src/sfpages/files_go_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/files_go_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/files_go_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/files_go_node.pion@stillfail")
     |> ignore
     row.show(on, at_once=true, fn(k) {
-      sf::style_node(k, fn() { go_key_box }, in_row=true, loc="src/sfpages/files_go_node.pion@stillfail")
+      sf::style_node(k, fn() { go_key_box() }, in_row=true, loc="src/sfpages/files_go_node.pion@stillfail")
       sf::words_node(k, fn() { "Tab" }, fn() { go_key }, loc="src/sfpages/files_go_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/files_go_node.pion@stillfail")
-  }, list=fn(list) { sf::style_node(list, fn() { go_list }, loc="src/sfpages/files_go_node.pion@stillfail") }, foot=fn(c) {
+  }, list=fn(list) { sf::style_node(list, fn() { go_list() }, loc="src/sfpages/files_go_node.pion@stillfail") }, foot=fn(c) {
     c.box(fn(k) {
-      sf::style_node(k, fn() { go_keys_box }, loc="src/sfpages/files_go_node.pion@stillfail")
+      sf::style_node(k, fn() { go_keys_box() }, loc="src/sfpages/files_go_node.pion@stillfail")
       sf::words_node(k, fn() { sf::t("web-pages.files.goToKeys") }, fn() { go_keys }, loc="src/sfpages/files_go_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/files_go_node.pion@stillfail")
     |> ignore
@@ -418,7 +418,7 @@ fn station_switch_node(parent : view::View, src : sfbase::Source, ws : String, a
     switching.set(sf::last_presented())
   }, fn(b) {
     sf::menu_drag_button(b, count=fn() { drive_stations(src, ws).0.unwrap_or([]).length() }, search=true) |> ignore
-    sf::style_node(b, fn() { switch_button }, in_row=true, loc="src/sfpages/files_go_node.pion@stillfail")
+    sf::style_node(b, fn() { switch_button() }, in_row=true, loc="src/sfpages/files_go_node.pion@stillfail")
     sf::hover_ground_node(b)
     b.shrink(.Is(1.0), loc="src/sfpages/files_go_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/files_go_node.pion@stillfail") |> ignore
     station_mark_of_node(b, st, .Chip)

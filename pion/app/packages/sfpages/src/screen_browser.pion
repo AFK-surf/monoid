@@ -215,7 +215,7 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
     }
   }
   m.box(fn(row) {
-    sf::style_node(row, fn() { browser_tabs_row }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
+    sf::style_node(row, fn() { browser_tabs_row() }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
     row.grow(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
     sf::tab_bar_node(row, fn() { sf::t(if browser_shown(s) { "web-pages.screen.tabs" } else { "web-pages.screen.windows" }) }, fn() { collections::arr_map(tabs().0, fn(t) { t.key }) }, fn() {
       let all = tabs().0
@@ -264,9 +264,9 @@ fn view_narrow(v : view::View, _u : ScreenUi) -> Bool {
 fn browser_bar_node(b : view::View, pg : ScreenPage) -> Unit {
   browser_seen(pg.s)
   b.box(fn(bar) {
-    sf::style_node(bar, fn() { browser_bar_box }, loc="src/sfpages/screen_browser.pion@stillfail")
+    sf::style_node(bar, fn() { browser_bar_box() }, loc="src/sfpages/screen_browser.pion@stillfail")
     bar.box(fn(row) {
-      sf::style_node(row, fn() { browser_tools_row }, loc="src/sfpages/screen_browser.pion@stillfail")
+      sf::style_node(row, fn() { browser_tools_row() }, loc="src/sfpages/screen_browser.pion@stillfail")
       let narrow = fn() { view_narrow(row, pg.u) }
       // (控制中心 offers → and ⟳ where it is narrow: center_node)
       row.reacts(narrow, fn(n) { pg.u.narrow_bar = n })
@@ -362,7 +362,7 @@ fn tabs_button_node(k : view::View, pg : ScreenPage, side? : Double) -> Unit {
     })
   }
   let b = sf::action_box_node(k, fn() { label() + " \{count()}" }, open, fn(b) {
-    sf::style_node(b, fn() { browser_count_box }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
+    sf::style_node(b, fn() { browser_count_box() }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
     // (in a bar of tools, as big as they are: what is pressed side by side is one height; in a pane's own bar, its keys')
     let side = match side {
       Some(d) => Some(d)
@@ -373,7 +373,7 @@ fn tabs_button_node(k : view::View, pg : ScreenPage, side? : Double) -> Unit {
     }
     sf::hover_ground_node(b)
     b.box(fn(sq) {
-      sf::style_node(sq, fn() { browser_count_square }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
+      sf::style_node(sq, fn() { browser_count_square() }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
       sq.shapes(.By(fn() { browser_count_square_shapes(sf::theme().p.text, sf::radii.sm) }), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
       sf::mark_words_node(sq, fn() { "\{count()}" }, fn() { browser_count_words }, loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
     }, loc="src/sfpages/screen_browser.pion@stillfail")

@@ -24,7 +24,7 @@ pub fn agent_mark_node(parent : view::View, maker : () -> String, runtime : () -
   let ground = match ground { Some(v) => v, None => fn() { sf::theme().p.bg } }
 
   parent.box(fn(t) {
-    sf::style_node(t, fn() { agent_tile.then(ui::style(w=.Fixed(side), h=.Fixed(side), radius=sf::agent_mark_corner(side))) }, in_row=true, loc="src/sfpages/agent_mark.pion@stillfail")
+    sf::style_node(t, fn() { agent_tile().then(ui::style(w=.Fixed(side), h=.Fixed(side), radius=sf::agent_mark_corner(side))) }, in_row=true, loc="src/sfpages/agent_mark.pion@stillfail")
     t.shrink(.Is(0.0), loc="src/sfpages/agent_mark.pion@stillfail") |> ignore
     t.pick(fn() { (maker(), runtime()) }, fn(m, k) {
       sf::maker_mark_node(m, k.0, k.1, dmath::round_half_up((side * agent_logo_of)), loc="src/sfpages/agent_mark.pion@stillfail") |> ignore

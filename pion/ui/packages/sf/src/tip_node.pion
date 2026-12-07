@@ -490,7 +490,7 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
     if !keys.is_empty() {
       // (its words, then its keys' caps, on its words' first line however many lines they break into: the words as
       // far from the caps' top and foot as their line is shorter than the caps)
-      style_node(w, fn() { tip_key_line }, loc="src/controls/tip_node.mbt:542:7-542:43@ui")
+      style_node(w, fn() { tip_key_line() }, loc="src/controls/tip_node.mbt:542:7-542:43@ui")
       w.box(fn(l) {
         l
         .margin(.Is((0.0, tip_cap_over, 0.0, tip_cap_over)), loc="src/controls/tip_node.mbt:544:9-545:60@ui")
@@ -502,7 +502,7 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
       }, loc="src/controls/tip_node.mbt:543:7-551:9@ui")
       |> ignore
       w.box(fn(q) {
-        style_node(q, fn() { tip_caps_node }, loc="src/controls/tip_node.mbt:554:9-554:46@ui")
+        style_node(q, fn() { tip_caps_node() }, loc="src/controls/tip_node.mbt:554:9-554:46@ui")
         for cap in keys {
           tip_cap_node(q, cap, loc="src/controls/tip_node.mbt:556:11-556:31@ui")
         }
@@ -540,7 +540,7 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
 
 fn tip_cap_node(parent : view::View, cap : String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(k) {
-    style_node(k, fn() { tip_cap_node_look }, loc="src/controls/tip_node.mbt:592:5-592:46@ui")
+    style_node(k, fn() { tip_cap_node_look() }, loc="src/controls/tip_node.mbt:592:5-592:46@ui")
     let side = fn() { node_sp(k, ui::tree_theme().text_size(.Meta).1) + 2.0 * tip_cap_over }
     k
     .height(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-595:39@ui")

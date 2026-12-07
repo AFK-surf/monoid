@@ -17,6 +17,11 @@ on:
       - "cloud/src/push.ts"
       - "cloud/src/directory/types.ts"
       - "station/src/api/oldest.ts"
+      - "station/src/api/runtime-compat.ts"
+      - "station/src/api/routes/events.ts"
+      - "station/src/read/runtime-view.ts"
+      - "station/src/agents/runtime.ts"
+      - "pion/station-host/host_sessions/src/runtime_compat.pion"
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
@@ -1103,6 +1108,7 @@ jobs:
             --include-file agent_work_wbtest_test.pion \
             --include-file viz_wbtest_test.pion \
             --include-file style_ref_wbtest_test.pion \
+            --include-file reader_layout_wbtest_test.pion \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-craft (1/1): $(( $(date +%s) - T0 ))s"
 
@@ -1145,7 +1151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        shard: ["1/3", "2/3", "3/3"]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -1268,6 +1274,7 @@ jobs:
             --include-file preview_tree_wbtest_test.pion \
             --include-file panel_node_wbtest_test.pion \
             --include-file row_swipe_refused_wbtest_test.pion \
+            --include-file reader_layout_wbtest_test.pion \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-motion (60+120fps, ${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
 
@@ -3518,8 +3525,14 @@ jobs:
             client/hermes-host
             cloud/src
             station/src/api
+            station/src/agents/runtime.ts
+            station/src/read/runtime-view.ts
+            station/src/ops
             station/src/mesh/serve.ts
+            pion/station-host/host_sessions/src/runtime_compat.pion
             client/core-ts/src/station
+            client/core-ts/src/shapes
+            client/i18n
             scripts
 
       - uses: ./.github/actions/node

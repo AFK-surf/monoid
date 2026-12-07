@@ -490,7 +490,7 @@ pub fn side_width(pane : Double) -> Double {
 /// Its bar (sideBar): 45 high, the tabs from 8 in, the panel's switch at its right 12 in (at the window's top right
 /// corner, following it where the bar's buttons do: @sf.window_end_in).
 pub fn side_bar() -> ui::Style {
-  side_bar_look.then(ui::style(pr=sf::room_of(sf::window_end_in(side_bar_end))))
+  side_bar_look().then(ui::style(pr=sf::room_of(sf::window_end_in(side_bar_end))))
 }
 
 ///|

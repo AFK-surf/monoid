@@ -323,6 +323,8 @@ export const RigMeshLive = Layer.effectDiscard(
       // What it tells the stations (rig/module.ts), and nothing it asks of them.
       const call = peerCall(endpoint, cloud);
       peers.attach(call);
+      // (off the mesh once this run ends, until keptRunning's next one attaches its own)
+      yield* Effect.addFinalizer(() => Effect.sync(() => peers.detach(call)));
       // Keep <data>/rescue/trust.json synced even on pure rigs (rig: true, allowedPeers: []) so stale snapshots never admit peers.
       yield* Effect.acquireRelease(
         Effect.sync(() => {

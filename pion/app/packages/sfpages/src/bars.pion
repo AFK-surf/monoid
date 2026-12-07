@@ -103,7 +103,7 @@ fn bar_places_sections_node(host : view::View, core : settings::Core, flat : () 
           })
           |> ignore
           let at = fn() { collections::arr_search(signals::untracked(flat), key).unwrap_or(0) }
-          sf::style_node(slot, fn() { bar_row }, loc="src/sfpages/bars.pion@stillfail")
+          sf::style_node(slot, fn() { bar_row() }, loc="src/sfpages/bars.pion@stillfail")
           slot.radius(.Is(bar_slot_corner), loc="src/sfpages/bars.pion@stillfail") |> ignore
           slot.alpha(.By(fn() { if held_key() == Some(key) { 0.0 } else { 1.0 } }), loc="src/sfpages/bars.pion@stillfail") |> ignore
           sf::list_row_face_node(slot, fn(m) { bar_place_mark_node(m, key) }, fn() { bar_place_name(key) }, make=fn(face) {
@@ -213,7 +213,7 @@ fn bar_places_sections_node(host : view::View, core : settings::Core, flat : () 
   host.show(fn() { held.get() is Some(_) }, fn(o) {
     o.over(.Is(true), loc="src/sfpages/bars.pion@stillfail") |> ignore
     o.pick(fn() { held_key().unwrap_or("") }, fn(slot, key) {
-      sf::style_node(slot, fn() { bar_row_held }, loc="src/sfpages/bars.pion@stillfail")
+      sf::style_node(slot, fn() { bar_row_held() }, loc="src/sfpages/bars.pion@stillfail")
       let raised = sf::held_raised
       slot.radius(.Is(bar_slot_corner), loc="src/sfpages/bars.pion@stillfail").shadow(.Is((raised.sigma, raised.dy, raised.color)), loc="src/sfpages/bars.pion@stillfail") |> ignore
       slot
@@ -247,7 +247,7 @@ fn bar_place_mark_node(m : view::View, place : String) -> Unit {
 /// The "−" that takes place `key` out of its bar, in `m`, `press` as it is pressed.
 fn bar_remove_node(m : view::View, key : String, press : () -> Unit) -> Unit {
   sf::action_box_node(m, fn() { sf::t("android-misc.bar.remove", args=[("name", bar_place_name(key))]) }, fn(_) { press() }, fn(minus) {
-    sf::style_node(minus, fn() { bar_remove }, loc="src/sfpages/bars.pion@stillfail")
+    sf::style_node(minus, fn() { bar_remove() }, loc="src/sfpages/bars.pion@stillfail")
     sf::icon_node(minus, "minus", bar_remove_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/bars.pion@stillfail") |> ignore
   }, loc="src/sfpages/bars.pion@stillfail")
   |> ignore
@@ -257,7 +257,7 @@ fn bar_remove_node(m : view::View, key : String, press : () -> Unit) -> Unit {
 /// The "−"'s look alone (bar_remove_node's), in `m`: on the row held, drawn where the finger has it.
 fn bar_remove_look_node(m : view::View) -> Unit {
   m.box(fn(minus) {
-    sf::style_node(minus, fn() { bar_remove }, loc="src/sfpages/bars.pion@stillfail")
+    sf::style_node(minus, fn() { bar_remove() }, loc="src/sfpages/bars.pion@stillfail")
     sf::icon_node(minus, "minus", bar_remove_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/bars.pion@stillfail") |> ignore
   }, loc="src/sfpages/bars.pion@stillfail")
   |> ignore

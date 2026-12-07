@@ -138,7 +138,7 @@ pub fn address_field_node(parent : view::View, field : ui::Field, url : () -> St
       Option::None if anywhere => {
         cap.cursor(ibeam, loc="src/controls/address_bar_node.pion@ui") |> ignore
         cap.box(fn(w) {
-          style_node(w, fn() { bar_field_words }, in_row=true, loc="src/controls/address_bar_node.pion@ui")
+          style_node(w, fn() { bar_field_words() }, in_row=true, loc="src/controls/address_bar_node.pion@ui")
           anywhere_in(w)
           made(w)
         }, loc="src/controls/address_bar_node.pion@ui")
@@ -173,7 +173,7 @@ pub fn address_bar_node(parent : view::View, field : ui::Field, url : () -> Stri
   let framed = match framed { Some(v) => v, None => false }
 
   parent.box(made_for=loc, fn(row) {
-    style_node(row, fn() { address_row.then(ui::style(gap=keys_gap(size=theme().bars.key))) }, in_row=true, loc="src/controls/address_bar_node.pion@ui")
+    style_node(row, fn() { address_row().then(ui::style(gap=keys_gap(size=theme().bars.key))) }, in_row=true, loc="src/controls/address_bar_node.pion@ui")
     match start {
       Some(f) => f(row)
       Option::None => ()

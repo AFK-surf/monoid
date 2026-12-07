@@ -1194,7 +1194,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         let current = outline_current(seqs, seq, at_end)
         open_outline(src, r, th, current, from=.Node(press), side=.Left, along=.Middle, stint=signals::untracked(stint))
       }, fn(press) {
-        sf::style_node(press, fn() { chat_rail_press }, loc="src/sfpages/chat_jump_node.pion@stillfail")
+        sf::style_node(press, fn() { chat_rail_press() }, loc="src/sfpages/chat_jump_node.pion@stillfail")
         // (what of the rail the pointer is on: a day's gap or a tick, asked of the press once, chat_rail_piece_at)
         let pointed_piece = fn() -> Int {
           if press.pointed_in() {
@@ -1299,14 +1299,14 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
           // (a day's gap over the first of a day after another, a dot in its middle saying a day starts there)
           if t.untracked().day {
             row.box(fn(g) {
-              sf::style_node(g, fn() { rail_day_gap }, loc="src/sfpages/chat_jump_node.pion@stillfail")
+              sf::style_node(g, fn() { rail_day_gap() }, loc="src/sfpages/chat_jump_node.pion@stillfail")
               g.height(.Is(Some(tick_day_gap.px())), loc="src/sfpages/chat_jump_node.pion@stillfail") |> ignore
-              g.box(fn(dot) { sf::style_node(dot, fn() { rail_day_dot }, loc="src/sfpages/chat_jump_node.pion@stillfail") }, loc="src/sfpages/chat_jump_node.pion@stillfail") |> ignore
+              g.box(fn(dot) { sf::style_node(dot, fn() { rail_day_dot() }, loc="src/sfpages/chat_jump_node.pion@stillfail") }, loc="src/sfpages/chat_jump_node.pion@stillfail") |> ignore
             }, loc="src/sfpages/chat_jump_node.pion@stillfail")
             |> ignore
           }
           row.box(fn(room) {
-            sf::style_node(room, fn() { tick_room }, loc="src/sfpages/chat_jump_node.pion@stillfail")
+            sf::style_node(room, fn() { tick_room() }, loc="src/sfpages/chat_jump_node.pion@stillfail")
             room.box(fn(line) {
               line
               .width(.By(fn() {

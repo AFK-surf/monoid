@@ -356,7 +356,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
   }, loc="src/sfpages/about.pion@stillfail")
   // (why an update asked here failed, under it: as under its page's software)
   g.show(fn() { software_failed.get(cur_address()) is Option::Some(_) }, fn(foot) {
-    sf::style_node(foot, fn() { sw_foot }, loc="src/sfpages/about.pion@stillfail")
+    sf::style_node(foot, fn() { sw_foot() }, loc="src/sfpages/about.pion@stillfail")
     sf::words_node(foot, fn() { software_failed.get(cur_address()).unwrap_or("") }, fn() { sw_failed_line }, loc="src/sfpages/about.pion@stillfail") |> ignore
   }, loc="src/sfpages/about.pion@stillfail")
 }

@@ -143,7 +143,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         // Alongside the system's bars (where there is no rail), keep the update key in the band.
         b.box(fn(band) {
           sf::style_node(band, fn() { update_band(at=band_at()) }, loc="src/sfdesk/settings_frame.pion@stillfail")
-          band.box(fn(full) { sf::style_node(full, fn() { side_full }, in_row=true, loc="src/sfdesk/settings_frame.pion@stillfail") }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+          band.box(fn(full) { sf::style_node(full, fn() { side_full() }, in_row=true, loc="src/sfdesk/settings_frame.pion@stillfail") }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
           sf::update_key_node(band, tips, update_key_side, update_key_mark, fn() { update_said().0 }, fn() { update_said().1 }, fn() { update_said().2 }, fn() {
             match sfbase::update_now() {
               .Coming(_, part) => Some(part)
@@ -157,15 +157,15 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         let tape = list_at is sf::ListAt::Tape
         sf::style_node(b, fn() {
           if tape {
-            band_new_tape(at=band_at()).then(settings_back_band)
+            band_new_tape(at=band_at()).then(settings_back_band())
           } else {
-            sf::side_list().then(settings_back_band)
+            sf::side_list().then(settings_back_band())
           }
         }, loc="src/sfdesk/settings_frame.pion@stillfail")
         if tape {
           // (trailing clearance keeps the back row off the floating tape panel's 42pt top-right corner)
           b.box(fn(full) {
-            sf::style_node(full, fn() { side_full }, in_row=true, loc="src/sfdesk/settings_frame.pion@stillfail")
+            sf::style_node(full, fn() { side_full() }, in_row=true, loc="src/sfdesk/settings_frame.pion@stillfail")
             full.box(fn(kept) {
               kept.margin(.Is((0.0, 0.0, update_key_side, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
               settings_back_node(kept, true, list_at)
@@ -188,7 +188,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     let found : signals::Ref[() -> Array[sfpages::SettingsRow]] = signals::ref_new(fn() { [] })
     // Without the back row, keep the field below the sidebar's upper corners.
     q.box(fn(k) {
-      sf::style_node(k, fn() { sf::side_list().then(if sf::native_on() { settings_search_native_band } else { settings_search_band }) }, loc="src/sfdesk/settings_frame.pion@stillfail")
+      sf::style_node(k, fn() { sf::side_list().then(if sf::native_on() { settings_search_native_band() } else { settings_search_band() }) }, loc="src/sfdesk/settings_frame.pion@stillfail")
       sfpages::settings_search_node(k, at=list_at, page=false, results=fn() { (found.v)() }, choose=fn(r) { sfpages::settings_search_chose(r, open) }, steps=true)
     }, loc="src/sfdesk/settings_frame.pion@stillfail")
     |> ignore
@@ -240,7 +240,7 @@ fn settings_back_node(parent : view::View, band : Bool, at : sf::ListAt) -> Unit
     sf::band_row_node(parent, fn() { false }, label, back, at, body, loc="src/sfdesk/settings_frame.pion@stillfail")
   } else {
     sf::action_box_node(parent, label, fn(_) { back() }, fn(r) {
-      sf::style_node(r, fn() { sf::side_row_at(at).then(settings_back_row).then(sf::row_least_h()) }, loc="src/sfdesk/settings_frame.pion@stillfail")
+      sf::style_node(r, fn() { sf::side_row_at(at).then(settings_back_row()).then(sf::row_least_h()) }, loc="src/sfdesk/settings_frame.pion@stillfail")
       sf::nav_ground_node(r, fn() { false })
       body(r)
     }, loc="src/sfdesk/settings_frame.pion@stillfail")

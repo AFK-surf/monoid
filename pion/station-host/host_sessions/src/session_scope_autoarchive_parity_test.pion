@@ -113,6 +113,7 @@ test "parity(session-list-scope): 40 vs 400 O(1) vm_steps invariance, incomplete
       Err(readops_core::ReadError::Refused(code, msg)) => panic("refused " + code.to_string() + ": " + msg)
       Err(readops_core::ReadError::Sql(e)) => panic("sql: " + e.message)
       Err(readops_core::ReadError::App(msg)) => panic("app: " + msg)
+      Err(readops_core::ReadError::RefusedCoded(code, msg, _)) => panic("refused " + code.to_string() + ": " + msg)
     }
     db.set_query_observer(None)
     debug_assert(res.length() == 2 && field(res[0], "key") == "session-1" && field(res[1], "key") == "session-0", "2 mine sessions ordered newest first")
