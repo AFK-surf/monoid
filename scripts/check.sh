@@ -602,8 +602,9 @@ if part ts; then
     step "pion station: no wave names, no production test hooks" node scripts/pion-station-hygiene.mjs $hygiene_base
   fi
   # The retired MoonBit compat package and transpiler names stay gone from every Pion workspace, not only those whose
-  # own workflow runs pion/app/scripts/check-hygiene.sh (a pion/wasm_vm change once brought them back unseen).
-  if touches '^pion/'; then
+  # own workflow runs pion/app/scripts/check-hygiene.sh (a pion/wasm_vm change once brought them back unseen). Git
+  # quotes a non-ASCII path (core.quotePath), so the path may start with `"`.
+  if touches '^"?pion/'; then
     step "pion: no mbt_compat or mbt2pion names anywhere under pion/" sh pion/app/scripts/check-hygiene.sh --retired
   fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
