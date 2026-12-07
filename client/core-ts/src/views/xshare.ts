@@ -56,6 +56,12 @@ function owedHeld(inner: Inner, station: string): Record<string, string[]> {
   return isObject(o) ? (o as Record<string, string[]>) : {};
 }
 
+/// Which sharing of a chat was asked last, by `<station>\t<session>`: an earlier one's answer leaves what is owed to
+/// the later one (it asked to share it with more, maybe), never pruned by what the station said to the earlier.
+function seqOf(inner: Inner, station: string): { n: number; last: Map<string, number> } {
+  return inner.workspaces.ofStation(station).part("xshareSeq", () => ({ n: 0, last: new Map<string, number>() }));
+}
+
 /// Whether workspace `ws` is still to be told to trust the station of the chat kept by `key`.
 function owes(inner: Inner, station: string, key: string, ws: string): boolean {
   return arr(owedHeld(inner, station)[key]).includes(ws);
@@ -181,6 +187,9 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
     // station shares it with that was not told yet: a sharing asked again finishes what one before left). Written down
     // before its station is asked: it may take it and its answer never come.
     const tell = targets.filter((t) => (!before.to.some((w) => w.workspace === t.workspace) || owes(inner, station, key, t.workspace)) && t.stations.length > 0);
+    const seqs = seqOf(inner, station);
+    const mySeq = ++seqs.n;
+    seqs.last.set(key, mySeq);
     const done = yield* Effect.result(
       Effect.gen(function* () {
         // (the conversation shared, so a station refuses where the session's key would give another: 409)
@@ -210,8 +219,8 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
           if (isObject(now)) inner.stations.putThread(station, { ...now, xshare: get(answer, "xshare") ?? null });
         }
         // (its station answered: what it no longer shares it with, as it says, is owed nothing; an answer that says
-        // nothing of it leaves what is owed as it was)
-        if (isObject(answer) && "xshare" in answer) {
+        // nothing of it, or one to a sharing asked again since, leaves what is owed as it was)
+        if (isObject(answer) && "xshare" in answer && seqs.last.get(key) === mySeq) {
           const shared = new Set(arr(get(get(answer, "xshare"), "to")).map((w) => str(get(w, "workspace"))));
           owe(inner, station, key, arr(owedHeld(inner, station)[key]).filter((w: string) => shared.has(w)));
         }

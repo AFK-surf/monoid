@@ -491,6 +491,63 @@ test("a_share_whose_owed_workspaces_cannot_be_written_down_asks_its_station_noth
   core.close();
 });
 
+test("a_share_whose_owed_workspaces_cannot_begin_to_be_written_asks_its_station_nothing", async () => {
+  const { host, core, wire } = await setUp();
+  const bodies = shareAnswers(host);
+  const { SqlError } = await import("../src/host.ts");
+  // (no write can begin: the disk full)
+  const restore: (() => void)[] = [];
+  for (const sql of host.sqls.values()) {
+    const exec = sql.exec.bind(sql);
+    sql.exec = (query: string) => {
+      if (query === "BEGIN IMMEDIATE") throw new SqlError("database or disk is full", "full");
+      return exec(query);
+    };
+    restore.push(() => (sql.exec = exec));
+  }
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  call(core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await host.settle();
+  for (const r of restore) r();
+  const reply = answerOf(host, values, 1);
+  assert.deepEqual({ sourcePuts: bodies.length, targetPuts: wire.asked.length, storageError: reply?.error?.code }, { sourcePuts: 0, targetPuts: 0, storageError: "storage" });
+  core.close();
+});
+
+test("overlapping_shares_leave_owed_what_the_later_asked", async () => {
+  const { host, core, wire } = await setUp();
+  try {
+    const bodies = shareAnswers(host);
+    wire.down.add("wc/c1").add("wc/c2");
+    const values = new Map<number, unknown>();
+    const ui = core.connect();
+    const params = { station: "ws/st", session: "k1", thread: 7, write: false };
+    const first = host.hold("/sessions/k1/xshare");
+    call(core, ui, 501, "chat.xshare", { ...params, to: ["wa"] });
+    await host.settle();
+    const second = host.hold("/sessions/k1/xshare");
+    call(core, ui, 502, "chat.xshare", { ...params, to: ["wa", "wc"] });
+    await host.settle();
+    assert.equal(bodies.length, 2);
+    const key = "ws/st\tk1";
+    assert.deepEqual(core.inner.data.record("xshareOwed", "ws"), { owed: { [key]: ["wa", "wc"] } });
+    first();
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 501));
+    second();
+    await host.settle();
+    assert.equal(answerOf(host, values, 502).error?.code, "unreached");
+    wire.down.clear();
+    call(core, ui, 503, "chat.xshare", { ...params, to: ["wa", "wc"] });
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 503));
+    assert.equal(wire.asked.filter((req) => req.station.startsWith("wc/")).length, 3, "2 failures then 1 successful registration");
+  } finally {
+    core.close();
+  }
+});
+
 test("a_row_offers_in_its_menu_what_its_page_does_sharing_it_and_a_picture_of_it", async () => {
   // The viewer (a@x.com) as a member, its starter, an admin, a read-only member: a row's mayShare and mayPublish as its
   // page's xshare.may and publish.may (its whole row's, `chatRow`, as its menu reads it; the list's rows say none).

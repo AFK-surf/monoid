@@ -31,18 +31,22 @@ pub struct XshareAsked {
   pub seq : Int
 }
 
-/// A chat's sharing asked here and not answered yet, by `<station>\t<session>`.
+/// A chat's sharing asked here and not answered yet, by `<station>\t<session>`; and which asking of it was the last
+/// (`last_seq`: an earlier one's answer leaves what is owed to the later one, never pruned by what the station said to
+/// the earlier).
 pub struct XshareAsking {
   asked : Map[String, XshareAsked]
+  last_seq : Map[String, Int]
   mut seq : Int
 }
 
 pub fn XshareAsking::new() -> XshareAsking {
-  XshareAsking::{ asked: Map::new(), seq: 0 }
+  XshareAsking::{ asked: Map::new(), last_seq: Map::new(), seq: 0 }
 }
 
 pub fn XshareAsking::clear(self : XshareAsking) -> Unit {
   self.asked.clear()
+  self.last_seq.clear()
 }
 
 /// What was asked of a workspace's chats, let go with the workspace (`workspace.ts` `part`).
@@ -51,6 +55,12 @@ pub fn XshareAsking::drop_workspace(self : XshareAsking, ws : String) -> Unit {
   for i in 0..<keys.length() {
     if keys[i].starts_with(ws + "/") {
       self.asked.remove(keys[i])
+    }
+  }
+  let lasts = self.last_seq.keys()
+  for i in 0..<lasts.length() {
+    if lasts[i].starts_with(ws + "/") {
+      self.last_seq.remove(lasts[i])
     }
   }
 }
@@ -747,6 +757,7 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
   }
   self.xshare.seq += 1
   let seq = self.xshare.seq
+  self.xshare.last_seq.set(key, seq)
   self.xshare.asked.set(key, XshareAsked::{ to, write: a.write, seq })
   self.xshare_told(station, thread)
   let done = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
@@ -809,9 +820,9 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
       ("stationName", base_codec::json_str(self.station_display_name(station))),
     ])
     // (its station answered: what it no longer shares it with, as it says, is owed nothing; an answer that says
-    // nothing of it leaves what is owed as it was)
+    // nothing of it, or one to a sharing asked again since, leaves what is owed as it was)
     match base_codec::json_get(answer, "xshare") {
-      Some(x) if self.account_epoch == epoch => {
+      Some(x) if self.account_epoch == epoch && self.xshare.last_seq.get(key) == Some(seq) => {
         let shared : Array[String] = []
         match base_codec::json_get(x, "to") {
           Some(base_codec::Json::Arr(ws)) => {

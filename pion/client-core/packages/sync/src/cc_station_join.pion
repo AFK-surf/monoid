@@ -203,13 +203,13 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
             // (taken into that lock where this device may sign it in; else that workspace's owner confirms it by its code)
             if lock_head.is_some() && !tasks {
               self.join_take_in(ws, sub, sid, fn() -> Unit {
-                match signed_in() {
+                match stands() {
                   Some(e) => fail(e)
-                  None => self.joined(id, src, st, home, ws, said, epoch, src_epoch)
+                  None => self.joined(id, src, st, home, ws, said, epoch, src_epoch, stands)
                 }
               })
             } else {
-              self.joined(id, src, st, home, ws, said, epoch, src_epoch)
+              self.joined(id, src, st, home, ws, said, epoch, src_epoch, stands)
             }
           }
         }
@@ -295,11 +295,14 @@ fn ClientCore::join_take_in(self : ClientCore, ws : String, sub : String, sid : 
 
 /// What a station that joined says of its workspaces kept (by `src`, the account that reaches its home workspace), the
 /// workspaces read again and its memberships read anew; answered `{joined}`.
-fn ClientCore::joined(self : ClientCore, id : Int64, src : ClientCore, st : String, home : String, ws : String, said : base_codec::Json, epoch : Int64, src_epoch : Int64) -> Unit {
-  // (the account that reaches the station signed out meanwhile: nothing written of it)
-  if self.account_epoch != epoch || src.account_epoch != src_epoch {
-    self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
-    return
+fn ClientCore::joined(self : ClientCore, id : Int64, src : ClientCore, st : String, home : String, ws : String, said : base_codec::Json, epoch : Int64, src_epoch : Int64, stands : () -> Option[protocol::CoreError]) -> Unit {
+  // (either side signed out, confirmed again or its permissions changed meanwhile: nothing written of it)
+  match stands() {
+    Some(e) => {
+      self.reply_later(protocol::CoreEvent::Err(id, e))
+      return
+    }
+    None => ()
   }
   let held = base_codec::json_obj([
     ("workspaces", base_codec::json_arr(present::cj_arr(said, "workspaces"))),

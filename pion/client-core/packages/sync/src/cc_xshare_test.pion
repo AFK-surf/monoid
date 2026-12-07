@@ -844,3 +844,51 @@ test "chat.xshare: the other account's workspace confirmed again while it is tol
   let _ = rt.run_ready()
   xs_must(err_code(xs_answer_of(a, 1)) == ClientCore::pending_confirm_err().code, "confirmed again: " + base_codec::json_stringify(xs_answer_of(a, 1).unwrap_or(base_codec::json_null())))
 }
+
+test "chat.xshare: an earlier sharing's answer leaves owed what a sharing asked after it is still to tell" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let xs_c = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
+  let core = xs_account(rt, st, OPS_WS + "/st1", "u-alice", "lin@example.com", [
+    (OPS_WS, "Core", "owner", "[{\"id\":\"st1\",\"name\":\"Maple\"}]"),
+    (XS_B, "Beta", "member", "[{\"id\":\"sb2\",\"name\":\"Elm\"}]"),
+    (xs_c, "Gamma", "member", "[{\"id\":\"sc1\",\"name\":\"Oak\"}]"),
+  ])
+  let sb2 = XsStation::new()
+  let sc1 = XsStation::new()
+  core.attach_station_transport(XS_B + "/sb2", sb2.transport(), workspace=XS_B)
+  core.attach_station_transport(xs_c + "/sc1", sc1.transport(), workspace=xs_c)
+  xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+  let ask = fn(id : Int, to : String) -> Unit {
+    let _ = xs_call(core, id, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[" + to + "]}")
+    let _ = rt.run_ready()
+  }
+  let shared = fn(to : String) -> String { "{\"xshare\":{\"to\":[" + to + "],\"write\":false}}" }
+  let b = "{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\"}"
+  let c = "{\"workspace\":\"" + xs_c + "\",\"name\":\"Gamma\"}"
+  ask(1, "\"" + XS_B + "\"")
+  ask(2, "\"" + XS_B + "\",\"" + xs_c + "\"")
+  // the first answered as the station had it then: Gamma, asked after it, still owed
+  st.answer("PUT", "/sessions/s-1/xshare", 200, shared(b))
+  let _ = rt.run_ready()
+  sb2.answer("PUT", "/xshare/hosts", 200, "{}")
+  let _ = rt.run_ready()
+  xs_must(ok_value(xs_answer_of(core, 1)).is_some(), "the first answered")
+  let owed = fn() -> String {
+    match store::get_workspace_pref(core.db, OPS_WS, "xshareOwed") {
+      sql::SqlResult::Ok(Some(t)) => t
+      _ => "none"
+    }
+  }
+  xs_must(owed().contains(xs_c), "Gamma still owed: " + owed())
+  // the second: Gamma not reached, still owed for a sharing asked again
+  st.answer("PUT", "/sessions/s-1/xshare", 200, shared(b + "," + c))
+  let _ = rt.run_ready()
+  while sb2.body_of("PUT", "/xshare/hosts").is_some() {
+    sb2.answer("PUT", "/xshare/hosts", 200, "{}")
+    let _ = rt.run_ready()
+  }
+  sc1.fail("PUT", "/xshare/hosts", "offline")
+  let _ = rt.run_ready()
+  xs_must(err_code(xs_answer_of(core, 2)) == "unreached" && owed().contains(xs_c), "Gamma owed: " + owed())
+}
