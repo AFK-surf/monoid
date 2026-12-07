@@ -124,6 +124,11 @@ test "connect plugin (6): an external user's chat is shown and let call only its
   for n in PLUGIN_EXTERNAL_TOOLS {
     pcx_ck(catalog.contains(n) && !mcp_tool_hidden_for_session(false, n, external=true), n + ": its own threads' tool")
   }
+  // (what Claude Code is let call in such a chat is the same list, as it names the station's tools)
+  pcx_ck(station_drivers::NO_LOCAL_TOOLS_ALLOWED.length() == PLUGIN_EXTERNAL_TOOLS.length(), "one list for the door and the runtime")
+  for i, n in PLUGIN_EXTERNAL_TOOLS {
+    pcx_ck(station_drivers::NO_LOCAL_TOOLS_ALLOWED[i] == "mcp__stillfail__" + n, n + ": allowed to the runtime under its MCP name")
+  }
 }
 
 // A socket the test holds: opened as the station's are checked (`ws_target`), what the plugin sends kept.
