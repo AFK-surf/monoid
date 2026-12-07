@@ -116,7 +116,7 @@ fn SchedSync::held_rows(self : SchedSync, rows : Array[base_codec::Json], now_ms
       if h.station == id {
         cpus = cpus + h.cpus
         mem = mem + h.mem_gib
-        held.push((h.base_busy,h.cpus))
+        if h.cpus > 0.0 { held.push((h.base_busy,h.cpus)) }
       }
     }
     // (what the station's word has counted since: taken off what is held, never below none; memory held no more

@@ -337,7 +337,8 @@ fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::
 // What the plane is told (`PlaneInbox::set_host_account_summary`): each of this station's workspaces' summary, the
 // turns under way here where config.json's `scheduling` caps the station's sessions (`maxSessions`: said only
 // then, so a station with no cap tells nobody of every turn), and each workspace's turns where its policy holds people
-// to a fair share (`fairShare`). None where config.json or a workspace's policy cannot be read: what was said stands.
+// to a fair share (`fairShare`). None where config.json, a workspace's policy or its turns' chats cannot be read: what
+// was said stands.
 fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Option[String] {
   let cfg = match failover_disk_json(w_opt,owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let home = failover_home_ws(w_opt,owner.data)
@@ -347,15 +348,20 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
   let summaries : Array[(String,base_codec::Json)] = []
   let fair : Array[String] = []
   for ws in workspaces {
-    let policies = match sched_said_account_policies(db,ws) { Ok(p) => p; Err(_) => return None }
+    let kept = match sched_route_kept(db,ws) { Ok(k) => k; Err(_) => return None }
+    let policies = match kept { Some(k) => k.said; None => [] }
     summaries.push((ws,account_summary_of(summary_accounts(usable_in(usable,cfg,owner.data,home,ws),policies,here,egress,now_ms))))
-    if sched_fair_counted(db,ws) { fair.push(ws) }
+    match kept { Some(k) if k.fair => fair.push(ws); _ => () }
   }
   let fields : Array[(String,base_codec::Json)] = [("summaries",base_codec::json_obj(summaries))]
   match prop(host_upkeep::station_scheduling_of(cfg),"maxSessions") { Num(_,_) => fields.push(("activeSessions",base_codec::json_int(owner.active.length()))); _ => () }
   // (the turns here of each workspace whose policy holds people to a fair share, and whose they are, by key alone:
   // scheduling_fair_share.pion; none for another, so its stations are told of no turn that changes nothing)
-  match fair_share_summary(db,owner.active.keys(),home.unwrap_or(""),fair) { Some(f) => fields.push(("fairShare",f)); None => () }
+  match fair_share_summary(db,owner.active.keys(),home.unwrap_or(""),fair) {
+    Ok(Some(f)) => fields.push(("fairShare",f))
+    Ok(None) => ()
+    Err(_) => return None
+  }
   Some(base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 

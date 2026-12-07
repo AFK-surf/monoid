@@ -97,11 +97,6 @@ fn sched_said_account_policies(db : sql_db::Db, ws : String) -> Result[Array[sch
   match sched_route_kept(db,ws)? { Some(k) => Ok(k.said); None => Ok([]) }
 }
 
-// Whether workspace `ws`'s policy (in force or shadowed) holds a requester to less than all of its work.
-fn sched_fair_counted(db : sql_db::Db, ws : String) -> Bool {
-  match sched_route_kept(db,ws) { Ok(Some(k)) => k.fair; _ => false }
-}
-
 // Whether a profile of config.json's sets anything a policy judges an account by: an egress group, a taint, a label or
 // a share selector; or is another station's login lent here, which the policy judges by what its lender said of it.
 fn sched_account_marked(entry : base_codec::Json) -> Bool {
