@@ -498,3 +498,98 @@ test "chat_opened_memo_sql_failure_resets_draw_opened_cache_id" {
   com_must(draw.opened_cache_id == id_a, "row_a cache hit restores draw.opened_cache_id")
   com_must(draw.opened.contains("ws/a\u{1}sub-0") && !draw.opened.contains("ws/a\u{1}sub-1"), "draw.opened synced cleanly to row_a targets")
 }
+
+test "chat_opened_memo_incremental_patch_queries_only_dirty_subchat_with_zero_moved_or_workspace_sql" {
+  let (_, sim, core, _, _) = com_setup()
+  let st = "ws/a"
+  let now = 1_790_000_000_000L
+  let draw = DrawReads::new()
+  let opened : Array[base_codec::Json] = []
+  for i in 0..<60 {
+    opened.push(base_codec::json_obj([
+      ("station", base_codec::json_str("a")),
+      ("session", base_codec::json_str("sub-" + i.to_string())),
+      ("title", base_codec::json_str("子会话 " + i.to_string())),
+      ("led", base_codec::json_bool(true)),
+    ]))
+  }
+  let parent = com_parent_row(opened, 1, "m1", now)
+
+  let first = core.chat_opened(st, parent, "zh", draw=Some(draw))
+  com_must(first.length() == 60, "initial opened length == 60")
+  let untouched_active = match com_opened_find(first, "sub-1") {
+    Some(x) => x
+    None => panic("sub-1 missing")
+  }
+  let untouched_archived = match com_opened_find(first, "sub-20") {
+    Some(x) => x
+    None => panic("sub-20 missing")
+  }
+
+  // Update only sub-2 (starts idle at rank 3 -> becomes running at rank 2, plus updated title) in a tracked burst.
+  let updated_sub2 = base_codec::json_obj([
+    ("id", base_codec::json_str("sub-2")),
+    ("session", base_codec::json_str("sub-2")),
+    ("thread", base_codec::json_int(102)),
+    ("title", base_codec::json_str("运行中的子会话 2")),
+    ("lastActiveAt", base_codec::json_int64(now + 5_000L)),
+    ("mine", base_codec::json_bool(true)),
+    ("agents", base_codec::json_arr([com_agent("sub-2", true)])),
+  ])
+  let _ = core.events.apply_snapshot(base_codec::json_arr([updated_sub2]))
+
+  // Verify `opened_chats_committed` marked ONLY the 1 touched sub-chat dirty (not all 60).
+  let mut checked_dirty = false
+  for okey in core.opened_kept.entries.keys() {
+    match core.opened_kept.entries.get(okey) {
+      Some(entry) => {
+        checked_dirty = true
+        com_must(entry.dirty_targets.length() == 1 && entry.dirty_targets.contains("ws/a\u{1}sub-2"),
+          "expected exactly 1 dirty target ws/a\\x01sub-2, got " + entry.dirty_targets.length().to_string())
+      }
+      None => ()
+    }
+  }
+  com_must(checked_dirty, "expected warmed entry in opened_kept")
+
+  let moved_before = com_count_sql(sim, "FROM moved")
+  let ws_before = com_count_sql(sim, "FROM workspace")
+  let named_before = com_count_sql(sim, store::sql_chat_named_many())
+
+  let after = core.chat_opened(st, parent, "zh", draw=Some(draw))
+  com_must(after.length() == 60, "patched opened length == 60")
+  // Both sub-2 (idx 2) and sub-0 (idx 0) are rank 2; descending idx puts sub-2 first.
+  com_must(j_str(after[0], "session") == "sub-2", "running sub-2 promoted to rank 2 head: " + j_str(after[0], "session"))
+  com_must(j_str(after[0], "title") == "运行中的子会话 2", "patched sub-2 title updated")
+  com_must(j_str(after[0], "mark") == "run", "patched sub-2 mark == run")
+  com_must(j_str(after[1], "session") == "sub-0", "running sub-0 follows sub-2 in rank 2: " + j_str(after[1], "session"))
+  com_must(com_count_sql(sim, "FROM moved") == moved_before, "incremental patch must run 0 moved SQL queries")
+  com_must(com_count_sql(sim, "FROM workspace") == ws_before, "incremental patch must run 0 workspace SQL queries")
+  com_must(com_count_sql(sim, store::sql_chat_named_many()) == named_before + 1, "incremental patch runs exactly 1 targeted chat_named_many query")
+  match com_opened_find(after, "sub-1") {
+    Some(x) => com_must(physical_equal(x, untouched_active), "untouched active item preserves exact Json ref")
+    None => panic("sub-1 missing after patch")
+  }
+  match com_opened_find(after, "sub-20") {
+    Some(x) => com_must(physical_equal(x, untouched_archived), "untouched archived item preserves exact Json ref")
+    None => panic("sub-20 missing after patch")
+  }
+
+  // Subsequent read with no changes hits 0-SQL fast path and preserves exact array reference.
+  let named_after = com_count_sql(sim, store::sql_chat_named_many())
+  let again = core.chat_opened(st, parent, "zh", draw=Some(draw))
+  com_must(physical_equal(again, after), "post-patch read preserves exact array ref")
+  com_must(com_count_sql(sim, store::sql_chat_named_many()) == named_after, "post-patch read runs 0 SQL")
+
+  // Incremental SQL failure marks entry dirty, resets draw.opened_cache_id, and recovers cleanly on retry.
+  let _ = core.events.apply_snapshot(base_codec::json_arr([com_sub_row(1, "改名子会话 1", now + 6_000L, false)]))
+  sim.fail_sql_contains = store::sql_chat_named_many()
+  let _ = core.chat_opened(st, parent, "zh", draw=Some(draw))
+  sim.fail_sql_contains = ""
+  com_must(draw.opened_cache_id == 0L, "incremental SQL failure resets draw.opened_cache_id")
+  let recovered = core.chat_opened(st, parent, "zh", draw=Some(draw))
+  match com_opened_find(recovered, "sub-1") {
+    Some(x) => com_must(j_str(x, "title") == "改名子会话 1", "recovery after SQL failure reflects sub-1 rename")
+    None => panic("sub-1 missing after recovery")
+  }
+}
