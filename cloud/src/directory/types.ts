@@ -25,7 +25,7 @@ export const LIMITS = { openInvitations: 50, pushPerUser: 32 };
  * or the admin's say makes an account standard (#standard); the admin's own go up to the old bounds.
  */
 export const PLANS = {
-  free: { workspaces: 1, members: 1 },
+  free: { workspaces: 3, members: 3 },
   standard: { workspaces: 5, members: 6 },
   admin: { workspaces: 32, members: 200 },
 } as const;

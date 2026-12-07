@@ -136,7 +136,7 @@ test("the admin sees every user, workspace and code", async () => {
   }
 });
 
-test("anyone creates one workspace free; more take the admin, a code (or being from before codes)", async () => {
+test("anyone creates three workspaces free; more take the admin, a code (or being from before codes)", async () => {
   const h = await harness();
   try {
     const aliceTokens = await h.login("alice");
@@ -154,7 +154,9 @@ test("anyone creates one workspace free; more take the admin, a code (or being f
     assert.equal(await create(alice, {}), 200, "the admin needs no code");
     // A code given while a free one is left is still looked at: it is what the person asked for.
     assert.deepEqual(await create(dave, { invite_code: "not a code" }), [404, "invite_code_invalid"]);
-    assert.equal(await create(dave, {}), 200, "the free plan's one");
+    assert.equal(await create(dave, {}), 200, "the free plan's 1st");
+    assert.equal(await create(dave, {}), 200, "the free plan's 2nd");
+    assert.equal(await create(dave, {}), 200, "the free plan's 3rd");
     assert.deepEqual(await create(dave, {}), [403, "invite_code_required"]);
     assert.deepEqual(await create(dave, { invite_code: "   " }), [403, "invite_code_required"]);
     assert.deepEqual(await create(dave, { invite_code: "not a code" }), [404, "invite_code_invalid"]);
@@ -182,6 +184,8 @@ test("anyone creates one workspace free; more take the admin, a code (or being f
     const home = await (await alice("POST", "/v1/workspaces", { name: "Home" })).json() as any;
     const invite = await (await alice("POST", `/v1/workspaces/${home.id}/invitations`, { role: "member", email: "bob@example.test" })).json() as any;
     assert.equal((await bob("POST", "/v1/invitations/accept", { token: invite.token })).status, 200);
+    assert.equal(await create(bob, {}), 200);
+    assert.equal(await create(bob, {}), 200);
     assert.equal(await create(bob, {}), 200);
     assert.deepEqual(await create(bob, {}), [403, "invite_code_required"]);
     assert.equal(await create(bob, { invite_code: await code() }), 200);
@@ -273,9 +277,11 @@ test("free and standard workspaces both hold up to 64 stations", async () => {
     const bobTokens = await h.login("bob");
     const bob = h.as(bobTokens);
     const w = (await (await bob("POST", "/v1/workspaces", { name: "Free" })).json() as any).id;
-    const invited = await bob("POST", `/v1/workspaces/${w}/invitations`, { role: "member", email: "carol@example.test" });
+    assert.equal((await bob("POST", `/v1/workspaces/${w}/invitations`, { role: "member", email: "carol@example.test" })).status, 200, "2nd seat on free plan");
+    assert.equal((await bob("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["dave@example.test"] })).status, 200, "3rd seat on free plan");
+    const invited = await bob("POST", `/v1/workspaces/${w}/invitations`, { role: "member", email: "erin@example.test" });
     assert.deepEqual([invited.status, ((await invited.json()) as any).error], [429, "too_many_members"]);
-    const added = await bob("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["carol@example.test"] });
+    const added = await bob("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["erin@example.test"] });
     assert.deepEqual([added.status, ((await added.json()) as any).error], [429, "too_many_members"]);
 
     const enroll = async (join = false, issued?: string) => {
@@ -295,7 +301,7 @@ test("free and standard workspaces both hold up to 64 stations", async () => {
     assert.equal(await enroll(), 200);
     assert.equal(await enroll(), 200);
     const plans = async () => ((await (await aliceAdmin("GET", "/v1/admin/workspaces")).json()) as any).workspaces.map((x: any) => [x.plan, x.seats, x.station_seats, x.rig_seats, x.stations_unlimited]);
-    assert.deepEqual(await plans(), [["free", 1, 64, 256, undefined]]);
+    assert.deepEqual(await plans(), [["free", 3, 64, 256, undefined]]);
 
     await aliceAdmin("POST", `/v1/admin/users/${bobTokens.subject}/may-create`, { on: true });
     assert.deepEqual(await plans(), [["standard", 6, 64, 256, undefined]]);
@@ -307,7 +313,7 @@ test("free and standard workspaces both hold up to 64 stations", async () => {
     for (let n = 4; n < 64; n++) assert.equal(await enroll(), 200, `station ${n + 1}`);
     assert.deepEqual(await enroll(), [429, "too_many_stations"], "free stops at 64");
     assert.deepEqual(await enroll(false, lateEnroll), [429, "too_many_stations"], "a previously issued token does not bypass the cap");
-    assert.deepEqual(await plans(), [["free", 1, 64, 256, undefined]]);
+    assert.deepEqual(await plans(), [["free", 3, 64, 256, undefined]]);
     await aliceAdmin("POST", `/v1/admin/users/${bobTokens.subject}/may-create`, { on: true });
     assert.deepEqual(await enroll(), [429, "too_many_stations"], "standard stops at the same limit");
     assert.deepEqual(await enroll(true, lateJoin), [429, "too_many_stations"], "joining also stops at the limit");
@@ -363,16 +369,18 @@ test("the admin gives an account the right to create workspaces, or takes it bac
     const bobSub = (await userOf("bob@example.test")).sub;
     const carolSub = (await userOf("carol@example.test")).sub;
 
-    // Bob, on the free plan, makes his one and no more; put on the standard plan, he may, with no code; it shows in the list.
+    // Bob, on the free plan, makes up to three and no more; put on the standard plan, he may, with no code; it shows in the list.
     assert.deepEqual([(await userOf("bob@example.test")).may_create, (await userOf("bob@example.test")).plan, (await userOf("bob@example.test")).admission], [false, "free", null]);
     const made = await (await bob("POST", "/v1/workspaces", { name: "Bob's" })).json() as any;
     assert.ok(made.id);
     assert.equal((await userOf("bob@example.test")).admission, "free");
+    assert.equal((await bob("POST", "/v1/workspaces", { name: "Bob's 2" })).status, 200);
+    assert.equal((await bob("POST", "/v1/workspaces", { name: "Bob's 3" })).status, 200);
     assert.equal((await bob("POST", "/v1/workspaces", { name: "Nope" })).status, 403);
     assert.deepEqual(await (await aliceAdmin("POST", `/v1/admin/users/${bobSub}/may-create`, { on: true })).json(), { sub: bobSub, may_create: true });
     assert.deepEqual([(await userOf("bob@example.test")).may_create, (await userOf("bob@example.test")).plan, (await userOf("bob@example.test")).admission], [true, "standard", "granted"]);
-    assert.equal((await bob("POST", "/v1/workspaces", { name: "Second" })).status, 200);
-    // Taken back, having made some does not keep it: he is on the free plan again.
+    assert.equal((await bob("POST", "/v1/workspaces", { name: "Fourth" })).status, 200);
+    // Taken back, having made more than the free cap does not keep it: he is on the free plan again.
     assert.equal(((await (await aliceAdmin("POST", `/v1/admin/users/${bobSub}/may-create`, { on: false })).json()) as any).may_create, false);
     assert.deepEqual([(await userOf("bob@example.test")).creator, (await userOf("bob@example.test")).admission], [false, "free"]);
     assert.equal((await bob("POST", "/v1/workspaces", { name: "Nope" })).status, 403);
