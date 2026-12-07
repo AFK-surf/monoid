@@ -502,6 +502,9 @@ fn ComposerManager::save_in_burst(self : ComposerManager, b : sql::Burst, key : 
   }
 }
 
+/// A draft written down (`composer.ts` `#save`, kept as the account's local writes are, `db/account.ts`): its save let go
+/// of only once written; one whose write or delete failed stays to be saved again (`flush_draft_saves`, the next edit,
+/// the core stopping), unless a newer edit took its place meanwhile.
 fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState, deferred : Bool = false) -> Unit {
   self.draft_saves.remove(key)
   let location = if deferred { draft_at_key(key) } else { self.resolve_at(key) }
@@ -509,17 +512,21 @@ fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState
     None => ()
     Some((st, ch)) => {
       let blank = trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && s.recall.length() == 0
-      if blank {
+      let written = if blank {
         if deferred {
           match store::get_draft(self.db, st, ch) {
             sql::SqlResult::Ok(None) => return ()
             _ => ()
           }
         }
-        let _ = store::delete_draft(self.db, st, ch)
+        store::delete_draft(self.db, st, ch)
       } else {
         let d = self.draft_json(s)
-        let _ = store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
+        store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
+      }
+      match written {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(_) => if self.draft_saves.get(key).is_none() { self.draft_saves.set(key, s) }
       }
     }
   }

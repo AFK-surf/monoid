@@ -554,7 +554,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       }
     }
     Route::Me | Route::Appearance | Route::Experimental | Route::Project(_) | Route::Fonts | Route::Workspace |
-    Route::SecurityOpen | Route::MemoryDoc(_, _, _) | Route::AdbShare(_) | Route::NewProfile(_) | Route::Progress |
+    Route::SecurityOpen | Route::MemoryDoc(_, _, _) | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::NewProfile(_) | Route::Progress |
     Route::AutoCompletion | Route::AutoPolicy(_) | Route::BarSettings | Route::KeptChat(_, _) | Route::Changelog |
     Route::About | Route::Shortcuts | Route::Notifications | Route::Permissions | Route::General | Route::StationArchiving(_) |
     Route::StationBackup(_) | Route::StationMove(_) => ()

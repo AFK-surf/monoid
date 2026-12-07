@@ -299,8 +299,10 @@ struct PluginAsk {
   shown_kind : String
   shown_manifest : String
   shown_wasm : String
-  /// `plugin.module`'s (cc_plugin_module.pion): the module's SHA-256 as the registry names it (`id` the plugin's).
+  /// `plugin.module`'s (cc_plugin_module.pion): the module's SHA-256 as the registry names it (`id` the plugin's), and
+  /// whether its bytes are asked beside the answer even where it is a file (`bytes: true`).
   sha256 : String
+  bytes : Bool
 }
 
 fn ClientCore::plugin_ask_of(self : ClientCore, name : String, params : base_codec::Json) -> Result[PluginAsk, protocol::CoreError] {
@@ -322,7 +324,7 @@ fn ClientCore::plugin_ask_of(self : ClientCore, name : String, params : base_cod
   if station.index_of("/") >= 0 {
     return Err(self.rig_missing("station"))
   }
-  let none = PluginAsk::{ kind, ws, station, id: "", enabled: false, expected: 0L, ask: "", granted: "", tier: None, expected_given: false, shown_kind: "", shown_manifest: "", shown_wasm: "", sha256: "" }
+  let none = PluginAsk::{ kind, ws, station, id: "", enabled: false, expected: 0L, ask: "", granted: "", tier: None, expected_given: false, shown_kind: "", shown_manifest: "", shown_wasm: "", sha256: "", bytes: false }
   let ask_id = fn() -> Result[String, protocol::CoreError] {
     let id = text("ask")?
     if plugin_is_ask_id(id) { Ok(id) } else { Err(self.rig_missing("ask")) }
@@ -338,7 +340,8 @@ fn ClientCore::plugin_ask_of(self : ClientCore, name : String, params : base_cod
       if !plugin_hex64(sha256) {
         return Err(self.rig_missing("sha256"))
       }
-      return Ok(PluginAsk::{ ..none, id, sha256 })
+      let bytes = base_codec::json_get(params, "bytes") is Some(base_codec::Json::Bool(true))
+      return Ok(PluginAsk::{ ..none, id, sha256, bytes })
     }
     "approveInstall" => {
       let ask = ask_id()?

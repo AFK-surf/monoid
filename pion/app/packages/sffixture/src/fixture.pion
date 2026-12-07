@@ -2501,6 +2501,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
       done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("fonts")), ("message", codec::Json::String("下载返回 404"))]))))
       return
     }
+    // a workspace plugin's module, its bytes beside (plugins_fixture.pion)
+    if name == "plugin.module" {
+      done(fixture_plugin_module(f.mode, params))
+      return
+    }
     // the faces' files (fonts_fixture.mbt)
     match fixture_fonts_read(f, name, params=params) {
       Some(r) => {

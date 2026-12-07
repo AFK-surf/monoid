@@ -20,25 +20,12 @@ pub fn search_fold(s : String) -> String {
   vault_core::js_lower(s)
 }
 
+/// The words looked for (`q.split(/\s+/)`): between JavaScript's white space, the full-width space among it, each folded
+/// as the rows are.
 fn split_words_ssv(q : String) -> Array[String] {
   let out : Array[String] = []
-  let sb = StringBuilder::new()
-  let mut has = false
-  for i in 0..<q.length() {
-    let c = q.code_unit_at(i)
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      if has {
-        out.push(search_fold(sb.to_string()))
-        sb.reset()
-        has = false
-      }
-    } else {
-      sb.write_byte(c as Byte)
-      has = true
-    }
-  }
-  if has {
-    out.push(search_fold(sb.to_string()))
+  for w in js_space_words(q) {
+    out.push(search_fold(w))
   }
   out
 }

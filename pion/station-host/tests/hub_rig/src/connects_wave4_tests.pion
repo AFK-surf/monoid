@@ -87,19 +87,40 @@ fn suite_slack_stop_wave4(w : World) -> Unit {
     rig_assert(!t1.is_stopped(), "t1 not stopped initially")
 
     // Do NOT call t1.mark_written() — simulate runtime still starting.
+    // Deliver the exact same stop twice: both ACK true, only 1 abort, and NO stopped notice before t1 ends.
     let ack1 : Channel[Bool] = Channel::new(1)
+    let ack1_dup : Channel[Bool] = Channel::new(1)
     rig.send_connect_inbound(mk_slack_inbound(
       "cl", "slack:T1", "C1", "1700000000.000100", "1700000001.000000", "U1", "",
       is_mention=false, kind="slack-stop", ack=Some(ack1),
+    ))
+    rig.send_connect_inbound(mk_slack_inbound(
+      "cl", "slack:T1", "C1", "1700000000.000100", "1700000001.000000", "U1", "",
+      is_mention=false, kind="slack-stop", ack=Some(ack1_dup),
     ))
     let got_ack1 = match ack1.recv_timeout(5000L) {
       Ok(Some(v)) => v
       _ => false
     }
-    rig_assert(got_ack1, "startup slack-stop ACKed true")
+    let got_ack1_dup = match ack1_dup.recv_timeout(5000L) {
+      Ok(Some(v)) => v
+      _ => false
+    }
+    rig_assert(got_ack1 && got_ack1_dup, "startup slack-stop and duplicate both ACKed true")
     rig_assert(t1.is_stopped(), "startup slack-stop cancelled starting turn immediately")
+    let stopped_notice_count = fn() -> Int {
+      let db_n = rig.db()
+      let n = match db_n.first("SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%station.notice.stopped%'", []) {
+        Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(v, _) => v.to_int(); _ => -1 }
+        _ => -1
+      }
+      db_n.close()
+      n
+    }
+    rig_assert(stopped_notice_count() == 0, "interrupt alone must not post station.notice.stopped before turn ends")
     t1.fail("stopped")
     rig.wait_idle(t1.key)
+    rig_assert(stopped_notice_count() == 1, "completed stop posts station.notice.stopped exactly once")
 
     // Verify `slack_stops` table recorded the stop for deduplication.
     let db1 = rig.db()
@@ -129,23 +150,26 @@ fn suite_slack_stop_wave4(w : World) -> Unit {
     rig_assert(got_ack_dup, "duplicate older slack-stop ACKed true")
     rig_assert(!t2.is_stopped(), "older duplicate slack-stop must NOT stop turn 2")
 
-    // Case C: a later message steers turn 2, then a stop with ts > trigger_ts (even without Date header) stops turn 2.
+    // Case C: a later message (1700000002.200000) steers turn 2 (triggered at 1700000002.000100);
+    // a stop timestamped AFTER trigger_ts and BEFORE steer (1700000002.100000) must still stop turn 2
+    // (proving steer does not advance trigger_ts).
     rig.send_connect_inbound(mk_slack_inbound("cl", "slack:T1", "C1", "1700000000.000100", "1700000002.200000", "U1", "another detail"))
     let steered = t2.take_steer(w, timeout_ms=2000L)
     rig_assert(steered.is_some(), "turn 2 received steer")
     let ack2 : Channel[Bool] = Channel::new(1)
     rig.send_connect_inbound(mk_slack_inbound(
-      "cl", "slack:T1", "C1", "1700000000.000100", "1700000003.000000", "U1", "",
+      "cl", "slack:T1", "C1", "1700000000.000100", "1700000002.100000", "U1", "",
       is_mention=false, kind="slack-stop", ack=Some(ack2),
     ))
     let got_ack2 = match ack2.recv_timeout(5000L) {
       Ok(Some(v)) => v
       _ => false
     }
-    rig_assert(got_ack2, "post-steer slack-stop ACKed true")
-    rig_assert(t2.is_stopped(), "post-steer slack-stop cancelled turn 2")
+    rig_assert(got_ack2, "post-steer pre-steer-ts slack-stop ACKed true")
+    rig_assert(t2.is_stopped(), "post-steer pre-steer-ts slack-stop cancelled turn 2 (steer must not advance trigger_ts)")
     t2.fail("stopped")
     rig.wait_idle(t2.key)
+    rig_assert(stopped_notice_count() == 2, "turn 2 stop posted second station.notice.stopped")
     rig.close()
   })
 }

@@ -3,8 +3,8 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "ported_new": 16,
-    "partial": 9
+    "ported_new": 17,
+    "partial": 8
   },
   "entries": [
     {
@@ -136,7 +136,7 @@
     },
     {
       "ts_file": "station/test/slack-stop.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
@@ -197,16 +197,18 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(slack-stop-wave4): startup queued stop, steered turn stop, clock-ahead Slack ts, and slack_stops dedup"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_stop_live_test.pion",
+          "test": "parity(slack-stop): runner stream_turn_with delivers interrupt_request before queued steer and propagates write failure"
         }
       ],
       "bugs_fixed": [
         "host_connects/src/{live_connects,slack_stop_envelope}.pion + host_sessions/src/{actor,connect_peer_forward,remote_connects,slack_stop_live}.pion: stopped silently ACKing and dropping Slack agent_session_stopped envelopes in live_connects.pion; now parses agent_session_stopped before ACK, defers cross-station ACK to PeerConnectForward on_done, reuses SQLite slack_stops dedup on both local and remote Slack stops without escalating already-stopping turns to warm-runner kill, and propagates empty-target DB write errors",
         "host_connects/src/{slack_stop_envelope,net_api,live_connects}.pion + host_sessions/src/{slack_stop_live,connect_peer_forward,remote_connects}.pion: extracted real HTTP Date response headers via http_request_bytes_hdr(\"date\") and http_request_head_cancel into per-connect clock offset (slack_record_http_date / slack_stop_local_at_ms), wired localAt clock-ahead comparison into apply_slack_stop_coords (preserving first_ts threshold) and cross-station connect.event forwarding/receiving"
       ],
-      "missing_assertions": [
-        "station/test/slack-stop.test.ts:113,142: live runner.pion:172 subprocess interrupt delivery verification and exact stop-before-steer timing order"
-      ],
-      "notes": "Live actor.pion::run startup queued stop (before mark_written), post-steer stop, clock-ahead Slack ts comparison without Date header, and slack_stops cross-turn deduplication are verified in HubTestRig; real runner.pion:172 subprocess interrupt delivery and exact stop-before-steer timing order remain partial."
+      "missing_assertions": [],
+      "notes": "All 7 tests of slack-stop.test.ts ported and verified across HubTestRig, slack_stop_live_test.pion, slack_stop_and_sub_parity_test.pion, and slack_stop_envelope_test.pion: bot isolation, failed interrupt unacked retry, same-second late-stop rejection, steered-turn stop, startup queued stop, clock-ahead Slack ts with/without Date header, and runner.pion:172 stream_turn_with stop-before-steer interrupt_request delivery & write-failure propagation."
     },
     {
       "ts_file": "station/test/slack-subscription.test.ts",

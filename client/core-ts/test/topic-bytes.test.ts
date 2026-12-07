@@ -928,9 +928,11 @@ test("a full client metrics week fits in the topic budget", () => {
 test("a station's plugins fit their bars: a page of 128, one turned off, a plugin whose manifest is 64 KiB", () => {
   const viewer = { locked: true, canWrite: true, canSign: true };
   const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify({ kind: "sub", id: 1, ok: v }));
-  // (each at its widest: a name of 64 bytes of quotes, the station's words of why at their longest)
+  // (each at its widest: a name of 64 bytes of quotes, the station's words of why at their longest, its sidebar
+  // applets as many and as long as a row names)
+  const view = (k: number) => ({ slot: "sidebar_applet", id: `v${k}${"x".repeat(62)}`, title: `t${k}` });
   const wide = (i: number, enabled = true) =>
-    entryOf(i, { id: `dev.example.${"x".repeat(44)}${String(i).padStart(3, "0")}`, enabled, manifest: manifestOf("x", { name: '"'.repeat(64) }) });
+    entryOf(i, { id: `dev.example.${"x".repeat(44)}${String(i).padStart(3, "0")}`, enabled, manifest: manifestOf("x", { name: '"'.repeat(64), views: [0, 1, 2, 3].map(view) }), grants: [0, 1, 2, 3].map((k) => ["ui.view", ["sidebar_applet", `t${k}`]]) });
   const all = Array.from({ length: 128 }, (_, i) => wide(i));
   const why = "\u0001".repeat(4096);
   const states = Object.fromEntries(all.map((e) => [e.id, ["needs_reapproval", why] as [string, string]]));

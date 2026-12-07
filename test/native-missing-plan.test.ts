@@ -1443,3 +1443,16 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.ok(smokeBranch.linux_host_matrix!.includes("pdf-wasm:wasm32"), smokeBranch.linux_host_matrix);
   assert.equal(smokeBranch.linux_matrix, '{"include":[]}');
 });
+
+test("pion-station-main token and engines jobs reuse multi-call stillfail-pion symlink instead of ensuring standalone pion-reader", () => {
+  const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  for (const job of ["station-host-token", "station-host-engines"]) {
+    const start = mainPion.indexOf(`\n  ${job}:\n`);
+    assert.ok(start >= 0, `missing ${job} job`);
+    const rest = mainPion.slice(start + job.length + 5);
+    const nextMatch = /\n  [a-z0-9_-]+:\n/.exec(rest);
+    const body = nextMatch ? rest.slice(0, nextMatch.index) : rest;
+    assert.doesNotMatch(body, /native\.ts ensure[^\n]*pion-reader:linux-x64/, `${job} must not build/ensure standalone pion-reader:linux-x64`);
+    assert.match(body, /ln -sf "\$host_bin" "\$reader_bin"/, `${job} must link multi-call stillfail-pion -> $host_bin`);
+  }
+});

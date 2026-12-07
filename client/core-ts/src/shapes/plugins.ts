@@ -19,6 +19,7 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["tier", "String", { doc: "Tier0Ephemeral | Tier1PureWorkspace | Tier2Networked | Tier3Privileged: the most what it was granted needs." }],
     ["enabled", "bool", { doc: "Turned on for the workspace (`plugin.setEnabled`)." }],
     ["state", "String", { doc: "What it is on this station, as the station says it: ready | disabled | quarantined | needs_reapproval | invalid." }],
+    ["views", vec("String"), { doc: "The ids of its sidebar applets (`contributes.views[]` of slot `sidebar_applet`), as its manifest names them: 2 at most. The app's rail shows each while the `plugins` experimental feature is on." }],
   ], { doc: "A plugin of the `plugins` topic's page." }),
   PluginsView: struct([
     ["station", "String", { doc: "The station (its id) the plugins are read of." }],
@@ -50,6 +51,7 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["tier", "String"],
     ["enabled", "bool"],
     ["state", "String"],
+    ["views", vec("String"), { doc: "Its sidebar applets' ids, as the `plugins` topic's row says them." }],
     ["station", "String"],
     ["epoch", "i64", { client: "I54" }],
     ["locked", "bool"],

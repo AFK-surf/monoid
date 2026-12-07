@@ -47,6 +47,8 @@ struct VizMbuiStore {
   icon_sig : signals::Signal[String]
   tree_ver : signals::Signal[Int]
   wasm_error : signals::Signal[String]
+  // Where a press's event goes instead of a mini-program: a workspace plugin's view (plugin_view_host.pion).
+  mut on_event : Option[(codec::Json) -> Unit]
 }
 
 ///|
@@ -72,6 +74,7 @@ pub fn viz_mbui_states_clear() -> Unit {
   }
   viz_mbui_stores.clear()
   viz_mbui_meta_cache.clear()
+  plugin_views_clear()
 }
 
 ///|
@@ -805,6 +808,7 @@ fn viz_wasm_live(store : VizMbuiStore) -> Option[VizWasmInstance] {
 /// Lets go of the mini-programs' linear memory: of every one (`include_shown`, a phone's app gone behind), or of those
 /// no page shows (the system short of memory with the app in front). One in the middle of a call is left as it is.
 pub fn viz_mbui_release_idle(include_shown : Bool) -> Unit {
+  plugin_views_release_idle(include_shown)
   for s in viz_mbui_stores {
     if s.mounts > 0 && !include_shown {
       continue
@@ -833,6 +837,10 @@ pub fn viz_mbui_held() -> Array[(String, Int, Int64)] {
 
 ///|
 fn viz_notify_wasm_event(store : VizMbuiStore, hears : VizHears, ev_json : codec::Json) -> Unit {
+  match store.on_event {
+    Some(f) => return f(ev_json)
+    Option::None => ()
+  }
   match viz_wasm_live(store) {
     Some(inst) => {
       viz_sync_state_to_wasm(store, inst)
@@ -932,6 +940,7 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : codec::Js
     icon_sig: signals::signal(widget.icon),
     tree_ver: signals::signal(0),
     wasm_error: signals::signal(""),
+    on_event: Option::None,
   }
   match widget.wasm_bytes {
     Some(bytes) => viz_wasm_start(store, bytes, true)

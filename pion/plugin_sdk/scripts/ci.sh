@@ -29,3 +29,5 @@ grep -q '"failed":0' "$out/test.json" || {
   exit 1
 }
 bash "$here/scripts/examples.sh" "$out"
+# (the app's tests run the view example as a copy of its own)
+python3 "$here/scripts/check-app-fixture.py" "$out"

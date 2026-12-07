@@ -1,7 +1,7 @@
 // An installed workspace plugin's module on this device: the `plugin.module { workspace, station, id, sha256 }` call,
 // 1:1 with `client/core-ts/src/views/plugin-module.ts` (`usableEntry`, `runModule`, `modulesOf`, `pruneWorkspace`,
-// `forgetWorkspace`, `forgetAccount`), for the app to load it (it reads the file at `path` and hashes it again before
-// it runs it; no module goes through a call's JSON).
+// `forgetWorkspace`, `forgetAccount`), for the app to load it (pion/app's plugin view host asks its bytes beside the
+// answer, `bytes: true`, and hashes them again before it runs it; no module goes through a call's JSON).
 //
 // Nothing is answered but the module the station's registry names for that plugin now, as this device holds it: the
 // registry as the `plugins` topics read it (`plugins_held_read`, else read afresh and held so), in safe mode only one
@@ -12,8 +12,9 @@
 // core's thread where it can, the host storage's `read_verified_k`), and written down as read now (`touch`); anything
 // else of it is let go (one whose bytes are still being written is not taken as kept: never let go) and it is read
 // again of the station. Not kept, it is read a piece at a time (`plugin_module_k`) and only then kept: a module refused
-// is never kept. Answered `{ path, sha256, size, cached }`; a host that keeps no files has `path` null and the bytes
-// beside the answer, as `fonts.file` gives them.
+// is never kept. Answered `{ path, sha256, size, cached, manifest, granted }` (the entry's manifest text and its grants'
+// (`granted_caps`): the app audits the module against the one cut to the other, `reg::effective_manifest`); a host that keeps no files has `path` null and the bytes beside the answer, as
+// `fonts.file` gives them, and so does a call asking `bytes: true`.
 //
 // What is kept goes with what it was kept for: an account signed out (`plugin_modules_signed_out`), a workspace left
 // (`plugin_modules_drop_workspace`), and a module no registry of the workspace held here names any longer, as a
@@ -93,19 +94,27 @@ fn ClientCore::plugin_module_kept_k(self : ClientCore, id : String, size : Int64
   }
 }
 
-/// `plugin.module`'s answer: where it is (`{ path, sha256, size, cached }`), or its bytes beside it where it is no file.
-fn plugin_module_said(id : Int64, a : PluginAsk, size : Int64, path : Option[String], bytes : Bytes, cached : Bool) -> protocol::CoreEvent {
-  let value = fn(p : base_codec::Json) -> base_codec::Json {
-    base_codec::json_obj([
-      ("path", p),
-      ("sha256", base_codec::json_str(a.sha256)),
-      ("size", base_codec::json_int64(size)),
-      ("cached", base_codec::json_bool(cached)),
-    ])
-  }
-  match path {
-    Some(p) => protocol::CoreEvent::Ok(id, value(base_codec::json_str(p)), None)
-    None => protocol::CoreEvent::Ok(id, value(base_codec::json_null()), Some(bytes))
+/// `plugin.module`'s answer: where it is (`{ path, sha256, size, cached, manifest, granted }`, the entry's
+/// manifest text and its grants'), its bytes beside it where it is no file or they were asked (`bytes: true`).
+fn plugin_module_said(id : Int64, a : PluginAsk, size : Int64, path : Option[String], bytes : Bytes, cached : Bool, e : reg::InstalledPlugin) -> protocol::CoreEvent {
+  let value = base_codec::json_obj([
+    (
+      "path",
+      match path {
+        Some(p) => base_codec::json_str(p)
+        None => base_codec::json_null()
+      },
+    ),
+    ("sha256", base_codec::json_str(a.sha256)),
+    ("size", base_codec::json_int64(size)),
+    ("cached", base_codec::json_bool(cached)),
+    ("manifest", base_codec::json_str(e.manifest_json)),
+    ("granted", base_codec::json_str(e.granted_caps)),
+  ])
+  if path is Some(_) && !a.bytes {
+    protocol::CoreEvent::Ok(id, value, None)
+  } else {
+    protocol::CoreEvent::Ok(id, value, Some(bytes))
   }
 }
 
@@ -149,19 +158,19 @@ fn ClientCore::plugin_module_go(self : ClientCore, id : Int64, a : PluginAsk, f 
       PmKept::PmBytes(b, verified, path) =>
       if verified || crypto::sha256_hex(b) == a.sha256 {
         self.drive_kept.touch(kept_id)
-        return self.reply_later(plugin_module_said(id, a, size, path, b, true))
+        return self.reply_later(plugin_module_said(id, a, size, path, b, true, e))
       } else {
         // (changed on the device: let go, and read again)
-        self.drive_kept.forget_k(kept_id, fn() -> Unit { self.plugin_module_fetch(id, a, f, kept_id, size) })
+        self.drive_kept.forget_k(kept_id, fn() -> Unit { self.plugin_module_fetch(id, a, f, kept_id, size, e) })
       }
-      PmKept::PmDamaged => self.drive_kept.forget_k(kept_id, fn() -> Unit { self.plugin_module_fetch(id, a, f, kept_id, size) })
-      PmKept::PmNone => self.plugin_module_fetch(id, a, f, kept_id, size)
+      PmKept::PmDamaged => self.drive_kept.forget_k(kept_id, fn() -> Unit { self.plugin_module_fetch(id, a, f, kept_id, size, e) })
+      PmKept::PmNone => self.plugin_module_fetch(id, a, f, kept_id, size, e)
     }
   })
 }
 
 /// The module read of the station a piece at a time, then kept (`put`), and said where it is.
-fn ClientCore::plugin_module_fetch(self : ClientCore, id : Int64, a : PluginAsk, f : PluginFence, kept_id : String, size : Int64) -> Unit {
+fn ClientCore::plugin_module_fetch(self : ClientCore, id : Int64, a : PluginAsk, f : PluginFence, kept_id : String, size : Int64, e : reg::InstalledPlugin) -> Unit {
   let st = a.ws + "/" + a.station
   self.plugin_module_k(st, f, "sha256=" + a.sha256, size.to_int(), a.sha256, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
     let bytes = match r {
@@ -187,7 +196,7 @@ fn ClientCore::plugin_module_fetch(self : ClientCore, id : Int64, a : PluginAsk,
         Some(key) => self.plugin_module_path(key)
         None => None
       }
-      self.reply_later(plugin_module_said(id, a, size, path, bytes, false))
+      self.reply_later(plugin_module_said(id, a, size, path, bytes, false, e))
     })
   })
 }
