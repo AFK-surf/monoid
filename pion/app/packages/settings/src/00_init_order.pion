@@ -251,7 +251,7 @@ let fixture_open : FixtureOpen = FixtureOpen::{ sheet: "", desk: "" }
 let fx_connect_step : signals::Ref[String] = signals::ref_new("team")
 
 // origin: fixture.mbt:577:1:43:55
-let fx_progress : signals::Ref[(Double, String)] = signals::ref_new((10.0, "require"))
+let fx_progress : signals::Ref[(Double, String, Bool)] = signals::ref_new((10.0, "require", false))
 
 // origin: fixture.mbt:583:1:44:63
 let fx_group_typed : collections::OrderedMap[String, String] = collections::ordered_map_new()
