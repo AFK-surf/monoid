@@ -213,6 +213,7 @@ export const NOTES: [number, string][] = [
   [206, "password_use/password_run now carry Bitwarden custom fields: visible custom fields appear in the approval notice and as STILLFAIL_FIELD_<NAME>; hidden custom fields are exported as STILLFAIL_FIELD_<NAME> (and redacted in output) only in env mode when at least 4 UTF-8 bytes long, never in proxy/ssh/file modes."],
   [207, "Messages can come from personal WeChat (ClawBot / iLink) chats, via=\"weixin\": a direct chat's thread is its user id twice (<user>@im.wechat/<user>@im.wechat); options cards show there as numbered plain text, and attachments appear under Unfetched files for chat_history fetch."],
   [208, "Inside long jobs, scripts in Node, Python, Go, etc. can invoke stillfail-job directly (native stillfail-job.exe on Windows alongside the POSIX script) or POST plain text to $STILLFAIL_JOB_NOTIFY with Authorization: Bearer $STILLFAIL_JOB_TOKEN (see skill stillfail-jobs)."],
+  [209, "Colab sandboxes: station_list gives each one's accountList (id, name, email); station_task account picks one by id, email or name. Tasks see STILLFAIL_COLAB_ACCOUNT, _EMAIL, _PROFILE, _VM, _GPU and _DRIVE_MOUNT. For the account's Google Drive call station_task action drivemount (path, account) first: post the login card it gives (with its station), telling the person which Google account to pick, and end need_human; the mounted VM stays this chat's (see skill stillfail-jobs)."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

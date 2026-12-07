@@ -51,7 +51,7 @@ import {
   isRescueMutatingAction,
   parseRescueToolArgs,
 } from "../rescue/client.ts";
-import { COLAB_GPUS, type ColabAccount, type ColabGpu, SANDBOX, SANDBOX_NAME_RE, type Sandbox, ensureIdentity, isColab, parseRemoteSandbox, sandboxDescribed } from "../agents/sandbox.ts";
+import { COLAB_GPUS, type ColabAccount, type ColabGpu, type ColabPublicAccount, SANDBOX, SANDBOX_NAME_RE, type Sandbox, colabPublicAccounts, ensureIdentity, isColab, parseRemoteSandbox, resolveColabAccount, sandboxDescribed } from "../agents/sandbox.ts";
 
 // The requests between stations are the platform's bus (mesh/bus.ts); its types, here as they always were.
 export { type Inbox, MESH_WAIT_MS, type PeerCall, Refused } from "../mesh/bus.ts";
@@ -361,7 +361,26 @@ const REMOTE_DISK_WRITE_METHODS = new Set([
 /// refused while local disk is in the low tier (read, stop, download, and cleanup stay allowed).
 export const isRemoteDiskWriteMethod = (method: string): boolean => REMOTE_DISK_WRITE_METHODS.has(method);
 
-type RemoteSandboxEntry = { id: string; name: string; host: string; hostId: string; gpu: ColabGpu; accounts: number };
+type RemoteSandboxEntry = { id: string; name: string; host: string; hostId: string; gpu: ColabGpu; accounts: number; accountList?: ColabPublicAccount[] };
+
+/// What a Colab account a peer advertises may say of itself (`accountList`): its id, name and email, each a short
+/// string, a bounded number of them; anything else of it is left out.
+function advertisedAccounts(raw: unknown): ColabPublicAccount[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const short = (v: unknown) => (typeof v === "string" && v !== "" && v.length <= 320 ? v : undefined);
+  const out: ColabPublicAccount[] = [];
+  for (const a of raw.slice(0, 64)) {
+    const id = short(a?.id);
+    if (id === undefined) continue;
+    const name = short(a?.name);
+    const email = short(a?.email);
+    out.push({ id, ...(name !== undefined ? { name } : {}), ...(email !== undefined ? { email } : {}) });
+  }
+  return out;
+}
+
+/// A station_task's drivemount: on this station's Colab sandbox `sandbox` (`hostId` none), or on station `hostId`'s.
+export type DriveMountAsk = { session: string; workspace: string; sandbox: string; hostId: string | null; account: string | null; path: string | null };
 const REMOTE_SANDBOXES_TTL_MS = 30_000;
 
 /// What the program knows the remote tasks' shell by.
@@ -535,6 +554,7 @@ export class Remote {
       throw new Refused(REMOTE_DISK_LOW_REFUSAL);
     }
     let canonicalSandbox: string | null = null;
+    let accountChecked: string | null = null;
     const sbName = typeof request?.sandbox === "string" ? request.sandbox : "";
     if (sbName !== "") {
       if (!SANDBOX_NAME_RE.test(sbName)) throw new Refused("invalid sandbox name");
@@ -552,10 +572,28 @@ export class Remote {
       }
       if (matched !== undefined) canonicalSandbox = matched.name;
     }
+    // A task naming a Colab account (station_task `account`): refused at once when this station has no such account for
+    // the workspace (or several by that name), else named by its profile id from here on (colab-sandbox.mjs takes it so).
+    const peerBox = peer.startsWith(SANDBOX) ? peer.slice(SANDBOX.length) : "";
+    const accountAsked = request?.spec?.account;
+    if (method === "task.prepare" && accountAsked !== undefined && accountAsked !== null) {
+      if (typeof accountAsked !== "string") throw new Refused("account must be a Colab profile id, email or name");
+      const boxName = sbName !== "" ? sbName : peerBox;
+      const box = boxName === "" ? undefined : (this.sandboxes?.(workspace || undefined) ?? []).find((d) => d.name.toLowerCase() === boxName.toLowerCase());
+      if (accountAsked.trim() !== "") {
+        if (box === undefined || !isColab(box)) throw new Refused("account names a Google Colab account: only a Colab sandbox takes it");
+        try {
+          accountChecked = resolveColabAccount(this.colabAccounts?.(workspace || undefined) ?? [], accountAsked).id;
+        } catch (error) {
+          throw new Refused((error as Error).message);
+        }
+      }
+    }
     const bytes = bytesOf(request);
     // (`landed` is only ever this station's own: never a path another station names)
     const { landed: _, ...asked0 } = request ?? {};
     let asked: Json = canonicalSandbox !== null ? { ...asked0, sandbox: canonicalSandbox } : asked0;
+    if (accountChecked !== null) asked = { ...asked, spec: { ...asked.spec, account: accountChecked } };
     let id = 0;
     let landed: string | null = null;
     try {
@@ -1127,7 +1165,8 @@ export class Remote {
     if (colabAccts.length > 0) {
       const colabBoxes = (this.sandboxes?.(ws) ?? []).filter(isColab);
       if (colabBoxes.length > 0) {
-        answer.sandboxes = colabBoxes.map((d) => ({ name: d.name, kind: "colab", gpu: d.gpu, accounts: colabAccts.length }));
+        const accountList = colabPublicAccounts(colabAccts) as unknown as Json;
+        answer.sandboxes = colabBoxes.map((d) => ({ name: d.name, kind: "colab", gpu: d.gpu, accounts: colabAccts.length, accountList }));
       }
     }
     if (this.rescueBinding !== null) {
@@ -1177,7 +1216,8 @@ export class Remote {
         typeof s.accounts === "number" &&
         s.accounts > 0
       ) {
-        out.push({ id: `${SANDBOX}${peerId}:${s.name}`, name: s.name, host: hostName, hostId: peerId, gpu: s.gpu as ColabGpu, accounts: s.accounts });
+        const accountList = advertisedAccounts(s.accountList);
+        out.push({ id: `${SANDBOX}${peerId}:${s.name}`, name: s.name, host: hostName, hostId: peerId, gpu: s.gpu as ColabGpu, accounts: s.accounts, ...(accountList !== undefined ? { accountList } : {}) });
       }
     }
     return out;
@@ -1270,14 +1310,14 @@ export class Remote {
     const sandboxes = (this.sandboxes?.(workspace) ?? []).map((d) => ({
       id: SANDBOX + d.name,
       name: d.name,
-      ...sandboxDescribed(d, isColab(d) ? { accounts: colabAccts.length } : undefined),
+      ...sandboxDescribed(d, isColab(d) ? { accounts: colabAccts.length, accountList: colabPublicAccounts(colabAccts) } : undefined),
     }));
     const remoteListed = remoteSandboxes.map((r) => ({
       id: r.id,
       name: r.name,
       host: r.host,
       hostId: r.hostId,
-      ...sandboxDescribed({ name: r.name, kind: "colab", gpu: r.gpu }, { accounts: r.accounts, host: r.host }),
+      ...sandboxDescribed({ name: r.name, kind: "colab", gpu: r.gpu }, { accounts: r.accounts, ...(r.accountList !== undefined ? { accountList: r.accountList } : {}), host: r.host }),
     }));
     listed.push(...sandboxes, ...remoteListed);
     if (rigs.length === 0 || said === null) return { ...roster, stations: [...listed, ...waitingRigs, ...left], rigs: undefined, rigsWaiting: undefined };
@@ -1356,7 +1396,7 @@ export class Remote {
         const want = remote.name.toLowerCase();
         const found = this.advertisedSandboxes(remote.hostId, remote.hostId, described).find((s) => s.name.toLowerCase() === want);
         if (found === undefined) throw new Refused(`Colab sandbox ${remote.name} is not available on station ${remote.hostId}`);
-        return { id: found.id, name: found.name, hostId: remote.hostId, ...sandboxDescribed({ name: found.name, kind: "colab", gpu: found.gpu }, { accounts: found.accounts }) };
+        return { id: found.id, name: found.name, hostId: remote.hostId, ...sandboxDescribed({ name: found.name, kind: "colab", gpu: found.gpu }, { accounts: found.accounts, ...(found.accountList !== undefined ? { accountList: found.accountList } : {}) }) };
       }
       const bytes = bytesOf(request);
       const forwarded = { ...(request ?? {}), sandbox: remote.name };
@@ -1368,7 +1408,8 @@ export class Remote {
       const sandbox = (this.sandboxes?.(ws) ?? []).find((d) => SANDBOX + d.name === station);
       if (sandbox === undefined) throw new Refused("no such sandbox on this station (config.json's sandboxes)");
       if (text(request, "method") === "describe") {
-        return sandboxDescribed(sandbox, isColab(sandbox) ? { accounts: (this.colabAccounts?.(ws) ?? []).length } : undefined);
+        const accts = isColab(sandbox) ? (this.colabAccounts?.(ws) ?? []) : [];
+        return sandboxDescribed(sandbox, isColab(sandbox) ? { accounts: accts.length, accountList: colabPublicAccounts(accts) } : undefined);
       }
       return this.bus.handle(workspace, station, request);
     }
@@ -1383,6 +1424,51 @@ export class Remote {
   /// Where this station's usable Google Colab accounts come from per workspace (sessions/agents.ts).
   setColabAccounts(list: (workspace?: string) => ColabAccount[]): void {
     this.colabAccounts = list;
+  }
+
+  /// This station's Colab sandbox `name` for `workspace` (by its name, any case) and the accounts it runs on there, or
+  /// null when it has none such (a sandbox of another kind included).
+  colabSandbox(workspace: string, name: string): { sandbox: Extract<Sandbox, { kind: "colab" }>; accounts: ColabAccount[] } | null {
+    const ws = workspace || undefined;
+    const box = (this.sandboxes?.(ws) ?? []).find((d) => d.name.toLowerCase() === name.toLowerCase());
+    if (box === undefined || !isColab(box)) return null;
+    return { sandbox: box, accounts: this.colabAccounts?.(ws) ?? [] };
+  }
+
+  /// What station_task's drivemount does (logins/module.ts, where its login starts): none, it is refused.
+  private driveMounter: ((ask: DriveMountAsk) => Promise<Json>) | null = null;
+  setDriveMounter(mount: (ask: DriveMountAsk) => Promise<Json>): void {
+    this.driveMounter = mount;
+  }
+
+  /// station_task's drivemount: the Colab sandbox it names (`sandbox:<name>` here, `sandbox:<hostId>:<name>` on
+  /// another station) and what it asks, handed to its login (`driveMounter`).
+  private async driveMount(session: string, args: Json): Promise<Json> {
+    if (this.driveMounter === null) throw new Error("drivemount is unavailable on this station");
+    const workspace = this.workspace(this.store.sessionWs(session) ?? null);
+    const named = text(args, "station").trim();
+    const asked = (key: string): string | null => {
+      const v = args?.[key];
+      if (v === undefined || v === null) return null;
+      if (typeof v !== "string") throw new Error(`${key} must be a string`);
+      return v.trim() === "" ? null : v.trim();
+    };
+    const account = asked("account");
+    const path = asked("path");
+    const remote = parseRemoteSandbox(named);
+    if (remote !== null && remote.hostId !== this.ownId()) {
+      return await this.driveMounter({ session, workspace, sandbox: remote.name, hostId: remote.hostId, account, path });
+    }
+    const local = remote !== null ? SANDBOX + remote.name : await this.stationNamed(workspace, named);
+    const name = local.startsWith(SANDBOX) ? local.slice(SANDBOX.length) : "";
+    const here = name === "" ? null : this.colabSandbox(workspace, name);
+    if (here !== null) return await this.driveMounter({ session, workspace, sandbox: here.sandbox.name, hostId: null, account, path });
+    // Another station's, by its name alone (as station_task takes it): the one station_list lists.
+    const want = (named.startsWith(SANDBOX) ? named.slice(SANDBOX.length) : named).toLowerCase();
+    const there = remote === null && want !== "" ? (await this.remoteSandboxesFor(workspace)).filter((r) => r.name.toLowerCase() === want) : [];
+    if (there.length > 1) throw new Error(`${there.length} stations have a sandbox ${named}: give the id station_list shows (${there.map((r) => r.id).join(", ")})`);
+    if (there.length === 1) return await this.driveMounter({ session, workspace, sandbox: there[0]!.name, hostId: there[0]!.hostId, account, path });
+    throw new Error(`drivemount is for a Google Colab sandbox (station_list: sandboxKind "colab"), not ${named || "no station"}`);
   }
 
   /// Called only after the transport authenticates the source station and checks current workspace membership.
@@ -1716,6 +1802,7 @@ export class Remote {
   /// What the station_* tools do, as `session`: among the stations of its workspace (the program's).
   async tool(tool: string, session: string, args: Json): Promise<Json> {
     if (tool === "station_rescue") return await this.stationRescue(session, args ?? {});
+    if (tool === "station_task" && text(args, "action") === "drivemount") return await this.driveMount(session, args ?? {});
     return await this.call("tool", [tool, session, args]);
   }
 

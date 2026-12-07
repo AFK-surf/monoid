@@ -1489,6 +1489,11 @@ pub fn RemoteCtx::tool_k(
                   base_codec::Json::Bool(true) => spec_obj = with_field(spec_obj, "small", sessions_core::jbool(true))
                   _ => ()
                 }
+                // (a Colab sandbox's account, by profile id, email or name: its station checks it)
+                match sessions_core::field_of(args, "account") {
+                  base_codec::Json::Str(a) => if a.trim() != "" { spec_obj = with_field(spec_obj, "account", sessions_core::jstr(a.trim())) }
+                  _ => ()
+                }
                 spec_obj = with_task_asks(spec_obj, args)
                 let prepared_name = self.rhash(base_codec::json_arr([
                   sessions_core::jstr(workspace),

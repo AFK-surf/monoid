@@ -163,3 +163,25 @@ test "is_runner_live_strict symmetrically allows +/-4s skew and rejects +/-6s or
   rh_assert(!is_runner_live_strict(rinfo, true, Some(94000L)), "-6s rejected")
   rh_assert(!is_runner_live_strict(rinfo, true, None), "None rejected")
 }
+
+test "parity(colab-sandbox): a Colab account is named by id, else email, else profile name; a Drive path is an absolute path of plain words" {
+  let accounts = [
+    base_codec::json_obj([("id", base_codec::json_str("p1")), ("name", base_codec::json_str("Render")), ("email", base_codec::json_str("render@example.com"))]),
+    base_codec::json_obj([("id", base_codec::json_str("p2")), ("name", base_codec::json_str("Team")), ("email", base_codec::json_str("lin@example.com"))]),
+    base_codec::json_obj([("id", base_codec::json_str("p3")), ("name", base_codec::json_str("team"))]),
+  ]
+  let id_of = fn(r : Result[base_codec::Json, String]) -> String {
+    match r { Ok(a) => match base_codec::json_get(a, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }; Err(e) => "err:" + e }
+  }
+  rh_assert(id_of(resolve_colab_account(accounts, "p2")) == "p2", "by id")
+  rh_assert(id_of(resolve_colab_account(accounts, " LIN@example.com ")) == "p2", "by email")
+  rh_assert(id_of(resolve_colab_account(accounts, "render")) == "p1", "by name")
+  rh_assert(id_of(resolve_colab_account(accounts, "Team")) == "err:2 Google Colab accounts are named Team: give one's profile id (p2 (lin@example.com), p3)", "ambiguous")
+  rh_assert(id_of(resolve_colab_account(accounts, "bob")) == "err:no Google Colab account bob on this station for this workspace; its accounts: p1 (render@example.com), p2 (lin@example.com), p3", "none")
+  let path_of = fn(r : Result[String, String]) -> String { match r { Ok(p) => p; Err(_) => "refused" } }
+  rh_assert(path_of(colab_drive_path("")) == "/content/drive", "default")
+  rh_assert(path_of(colab_drive_path("/content/gdrive/")) == "/content/gdrive", "trailing slash")
+  for bad in ["content/drive", "/content/../etc", "/content/./x", "/a b", "/$(id)", "/"] {
+    rh_assert(path_of(colab_drive_path(bad)) == "refused", "refused " + bad)
+  }
+}
