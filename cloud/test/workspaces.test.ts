@@ -128,7 +128,7 @@ test("an invitation waits for its email: signing in with it shows the invitation
     const alice = h.as(await h.login("alice"));
     const bob = h.as(await h.login("bob"));
     const home = await (await alice("POST", "/v1/workspaces", { name: "Home" })).json() as any;
-    assert.equal((await alice("POST", `/v1/workspaces/${home.id}/invitations`, { role: "member" })).status, 400, "an email is required");
+    assert.equal((await alice("POST", `/v1/workspaces/${home.id}/invitations`, { role: "owner" })).status, 400, "an owner's needs an email (a link to anyone is a member's or an admin's: open-invitations.test.ts)");
     assert.equal((await alice("POST", `/v1/workspaces/${home.id}/invitations`, { role: "member", email: "alice@example.test" })).status, 409, "already a member");
     await alice("POST", `/v1/workspaces/${home.id}/invitations`, { role: "member", email: "Bob@Example.test" });
     const me = await (await bob("GET", "/v1/me")).json() as any;

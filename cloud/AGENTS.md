@@ -1,6 +1,7 @@
 # Working on still.fail cloud (for agents)
 
-- It keeps only what is about people: accounts and sign-in, workspaces, members and roles, invitations, the list of a
+- It keeps only what is about people: accounts and sign-in (with their plans: what referrals raise a plan by is
+  counted for one machine once, `src/directory/referrals.ts`), workspaces, members and roles, invitations, the list of a
   workspace's stations, each whole or one that only runs tasks (a rig, listed with the member whose it is; who may
   use it is that member's signature, checked by the machine, never the cloud's to say; listing it as the other kind
   changes nothing on the machine by itself, `station/AGENTS.md`), members' credentials and their revocation, the

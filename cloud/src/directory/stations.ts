@@ -5,7 +5,7 @@ import { langOf, type Lang } from "../i18n.ts";
 import { showsOf, type Shows } from "../noticeText";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { ENROLLMENT_TTL_SEC, LIMITS, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushDevice, type PushRegistration, type Row } from "./types";
+import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushDevice, type PushRegistration, type Row } from "./types";
 
 /** A provisioning key's beginning, which only `/v1/provision/*` takes (api.ts). */
 export const PROVISION_KEY_PREFIX = "sfpk_";
@@ -183,6 +183,8 @@ export class DirectoryStations {
     const sameKind = member && (existing?.rig === 1) === rig;
     if (!sameKind && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     const left = join ? [] : was.filter((w) => w !== workspace);
+    // A whole station no workspace held before, enrolled by one who claimed a referral: the claim counts (referrals.ts).
+    let raised: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
       this.#db.run("INSERT INTO stations (id, last_seen, version) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen, version = excluded.version", station, nowSeconds(), version);
@@ -194,7 +196,12 @@ export class DirectoryStations {
           ON CONFLICT (workspace, station) DO UPDATE SET name = excluded.name, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by, rig = excluded.rig`,
           workspace, station, row!.name, nowSeconds(), row!.created_by, rig ? 1 : null);
       }
+      if (!rig && was.length === 0) raised = this.#host.activateReferral(row!.created_by as string, station);
     });
+    if (raised.length > 0) {
+      this.#host.tell(raised, LIST);
+      this.#host.adminChanged("users", "workspaces");
+    }
     const w = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)!;
     const now = this.#db.memberships(station);
     const home = now[0]!;

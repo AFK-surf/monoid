@@ -7,7 +7,8 @@ import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceSummary, WorkspaceView } from "../types";
 import { readWorkspaceL4es, putWorkspaceL4es } from "./l4es";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AlikeView, type ChangedView, type Plan } from "./types";
+import { freeCaps, referralSteps } from "./referrals";
+import { LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type WorkspaceCaps } from "./types";
 
 // ── workspaces, accounts, sign-in, and view diffs ───────────────────────
 
@@ -386,21 +387,23 @@ export class DirectoryWorkspaces {
   }
 
   /**
-   * Anyone signed in may create a workspace on the free plan (PLANS.free.workspaces of them). The standard plan's are
-   * the account's to earn: the admin's say, or a code (used up by the workspace it is redeemed with), or having been in
-   * a workspace before codes existed. An account on the free plan that has used its free ones is asked for a code, and
-   * redeeming it makes the account, and so every workspace it created, standard. Nothing here awaits, so two creations
-   * with one code cannot both see it unused.
+   * Anyone signed in may create a workspace on the free plan (as many as accountCaps gives: PLANS.free.workspaces, one
+   * more for each referral). The standard plan's are the account's to earn: the admin's say, or a code (used up by the
+   * workspace it is redeemed with), or three referrals, or having been in a workspace before codes existed. An account
+   * on the free plan that has used its free ones is asked for a code, and redeeming it makes the account, and so every
+   * workspace it created, standard; one whose referrals already gave it the standard plan's count is at its end.
+   * Nothing here awaits, so two creations with one code cannot both see it unused.
    */
   createWorkspace(sub: string, name: string, admin: boolean, code: unknown): WorkspaceView {
     const clean = cleanName(name) ?? fail(400, "invalid_name");
     // Those the admin made for others (with limits of their own) are not the admin's to count.
     const made = this.#db.one("SELECT COUNT(*) AS n FROM workspaces WHERE created_by = ? AND max_members IS NULL", sub)!.n as number;
-    const standard = admin || this.standard(sub);
+    const caps = this.accountCaps(sub, admin);
+    const standard = caps.plan !== "free";
     const given = typeof code === "string" && code.trim() !== "";
+    if (made >= (admin ? PLANS.admin : PLANS.standard).workspaces) fail(429, "too_many_workspaces");
     // A code given on the free plan is redeemed even while a free workspace is left: it is what the person asked for.
-    const redeem = standard || (!given && made < PLANS.free.workspaces) ? null : this.#redeemable(code);
-    if (made >= PLANS[admin ? "admin" : "standard"].workspaces) fail(429, "too_many_workspaces");
+    const redeem = standard || (!given && made < caps.workspaces) ? null : this.#redeemable(code);
     const id = ulid();
     const now = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
@@ -425,36 +428,43 @@ export class DirectoryWorkspaces {
 
   /** Whether an account is on the standard plan (the admin aside): see createWorkspace. */
   standard(sub: string): boolean {
-    return Boolean(this.#db.one(`SELECT 1 AS x FROM users WHERE sub = ? AND admitted IN ('code', 'granted')
+    return Boolean(this.#db.one(`SELECT 1 AS x FROM users WHERE sub = ? AND admitted IN ('code', 'granted', 'referral')
       UNION ALL SELECT 1 FROM users u JOIN members m ON m.sub = u.sub WHERE u.sub = ? AND u.admitted IS NULL LIMIT 1`, sub, sub));
   }
 
-  /** The plan a workspace is on: its creator's. */
-  #plan(workspace: string): Plan {
-    const creator = this.#db.one("SELECT u.sub, u.email FROM workspaces w JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
-    if (!creator) return "free";
-    return isAdmin(this.#db.env, creator.email as string, creator.sub as string) ? "admin" : this.standard(creator.sub as string) ? "standard" : "free";
+  /**
+   * What an account may create, and what each workspace it created may hold: the admin's, the standard plan's, or
+   * the free plan's raised by its referrals (never beyond the standard plan's). Everything that counts or shows a cap
+   * asks here (createWorkspace, workspaceCaps, the console's lists, `/v1/me/referral`), so none tells another number.
+   */
+  accountCaps(sub: string, admin: boolean): AccountCaps {
+    if (admin) return { plan: "admin", ...PLANS.admin };
+    if (this.standard(sub)) return { plan: "standard", ...PLANS.standard };
+    return freeCaps(referralSteps(this.#db, sub));
   }
 
-  /** A workspace's own limits (one the admin made for a company), or null: its creator's plan's hold. */
-  #own(workspace: string): { members: number; stations: number } | null {
+  /** What a workspace may hold: its own limits (rigs the shared cap), or its creator's (accountCaps). */
+  workspaceCaps(workspace: string): WorkspaceCaps {
     const own = this.#db.one("SELECT max_members, max_stations FROM workspaces WHERE id = ?", workspace);
-    return own && own.max_members !== null && own.max_stations !== null ? { members: own.max_members as number, stations: own.max_stations as number } : null;
+    if (own && own.max_members !== null && own.max_stations !== null) return { plan: "enterprise", members: own.max_members as number, stations: own.max_stations as number, rigs: RIGS_PER_WORKSPACE };
+    const creator = this.#db.one("SELECT u.sub, u.email FROM workspaces w JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
+    const { workspaces: _, ...caps } = creator ? this.accountCaps(creator.sub as string, isAdmin(this.#db.env, creator.email as string, creator.sub as string)) : freeCaps(0);
+    return caps;
   }
 
-  /** How many people a workspace may hold: its own limit, or its creator's plan's. */
+  /** How many people a workspace may hold. */
   memberCap(workspace: string): number {
-    return this.#own(workspace)?.members ?? PLANS[this.#plan(workspace)].members;
+    return this.workspaceCaps(workspace).members;
   }
 
-  /** How many full stations a workspace may hold: its own limit, or its creator's plan's. */
+  /** How many full stations a workspace may hold. */
   stationCap(workspace: string): number {
-    return this.#own(workspace)?.stations ?? PLANS[this.#plan(workspace)].stations;
+    return this.workspaceCaps(workspace).stations;
   }
 
-  /** How many rigs a workspace may hold: one of its own has the shared cap, others their creator's plan's. */
+  /** How many rigs a workspace may hold. */
   rigCap(workspace: string): number {
-    return this.#own(workspace) ? RIGS_PER_WORKSPACE : PLANS[this.#plan(workspace)].rigs;
+    return this.workspaceCaps(workspace).rigs;
   }
 
   /** Who a workspace holds or has let in: members, emails added but not signed in yet, and, with `invited`, open invitations. */

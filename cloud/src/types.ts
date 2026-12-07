@@ -162,9 +162,9 @@ export type StationEvent =
 
 /**
  * How someone got in: the admin, a code, the admin's say (`granted`), an invitation, a member from before codes existed,
- * or creating a workspace on the free plan.
+ * creating a workspace on the free plan, or three referrals counted (`referral`, the standard plan).
  */
-export type Admission = "admin" | "code" | "granted" | "invitation" | "early" | "free";
+export type Admission = "admin" | "code" | "granted" | "invitation" | "early" | "free" | "referral";
 /** Which plan an account, or a workspace (its creator's), is on (directory.ts PLANS). */
 export type PlanName = "free" | "standard" | "admin";
 export interface AdminUser extends UserView {

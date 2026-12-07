@@ -62,9 +62,17 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // nor own_picture (the picture the account put up for itself: setOwnPicture) before it could; the table in
   // production gains them here.
   const columns = new Set(db.rows("PRAGMA table_info(users)").map((r) => r.name as string));
-  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT"]) {
+  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT"]) {
     if (!columns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE users ADD COLUMN ${column}`);
   }
+  // Nor its referral code (made as it is first asked for) and who claimed whose, before referrals
+  // (directory/referrals.ts): a machine counts for one claim at most.
+  db.ctx.storage.sql.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS users_referral_code ON users (referral_code) WHERE referral_code IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS referrals (invitee_sub TEXT PRIMARY KEY, inviter_sub TEXT NOT NULL, code TEXT NOT NULL, claimed_at INTEGER NOT NULL, activated_at INTEGER, activated_station TEXT);
+    CREATE INDEX IF NOT EXISTS referrals_by_inviter ON referrals (inviter_sub, activated_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS referrals_by_station ON referrals (activated_station) WHERE activated_station IS NOT NULL;
+  `);
   // Nor had feedback where it was fixed (the changelog's version and parts, changelog.ts) and when its station was
   // told, before the changelog.
   const reported = new Set(db.rows("PRAGMA table_info(feedback)").map((r) => r.name as string));

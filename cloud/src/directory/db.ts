@@ -3,7 +3,7 @@ import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
-import { ROLES, fail, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
+import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type Row, type WorkspaceCaps } from "./types";
 
 /** Shared SQLite access and read-only queries used across directory domain modules. */
 export class DirectoryDb {
@@ -210,6 +210,10 @@ export interface DirectoryHost {
   view(sub: string, id: string, kept?: ChangedView | null, includeMemberships?: boolean): WorkspaceView;
   removeWorkspace(id: string): void;
   standard(sub: string): boolean;
+  accountCaps(sub: string, admin: boolean): AccountCaps;
+  workspaceCaps(workspace: string): WorkspaceCaps;
+  activateReferral(invitee: string, station: string): string[];
+  forgetReferrals(sub: string): void;
   memberCap(workspace: string): number;
   stationCap(workspace: string): number;
   rigCap(workspace: string): number;

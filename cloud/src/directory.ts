@@ -30,6 +30,7 @@ import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
 import { DirectoryLocks } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
+import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
 import { DirectoryRelays } from "./directory/relays";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
@@ -55,6 +56,7 @@ export class Directory extends DurableObject<Env> {
   #sockets: DirectorySockets;
   #workspaces: DirectoryWorkspaces;
   #members: DirectoryMembers;
+  #referrals: DirectoryReferrals;
   #admin: DirectoryAdmin;
   #feedback: DirectoryFeedback;
   #hub: DirectoryHub;
@@ -94,6 +96,10 @@ export class Directory extends DurableObject<Env> {
       view: (sub, id, kept, includeMemberships) => this.#workspaces.view(sub, id, kept, includeMemberships),
       removeWorkspace: (id) => this.#workspaces.remove(id),
       standard: (sub) => this.#workspaces.standard(sub),
+      accountCaps: (sub, admin) => this.#workspaces.accountCaps(sub, admin),
+      workspaceCaps: (workspace) => this.#workspaces.workspaceCaps(workspace),
+      activateReferral: (invitee, station) => this.#referrals.activate(invitee, station),
+      forgetReferrals: (sub) => this.#referrals.forget(sub),
       memberCap: (workspace) => this.#workspaces.memberCap(workspace),
       stationCap: (workspace) => this.#workspaces.stationCap(workspace),
       rigCap: (workspace) => this.#workspaces.rigCap(workspace),
@@ -127,6 +133,7 @@ export class Directory extends DurableObject<Env> {
     this.#sockets = new DirectorySockets(this.#db, host, this.#meshEvents);
     this.#workspaces = new DirectoryWorkspaces(this.#db, host);
     this.#members = new DirectoryMembers(this.#db, host);
+    this.#referrals = new DirectoryReferrals(this.#db, host);
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
     this.#feedback = new DirectoryFeedback(this.#db, host);
     this.#hub = new DirectoryHub(this.#db, host);
@@ -262,6 +269,16 @@ export class Directory extends DurableObject<Env> {
 
   createWorkspace(sub: string, name: string, admin: boolean, code: unknown): WorkspaceView {
     return this.#workspaces.createWorkspace(sub, name, admin, code);
+  }
+
+  /** The account's referral code and what its referrals came to (`GET /v1/me/referral`). */
+  referral(sub: string, admin: boolean): ReferralView {
+    return this.#referrals.referral(sub, admin);
+  }
+
+  /** The account names who brought it (`POST /v1/me/referral/claim`). */
+  claimReferral(sub: string, code: unknown, admin: boolean): { ok: true; inviter_name: string } {
+    return this.#referrals.claim(sub, code, admin);
   }
 
   workspace(sub: string, id: string): WorkspaceView {
