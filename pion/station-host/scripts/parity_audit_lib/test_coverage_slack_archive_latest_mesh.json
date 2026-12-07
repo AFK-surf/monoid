@@ -3,9 +3,8 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "ported_new": 14,
-    "partial": 11,
-    "deferred_gap": 0
+    "ported_new": 16,
+    "partial": 9
   },
   "entries": [
     {
@@ -228,15 +227,19 @@
         {
           "file": "pion/station-host/host_sessions/src/slack_stop_and_sub_parity_test.pion",
           "test": "parity(slack-subscription): slack_try_upgrade_connect_stop_core + edit_manifest_core guards mid-export createdBy handoff and upgrades owned app"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(slack-subscription-live-wave5): live slack_call_working not_authorized -> upgrade_slack_connect_manifest -> retry ok"
         }
       ],
       "bugs_fixed": [
         "host_connects/src/net_api_slack_ops.pion + host_sessions/src/{slack_subscription,actor}.pion: registered upgrade_slack_connect_manifest hook for agents.sessions.setStatus not_authorized retry, reused app_id_of when appId is absent, fixed applied-change tracking independently of permissions_updated, enforced owner-only config token lookup, and added mid-export createdBy ownership-handoff guard before apps.manifest.update"
       ],
       "missing_assertions": [
-        "lines 30-140: reconcile and config-change triggered async Slack manifest upgrade in host_sessions and connect_peer working RPC top-level test"
+        "lines 30-140: reconcile and config-change triggered async Slack manifest upgrade (no token -> other user's token ignored -> owner token triggers export -> transient failure retries on next turn -> concurrent status/setup)"
       ],
-      "notes": "Live agents.sessions.setStatus not_authorized upgrade+retry, owner-only token isolation, app_id_of fallback, idempotent manifest edit, and mid-export createdBy handoff guard verified; reconcile/config-change async triggers remain partial."
+      "notes": "Core manifest upgrade, owner-only token check, mid-export ownership handoff guard, and synchronous slack_call_working not_authorized -> apps.manifest.export/validate/update -> retry ok roundtrip (hub-rig(slack-subscription-live-wave5)) verified; reconcile and config-change triggered async upgrade loop remains partial."
     },
     {
       "ts_file": "station/test/slack.test.ts",
