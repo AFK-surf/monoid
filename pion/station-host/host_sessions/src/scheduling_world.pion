@@ -58,6 +58,16 @@ fn entry_metered(p : base_codec::Json) -> Bool {
   station_drivers::billed_per_use(station_drivers::Profile::{..base,access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_provider:optional(field(access,"provider"))})
 }
 
+// Why this station begins no new chat now, whatever account would run it: its own cap of sessions (config.json's
+// `scheduling.maxSessions`) is reached by the turns under way (`active`), the two numbers it says of itself to the
+// other stations, which place chats by them. None: it has room, or sets no cap.
+fn station_sessions_full(cfg : base_codec::Json, active : Int) -> Option[String] {
+  match prop(station_scheduling_of(cfg), "maxSessions") {
+    Num(most, _) if most > 0.0 && active.to_double() >= most => Some("the station runs " + active.to_string() + " of its " + most.to_int().to_string() + " sessions")
+    _ => None
+  }
+}
+
 // One of config.json's profiles as a pion/sched account (`here`: this station, the host of its own ones). Its
 // `profileId`, what the workspace's `accountPolicies` name it by, is the id it has on its host: a lent copy's is the
 // one its host said (`sourceProfileId`), else its own.
@@ -75,6 +85,10 @@ fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String
     ("hostStationId",base_codec::json_str(host)),
   ]
   match prop(p,"models") { Arr(_) => fields.push(("models",prop(p,"models"))); _ => () }
+  // (one that lists no models says those it turned off: it runs any model but these)
+  if values(prop(p,"models")).length() == 0 {
+    match summary_models(string_items(prop(p,"disabledModels"))) { Null => (); off => fields.push(("disabledModels",off)) }
+  }
   match prop(p,"priority") { Num(_,_) => fields.push(("priority",prop(p,"priority"))); _ => () }
   // ("": a copy's host said its account has none. A copy whose host said nothing is no account for a policy at all:
   // account_summary.pion `is_unsaid_borrowed`, left out by whoever lists the accounts)
@@ -108,8 +122,11 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
         if is_unsaid_borrowed(a.entry) { continue }
         let fields = sched_account_fields(a.entry,here,auto)
         base_codec::json_obj_set(fields,"runtime",base_codec::json_str(a.runtime))
-        // (the models it runs, none it has turned off: what the summary says of it)
+        // (the models it runs, none it has turned off, and for one that keeps to no list those it turned off: what
+        // the summary says of it)
         match a.models { Some(ms) => base_codec::json_obj_set(fields,"models",strs_json(ms)); None => fields_drop(fields,"models") }
+        fields_drop(fields,"disabledModels")
+        if a.disabled.length() > 0 { fields.push(("disabledModels",summary_models(a.disabled))) }
         let health : Array[(String,base_codec::Json)] = [("globalActiveSessions",base_codec::json_int(a.active))]
         match a.cap { Some(cap) if cap > 0 => health.push(("maxConcurrentSessions",base_codec::json_int(cap))); _ => () }
         fields.push(("health",base_codec::json_obj(health)))

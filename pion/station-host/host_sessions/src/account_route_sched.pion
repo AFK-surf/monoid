@@ -131,6 +131,7 @@ fn sched_route_account(entry : base_codec::Json, prof : station_drivers::Profile
   let fields = sched_account_fields(entry,here,[])
   base_codec::json_obj_set(fields,"runtime",base_codec::json_str(runtime))
   fields_drop(fields,"models")
+  fields_drop(fields,"disabledModels")
   let health_now = (signals.health_fn)(prof.id)
   let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
   let pace = station_drivers::urgency(station_drivers::quota_for_model(health_now.quota,eff_model),signals.now_ms)

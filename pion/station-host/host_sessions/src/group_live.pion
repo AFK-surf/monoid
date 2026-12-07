@@ -290,11 +290,12 @@ fn apply_connect_stop_in_db(
   }
 }
 
-// A group connect's new session kept: its run with the accounts it keeps to and whether to one (what a later change
-// of account stays within; none and unpinned with no scheduling policy in force, as before).
+// A group connect's new session kept: its run with its model and effort (its connect's where it binds them) and the
+// accounts it keeps to and whether to one (what a later change of account stays within; none and unpinned with no
+// scheduling policy in force, as before).
 fn group_session_made(t : sql_db::Db, key : String, connect_id : String, of_scope : String, channel : String, author : String, run : InboundRun, workspace : String, token : String, now : Int64, ws : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
   let _ = t.run(
-    "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws,profiles,profile_pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10,?11,?11,?12,?13,?14)",
+    "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws,profiles,profile_pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?15,?9,?10,?11,?11,?12,?13,?14)",
     [
       base_codec::json_str(key),
       base_codec::json_str(connect_id),
@@ -310,6 +311,7 @@ fn group_session_made(t : sql_db::Db, key : String, connect_id : String, of_scop
       ws,
       run.profiles,
       base_codec::json_int(if run.pinned { 1 } else { 0 }),
+      run.effort,
     ],
   )?
   Ok(())

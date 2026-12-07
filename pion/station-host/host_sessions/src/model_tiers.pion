@@ -484,7 +484,7 @@ fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) 
   let tiered = match tier_pick(w, db, owner, cfg, ws, bind) { Some(r) => r; None => tier_run(owner.data, bind) }
   // (a tier whose run the workspace's scheduling policy lets no account take leaves the session on the run it was
   // made with, which the policy picked: connect_account_sched.pion)
-  let run = match connect_account(Some(w), db, owner, ws, tiered, clock_now_ms(w)) { Ok(r) => r; Err(e) => { io_eprintln(w, "hub: automatic run's tier not taken session=" + d.key + " tier=" + d.tier + ": " + e); return } }
+  let run = match connect_account(Some(w), db, owner, ws, tiered, clock_now_ms(w), new_chat=false) { Ok(r) => r; Err(e) => { io_eprintln(w, "hub: automatic run's tier not taken session=" + d.key + " tier=" + d.tier + ": " + e); return } }
   let _ = tier_apply_connect(db, row, run)
 }
 

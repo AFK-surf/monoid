@@ -82,8 +82,12 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   stands, and with nothing read the judgment is refused.
 - A connect's new chat runs on the account `select_profile` gives on the station it begins on, whichever station its
   message came through, among the accounts its connect binds and never outside them (kept in the session's
-  `profiles`). Where it gives none the chat is not begun there, and whoever placed it asks the policy again by one
-  loop: another station answered `connect.event refused`, and this station for a chat of its own connect, once.
+  `profiles`), with the model and effort its connect binds (a group connect's too). The station's own cap of sessions
+  is held where a new chat is admitted (`connect_account`), never in the pick, which also serves sessions already
+  here. Where it gives none the chat is not begun there, and whoever placed it asks the policy again by one loop:
+  another station answered `connect.event refused`, and this station for a chat of its own connect, once. Monoid Hub
+  hears no refusal of what it gave a station's mailbox: a chat refused there is told in its thread through the Hub's
+  connector, on a pool, never dropped without a word.
   Nothing is asked of a station before the policy places a chat, and nothing is taken out of a placement beforehand:
   a station that fails for sessions alone stays in as full and one that does not answer as offline with the labels it
   last said, so a rule's spillover on capacity or offline reads it; only a station unfit for another reason is left out.
@@ -94,9 +98,11 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
 - A station says its accounts to the others only as `describe.scheduling.accountSummary`: buckets with no account's
   id, the asking workspace's alone, each account folded through that workspace's `accountPolicies` first (of a policy
   in force or shadowed). An account is what the pick counts as one (`resolve_account_key`): profiles of one
-  subscription that say the same of themselves are one account with one cap; those that differ (egress group, models,
-  cap) are each said with their own cap and the account's sessions. A bucket is of one runtime, egress group, billing
-  and set of models (none a profile turned off). The sessions actor says it as a turn starts or ends, as an account's
+  subscription alike in runtime, egress group, billing, models, models turned off, labels, taints and priority are
+  one account with the larger of their caps (none where either has none); those that differ in any of these are each
+  said with their own cap and the account's sessions. A bucket says the models its accounts keep to (none a profile
+  turned off) or, for accounts that keep to none, those they turned off (`disabledModels`), so a chat of one is
+  refused for its model, never spilled as full. The sessions actor says it as a turn starts or ends, as an account's
   standing changes and as the sessions other stations run on a shared account change, never the sampler; the same
   bytes again tell nobody. It is left out until first counted (a station from before says none), then `[]` where no
   account is usable.

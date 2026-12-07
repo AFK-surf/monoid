@@ -7,19 +7,21 @@ import "station_rules_bridge"
 
 // What a station says of the accounts it can run sessions on in a workspace, with no account's id and nothing of its
 // credentials (`describe.scheduling.accountSummary`): the usable accounts counted in buckets by what a scheduling
-// policy tells accounts apart by (the runtime, the egress group, how it is billed, the models it keeps to, and its
-// labels and taints where it sets any, and a metered one's priority), each bucket with how many sessions it may run
+// policy tells accounts apart by (the runtime, the egress group, how it is billed, the models it keeps to or, where
+// it keeps to none, those it turned off, and its labels and taints where it sets any, and a metered one's priority),
+// each bucket with how many sessions it may run
 // at once and runs now. A bucket whose accounts all have a session cap says both; one with an account that has none
 // says neither (it has room, and the count of its sessions would change with every turn for nothing a placement
 // reads).
 //
 // An account's sessions are one number wherever it is read (`account_loads`): what this summary says, what the pick
 // holds against its cap while a policy is in force (failover.pion `pick_among`) and what the station's own world
-// says of it (scheduling_world.pion). Two profiles of one subscription are one account: where they say the same of
-// themselves they are counted once, with one cap; where they differ (another egress group, other models, another
-// cap) each is said in its own bucket with its own cap and the account's sessions, so no request is promised room
-// the account does not have. A copy lent here that may not run here is no account of this station's: it is left
-// out, never said as room.
+// says of it (scheduling_world.pion). Two profiles of one subscription are one account. Where they say the same of
+// themselves (the runtime, egress group, billing, models, models turned off, labels, taints and priority all alike)
+// they are counted once, with the larger of their caps (none where either has none: a cap alone never tells two
+// profiles apart). Where any of those differs each is said in its own bucket with its own cap and the account's
+// sessions, so no request is promised room the account does not have. A copy lent here that may not run here is no
+// account of this station's: it is left out, never said as room.
 //
 // A session past its account's cap (a cap lowered under running sessions) fills that account, never another's room:
 // an account counts at most its cap, so two accounts of cap 8 running 9 and 7 are 15 of 16, one free, not 16 of 16.
@@ -36,6 +38,8 @@ struct SummaryAccount {
   priority : base_codec::Json
   // (the models it keeps to; none: any its runtime runs)
   models : Array[String]
+  // (the models one that keeps to none turned off; none where it keeps to some: those are left out of `models`)
+  disabled : Array[String]
   cap : Option[Int]
   active : Int
 }
@@ -75,15 +79,15 @@ fn summary_models(models : Array[String]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
-// What tells an account's bucket from another's: its runtime, egress group and billing, then its models, labels,
-// taints and priority as JSON text.
+// What tells an account's bucket from another's: its runtime, egress group and billing, then its models, the models
+// it turned off, its labels, taints and priority as JSON text. Its cap is no part of it.
 fn summary_key(a : SummaryAccount) -> String {
   let priority = match a.priority { Num(_,_) => a.priority; _ => base_codec::json_null() }
-  a.runtime + "\u{0}" + a.egress + "\u{0}" + a.billing + "\u{0}" + base_codec::json_stringify(summary_models(a.models)) + "\u{0}" + base_codec::json_stringify(summary_labels(a.labels)) + "\u{0}" + base_codec::json_stringify(summary_taints(a.taints)) + "\u{0}" + base_codec::json_stringify(priority)
+  a.runtime + "\u{0}" + a.egress + "\u{0}" + a.billing + "\u{0}" + base_codec::json_stringify(summary_models(a.models)) + "\u{0}" + base_codec::json_stringify(summary_models(a.disabled)) + "\u{0}" + base_codec::json_stringify(summary_labels(a.labels)) + "\u{0}" + base_codec::json_stringify(summary_taints(a.taints)) + "\u{0}" + base_codec::json_stringify(priority)
 }
 
-// The buckets of `accounts`, in a fixed order (by runtime, egress group, billing, then models, labels and taints as
-// JSON text), so the same accounts in the same state make the same bytes however config.json lists them. No account:
+// The buckets of `accounts`, in a fixed order (by runtime, egress group, billing, then models, models turned off,
+// labels and taints as JSON text), so the same accounts in the same state make the same bytes however config.json lists them. No account:
 // `[]`.
 fn account_summary_of(accounts : Array[SummaryAccount]) -> base_codec::Json {
   let buckets : Array[SummaryBucket] = []
@@ -93,6 +97,7 @@ fn account_summary_of(accounts : Array[SummaryAccount]) -> base_codec::Json {
     let taints = summary_taints(a.taints)
     let priority = match a.priority { Num(_,_) => a.priority; _ => base_codec::json_null() }
     let models = summary_models(a.models)
+    let disabled = summary_models(a.disabled)
     let key = summary_key(a)
     let bucket = match at.get(key) {
       Some(i) => buckets[i]
@@ -100,6 +105,7 @@ fn account_summary_of(accounts : Array[SummaryAccount]) -> base_codec::Json {
         let head : Array[(String,base_codec::Json)] = [("runtime",base_codec::json_str(a.runtime)),("billing",base_codec::json_str(a.billing))]
         if a.egress != "" { head.push(("egressGroup",base_codec::json_str(a.egress))) }
         if !(models is Null) { head.push(("models",models)) }
+        if !(disabled is Null) { head.push(("disabledModels",disabled)) }
         if !(labels is Null) { head.push(("labels",labels)) }
         if !(taints is Null) { head.push(("taints",taints)) }
         if !(priority is Null) { head.push(("priority",priority)) }
@@ -187,7 +193,8 @@ fn is_unsaid_borrowed(entry : base_codec::Json) -> Bool {
 
 // One usable account of this station's: config.json's entry and its profile, the runtime it is counted under, which
 // account it is of, its session cap as the pick reads it (none for one billed per use), the sessions on its whole
-// account (`account_loads`) and the models it runs (none: it keeps to no list).
+// account (`account_loads`), the models it runs (none: it keeps to no list) and, where it keeps to none, those it
+// turned off.
 struct UsableAccount {
   entry : base_codec::Json
   prof : station_drivers::Profile
@@ -196,12 +203,12 @@ struct UsableAccount {
   cap : Option[Int]
   active : Int
   models : Option[Array[String]]
+  disabled : Array[String]
 }
 
 // The models a profile runs of those it lists (its own among them), none it turned off (`disabledModels`, as
 // `station_drivers::profile_serves_model` reads it), each once; none where it keeps to no list (it then takes any
-// model no profile lists, but for those it turned off, which a list of what it runs cannot say: a chat of one is
-// refused by the pick, and placed again).
+// model but those it turned off: `profile_models_off`).
 fn profile_models_kept(prof : station_drivers::Profile) -> Option[Array[String]] {
   if prof.models.length() == 0 { return None }
   let listed : Array[String] = []
@@ -210,6 +217,16 @@ fn profile_models_kept(prof : station_drivers::Profile) -> Option[Array[String]]
   let kept : Array[String] = []
   for m in listed { if m != "" && !kept.contains(m) && !station_drivers::profile_refuses_model(prof,Some(m)) { kept.push(m) } }
   Some(kept)
+}
+
+// The models a profile that keeps to no list turned off (`disabledModels`), as it names them: what a policy reads
+// beside "any model" (pion/sched `Account.disabled_models`), so a chat of one of them is refused for its model,
+// never for the account's sessions. None for a profile that lists its models: those are left out of what it runs.
+fn profile_models_off(prof : station_drivers::Profile) -> Array[String] {
+  let off : Array[String] = []
+  if prof.models.length() > 0 { return off }
+  for m in prof.disabled_models { if m != "" && !off.contains(m) { off.push(m) } }
+  off
 }
 
 // config.json's profiles that can run a session now (enabled, of a runtime turned on, signed in, their quota
@@ -243,7 +260,7 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
       let account = resolve_account_key(db,prof)
       out.push(UsableAccount::{
         entry:entry,prof:prof,runtime:runtime,account:account,cap:if station_drivers::billed_per_use(prof) { None } else { cap },
-        active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,
+        active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(prof),
       })
     }
   }
@@ -273,9 +290,10 @@ fn active_by_account(owner : TurnOwner) -> Map[String,Int] {
 
 // The usable accounts as the summary counts them, each as the workspace's policy says it is where one is in force or
 // shadowed (`sched_core::apply_account_policy`: its billing, priority and a `NoBorrow` taint; a summary carries no
-// profile id for the policy to reach it by afterwards). Profiles of one account that say the same of themselves are
-// one, with the larger cap (where the pick stops starting sessions on it; none where either has none); those that
-// differ are each said, with its own cap and the account's sessions. A copy lent here that may not run here (its
+// profile id for the policy to reach it by afterwards). Profiles of one account that say the same of themselves
+// (`summary_key`: all but the cap) are one, with the larger cap (where the pick stops starting sessions on it; none
+// where either has none); those that differ in any of it are each said, with its own cap and the account's sessions.
+// A copy lent here that may not run here (its
 // host said nothing of its egress group, the workspace says it is not to be borrowed, or it is of another egress
 // group than this station) is left out.
 fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::AccountPolicy], here : String, here_egress : String, now_ms : Int64) -> Array[SummaryAccount] {
@@ -291,7 +309,7 @@ fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::
     if prop(prop(a.entry,"share"),"borrowed") is Bool(true) && (sched_core::account_no_borrow(judged,now_ms.to_double()) || (egress != "" && egress != here_egress)) { continue }
     let mine = SummaryAccount::{
       runtime:a.runtime,egress:egress,billing:field(effective,"billing"),labels:summary_labels(prop(a.entry,"labels")),taints:summary_taints(prop(effective,"taints")),
-      priority:prop(effective,"priority"),models:a.models.unwrap_or([]),cap:a.cap,active:a.active,
+      priority:prop(effective,"priority"),models:a.models.unwrap_or([]),disabled:a.disabled,cap:a.cap,active:a.active,
     }
     let key = account_of(a.runtime,a.account) + "\u{0}" + summary_key(mine)
     match at.get(key) {

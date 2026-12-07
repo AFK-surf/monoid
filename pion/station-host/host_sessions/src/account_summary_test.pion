@@ -2,9 +2,9 @@ import "base_codec"
 
 // `describe.scheduling.accountSummary` as account_summary.pion counts it, over made-up accounts.
 
-fn summary_account(runtime : String, egress : String, billing : String, cap : Option[Int], active : Int, labels : String = "", taints : String = "", models : Array[String] = []) -> SummaryAccount {
+fn summary_account(runtime : String, egress : String, billing : String, cap : Option[Int], active : Int, labels : String = "", taints : String = "", models : Array[String] = [], disabled : Array[String] = []) -> SummaryAccount {
   SummaryAccount::{
-    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,
+    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,disabled:disabled,
     labels:if labels == "" { base_codec::json_null() } else { sched_j(labels) },
     taints:if taints == "" { base_codec::json_null() } else { sched_j(taints) },
   }
@@ -430,14 +430,57 @@ test "profiles of one account that differ are each said, with the account's sess
   sched_must(groups == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":5},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-west\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":5}]", "by egress group: " + groups)
   // A profile that turned off every model it lists runs none: no account of it.
   sched_must(said("summary-differ-7", sched_j("{\"profiles\":[" + one("acct-a", ",\"maxConcurrentSessions\":8,\"models\":[\"model-x\"],\"disabledModels\":[\"model-x\"]") + "]}"), 0) == "[]", "every model turned off: nothing to run on")
-  // A profile that lists no model and turned one off: it takes any model no profile lists but that one
-  // (`station_drivers::profile_refuses_model`), which a list of what it runs cannot say. Its bucket says no models,
-  // and a chat of the model it turned off is refused by the pick when it comes.
-  let open = sched_j("{\"profiles\":[" + one("acct-a", ",\"maxConcurrentSessions\":8,\"disabledModels\":[\"model-off\"]") + "]}")
-  sched_must(said("summary-differ-8", open, 0) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0}]", "no list: no models said, " + said("summary-differ-9", open, 0))
+  // A profile that lists no model and turned some off takes any model but those
+  // (`station_drivers::profile_refuses_model`): its bucket says no models and the ones it turned off, in order and
+  // each once, so a chat of one of them is not placed there for its model, whatever its sessions.
+  let open = sched_j("{\"profiles\":[" + one("acct-a", ",\"maxConcurrentSessions\":8,\"disabledModels\":[\"model-off\",\"model-also-off\",\"model-off\"]") + "]}")
+  sched_must(said("summary-differ-8", open, 0) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"disabledModels\":[\"model-also-off\",\"model-off\"],\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0}]", "no list: the models turned off said, " + said("summary-differ-9", open, 0))
+  // (one that lists its models says none turned off: they are left out of what it runs)
+  sched_must(!two.contains("disabledModels"), "a profile that lists its models says none turned off: " + two)
   let prof = match parse_profile_config(open, "/data", "acct-a", "claude") { Ok(p) => p; Err(e) => panic(e) }
-  sched_must(profile_models_kept(prof) is None && station_drivers::profile_refuses_model(prof, Some("model-off")) && !station_drivers::profile_refuses_model(prof, Some("model-x")), "and the pick refuses the model it turned off, takes another")
+  sched_must(profile_models_kept(prof) is None && profile_models_off(prof) == ["model-off", "model-also-off"] && station_drivers::profile_refuses_model(prof, Some("model-off")) && !station_drivers::profile_refuses_model(prof, Some("model-x")), "and the pick refuses the model it turned off, takes another")
   sched_must(station_drivers::pick_profile([prof], Some("model-off"), wire_signals(sched_db(), Map::new()), false) is Err(_) && station_drivers::pick_profile([prof], Some("model-x"), wire_signals(sched_db(), Map::new()), false) is Ok(_), "as `pick_profile` reads it")
+  // Two profiles of one subscription that turned off other models are each said: what they turned off tells them
+  // apart as what they run does, the same whatever their order.
+  let off_x = one("acct-a", ",\"maxConcurrentSessions\":8,\"disabledModels\":[\"model-x\"]")
+  let off_y = one("acct-a-again", ",\"maxConcurrentSessions\":8,\"disabledModels\":[\"model-y\"]")
+  let apart = said("summary-differ-10", both(off_x, off_y), 1)
+  sched_must(apart == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"disabledModels\":[\"model-x\"],\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":1},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"disabledModels\":[\"model-y\"],\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":1}]" && said("summary-differ-11", both(off_y, off_x), 1) == apart, "by the models turned off: " + apart)
+  // Profiles alike in all but their cap are one account with the larger cap: a cap alone tells no two apart.
+  let caps = said("summary-differ-12", both(one("acct-a", ",\"maxConcurrentSessions\":2"), one("acct-a-again", ",\"maxConcurrentSessions\":8")), 3)
+  sched_must(caps == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":3}]", "alike but for the cap: one account, the larger cap, " + caps)
+}
+
+test "a full account that takes any model but one it turned off is refused for that model, never spilled as full" {
+  // The main station's one account lists no models, turned model-off off, and runs 8 of 8. The rule spills over on
+  // capacity alone.
+  let policy = sched_j("{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"capacity\"]}]}")
+  let full_open = [summary_account("claude", "", "prepaid", Some(8), 8, disabled=["model-off"])]
+  let main = connect_row("station-a", wire_described("{\"labels\":{\"role\":\"main\"}}", "normal", 0, summary=Some(full_open)), "station-a", 0)
+  let standby = connect_row("station-b", wire_described("{\"labels\":{\"role\":\"standby\"}}", "normal", 0, summary=Some([summary_account("claude", "", "prepaid", Some(8), 0)])), "station-a", 0)
+  let ask = fn(model : String) -> String { wire_place(policy, [main, standby], connect_placement_request("conn-1", "conn-1/c1/t1", "c1", "claude", model)) }
+  // A chat of a model it runs: full, so it goes to the standby. A chat of the model it turned off: the main station
+  // has no account for it at all, which is no reason this rule spills over on, so it is refused, not moved.
+  sched_must(ask("model-x") == "station-b", "full for a model it runs: spilled, " + ask("model-x"))
+  sched_must(ask("model-off").starts_with("refused: ") && !ask("model-off").contains("station-b"), "no account for the model: not spilled as full, " + ask("model-off"))
+  // With room it is the same word: the model, never the sessions.
+  let room_open = [summary_account("claude", "", "prepaid", Some(8), 0, disabled=["model-off"])]
+  let roomy = connect_row("station-a", wire_described("{\"labels\":{\"role\":\"main\"}}", "normal", 0, summary=Some(room_open)), "station-a", 0)
+  sched_must(wire_place(policy, [roomy, standby], connect_placement_request("conn-1", "conn-1/c1/t2", "c1", "claude", "model-off")).starts_with("refused: ") && wire_place(policy, [roomy, standby], connect_placement_request("conn-1", "conn-1/c1/t3", "c1", "claude", "model-x")) == "station-a", "with room: refused for the model, taken for another")
+  // The world this station decides over says the same of its own account: the models it turned off, in order.
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"disabledModels\":[\"model-off\",\"model-also-off\"]},{\"id\":\"acct-b\",\"runtime\":\"claude\",\"home\":\"homes/acct-b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"model-x\",\"model-off\"],\"disabledModels\":[\"model-off\"]}]}")
+  let (db, owner) = summary_station("summary-open-off", cfg)
+  let own = values(prop(sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true}")], cfg, "station-a", "w1", Some("w1"), usable=Some(usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), 1800000000000L))), "accounts"))
+  sched_must(own.length() == 2 && base_codec::json_stringify(prop(own[0], "disabledModels")) == "[\"model-also-off\",\"model-off\"]" && base_codec::json_get(own[0], "models").is_none(), "its own open account says what it turned off: " + base_codec::json_stringify(base_codec::json_arr(own)))
+  sched_must(base_codec::json_stringify(prop(own[1], "models")) == "[\"model-x\"]" && base_codec::json_get(own[1], "disabledModels").is_none(), "one that lists its models says those it runs alone: " + base_codec::json_stringify(own[1]))
+  // As every enabled profile is listed with nothing known of its sessions (explain with no world given).
+  let listed = values(prop(sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true}")], cfg, "station-a", "w1", Some("w1")), "accounts"))
+  sched_must(base_codec::json_stringify(prop(listed[0], "disabledModels")) == "[\"model-also-off\",\"model-off\"]" && base_codec::json_get(listed[1], "disabledModels").is_none(), "the same of config.json's profiles as they are: " + base_codec::json_stringify(base_codec::json_arr(listed)))
+  // The pick on this station leaves both to its own reading of an account's models: neither word reaches it.
+  let prof = match parse_profile_config(cfg, owner.data, "acct-a", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  let routed = sched_route_account(values(prop(cfg, "profiles"))[0], prof, "station-a", "claude", None, wire_signals(db, Map::new()), false)
+  sched_must(base_codec::json_get(routed, "disabledModels").is_none() && base_codec::json_get(routed, "models").is_none(), "the pick's account says nothing of models: " + base_codec::json_stringify(routed))
+  db.close()
 }
 
 test "config.json's scheduling may cap the station's sessions" {

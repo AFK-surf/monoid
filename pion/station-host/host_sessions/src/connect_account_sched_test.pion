@@ -7,6 +7,7 @@ import "host_connects"
 import "host_mesh"
 import "host_runtime"
 import "sql_db"
+import "station_mesh"
 import "station_sys"
 
 // This station (station-b) egresses through the east. Its first account of the runtime, the one a chat is made on
@@ -341,6 +342,139 @@ test "a chat of this station's own connect keeps the model its connect binds, an
   let plain = InboundRun::{ runtime: "claude", profile: "acct-west", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
   sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { group_session_made(t, "group-two:s-3", "group-two", "thread", "space-1", "member-1", plain, dir + "/s-3", "token-3", 1800000000003L, base_codec::json_str("w1")) }) is Ok(_), "kept")
   sched_must(cas_runs(db)[3] == "acct-west   0", "as before: " + cas_runs(db)[3])
+  db.close()
+}
+
+test "a station at its own cap of sessions is full for a new chat an account here would run, and unfit where none would" {
+  // The station caps its sessions at 1; its accounts take 8 each. The first account is of another egress group.
+  let db = sched_db()
+  let dir = sched_scratch("connect-account-station-cap")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\",\"labels\":{\"role\":\"main\"},\"maxSessions\":1},\"profiles\":[" + CAS_WEST_FIRST.replace("\"egressGroup\"", "\"maxConcurrentSessions\":8,\"egressGroup\"") + "]}")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  let owner = wt_test_owner(dir)
+  let usual = InboundRun::{ runtime: "claude", profile: "acct-west", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
+  let why = fn(bound : Array[String]) -> String { match connect_account(None, db, owner, Some("w1"), usual, 1800000000000L, bound=bound) { Ok(run) => "on " + run.profile; Err(e) => e } }
+  sched_must(station_sessions_full(cfg, 0) is None && station_sessions_full(cfg, 1) is Some(_) && station_sessions_full(sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"}}"), 99) is None, "the station's own cap, where it sets one")
+  // With no policy in force nothing of it is read: the run is as it was, whatever is under way.
+  cas_turn(owner, "s-0", "acct-east")
+  sched_must(why([]) == "on acct-west", "no policy: as before, " + why([]))
+  let _ = owner.active.remove("s-0")
+  cas_enforce(db, 2L)
+  sched_must(why([]) == "on acct-east", "no turn under way: begun on the policy's account, " + why([]))
+  // One turn under way: the account runs 1 of 8, the station 1 of 1. Two messages that both read "0 of 1" in what
+  // the station said land here; the second finds the station full when it is admitted, in the words that send it
+  // on by a rule's spillover on capacity.
+  cas_turn(owner, "s-1", "acct-east")
+  let full = why([])
+  sched_must(full.starts_with(CONNECT_FULL) && full.contains("1 of its 1 sessions"), "the station's cap reached: full, " + full)
+  sched_must(cas_handed(db, dir, owner, "710.1") is Err(e) && e.starts_with(CONNECT_REFUSED + CONNECT_FULL) && cas_sessions(db).length() == 0, "handed here while the station is full: answered full, nothing begun")
+  // A session already here that takes another run (its tier) is no new chat: the station's cap does not hold it.
+  sched_must(connect_account(None, db, owner, Some("w1"), usual, 1800000000000L, new_chat=false) is Ok(run) && run.profile == "acct-east", "a session already here keeps its pick at the station's cap")
+  let policy = match sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"capacity\"]}]}").enforced() { Some(p) => p; None => panic("in force") }
+  let main = ("station-main", wire_described("{\"labels\":{\"role\":\"main\"},\"maxSessions\":1}", "normal", 0, summary=Some([wire_subscription("", 0)])))
+  let standby = ("station-standby", wire_described("{\"labels\":{\"role\":\"standby\"}}", "normal", 0, summary=Some([wire_subscription("", 0)])))
+  let ask = connect_placement_request("connect-team", "connect-team/chan-1/710.1", "chan-1", "claude", "")
+  let placed = fn(left : Array[(String, base_codec::Json)]) -> String {
+    let rows : Array[base_codec::Json] = []
+    for t in left { rows.push(connect_row(t.0, t.1, "station-main", 0)) }
+    wire_place(policy, rows, ask)
+  }
+  sched_must(placed([main, standby]) == "station-main", "as the stations said themselves, the chat is the main station's")
+  sched_must(placed(connect_left_without([main, standby], "w1", "station-main", CONNECT_REFUSED + full, true)) == "station-standby", "asked again with the main station full: it spills over to the standby")
+  // Bound to the account of another egress group: the station is full, and free of every session it still would
+  // not run the chat. Unfit, never full, so the same rule refuses it.
+  let unfit = why(["acct-west"])
+  sched_must(!unfit.contains(CONNECT_FULL) && unfit.starts_with(SCHED_REFUSED) && unfit.contains("EGRESS_MISMATCH"), "full and no account for it: unfit, " + unfit)
+  sched_must(placed(connect_left_without([main, standby], "w1", "station-main", CONNECT_REFUSED + unfit, true)).starts_with("refused: "), "unfit: not spilled as full")
+  // The turn ends: the station has room again.
+  let _ = owner.active.remove("s-1")
+  sched_must(why([]) == "on acct-east", "room again")
+  db.close()
+}
+
+test "a group connect's chat made here keeps the model and effort its connect binds, with a policy in force or none" {
+  // The account runs model-x by default and lists model-x and model-y; the connect binds model-y and an effort.
+  let profile = "{\"id\":\"acct-east\",\"runtime\":\"claude\",\"home\":\"homes/acct-east\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\",\"model\":\"model-x\",\"models\":[\"model-x\",\"model-y\"]}"
+  let connects = ",\"connects\":[{\"id\":\"group-bound\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"model\":\"model-y\",\"effort\":\"high\"}},{\"id\":\"group-plain\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\"}}]"
+  let db = sched_db()
+  let dir = sched_scratch("connect-account-group-bind")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"},\"profiles\":[" + profile + "]" + connects + "}")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  let owner = wt_test_owner(dir)
+  // What a group message's chat would run on with nothing bound: the account and its own model (group_live.pion).
+  let usual = resolve_connect_profile(dir, "claude", "")
+  sched_must(usual.1 == "acct-east" && usual.2 == Some("model-x"), "the account's own model")
+  let rows = fn() -> Array[String] {
+    let out : Array[String] = []
+    for r in db.all("SELECT profile, COALESCE(model,'') AS model, COALESCE(effort,'') AS effort FROM sessions ORDER BY created_at, key", []).unwrap_or([]) {
+      out.push(text_column(r, "profile") + " " + text_column(r, "model") + " " + text_column(r, "effort"))
+    }
+    out
+  }
+  let made = fn(connect : String, key : String, at : Int64) -> Unit {
+    let run = match group_account(None, db, owner, cfg, connect, Some("w1"), usual.0, usual.1, usual.2, 1800000000000L) { Ok(r) => r; Err(e) => panic(e) }
+    sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { group_session_made(t, connect + ":" + key, connect, "thread", "space-1", "member-1", run, dir + "/" + key, "token-" + key, at, base_codec::json_str("w1")) }) is Ok(_), "kept")
+  }
+  // With no policy in force: the connect's model and effort, on the account as before.
+  made("group-bound", "s-1", 1800000000001L)
+  made("group-plain", "s-2", 1800000000002L)
+  sched_must(rows() == ["acct-east model-y high", "acct-east model-x "], "no policy: the bind's model and effort, else the account's own and none: " + rows().join(" | "))
+  // With a policy in force: the same, on the account the policy picks for that model.
+  cas_enforce(db, 2L)
+  made("group-bound", "s-3", 1800000000003L)
+  made("group-plain", "s-4", 1800000000004L)
+  sched_must(rows().length() == 4 && rows()[2] == "acct-east model-y high" && rows()[3] == "acct-east model-x ", "a policy in force: the same, " + rows().join(" | "))
+  db.close()
+}
+
+test "a chat Monoid Hub hands here that this station refuses is told in its Hub thread, never dropped without a word" {
+  // A connect the Hub runs, imported here; the station's one account is of another egress group than the station.
+  let db = sched_db()
+  let dir = sched_scratch("connect-account-hub-refused")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"},\"profiles\":[" + CAS_WEST_ONLY + "],\"connects\":[{\"id\":\"support@hub.w1\",\"kind\":\"slack\",\"workspace\":\"w1\",\"enabled\":true,\"hubImported\":\"support\",\"bind\":{\"runtime\":\"claude\"}}]}")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  let owner = wt_test_owner(dir)
+  cas_enforce(db, 2L)
+  let asked = fn(thread : String, addressed : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("connect", base_codec::json_str("support@hub")),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("w1")), ("team", base_codec::json_str("T1"))])),
+      ("event", rc_msg_event("chan-9", thread, "hello", addressed)),
+    ])
+  }
+  let account = fn(ev : host_connects::ConnectInboundEvent, said : base_codec::Json) -> (Option[InboundRun], String) {
+    connect_run(None, db, owner, Some("w1"), None, fn() -> InboundRun { inbound_run(dir, ev, said, None) }, 1800000000000L, bound=connect_bound(ev, said))
+  }
+  // The event as the Hub's mailbox gives it (remote_connects.pion `Remoting::connect_event`): refused, nothing kept.
+  let request = asked("910.1", true)
+  let refused = match handle_connect_event_db(db, dir, "station-b", Some("w1"), 1800000000000L, station_mesh::HUB_PEER, "w1", request, imported=Some("support@hub.w1"), account=Some(account)) { Err(e) => e; Ok(_) => panic("a refused chat is not taken") }
+  sched_must(refused.starts_with(CONNECT_REFUSED) && cas_sessions(db).length() == 0 && db.first("SELECT 1 FROM threads LIMIT 1", []) is Ok(None), "refused, no session and no thread kept: " + refused)
+  // What is told is read of the Hub's request alone: its connect as the Hub names it, the message's channel and
+  // thread, in the event's workspace.
+  let plane = host_mesh::PlaneInbox::new()
+  let job = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", request, refused) { Some(j) => j; None => panic("a refusal of a Hub chat is told") }
+  sched_must(job.connect_id == "support" && job.channel == "chan-9" && job.thread_ts == "910.1" && job.ws == "w1" && job.kind == "slack" && (job.hub is Some(h) && h.connect == "support"), "the Hub's own names: " + job.connect_id + " " + job.channel + " " + job.thread_ts)
+  // It is posted through the Hub's connector, as every post in a Hub thread is (`connect.call` `post`).
+  let calls : Array[String] = []
+  let ask = fn(kind : String, call : base_codec::Json) -> Result[base_codec::Json, String] { calls.push(kind + " " + base_codec::json_stringify(call)); Ok(base_codec::json_obj([("result", base_codec::json_obj([("ts", base_codec::json_str("910.2"))]))])) }
+  sched_must(hub_refused_post(ask, "support", job.channel, job.thread_ts, "the station cannot take it") is Ok(_), "posted")
+  sched_must(calls == ["connect.call {\"connectId\":\"support\",\"method\":\"post\",\"params\":[{\"channel\":\"chan-9\",\"threadTs\":\"910.1\"},\"\u{200b}the station cannot take it\",[],null]}"], "the Hub's connector asked to post it in the thread: " + calls.join(" | "))
+  sched_must(base_codec::json_stringify(hub_surface_request("support", "post", base_codec::json_arr([]))) == "{\"connectId\":\"support\",\"method\":\"post\",\"params\":[]}", "the same request every Hub post makes")
+  // Told once a thread until it is mentioned again; a pool takes the job (never the sessions actor's own thread).
+  let pool = WaitPool::new(1, 4)
+  owner.cmft.pool = Some(pool)
+  sched_must(!hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.1", false), refused), "the thread was told: a later message that does not mention the bot tells nothing again")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.1", true), refused), "mentioned again: told again, on the pool")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.5", true), refused), "another thread: told")
+  // Nothing is told of what is no refusal of a new chat, of an event that is no message, or with no way to the Hub.
+  sched_must(!hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.6", true), "the remote connect was not kept"), "another error is not a refusal")
+  let stop = base_codec::json_obj([("connect", base_codec::json_str("support@hub")), ("event", base_codec::json_obj([("type", base_codec::json_str("stop")), ("channel", base_codec::json_str("chan-9")), ("threadTs", base_codec::json_str("910.7")), ("ts", base_codec::json_str("910.8"))]))])
+  sched_must(hub_refused_job(owner, Some(plane), Some("w1"), "w1", stop, refused) is None && hub_refused_job(owner, None, Some("w1"), "w1", asked("910.9", true), refused) is None, "no message, or no plane: nothing told")
+  // A connect of another station's (no Hub in its name) is that station's to tell: it hears the refusal itself.
+  sched_must(hub_refused_job(owner, Some(plane), Some("w1"), "w1", cas_request("910.10"), refused) is None, "not a Hub connect")
   db.close()
 }
 

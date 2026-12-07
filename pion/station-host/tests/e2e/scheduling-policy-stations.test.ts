@@ -400,10 +400,12 @@ async function slack() {
     server.close();
   });
   let sent = 0;
-  /// A person mentions the bot in a new thread of `channel`: its root.
-  const mention = () => {
+  /// A person mentions the bot in a new thread of `channel`: its root. `model`: the model the message names for its
+  /// chat (which then keeps to no account its connect binds).
+  const mention = (model?: string) => {
     const root = `1760000000.${String(++sent).padStart(6, "0")}`;
-    client!.send(JSON.stringify({ type: "events_api", envelope_id: `m-${sent}`, payload: { team_id: "T1", event: { type: "app_mention", user: "U1", channel: "CTEAM", ts: root, thread_ts: root, text: "<@UBOT> take this up" } } }));
+    const named = model === undefined ? {} : { model: { runtime: "claude", model } };
+    client!.send(JSON.stringify({ type: "events_api", envelope_id: `m-${sent}`, payload: { team_id: "T1", event: { type: "app_mention", user: "U1", channel: "CTEAM", ts: root, thread_ts: root, text: "<@UBOT> take this up", ...named } } }));
     return root;
   };
   /// What the bot said in a thread, of the station's own notices.
@@ -494,12 +496,14 @@ test("a connect's mentions are begun as real chats where the policy places them,
   }
 });
 
-test("a connect on the main station itself keeps its chats there to the eighth session and hands the next to the standby: two threads at once on the last free session, then a full station said as capacity, never as no station", { skip, timeout: 120_000 }, async () => {
+test("a connect on the main station itself keeps its chats there to the eighth session and hands the next to the standby: two threads at once on the last free session, then a full station said as capacity, never as no station, and a chat of a model its full account turned off refused, not spilled", { skip, timeout: 120_000 }, async () => {
   const chat = await slack();
   // The connect is the main station's own: its chats begin there with no hand-off, and the ones past its accounts'
   // sessions are handed to the standby (`connect.event`), which picks its own account for them.
   const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude" } };
-  const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east" }, profiles: [account("acct-main-west", "egress-west"), account("acct-main", "egress-east")], connects: [connect] };
+  // The main station's account of the east lists no models and turned one off: it takes any model but that one
+  // (and runs its own for a chat that names none).
+  const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east" }, profiles: [account("acct-main-west", "egress-west"), { ...account("acct-main", "egress-east"), model: "claude-opus-5-5", disabledModels: ["model-off-here"] }], connects: [connect] };
   const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")] };
   const w = await workspace(true, [main, standby], true, [{ STILLFAIL_SLACK_API: chat.api }, {}]);
   try {
@@ -514,6 +518,7 @@ test("a connect on the main station itself keeps its chats there to the eighth s
     const east = (station: string) => (w.p.describesOf(station).at(-1)?.scheduling?.accountSummary as any[] | undefined)?.find((b) => b.egressGroup === "egress-east");
     const state = () => `main ${JSON.stringify(sessions(w.a.data))} standby ${JSON.stringify(sessions(w.b.data))} started ${JSON.stringify(started())}\n${w.detail()}`;
     await given("each station said its accounts", () => east(w.a.id)?.activeSessions === 0 && east(w.b.id)?.activeSessions === 0, state);
+    assert.deepEqual([east(w.a.id)?.models, east(w.a.id)?.disabledModels, east(w.b.id)?.disabledModels], [undefined, ["model-off-here"], undefined], "the main station says the model its account turned off, beside no list of models");
     // Seven mentions begin on the connect's own station, each on its account of the east, never the first of its
     // runtime.
     for (let i = 1; i <= 7; i++) {
@@ -538,18 +543,26 @@ test("a connect on the main station itself keeps its chats there to the eighth s
     await given("ten processes took their first message", () => started().length === 10, state);
     assert.deepEqual(started().sort(), [...Array(8).fill("a acct-main"), "b acct-standby", "b acct-standby"].sort());
     assert.deepEqual(chat.said(tenth).filter((t) => /can't be reached/.test(t)), [], "the full station is not said to be away");
+    // A message that names the model the main station's account turned off, with that account at 8 of 8: the main
+    // station has no account for it at all, which is not being full, and the rule spills over on capacity and
+    // offline alone. The chat is begun nowhere (never on the standby as though a session were short) and its thread
+    // is told.
+    const off = chat.mention("model-off-here");
+    await given("the thread of the model turned off is told", () => chat.said(off).some((t) => /can't be reached/.test(t)), state);
+    assert.deepEqual([sessions(w.a.data).length, sessions(w.b.data).length, started().length], [8, 2, 10], "no chat was begun for it, on either station");
   } finally {
     await w.stopAll();
   }
 });
 
-test("a chat the policy places on its connect's own station, which then has no account for it, is placed again and begun on the standby with the connect's model", { skip, timeout: 90_000 }, async () => {
+test("a chat the policy places on its connect's own station, which then has no account for it or no session left of its own cap, is placed again and begun on the standby", { skip, timeout: 90_000 }, async () => {
   const chat = await slack();
-  // The connect binds a model its own station's account turned off. That account lists no models, so the station's
-  // summary says it runs any, and the policy places the chat there: the station's own pick then finds no account.
-  const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude", model: "model-off-here" } };
-  const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east" }, profiles: [{ ...account("acct-main", "egress-east"), disabledModels: ["model-off-here"] }], connects: [connect] };
-  const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")] };
+  // The connect binds its chats to the account `acct-bound`. On its own station that account is of another egress
+  // group; the station's other account is of its own, so what the station says of itself (which names no account)
+  // reads as room for the chat, and the policy places it there. The station caps its own sessions at 1.
+  const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude", profiles: ["acct-bound"] } };
+  const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east", maxSessions: 1 }, profiles: [account("acct-bound", "egress-west"), account("acct-main", "egress-east")], connects: [connect] };
+  const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-bound", "egress-east")] };
   const w = await workspace(true, [main, standby], true, [{ STILLFAIL_SLACK_API: chat.api }, {}]);
   try {
     const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
@@ -557,19 +570,32 @@ test("a chat the policy places on its connect's own station, which then has no a
     await given("the connect's socket", () => chat.connected(), w.detail);
     assert.equal((await write(toA, mainFirst)).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
-    const made = (data: string) => rows<{ profile: string; model: string | null }>(data, "SELECT profile, model FROM sessions ORDER BY created_at, key").map((r) => `${r.profile} ${r.model}`);
+    const made = (data: string) => rows<{ profile: string }>(data, "SELECT profile FROM sessions ORDER BY created_at, key").map((r) => r.profile);
+    const running = (data: string) => rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM sessions WHERE running = 1")[0]!.n;
+    const started = () => (existsSync(join(w.out, "started")) ? readFileSync(join(w.out, "started"), "utf8").trim().split("\n") : []);
     const east = (station: string) => (w.p.describesOf(station).at(-1)?.scheduling?.accountSummary as any[] | undefined)?.find((b) => b.egressGroup === "egress-east");
-    const state = () => `main ${JSON.stringify(made(w.a.data))} standby ${JSON.stringify(made(w.b.data))}\n${w.detail()}`;
+    const state = () => `main ${JSON.stringify(made(w.a.data))} standby ${JSON.stringify(made(w.b.data))} started ${JSON.stringify(started())}\n${w.detail()}`;
     await given("each station said its accounts", () => east(w.a.id)?.activeSessions === 0 && east(w.b.id)?.activeSessions === 0, state);
-    assert.equal(east(w.a.id)?.models, undefined, "the main station's account is said to run any model");
-    // The mention is placed on the main station, which finds no account for the connect's model: the same job asks
-    // the policy again without it and hands the chat to the standby, where it begins with that model. Nothing is
-    // begun on the main station, and the thread is not told a station is away.
-    const root = chat.mention();
-    await given("begun on the standby", () => made(w.b.data).length === 1, () => `${JSON.stringify(chat.said(root))}\n${state()}`);
-    assert.deepEqual([made(w.a.data), made(w.b.data)], [[], ["acct-standby model-off-here"]], "placed again: on the standby's account of the east, with the connect's model");
+    // The mention is placed on the main station, whose own pick keeps to the account the connect binds and finds it
+    // of another egress group: the same job asks the policy again without this station and hands the chat to the
+    // standby, where the bound account is of the station's group. Nothing is begun on the main station, and the
+    // thread is not told a station is away.
+    const bound = chat.mention();
+    await given("begun on the standby", () => running(w.b.data) === 1, () => `${JSON.stringify(chat.said(bound))}\n${state()}`);
+    assert.deepEqual([made(w.a.data), made(w.b.data)], [[], ["acct-bound"]], "placed again: on the standby's account of that name");
     assert.match(ra.up.err(), /has no account for it; asking the policy again/, "the main station said it asked the policy again");
-    assert.deepEqual(chat.said(root).filter((t) => /can't be reached/.test(t)), [], "its thread is not told a station is away");
+    assert.deepEqual(chat.said(bound).filter((t) => /can't be reached/.test(t)), [], "its thread is not told a station is away");
+    // Two messages at once that name their model (so they keep to no account the connect binds): the main station
+    // has an account for them with 8 sessions free, and a cap of 1 session of its own. Each is placed while the
+    // station says 0 of 1, or the second after the first took its one session: either way one begins on the main
+    // station and the other on the standby (the one that finds the station full is placed again), and the main
+    // station never runs two.
+    const [first, second] = [chat.mention("claude-opus-5-5"), chat.mention("claude-opus-5-5")];
+    await given("one of the two under way on each station", () => running(w.a.data) === 1 && running(w.b.data) === 2, () => `${JSON.stringify([chat.said(first), chat.said(second)])}\n${state()}`);
+    assert.deepEqual([made(w.a.data), made(w.b.data)], [["acct-main"], ["acct-bound", "acct-bound"]], "the station's one session taken once, the other chat begun on the standby");
+    assert.deepEqual([...chat.said(first), ...chat.said(second)].filter((t) => /can't be reached/.test(t)), [], "neither thread is told a station is away");
+    await given("three processes took their first message", () => started().length === 3, state);
+    assert.deepEqual(started().sort(), ["a acct-main", "b acct-bound", "b acct-bound"], "one process on the main station, never two");
   } finally {
     await w.stopAll();
   }

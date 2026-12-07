@@ -39,6 +39,9 @@ matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
   that lends itself nowhere (no share scope) is judged only in a branch where its host is a live target and paired
   with that host alone, so pairing stays linear in the stations; a route moves a current account that may no longer
   run on its station for that, before its health.
+- An account that lists no `models` runs any model but its `disabledModels`: a request for one of them is refused for
+  its model (`MODEL_UNSUPPORTED`), before its sessions are read, so a full account never spills such a chat as
+  capacity. The projection says a bucket's `disabledModels` in bytewise order, each once, and leaves out an empty list.
 - Selectors fail closed and run as validation reads them: a share selector that names no label, expression or egress
   group, has a key validation does not know, an unknown operator or a value not a string selects no station.
 - A policy record's canonical bytes, SHA-256, size bound and which of two stands are

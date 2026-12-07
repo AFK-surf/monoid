@@ -162,7 +162,7 @@ test "a station that does not answer stays in the policy's world as offline, kno
 let WIRE_MAIN_POLICY : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"any\"]}]}"
 
 fn wire_subscription(egress : String, active : Int, cap : Int = 8) -> SummaryAccount {
-  SummaryAccount::{ runtime: "claude", egress: egress, billing: "prepaid", labels: base_codec::json_null(), taints: base_codec::json_null(), priority: base_codec::json_null(), models: [], cap: Some(cap), active: active }
+  SummaryAccount::{ runtime: "claude", egress: egress, billing: "prepaid", labels: base_codec::json_null(), taints: base_codec::json_null(), priority: base_codec::json_null(), models: [], disabled: [], cap: Some(cap), active: active }
 }
 
 test "a chat stays on the main station while its accounts have a free session, and goes to the standby once they are full, it is away, or its accounts are of another egress group" {

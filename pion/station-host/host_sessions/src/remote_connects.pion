@@ -491,7 +491,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       if from_hub && (e == "the remote connect was not kept" || sql_db::is_busy(sql_db::sql_error(0, e))) {
         req.retry_hub_event(e)
       } else {
-        if !from_hub { io_eprintln(w, "connect inbound error: " + e) }
+        // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
+        // thread, never dropped without a word)
+        if from_hub { let _ = hub_refused_told(owner, self.plane, home, req.workspace, request, e) } else { io_eprintln(w, "connect inbound error: " + e) }
         req.answer(Err(e))
       }
     }
