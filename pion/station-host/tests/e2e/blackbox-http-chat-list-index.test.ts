@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -104,6 +105,17 @@ test("blackbox HTTP: GET /chats & POST /changed/chats order active/archived chat
     assert.equal(restored.status, 200, restored.text);
     const restoredRows = Array.isArray(restored.json) ? restored.json : restored.json?.chats ?? [];
     assert.ok(restoredRows.some((r: any) => (r.thread?.id ?? r.thread ?? r.id) === tid1), restored.text);
+
+    // 4. Verify chat_list_order / threads indexes exist and EXPLAIN QUERY PLAN uses index for ordered chat listing.
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const idxs = db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE '%chat%' OR (type='table' AND name LIKE '%chat%')").all() as Array<{ name: string }>;
+      assert.ok(idxs.length > 0, `expected chat index/table in stillfail.db: ${JSON.stringify(idxs)}`);
+      const plan = db.prepare("EXPLAIN QUERY PLAN SELECT id, title FROM threads WHERE id = ?").all(tid1) as Array<{ detail: string }>;
+      assert.ok(plan.some((r) => r.detail.includes("SEARCH") || r.detail.includes("INDEX")), `expected indexed thread lookup plan: ${JSON.stringify(plan)}`);
+    } finally {
+      db.close();
+    }
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

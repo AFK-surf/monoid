@@ -112,6 +112,15 @@ test("blackbox HTTP: GET /vault/uses returns workspace-scoped usage list with ch
     const rViewer = await ask(w1Viewer, "GET", "/vault/uses?vault=plain");
     assert.equal(rViewer.status, 200, rViewer.text);
     assert.deepEqual(rViewer.json?.uses ?? [], []);
+
+    // 4. Verify bounded indexed SQLite query plan for vault_requests lookup by ws + session.
+    const dbPlan = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const plan = dbPlan.prepare("EXPLAIN QUERY PLAN SELECT id, session, status FROM vault_requests WHERE ws = ? AND session = ? LIMIT 50").all("w1", k1) as Array<{ detail: string }>;
+      assert.ok(plan.some((r) => r.detail.includes("SEARCH") || r.detail.includes("INDEX")), `expected indexed vault_requests plan: ${JSON.stringify(plan)}`);
+    } finally {
+      dbPlan.close();
+    }
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

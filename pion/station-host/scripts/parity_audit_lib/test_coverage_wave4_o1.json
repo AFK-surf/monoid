@@ -177,11 +177,15 @@
     },
     {
       "ts_file": "station/test/log-export.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
           "test": "blackbox HTTP: log-export diagnostics settings (PUT /diagnostics/settings)"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-log-export.test.ts",
+          "test": "blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates boolean & preserves sibling telemetry"
         },
         {
           "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
@@ -223,10 +227,8 @@
       "bugs_fixed": [
         "Implemented OTLP JSON/HTTP log export (host_upkeep/src/log_export.pion, host_upkeep/src/log_export_worker.pion) with secret/email/slug/home/quote/WRITTEN/workspace-id scrubbing, traceId propagation, INFO-before-WARN/ERROR bounded queue eviction, drop counter record, enqueue-time telemetry.logs privacy gate, 4xx drop vs 5xx/network retry with backoff on dedicated worker thread with CancelToken 5s shutdown budget, closed-stream-safe stderr writer (upkeep_write_stderr), and production wiring in host_main/src/{main,rig,actors}.pion"
       ],
-      "missing_assertions": [
-        "log-export.test.ts:40-62: End-to-end HTTP PUT /diagnostics/settings through Remoting::settings_route and full log export stream"
-      ],
-      "notes": "diagnostics_settings_with, diagnostics_view, role/body validation, and PublishOverview count verified in unit tests; full HTTP route & log export stream remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: unit parity tests plus real-binary black-box E2E verify GET/PUT /diagnostics/settings RBAC, validation, sibling telemetry preservation, SSE changed(), live OTLP /v1/telemetry/logs resource+record batch delivery, 503 retry, and disable-stops-export."
     },
     {
       "ts_file": "station/test/log-rotate.test.ts",
