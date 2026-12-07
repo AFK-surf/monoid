@@ -240,14 +240,24 @@ pub fn Ctx::account_ok(self : Ctx, a : Account, tier : Tier, tols : Array[Tolera
   true
 }
 
-///| What keeps an account from a target: its runtime not installed there; a borrowed copy (`borrowedCopy`) on its own
-///| host; when it is borrowed (hosted elsewhere) a
-///| live `NoBorrow` taint, its host unreachable past `hostDisconnectGraceMs`, or a share scope (all, its stations, the
-///| `auto` pool or its share selector) that does not reach the target; an egress group (when it has one) not the target's; then the tier's constraints and a plugin's filter.
-pub fn Ctx::pair_blocker(self : Ctx, t : Target, a : Account, tier : Tier, constraints : Array[(String, Program)]) -> (String, String) {
-  if runtime_missing(t, a.runtime) {
-    return ("RUNTIME_MISSING", a.runtime + " (of " + a.id + ") is not installed on " + t.id)
-  }
+///| Whether an account's host is unreachable past `hostDisconnectGraceMs` (it lends itself to no one then).
+pub fn Ctx::host_gone(self : Ctx, a : Account) -> Bool {
+  let grace = a.host_last_seen_ms >= 0.0 && self.now - a.host_last_seen_ms <= self.policy.resilience.host_grace_ms
+  !a.host_reachable && !grace
+}
+
+///| Whether an account runs on no station but its host: it has one, and lends itself nowhere (no `all`, `auto`,
+///| stations or share selector), or a live `NoBorrow` taint or its host gone (`host_gone`) keeps it from lending.
+///| Such an account is judged only where its host is (`place_in`, `route_tier`), so another station's full or broken
+///| account never sets a branch's spillover reason; a borrowed copy of one runs nowhere.
+pub fn Ctx::lends_nowhere(self : Ctx, a : Account) -> Bool {
+  a.host != "" && (host_only(a) || account_no_borrow(a, self.now) || self.host_gone(a))
+}
+
+///| What keeps an account from a target by where it may run at all: a borrowed copy (`borrowedCopy`) on its own
+///| host; when it is borrowed (hosted elsewhere) a live `NoBorrow` taint, its host gone (`host_gone`), or a share
+///| scope (all, its stations, the `auto` pool or its share selector) that does not reach the target.
+pub fn Ctx::scope_blocker(self : Ctx, t : Target, a : Account) -> (String, String) {
   if a.borrowed_copy && a.host != "" && a.host == t.id {
     return ("SHARE_SCOPE_DENIED", a.id + " is a borrowed copy observed on another station")
   }
@@ -255,14 +265,26 @@ pub fn Ctx::pair_blocker(self : Ctx, t : Target, a : Account, tier : Tier, const
     if account_no_borrow(a, self.now) {
       return ("NO_BORROW", a.id + " is protected from borrowing (NoBorrow)")
     }
-    let grace = a.host_last_seen_ms >= 0.0 && self.now - a.host_last_seen_ms <= self.policy.resilience.host_grace_ms
-    if !a.host_reachable && !grace {
+    if self.host_gone(a) {
       return ("HOST_UNREACHABLE", a.host + " (host of " + a.id + ") is unreachable")
     }
     let auto_ok = a.share_auto && self.has_pool("auto") && self.in_pool("auto", t)
     if !(a.share_all || has_str(a.share_stations, t.id) || auto_ok || share_selector_holds(a, t)) {
       return ("SHARE_SCOPE_DENIED", a.id + " is not shared with " + t.id)
     }
+  }
+  pass()
+}
+
+///| What keeps an account from a target: its runtime not installed there; where it may not run (`scope_blocker`); an
+///| egress group (when it has one) not the target's; then the tier's constraints and a plugin's filter.
+pub fn Ctx::pair_blocker(self : Ctx, t : Target, a : Account, tier : Tier, constraints : Array[(String, Program)]) -> (String, String) {
+  if runtime_missing(t, a.runtime) {
+    return ("RUNTIME_MISSING", a.runtime + " (of " + a.id + ") is not installed on " + t.id)
+  }
+  let (code, detail) = self.scope_blocker(t, a)
+  if code != "" {
+    return (code, detail)
   }
   if a.egress != "" && a.egress != t.egress {
     return (

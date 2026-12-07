@@ -530,9 +530,9 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
     }
     i = i + 1
   }
-  // An account only its own station runs (`host_only`) is judged where that station is a live target of the branch
-  // alone, so another station's full or broken account never sets this branch's spillover reason, and is paired with
-  // that station alone: S stations of one host-only account each make S pairs, not S × S.
+  // An account that runs on its own station alone (`lends_nowhere`) is judged where that station is a live target of
+  // the branch alone, and paired with it alone: S stations of one such account each make S pairs, not S × S. A
+  // borrowed copy of one runs nowhere.
   let live : Array[String] = []
   i = 0
   while i < ok_targets.length() {
@@ -545,7 +545,8 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
     i = 0
     while i < self.accounts.length() {
       let a = self.accounts[i]
-      if (!host_only(a) || sorted_has(live, a.host)) && self.account_ok(a, tier, tols) {
+      let judged = if self.lends_nowhere(a) { !a.borrowed_copy && sorted_has(live, a.host) } else { true }
+      if judged && self.account_ok(a, tier, tols) {
         ok_accounts.push(a)
       }
       i = i + 1
@@ -555,12 +556,12 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
         (if self.req.runtime == "" { "the request" } else { self.req.runtime }))
     }
   }
-  // (the indices of ok_accounts lent beyond their host, and of host-only ones ordered by host, then index)
+  // (the indices of ok_accounts lent beyond their host, and of those that lend nowhere ordered by host, then index)
   let lent : Array[Int] = []
   let homed : Array[Int] = []
   i = 0
   while i < ok_accounts.length() {
-    if host_only(ok_accounts[i]) { homed.push(i) } else { lent.push(i) }
+    if self.lends_nowhere(ok_accounts[i]) { homed.push(i) } else { lent.push(i) }
     i = i + 1
   }
   stable_sort(homed, fn(x : Int, y : Int) -> Int { str_cmp(ok_accounts[x].host, ok_accounts[y].host) })
