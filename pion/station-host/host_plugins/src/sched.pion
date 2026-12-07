@@ -1,0 +1,100 @@
+// A workspace's schedule plugins as one evaluation runs them (`POST /scheduling/explain`, `/scheduling/simulate`),
+// on the thread that decides (a wait pool's), never kept past it nor handed to another thread: each evaluation reads
+// the policy (`policy_of`) and the registry now, loads each plugin ready here that contributes schedule hooks through
+// `load_plugin` (every byte hashed again, its quarantine and approval asked now), compiles and starts it, and lets
+// every instance's memory go when it is done. A plugin that fails to load, compile or start is left out and every
+// fault it makes as it runs is no opinion (`sched_plugin`): the decision goes on as without it, at worst
+// `decide_json`'s own bytes, and each such failure is recorded here as a trap through the box (`install.pion`).
+
+import "form"
+import "plugin_registry" as reg
+import "sched_core"
+import "sched_plugin"
+
+pub struct SchedPlugins {
+  rt : sched_plugin::SchedPluginRuntime
+  trap : (String, String) -> Unit
+}
+
+/// The schedule plugins of workspace `ws` ready here, loaded and started for one evaluation.
+pub fn PluginsHandle::sched_plugins(self : PluginsHandle, w : World, data : String, ws : String) -> SchedPlugins {
+  sched_plugins_with(data, ws, policy_of(store_of(w, data), ws, now_secs()), fn(id, why) { self.trap(ws, id, why) })
+}
+
+/// `sched_plugins` under `policy`, each failure handed to `trap` (plugin id, why).
+pub fn sched_plugins_with(data : String, ws : String, policy : reg::SafeModePolicy, trap : (String, String) -> Unit) -> SchedPlugins {
+  let compiled : Array[sched_plugin::CompiledSchedPlugin] = []
+  let states = match plugin_states(data, ws, policy) {
+    Ok(s) => s
+    Err(_) => []
+  }
+  let registry = match load_registry(data, ws) {
+    Ok(r) => r
+    Err(_) => reg::empty_registry(ws)
+  }
+  for s in states {
+    let hooks = match reg::find_entry(registry, s.0) {
+      Some(e) =>
+      match reg::entry_static(ws, e) {
+        Ok(m) => m.contributes.sched.is_some()
+        Err(_) => false
+      }
+      None => false
+    }
+    // (a plugin disabled, quarantined or waiting for approval is a state, not a failure: only a ready one is loaded)
+    if s.1 != "ready" || !hooks {
+      continue
+    }
+    match load_plugin(data, ws, s.0, policy) {
+      Ok((e, bytes)) =>
+      match sched_plugin::compile_sched_plugin(e.manifest_json, bytes) {
+        Ok(p) => compiled.push(p)
+        Err(why) => trap(s.0, why)
+      }
+      Err(why) => trap(s.0, why)
+    }
+  }
+  let rt = match sched_plugin::SchedPluginRuntime::new(compiled) {
+    Ok(rt) => rt
+    Err(why) => {
+      for p in compiled {
+        trap(p.id(), why)
+      }
+      sched_plugin::SchedPluginRuntime::empty()
+    }
+  }
+  SchedPlugins::{ rt, trap }
+}
+
+/// The ids of the plugins this evaluation runs.
+pub fn SchedPlugins::ids(self : SchedPlugins) -> Array[String] {
+  self.rt.ids()
+}
+
+/// One decision with the plugins (`decide_json`'s bytes with none); each plugin that faulted in it recorded once.
+pub fn SchedPlugins::decide(self : SchedPlugins, input : form::Json) -> form::Json {
+  let out = sched_plugin::decide_json_with_plugins(input, self.rt)
+  let said : Array[String] = []
+  for f in self.rt.faults() {
+    let j = f.to_json()
+    let id = sched_core::jstr(j, "plugin", "")
+    if id != "" && !said.contains(id) {
+      said.push(id)
+      (self.trap)(id, f.kind() + ": " + sched_core::jstr(j, "message", ""))
+    }
+  }
+  out
+}
+
+/// Lets every instance's memory go; the plugins that still hold any (none, as it should be).
+pub fn SchedPlugins::done(self : SchedPlugins) -> Array[String] {
+  let _ = self.rt.release_memory()
+  let held : Array[String] = []
+  for id in self.rt.ids() {
+    match self.rt.instance(id) {
+      Some(i) if i.memory_bytes() != 0L => held.push(id)
+      _ => ()
+    }
+  }
+  held
+}

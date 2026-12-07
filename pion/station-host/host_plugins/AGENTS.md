@@ -6,10 +6,14 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - The syncing thread holding a workspace (claimed from the shared `SyncBox`, never two at once) is the one writer of
   its plugins' directory; the serving thread only reads it and hands a winning offer to the box, which keeps one copy
   a workspace and is bounded in workspaces and bytes. Off the mesh (`PlaneInbox::on_mesh`) nothing is asked and
-  nothing waited for but the plane's word that the rosters changed: an error said then would be a false alarm, and a
-  deadline then would spin. A future
-  writer (an install a device approves, a trap the runtime records in `local-state.json`) goes through the box too,
-  never beside it.
+  nothing waited for but the plane's word that the rosters changed or a `Local`: an error said then would be a false
+  alarm, and a deadline then would spin. Every other writer (a member's install or quarantine lifted, a trap of a
+  schedule plugin) is a `Local` in the box, answered by the thread holding the workspace, never beside it.
+- A member's install is a whole registry their device made and signed: the station signs nothing, takes it only
+  through `commit_from` (`policy_of` deciding) at `expectedEpoch + 1` or as the same body signed again, and answers
+  409 for anything else that is not a refusal (an epoch moved on meanwhile, a copy as good here), never a silent 200.
+- Schedule plugins are loaded through `load_plugin` for each evaluation on its own thread and their memory let go
+  after it; no instance is kept or handed to another thread. A failure to load or run one is a trap and fail-open.
 - A copy is committed only once its modules were read back and checked, the safe-mode policy (a pending lock
   approves nothing) and the stations' places asked again right before the write; whatever fails after a
   module was written, the modules the registry on disk does not name are removed (and as the station starts).
