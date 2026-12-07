@@ -20,6 +20,7 @@ PION_WORKFLOWS = frozenset({
     "pion-updater.yml",
     "pion-tui.yml",
     "pion-plugin-sdk.yml",
+    "pion-plugin-registry.yml",
     "pion-wasm-vm.yml",
 })
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around

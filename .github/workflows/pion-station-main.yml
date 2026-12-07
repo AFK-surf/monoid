@@ -13,6 +13,8 @@ on:
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/rules/packages/**"
       - "pion/base/packages/base_codec/**"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
       - "client/shell/**"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
@@ -500,8 +502,10 @@ jobs:
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
           - shard: copies
-            pass: 5
-            files: pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+            pass: 6
+            files: >-
+              pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+              pion/station-host/tests/e2e/plugins-hub-sync.test.ts
           # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 3.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0

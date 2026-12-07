@@ -87,6 +87,20 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertTrue(res[k], k)
         self.assertEqual(planner.portable_targets_of(res), ["linux-x64", "linux-arm64"])
 
+    def test_plugin_packages_the_host_links_run_the_host_jobs(self) -> None:
+        for path in [
+            "pion/plugin_registry/packages/plugin_registry/src/sync.pion",
+            "pion/plugin_sdk/packages/plugin_proto/src/manifest.pion",
+        ]:
+            res = planner.plan_paths([path])
+            self.assertFalse(res["main_unit"], path)
+            self.assertFalse(res["test_harness"], path)
+            for k in planner.HOST_RUNTIME_KEYS:
+                self.assertTrue(res[k], path + " " + k)
+        res = planner.plan_paths(["pion/plugin_registry/packages/plugin_registry/src/sync_test.pion"])
+        for k in planner.HOST_RUNTIME_KEYS:
+            self.assertFalse(res[k], k)
+
     def test_host_e2e_shard_isolation(self) -> None:
         r_eng = planner.plan_paths(["pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"])
         self.assertTrue(r_eng["host_engines"])

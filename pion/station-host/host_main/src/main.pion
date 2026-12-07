@@ -9,6 +9,7 @@ import "station_cloud"
 import "station_ops"
 import "host_sessions"
 import "host_upkeep"
+import "host_plugins"
 import "host_runtime"
 import "sqlite_ffi"
 import "reader_cli"
@@ -530,6 +531,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane))
     // (the agents' memory kept level with the workspaces' other stations: share/memory.ts, its worker `reader`'s)
     let memory = host_upkeep::MemoryHandle::start(w,owners,data,reader,plane)
+    // (the workspaces' installed plugins kept level with their other full stations: host_plugins, `plugin.*`)
+    let plugins = host_plugins::PluginsHandle::start(w,owners,data,plane)
     // (a workspace's PROJECTS.jsonl changed: its members' devices told `projects`, events.ts `projectsChanged`)
     spawn(owners, fn() -> Unit {
       while true {
@@ -700,6 +703,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     share.stop()
     managed_mcp.stop()
     memory.stop()
+    plugins.stop()
     mesh_dir.stop()
     copies.stop()
     drives.stop()
