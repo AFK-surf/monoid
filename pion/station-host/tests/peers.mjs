@@ -518,6 +518,47 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       assert.equal(row.ran_at, row.started_at);
       assert.ok(row.ran_at > 0);
     } finally { complete.close(); }
+    // No station named (host_sessions scheduling_task.pion): the workspace's scheduler names one of the two as they
+    // describe themselves, the task runs there as one named, and what no station has starts nothing anywhere.
+    const auto = (args) => mcp("station_task", { station: "auto", ...args });
+    const jobsNamed = (name) => peers.map((p) => row(p, "SELECT count(*) n FROM jobs WHERE name=?", name).n);
+    const os = process.platform;
+    const placedArgs = { action: "run", key: "auto-placed", name: "Placed task", command: "printf 'placed task ran\\n'", require: { os }, prefer: { stickyStation: beta.id } };
+    const placed = await auto(placedArgs);
+    assert.ok(!placed.isError, placed.content[0].text);
+    const went = JSON.parse(placed.content[0].text);
+    assert.equal(went.station, beta.id);
+    assert.equal(went.placement.policy, "builtin");
+    assert.equal(went.placement.rule, "builtin:compute_task");
+    assert.deepEqual(went.placement.candidates.map((c) => c.targetId).sort(), [alpha.id, beta.id].sort());
+    assert.ok(went.job.id);
+    await until(async () => {
+      const got = await task({ action: "get", key: "auto-placed" });
+      assert.equal(got.job.id, went.job.id);
+      assert.equal(got.job.state, "exited");
+      assert.equal(got.job.exitCode, 0);
+    });
+    assert.deepEqual(jobsNamed("Placed task"), [0, 1]);
+    // (the same key again is the same task where it was placed, whatever would be preferred now)
+    const again = JSON.parse(await call("station_task", { ...placedArgs, station: "auto", prefer: { stickyStation: alpha.id } }));
+    assert.equal(again.station, beta.id);
+    assert.equal(again.placement.action, "kept");
+    assert.deepEqual(jobsNamed("Placed task"), [0, 1]);
+    const refused = await auto({ action: "run", key: "auto-refused", name: "Refused task", command: "true", require: { os: "plan9" } });
+    assert.equal(refused.isError, true);
+    const why = JSON.parse(refused.content[0].text);
+    assert.equal(why.placement.action, "reject");
+    // (each station left out once a tier of the built-in rule's two)
+    assert.deepEqual([...new Set(why.filteredOut.map((f) => `${f.targetId} ${f.code}`))].sort(), [alpha.id, beta.id].map((id) => `${id} REQUIRE_OS`).sort());
+    assert.equal(why.filteredOut.length, 4);
+    const explained = JSON.parse(await call("station_task", { station: "auto", action: "run", key: "auto-explained", name: "Explained task", command: "true", explain: true, prefer: { stickyStation: beta.id } }));
+    assert.equal(explained.station, beta.id);
+    assert.equal(explained.trace.scored.length, 2);
+    assert.equal(explained.job, undefined);
+    assert.deepEqual([jobsNamed("Refused task"), jobsNamed("Explained task")], [[0, 0], [0, 0]]);
+    const follow = await auto({ action: "get", key: "auto-placed" });
+    assert.equal(follow.isError, true);
+    assert.match(follow.content[0].text, /places run and prepare alone/);
     // A named describe must have the same top-level fields when the Hub carries it.
     const hub = { url: origin.replace("http:", "ws:") + "/hub", workspaces: ["team"] };
     for (const peer of peers) presence.get(peer.id).send(JSON.stringify({ type: "state", ...place(peer), hub }));

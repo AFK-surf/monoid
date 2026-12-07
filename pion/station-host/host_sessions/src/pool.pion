@@ -122,6 +122,8 @@ enum Job {
   // What the scheduler would decide (scheduling_door.pion).
   SchedEvaluate(SchedEvalJob)
   SchedPlace(SchedPlaceJob)
+  // Where the scheduler puts a station_task with no station named (scheduling_task.pion).
+  SchedTask(SchedTaskJob)
   MemberScreens(MemberScreens)
   ScreenSnapshot(ScreenSnapshot)
   ChangeScreenService(host_connects::ScreenService, host_mesh::MemberAsk, String)
@@ -431,6 +433,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(BrowserScreenAsked(job)) => job.run()
           Some(SchedEvaluate(job)) => job.run(w)
           Some(SchedPlace(job)) => job.run()
+          Some(SchedTask(job)) => job.run()
           Some(ConnectsAsked(job)) => job.run(w)
           Some(ProjectRenameAsked(job)) => job.run(w)
           Some(PeerRename(job)) => job.run(w)
@@ -541,6 +544,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BrowserScreenAsked(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     SchedEvaluate(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     SchedPlace(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
+    SchedTask(j) => answer(j.rid,Err("station stopping"),j.done)
     ConnectsAsked(j) => j.told(503,base_codec::json_obj([("error",base_codec::json_str("station is stopping"))]),"",false,"")
     ProjectRenameAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     PeerRename(j) => j.ask.answer(Err("station stopping"))
