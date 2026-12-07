@@ -362,6 +362,7 @@ fn hub_fallback_code(ex : effect::Exit[Unit]) -> String {
     effect::Exit::Failed(effect::EffectError::Custom("hub_rst:1")) => HUB_FALLBACK_OFFLINE
     effect::Exit::Failed(effect::EffectError::Custom("hub_rst:4")) => "workspace_locked"
     effect::Exit::Failed(effect::EffectError::Custom("hub_rst:6")) => "unsupported"
+    effect::Exit::Failed(effect::EffectError::Custom(why)) if why == HUB_TIMEOUT => HUB_TIMEOUT
     _ => HUB_FALLBACK_DOWN
   }
 }
@@ -384,7 +385,8 @@ fn hub_can_fallback(ex : effect::Exit[Unit], started : Bool, exposed : Bool, req
   if error == "hub_rst:4" || error == "hub_rst:6" {
     return true
   }
-  if error != HUB_UNAVAILABLE && error != "hub_rst:1" {
+  // (no head by its deadline, `hub_timeout`: as the socket lost, carried again only where nothing may have been done)
+  if error != HUB_UNAVAILABLE && error != "hub_rst:1" && error != HUB_TIMEOUT {
     return false
   }
   // A disconnection with a write in flight can hide a committed response.

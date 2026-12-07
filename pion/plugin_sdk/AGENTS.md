@@ -53,7 +53,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
   `scripts/examples.sh --stamp <out>`, commit the manifests and copy `<out>/sched_vn_affinity.wasm` over
   `pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm` and `<out>/tool_linear_demo.wasm` and
-  `<out>/kv_counter.wasm` and `<out>/hook_audit.wasm` into `pion/station-host/host_plugins/testdata/` (the hosts' fixtures, held to the manifests'
+  `<out>/kv_counter.wasm`, `<out>/hook_audit.wasm` and `<out>/connect_echo_demo.wasm` into `pion/station-host/host_plugins/testdata/` (the hosts' fixtures, held to the manifests'
   hashes), and write the app's copy of `view_counter_demo` again (`scripts/check-app-fixture.py <out> --write`; `ci.sh` checks it). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
 - A view's tree (`UiSetTree`) is an `.mbui` widget's `root` (the app draws it with the mini-programs' renderer), and a
   view keeps nothing of its own between calls: the host hands its whole state with `OP_UI_INIT` and every `OP_UI_EVENT`

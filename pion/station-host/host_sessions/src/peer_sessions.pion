@@ -279,7 +279,7 @@ fn format_peer_list_row(row : base_codec::Json, sessions : Map[String,base_codec
     if prop(thread,"projectLocked") is Bool(true) { meta.push("locked") }
     return "- "+addr+" \""+title+"\" ["+meta.join(" | ")+"]"
   }
-  let place = if field(thread,"surface")=="chat" { "still.fail chat" } else { "Slack thread" }
+  let place = if field(thread,"surface")=="chat" { "still.fail chat" } else if field(thread,"surface").starts_with("plugin:") { "plugin connect thread" } else { "Slack thread" }
   let at = match prop(last,"createdAt") { Num(n,_) => js_json::format_iso_ms(n.to_int64()); _ => match prop(thread,"createdAt") { Num(n,_) => js_json::format_iso_ms(n.to_int64()); _ => "" } }
   let mut line = "- "+addr+" ("+place+(if prop(thread,"hiddenAt") is Null { "" } else { ", archived" })+") \""+title+"\""
   line = line+"\n  agents: "+(if agents.length() == 0 { "none" } else { agents.join(", ") })+"; last message "+at
