@@ -809,6 +809,14 @@ fn runtime_identity_keep(sh : shell::Shell) -> IdentityKeep {
 /// Hand what `identity` read to `core` (`set_device_identity`), the `lock` topic told when it changed what it shows.
 /// (Device-level: an account switched meanwhile changes nothing of it; only a session stopped drops it.)
 fn tell_device_identity(sess : RuntimeSession, identity : DeviceIdentity) -> Unit {
+  // (every account's core signed in here is told: one device, `account_slots.pion`)
+  for s in all_slots(sess) {
+    tell_core_identity(s, identity)
+  }
+}
+
+/// What `identity` read handed to one slot's core.
+fn tell_core_identity(sess : RuntimeSession, identity : DeviceIdentity) -> Unit {
   if sess.stopped {
     return
   }

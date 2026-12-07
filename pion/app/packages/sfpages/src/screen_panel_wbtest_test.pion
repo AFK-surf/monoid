@@ -24,11 +24,9 @@ fn open_center(r : ScreenRig) -> Unit {
 }
 
 ///|
-/// 按键 opened from the foot by the keyboard (组合键 from the viewer's bar with keyboard and mouse), its sheet in.
-fn open_keys(r : ScreenRig, combos? : Bool) -> Unit {
-  let combos = match combos { Some(v) => v, None => false }
-
-  r.tap_label(tr(if combos { "web-pages.screen.combos" } else { "web-pages.screen.keysPanel" }))
+/// 组合键 opened from the viewer's bar (with keyboard and mouse), its panel in.
+fn open_combos(r : ScreenRig) -> Unit {
+  r.tap_label(tr("web-pages.screen.combos"))
   r.t.run_for(sf::later_ms)
   to_sheet_rest(r.t)
 }
@@ -205,35 +203,24 @@ test "a host that decodes H.265 asks for it first; 自动 says no 画质" {
 }
 
 ///|
-test "组合键 while driving: a Windows station's, tiles at 按键's top, each sent down and up with its modifiers; 按键 stays open; none while only looking" {
+test "组合键 while driving: a Windows station's, 系统's keys in 按键, each sent down and up with its modifiers; 按键 stays up; none while only looking" {
   let r = screen_rig()
   r.live()
   // not 控制中心's: 按键's, by the keyboard
   open_center(r)
-  if !(r.t.find(tr("web-pages.screen.combos")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:198: expected true") }
+  { if !(r.t.find(tr("web-pages.screen.combos.system")) is Option::None) { panic("in 控制中心") } }
   shut(r)
-  open_keys(r)
-  // tiles at its top, by their names alone: no keys to read
-  if !(r.t.find("Ctrl Shift Esc") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:202: expected true") }
-  r.t.tap_text(tr("web-pages.screen.combo.taskManager"))
-  r.t.draw()
-  let ins = r.inputs()
-  if !(ins.length() == 2) { panic("assert_eq failed at screen_panel_wbtest.mbt:206") }
-  if !(kind_of_input(ins[0]) == "down") { panic("assert_eq failed at screen_panel_wbtest.mbt:207") }
-  if !(settings::text(Some(ins[0]), "key") == "Escape") { panic("assert_eq failed at screen_panel_wbtest.mbt:208") }
-  if !(settings::number(Some(ins[0]), "mods") == (mod_ctrl | mod_shift).to_double()) { panic("assert_eq failed at screen_panel_wbtest.mbt:209") }
-  if !(kind_of_input(ins[1]) == "up") { panic("assert_eq failed at screen_panel_wbtest.mbt:210") }
-  // open still: another after it
+  open_tray(r, "web-pages.screen.combos.system")
+  tray_press(r, tr("web-pages.screen.combo.taskManager"))
+  { if !(r.keys_since(0) == [("down", "Escape", mod_ctrl | mod_shift), ("up", "Escape", mod_ctrl | mod_shift)]) { panic("Task Manager") } }
+  // up still: another after it
   r.t.run_for(sf::later_ms)
-  if !(sf::presenting()) { panic("assertion failed at screen_panel_wbtest.mbt:213: expected true") }
-  r.t.tap_text(tr("web-pages.screen.combo.desktop"))
-  r.t.draw()
-  if !(r.inputs().length() == 4) { panic("assert_eq failed at screen_panel_wbtest.mbt:216") }
-  if !(r.t.find(tr("web-pages.screen.combos")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:217: expected true") }
-  shut(r)
+  { if !(tray_up(r)) { panic("up still") } }
+  tray_press(r, tr("web-pages.screen.combo.desktop"))
+  { if !(r.keys_since(2) == [("down", "KeyD", mod_meta), ("up", "KeyD", mod_meta)]) { panic("the desktop") } }
   // only looking: no keys to send (nor the keys row, nor 按键)
   r.state("live", control=false)
-  if !(r.labelled(tr("web-pages.screen.keysPanel")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:221: expected true") }
+  { if !(r.labelled(tr("web-pages.screen.keysPanel")) is Option::None && !tray_up(r)) { panic("only looking") } }
   screen_done(r.t)
 }
 
@@ -242,47 +229,33 @@ test "组合键 with a modifier held on the keys row: it goes with the combo's o
   let r = screen_rig()
   r.live()
   r.press_key(tr("android-misc.screen.key.option"))
-  if !(r.ui().held.mods == mod_alt) { panic("assert_eq failed at screen_panel_wbtest.mbt:230") }
-  open_keys(r)
-  r.t.tap_text(tr("web-pages.screen.combo.taskManager"))
-  r.t.draw()
-  let ins = r.inputs()
-  if !(ins.length() == 2) { panic("assert_eq failed at screen_panel_wbtest.mbt:235") }
-  if !(settings::number(Some(ins[0]), "mods") == (mod_ctrl | mod_shift | mod_alt).to_double()) { panic("assert_eq failed at screen_panel_wbtest.mbt:236") }
-  if !(r.ui().held.mods == 0) { panic("assert_eq failed at screen_panel_wbtest.mbt:237") }
-  // a key of it with one held too
-  shut(r)
+  { if !(r.ui().held.held_now() == mod_alt) { panic("⌥ held") } }
+  open_tray(r, "web-pages.screen.combos.system")
+  tray_press(r, tr("web-pages.screen.combo.taskManager"))
+  { if !(r.keys_since(0)[0] == ("down", "Escape", mod_ctrl | mod_shift | mod_alt)) { panic("⌥ with it") } }
+  { if !(r.ui().held.held_now() == 0) { panic("⌥ let go") } }
+  // a key of it with one held too (the keyboard up again puts the tray down)
   r.press_key(tr("android-misc.screen.key.control"))
-  open_keys(r)
-  r.t.tap_text("F4")
-  r.t.draw()
-  if !(settings::text(Some(r.inputs()[2]), "code") == "F4") { panic("assert_eq failed at screen_panel_wbtest.mbt:244") }
-  if !(settings::number(Some(r.inputs()[2]), "mods") == mod_ctrl.to_double()) { panic("assert_eq failed at screen_panel_wbtest.mbt:245") }
-  if !(r.ui().held.mods == 0) { panic("assert_eq failed at screen_panel_wbtest.mbt:246") }
-  shut(r)
+  { if tray_up(r) { panic("down for the keyboard") } }
+  open_tray(r, "web-pages.screen.commonKeys")
+  tray_press(r, "F4")
+  { if !(r.keys_since(2) == [("down", "F4", mod_ctrl), ("up", "F4", mod_ctrl)]) { panic("⌃F4") } }
+  { if !(r.ui().held.held_now() == 0) { panic("⌃ let go") } }
   screen_done(r.t)
 }
 
 ///|
-test "常用键 while driving: F1–F12 and the keys the row has not, in 按键, each sent down and up; 按键 stays open" {
+test "常用键 while driving: F1–F12 and the keys the row has not, in 按键, each sent down and up; 按键 stays up" {
   let r = screen_rig()
   r.live()
-  open_keys(r)
-  r.t.tap_text("F5")
-  r.t.draw()
-  let ins = r.inputs()
-  if !(ins.length() == 2) { panic("assert_eq failed at screen_panel_wbtest.mbt:259") }
-  if !(kind_of_input(ins[0]) == "down") { panic("assert_eq failed at screen_panel_wbtest.mbt:260") }
-  if !(settings::text(Some(ins[0]), "key") == "F5") { panic("assert_eq failed at screen_panel_wbtest.mbt:261") }
-  if !(settings::text(Some(ins[0]), "code") == "F5") { panic("assert_eq failed at screen_panel_wbtest.mbt:262") }
-  if !(kind_of_input(ins[1]) == "up") { panic("assert_eq failed at screen_panel_wbtest.mbt:263") }
-  // still open: another pressed after it
-  r.t.tap_text("PgDn")
-  r.t.draw()
-  if !(settings::text(Some(r.inputs()[2]), "code") == "PageDown") { panic("assert_eq failed at screen_panel_wbtest.mbt:267") }
-  if !(r.t.find(tr("web-pages.screen.commonKeys")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:268: expected true") }
-  if !(r.t.audit() == []) { panic("assert_eq failed at screen_panel_wbtest.mbt:269") }
-  shut(r)
+  open_tray(r, "web-pages.screen.commonKeys")
+  tray_press(r, "F5")
+  { if !(r.keys_since(0) == [("down", "F5", 0), ("up", "F5", 0)]) { panic("F5") } }
+  // up still: another pressed after it, scrolled to, and the last
+  tray_press(r, "PgDn")
+  tray_press(r, "Ins")
+  { if !(r.keys_since(2) == [("down", "PageDown", 0), ("up", "PageDown", 0), ("down", "Insert", 0), ("up", "Insert", 0)]) { panic("PgDn, Ins") } }
+  { if !(tray_up(r) && r.t.audit() == []) { panic("audit: " + r.t.audit().join("; ")) } }
   screen_done(r.t)
 }
 
@@ -292,7 +265,7 @@ test "按键 at a computer's window: no button of a phone's; the viewer's bar's 
   r.t.run_for(sf::later_ms)
   r.live()
   if !(r.labelled(tr("web-pages.screen.keysPanel")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:279: expected true") }
-  open_keys(r, combos=true)
+  open_combos(r)
   if !(r.t.find(tr("web-pages.screen.combo.taskManager")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:281: expected true") }
   // (its keyboard has the rest)
   if !(r.t.find("F5") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:283: expected true") }

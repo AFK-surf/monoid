@@ -71,11 +71,11 @@ struct RuntimeSession {
   mesh_transports : Map[String, sync::MeshStationTransport]
   sign_out_routes : Map[Int64, SignOutRoutes]
   mut hub_pool : Option[sync::HubClientPool]
-  /// The one mesh every station's transport is on (`mesh-wire.ts` `meshWire`, `mesh_attach.pion`), made as the first is
-  /// attached; closed only as the session stops or its ephemeral caches are let go of, never by a station's transport.
-  mut station_mesh : Option[sync::StationMesh]
-  // which of them is the session's now (a pairing endpoint's streams taken only while theirs is)
-  mut station_mesh_gen : Int
+  /// Every account signed in here and what the device holds once for them, shared by each account's slot
+  /// (`account_slots.pion`): among it the one mesh every station's transport is on (`mesh-wire.ts` `meshWire`,
+  /// `mesh_attach.pion`), made as the first is attached; closed only as the session stops or the last account's
+  /// ephemeral caches are let go of, never by a station's transport.
+  slots : SlotSet
   desired_mesh_stations : Map[String, DesiredMeshStation]
   /// The stations linked because the cloud lists them (`station_autodial.pion`), by what they were dialled
   /// with; `station.connect`'s are in `desired_mesh_stations` instead.
@@ -199,7 +199,9 @@ fn take_account_routes(sess : RuntimeSession) -> AccountRoutes {
     transports.push(sess.mesh_transports[addr])
   }
   sess.mesh_transports.clear()
-  AccountRoutes::{ transports, hub: take_hub_pool(sess), mesh: take_station_mesh(sess) }
+  // (the stations' one mesh is the device's: let go of with the last account's routes alone)
+  let mesh = if all_slots(sess).length() > 1 { None } else { take_station_mesh(sess) }
+  AccountRoutes::{ transports, hub: take_hub_pool(sess), mesh }
 }
 
 fn AccountRoutes::close(self : AccountRoutes) -> Unit {
@@ -345,6 +347,8 @@ fn is_station_online(sess : RuntimeSession, addr : String) -> Bool {
 /// Stop the session: cancel the startup retry, close every `MeshStationTransport` and `CloudSync`,
 /// stop `ClientCore`, close SQLite and `secure.*`, stop the native shell and release `<dir>/.core.lock`.
 fn stop_runtime_session(sess : RuntimeSession) -> Unit {
+  // (the other accounts' slots first: the device's own is let go of last, by the primary)
+  stop_other_slots(sess)
   sess.stopped = true
   sess.startup_trace = None
   match sess.comma { Some(comma) => { sess.comma = None; comma.stop() }; None => () }
@@ -387,6 +391,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   secure_close()
   shell_native::stop()
   pion_core_dir_owner_lock_release(sess.owner_lock_handle)
+  sess.slots.primary = None
   g_session[0] = None
 }
 
@@ -421,7 +426,7 @@ fn new_runtime_session(
   let refresh_coord = sync::AccountRefreshCoordinator::new()
   let pool = AccountDbPool::new(dir=dir)
   pool.adopt(core.db_account_sub, db, checked=checked_db)
-  RuntimeSession::{
+  let sess = RuntimeSession::{
     device_writes: match device_writes { Some(w) => w; None => DeviceWrites::new(sh) },
     dir: dir,
     owner_lock_handle: owner_lock,
@@ -440,8 +445,7 @@ fn new_runtime_session(
     mesh_transports: Map::new(),
     sign_out_routes: Map::new(),
     hub_pool: None,
-    station_mesh: None,
-    station_mesh_gen: 0,
+    slots: SlotSet::new(),
     desired_mesh_stations: Map::new(),
     autodialed: Map::new(),
     autodial_waiting: Map::new(),
@@ -479,6 +483,9 @@ fn new_runtime_session(
     login_sessions: Map::new(),
     cred_disk_delete_failed: match cred_disk_delete_failed { Some(m) => m; None => Map::new() },
   }
+  sess.slots.primary = Some(sess)
+  wire_workspaces_merge(sess)
+  sess
 }
 
 /// The viewer's role in the active workspace as the membership says, `member` when it says none or an unknown one.

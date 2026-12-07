@@ -31,6 +31,69 @@ struct JsonParser {
   mut err : String
   mut nodes : Int
   max_nodes : Int // -1: unbounded
+  memo : Option[JsonMemo]
+}
+
+/// Objects one parse shares with the next: an object that is an element of an array of the top object (the
+/// `targets` and `accounts` of a schedule request) and spans at least `MEMO_MIN_BYTES` is kept by its exact text,
+/// and a later parse meeting the same text takes the value kept instead of parsing it again. The value is the one
+/// the text parses to, so the answer is the same with or without a memo; only the work differs. A value kept is
+/// shared with every later parse that meets its text, so whoever parses with a memo never changes what it gets back
+/// nor hands it to code that may: `plugin_sdk` hands plugin code only strings and numbers read from it, or a
+/// `json_copy` of it. (Copying on every hit instead costs more than parsing again: a copy is as many allocations.)
+pub struct JsonMemo {
+  mut entries : Array[(String, Json)]
+}
+
+pub let MEMO_MIN_BYTES : Int = 96
+
+/// Most objects a memo keeps (it starts over past them): a lookup reads at most this many lengths.
+pub let MEMO_MOST : Int = 64
+
+pub fn JsonMemo::new() -> JsonMemo {
+  JsonMemo::{ entries: [] }
+}
+
+/// The value kept for the object `src` holds at `at`, and how many bytes its text takes: an entry is taken when its
+/// text is what `src` says from `at` on (an object's text ends with its closing brace, so the object there is that
+/// one). Its last and middle bytes are read first, so an entry of another length or another middle costs two reads,
+/// not a comparison of its whole text.
+fn JsonMemo::find_at(self : JsonMemo, src : String, at : Int) -> Option[(Json, Int)] {
+  let room = src.length() - at
+  for e in self.entries {
+    let t = e.0
+    let n = t.length()
+    let mid = n / 2
+    if n <= room && src.code_unit_at(at + n - 1) == t.code_unit_at(n - 1) &&
+    src.code_unit_at(at + mid) == t.code_unit_at(mid) {
+      if src.slice(at, at + n) == t {
+        return Some((e.1, n))
+      }
+    }
+  }
+  None
+}
+
+/// A deep copy of `v`: new arrays and objects all the way down (strings, which never change, are shared), the
+/// caller's own to change.
+pub fn json_copy(v : Json) -> Json {
+  match v {
+    Json::Arr(xs) => {
+      let out : Array[Json] = Array::with_capacity(xs.length())
+      for x in xs {
+        out.push(json_copy(x))
+      }
+      Json::Arr(out)
+    }
+    Json::Obj(es) => {
+      let out : Array[(String, Json)] = Array::with_capacity(es.length())
+      for e in es {
+        out.push((e.0, json_copy(e.1)))
+      }
+      Json::Obj(out)
+    }
+    other => other
+  }
 }
 
 fn jp_fail(p : JsonParser, msg : String) -> Unit {
@@ -185,8 +248,25 @@ pub fn is_valid_utf8(s : String) -> Bool {
 fn jp_string(p : JsonParser) -> String {
   // at the opening quote
   p.pos = p.pos + 1
+  let src = p.src
+  let n = src.length()
+  // Fast path: printable ASCII up to the closing quote is one slice of the source, with no builder.
+  let start = p.pos
+  let mut i = start
+  while i < n {
+    let c = src.code_unit_at(i) & 0xFF
+    if c == 34 || c == 92 || c < 32 || c >= 0x80 {
+      break
+    }
+    i = i + 1
+  }
+  if i < n && (src.code_unit_at(i) & 0xFF) == 34 {
+    p.pos = i + 1
+    return src.slice(start, i)
+  }
   let sb = StringBuilder::new()
-  let n = p.src.length()
+  sb.write_string(src.slice(start, i))
+  p.pos = i
   while p.pos < n {
     let c = p.src.code_unit_at(p.pos) & 0xFF
     if c == 34 {
@@ -315,7 +395,6 @@ fn jp_number(p : JsonParser) -> Json {
       p.pos = p.pos + 1
     }
   }
-  let text = p.src.slice(start, p.pos)
   if integral && int_end - int_start <= 19 {
     // Accumulate negatively so INT64_MIN fits; any overflow keeps the exact text instead.
     let limit = if neg { -9223372036854775807L - 1L } else { -9223372036854775807L }
@@ -323,23 +402,111 @@ fn jp_number(p : JsonParser) -> Json {
     for i in int_start..<int_end {
       let d = ((p.src.code_unit_at(i) & 0xFF) - 48).to_int64()
       if v < limit / 10L {
-        return Json::Num(text)
+        return Json::Num(p.src.slice(start, p.pos))
       }
       v = v * 10L
       if v < limit + d {
-        return Json::Num(text)
+        return Json::Num(p.src.slice(start, p.pos))
       }
       v = v - d
     }
     if neg {
       if v == 0L {
-        return Json::Num(text)
+        return Json::Num(p.src.slice(start, p.pos))
       }
       return Json::Int(v)
     }
     return Json::Int(0L - v)
   }
-  Json::Num(text)
+  Json::Num(p.src.slice(start, p.pos))
+}
+
+/// Objects with at most this many keys are checked for a repeated key by a scan, not a map.
+let SMALL_OBJECT : Int = 8
+
+fn has_key(fields : Array[(String, Json)], seen : Option[Map[String, Bool]], key : String) -> Bool {
+  match seen {
+    Some(m) => return m.get(key).is_some()
+    None => ()
+  }
+  for f in fields {
+    if f.0 == key {
+      return true
+    }
+  }
+  false
+}
+
+/// The object at `p.pos` (its `{`).
+fn jp_object(p : JsonParser, depth : Int) -> Json {
+  p.pos = p.pos + 1
+  let fields : Array[(String, Json)] = Array::with_capacity(12)
+  // Duplicate keys: a scan of the few keys most objects have, a map once there are more (never quadratic).
+  let mut seen : Option[Map[String, Bool]] = None
+  if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
+    jp_ws(p)
+  }
+  if jp_peek(p) == 125 {
+    p.pos = p.pos + 1
+    return Json::Obj(fields)
+  }
+  while p.err.length() == 0 {
+    if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
+      jp_ws(p)
+    }
+    if jp_peek(p) != 34 {
+      jp_fail(p, "expected object key")
+      break
+    }
+    let key = jp_string(p)
+    if p.err.length() > 0 {
+      break
+    }
+    if has_key(fields, seen, key) {
+      jp_fail(p, "duplicate key \"" + key + "\"")
+      break
+    }
+    if fields.length() >= SMALL_OBJECT {
+      let m = match seen {
+        Some(m) => m
+        None => {
+          let m : Map[String, Bool] = Map([])
+          for f in fields {
+            m.set(f.0, true)
+          }
+          seen = Some(m)
+          m
+        }
+      }
+      m.set(key, true)
+    }
+    if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
+      jp_ws(p)
+    }
+    if jp_peek(p) != 58 {
+      jp_fail(p, "expected ':'")
+      break
+    }
+    p.pos = p.pos + 1
+    let v = jp_value(p, depth + 1)
+    if p.err.length() > 0 {
+      break
+    }
+    fields.push((key, v))
+    if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
+      jp_ws(p)
+    }
+    let d = jp_peek(p)
+    if d == 44 {
+      p.pos = p.pos + 1
+    } else if d == 125 {
+      p.pos = p.pos + 1
+      return Json::Obj(fields)
+    } else {
+      jp_fail(p, "expected ',' or '}'")
+    }
+  }
+  return Json::Null
 }
 
 fn jp_value(p : JsonParser, depth : Int) -> Json {
@@ -352,60 +519,40 @@ fn jp_value(p : JsonParser, depth : Int) -> Json {
     jp_fail(p, "more than " + p.max_nodes.to_string() + " values")
     return Json::Null
   }
-  jp_ws(p)
+  if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
+    jp_ws(p)
+  }
   let c = jp_peek(p)
   if c == 123 {
-    p.pos = p.pos + 1
-    let fields : Array[(String, Json)] = []
-    let seen : Map[String, Bool] = Map([])
-    jp_ws(p)
-    if jp_peek(p) == 125 {
-      p.pos = p.pos + 1
-      return Json::Obj(fields)
+    match p.memo {
+      Some(m) => if depth == 2 {
+        let start = p.pos
+        match m.find_at(p.src, start) {
+          Some((v, n)) => {
+            p.pos = start + n
+            return v
+          }
+          None => ()
+        }
+        let v = jp_object(p, depth)
+        if p.err.length() == 0 && p.pos - start >= MEMO_MIN_BYTES {
+          if m.entries.length() >= MEMO_MOST {
+            m.entries = []
+          }
+          m.entries.push((p.src.slice(start, p.pos), v))
+        }
+        return v
+      }
+      None => ()
     }
-    while p.err.length() == 0 {
-      jp_ws(p)
-      if jp_peek(p) != 34 {
-        jp_fail(p, "expected object key")
-        break
-      }
-      let key = jp_string(p)
-      if p.err.length() > 0 {
-        break
-      }
-      if seen.get(key).is_some() {
-        jp_fail(p, "duplicate key \"" + key + "\"")
-        break
-      }
-      seen.set(key, true)
-      jp_ws(p)
-      if jp_peek(p) != 58 {
-        jp_fail(p, "expected ':'")
-        break
-      }
-      p.pos = p.pos + 1
-      let v = jp_value(p, depth + 1)
-      if p.err.length() > 0 {
-        break
-      }
-      fields.push((key, v))
-      jp_ws(p)
-      let d = jp_peek(p)
-      if d == 44 {
-        p.pos = p.pos + 1
-      } else if d == 125 {
-        p.pos = p.pos + 1
-        return Json::Obj(fields)
-      } else {
-        jp_fail(p, "expected ',' or '}'")
-      }
-    }
-    return Json::Null
+    return jp_object(p, depth)
   }
   if c == 91 {
     p.pos = p.pos + 1
-    let items : Array[Json] = []
-    jp_ws(p)
+    let items : Array[Json] = Array::with_capacity(4)
+    if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
+      jp_ws(p)
+    }
     if jp_peek(p) == 93 {
       p.pos = p.pos + 1
       return Json::Arr(items)
@@ -416,7 +563,9 @@ fn jp_value(p : JsonParser, depth : Int) -> Json {
         break
       }
       items.push(v)
-      jp_ws(p)
+      if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
+        jp_ws(p)
+      }
       let d = jp_peek(p)
       if d == 44 {
         p.pos = p.pos + 1
@@ -455,7 +604,16 @@ pub fn parse_json(text : String) -> Result[Json, String] {
 
 /// Parses exactly one JSON document of at most `max_nodes` values (`-1`: unbounded).
 pub fn parse_json_limited(text : String, max_nodes : Int) -> Result[Json, String] {
-  let p = JsonParser::{ src: text, pos: 0, err: "", nodes: 0, max_nodes }
+  parse_with(text, max_nodes, None)
+}
+
+/// Parses exactly one JSON document, taking the objects `memo` kept from earlier parses (see `JsonMemo`).
+pub fn parse_json_memo(text : String, memo : JsonMemo) -> Result[Json, String] {
+  parse_with(text, -1, Some(memo))
+}
+
+fn parse_with(text : String, max_nodes : Int, memo : Option[JsonMemo]) -> Result[Json, String] {
+  let p = JsonParser::{ src: text, pos: 0, err: "", nodes: 0, max_nodes, memo }
   let v = jp_value(p, 0)
   if p.err.length() == 0 {
     jp_ws(p)
@@ -480,6 +638,20 @@ fn hex_digit(n : Int) -> Byte {
 /// Writes `s` as a quoted JSON string.
 pub fn write_json_str(sb : StringBuilder, s : String) -> Unit {
   sb.write_byte(34 as Byte)
+  // Most strings need no escape: written whole.
+  let mut plain = true
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c == 34 || c == 92 || c < 32 || c == 127 {
+      plain = false
+      break
+    }
+  }
+  if plain {
+    sb.write_string(s)
+    sb.write_byte(34 as Byte)
+    return
+  }
   for i in 0..<s.length() {
     let c = s.code_unit_at(i) & 0xFF
     if c == 34 {

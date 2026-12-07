@@ -22,11 +22,16 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   timers, connect messages, schedule signals and UI are effects, never imports.
 - Handlers take the clock from `Ctx.now_ms`, never from `host_now_ms`: native tests cannot link the imports, and
   schedule hooks get no clock at all.
+- What `parse_json_memo` hands out is shared with later parses: the SDK gives plugin code only strings and numbers
+  read from it or a `json_copy`, never the value itself (copying every hit costs more than parsing again).
 
 ## Policy
 
 - Validation fails closed: unknown manifest keys, ambiguous URLs, unreadable addresses and malformed modules are
   refusals, never normalised into something else. Report every manifest problem, not only the first.
+- `parse_manifest` reads every schedule protocol (none said is 1), so a registry listing an old plugin still syncs the
+  plugins beside it; whatever runs or verifies a schedule hook refuses another than `SCHED_PROTOCOL` through
+  `sched_protocol_refusal`, never a check of its own.
 - A change to what a host enforces lands in `plugin_proto` (`net_policy`, `effect_policy`, `wasm_audit`) with
   adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
 - A host hands a plugin nothing that `echoes_secret` (results through `withhold_secret_echoes`, every request text
@@ -39,9 +44,11 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 - `debug_assert` is stripped by `pionc test --release`: tests assert with a local `ck` that panics.
 - Example plugins are reproducible: their committed `manifest.json` carries the SHA-256 of the module built by the
   pinned toolchain and the pinned `wasm-opt` (`scripts/wasm-opt.sh`; pionc otherwise takes any it finds, or none). After changing the
-  SDK, an example or the toolchain pin, run `scripts/examples.sh --stamp <out>` and commit the manifests (and `tool_linear_demo.wasm` into
-  `pion/station-host/host_plugins/testdata/`, which its tests hold to the manifest's hash). Each
-  example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
+  SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
+  `scripts/examples.sh --stamp <out>`, commit the manifests and copy `<out>/sched_vn_affinity.wasm` over
+  `pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm` and `<out>/tool_linear_demo.wasm` over
+  `pion/station-host/host_plugins/testdata/tool_linear_demo.wasm` (the hosts' fixtures, held to the manifests'
+  hashes). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
 
 ## Verification
 

@@ -2,8 +2,11 @@
 ///|
 ///|   stillfail-sched decide | validate | compile-legacy | explain | cel-check | project | policy-wire
 ///|                                                                              (JSON on stdin, JSON on stdout)
+///|   stillfail-sched decide | explain [--plugin <manifest.json> <plugin.wasm>]...
+///|                                    [--shadow-plugin <manifest.json> <plugin.wasm>... | --shadow-empty]
 ///|   stillfail-sched conformance <vectors.json> [--update]
 ///|   stillfail-sched projection <projection.json> [--update]
+///|   stillfail-sched plugin-conformance <vectors.json> [--update | --emit]
 ///|   stillfail-sched embed-vectors <vectors.json> [--check <generated.pion>]
 ///|
 ///| `decide` takes `{policy, world, request, nowMs, seed?}`; `validate` a policy; `compile-legacy` legacy settings;
@@ -15,9 +18,17 @@
 ///| prints the file with every expected output replaced by this build's instead (review the diff before keeping it).
 ///| `embed-vectors` prints the Pion source `sched_core`'s tests embed a vectors file through (`<name>.json` as
 ///| `<name>_vectors_test.pion`'s `<name>_vectors_text()`), or with `--check` exits 1 when that file is out of date.
+///| `--plugin` runs `decide` with schedule plugins (`sched_plugin`, under the protocol's limits every host shares,
+///| failing open: the answer adds `pluginFaults`); with any `--shadow-plugin` (or `--shadow-empty`: no plugins at
+///| all), `decide` answers `sched_plugin::shadow_decide_json` of the `--plugin` set against that set, and `explain`
+///| tells both. With neither, every command is as before. An argument a command does not take is a usage error
+///| (exit 2).
+///| `plugin-conformance` runs `sched_plugin`'s vectors (`--emit`: one line per case, `{name, args, input, output,
+///| exit}`, what `stillfail-sched <args>` must print and exit with for `input`, for `scripts/plugin_cli_parity.py`).
 
 import "form"
 import "sched_core"
+import "sched_plugin"
 
 extern "C" fn exit(code : Int) -> Unit
 extern "C" fn read(fd : Int, buf : Ptr, count : Int) -> Int
@@ -69,8 +80,10 @@ fn bad(w : World, why : String) -> Unit {
 
 fn usage(w : World) -> Unit {
   io_eprintln(w, "usage: stillfail-sched decide|validate|compile-legacy|explain|cel-check|project|policy-wire < input.json")
+  io_eprintln(w, "       stillfail-sched decide|explain [--plugin <manifest.json> <plugin.wasm>]... [--shadow-plugin <manifest.json> <plugin.wasm>... | --shadow-empty]")
   io_eprintln(w, "       stillfail-sched conformance <vectors.json> [--update]")
   io_eprintln(w, "       stillfail-sched projection <projection.json> [--update]")
+  io_eprintln(w, "       stillfail-sched plugin-conformance <vectors.json> [--update | --emit]")
   io_eprintln(w, "       stillfail-sched embed-vectors <vectors.json> [--check <generated.pion>]")
   exit(2)
 }
@@ -82,8 +95,22 @@ fn main(w : World) -> Unit {
     return
   }
   let cmd = args[1]
+  if cmd == "plugin-conformance" {
+    let mode = if args.length() == 4 { args[3] } else { "" }
+    if args.length() < 3 || args.length() > 4 || (args.length() == 4 && mode != "--update" && mode != "--emit") {
+      usage(w)
+      return
+    }
+    plugin_conformance(w, args[2], mode)
+    return
+  }
   if cmd == "conformance" || cmd == "projection" || cmd == "embed-vectors" {
-    if args.length() < 3 {
+    let fits = if cmd != "embed-vectors" {
+      args.length() == 3 || (args.length() == 4 && args[3] == "--update")
+    } else {
+      args.length() == 3 || (args.length() == 5 && args[3] == "--check")
+    }
+    if !fits {
       usage(w)
       return
     }
@@ -94,15 +121,46 @@ fn main(w : World) -> Unit {
         return
       }
     }
-    let update = args.length() > 3 && args[3] == "--update"
     if cmd == "conformance" {
-      conformance(w, src, update, false)
+      conformance(w, src, args.length() == 4, false)
     } else if cmd == "projection" {
-      conformance(w, src, update, true)
+      conformance(w, src, args.length() == 4, true)
     } else {
-      embed(w, src, vectors_name(args[2]), if args.length() > 4 && args[3] == "--check" { args[4] } else { "" })
+      embed(w, src, vectors_name(args[2]), if args.length() == 5 { args[4] } else { "" })
     }
     return
+  }
+  // `--plugin` / `--shadow-plugin` pairs (decide and explain only)
+  let plugins : Array[(String, String)] = []
+  let shadow : Array[(String, String)] = []
+  let mut shadow_empty = false
+  let mut k = 2
+  while k < args.length() {
+    let flag = args[k]
+    if cmd != "decide" && cmd != "explain" {
+      usage(w)
+      return
+    }
+    if flag == "--shadow-empty" {
+      // (once, and never beside a shadow plugin: an empty set and a set are not both the shadow)
+      if shadow_empty || shadow.length() > 0 {
+        usage(w)
+        return
+      }
+      shadow_empty = true
+      k = k + 1
+      continue
+    }
+    if (flag != "--plugin" && flag != "--shadow-plugin") || k + 2 >= args.length() || (flag == "--shadow-plugin" && shadow_empty) {
+      usage(w)
+      return
+    }
+    if flag == "--plugin" {
+      plugins.push((args[k + 1], args[k + 2]))
+    } else {
+      shadow.push((args[k + 1], args[k + 2]))
+    }
+    k = k + 3
   }
   let text = match read_stdin() {
     Ok(Some(t)) => t
@@ -122,7 +180,9 @@ fn main(w : World) -> Unit {
       return
     }
   }
-  if cmd == "decide" {
+  if plugins.length() > 0 || shadow.length() > 0 || shadow_empty {
+    with_plugins(w, cmd, input, plugins, shadow, shadow_empty)
+  } else if cmd == "decide" {
     finish(w, sched_core::decide_json(input))
   } else if cmd == "validate" {
     finish(w, sched_core::validate_policy_json(input))
@@ -168,6 +228,155 @@ fn policy_wire(input : form::Json) -> form::Json {
     }
     Err(e) => form::Json::Obj([("ok", form::Json::Bool(false)), ("error", form::Json::Str(e))])
   }
+}
+
+fn load_file(path : String) -> Result[Bytes, String] {
+  match fs_mmap_ro(path) {
+    Ok(b) => Ok(b)
+    Err(e) => Err("cannot read " + path + ": " + e)
+  }
+}
+
+fn runtime(w : World, paths : Array[(String, String)]) -> Option[sched_plugin::SchedPluginRuntime] {
+  let ps : Array[sched_plugin::CompiledSchedPlugin] = []
+  let mut i = 0
+  while i < paths.length() {
+    match sched_plugin::load_plugin(paths[i], load_file) {
+      Ok(p) => ps.push(p)
+      Err(e) => {
+        bad(w, e)
+        return None
+      }
+    }
+    i = i + 1
+  }
+  match sched_plugin::SchedPluginRuntime::new(ps) {
+    Ok(rt) => Some(rt)
+    Err(e) => {
+      bad(w, e)
+      None
+    }
+  }
+}
+
+fn with_plugins(w : World, cmd : String, input : form::Json, plugins : Array[(String, String)], shadow : Array[(String, String)], shadow_empty : Bool) -> Unit {
+  let rt = match runtime(w, plugins) {
+    Some(rt) => rt
+    None => return
+  }
+  if shadow.length() == 0 && !shadow_empty {
+    let out = sched_plugin::decide_json_with_plugins(input, rt)
+    if cmd == "decide" {
+      finish(w, out)
+    } else {
+      finish(
+        w,
+        form::Json::Obj([
+          ("ok", sched_core::jfield(out, "ok")),
+          ("lines", sched_core::str_list_json(sched_core::explain_lines(out))),
+          ("result", out),
+        ]),
+      )
+    }
+    return
+  }
+  let srt = match runtime(w, shadow) {
+    Some(rt) => rt
+    None => return
+  }
+  let out = sched_plugin::shadow_decide_json(input, rt, srt)
+  if cmd == "decide" {
+    finish(w, out)
+  } else {
+    finish(
+      w,
+      form::Json::Obj([
+        ("ok", sched_core::jfield(out, "ok")),
+        ("lines", sched_core::str_list_json(sched_core::explain_lines(sched_core::jfield(out, "baseline")))),
+        ("shadowLines", sched_core::str_list_json(sched_core::explain_lines(sched_core::jfield(out, "shadow")))),
+        ("result", out),
+      ]),
+    )
+  }
+}
+
+fn plugin_conformance(w : World, path : String, mode : String) -> Unit {
+  let src = match fs_read(w, path) {
+    Ok(s) => s
+    Err(_) => {
+      bad(w, "cannot read " + path)
+      return
+    }
+  }
+  let vectors = match form::parse_json(src) {
+    Ok(v) => v
+    Err(e) => {
+      bad(w, "vectors are not JSON: " + e)
+      return
+    }
+  }
+  if mode == "--emit" {
+    let shape_ok = match (sched_core::jget(vectors, "version"), sched_core::jget(vectors, "cases")) {
+      (Some(form::Json::Num(v)), Some(form::Json::Arr(xs))) => v == 1.0 && xs.length() > 0
+      _ => false
+    }
+    if !shape_ok {
+      bad(w, "vectors are {version: 1, cases: [...]} with at least one case")
+      return
+    }
+    let cases = sched_core::jarr(vectors, "cases")
+    let mut i = 0
+    while i < cases.length() {
+      match sched_plugin::plugin_case(vectors, cases[i]) {
+        Ok(pc) => match pc.run(load_file) {
+          Ok(out) => io_println(
+            w,
+            form::json_stringify(
+              form::Json::Obj([
+                ("name", form::Json::Str(pc.name())),
+                ("args", sched_core::str_list_json(pc.cli_args())),
+                ("input", form::Json::Str(form::json_stringify(pc.input()))),
+                ("output", form::Json::Str(form::json_stringify(out))),
+                (
+                  "exit",
+                  form::Json::Num(
+                    match sched_core::jget(out, "ok") {
+                      Some(form::Json::Bool(false)) => 1.0
+                      _ => 0.0
+                    },
+                  ),
+                ),
+              ]),
+            ),
+          )
+          Err(e) => {
+            bad(w, pc.name() + ": " + e)
+            return
+          }
+        }
+        Err(e) => {
+          bad(w, e)
+          return
+        }
+      }
+      i = i + 1
+    }
+    return
+  }
+  let update = mode == "--update"
+  let report = sched_plugin::run_plugin_conformance(vectors, update, load_file)
+  if update {
+    io_println(w, pretty(sched_core::jfield(report, "vectors")))
+    match sched_core::jget(report, "ok") {
+      Some(form::Json::Bool(false)) => {
+        io_eprintln(w, form::json_stringify(sched_core::jfield(report, "failures")))
+        exit(1)
+      }
+      _ => ()
+    }
+    return
+  }
+  finish(w, report)
 }
 
 fn conformance(w : World, src : String, update : Bool, projection : Bool) -> Unit {

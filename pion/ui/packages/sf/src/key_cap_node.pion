@@ -1,4 +1,5 @@
 import "headless"
+import "paint"
 import "signals"
 import "ui"
 import "view"
@@ -16,7 +17,9 @@ import "view"
 /// How a key looks: `Tile` (a terminal's keys: a tile 10 round on the raised ground, solid in the primary's while
 /// held or where it is the one that sends, the hover's over it pressed; its words semibold or its mark 18 in the ink
 /// on it); `Pill` (a screen's keys row: 36 high, 40 wide at least, round, 10 in, on the ink at 6% and the ink itself
-/// while held, the hover's under the hand; its words or its mark 18, in the page's ink on the ink).
+/// while held, the hover's under the hand; its words or its mark 18, in the page's ink on the ink). A modifier locked
+/// is told from one held for the next key alone by more than its colour: key_lock_node's bar at its foot, and a `Pill`
+/// on the accent.
 
 #derive(Eq)
 pub enum KeyLook {
@@ -39,14 +42,15 @@ pub enum KeyLook {
 /// A key in `parent` showing `cap` (its words: Esc, Tab, ⌃) or, where `icon` names one, that mark; named `label` (read
 /// out, a test finding it by it), `press` done as it is pressed. Looks as `look` says; a `Tile` `width` wide (none: its
 /// share of the row) and `height` high, solid where `primary` (the key that sends). `held`: a modifier's, solid while
-/// it is held, read out pressed (a toggle button). `steals_focus` false: pressed, the keyboard's focus stays where it
-/// is (a terminal's keys over its soft keyboard). `repeat`: held, pressed again from 400 ms every 45 ms till let go (no
-/// press as it is let go then). `felt`: the feel of a press as it goes down, and of each press repeated. `hold`: a key
-/// that acts while it is held (its caller's own repeat): told true as a finger's or the pointer's press goes down on it
-/// and false as that press ends however it ends (let go, called off, the key gone), such a press never `press` as it is
-/// let go (the keyboard's and a screen reader's presses still are). The node.
+/// it is held, read out pressed (a toggle button); `locked`: whether it is held till it is let go of, not for the next
+/// key alone (KeyPadMods::is_locked), shown and read out so. `steals_focus` false: pressed, the keyboard's focus stays
+/// where it is (a terminal's keys over its soft keyboard). `repeat`: held, pressed again from 400 ms every 45 ms till
+/// let go (no press as it is let go then). `felt`: the feel of a press as it goes down, and of each press repeated.
+/// `hold`: a key that acts while it is held (its caller's own repeat): told true as a finger's or the pointer's press
+/// goes down on it and false as that press ends however it ends (let go, called off, the key gone), such a press never
+/// `press` as it is let go (the keyboard's and a screen reader's presses still are). The node.
 
-pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, press : () -> Unit, look? : KeyLook, icon? : String, width? : Double, height? : Double, primary? : Bool, held? : () -> Bool, steals_focus? : Bool, repeat? : Bool, felt? : ui::Haptic, hold? : (Bool) -> Unit, loc~ : String = "") -> view::View {
+pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, press : () -> Unit, look? : KeyLook, icon? : String, width? : Double, height? : Double, primary? : Bool, held? : () -> Bool, locked? : () -> Bool, steals_focus? : Bool, repeat? : Bool, felt? : ui::Haptic, hold? : (Bool) -> Unit, loc~ : String = "") -> view::View {
   let look = match look { Some(x) => x, None => KeyLook::Pill }
   let icon = match icon { Some(x) => x, None => "" }
   let primary = match primary { Some(x) => x, None => false }
@@ -55,6 +59,7 @@ pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, pre
   let hold_said = hold
 
   let is_held = held.unwrap_or(fn() { false })
+  let is_locked = locked.unwrap_or(fn() { false })
   let me : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   // (held, pressed again and again till let go: from the moment it went down, a keyboard's delay, then its rate, as
   // long as it is held; its letting go then no press of its own: Hold's)
@@ -116,7 +121,10 @@ pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, pre
     if steals_focus {
       focus_ring_node(v)
     }
-    key_cap_look(v, cap, icon, look, width, height, primary, is_held, pressed, loc=loc)
+    key_cap_look(v, cap, icon, look, width, height, primary, is_held, is_locked, pressed, loc=loc)
+    if locked is Some(_) {
+      key_lock_node(v, is_locked)
+    }
     if felt is Some(h) {
       v.reacts(fn() { v.pressed() }, fn(down) {
         if down {
@@ -127,9 +135,19 @@ pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, pre
   }
   match held {
     Some(on) =>
-    headless::toggle(made_for=loc, parent, .Button, label, on, fn(_) { press() }, hold?=hold, focusable=steals_focus, fn(v, t) {
-      drawn(v, fn() { t.pressed() })
-    }, loc="src/controls/key_cap_node.pion@ui")
+    {
+      let v = headless::toggle(made_for=loc, parent, .Button, label, on, fn(_) { press() }, hold?=hold, focusable=steals_focus, fn(v, t) {
+        drawn(v, fn() { t.pressed() })
+      }, loc="src/controls/key_cap_node.pion@ui")
+      // (read out pressed as the toggle has it, and locked as its description, its name the same either way)
+      if locked is Some(_) {
+        v.says(.By(fn() {
+          Some(view::said(view::Role::Button, label=label(), description=if is_locked() { t("android-misc.screen.key.locked") } else { "" }, pressed=on()))
+        }), loc="src/controls/key_cap_node.pion@ui")
+        |> ignore
+      }
+      v
+    }
     Option::None =>
     headless::button(made_for=loc, parent, label, fn(_) { press() }, hold?=hold, focusable=steals_focus, fn(v, b) {
       drawn(v, fn() { b.pressed() })
@@ -139,7 +157,7 @@ pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, pre
 
 ///|
 /// What a key `v` is drawn as (key_cap_node's): its ground, its size, its words or mark, as `look` has them.
-fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, width : Option[Double], height : Option[Double], primary : Bool, held : () -> Bool, pressed : () -> Bool, loc~ : String = "") -> Unit {
+fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, width : Option[Double], height : Option[Double], primary : Bool, held : () -> Bool, locked : () -> Bool, pressed : () -> Bool, loc~ : String = "") -> Unit {
   let solid = fn() { primary || held() }
   match look {
     .Tile => {
@@ -188,15 +206,48 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
     }
     KeyLook::Pill => {
       style_node(v, fn() { key_pill() }, in_row=true, loc="src/controls/key_cap_node.pion@ui")
-      v.ground(.By(fn() { ui::tree_theme().color(if held() { .Fg } else { .Tint }) }), loc="src/controls/key_cap_node.pion@ui") |> ignore
+      v.ground(.By(fn() { ui::tree_theme().color(if locked() { .Accent } else if held() { .Fg } else { .Tint }) }), loc="src/controls/key_cap_node.pion@ui") |> ignore
       hover_ground_node(v)
       if icon != "" {
-        icon_node(v, icon, key_mark_size, .By(fn() { ui::tree_theme().color(if held() { .Bg } else { .Fg }) }), loc="src/controls/key_cap_node.pion@ui") |> ignore
+        icon_node(v, icon, key_mark_size, .By(fn() { ui::tree_theme().color(if locked() { .OnPrimary } else if held() { .Bg } else { .Fg }) }), loc="src/controls/key_cap_node.pion@ui") |> ignore
       } else {
-        words_node(v, fn() { cap }, fn() { if held() { key_pill_on_words } else { key_pill_words } }, loc="src/controls/key_cap_node.pion@ui") |> ignore
+        words_node(v, fn() { cap }, fn() { if locked() { key_pill_locked_words } else if held() { key_pill_on_words } else { key_pill_words } }, loc="src/controls/key_cap_node.pion@ui") |> ignore
       }
     }
   }
+}
+
+///|
+/// A modifier's key `v` locked: a bar at its foot (key_lock_w by key_lock_h, key_lock_up over its edge, in its middle)
+/// while `locked`, in the ink that reads on its ground, so one held for the next key and one locked are told apart
+/// without their colours. Over the key and painted alone: nothing of the key laid out otherwise by it.
+fn key_lock_node(v : view::View, locked : () -> Bool) -> Unit {
+  v.box(fn(o) {
+    o
+    .over(.Is(true), loc="src/controls/key_cap_node.pion@ui")
+    .points(.Is(false))
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/key_cap_node.pion@ui")
+    .lies_along(.Is(.End), loc="src/controls/key_cap_node.pion@ui")
+    .padding(.Is((0.0, 0.0, 0.0, key_lock_up)), loc="src/controls/key_cap_node.pion@ui")
+    |> ignore
+    o.box(fn(bar) {
+      bar
+      .width(.Is(Some(key_lock_w)), loc="src/controls/key_cap_node.pion@ui")
+      .height(.Is(Some(key_lock_h)), loc="src/controls/key_cap_node.pion@ui")
+      .shrink(.Is(0.0), loc="src/controls/key_cap_node.pion@ui")
+      .rects(.By(fn() {
+        let r = key_lock_h / 2.0
+        if locked() {
+          [paint::rect(0.0, 0.0, key_lock_w, key_lock_h, color=ui::tree_theme().color(.OnPrimary), corners=(r, r, r, r))]
+        } else {
+          []
+        }
+      }), loc="src/controls/key_cap_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/key_cap_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/key_cap_node.pion@ui")
+  |> ignore
 }
 
 ///|
@@ -268,6 +319,16 @@ pub fn tool_round_node(parent : view::View, icon : String, label : () -> String,
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: key_pill_on_words
+
+///|
+// kept across runs: a value (no field of it changes)
+// moved to 00_init_order.pion: key_pill_locked_words
+
+///|
+/// A locked modifier's bar: how wide and high it is, and how far over its key's edge (key_lock_node).
+// moved to 00_init_order.pion: key_lock_w
+// moved to 00_init_order.pion: key_lock_h
+// moved to 00_init_order.pion: key_lock_up
 
 ///|
 /// A round tool's mark across (20).

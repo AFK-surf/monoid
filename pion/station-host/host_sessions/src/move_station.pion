@@ -258,14 +258,16 @@ fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box :
   } else if method == "connect.holds" { host_upkeep::connect_holds(w,data,here,home,req.workspace,request) }
   // (whether a connect being added on another station runs here already: workspace.ts `LIST`)
   else if method == "connect.list" { Ok(connect_list_answer(w,data,home,req.workspace,request,active_only=req.peer == "hub")) }
-  // (a connect moved to another station: update or drop `<data>/remote-connects.json`, workspace.ts:179-183)
+  // (a connect moved to another station or Monoid Hub: update or drop `<data>/remote-connects.json`, workspace.ts:291-302)
   else if method == "connect.moved" {
     let known = prop(request,"connect")
     let (id,origin) = (field(known,"id"),field(known,"origin"))
     let station = field(request,"station")
+    let hub_connect_id = field(request,"hubConnectId")
     if id == "" || origin == "" || station == "" { return Err("no such connect") }
+    if station == station_mesh::HUB_PEER && !is_hub_connect_id(hub_connect_id) { return Err("no such connect") }
     let local = connect_local_of(id,origin,here)
-    remote_connect_moved(data,local,req.workspace,station,here)?
+    remote_connect_moved(data,local,req.workspace,station,here,hub_connect_id=hub_connect_id)?
     Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
   }
   else { Err("no such connect") }

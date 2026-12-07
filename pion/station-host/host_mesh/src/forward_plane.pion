@@ -297,8 +297,7 @@ fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local 
   }
   let peer=match eligible(store,ws,station,secs) { Some(p) => p; None => { refuse("station has no current admitted peer"); return } }
   if self.net.endpoint<0L { refuse("this station is not on the mesh yet; try again shortly"); return }
-  let ips : Array[String]=[]
-  match base_codec::json_get(peer,"ips") { Some(Arr(values)) => { for v in values { match v { Str(s) => ips.push(s); _ => () } } }; _ => () }
+  let ips = collect_peer_ips(store, Some(ws), station, secs)
   let addr=self.dial_addr(ws,station,secs)
   let t=Tunnel::{peer:station,name:name,workspace:ws,port:port,local:local,tcp:tcp,told:told,conn:-1L,stream:-1L,stage:TConnect,deadline:now+(if tcp<0L { PROBE_MS } else { TUNNEL_MS }),frame:Frame::new(),gone:false,greet:greet}
   self.dial_peer_tunnel(t,addr.relays,ips,secs)

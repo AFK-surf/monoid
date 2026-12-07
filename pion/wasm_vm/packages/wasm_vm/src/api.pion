@@ -835,8 +835,14 @@ pub fn WasmInstance::release_memory(self : WasmInstance) -> Result[Unit, String]
 }
 
 ///| Fresh state from the module: memory, globals, tables and segments are rebuilt and
-///| the start function runs again; use after a trap or `release_memory()`.
+///| the start function runs again on `initial_fuel`; use after a trap or `release_memory()`.
 pub fn WasmInstance::reset(self : WasmInstance) -> Result[Unit, String] {
+  self.reset_with_fuel(self.config.initial_fuel)
+}
+
+///| `reset` with the start function run on `fuel`, what it leaves being the instance's fuel after (a host that
+///| holds a plugin's restart to one budget charges the start function to it; `last_trap` says when it ran out).
+pub fn WasmInstance::reset_with_fuel(self : WasmInstance, fuel : Int64) -> Result[Unit, String] {
   if self.depth > 0 {
     return Err("instance is active")
   }
@@ -845,7 +851,7 @@ pub fn WasmInstance::reset(self : WasmInstance) -> Result[Unit, String] {
   self.reentry_left = MAX_REENTRY
   self.trap_code = 0
   self.trap_msg = ""
-  self.fuel = self.config.initial_fuel
+  self.fuel = fuel
   // Calls stay refused until the start function has run again.
   self.released = true
   self.init_state()?

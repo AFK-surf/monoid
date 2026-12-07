@@ -154,6 +154,10 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
       sfbase::peeks_stop_all(s)
       // (where each chat open on a page made as nodes is, kept and told now: no frame may come after)
       sfpages::chat_reads_behind()
+      // (a phone's alone: a desktop's window is not visible while covered or minimized too, its mini-programs in use)
+      if ui::platform() == 1 || ui::platform() == 2 {
+        sfbase::viz_mbui_release_idle(true)
+      }
     },
     open: fn(p) { open_where(src, wide, p) },
     open_over: fn(p) { open_over_where(src, wide, p) },

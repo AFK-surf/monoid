@@ -659,33 +659,75 @@ pub fn opened_rank(item : base_codec::Json) -> Int {
   3
 }
 
-/// `#opened`: the items in their order (by rank, the one opened last first within a rank), each shaped as
-/// `OpenedChat`.
-pub fn opened_ordered(items : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let idx : Array[Int] = []
-  for i in 0..<items.length() {
-    idx.push(i)
-  }
-  // (a stable insertion sort: a few hundred at most)
-  for i in 1..<idx.length() {
-    let cur = idx[i]
-    let mut j = i - 1
-    while j >= 0 {
-      let a = idx[j]
-      let ra = opened_rank(items[a])
-      let rc = opened_rank(items[cur])
-      if ra > rc || (ra == rc && a < cur) {
-        idx[j + 1] = a
-        j -= 1
-      } else {
-        break
-      }
+/// Shape a single opened item as `OpenedChat` and compute its priority rank once for cached incremental ordering.
+pub fn opened_shaped(item : base_codec::Json) -> (base_codec::Json, Int) {
+  (as_shaped("OpenedChat", item), opened_rank(item))
+}
+
+/// Order already-shaped `OpenedChat` items using precomputed ranks (0..4, descending index within each rank) in O(N).
+pub fn opened_ordered_ranked(items : Array[base_codec::Json], ranks : Array[Int]) -> Array[base_codec::Json] {
+  let b0 : Array[base_codec::Json] = []
+  let b1 : Array[base_codec::Json] = []
+  let b2 : Array[base_codec::Json] = []
+  let b3 : Array[base_codec::Json] = []
+  let b4 : Array[base_codec::Json] = []
+  let mut i = items.length() - 1
+  while i >= 0 {
+    let shaped = items[i]
+    let r = ranks[i]
+    if r == 0 {
+      b0.push(shaped)
+    } else if r == 1 {
+      b1.push(shaped)
+    } else if r == 2 {
+      b2.push(shaped)
+    } else if r == 3 {
+      b3.push(shaped)
+    } else {
+      b4.push(shaped)
     }
-    idx[j + 1] = cur
+    i -= 1
   }
   let out : Array[base_codec::Json] = []
-  for i in 0..<idx.length() {
-    out.push(as_shaped("OpenedChat", items[idx[i]]))
+  for x in b0 { out.push(x) }
+  for x in b1 { out.push(x) }
+  for x in b2 { out.push(x) }
+  for x in b3 { out.push(x) }
+  for x in b4 { out.push(x) }
+  out
+}
+
+/// `#opened`: the items in their order (by rank, the one opened last first within a rank), each shaped as
+/// `OpenedChat`. O(N) 5-bucket counting order (ranks 0..4, descending index within each rank).
+pub fn opened_ordered(items : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let b0 : Array[base_codec::Json] = []
+  let b1 : Array[base_codec::Json] = []
+  let b2 : Array[base_codec::Json] = []
+  let b3 : Array[base_codec::Json] = []
+  let b4 : Array[base_codec::Json] = []
+  let mut i = items.length() - 1
+  while i >= 0 {
+    let item = items[i]
+    let shaped = as_shaped("OpenedChat", item)
+    let r = opened_rank(item)
+    if r == 0 {
+      b0.push(shaped)
+    } else if r == 1 {
+      b1.push(shaped)
+    } else if r == 2 {
+      b2.push(shaped)
+    } else if r == 3 {
+      b3.push(shaped)
+    } else {
+      b4.push(shaped)
+    }
+    i -= 1
   }
+  let out : Array[base_codec::Json] = []
+  for x in b0 { out.push(x) }
+  for x in b1 { out.push(x) }
+  for x in b2 { out.push(x) }
+  for x in b3 { out.push(x) }
+  for x in b4 { out.push(x) }
   out
 }

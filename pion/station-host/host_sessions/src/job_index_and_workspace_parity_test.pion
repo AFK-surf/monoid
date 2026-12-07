@@ -275,6 +275,7 @@ test "parity(jobs-main-thread): read_log_file spans rotated .log.1 and clear_end
   debug_assert(station_sys::write_file_atomic(log1, "one\ntwo\nthree\n".to_bytes()), "write log1")
   debug_assert(station_sys::write_file_atomic(log1 + ".1", "zero\n".to_bytes()), "write log1.1")
   debug_assert(station_sys::write_file_atomic(jobs.exit_file("j1"), "0\n".to_bytes()), "write exit1")
+  debug_assert(station_sys::write_file_atomic(jobs.exit_file("j1") + ".scope", "".to_bytes()), "write the marker a fenced job's scope left")
   debug_assert(station_sys::write_file_atomic(log2, "a\nb\n".to_bytes()), "write log2")
   debug_assert(station_sys::write_file_atomic(jobs.exit_file("j2"), "0\n".to_bytes()), "write exit2")
   jno_must_run(
@@ -295,6 +296,7 @@ test "parity(jobs-main-thread): read_log_file spans rotated .log.1 and clear_end
   debug_assert(cleared.length() == 2 && cleared.contains("j1") && cleared.contains("j2"), "cleared both ended jobs")
   debug_assert((station_jobs::sys_fs().lstat)(log1).is_none(), "j1.log removed")
   debug_assert((station_jobs::sys_fs().lstat)(jobs.exit_file("j1")).is_none(), "j1 exit file removed")
+  debug_assert((station_jobs::sys_fs().lstat)(jobs.exit_file("j1") + ".scope").is_none(), "j1 scope marker removed")
   debug_assert((station_jobs::sys_fs().lstat)(log1 + ".1").is_some(), "j1.log.1 preserved")
   debug_assert(jobs.read_log_file(log1, lines=2) == Ok("zero"), "rotated .log.1 still readable after .log removed")
 

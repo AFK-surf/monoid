@@ -14,12 +14,12 @@ import "view"
 // floating there. Wherever it is, the picture's foot pans up clear of it (map_reach).
 
 ///|
-/// How far up the stage's foot something floats over it, the keys row's while it is there (followed).
+/// How far up the stage's foot something floats over it, the keys row's while it is there or 按键's tray's (followed).
 fn ScreenUi::foot_over(self : ScreenUi) -> Double {
   if self.keys_over.get() {
     keys_over_clear
   } else {
-    0.0
+    self.tray_over()
   }
 }
 
@@ -141,13 +141,14 @@ fn minimap_beside_keys(u : ScreenUi, cap : Option[view::View]) -> Option[Bool] {
 }
 
 ///|
-/// The map in `place` told the stage while it shows: its top `under` + its height up from the stage's foot (u.map_reach,
+/// The map in `place` told the stage while it shows: its top `under` (over 按键's tray where it is up) + its height up from
+/// the stage's foot (u.map_reach,
 /// as its frame's size is told), taken back as it goes (unless another took its place).
 fn minimap_reaches(place : view::View, u : ScreenUi, under : Double) -> Unit {
   minimap_made.v += 1
   let me = minimap_made.v
   // Intentionally tracks settled target outer height so stage avoidance does not re-layout every frame during aspect-ratio tween.
-  place.reacts(fn() { under + minimap_outer(u).1 }, fn(reach) { u.map_reach.set((me, reach)) })
+  place.reacts(fn() { u.tray_over() + under + minimap_outer(u).1 }, fn(reach) { u.map_reach.set((me, reach)) })
   place.owns(fn() {
     if u.map_reach.untracked().0 == me {
       u.map_reach.set((0, 0.0))

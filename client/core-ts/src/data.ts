@@ -2241,10 +2241,11 @@ export class Data {
   /// ones, which its list shows by their titles alone, and reading them was most of opening it (54-119 ms on a phone).
   chatNamedMany(
     targets: readonly (readonly [station: string, id: string])[],
-    opts?: { archivedRecords?: boolean },
-  ): Map<string, { row?: unknown; title: string | null; thread: number | null; archived: boolean }> {
-    const out = new Map<string, { row?: unknown; title: string | null; thread: number | null; archived: boolean }>();
-    const wantArchived = opts?.archivedRecords !== false;
+    opts?: { archivedRecords?: boolean; records?: boolean },
+  ): Map<string, { id: string; row?: unknown; title: string | null; thread: number | null; archived: boolean }> {
+    const out = new Map<string, { id: string; row?: unknown; title: string | null; thread: number | null; archived: boolean }>();
+    const wantRecords = opts?.records !== false;
+    const wantArchived = wantRecords && opts?.archivedRecords !== false;
     const pairs: [string, string][] = [];
     const asked = new Set<string>();
     const stations: string[] = [];
@@ -2271,22 +2272,24 @@ export class Data {
       if (was === undefined || namedBefore(f, ord, was.f, was.ord, String(r[3]))) best.set(k, { f, ord });
     }
     const winners = new Map<string, ChatFound>();
-    for (const { f } of best.values()) {
-      if (f.archived && !wantArchived) continue;
-      const key = `${f.station}\u0001${f.archived ? 1 : 0}\u0001${f.id}`;
-      if (!winners.has(key)) winners.set(key, f);
+    if (wantRecords) {
+      for (const { f } of best.values()) {
+        if (f.archived && !wantArchived) continue;
+        const key = `${f.station}\u0001${f.archived ? 1 : 0}\u0001${f.id}`;
+        if (!winners.has(key)) winners.set(key, f);
+      }
+      if (winners.size > 0) this.chatRecords([...winners.values()]);
     }
-    if (winners.size > 0) this.chatRecords([...winners.values()]);
     for (const [k, { f }] of best) {
       // (f.cols: req_id, ord, title, thread)
       const title = typeof f.cols[2] === "string" ? f.cols[2] : null;
       const thread = u64(f.cols[3]) ?? null;
-      if (f.archived && !wantArchived) {
-        out.set(k, { title, thread, archived: true });
+      if (!wantRecords || (f.archived && !wantArchived)) {
+        out.set(k, { id: f.id, title, thread, archived: f.archived });
         continue;
       }
       const w = winners.get(`${f.station}\u0001${f.archived ? 1 : 0}\u0001${f.id}`)!;
-      if (w.record !== undefined) out.set(k, { row: w.record, title, thread, archived: w.archived });
+      if (w.record !== undefined) out.set(k, { id: f.id, row: w.record, title, thread, archived: w.archived });
     }
     return out;
   }

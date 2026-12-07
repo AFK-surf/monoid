@@ -191,16 +191,27 @@ fn sync_mem_accounts_from_list(
       None => ()
     }
   }
-  sess.core.auth_store.accounts.clear()
-  sess.core.account_sessions.clear()
+  // (every account's slot's core holds the accounts as they are: `account_slots.pion`)
+  let cores : Array[sync::ClientCore] = []
+  for s in all_slots(sess) {
+    if !s.stopped || physical_equal(s, sess) {
+      cores.push(s.core)
+    }
+  }
+  for core in cores {
+    core.auth_store.accounts.clear()
+    core.account_sessions.clear()
+  }
   sess.accounts.clear()
   for i in 0..<list_copy.length() {
     let a = list_copy[i]
     let sid = match sessions_copy.get(a.sub) { Some(s) => s; None => "" }
-    if sid.length() > 0 {
-      sess.core.account_sessions.set(a.sub, sid)
+    for core in cores {
+      if sid.length() > 0 {
+        core.account_sessions.set(a.sub, sid)
+      }
+      core.auth_store.register_account(a)
     }
-    sess.core.auth_store.register_account(a)
     sess.accounts.push(AccountInfo::{
       sub: a.sub,
       email: a.email,

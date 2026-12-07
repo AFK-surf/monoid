@@ -132,8 +132,9 @@ fn call_refresh_followers(tname : String) -> Array[String] {
 }
 
 /// Hand one parsed request the runtime does not answer itself to `sess.core`, then refresh the
-/// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`).
-fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit {
+/// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`). `quiet`: a device call
+/// told to another account's slot beside the primary (`tell_other_slots`), its answer said by the primary's alone.
+fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool = false) -> Unit {
   // Which account's database is mounted is the runtime's to change (account_switch.pion): another account switched
   // to, or one signed out, before the core answers anything of it.
   match req {
@@ -182,6 +183,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
   }
   let previous_lang = sess.core.lang
   match sess.core.handle_request(req) {
+    Some(_) if quiet => ()
     Some(ev) => {
       match (req, ev) {
         (protocol::CoreRequest::Call(_, "client.device", _, _), protocol::CoreEvent::Ok(_, _, _)) =>

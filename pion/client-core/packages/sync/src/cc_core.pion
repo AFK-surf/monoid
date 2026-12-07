@@ -318,7 +318,6 @@ pub struct ClientCore {
   /// What the call being handled says it was asked under (`protocol::call_auth_of`), and whether this connection
   /// has said it for any call (`store.ts` `#authEnforced`): from then on a protected write must say it.
   mut call_auth : Option[protocol::CallAuth]
-  mut call_auth_enforced : Bool
   /// Which account signed in here a workspace is (`workspaces.owner`), as the host knows every account's `/v1/me`
   /// (`set_workspace_owner_reader`); none set, the mounted account's alone (`cc_call_auth.pion`).
   mut workspace_owner_reader : Option[(String) -> Option[String]]
@@ -375,6 +374,11 @@ pub struct ClientCore {
   station_workloads_seq : Map[String, Int]
   station_usage : StationUsageState
   mut on_prefs_saved : Option[(base_codec::Json) -> Result[Unit, String]]
+  // (the other accounts signed in here beside this one, each with its own core: their `workspaces` entries put in
+  // with this one's, `cc_slots.pion`)
+  mut workspaces_merge : Option[(base_codec::Json) -> base_codec::Json]
+  // (its own listener on `auth`, let go of as it leaves a tracker it shares, `leave_shared_auth`)
+  mut auth_listener : Int
   mut auth_seq : Int
   mut lock_state : Option[lock::LockState]
   mut lock_root : Option[String]
@@ -427,6 +431,9 @@ pub fn ClientCore::new(
   transport : StationTransport,
   on_frame_wake : () -> Unit,
   conn_seq : Option[Int64] = None,
+  // (the generations of the core of the account in view, where this one runs beside it for another account signed in
+  // here: one `authGen` / `vaultGen` space for the connection, `core_runtime`'s `account_slots.pion`)
+  shared_auth : Option[AuthGenTracker] = None,
 ) -> ClientCore {
   let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
   // (the first station's transport says this core's build & capabilities as every one attached after it does: `station_build.pion`)
@@ -444,9 +451,10 @@ pub fn ClientCore::new(
     composers.move_draft(origin, dest, session)
   }
   let sync = SyncScheduler::new(workspace, station, events, transport)
-  let auth = match conn_seq {
-    Some(c) => AuthGenTracker::new(conn_seq=c)
-    None => AuthGenTracker::open_with_db(db)
+  let auth = match (shared_auth, conn_seq) {
+    (Some(shared), _) => shared
+    (None, Some(c)) => AuthGenTracker::new(conn_seq=c)
+    (None, None) => AuthGenTracker::open_with_db(db)
   }
   auth.ensure_workspace(workspace)
   let membership = MembershipAuthority::new()
@@ -628,7 +636,6 @@ pub fn ClientCore::new(
     vault_key_asks: [],
     vault: VaultMem::new(),
     call_auth: None,
-    call_auth_enforced: false,
     workspace_owner_reader: None,
     device_notify: None,
     save_device_notify: None,
@@ -676,6 +683,8 @@ pub fn ClientCore::new(
     station_workloads_seq: Map::new(),
     station_usage: StationUsageState::new(),
     on_prefs_saved: None,
+    workspaces_merge: None,
+    auth_listener: -1,
     auth_seq: 0,
     lock_state: None,
     lock_root: None,
@@ -719,13 +728,15 @@ pub fn ClientCore::new(
   router.set_gen_of(fn(topic : protocol::Topic) -> (Int64, Int64) {
     (auth.auth_gen_of(topic).to_int64(), auth.vault_gen_of(topic).to_int64())
   })
-  auth.set_station_ws_resolver(fn(st : String) -> String {
-    core.membership.station_workspace(st, fallback_ws=core.workspace)
-  })
-  auth.set_default_workspace_resolver(fn() -> String {
-    core.workspace
-  })
-  let _ = auth.on_boundary(fn(ev : AuthBoundaryEvent) -> Unit {
+  if shared_auth.is_none() {
+    auth.set_station_ws_resolver(fn(st : String) -> String {
+      core.membership.station_workspace(st, fallback_ws=core.workspace)
+    })
+    auth.set_default_workspace_resolver(fn() -> String {
+      core.workspace
+    })
+  }
+  core.auth_listener = auth.on_boundary(fn(ev : AuthBoundaryEvent) -> Unit {
     core.handle_auth_boundary(ev)
   })
   core.outbox.set_meta_fn(fn(ev : CoreEvent) -> outbox::OutboxMeta {

@@ -37,8 +37,8 @@ test "hardening: identity grants must agree, bidi text and view ids are refused"
 test "hardening: one import rule for audit and every call, schedule hooks stay pure" {
   let mixed = parsed(
     sched_manifest(",\"capabilities\":{\"kv\":{\"scope\":\"station\",\"maxBytes\":1024}}").replace(
-      "{\"sched\":{\"hooks\":[\"score\"]}}",
-      "{\"sched\":{\"hooks\":[\"score\"]},\"tools\":[{\"name\":\"calc\",\"description\":\"d\"}]}",
+      "{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2}}",
+      "{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2},\"tools\":[{\"name\":\"calc\",\"description\":\"d\"}]}",
     ),
   )
   for name in ["now_ms", "random_bytes", "kv_get", "kv_put", "kv_del"] {

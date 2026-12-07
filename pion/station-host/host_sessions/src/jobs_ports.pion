@@ -567,7 +567,8 @@ fn resolve_job_spawn_command(
 }
 
 // `node.spawn(id, restarted, extra)`: the job's command under its shell, which appends to its log and writes
-// its exit file; its process group's id.
+// its exit file; its process group's id. On this machine (not a sandbox's), fenced in a memory-capped cgroup scope
+// where the station can (job_fence_probe.pion), as jobs.ts `spawn` does.
 fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   let j = match self.jobs.get(id) { Some(j) => j; None => { reply(Err(rpc_err("job not found: "+id))); return } }
   let sandbox_place = match load_job_sandbox(self.db, self.job_sandboxes, id) {
@@ -590,7 +591,8 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   match extra { Obj(items) => { for kv in items { let (k,v) = kv; match v { Str(s) => env.push(k+"="+s); _ => () } } }; _ => () }
   self.next_proc += 1L
   let event = PROC_BASE+self.next_proc
-  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args(cmd,exit,j.log_path),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
+  let fence = if sandbox_place.is_none() && !use_colab { self.jobs.fence } else { None }
+  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
   match station_sys::proc_spawn(event,opts) {
     Err(e) => reply(Err(rpc_err("spawn job failed: "+e)))
     Ok(child) => {

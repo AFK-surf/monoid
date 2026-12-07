@@ -157,6 +157,16 @@ fn cand(region : String, drain : Bool) -> String {
   "{\"station\":\"s-" + region + "\",\"labels\":{\"region\":\"" + region + "\"" + (if drain { ",\"drain\":\"true\"" } else { "" }) + "}}"
 }
 
+///| A schedule request of `cands` (targets, no accounts) in the batch a host sends.
+fn sched_req(request : String, cands : Array[String]) -> String {
+  let ix : Array[String] = []
+  for k, _ in cands {
+    ix.push("[" + k.to_string() + ",-1]")
+  }
+  "{\"count\":" + cands.length().to_string() + ",\"request\":" + request + ",\"targets\":[" + cands.join(",") +
+  "],\"accounts\":[],\"candidates\":[" + ix.join(",") + "]}"
+}
+
 ///| `examples/sched_vn_affinity/src/lib_test.pion`'s vectors: request, candidate regions
 ///| (`!` marks draining), the candidates kept, the score deltas.
 let SCHED : Array[(String, String, String, String)] = [
@@ -191,20 +201,17 @@ fn Run::sched(self : Run) -> Unit {
   let (hh, g) = self.open(name)
   for i, v in SCHED {
     let (request, regions, keep, deltas) = v
-    let cs = StringBuilder::new()
+    let cs : Array[String] = []
     if regions.length() > 0 {
-      for k, r in regions.split(",") {
-        if k > 0 {
-          cs.write_string(",")
-        }
+      for r in regions.split(",") {
         if r.ends_with("!") {
-          cs.write_string(cand(r.slice(0, r.length() - 1), true))
+          cs.push(cand(r.slice(0, r.length() - 1), true))
         } else {
-          cs.write_string(cand(r, false))
+          cs.push(cand(r, false))
         }
       }
     }
-    let req = match proto::parse_json("{\"request\":" + request + ",\"candidates\":[" + cs.to_string() + "]}") {
+    let req = match proto::parse_json(sched_req(request, cs)) {
       Ok(j) => j
       Err(e) => panic(e)
     }
@@ -228,7 +235,7 @@ fn Run::sched(self : Run) -> Unit {
   self.ck(hh.violations.length() == 0, name + ": pure, no violations")
   self.ck(hh.calls() == 2 * SCHED.length() && g.invokes == hh.calls(), name + ": one invoke per hook per vector")
   // the same bytes every time, as the native handler's
-  let req = "{\"request\":{\"connect\":\"Claude-Monoid\"},\"candidates\":[" + cand("vn", false) + "," + cand("sg", false) + "]}"
+  let req = sched_req("{\"connect\":\"Claude-Monoid\"}", [cand("vn", false), cand("sg", false)])
   let first = g.invoke(proto::OP_SCHED_SCORE, req)
   self.ck(first == "{\"status\":\"done\",\"data\":{\"scores\":[{\"delta\":80,\"reason\":\"vn-connect-affinity\"},{\"delta\":20,\"reason\":\"vn-connect-nearby\"}]}}", name + ": score answered " + first)
   let pages = g.inst.memory_size()

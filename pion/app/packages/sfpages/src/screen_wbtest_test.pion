@@ -454,38 +454,54 @@ fn ScreenRig::tap_label(self : ScreenRig, label : String) -> Unit {
 }
 
 ///|
-/// Key `label` of the keys row pressed: in the row, else (the row short of room for it) the row turned to it by its
-/// ⋯, then on round to its first face (Esc in it).
-fn ScreenRig::press_key(self : ScreenRig, label : String) -> Unit {
-  // (a key on a turned face pressed there, the row turned back round to its first, Esc in it)
-  if self.labelled(label) is Some(_) {
-    self.tap_label(label)
-    let mut back = 0
-    while self.labelled("Esc") is Option::None && self.labelled(tr("common.more")) is Some(_) && back < 12 {
-      back += 1
-      self.tap_label(tr("common.more"))
+/// Where the keys row shows its keys: from its left to its right, and how far down its middle is; None while it is not
+/// there.
+fn ScreenRig::keys_row_at(self : ScreenRig) -> Option[(Double, Double, Double)] {
+  match collections::arr_iter(self.t.semantics()).find_first(fn(s) { s.label == "Esc" && s.role is view::Role::Button }) {
+    Some(esc) => {
+      let (x0, _, x1, _) = self.t.seen_bounds_of(esc)
+      Some((x0, x1, esc.rect.1 + esc.rect.3 / 2.0))
     }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Key `label` of the keys row brought whole into sight, the row scrolled to it by a finger where it is out of it, and
+/// come to rest; where its middle is.
+fn ScreenRig::key_to(self : ScreenRig, label : String) -> (Double, Double) {
+  // (the keys row shows while typing, since 2026-11-13: the keyboard raised first from the foot)
+  if self.keys_row_at() is Option::None && self.labelled(tr("android-misc.screen.keyboard")) is Some(_) {
+    self.tap_label(tr("android-misc.screen.keyboard"))
+    self.t.draw()
+  }
+  let mut tries = 0
+  while tries < 24 {
+    tries += 1
+    guard self.keys_row_at() is Some((x0, x1, y)) else { break }
+    guard collections::arr_iter(self.t.semantics()).find_first(fn(s) { s.label == label && s.role is view::Role::Button && (s.rect.1 + s.rect.3 / 2.0 - y).abs() < 1.0 }) is Some(s) else { break }
+    let (x, _, w, _) = s.rect
+    if x >= x0 - 0.5 && x + w <= x1 + 0.5 {
+      return (x + w / 2.0, y)
+    }
+    let mid = (x0 + x1) / 2.0
+    self.t.drag(mid, y, mid + (if x < x0 { 50.0 } else { -50.0 }), y)
+    // (till it has come to rest: a finger put on it before only stops it)
+    self.t.run_for(4000.0)
+  }
+  halt::saying("no key \"\{label}\" on the keys row", loc="src/sfpages/screen_wbtest.mbt:497:7-497:58@stillfail")
+}
+
+///|
+/// Key `label` of the keys row pressed, scrolled to first where it is out of sight.
+fn ScreenRig::press_key(self : ScreenRig, label : String) -> Unit {
+  // (the mouse's buttons, upright the foot's)
+  if self.keys_row_at() is Option::None && self.labelled(label) is Some((x, y)) {
+    self.t.tap(x, y)
     return
   }
-  // (the keys row shows while typing, since 2026-11-13: the keyboard raised first from the foot)
-  if self.labelled("Esc") is Option::None && self.labelled(tr("android-misc.screen.keyboard")) is Some(_) {
-    self.tap_label(tr("android-misc.screen.keyboard"))
-  }
-  // (turned at most a few times: a key never shown says so, not a test that never ends)
-  let mut turns = 0
-  while self.labelled(label) is Option::None {
-    turns += 1
-    if turns > 12 {
-      halt::saying("no key \"\{label}\" on the keys row", loc="src/sfpages/screen_wbtest.mbt:497:7-497:58@stillfail")
-    }
-    self.tap_label(tr("common.more"))
-  }
-  self.tap_label(label)
-  turns = 0
-  while self.labelled("Esc") is Option::None && turns < 12 {
-    turns += 1
-    self.tap_label(tr("common.more"))
-  }
+  let (x, y) = self.key_to(label)
+  self.t.tap(x, y)
 }
 
 ///|
@@ -864,56 +880,79 @@ test "only looking, a double tap zooms in where it is and another back to fitted
 }
 
 ///|
-test "the keys row short of room on a phone: Esc and the arrows in it, the least used out; its ⋯ turns it to them, a modifier held there stays in it once back" {
-  let r = screen_rig()
-  r.live(others=[])
-  // (the row is the keyboard's, since 2026-11-13: raised from the foot)
-  r.tap_label(tr("android-misc.screen.keyboard"))
-  if !(r.labelled("Esc") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:891: expected true") }
-  if !(r.labelled(tr("android-misc.screen.key.left")) is Some(_)) { panic("assertion failed at screen_wbtest.mbt:892: expected true") }
-  if !(r.labelled(tr("android-misc.screen.key.option")) is Option::None) { panic("assertion failed at screen_wbtest.mbt:893: expected true") }
-  // turned: the keys that were out (the most used of them first), Esc not among them
-  r.tap_label(tr("common.more"))
-  if !(r.labelled(tr("android-misc.screen.key.command")) is Some(_)) { panic("assertion failed at screen_wbtest.mbt:896: expected true") }
-  if !(r.labelled("Esc") is Option::None) { panic("assertion failed at screen_wbtest.mbt:897: expected true") }
-  // ⌥ reached by turning on, held; back round: ⌥ held, in the row with Esc
-  r.press_key(tr("android-misc.screen.key.option"))
-  if !(r.labelled("Esc") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:900: expected true") }
-  let opt = r.t.get(view::Role::Button, label=tr("android-misc.screen.key.option"))
-  if !(opt.pressed == Some(true)) { panic("assert_eq failed at screen_wbtest.mbt:902") }
-  // nothing over another, nothing cut
-  if !(r.t.squeeze_faults() == []) { panic("assert_eq failed at screen_wbtest.mbt:904") }
-  screen_done(r.t)
-}
-
-///|
-test "the keys row turned on a narrow phone: what was out does not all fit either, so it too leaves keys for a next turn; nothing over the keyboard's button, every key reached, then back" {
-  for w in [390.0, 360.0, 320.0] {
+test "the keys row on a phone: no ⋯, one row that scrolls: Esc, Tab and the modifiers whole in sight first, the arrows after them together; every key reached and pressed, over nothing beside it" {
+  for w in [430.0, 390.0, 360.0, 320.0] {
     let r = screen_rig(w=w)
     r.live(others=[])
     // (the row is the keyboard's, since 2026-11-13: raised from the foot; the mouse's buttons are the foot's)
     r.tap_label(tr("android-misc.screen.keyboard"))
-    let names = collections::arr_map(collections::arr_filter(screen_row_keys(), fn(k) { k.button == 0 }), fn(k) { k.name })
-    let reached : Array[String] = []
-    let seen = fn() {
-      for n in names {
-        if r.labelled(n) is Some(_) && !reached.contains(n) {
-          reached.push(n)
-        }
+    r.t.run_for(ui::move_most_ms)
+    { if !(r.labelled(tr("common.more")) is Option::None) { panic("a ⋯ at \{w}") } }
+    let row = collections::arr_filter(screen_row_keys(), fn(k) { k.button == 0 })
+    { if !(collections::arr_map(row, fn(k) { k.code + "\{k.mod_}" }) == ["Escape0", "Tab0", "\{mod_meta}", "\{mod_ctrl}", "\{mod_alt}", "\{mod_shift}", "ArrowLeft0", "ArrowUp0", "ArrowDown0", "ArrowRight0"]) { panic("their order") } }
+    let (x0, x1, _) = collections::opt_unwrap(r.keys_row_at())
+    let rects = fn() { collections::arr_map(row, fn(k) { collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { s.label == k.name && s.role is view::Role::Button })).rect }) }
+    let first = rects()
+    if w >= 390.0 {
+      { if !(first[0].0 >= x0 - 0.5 && first[5].0 + first[5].2 <= x1 + 0.5) { panic("⇧ out of sight at \{w}: \{first[5].0 + first[5].2} of \{x1}") } }
+      // (the next to show there is more: some of ←)
+      if w == 390.0 {
+        { if !(first[6].0 < x1 - 4.0) { panic("← does not show at all: \{first[6].0} of \{x1}") } }
       }
     }
-    seen()
-    // ⋯ pressed till the row is back where it began (Esc in it again), each face whole
-    for let mut turns = 0; turns < names.length(); turns = turns + 1 {
-      r.tap_label(tr("common.more"))
-      if !(r.t.squeeze_faults() == []) { panic("assert_eq failed at screen_wbtest.mbt:928") }
-      seen()
-      if r.labelled("Esc") is Some(_) {
-        break
-      }
+    // ⌘ locked: every key where it was
+    let cmd = tr("android-misc.screen.key.command")
+    r.press_key(cmd)
+    r.press_key(cmd)
+    r.t.run_for(ui::move_most_ms)
+    { if !(r.ui().held.is_locked(mod_meta)) { panic("⌘ locked at \{w}") } }
+    if w >= 390.0 {
+      { if !(rects() == first) { panic("a key moved as ⌘ is locked at \{w}") } }
     }
-    if !(r.labelled("Esc") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:934: expected true") }
-    if !(reached.length() == names.length()) { panic("assert_eq failed at screen_wbtest.mbt:935") }
+    // each reached by scrolling and pressed there, with ⌘
+    for k in row {
+      if k.mod_ == 0 {
+        let from = r.inputs().length()
+        r.press_key(k.name)
+        r.t.draw()
+        { if !(r.keys_since(from) == [("down", k.code, mod_meta), ("up", k.code, mod_meta)]) { panic("\{k.name} at \{w}") } }
+      }
+      { if !(r.t.squeeze_faults() == []) { panic("squeezed at \{w}") } }
+      { let f = r.t.audit(); if f != [] { panic("\{k.name} at \{w}: " + f.join("; ")) } }
+    }
+    { if !(r.ui().held.is_locked(mod_meta) && r.t.key_catching()) { panic("⌘ still locked, the keyboard's input still here") } }
+    // the buttons at its ends as they were, the row between them
+    let keys = collections::opt_unwrap(r.labelled(tr("web-pages.screen.keysPanel")))
+    let away = collections::opt_unwrap(r.labelled(tr("android-misc.screen.keyboard")))
+    { if !(keys.0 + 22.0 <= x0 && away.0 - 22.0 >= x1 && close_to(keys.0, 34.0) && close_to(away.0, w - 34.0)) { panic("the row over its ends at \{w}") } }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "the keys row floating on its side: as wide as its keys where they fit, in the middle; scrolling across where they do not" {
+  for w in [844.0, 480.0] {
+    let r = screen_rig(w=w, h=390.0)
+    r.live(others=[])
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    r.t.set_ime_inset(150.0)
+    r.t.resize(w, 240.0)
+    r.t.run_for(ui::move_most_ms)
+    let (cx, _, cw, _) = collections::opt_unwrap(r.ui().keys_cap).rect()
+    let stage = collections::opt_unwrap(r.ui().stage_node).rect()
+    let rects = collections::arr_map(screen_row_keys(), fn(k) { collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { s.label == k.name && s.role is view::Role::Button })).rect })
+    let last = rects[rects.length() - 1]
+    { if !(close_to(cx + cw / 2.0, stage.0 + stage.2 / 2.0) && cx >= stage.0 && cx + cw <= stage.0 + stage.2) { panic("not in the middle at \{w}: \{cx}, \{cw}") } }
+    if w == 844.0 {
+      { if !(close_to(rects[0].0 - 4.0, cx) && close_to(last.0 + last.2 + 4.0, cx + cw)) { panic("not as wide as its keys: \{cw}") } }
+    } else {
+      { if !(last.0 > cx + cw) { panic("it fits at \{w}") } }
+    }
+    let from = r.inputs().length()
+    r.press_key(tr("android-misc.screen.key.right"))
+    r.t.draw()
+    { if !(strokes_of(r.keys_since(from), "ArrowRight") == 1) { panic("→ at \{w}") } }
+    { let f = r.t.audit(); if f != [] { panic("\{w}: " + f.join("; ")) } }
     screen_done(r.t)
   }
 }
@@ -1974,7 +2013,7 @@ test "a modifier held on the keys row goes round what a press on the stage click
   let meta = fn(j : codec::Json, kind : String) { settings::text(Some(j), "key") == "Meta" && kind_of_input(j) == kind }
   // a tap: ⌘ down, the click, ⌘ up
   r.press_key("Command")
-  if !(r.ui().held.mods == mod_meta) { panic("assert_eq failed at screen_wbtest.mbt:2077") }
+  if !(r.ui().held.held_now() == mod_meta) { panic("assert_eq failed at screen_wbtest.mbt:2077") }
   r.tap_at(0.5, 0.5)
   let tap = r.inputs()
   if !(tap.length() == 4) { panic("assert_eq failed at screen_wbtest.mbt:2080") }
@@ -1982,7 +2021,7 @@ test "a modifier held on the keys row goes round what a press on the stage click
   if !(kind_of_input(tap[1]) == "down") { panic("assert_eq failed at screen_wbtest.mbt:2082") }
   if !(kind_of_input(tap[2]) == "up") { panic("assert_eq failed at screen_wbtest.mbt:2083") }
   if !(meta(tap[3], "up")) { panic("assertion failed at screen_wbtest.mbt:2084: expected true") }
-  if !(r.ui().held.mods == 0) { panic("assert_eq failed at screen_wbtest.mbt:2085") }
+  if !(r.ui().held.held_now() == 0) { panic("assert_eq failed at screen_wbtest.mbt:2085") }
   if !(pressed_of(r, tr("android-misc.screen.key.command")) != Some(true)) { panic("assertion failed at screen_wbtest.mbt:2086: expected true") }
   // the next tap goes alone
   r.t.run_for(screen_double_tap_ms)
@@ -2014,7 +2053,7 @@ test "a modifier held on the keys row goes round what a press on the stage click
   if !(settings::number(Some(held[1]), "buttons") == btn_secondary.to_double()) { panic("assert_eq failed at screen_wbtest.mbt:2114") }
   if !(settings::text(Some(held[3]), "key") == "Alt") { panic("assert_eq failed at screen_wbtest.mbt:2115") }
   if !(kind_of_input(held[3]) == "up") { panic("assert_eq failed at screen_wbtest.mbt:2116") }
-  if !(r.ui().held.mods == 0) { panic("assert_eq failed at screen_wbtest.mbt:2117") }
+  if !(r.ui().held.held_now() == 0) { panic("assert_eq failed at screen_wbtest.mbt:2117") }
   screen_done(r.t)
 }
 
@@ -2032,7 +2071,7 @@ test "a modifier held on the keys row goes round the trackpad's click and its tw
   if !(settings::text(Some(tap[0]), "key") == "Meta") { panic("assert_eq failed at screen_wbtest.mbt:2132") }
   if !(kind_of_input(tap[1]) == "down") { panic("assert_eq failed at screen_wbtest.mbt:2133") }
   if !(settings::text(Some(tap[3]), "key") == "Meta") { panic("assert_eq failed at screen_wbtest.mbt:2134") }
-  if !(r.ui().held.mods == 0) { panic("assert_eq failed at screen_wbtest.mbt:2135") }
+  if !(r.ui().held.held_now() == 0) { panic("assert_eq failed at screen_wbtest.mbt:2135") }
   r.t.run_for(screen_double_tap_ms)
   r.press_key(tr("android-misc.screen.key.control"))
   let from = r.inputs().length()
@@ -2048,7 +2087,7 @@ test "a modifier held on the keys row goes round the trackpad's click and its tw
   if !(settings::text(Some(right[0]), "key") == "Control") { panic("assert_eq failed at screen_wbtest.mbt:2148") }
   if !(settings::number(Some(right[1]), "buttons") == btn_secondary.to_double()) { panic("assert_eq failed at screen_wbtest.mbt:2149") }
   if !(settings::text(Some(right[3]), "key") == "Control") { panic("assert_eq failed at screen_wbtest.mbt:2150") }
-  if !(r.ui().held.mods == 0) { panic("assert_eq failed at screen_wbtest.mbt:2151") }
+  if !(r.ui().held.held_now() == 0) { panic("assert_eq failed at screen_wbtest.mbt:2151") }
   screen_done(r.t)
 }
 
@@ -2057,15 +2096,15 @@ test "a modifier held on the keys row is let go as the view stops driving: 只�
   let r = screen_rig()
   r.live(others=[])
   r.press_key("Command")
-  if !(r.ui().held.mods == mod_meta) { panic("assert_eq failed at screen_wbtest.mbt:2160") }
+  if !(r.ui().held.held_now() == mod_meta) { panic("assert_eq failed at screen_wbtest.mbt:2160") }
   look_switch(r)
   r.state("live", control=false, others=[])
-  if !(r.ui().held.mods == 0) { panic("assert_eq failed at screen_wbtest.mbt:2163") }
+  if !(r.ui().held.held_now() == 0) { panic("assert_eq failed at screen_wbtest.mbt:2163") }
   look_switch(r)
   r.state("live", control=true, others=[])
   r.t.draw()
   if !(pressed_of(r, tr("android-misc.screen.key.command")) != Some(true)) { panic("assertion failed at screen_wbtest.mbt:2167: expected true") }
-  if !(r.ui().held.mods == 0) { panic("assert_eq failed at screen_wbtest.mbt:2168") }
+  if !(r.ui().held.held_now() == 0) { panic("assert_eq failed at screen_wbtest.mbt:2168") }
   // a key typed now goes alone
   r.press_key("Tab")
   let last = r.inputs()[r.inputs().length() - 1]
