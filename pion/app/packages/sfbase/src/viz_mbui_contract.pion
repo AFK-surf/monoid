@@ -1,0 +1,151 @@
+import "codec"
+import "collections"
+import "plugin_proto" as proto
+import "sf"
+
+// What an `.mbui` tree may say and this app draws (viz_mbui_node.pion's viz_render_node): the one vocabulary a widget
+// and a workspace plugin's view (`views.sidebar_applet`, its API this app speaks: viz_mbui_api) are promised, and how
+// a node this app cannot draw as asked is let down gently, never failing the tree around it.
+//
+// A node may say what it needs: `minApi` (the least API version it is drawn under, as `plugin_proto` spells one),
+// `requires` (capabilities, each one of plugin_view_capabilities) and an unknown `type`. Where one is not met, its
+// `fallback` is drawn in its place: `"drop"` (nothing, its siblings drawn on) or a node of its own, judged the same way,
+// `viz_fallback_most` deep at most. A node with no fallback whose `minApi` or `requires` is not met is dropped; one
+// whose `type` alone is unknown is drawn as before (its children, else nothing). A key this app does not read is
+// ignored. A node saying none of `minApi`, `requires` or `fallback` is drawn exactly as before.
+
+///|
+/// The deepest chain of fallbacks one node is judged through; past it, nothing is drawn.
+pub let viz_fallback_most : Int = 4
+
+///|
+/// What a view's renderer does beyond drawing its tree, as `OP_UI_INIT`'s `capabilities` and a node's `requires` name
+/// them.
+pub fn plugin_view_capabilities() -> Array[String] {
+  ["ui.tree", "ui.patch_state"]
+}
+
+///|
+/// The API version this app's renderer is (`views.sidebar_applet`'s, what a node's `minApi` is held to).
+pub fn viz_mbui_api() -> proto::SurfaceApiVersion {
+  proto::api_default_of("views.sidebar_applet")
+}
+
+///|
+/// The vocabulary `views.sidebar_applet` v1alpha1 is promised: each node type (with its other names) and the keys it
+/// reads, beside the ones every node reads (viz_mbui_common_keys). viz_render_node's `match kind` names exactly these
+/// types: a type added there is added here, and one is never taken away while its API version is spoken.
+pub fn viz_mbui_vocabulary() -> Array[(String, Array[String])] {
+  [
+    ("show", ["cond", "gap"]),
+    ("col|column|widget|stack|vstack", ["align", "gap"]),
+    ("row|controls|hstack", ["align", "gap", "justify", "wrap"]),
+    ("grid", ["cols", "gap"]),
+    ("card", ["badge", "badge_tone", "subtitle", "title", "tone"]),
+    ("stat|metric|kpi", ["delta", "label", "note", "spark", "title", "tone", "unit", "value"]),
+    ("text|p|h1|h2|h3|label", ["label", "text", "value"]),
+    ("badge|pill", ["color", "label", "text", "tone"]),
+    ("dot|status", ["color", "label", "text", "tone"]),
+    ("callout|alert|banner", ["body", "text", "title", "tone"]),
+    ("code|pre", ["code", "text"]),
+    ("kv|descriptions", ["items"]),
+    ("table", ["columns", "headers", "rows"]),
+    ("flow|steps|pipeline", ["nodes"]),
+    ("progress", ["label", "max", "title", "tone", "value", "value_text"]),
+    ("tabs", ["active", "bind", "height", "id", "items", "key", "min_height", "options", "state_key"]),
+    ("details|collapse|accordion", ["bind", "id", "key", "label", "note", "open", "state_key", "subtitle", "title"]),
+    ("switch|toggle|check|checkbox", ["bind", "checked", "key", "label", "note", "state_key", "subtitle", "title", "value"]),
+    ("button|action|btn", ["action", "icon", "id", "label", "text", "tone", "variant"]),
+    (
+      "chart",
+      [
+        "center", "center_value", "chart", "color", "grid", "height", "items", "label", "labels", "legend",
+        "reference_label", "series", "stacked", "subtitle", "title", "tone", "unit", "values",
+      ],
+    ),
+    ("spark|sparkline", ["color", "height", "tone", "values", "width"]),
+    ("svg", ["height", "svg", "viewBox", "width", "xml"]),
+    ("divider|sep|hr", []),
+  ]
+}
+
+///|
+/// The keys every node reads, whatever its type.
+pub fn viz_mbui_common_keys() -> Array[String] {
+  ["type", "kind", "when", "if", "children", "body", "items", "options", "minApi", "requires", "fallback"]
+}
+
+///|
+/// Whether this app draws a node of type `kind` (lower case) as its own.
+pub fn viz_mbui_known_type(kind : String) -> Bool {
+  for t in viz_mbui_vocabulary() {
+    for name in t.0.split("|") {
+      if name == kind {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+/// Whether this app can draw node `o` as it asks: its `minApi` at most viz_mbui_api, each of its `requires` one of
+/// plugin_view_capabilities, and its `type` (where it names one) a known one. Also whether only its type is unknown.
+fn viz_node_met(o : collections::OrderedMap[String, codec::Json]) -> (Bool, Bool) {
+  let api_ok = match collections::ordered_map_get_mapkey(o, "minApi") {
+    Option::None => true
+    Some(codec::Json::String(s)) =>
+    match proto::parse_api_version(s) {
+      Some(v) => proto::api_version_cmp(v, viz_mbui_api()) <= 0
+      Option::None => false
+    }
+    Some(_) => false
+  }
+  let caps = plugin_view_capabilities()
+  let req_ok = match collections::ordered_map_get_mapkey(o, "requires") {
+    Option::None => true
+    Some(codec::Json::Array(xs)) => collections::arr_iter(xs).all(fn(x) { match x { codec::Json::String(c) => caps.contains(c), _ => false } })
+    Some(_) => false
+  }
+  let kind = match collections::ordered_map_get_mapkey(o, "type") {
+    Some(codec::Json::String(t)) => Some(t)
+    _ =>
+    match collections::ordered_map_get_mapkey(o, "kind") {
+      Some(codec::Json::String(t)) => Some(t)
+      _ => Option::None
+    }
+  }
+  let type_ok = match kind {
+    Some(t) => viz_mbui_known_type(sf::lower(t))
+    Option::None => true
+  }
+  (api_ok && req_ok && type_ok, api_ok && req_ok)
+}
+
+///|
+/// What is drawn for `node`: itself, its fallback (a node of its own, judged again), or nothing (None).
+pub fn viz_node_admitted(node : codec::Json) -> Option[codec::Json] {
+  let mut at = node
+  for _ in 0..=viz_fallback_most {
+    let o = match at {
+      codec::Json::Object(o) => o
+      other => return Some(other)
+    }
+    let fallback = collections::ordered_map_get_mapkey(o, "fallback")
+    // (the common case: nothing asked of this app)
+    if fallback is Option::None && !collections::ordered_map_contains_mapkey(o, "minApi") && !collections::ordered_map_contains_mapkey(o, "requires") {
+      return Some(at)
+    }
+    let (met, needs_met) = viz_node_met(o)
+    if met {
+      return Some(at)
+    }
+    match fallback {
+      Some(codec::Json::Object(f)) => at = codec::Json::Object(f)
+      Some(codec::Json::String("drop")) => return Option::None
+      // (no fallback to draw: an unknown type alone is drawn as before, an unmet need is not)
+      _ => return if needs_met { Some(at) } else { Option::None }
+    }
+  }
+  Option::None
+}

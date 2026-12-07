@@ -1,0 +1,154 @@
+// A workspace plugin's view held to the API this app speaks (`views.sidebar_applet`, plugin_view_api) before any
+// module is compiled, what `OP_UI_INIT` tells it, and the `.mbui` vocabulary v1alpha1 promises a view
+// (viz_mbui_contract.pion): its node types and keys frozen, and a node this app cannot draw as asked let down to its
+// fallback or nothing, the tree around it drawn on.
+
+import "codec"
+import "plugin_proto" as proto
+import "sf"
+import "sfplugin_fixture" as fx
+
+fn pva_manifest(api : String) -> String {
+  fx::view_counter_manifest.replace("\"views.sidebar_applet\": \"v1alpha1\"", "\"views.sidebar_applet\": \"" + api + "\"")
+}
+
+fn pva_load(ws : String, manifest : String) -> (PluginView, Result[Unit, String]) {
+  let bytes = pvt_wasm()
+  let v = plugin_view_of(ws, "st1", "monoid.example.view-counter", "counter")
+  (v, plugin_view_load(v, pvt_sha(), manifest, fx::view_counter_granted, bytes))
+}
+
+fn pva_node(text : String) -> codec::Json {
+  match codec::parse_json(text) {
+    Ok(j) => j
+    Err(_) => panic("not JSON: " + text)
+  }
+}
+
+/// What `v` says in its place, in English.
+fn pva_words(v : PluginView) -> String {
+  sf::set_words(fill)
+  sf::set_language(Some("en"))
+  let w = plugin_view_words(v)
+  sf::set_language(Option::None)
+  w
+}
+
+fn pva_drawn(text : String) -> String {
+  match viz_node_admitted(pva_node(text)) {
+    Some(j) => j.stringify()
+    None => "none"
+  }
+}
+
+test "plugin view api: the fixture names the API this app speaks, and runs" {
+  plugin_views_clear()
+  pvt_must(fx::view_counter_manifest.contains("\"views.sidebar_applet\": \"v1alpha1\""), "the example names its API")
+  let (v, r) = pva_load("ws-api-ok", fx::view_counter_manifest)
+  pvt_must(r is Ok(_) && v.state.untracked() == PluginViewState::Live, "live")
+  plugin_views_clear()
+}
+
+test "plugin view api: a view built for a newer app stops before anything is compiled, its memory 0" {
+  for api in ["v1alpha2", "v1beta1", "v1.0", "v2alpha1"] {
+    plugin_views_clear()
+    let (v, r) = pva_load("ws-api-new", pva_manifest(api))
+    pvt_must(pva_manifest(api) != fx::view_counter_manifest, api + " said")
+    pvt_must(r == Err("api_host_too_old") && pvt_stopped(v) == "api_host_too_old", api + ": " + pvt_stopped(v))
+    pvt_must(v.inst is None && v.bytes is None && plugin_view_memory(v) == 0L && v.sha == "", api + ": nothing begun")
+    pvt_must(pva_words(v) == "This view needs a newer version of the app. Update the app to show it.", "said: " + pva_words(v))
+  }
+  plugin_views_clear()
+}
+
+test "plugin view api: an experimental view runs only while 实验性功能's plugins is on" {
+  plugin_views_clear()
+  let bytes = pvt_wasm()
+  let sha = pvt_sha()
+  plugins_feature.set(false)
+  let v = plugin_view_of("ws-api-alpha", "st1", "monoid.example.view-counter", "counter")
+  let r = plugin_view_load(v, sha, fx::view_counter_manifest, fx::view_counter_granted, bytes)
+  pvt_must(r == Err("api_alpha_disabled") && v.inst is None && plugin_view_memory(v) == 0L, "refused: " + pvt_stopped(v))
+  pvt_must(pva_words(v) == "This view is experimental. Turn on Workspace plugins in Experimental features to show it.", "said: " + pva_words(v))
+  plugins_feature.set(true)
+  pvt_must(plugin_view_load(v, sha, fx::view_counter_manifest, fx::view_counter_granted, bytes) is Ok(_), "on: it runs")
+  plugin_views_clear()
+}
+
+test "plugin view api: OP_UI_INIT tells the view the API both speak and what this app's renderer does" {
+  plugin_views_clear()
+  let (v, _) = pva_load("ws-api-init", fx::view_counter_manifest)
+  let said = proto::json_text(proto::obj(pv_init_fields(v)))
+  pvt_must(said.contains("\"hostApi\":\"v1alpha1\"") && said.contains("\"capabilities\":[\"ui.tree\",\"ui.patch_state\"]") && said.contains("\"state\":"), said)
+  match proto::parse_manifest(fx::view_counter_manifest) {
+    Ok(m) => pvt_must(plugin_view_api(m) == Ok("v1alpha1"), "v1alpha1 both speak")
+    Err(_) => panic("manifest")
+  }
+  plugin_views_clear()
+}
+
+test "mbui contract: views.sidebar_applet v1alpha1's node types and their keys, frozen" {
+  let golden = [
+    "show: cond gap", "col|column|widget|stack|vstack: align gap", "row|controls|hstack: align gap justify wrap",
+    "grid: cols gap", "card: badge badge_tone subtitle title tone",
+    "stat|metric|kpi: delta label note spark title tone unit value", "text|p|h1|h2|h3|label: label text value",
+    "badge|pill: color label text tone", "dot|status: color label text tone", "callout|alert|banner: body text title tone",
+    "code|pre: code text", "kv|descriptions: items", "table: columns headers rows", "flow|steps|pipeline: nodes",
+    "progress: label max title tone value value_text",
+    "tabs: active bind height id items key min_height options state_key",
+    "details|collapse|accordion: bind id key label note open state_key subtitle title",
+    "switch|toggle|check|checkbox: bind checked key label note state_key subtitle title value",
+    "button|action|btn: action icon id label text tone variant",
+    "chart: center center_value chart color grid height items label labels legend reference_label series stacked subtitle title tone unit values",
+    "spark|sparkline: color height tone values width", "svg: height svg viewBox width xml", "divider|sep|hr: ",
+  ]
+  let said = viz_mbui_vocabulary()
+  pvt_must(said.length() == golden.length(), "the types' count")
+  for i, t in said {
+    let line = t.0 + ": " + t.1.join(" ")
+    pvt_must(line == golden[i], "changed: " + line + " (was " + golden[i] + ")")
+  }
+  pvt_must(viz_mbui_common_keys().join(" ") == "type kind when if children body items options minApi requires fallback", "common keys")
+  pvt_must(plugin_view_capabilities().join(" ") == "ui.tree ui.patch_state", "capabilities")
+  pvt_must(proto::api_version_text(viz_mbui_api()) == "v1alpha1", "the renderer's API")
+  // (every type is drawn as its own: a fallback beside one is never taken)
+  for t in said {
+    for name in t.0.split("|") {
+      pvt_must(pva_drawn("{\"type\":\"" + name + "\",\"fallback\":\"drop\"}") != "none", name + " is known")
+      pvt_must(viz_mbui_known_type(name), name)
+    }
+  }
+}
+
+test "mbui contract: a node asking nothing new is drawn as it is, an unknown key ignored" {
+  for text in ["{\"type\":\"text\",\"text\":\"hi\",\"glow\":true}", "{\"type\":\"sparkle\",\"children\":[\"a\"]}", "{\"children\":[]}", "\"plain\"", "[1,2]"] {
+    pvt_must(pva_drawn(text) == pva_node(text).stringify(), "as it is: " + text)
+  }
+}
+
+test "mbui contract: minApi and requires met are drawn, unmet fall back or drop" {
+  pvt_must(pva_drawn("{\"type\":\"text\",\"minApi\":\"v1alpha1\"}") != "none", "minApi met")
+  pvt_must(pva_drawn("{\"type\":\"text\",\"requires\":[\"ui.tree\"]}") != "none", "requires met")
+  pvt_must(pva_drawn("{\"type\":\"text\",\"minApi\":\"v1.1\"}") == "none", "a newer minApi with no fallback: dropped")
+  pvt_must(pva_drawn("{\"type\":\"text\",\"minApi\":\"one\"}") == "none", "a minApi that is no version: dropped")
+  pvt_must(pva_drawn("{\"type\":\"text\",\"requires\":[\"ui.chart.v2\"]}") == "none", "an unknown capability: dropped")
+  pvt_must(pva_drawn("{\"type\":\"text\",\"requires\":\"ui.tree\"}") == "none", "requires that is no list: dropped")
+  pvt_must(pva_drawn("{\"type\":\"chart3d\",\"fallback\":\"drop\"}") == "none", "an unknown type dropped as asked")
+  pvt_must(pva_drawn("{\"type\":\"chart3d\",\"fallback\":{\"type\":\"text\",\"text\":\"no 3D here\"}}") == "{\"type\":\"text\",\"text\":\"no 3D here\"}", "its fallback")
+  pvt_must(pva_drawn("{\"type\":\"text\",\"minApi\":\"v2.0\",\"fallback\":{\"type\":\"text\",\"text\":\"old\"}}") == "{\"type\":\"text\",\"text\":\"old\"}", "minApi's fallback")
+  pvt_must(pva_drawn("{\"type\":\"a\",\"fallback\":{\"type\":\"b\",\"requires\":[\"x\"],\"fallback\":{\"type\":\"badge\",\"text\":\"ok\"}}}") == "{\"type\":\"badge\",\"text\":\"ok\"}", "a chain of fallbacks")
+  pvt_must(pva_drawn("{\"type\":\"a\",\"fallback\":7}") == "{\"type\":\"a\",\"fallback\":7}", "a fallback that is none: an unknown type drawn as before")
+}
+
+test "mbui contract: a chain of fallbacks deeper than viz_fallback_most draws nothing" {
+  let mut text = "{\"type\":\"text\",\"text\":\"end\"}"
+  for i in 0..<(viz_fallback_most + 1) {
+    text = "{\"type\":\"x" + i.to_string() + "\",\"fallback\":" + text + "}"
+  }
+  pvt_must(pva_drawn(text) == "none", "past the most: nothing")
+  let mut ok = "{\"type\":\"text\",\"text\":\"end\"}"
+  for i in 0..<viz_fallback_most {
+    ok = "{\"type\":\"x" + i.to_string() + "\",\"fallback\":" + ok + "}"
+  }
+  pvt_must(pva_drawn(ok) == "{\"type\":\"text\",\"text\":\"end\"}", "within it: the end")
+}

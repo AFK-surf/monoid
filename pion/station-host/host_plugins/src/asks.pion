@@ -241,6 +241,16 @@ pub fn ask_install(db : sql_db::Db, data : String, ws : String, session : String
     return Err("the manifest is larger than 64 KiB")
   }
   let card = reg::build_approval_request(ws, manifest, wasm)?
+  // (a package none of whose surfaces runs here would be installed to do nothing)
+  match plugin_proto::parse_manifest(manifest) {
+    Ok(m) => {
+      let why = api_install_refusal(m)
+      if why != "" {
+        return Err(why)
+      }
+    }
+    Err(_) => ()
+  }
   tell_all(told, expire_asks(db, data, now_ms)?)
   let a = new_ask(ws, session, "install", card, reason, now_ms)?
   // (the chat and the quotas read before a byte is written; `open_ask` holds them again as it keeps the ask)

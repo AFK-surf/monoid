@@ -93,10 +93,14 @@ pub fn PluginTools::sched_plugins_at(self : PluginTools, ws : String, policy : r
   SchedPlugins::{ ..sp, soft: if signalling.length() == 0 { [] } else { self.signals.live(ws, now_ms, of=Some(signalling)) } }
 }
 
-/// Whether `e` schedules as the workspace granted it (`effective_manifest`: no `sched.hooks` granted, no hooks).
+/// Whether `e` schedules as the workspace granted it (`effective_manifest`: no `sched.hooks` granted, no hooks), at a
+/// schedule API this station speaks (`api_refusal`: one of another is left out before its module is read, never a trap).
 fn sched_granted(ws : String, e : reg::InstalledPlugin) -> Bool {
   match (reg::entry_static(ws, e), reg::granted_keys(e.granted_caps)) {
-    (Ok(m), Ok(keys)) => reg::effective_manifest(m, keys).contributes.sched.is_some()
+    (Ok(m), Ok(keys)) => {
+      let eff = reg::effective_manifest(m, keys)
+      eff.contributes.sched.is_some() && api_refusal(eff, "sched") == ""
+    }
     _ => false
   }
 }

@@ -144,6 +144,10 @@ fn plugin_view_stopped_words(why : String) -> String {
     "needs_reapproval" => sf::t("web-pages.plugins.ws.about.needsReapproval")
     "invalid" => sf::t("web-pages.plugins.ws.about.invalid")
     "away" => sf::t("web-pages.plugins.view.away")
+    // (its API is not this app's: plugin_view_api)
+    "api_host_too_old" => sf::t("web-pages.plugins.view.apiHostTooOld")
+    "api_plugin_too_old" => sf::t("web-pages.plugins.view.apiPluginTooOld")
+    "api_alpha_disabled" => sf::t("web-pages.plugins.view.apiAlphaDisabled")
     w if w.starts_with("refused:") => sf::t("web-pages.plugins.view.refused", args=[("why", utf16::substr(w, start=8, end=utf16::len(w)))])
     _ => sf::t("web-pages.plugins.view.removed")
   }

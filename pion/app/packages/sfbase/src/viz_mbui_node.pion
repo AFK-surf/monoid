@@ -1606,7 +1606,12 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
       }
     }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     |> ignore
-    codec::Json::Object(obj) => {
+    codec::Json::Object(asked) => {
+      // (a node this app cannot draw as it asks: its fallback, or nothing; viz_mbui_contract.pion)
+      let obj = match viz_node_admitted(codec::Json::Object(asked)) {
+        Some(codec::Json::Object(o)) => o
+        _ => return
+      }
       if collections::ordered_map_contains_mapkey(obj, "when") || collections::ordered_map_contains_mapkey(obj, "if") {
         let cond_json = match collections::ordered_map_get_mapkey(obj, "when") {
           Some(w) => Some(w)

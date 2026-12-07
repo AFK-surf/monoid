@@ -16,6 +16,8 @@ fn pvt_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn pvt_wasm() -> Bytes {
+  // (a view's API is an alpha, run only while 实验性功能's `plugins` is on: every view here runs with it on)
+  plugins_feature.set(true)
   match viz_base64_decode(fx::view_counter_wasm_b64) {
     Some(b) => b
     None => panic("the fixture's base64")

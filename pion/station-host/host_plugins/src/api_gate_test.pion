@@ -1,0 +1,75 @@
+// Each surface refused alone where its manifest says an API this station does not speak (`api_gate.pion`): a tool
+// neither listed nor called, a hook not run, a schedule plugin left out before its module is read (never a trap),
+// `GET /plugins` saying why, and an agent's package none of whose surfaces would run here never asked.
+
+import "crypto"
+import "host_runtime"
+import "plugin_registry" as reg
+
+test "api gate: tools built for a newer API are neither listed nor called, and say why" {
+  let data = temp_data("api-tools")
+  let newer = linear_manifest().replace("\"apiVersions\": { \"tools\": \"v1.0\" }", "\"apiVersions\": { \"tools\": \"v2.0\" }")
+  ck(newer != linear_manifest(), "the example names its tools API")
+  install_tools(data, newer, linear_wasm(), fn(_k) { true })
+  let tools = PluginTools::new(data, SyncBox::new())
+  ck(tools.list(WS, locked(), fn(_n) { false }).length() == 0, "none listed")
+  let fake = FakeNet::new()
+  let a = call(tools, locked(), tool_name("monoid.example.tool-linear", "linear_get_issue"), "{\"id\":\"ENG-1\"}", vault(Map::new()), fake.net(), 1000L)
+  ck(a.is_error && a.text.contains("api_host_too_old") && a.text.contains("`tools` v2.0"), "said: " + a.text)
+  ck(fake.dials.length() == 0 && tallied(tools).ends_with(" 0"), "nothing dialed, no module read: " + tallied(tools))
+  remove_tree(data)
+}
+
+test "api gate: a hook built for another API is not run, the plugins beside it are" {
+  let data = temp_data("api-hooks")
+  install_tools(data, audit_manifest().replace("\"apiVersions\": { \"hooks\": \"v1.0\" }", "\"apiVersions\": { \"hooks\": \"v2.0\" }"), audit_wasm(), fn(_k) { true })
+  let tools = PluginTools::new(data, SyncBox::new())
+  let fake = FakeNet::new()
+  let out2 = tools.hook(WS, locked(), ended("CHAT/1"), no_title(), env_of(fake.net(), host_runtime::CancelToken::new(), fn() { 1L }))
+  ck(out2.length() == 1 && out2[0].id == AUDIT && out2[0].outcome.starts_with("not run api_host_too_old"), "said: " + (if out2.length() > 0 { out2[0].outcome } else { "none" }))
+  ck(store_of_plugin(data, AUDIT).get("last:turn.completed").is_none(), "its module never ran")
+  remove_tree(data)
+}
+
+test "api gate: a schedule plugin of another schedule API is left out before its module is read, never a trap" {
+  let d = temp_data("api-sched")
+  let w = repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm")
+  let m = repo_file("pion/plugin_sdk/examples/sched_vn_affinity/manifest.json").to_string()
+  let newer = m.replace(", \"protocol\": 2", "").replace("\"sched\": \"v2.0\"", "\"sched\": \"v3.0\"")
+  ck(newer.contains("v3.0") && !newer.contains("\"protocol\""), "the protocol said by apiVersions alone")
+  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, newer, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
+  let traps : Array[String] = []
+  let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, fn(id, _sha, _why) { traps.push(id) })
+  ck(sp.ids().length() == 0 && traps.length() == 0, "left out, no trap")
+  remove_tree(d)
+  let ok = sched_installed("api-sched-ok")
+  ck(sched_plugins_with(ok, WS, reg::SafeModePolicy::Open, fn(_i, _s, _w) { () }).ids() == [VN], "v2.0 runs")
+  remove_tree(ok)
+}
+
+test "api gate: GET /plugins says each surface that does not run here, [] where all do" {
+  let d = temp_data("api-inspect")
+  let wf = plugin_module("full", 64)
+  install_tools(d, wide_manifest(FULL, crypto::sha256_hex(wf)), wf, fn(_k) { true })
+  let wq = plugin_module("q", 64)
+  let text = wide_manifest(Q, crypto::sha256_hex(wq))
+  install_tools(d, text.slice(0, text.length() - 1) + ",\"apiVersions\":{\"tools\":\"v1.1\",\"views.sidebar_applet\":\"v9.0\"}}", wq, fn(_k) { true })
+  let ps = plugins_of(answer(d, locked()))
+  ck(field(by_id(ps, FULL), "apiIssues") == "[]", "all run")
+  let said = field(by_id(ps, Q), "apiIssues")
+  ck(said.contains("\"path\":\"apiVersions.tools\"") && said.contains("\"code\":\"api_host_too_old\"") && !said.contains("views"), "tools alone, never a view: " + said)
+  ck(field(by_id(ps, Q), "state") == "\"ready\"", "its state is as before: the rest of it may run")
+  remove_tree(d)
+}
+
+test "api gate: an agent's package none of whose surfaces runs here is not asked; one with a view is" {
+  let (d, db) = asks_data("api-ask", 1)
+  let w = plugin_module("vn", 64)
+  let m = vn_manifest(crypto::sha256_hex(w), "0.1.0").replace(",\"protocol\":2", "")
+  let newer = m.slice(0, m.length() - 1) + ",\"apiVersions\":{\"sched\":\"v3.0\"}}"
+  refused(ask_install(db, d, WS, "s1", newer, w, "r", T0), "no surface of this plugin runs on this station", "sched v3.0")
+  ck(ask_rows(db, "SELECT COUNT(*) AS n FROM plugin_asks") == 0, "nothing kept")
+  let _ = must(ask_install(db, d, WS, "s1", vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, "r", T0), "v2.0 asked")
+  db.close()
+  remove_tree(d)
+}
