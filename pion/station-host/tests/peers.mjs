@@ -259,7 +259,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       assert.ok(station.load.memory.totalBytes > 0);
       assert.ok(station.load.disk.freeBytes > 0);
       assert.deepEqual(station.sandboxes.find((box) => box.name === "colab-t4"),
-        { name: "colab-t4", kind: "colab", gpu: "T4", accounts: 1 });
+        { name: "colab-t4", kind: "colab", gpu: "T4", accounts: 1, accountList: [{ id: "colab" }] });
     });
     const directory = JSON.parse(await call("station_list", {}));
     assert.ok(directory.stations.find((row) => row.id === beta.id).load.checkedAt > 0);
@@ -655,7 +655,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       assert.equal(result.version, "0.1.42");
       assert.ok(result.load.cpus > 0);
       assert.deepEqual(result.sandboxes.find((box) => box.name === "colab-t4"),
-        { name: "colab-t4", kind: "colab", gpu: "T4", accounts: 1 });
+        { name: "colab-t4", kind: "colab", gpu: "T4", accounts: 1, accountList: [{ id: "colab" }] });
     });
     const betaConfig = JSON.parse(await readFile(join(beta.dir, "config.json"), "utf8"));
     await writeFile(join(beta.dir, "config.json"), JSON.stringify({ ...betaConfig, acceptAutoChats: false }));
