@@ -1,0 +1,195 @@
+import "base_codec"
+
+// What the scheduler is told beyond what each station says of itself, and what it keeps of its own judgments:
+//
+// - The task CPU slots this station's queue holds and the tasks waiting there for them (`task_slots_held`), said in
+//   `describe.scheduling` (host_mesh `set_host_task_slots`) as the queue is read (jobs_ports.pion
+//   `remoteQueueJobs`), never on a timer.
+// - The tasks this station just placed that their station's own word does not count yet (`TaskHold`): each run held
+//   on its station `TASK_HOLD_MS` at most (the time a describe takes to come round), told to pion/sched as the row's
+//   `reservedCpuSlots` and `reservedMemGiB` less what the station's `busyCpuSlots` has grown by since (its word then
+//   counts them: never taken twice), so calls placed one after another do not all pick the one free slot. One task
+//   (session and key) is held once; a hold is let go of as its call fails or starts nothing yet (`syncing`), as it
+//   lands on this station (whose own queue says it at once), and as it is read past its time, by the decision's
+//   clock: no timer.
+// - What a policy in `shadow` would have done (`SchedShadow`): each placement it is judged for, counted, and the last
+//   `SHADOW_KEPT_MOST` it would have put elsewhere, by workspace and for the policy kept now alone (another epoch or
+//   hash starts the count again), said by GET /scheduling/policy as `shadowStats`.
+//   Station ids, a time and pion/sched's word alone: nothing of who asked or what they asked to run.
+
+let TASK_HOLD_MS : Int64 = 15000L
+let TASK_HOLDS_MOST : Int = 256
+let SHADOW_KEPT_MOST : Int = 20
+let SHADOW_WORKSPACES_MOST : Int = 64
+let GIB : Double = 1073741824.0
+
+// Of the queue's line (jobs_ports.pion `remote_queue_jobs_json`'s rows): the task CPU slots what runs holds (a small
+// task none) and the tasks waiting for slots (neither a small one, which waits for no slot, nor one waiting for the
+// screen, which no slot would start).
+fn task_slots_held(rows : Array[base_codec::Json]) -> (Int,Int) {
+  let mut busy = 0
+  let mut queued = 0
+  for row in rows {
+    if prop(row,"small") is Bool(true) { continue }
+    // (none for a task that runs elsewhere, a sandbox's)
+    let cpus = match prop(row,"cpus") { Num(n,_) if n > 0.0 => n.to_int(); _ => 0 }
+    if prop(row,"queued") is Bool(true) {
+      if !(prop(row,"screen") is Bool(true)) && cpus > 0 { queued += 1 }
+    } else {
+      busy += cpus
+    }
+  }
+  (busy,queued)
+}
+
+pub struct TaskHold {
+  // The task's session and key.
+  id : String
+  station : String
+  cpus : Double
+  mem_gib : Double
+  // The slots its station said held as it was placed (`busyCpuSlots`, 0 for none said).
+  base_busy : Double
+  until_ms : Int64
+}
+
+// A task of `args` (session and key `id`) just placed on `station`, which said `base_busy` slots held then: held
+// there until `now_ms` + `TASK_HOLD_MS` by the slots it takes (a small one none) and the memory its ceiling asks
+// (`require.memoryMaxBytes`, in GiB), in place of any hold of the same task. Full, the oldest goes.
+fn SchedSync::hold_task(self : SchedSync, id : String, station : String, args : base_codec::Json, now_ms : Int64, base_busy : Double) -> Unit {
+  let require = prop(args,"require")
+  let cpus = if sched_task_small(args) { 0.0 } else { match prop(require,"cpus") { Num(n,_) => n; _ => 1.0 } }
+  let mem = match prop(require,"memoryMaxBytes") { Num(n,_) => n / GIB; _ => 0.0 }
+  self.release_task(id)
+  if station == "" || (cpus <= 0.0 && mem <= 0.0) { return }
+  let live : Array[TaskHold] = []
+  for h in self.holds { if h.until_ms > now_ms { live.push(h) } }
+  let kept : Array[TaskHold] = []
+  let from = if live.length() >= TASK_HOLDS_MOST { live.length() - TASK_HOLDS_MOST + 1 } else { 0 }
+  for i in from..<live.length() { kept.push(live[i]) }
+  kept.push(TaskHold::{id:id,station:station,cpus:cpus,mem_gib:mem,base_busy:base_busy,until_ms:now_ms + TASK_HOLD_MS})
+  self.holds = kept
+}
+
+// The task of session and key `id` holds nothing any more.
+fn SchedSync::release_task(self : SchedSync, id : String) -> Unit {
+  let kept : Array[TaskHold] = []
+  for h in self.holds { if h.id != id { kept.push(h) } }
+  self.holds = kept
+}
+
+// What the call that sent task `id` came to: a refusal, one that started nothing yet (`syncing`: it comes again) or
+// one that landed here (`local`: this station's own queue says it at once) holds nothing.
+fn SchedSync::task_answered(self : SchedSync, id : String, ok : Bool, syncing : Bool, local : Bool) -> Unit {
+  if !ok || syncing || local { self.release_task(id) }
+}
+
+// The stations' rows with what this station holds on each now (those past their time let go of): `reservedCpuSlots`
+// and `reservedMemGiB` beside what each says. For a small task (`small`), which takes no slot where it runs (admit
+// `pick`), the slots a station says (given, held, free or waited for) are no part of its row: a station that gives
+// none (`taskCpuSlots` 0) still runs it.
+fn SchedSync::held_rows(self : SchedSync, rows : Array[base_codec::Json], now_ms : Int64, small : Bool) -> Array[base_codec::Json] {
+  let live : Array[TaskHold] = []
+  for h in self.holds { if h.until_ms > now_ms { live.push(h) } }
+  self.holds = live
+  let out : Array[base_codec::Json] = []
+  for row in rows {
+    let fields : Array[(String,base_codec::Json)] = match row { Obj(given) => given.copy(); _ => { out.push(row); continue } }
+    let id = field(row,"id")
+    let mut cpus = 0.0
+    let mut mem = 0.0
+    let mut base = -1.0
+    for h in live {
+      if h.station == id {
+        cpus = cpus + h.cpus
+        mem = mem + h.mem_gib
+        if base < 0.0 || h.base_busy < base { base = h.base_busy }
+      }
+    }
+    // (what the station's word has counted since: taken off what is held, never below none; memory held no more
+    // once every slot it was held with is counted)
+    let said = match prop(prop(row,"scheduling"),"busyCpuSlots") { Num(n,_) => n; _ => 0.0 }
+    let counted = if base >= 0.0 && said > base { said - base } else { 0.0 }
+    let held_cpus = if cpus - counted > 0.0 { cpus - counted } else { 0.0 }
+    if cpus > 0.0 && held_cpus <= 0.0 { mem = 0.0 }
+    if small {
+      match prop(row,"scheduling") {
+        Obj(said) => {
+          let kept : Array[(String,base_codec::Json)] = []
+          for kv in said { if !["taskCpuSlots","busyCpuSlots","freeCpuSlots","queuedTasks"].contains(kv.0) { kept.push(kv) } }
+          base_codec::json_obj_set(fields,"scheduling",base_codec::json_obj(kept))
+        }
+        _ => ()
+      }
+    } else if held_cpus > 0.0 {
+      base_codec::json_obj_set(fields,"reservedCpuSlots",base_codec::json_num(held_cpus))
+    }
+    if mem > 0.0 { base_codec::json_obj_set(fields,"reservedMemGiB",base_codec::json_num(mem)) }
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+pub struct ShadowBook {
+  // The policy judged (`SchedPolicy::mark`): another starts the count again.
+  mut mark : String
+  mut evaluated : Int
+  mut diverged : Int
+  // The last ones it would have put elsewhere, oldest first, each as JSON text.
+  mut last : Array[String]
+}
+
+// Shared by the actor and the wait pool, whose placements record into it as they are decided.
+pub struct SchedShadow {
+  books : Mutex[Map[String,ShadowBook]]
+}
+
+fn SchedShadow::new() -> SchedShadow { SchedShadow::{books:Mutex::new(Map::new())} }
+
+// One placement of `kind` ("chat" or "task") judged in workspace `ws` by its policy in shadow (`mark`): `actual` where it goes
+// (as it would with no policy), `shadow` where the policy would have put it ("": nowhere), `reason` pion/sched's word
+// for that.
+fn SchedShadow::record(self : SchedShadow, ws : String, mark : String, kind : String, at_ms : Int64, actual : String, shadow : String, reason : String) -> Unit {
+  let books = self.books.lock()
+  let book = match books.get(ws) {
+    Some(b) => b
+    None => {
+      if books.keys().length() >= SHADOW_WORKSPACES_MOST { books.clear() }
+      let b = ShadowBook::{mark:mark,evaluated:0,diverged:0,last:[]}
+      books.set(ws,b)
+      b
+    }
+  }
+  if book.mark != mark { book.mark = mark; book.evaluated = 0; book.diverged = 0; book.last = [] }
+  book.evaluated += 1
+  if actual != shadow {
+    book.diverged += 1
+    if book.last.length() >= SHADOW_KEPT_MOST {
+      let kept : Array[String] = []
+      for i in (book.last.length() - SHADOW_KEPT_MOST + 1)..<book.last.length() { kept.push(book.last[i]) }
+      book.last = kept
+    }
+    book.last.push(base_codec::json_stringify(base_codec::json_obj([
+      ("kind",base_codec::json_str(kind)),("atMs",base_codec::json_int64(at_ms)),("actualStation",base_codec::json_str(actual)),
+      ("shadowStation",base_codec::json_str(shadow)),("reason",base_codec::json_str(reason)),
+    ])))
+  }
+  self.books.unlock()
+}
+
+// `{evaluated, diverged, lastDivergences}` of workspace `ws` under the policy kept now (`mark`): none judged under it
+// (another, or none in shadow), all 0.
+fn SchedShadow::stats(self : SchedShadow, ws : String, mark : String) -> base_codec::Json {
+  let books = self.books.lock()
+  let (evaluated,diverged,last) = match books.get(ws) { Some(b) if b.mark == mark => (b.evaluated,b.diverged,b.last.copy()); _ => (0,0,[]) }
+  self.books.unlock()
+  let items : Array[base_codec::Json] = []
+  for t in last { match base_codec::json_parse(t) { Ok(v) => items.push(v); Err(_) => () } }
+  base_codec::json_obj([("evaluated",base_codec::json_int(evaluated)),("diverged",base_codec::json_int(diverged)),("lastDivergences",base_codec::json_arr(items))])
+}
+
+// pion/sched's word for a placement as a shadow reason: its action, and why where it says (`reject:no_hardware`).
+fn sched_shadow_reason(decision : base_codec::Json) -> String {
+  let action = field(decision,"action")
+  match prop(decision,"why") { Str(w) if w != "" => action + ":" + w; _ => if action == "" { "refused" } else { action } }
+}

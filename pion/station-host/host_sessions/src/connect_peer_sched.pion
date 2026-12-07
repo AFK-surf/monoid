@@ -2,7 +2,6 @@ import "base_codec"
 import "form"
 import "host_plugins"
 import "host_runtime"
-import "host_shim"
 import "host_upkeep"
 import "station_common"
 import "station_rules_bridge"
@@ -206,7 +205,7 @@ fn PeerConnectRouteJob::place_with(
     // (read anew each time: the chats this station is handing a station now count as its turns)
     let rows : Array[base_codec::Json] = []
     for t in left { rows.push(connect_row(t.0, t.1, self.here, inflight_get(self.connect_id, t.0))) }
-    let chosen = match connect_placed(policy, rows, request, host_shim::wall_ms(), plugins~) {
+    let chosen = match connect_placed(policy, rows, request, clock_now_ms(w), plugins~) {
       Ok(station) => station
       Err(why) => { refused = why; break }
     }
