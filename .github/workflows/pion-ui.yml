@@ -3372,10 +3372,15 @@ jobs:
           fi
           SH
             chmod +x "$RUNNER_TEMP/pionc-parity"
-            # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall)
-            PIONC="$RUNNER_TEMP/pionc-parity" node --test --test-concurrency=3 pion/client-core/test/schema-chat-tag.test.mjs \
-              pion/client-core/test/core-perf-gate.test.mjs pion/client-core/test/parity-b6d2-budgets.test.mjs \
-              pion/client-core/test/parity-b6e3-views.test.mjs
+            # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
+            # heaviest suites listed first so the real-size replay, wire budgets, and 3-scale view-work run in parallel)
+            PIONC="$RUNNER_TEMP/pionc-parity" node --test --test-concurrency=3 \
+              pion/client-core/test/parity-real-size.test.mjs \
+              pion/client-core/test/parity-b6d2-budgets.test.mjs \
+              pion/client-core/test/parity-view-work-3scale.test.mjs \
+              pion/client-core/test/core-perf-gate.test.mjs \
+              pion/client-core/test/parity-b6e3-views.test.mjs \
+              pion/client-core/test/schema-chat-tag.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,
