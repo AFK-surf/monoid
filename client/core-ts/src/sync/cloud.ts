@@ -712,6 +712,9 @@ export class CloudSync {
   adoptDb(db: AccountDb): void {
     const sub = db.sub;
     if (this.#adminDenied.has(sub)) db.dropAdminDocs();
+    else if (this.isOperator(sub) && !db.readOnly) {
+      for (const list of ADMIN_LISTS) this.onAdminSubList(sub, list);
+    }
     const replacedSid = this.#replacedUnverified.get(sub);
     if (replacedSid !== undefined && this.#core.accounts.sessionId(sub) === replacedSid) {
       this.#invalidateReplacedSession(sub, replacedSid);
@@ -1755,36 +1758,39 @@ export class CloudSync {
     retry.fiber = core.runner.fork(again) as Fiber.Fiber<unknown, unknown>;
   }
 
-  /// Read one shown list. Invalidation during a read leaves it dirty for the next read.
-  adminList(sub: string, list: string): Effect.Effect<void> {
+  /// Read one shown list. True means the cloud read failed temporarily and may be retried.
+  adminList(sub: string, list: string): Effect.Effect<boolean> {
     return Effect.gen({ self: this }, function* () {
       const core = this.#core;
       const admin = this.#admins.get(sub);
-      if (admin === undefined || !this.needsAdminList(sub, list)) return;
+      if (admin === undefined || !this.needsAdminList(sub, list)) return false;
       const topic: Topic = { topic: "admin", account: sub, list };
       const gen = core.store.readGen(topic);
       const current = () => this.#admins.get(sub) === admin && core.accounts.sessionId(sub) === admin.sid
         && core.store.readGen(topic).authGen === gen.authGen;
       const global = ADMIN_LISTS.includes(list);
-      let wait = SOCKET_RETRY_MS;
-      do {
-        const revision = admin.dirty.get(list);
-        const answer = yield* Effect.result(core.provider.request(sub, "GET", `/v1/admin/${list}`, null));
-        if (!current()) return;
-        if (answer._tag === "Success") {
-          this.errors.delete(topicKey(topic));
-          core.data.set(topic, answer.success);
-          if (admin.dirty.get(list) === revision) admin.dirty.delete(list);
-          return;
-        }
+      const revision = admin.dirty.get(list);
+      const answer = yield* Effect.result(core.provider.request(sub, "GET", `/v1/admin/${list}`, null));
+      if (!current()) return false;
+      if (answer._tag === "Failure") {
         if (core.data.shared(topic) === undefined) {
           this.errors.set(topicKey(topic), answer.failure);
           core.store.invalidate(topic);
         }
-        if (!global || !passing(answer.failure)) return;
-        yield* Effect.sleep(wait); // timer: retry a failed list read with backoff while its page is open
-        wait = Math.min(wait * 2, SOCKET_RETRY_MAX_MS);
-      } while (current());
+        return global && passing(answer.failure);
+      }
+      this.errors.delete(topicKey(topic));
+      if (!global) {
+        core.data.set(topic, answer.success);
+        return false;
+      }
+      const db = core.data.db(sub);
+      if (db?.putAccountDoc(`admin/${list}`, answer.success, core.host.nowMs(), topic)) {
+        const write = yield* Effect.result(db.writtenDurable);
+        // A newer invalidation or a database replacement still needs a fresh read.
+        if (write._tag === "Success" && current() && core.data.db(sub) === db && admin.dirty.get(list) === revision) admin.dirty.delete(list);
+      }
+      return false;
     });
   }
 

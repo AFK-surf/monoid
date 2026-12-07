@@ -11,6 +11,7 @@ import test from "node:test";
 import { jsonResponse, type FakeHost } from "../src/testing.ts";
 import { PUSH_KEY } from "../src/attention.ts";
 import { Core } from "../src/core.ts";
+import { SqlError, type SqlValue } from "../src/host.ts";
 import { answers, call, subscribe } from "./helpers.ts";
 import { started, stationLater, stationReplies, status } from "./station-fixture.ts";
 
@@ -292,6 +293,96 @@ test("overlapping admin view subscriptions share only the lists they need", asyn
     assert.deepEqual(adminReads(overview), { "GET /v1/admin/feedback": 1 });
   } finally {
     s.core.close();
+  }
+});
+
+test("changing an admin list query shares a download that is already in flight", async () => {
+  const { s } = await operator(true);
+  try {
+    const ui = s.core.connect();
+    const users = Promise.withResolvers<ReturnType<typeof jsonResponse>>();
+    stationLater(s.host, (req) => req.url.endsWith("/v1/admin/users") ? users.promise : undefined);
+    const list = { topic: "adminList", account: "s1", list: "users" };
+    const first = await count(s, () => subscribe(s.core, ui, 1, list));
+    assert.deepEqual(adminReads(first), { "GET /v1/admin/users": 1 });
+    const changed = await count(s, () => {
+      s.core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
+      subscribe(s.core, ui, 2, { ...list, query: "lin", sort: "new", limit: 100 });
+    });
+    assert.deepEqual(adminReads(changed), {});
+    users.resolve(jsonResponse(200, { users: [{ sub: "u1", email: "lin@example.com" }] }));
+    await s.host.settle();
+    assert.deepEqual(s.core.inner.data.shared({ topic: "admin", account: "s1", list: "users" }), {
+      users: [{ sub: "u1", email: "lin@example.com" }],
+    });
+    assert.equal(s.core.inner.cloudSync.needsAdminList("s1", "users"), false);
+  } finally {
+    await s.core.close();
+  }
+});
+
+for (const phase of ["statement", "commit"] as const) {
+  test(`an admin list stays dirty when SQLite fails the ${phase}`, async (t) => {
+    const { s } = await operator(true);
+    try {
+      const ui = s.core.connect();
+      const db = s.core.inner.data.db("s1")!;
+      const run = db.sql.run.bind(db.sql);
+      const exec = db.sql.exec.bind(db.sql);
+      let failCommit = false;
+      const diskFull = () => new SqlError("disk full", "full");
+      const write = t.mock.method(db.sql, "run", (sql: string, params?: readonly SqlValue[]) => {
+        if (sql.startsWith("INSERT INTO account_doc") && params?.[0] === "admin/users") {
+          if (phase === "statement") throw diskFull();
+          failCommit = true;
+        }
+        return run(sql, params);
+      });
+      const commit = t.mock.method(db.sql, "exec", (sql: string) => {
+        if (sql === "COMMIT" && failCommit) {
+          failCommit = false;
+          throw diskFull();
+        }
+        exec(sql);
+      });
+      const topic = { topic: "admin", account: "s1", list: "users" };
+      const view = { ...topic, topic: "adminList" };
+      const failed = await count(s, () => subscribe(s.core, ui, 1, view));
+      assert.deepEqual(adminReads(failed), { "GET /v1/admin/users": 1 });
+      assert.equal(s.core.inner.data.shared(topic), undefined);
+      write.mock.restore();
+      commit.mock.restore();
+      const reopened = await count(s, () => {
+        s.core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
+        subscribe(s.core, ui, 2, view);
+      });
+      assert.deepEqual(adminReads(reopened), { "GET /v1/admin/users": 1 });
+      assert.notEqual(s.core.inner.data.shared(topic), undefined);
+    } finally {
+      await s.core.close();
+    }
+  });
+}
+
+test("a download that fails after its admin view closes does not retry in the background", async () => {
+  const { s } = await operator(true);
+  try {
+    const ui = s.core.connect();
+    const users = Promise.withResolvers<ReturnType<typeof jsonResponse>>();
+    stationLater(s.host, (req) => req.url.endsWith("/v1/admin/users") ? users.promise : undefined);
+    const view = { topic: "adminList", account: "s1", list: "users" };
+    const first = await count(s, () => subscribe(s.core, ui, 1, view));
+    assert.deepEqual(adminReads(first), { "GET /v1/admin/users": 1 });
+    const closed = await count(s, () => {
+      s.core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
+      users.resolve(jsonResponse(503, { error: "unavailable" }));
+    });
+    assert.deepEqual(adminReads(closed), {});
+    stationLater(s.host, () => undefined);
+    const reopened = await count(s, () => subscribe(s.core, ui, 2, view));
+    assert.deepEqual(adminReads(reopened), { "GET /v1/admin/users": 1 });
+  } finally {
+    await s.core.close();
   }
 });
 

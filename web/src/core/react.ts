@@ -2,6 +2,7 @@
 // makes calls. Components that want the same topic share one subscription.
 import { useCallback, useContext, useRef, useSyncExternalStore } from "preact/compat";
 import { InBones } from "@stillfail/ui/inBones.ts";
+import { isAdminTopic } from "../../../client/core-ts/src/topic-policy.ts";
 import { connectCore, type CoreClient, type CoreError, type Topic } from "./client.ts";
 
 declare const __BUILD__: string | null;
@@ -101,7 +102,7 @@ function listen(key: string, topic: Topic, listener: () => void): () => void {
   if (e.drop) clearTimeout(e.drop);
   e.drop = null;
   e.listeners.add(listener);
-  const admin = topic.topic.startsWith("admin");
+  const admin = isAdminTopic(topic.topic);
   e.unsubscribe ??= core().subscribe(
     topic,
     // A value clears an earlier error: the topic is readable again.
