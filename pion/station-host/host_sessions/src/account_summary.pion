@@ -339,7 +339,7 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
     summaries.push((ws,account_summary_of(summary_accounts(usable_in(usable,cfg,owner.data,home,ws),policies,here,egress,now_ms))))
   }
   let fields : Array[(String,base_codec::Json)] = [("summaries",base_codec::json_obj(summaries))]
-  match prop(station_scheduling_of(cfg),"maxSessions") { Num(_,_) => fields.push(("activeSessions",base_codec::json_int(owner.active.length()))); _ => () }
+  match prop(host_upkeep::station_scheduling_of(cfg),"maxSessions") { Num(_,_) => fields.push(("activeSessions",base_codec::json_int(owner.active.length()))); _ => () }
   Some(base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
