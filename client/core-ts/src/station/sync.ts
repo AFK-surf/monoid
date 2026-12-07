@@ -4731,6 +4731,8 @@ export class StationsSync {
     return Effect.gen({ self: this }, function* () {
       const reads: [string, Effect.Effect<void, CoreError>][] = [];
       const read = (what: string, topic: Topic, path: string) => reads.push([what, this.#read(address, topic, path)]);
+      // Another station the write changed (`overview`'s `also`): its overview read beside, never failing the write.
+      let also: string | null = null;
       const rows = () => reads.push(["chats", this.#chats(address)]);
       // The archive: read again before the call answers only while a page shows it, else marked to be (#archivedChanged).
       const archived = () => {
@@ -4789,6 +4791,7 @@ export class StationsSync {
           break;
         case "overview":
           read("overview", { topic: "overview", station: address }, "/overview");
+          if (effect.also !== undefined && effect.also !== address) also = effect.also;
           break;
         case "slack":
           read("overview", { topic: "overview", station: address }, "/overview");
@@ -4845,10 +4848,12 @@ export class StationsSync {
           reads.splice(0, reads.length, ...reads.filter(([what]) => what !== "overview"));
         }
       }
-      yield* Effect.all(
-        reads.map(([what, work]) => Effect.ignore(this.ask(address, what, work), { log: "Unhandled", message: "station read" })),
-        { concurrency: "unbounded", discard: true },
-      );
+      const asked = reads.map(([what, work]) => Effect.ignore(this.ask(address, what, work), { log: "Unhandled", message: "station read" }));
+      if (also !== null) {
+        const other = also;
+        asked.push(Effect.ignore(this.ask(other, "overview", this.#read(other, { topic: "overview", station: other }, "/overview")), { log: "Unhandled", message: "station read" }));
+      }
+      yield* Effect.all(asked, { concurrency: "unbounded", discard: true });
     });
   }
 

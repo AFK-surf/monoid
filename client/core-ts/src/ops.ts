@@ -16,7 +16,9 @@ export type Effect =
   | { kind: "process"; key: string }
   | { kind: "thread"; archived: boolean }
   | { kind: "connect"; id: string | null }
-  | { kind: "overview" }
+  /// `also`: another station of its workspace (an address) whose overview the write changed too, read again beside it
+  /// (an account moved there).
+  | { kind: "overview"; also?: string }
   | { kind: "slack" }
   | { kind: "job" }
   /// The agents' memory (the `memory` topic): read again.
@@ -840,8 +842,14 @@ function stationOp(name: string, params: unknown): Request | null {
     // `among`: the stations it was chosen among (a page's, of one workspace): only theirs change on the station.
     case "profile.share":
       return op("POST", () => `/profiles/${p.at("id")}/share`, { on: p.bool("on"), allow: p.has("allow") ? p.v.allow : null, ...(p.has("allowAuto") ? { allowAuto: p.bool("allowAuto") } : {}), ...(p.has("among") ? { among: p.v.among } : {}) }, OVERVIEW);
-    case "profile.move":
-      return op("POST", () => `/profiles/${p.at("id")}/move`, { station: p.word("to") ?? "" }, OVERVIEW);
+    // The station it goes to lists it as the move ends: its overview read again too, not left to its stream.
+    case "profile.move": {
+      const to = p.word("to") ?? "";
+      const station = p.str("station");
+      const at = station.indexOf("/");
+      const ws = at > 0 ? station.slice(0, at) : "";
+      return op("POST", () => `/profiles/${p.at("id")}/move`, { station: to }, to !== "" && ws !== "" ? { kind: "overview", also: `${ws}/${to}` } : OVERVIEW);
+    }
     case "skill.share":
       return op("POST", () => `/skills/${p.at("name")}/share`, { on: p.bool("on"), allow: p.has("allow") ? p.v.allow : null }, { kind: "memory" });
     case "profile.resetQuota":

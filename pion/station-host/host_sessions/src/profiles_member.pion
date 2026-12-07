@@ -932,6 +932,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       }
     }
     Shared(token,_) => { match self.asker(token) { Some(a) => self.answer_overview(a, Direct, overview_for(Some(a.viewer))); None => () }; true }
+    ProfileMoved(token,there) => { match self.asker(token) { Some(a) => self.answer_overview(a, WithTop("movedId", there), overview_for(Some(a.viewer))); None => () }; true }
     SkillShared(token) => { answer_json(self.asker(token),base_codec::json_obj([])); false }
     KimiScanDone(results_json) => {
       self.kimi_scan_in_flight = false

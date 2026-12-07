@@ -35,6 +35,8 @@ enum PendingOverviewKind {
   WithField(String, String)
   WithIntField(String, Int)
   MergeField(String, String)
+  // The overview with a field of its own beside its fields (`POST /profiles/:id/move`'s `movedId`).
+  WithTop(String, String)
 }
 
 pub let MAX_PENDING_OVERVIEWS : Int = 32
@@ -219,6 +221,20 @@ fn format_overview_body(kind : PendingOverviewKind, ov : base_codec::Json) -> St
     Direct => base_codec::json_stringify(ov)
     WithField(k, v) => base_codec::json_stringify(base_codec::json_obj([(k, base_codec::json_str(v)), ("overview", ov)]))
     WithIntField(k, n) => base_codec::json_stringify(base_codec::json_obj([(k, base_codec::json_int(n)), ("overview", ov)]))
+    WithTop(k, v) => {
+      // (a copy: the overview built may be another answer's too)
+      let fs : Array[(String, base_codec::Json)] = []
+      match ov {
+        Obj(f) => {
+          for x in f {
+            fs.push(x)
+          }
+        }
+        _ => ()
+      }
+      base_codec::json_obj_set(fs, k, base_codec::json_str(v))
+      base_codec::json_stringify(base_codec::json_obj(fs))
+    }
     MergeField(body, field) => {
       let fs = match base_codec::json_parse(body) { Ok(Obj(f)) => f; _ => [] }
       base_codec::json_obj_set(fs, field, ov)
