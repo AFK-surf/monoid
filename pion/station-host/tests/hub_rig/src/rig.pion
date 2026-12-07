@@ -254,6 +254,18 @@ fn HubTestRig::start_in_dir(
             None => ()
           }
         }
+        Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+          reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+            ("station", base_codec::json_str("st")),
+            ("home", base_codec::json_str("ws")),
+            ("workspaces", base_codec::json_arr([])),
+          ]), None)))
+        }
+        Some(host_mesh::PlaneMessage::Roster(_, reply)) => {
+          reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+            ("stations", base_codec::json_arr([])),
+          ]), None)))
+        }
         Some(_) => ()
       }
     }
@@ -289,8 +301,8 @@ fn HubTestRig::start_in_dir(
               let log = turns_log.lock()
               log.push(ft)
               turns_log.unlock()
-              let _ = turns_ch.send(ft)
               let _ = req.reply.send(Ok(()))
+              let _ = turns_ch.send(ft)
             }
           }
         }
