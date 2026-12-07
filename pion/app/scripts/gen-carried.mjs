@@ -9,8 +9,9 @@
 //     client/i18n/catalog/<lang> says (a count's: its `other`, then its `one`). A word is added by adding its key to
 //     `words_keys` (this writes its words in the five), and changed in the catalog alone. A key of the catalog that the
 //     app's or pion/ui's sources name as a string and the tables it is looked up in lack fails it (the app would show
-//     the key itself): `sf::t` looks in both packages' tables, settings' own `tr` and `fill` in settings' alone. A key
-//     put together as it runs is not seen here.
+//     the key itself): `sf::t` looks in both packages' tables, what settings' own `tr`, `fill`,
+//     `fill_named`, `said` and `localized` are given in settings' alone (a key they get by a name is held to both). A
+//     key put together as it runs is not seen here.
 //   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
@@ -163,13 +164,16 @@ for (const pkg of PACKAGES) {
   }
 }
 
+// what settings looks its own words up by (settings/src/strings.pion): its table alone, never sfbase's
+const OWN = new Set(["tr", "fill", "fill_named", "said", "localized"]);
+
 // A Pion source's strings that could be a key, each [text, line, the innermost call it is in an argument of that looks
 // words up, or ""]: `"…"` (in another's `\{…}` too) and a `#|` line alone; nothing in a comment.
 function strings(src) {
   const out = [];
   // (the open brackets: a call's name for its `(`, `\{` where a string's expression ends at its `}`)
   const open = [];
-  const called = () => open.findLast((o) => /^(sf::t(_around)?|tr|fill)$/.test(o)) ?? "";
+  const called = () => open.findLast((o) => o === "sf::t" || o === "sf::t_around" || OWN.has(o)) ?? "";
   const lineAt = (i) => { let n = 1; for (let k = src.indexOf("\n"); k >= 0 && k < i; k = src.indexOf("\n", k + 1)) n++; return n; };
   const say = (text, i) => { if (/^[\w.-]+$/.test(text)) out.push([text, lineAt(i), called()]); };
   let i = 0;
@@ -192,11 +196,14 @@ function strings(src) {
     else if (c === "#" && src[i + 1] === "|") {
       const from = i;
       const ls = [];
-      for (let m; (m = /^[ \t]*#\|(.*)(\n|$)/.exec(src.slice(i, (src.indexOf("\n", i) + 1) || src.length))); ) {
-        ls.push(m[1]);
-        i += m[0].length;
-        if (i >= src.length) break;
-      }
+      // (a line is what is up to its \n, whatever else ends one for a pattern, and each taken is gone past)
+      do {
+        const nl = src.indexOf("\n", i);
+        const line = src.slice(i, nl < 0 ? src.length : nl);
+        if (!line.trimStart().startsWith("#|")) break;
+        ls.push(line.slice(line.indexOf("#|") + 2).replace(/\r$/, ""));
+        i = nl < 0 ? src.length : nl + 1;
+      } while (i < src.length);
       if (ls.length === 1) say(ls[0], from);
     } else if (c === "'") {
       const m = /^'(\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n]{1,2})'/.exec(src.slice(i, i + 14));
@@ -224,8 +231,7 @@ if (tableKeys.size === PACKAGES.length) {
       for (const f of fs.readdirSync(path.join(ROOT, src)).filter((n) => n.endsWith(".pion") && !n.endsWith("_test.pion")).sort()) {
         for (const [k, line, call] of strings(fs.readFileSync(path.join(ROOT, src, f), "utf8"))) {
           if (!LANGS.some(([, dir]) => cats.get(dir).has(k))) continue;
-          // (settings' own words, but what it says by sf::t)
-          const own = src === "pion/app/packages/settings/src" && !call.startsWith("sf::");
+          const own = src === "pion/app/packages/settings/src" && OWN.has(call);
           if (settings.has(k) || (!own && sfbase.has(k))) continue;
           const table = `packages/${own ? "settings" : "sfbase"}/src/00_init_order.pion`;
           if (named.has(`${table} ${k}`)) continue;

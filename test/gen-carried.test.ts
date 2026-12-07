@@ -25,7 +25,7 @@ function copy(): string {
   }
   return dir;
 }
-const run = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8" });
+const run = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8", timeout: 30_000 });
 const tables = (dir: string) => TABLES.map((rel) => readFileSync(join(dir, rel)));
 
 test("current as checked in", () => {
@@ -171,6 +171,8 @@ test("keys a source names that the tables lack: fails, nothing written", () => {
     [app, "two on one line", `fn made_up(on : Bool) -> String { sf::t(if on { "${A}" } else { "${B}" }) }`, [`${A}@1`, `${B}@1`]],
     [app, "on the lines after the call", `fn made_up() -> String {\n  sf::t(\n    "${A}",\n  )\n}`, [`${A}@3`]],
     [app, "a raw string's one line", `let made_up : String =\n#|${A}\n`, [`${A}@2`]],
+    [app, "a raw string's one line, its file's lines ended by \\r\\n", `let made_up : String =\r\n#|${A}\r\n`, [`${A}@2`]],
+    [app, "after raw lines with U+2028 and \\r in them", `let a : String =\n#|a\u2028b\n#|c\rd\n\nlet b : String =\n#|\u2028\nlet c : String = "${A}"`, [`${A}@7`]],
     [app, "after a string with // and quotes in it", `let made_up : Array[String] = ["https://a \\" // \\\\", "${A}"]`, [`${A}@1`]],
     [ui, "in a string's own expression", `fn made_up() -> String { "a \\{sf::t("${A}")} b" }`, [`${A}@1`]],
   ];
@@ -236,6 +238,13 @@ test("settings' own tr looks in settings' table alone, sf::t in both", () => {
     writeFileSync(source, `fn made_up() -> String { sf::t("${key}") }\n`);
     assert.equal(run(dir).status, 0);
     assert.equal(run(dir, "--check").status, 0);
+    // (said by a name: held to both tables)
+    writeFileSync(source, `fn made_up() -> String { let k = "web-pages.connect.auto"; sf::t(k) }\n`);
+    assert.equal(run(dir, "--check").status, 0);
+    for (const call of ["tr(KEY)", "fill(KEY, [])", "fill_named(KEY, [], named, words)", "said(KEY, [])", "localized(KEY)"]) {
+      writeFileSync(source, `fn made_up() -> Unit { ${call.replace("KEY", `"${key}"`)} |> ignore }\n`);
+      refused(dir, call, `${SETTINGS_SOURCE}:1 says ${key}, which settings' words_keys lacks`);
+    }
     writeFileSync(source, `fn made_up() -> String { sf::t("${key}") + tr(\n  "${key}") }\n`);
     refused(dir, "both", `${SETTINGS_SOURCE}:2 says ${key}, which settings' words_keys lacks`);
   } finally {
