@@ -4,6 +4,7 @@
 // the test in debug and release builds alike (`lw_must`, never `debug_assert`).
 
 import "base_codec"
+import "crypto"
 import "effect"
 import "form"
 import "lock"
@@ -34,8 +35,10 @@ fn lw_seed(b : Int) -> Bytes {
 }
 
 fn lw_pub_hex(seed : Bytes) -> String {
-  let (pk, _) = mesh::ed25519_sign(seed, Bytes::new(0))
-  base_codec::hex_encode(pk)
+  match crypto::ed25519_public_key(seed) {
+    Ok(pk) => base_codec::hex_encode(pk)
+    Err(_) => ""
+  }
 }
 
 fn lw_hash(e : form::Json) -> String {

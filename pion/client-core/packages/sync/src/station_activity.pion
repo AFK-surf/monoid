@@ -57,6 +57,10 @@ pub let WAKE_HEADER : String = "stillfail-wake"
 /// Why the Hub handed the request to the P2P link (`requests.ts` `HUB_FALLBACK_CODE`): said on its dial's span as
 /// `stillfail.hub_fallback_code` (`hub_fallback_said`), said to the wire alone, stripped before it is sent.
 pub let HUB_FALLBACK_HEADER : String = "stillfail-hub-fallback"
+/// What a person asks for or a decision waits on (`requests.ts` `P2P_DIAL`): a read on P2P alone of a station the Hub
+/// carries may dial a P2P link for it (`hub_may_dial_p2p`); without it, it goes only on a link already up and
+/// otherwise fails `p2p_not_dialed`. Said to the wire alone, stripped before it is sent.
+pub let P2P_DIAL_HEADER : String = "stillfail-p2p-dial"
 
 fn wake_intent(method_name : String, path : String, headers : Array[(String, String)]) -> Array[(String, String)] {
   if header_said(headers, WAKE_HEADER).is_some() { return headers }
@@ -86,7 +90,7 @@ pub fn wire_only_stripped(headers : Array[(String, String)]) -> Array[(String, S
   let out : Array[(String, String)] = []
   for h in headers {
     let k = ascii_lower(h.0)
-    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER && k != WAKE_HEADER && k != HUB_FALLBACK_HEADER {
+    if k != NO_HEDGE_HEADER && k != BULK_HEADER && k != BULK_LANE_HEADER && k != WAKE_HEADER && k != HUB_FALLBACK_HEADER && k != P2P_DIAL_HEADER {
       out.push(h)
     }
   }

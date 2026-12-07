@@ -70,8 +70,8 @@ test("the_graduated_chat_page_switch_is_no_feature", () => {
   // 试用新对话页 graduated: neither its older prefs field nor its switch turns anything on
   assert.deepEqual(experimentalOf({ chatPage: "nodes" }), {});
   assert.deepEqual(experimentalOf({ chatPage: "nodes", experimental: { chatPage: true, board: true } }), { board: true });
-  assert.deepEqual(Object.keys(FEATURES), ["board", "selectionIntent", "cmdQuote", "plugins"]);
-  assert.deepEqual(stationFeatureIds(), []);
+  assert.deepEqual(Object.keys(FEATURES), ["board", "selectionIntent", "cmdQuote", "plugins", "backupSlowTiming", "stationBackupSlowTiming"]);
+  assert.deepEqual(stationFeatureIds(), ["stationBackupSlowTiming"]);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "terminal"), true);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "projects"), true);
   assert.equal(stationHasCapability({ features: ["stationMove"] }, "terminal"), false);

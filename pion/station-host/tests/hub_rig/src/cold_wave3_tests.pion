@@ -250,6 +250,55 @@ fn suite_wave3_cold_hub(w : World) -> Unit {
     rig_assert(station_sys::write_file_atomic(stale_tmp, "partial".to_bytes()), "write stale tmp")
     let _ = cadence.drop_left_packed_tmp(stop, db, dir)
 
+    // (e) clean_idle_custom sweeps only idle unarchived workspaces, memoizes, and skips archived workspaces.
+    let s_idle = dir + "/sessions/cl/s-idle/workspace"
+    let s_active = dir + "/sessions/cl/s-active/workspace"
+    let s_arch = dir + "/sessions/cl/s-arch/workspace"
+    let _ = station_sys::mkdir_p(s_idle + "/node_modules/pkg")
+    let _ = station_sys::mkdir_p(s_active + "/node_modules/pkg")
+    let _ = station_sys::mkdir_p(s_arch + "/node_modules/pkg")
+    rig_assert(station_sys::write_file_atomic(s_idle + "/package.json", "{\"name\":\"a\"}".to_bytes()), "pkg idle")
+    rig_assert(station_sys::write_file_atomic(s_idle + "/node_modules/pkg/index.js", "1".to_bytes()), "nm idle")
+    rig_assert(station_sys::write_file_atomic(s_idle + "/keep.txt", "keep".to_bytes()), "keep idle")
+    rig_assert(station_sys::write_file_atomic(s_active + "/package.json", "{\"name\":\"b\"}".to_bytes()), "pkg active")
+    rig_assert(station_sys::write_file_atomic(s_active + "/node_modules/pkg/index.js", "2".to_bytes()), "nm active")
+    rig_assert(station_sys::write_file_atomic(s_arch + "/package.json", "{\"name\":\"c\"}".to_bytes()), "pkg arch")
+    rig_assert(station_sys::write_file_atomic(s_arch + "/node_modules/pkg/index.js", "3".to_bytes()), "nm arch")
+    let now_idle = 1700500000000L
+    let old_idle = now_idle - 200000000L
+    let fresh_idle = now_idle - 1000L
+    rig_assert(
+      db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,ws) VALUES " +
+        "('s-idle','cl','s-idle','claude','cc','" + s_idle + "','t-idle',100," + old_idle.to_string() + ",NULL,'ws')," +
+        "('s-active','cl','s-active','claude','cc','" + s_active + "','t-act',100," + fresh_idle.to_string() + ",NULL,'ws')," +
+        "('s-arch','cl','s-arch','claude','cc','" + s_arch + "','t-arch',100," + old_idle.to_string() + "," + old_idle.to_string() + ",'ws')",
+      ).is_ok(),
+      "seed idle/active/archived sessions",
+    )
+    let swept : Array[String] = []
+    let idle_owner = host_upkeep::SessionMaintenance::{
+      with_idle: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { swept.push(k); f()?; Ok(true) },
+      with_archived: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+      pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
+    }
+    let state_lock = Mutex::new(0)
+    let n_idle = match host_upkeep::clean_idle_custom(w, stop, db, dir, now_idle, 86400000L, 16, idle_owner, state_lock, None) {
+      Ok(n) => n
+      Err(e) => panic("clean_idle_custom: " + e)
+    }
+    rig_assert(n_idle == 1 && swept.length() == 1 && swept[0] == "s-idle", "only idle unarchived session swept")
+    rig_assert(station_sys::lstat_raw(s_idle + "/node_modules").is_none(), "idle rebuildable cleaned")
+    rig_assert(station_sys::lstat_raw(s_idle + "/keep.txt").is_some(), "idle keep file preserved")
+    rig_assert(station_sys::lstat_raw(s_active + "/node_modules").is_some(), "active workspace untouched")
+    rig_assert(station_sys::lstat_raw(s_arch + "/node_modules").is_some(), "archived workspace untouched by idle sweep")
+    swept.clear()
+    let n_idle2 = match host_upkeep::clean_idle_custom(w, stop, db, dir, now_idle, 86400000L, 16, idle_owner, state_lock, None) {
+      Ok(n) => n
+      Err(e) => panic("clean_idle_custom memo: " + e)
+    }
+    rig_assert(n_idle2 == 0 && swept.length() == 0, "memo prevents re-sweeping unchanged idle session")
+
     db.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   })

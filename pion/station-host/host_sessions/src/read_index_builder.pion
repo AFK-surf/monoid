@@ -47,6 +47,7 @@ pub struct ReadIndexBuilder {
   session_up_queue : Mutex[Array[String]]
   said_queue : Mutex[Array[String]]
   said_cancelled : Mutex[Array[Int64]]
+  busy_retry_count : AtomicInt
   said_token_seq : AtomicInt
   search_scope_turn : AtomicInt
   legacy_lookup_turn : AtomicInt
@@ -161,6 +162,7 @@ pub fn ReadIndexBuilder::new(
     session_up_queue: Mutex::new([]),
     said_queue: Mutex::new([]),
     said_cancelled: Mutex::new([]),
+    busy_retry_count: AtomicInt::new(0),
     said_token_seq: AtomicInt::new(0),
     search_scope_turn: AtomicInt::new(0),
     legacy_lookup_turn: AtomicInt::new(0),
@@ -220,6 +222,11 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
 pub fn ReadIndexBuilder::release_handover(self : ReadIndexBuilder) -> Unit {
   self.handover_open.store(1)
   self.wake_now()
+}
+
+/// Total SQLITE_BUSY retries recorded by this builder.
+pub fn ReadIndexBuilder::busy_retries(self : ReadIndexBuilder) -> Int {
+  self.busy_retry_count.load()
 }
 
 pub fn ReadIndexBuilder::start(
@@ -805,6 +812,7 @@ fn ReadIndexBuilder::run_work_with(
     Ok(false) => Ok(true)
     Err(e) => {
       if is_step_busy(e) {
+        let _ = self.busy_retry_count.fetch_add(1)
         Err(e)
       } else {
         let msg = step_error_text(e)

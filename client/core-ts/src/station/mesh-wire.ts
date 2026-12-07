@@ -10,6 +10,7 @@ import type { Credential } from "../cloud.ts";
 import type { Inner } from "../core.ts";
 import { hooks } from "../core/execute.ts";
 import { CoreError } from "../error.ts";
+import { featureEnabled } from "../features.ts";
 import { t } from "../i18n.ts";
 import type { Iroh } from "../iroh.ts";
 import { claimBy } from "../lock.ts";
@@ -21,7 +22,7 @@ import { route } from "../route.ts";
 import { utf8 } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import type { StationAddr } from "./addr.ts";
-import { BATCH_LINES, BULK, BULK_LANE, EVENT_STREAM, HUB_FALLBACK_CODE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, WAKE, wireHeaders } from "./requests.ts";
+import { BATCH_LINES, BULK, BULK_LANE, EVENT_STREAM, HUB_FALLBACK_CODE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, wireHeaders, wireOnly } from "./requests.ts";
 import { HubStationWire } from "./hub-wire.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 import { RECHECKING } from "./words.ts";
@@ -212,9 +213,7 @@ export class MeshWire implements StationWire {
       // (why the Hub handed it here, said on the dial's span: `stillfail.hub_fallback_code`)
       const fallback = head.headers.find(([k]) => k.toLowerCase() === HUB_FALLBACK_CODE)?.[1];
       const said = fallback !== undefined ? { hub_fallback_code: fallback } : undefined;
-      const sent: RequestHead = noHedge || bulk || laneHeader !== undefined || fallback !== undefined || head.headers.some(([key]) => key.toLowerCase() === WAKE)
-        ? { ...head, headers: wireHeaders(head.headers) }
-        : head;
+      const sent: RequestHead = wireOnly(head.headers) ? { ...head, headers: wireHeaders(head.headers) } : head;
       const pickLink = (attempt = 0) =>
         bulk && lane !== null && typeof mesh.bulkLinkAt === "function"
           ? mesh.bulkLinkAt(key, lane + attempt, credentials, theirs, off, asker, said)
@@ -710,6 +709,9 @@ export function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: st
 /// it a device waiting to be confirmed is told its credential was refused, and asks the cloud for another at each try).
 export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) => boolean): MeshEnv {
   const leaves=new LeafLinks();
+  const procEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  const hostTestChannel = (inner.host as { testChannel?(): boolean }).testChannel?.() ?? false;
+  const backupSlow = featureEnabled("backupSlowTiming", undefined, hostTestChannel) && procEnv?.STILLFAIL_NO_BACKUP_SLOW_TIMING !== "1";
   return {
     prepare: leaves.prepare,
     linked: leaves.linked,
@@ -719,6 +721,7 @@ export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) =>
     iroh,
     wakes: inner.wakes,
     ...STATION_MESH,
+    ...(backupSlow ? {} : { backupTiming: null }),
     dht: () => prefs.dhtOn(inner.data),
     ...takes(inner),
     hotRelays: HOT_RELAYS,

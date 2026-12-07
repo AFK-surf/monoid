@@ -256,7 +256,12 @@ if (process.argv[2] === "device") {
     const writeLine = (s: string) => {
       if (!proc.stdin.destroyed && proc.stdin.writable) proc.stdin.write(`${s}\n`);
     };
-    const sendCall = (msg: Record<string, unknown>) => {
+    // (calls stamped here, by the auth this process last heard of the core: the core is another process, so an auth it
+    // moved can be on its way while a call goes out stamped with the one before, which the TypeScript core, in this
+    // very process, never meets. Such a call answered `auth_stale` is sent once more stamped with the auth heard since,
+    // where it did move: what the person told 请重试 does)
+    const stamped = new Map<unknown, { msg: Record<string, unknown>; sent: string; again: boolean }>();
+    const sendCall = (msg: Record<string, unknown>, again = false) => {
       const name = msg.call as string;
       if (msg.auth === undefined && auth.needsAuth(name)) {
         if (!auth.ready) {
@@ -264,9 +269,28 @@ if (process.argv[2] === "device") {
           return;
         }
         const callAuth = auth.callAuth(name, msg.params);
-        if (callAuth !== undefined) msg = { ...msg, auth: callAuth };
+        if (callAuth !== undefined) {
+          stamped.set(msg.id, { msg, sent: JSON.stringify(callAuth), again });
+          msg = { ...msg, auth: callAuth };
+        }
       }
       writeLine(JSON.stringify(msg));
+    };
+    /// Whether an answer is to a call stamped with an auth that moved since, sent again in its place (nothing forwarded).
+    const sentAgain = (line: string): boolean => {
+      if (!line.includes('"auth_stale"')) return false;
+      let answer: J;
+      try {
+        answer = JSON.parse(line);
+      } catch {
+        return false;
+      }
+      const s = stamped.get(answer?.id);
+      if (s === undefined || answer?.error?.code !== "auth_stale" || s.again) return false;
+      const now = auth.callAuth(s.msg.call as string, s.msg.params);
+      if (now === undefined || JSON.stringify(now) === s.sent) return false;
+      sendCall(s.msg, true);
+      return true;
     };
     let outBuf = "";
     proc.stdout.setEncoding("utf8");
@@ -284,6 +308,12 @@ if (process.argv[2] === "device") {
               for (const queued of pendingCalls.splice(0)) sendCall(queued);
             }
           } catch {}
+        } else if (sentAgain(line)) {
+          continue;
+        }
+        if (line.startsWith('{"id":')) {
+          const id = line.slice(6, line.indexOf(",", 6));
+          if (/^\d+$/.test(id)) stamped.delete(Number(id));
         }
         if (process.connected) process.send!(line);
       }

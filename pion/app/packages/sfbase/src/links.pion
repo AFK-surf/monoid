@@ -1,5 +1,6 @@
 import "codec"
 import "sf"
+import "signals"
 import "ui"
 import "utf16"
 
@@ -67,6 +68,32 @@ pub fn link_origin() -> String {
     }
   }
   cloud
+}
+
+///|
+/// The web origin for opening one of this cloud's own links in a browser: follows the current product (`still.fail` vs
+/// `monoid`) and channel (`app.youdid.wtf` / `app.monoid.zone` on the test channel), leaving custom clouds unchanged.
+pub fn browser_link_origin() -> String {
+  let raw = cloud_origin()
+  let cloud = if raw.ends_with("/") {
+    utf16::exact_view(raw, end=utf16::len(raw) - 1)
+  } else {
+    raw
+  }
+  let beta = is_test_channel()
+  if cloud == "https://app.still.fail" {
+    if signals::untracked(fn() { sf::product() }) == "monoid" {
+      if beta { "https://app.monoid.zone" } else { "https://app.monoid.build" }
+    } else if beta {
+      "https://app.youdid.wtf"
+    } else {
+      cloud
+    }
+  } else if cloud == "https://app.monoid.build" {
+    if beta { "https://app.monoid.zone" } else { cloud }
+  } else {
+    cloud
+  }
 }
 
 ///|

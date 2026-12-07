@@ -806,7 +806,7 @@ fn ClientCore::lock_read_ask_k(
             Some(es) => es
             None => was.entries
           }
-          let owns = self.device_kind == "app" && self.pair_now_secs() >= HAND_OVER_FROM && check_es.length() > 0 && (match lock::fold(check_es, None, native_lock_crypto()) {
+          let owns = self.device_kind == "app" && self.pair_now_secs() >= HAND_OVER_FROM && check_es.length() > 0 && (match lock::fold(check_es, None, self.verified_lock_crypto()) {
             Ok(st) => match st.members.get(f.sub) { Some(m) => m.role == "owner"; None => false }
             Err(_) => false
           })
@@ -853,6 +853,16 @@ fn ClientCore::lock_read_ask_k(
         }
         let mf = self.moved_read_fence(ws, g)
         if !self.moved_read_stands(mf) {
+          // (a chain of the root held moving in this very read: what it is made of read with it, as `readLockOnce`'s
+          // `givenOf` reads it before `hold`, so the chain is never held moved with nothing of its state: `waiting`
+          // meanwhile refused what this device could do, `vault_lock_waiting`)
+          let uf = self.adopt_read_fence(ws, g)
+          if self.moved_read_stands(uf) {
+            self.moved_given_of_k(uf, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(gv : MovedGiven) -> Unit {
+              served(gv, None, true)
+            })
+            return
+          }
           served(nothing, Some(serves), false)
           return
         }
@@ -997,6 +1007,9 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
         if whole {
           self.lock_reads_stood(ws, served)
         }
+        // (what `hold` forks at every read of the lock, its head the same too: the person's binding tried again,
+        // `bindPerson`, and their devices kept to it)
+        self.bind_and_keep_person_soon(ws)
         self.own_lock_soon(ws)
         self.moved_by_self_soon(ws)
       }

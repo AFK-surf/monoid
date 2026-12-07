@@ -263,12 +263,142 @@ pub fn web_link_is_page(href : String) -> Bool {
 }
 
 ///|
+/// The shared cloud's app hosts (`client/core-ts/src/asks.ts` `CLOUD_HOSTS`): links under any of them address the same
+/// cloud, so opening one in the browser follows this app's own product and channel (`browser_link_origin`).
+let cloud_app_hosts : Array[String] = ["app.still.fail", "app.youdid.wtf", "ember.3720.org", "app.monoid.build", "app.monoid.zone"]
+
+///|
+/// Whether `path` (before `?` and `#`) is an app route that `web/src/mbui/core.ts` hands back to the desktop app on
+/// initial load (`/o/…`, `/w/…`, `/invite`).
+fn is_app_link_path(path : String) -> Bool {
+  path.starts_with("/o/") || path.starts_with("/w/") || path == "/invite"
+}
+
+///|
+/// Whether query string `q` (without its leading `?`) already carries `web=1`.
+fn query_has_web_param(q : String) -> Bool {
+  let n = utf16::len(q)
+  let mut start = 0
+  while start <= n {
+    let mut end = n
+    for i in start..<n {
+      if utf16::code_unit_at(q, i) == 0x26 {
+        end = i
+        break
+      }
+    }
+    if utf16::slice(q, start, end) == "web=1" {
+      return true
+    }
+    start = end + 1
+  }
+  false
+}
+
+///|
+/// Appends `web=1` to `rest` (path + optional `?query` + optional `#hash`) unless `web=1` is already present, so the
+/// web host stays in the browser instead of bouncing back to a desktop URL scheme.
+fn with_stay_in_web(rest : String) -> String {
+  let n = utf16::len(rest)
+  let mut hash_at = n
+  for i in 0..<n {
+    if utf16::code_unit_at(rest, i) == 0x23 {
+      hash_at = i
+      break
+    }
+  }
+  let before_hash = utf16::slice(rest, 0, hash_at)
+  let hash_part = utf16::slice(rest, hash_at, n)
+  let bn = utf16::len(before_hash)
+  let mut q_at = -1
+  for i in 0..<bn {
+    if utf16::code_unit_at(before_hash, i) == 0x3F {
+      q_at = i
+      break
+    }
+  }
+  if q_at < 0 {
+    before_hash + "?web=1" + hash_part
+  } else {
+    let q = utf16::slice(before_hash, q_at + 1, bn)
+    if query_has_web_param(q) {
+      rest
+    } else if q == "" {
+      before_hash + "web=1" + hash_part
+    } else {
+      before_hash + "&web=1" + hash_part
+    }
+  }
+}
+
+///|
+/// The URL handed to the system browser for `href`: for this cloud's own app routes (`/o/…`, `/w/…`, `/invite`),
+/// rewrites shared cloud hosts to `browser_link_origin()` so beta and product users stay on their own web origin (for
+/// example `app.youdid.wtf` instead of `app.still.fail`), and adds `web=1` so the web page does not bounce back into
+/// the desktop app. Other links (external sites, marketing/download pages, other clouds) stay unchanged.
+pub fn system_link_url(href : String) -> String {
+  let s = href.trim()
+  let scheme = match web_scheme_of(s) {
+    Some("http") => "http"
+    Some("https") => "https"
+    _ => return s
+  }
+  let prefix_len = utf16::len(scheme) + 3
+  if utf16::len(s) <= prefix_len {
+    return s
+  }
+  if utf16::code_unit_at(s, prefix_len - 3) != 0x3A ||
+  utf16::code_unit_at(s, prefix_len - 2) != 0x2F ||
+  utf16::code_unit_at(s, prefix_len - 1) != 0x2F {
+    return s
+  }
+  let authority = web_host(s)
+  if authority == "" || authority.contains("@") {
+    return s
+  }
+  let rest = utf16::slice(s, prefix_len + utf16::len(authority), utf16::len(s))
+  let rn = utf16::len(rest)
+  let mut path_end = rn
+  for i in 0..<rn {
+    let c = utf16::code_unit_at(rest, i)
+    if c == 0x3F || c == 0x23 {
+      path_end = i
+      break
+    }
+  }
+  let path = utf16::slice(rest, 0, path_end)
+  if !is_app_link_path(path) {
+    return s
+  }
+  let target = browser_link_origin()
+  let target_scheme = match web_scheme_of(target) {
+    Some("http") => "http"
+    Some("https") => "https"
+    _ => return s
+  }
+  let target_authority = web_host(target)
+  let (host, port) = web_authority_parts(authority)
+  let (target_host, target_port) = web_authority_parts(target_authority)
+  let norm_port = if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") { "" } else { port }
+  let norm_target_port = if (target_scheme == "https" && target_port == "443") || (target_scheme == "http" && target_port == "80") { "" } else { target_port }
+  let clean_host = web_host_name(s)
+  let clean_target_host = web_host_name(target)
+  let same_origin = scheme == target_scheme && host == target_host && norm_port == norm_target_port
+  let same_cloud = scheme == "https" && norm_port == "" && target_scheme == "https" && norm_target_port == "" && cloud_app_hosts.contains(clean_host) && cloud_app_hosts.contains(clean_target_host)
+  if same_origin || same_cloud {
+    target + with_stay_in_web(rest)
+  } else {
+    s
+  }
+}
+
+///|
 /// Link `href` handed to the system (its browser, or the app that takes it), said when nothing took it; one web_link
 /// refuses never handed over, said so.
 pub fn open_in_system(href : String) -> Unit {
   if web_link(href) == WebLink::Refused {
     toast_later(sf::t("web-pages.webPage.refused"))
-  } else if !ui::open_url(href.trim()) {
+  } else if !ui::open_url(system_link_url(href)) {
     toast_later(sf::t("android-misc.link.cantOpen"))
   }
 }

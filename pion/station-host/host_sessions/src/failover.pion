@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
@@ -236,7 +237,8 @@ fn select_profile_with_config(
     },
   }
   let loads = fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, owner.borrow.slots_snapshot()) }
-  pick_among(db, owner.data, cfg, match ws { Some(id) => id; None => home.unwrap_or("") }, raw, candidates, runtime, model, strict, signals, down, accounts, loads, uncapped=uncapped, admit=admit)
+  let of = match ws { Some(id) => id; None => home.unwrap_or("") }
+  pick_among(db, owner.data, cfg, of, raw, candidates, runtime, model, strict, signals, down, accounts, loads, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms))
 }
 
 // The pick among `candidates` (their entries in `raw`, config.json's profiles) for a session of workspace `ws`:
@@ -247,7 +249,7 @@ fn select_profile_with_config(
 // or a candidate sets
 // what it judges by, the pick is the policy's among the same candidates (account_route_sched.pion). `uncapped`: the
 // sessions taken as none. `admit`: a new chat's, whose placement's rule says first which of them it may run on.
-fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
+fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, soft~ : Array[host_plugins::SoftTaint] = []) -> Result[station_drivers::Profile, String] {
   let routed = match sched_route_policy(db, ws) {
     Ok(Some(r)) => r
     Ok(None) => {
@@ -274,8 +276,11 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
   let picked = station_drivers::pick_profile(known, model, judged, strict)
   if picked.is_err() { return picked }
   let request = sched_route_request(here, runtime, model)
-  if !routed.of_accounts(request, signals.now_ms) && !sched_candidates_marked(raw, known) { return picked }
-  sched_pick_account(routed.policy, request, cfg, here, raw, known, runtime, model, strict, judged, down, signals.now_ms)
+  // (a plugin's live signal on this station or a candidate makes the pick the policy's too, so the signal is read)
+  let ids : Array[String] = []
+  for p in known { ids.push(p.id) }
+  if !routed.of_accounts(request, signals.now_ms) && !sched_candidates_marked(raw, known) && !sched_soft_names(soft, here, ids) { return picked }
+  sched_pick_account(routed.policy, request, cfg, here, raw, known, runtime, model, strict, judged, down, signals.now_ms, soft~)
 }
 
 fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {

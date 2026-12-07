@@ -200,7 +200,7 @@ fn ClientCore::adopt_moved_hints_k(
   k : (Array[String]) -> Unit,
 ) -> Unit {
   let sub = self.membership.effective_sub()
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let admitting = adopt_admitting(probed, expected)
   self.adopt_moved_given_k(ws, old_genesis, admitting, fn(given : Array[Option[MovedGiven]]) -> Unit {
     let out : Array[String] = []
@@ -383,7 +383,7 @@ fn ClientCore::adopt_moved_check_k(
   k : (Result[(MovedKept, Option[String], Option[String]), protocol::CoreError]) -> Unit,
 ) -> Unit {
   let sub = self.membership.effective_sub()
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   if moved_roots.length() == 0 {
     k(Err(self.adopt_mismatch()))
     return

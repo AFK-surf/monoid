@@ -72,6 +72,7 @@ fn ClientCore::station_get_k(
   bounded : Bool = false,
   on_request : Option[(RequestHandle) -> Unit] = None,
   wake : Bool = false,
+  dial : Bool = false,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -87,6 +88,7 @@ fn ClientCore::station_get_k(
   let waiting = self.status_begin(st, "GET", path)
   let base_headers = [("accept", "application/json")]
   if wake { base_headers.push((WAKE_HEADER, "1")) }
+  if dial { base_headers.push((P2P_DIAL_HEADER, "1")) }
   let headers = self.trace_call_headers(base_headers)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went asks nothing, `on_drop` told)

@@ -79,7 +79,7 @@ struct PersonalState {
   /// A genesis of this device's whose fate is not known (`#doubted`).
   mut doubted : Option[Int]
   /// The root of the chain seen as a genesis of this device's landed (`#seenAsLanded`).
-  mut seen_as_landed : Option[String]
+  seen_as_landed : Array[String]
   /// One entry at a time (`#turn`).
   turn : LockTurn
   /// This device's entries that lost their place, handled once each (`#handled`), how many signings again each is
@@ -151,7 +151,7 @@ fn PersonalState::new() -> PersonalState {
     beginning: None,
     forgets: 0,
     doubted: None,
-    seen_as_landed: None,
+    seen_as_landed: [],
     turn: LockTurn::{ busy: false, queue: [] },
     handled: Map::new(),
     tries: Map::new(),

@@ -221,7 +221,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`)
       autodial_focus_moved(sess)
       // (no page in view: an idle on-demand P2P link let go of sooner, `mesh.ts` `setBackground`)
-      station_mesh_of(sess).set_background(!sess.core.attend_shown())
+      let shown = sess.core.attend_shown()
+      station_mesh_of(sess).set_background(!shown)
+      sess.core.fresh_shown(shown)
+      if shown { sess.core.fresh_focus() }
     }
     _ => ()
   }

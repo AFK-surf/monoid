@@ -2855,19 +2855,35 @@ pub fn Theme::secondary_bg(self : Theme) -> Int64 {
 }
 
 ///|
-/// In-page find (`⌘F`) match highlight ground for `dark` or light themes.
+/// Passive in-page find (`⌘F`) match highlight ground for `dark` or light themes.
 pub fn find_marker_bg(dark : Bool) -> Int64 {
   if dark {
-    0xFF700047L
+    0xE8C54726L
+  } else {
+    0xFFCC004DL
+  }
+}
+
+///|
+/// Active (current) in-page find (`⌘F`) match highlight ground for `dark` or light themes.
+pub fn find_active_marker_bg(dark : Bool) -> Int64 {
+  if dark {
+    0xE5500059L
   } else {
     0xFFCC00D9L
   }
 }
 
 ///|
-/// In-page find (`⌘F`) match highlight ground in `Theme`.
+/// Passive in-page find (`⌘F`) match highlight ground in `Theme`.
 pub fn Theme::find_bg(self : Theme) -> Int64 {
   find_marker_bg(self.dark)
+}
+
+///|
+/// Active (current) in-page find (`⌘F`) match highlight ground in `Theme`.
+pub fn Theme::find_active_bg(self : Theme) -> Int64 {
+  find_active_marker_bg(self.dark)
 }
 
 ///|
