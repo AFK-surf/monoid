@@ -12,6 +12,9 @@ pub const MAX_PACKET: usize = 16_384;
 const MAX_SEARCHES: usize = 64;
 const MAX_SEEN: usize = 512;
 const SEARCH_MS: u64 = 3_000;
+const BACKOFF_BASE_MS: u64 = 3_000;
+const BACKOFF_MAX_MS: u64 = 60_000;
+const MAX_TARGET_OFFERS: u8 = 2;
 const IDLE_MS: u64 = 45_000;
 const PROBE_MS: u64 = 1_000;
 const DEAD_MS: u64 = 6_000;
@@ -104,6 +107,19 @@ struct Search {
     started: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    best_len: usize,
+    offers: u8,
+    until: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Backoff {
+    until: u64,
+    step_ms: u64,
+}
+
 #[derive(Debug)]
 pub struct Router {
     me: Node,
@@ -114,7 +130,8 @@ pub struct Router {
     neighbors: BTreeSet<Node>,
     routes: BTreeMap<Node, Vec<Route>>,
     searches: BTreeMap<Node, Search>,
-    seen: BTreeMap<(Node, u64), (usize, u64)>,
+    backoff: BTreeMap<Node, Backoff>,
+    seen: BTreeMap<(Node, u64), Seen>,
     forward: BTreeMap<(Node, u64), (Message, u64)>,
     next_request: u64,
     active: BTreeMap<Node, u64>,
@@ -134,6 +151,7 @@ impl Router {
             neighbors: BTreeSet::new(),
             routes: BTreeMap::new(),
             searches: BTreeMap::new(),
+            backoff: BTreeMap::new(),
             seen: BTreeMap::new(),
             forward: BTreeMap::new(),
             next_request: 1,
@@ -177,6 +195,7 @@ impl Router {
             !routes.is_empty()
         });
         self.searches.retain(|n, _| self.allowed.contains(n));
+        self.backoff.retain(|n, _| self.allowed.contains(n));
         self.active.retain(|n, _| self.allowed.contains(n));
         self.optimize_after.retain(|n, _| self.allowed.contains(n));
         self.search_after.retain(|n, _| self.allowed.contains(n));
@@ -191,27 +210,88 @@ impl Router {
         self.routes.retain(|_,routes| {routes.retain(|r|!pair(r.path.first(),r.path.last()));!routes.is_empty()});
         self.forward.retain(|_,(message,_)|!matches!(message,Message::Discover {path,target,..} if pair(path.first(),Some(target))));
         if let Some(peer)=if self.me==leaf {Some(target)} else if self.me==target {Some(leaf)} else {None} {
-            self.searches.remove(&peer);self.active.remove(&peer);self.optimize_after.remove(&peer);
+            self.searches.remove(&peer);self.backoff.remove(&peer);self.active.remove(&peer);self.optimize_after.remove(&peer);
             self.search_after.remove(&peer);self.bootstrap_after.remove(&peer);
         }
     }
 
     pub fn link_up(&mut self, node: Node) -> bool {
-        node != self.me && self.allowed.contains(&node) && self.neighbors.insert(node)
+        if node != self.me && self.allowed.contains(&node) && self.neighbors.insert(node) {
+            self.backoff.remove(&node);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn link_down(&mut self, node: Node) {
         self.neighbors.remove(&node);
-        self.routes.retain(|_, routes| {
+        let mut lost_targets = Vec::new();
+        self.routes.retain(|target, routes| {
+            let before = routes.len();
             routes.retain(|r| r.path.get(1) != Some(&node));
+            if routes.len() != before {
+                lost_targets.push(*target);
+            }
             !routes.is_empty()
         });
-        // A newly requested path must not wait for a search sent over the failed link.
-        self.searches.clear();
+        // Only clear satisfied searches whose route broke over this link; never
+        // clear in-flight searches, unrelated targets, or unreachable backoff.
+        for target in lost_targets {
+            if self.searches.get(&target).is_some_and(|s| s.satisfied) {
+                self.searches.remove(&target);
+            }
+        }
+        self.forward.retain(|_, (message, _)| {
+            !matches!(message, Message::Discover { path, .. } if path.contains(&node))
+        });
     }
 
     pub fn needs_links(&self) -> bool {
-        self.searches.values().any(|s| !s.satisfied) || !self.forward.is_empty()
+        self.searches.values().any(|s| !s.satisfied)
+            || (self.neighbors.len() <= 1
+                && self.forward.values().any(|(message, _)| {
+                    matches!(message, Message::Discover { path, target, .. }
+                        if !self.neighbors.contains(target)
+                            && self.neighbors.iter().all(|n| path.contains(n)))
+                }))
+    }
+
+    pub(crate) fn unsatisfied_targets(&self) -> Vec<Node> {
+        self.searches
+            .iter()
+            .filter(|(_, s)| !s.satisfied)
+            .map(|(target, _)| *target)
+            .collect()
+    }
+
+    /// Cheap pre-verification filter for duplicate or structurally impossible
+    /// control frames. Only reads already-verified `seen` state so unverified
+    /// input can never poison deduplication.
+    pub(crate) fn should_drop_before_verify(&self, from: Node, frame: &Frame, now: u64) -> bool {
+        if frame.scope != self.scope || !self.neighbors.contains(&from) {
+            return true;
+        }
+        if let Message::Discover { request, target, path } = &frame.message {
+            if path.is_empty()
+                || path.len() > MAX_HOPS
+                || path.last() != Some(&from)
+                || path.contains(&self.me)
+            {
+                return true;
+            }
+            let key = (path[0], *request);
+            if let Some(seen) = self.seen.get(&key).filter(|s| s.until > now) {
+                if *target == self.me {
+                    if seen.offers >= MAX_TARGET_OFFERS {
+                        return true;
+                    }
+                } else if seen.best_len <= path.len() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Replay only pending discoveries when a new authenticated neighbor opens.
@@ -221,6 +301,12 @@ impl Router {
         let mut actions = vec![];
         for (&target, s) in &self.searches {
             if s.satisfied { continue; }
+            if self.routes(&target).is_empty() && self.neighbors.contains(&target) && node != target {
+                continue;
+            }
+            if node == target && self.routes(&target).iter().any(|r| r.path == [self.me, target]) {
+                continue;
+            }
             actions.push(self.send(
                 node,
                 Message::Discover {
@@ -231,7 +317,10 @@ impl Router {
             ));
         }
         for (message, _) in self.forward.values() {
-            if let Message::Discover { path, .. } = message {
+            if let Message::Discover { path, target, .. } = message {
+                if self.neighbors.contains(target) && node != *target {
+                    continue;
+                }
                 if !path.contains(&node) {
                     actions.push(self.send(node, message.clone()));
                 }
@@ -256,10 +345,32 @@ impl Router {
             routes.retain(|r| r.until > now);
             !routes.is_empty()
         });
-        self.searches
-            .retain(|_, s| now.saturating_sub(s.started) < SEARCH_MS);
-        self.seen.retain(|_, (_, until)| *until > now);
+        let expired: Vec<_> = self
+            .searches
+            .iter()
+            .filter(|(_, s)| now.saturating_sub(s.started) >= SEARCH_MS)
+            .map(|(target, s)| (*target, s.satisfied))
+            .collect();
+        for (target, satisfied) in expired {
+            self.searches.remove(&target);
+            if !satisfied && self.routes(&target).is_empty() {
+                let step_ms = match self.backoff.get(&target) {
+                    Some(prev) => prev.step_ms.saturating_mul(2).min(BACKOFF_MAX_MS),
+                    None => BACKOFF_BASE_MS,
+                };
+                self.backoff.insert(
+                    target,
+                    Backoff {
+                        until: now.saturating_add(step_ms),
+                        step_ms,
+                    },
+                );
+            }
+        }
+        self.seen.retain(|_, s| s.until > now);
         self.active.retain(|_, until| *until > now);
+        self.backoff
+            .retain(|n, b| now < b.until || self.active.contains_key(n));
         self.bootstrap_after
             .retain(|n, _| self.active.contains_key(n));
         self.optimize_after
@@ -292,6 +403,7 @@ impl Router {
         if path.len() < 2 || path[0] != self.me || !self.neighbors.contains(&path[1]) {
             return;
         }
+        self.backoff.remove(&target);
         let routes = self.routes.entry(target).or_default();
         if let Some(r) = routes.iter_mut().find(|r| r.path == path) {
             r.until = now.saturating_add(IDLE_MS);
@@ -325,6 +437,7 @@ impl Router {
             || !self.allowed.contains(&target)
             || self.searches.contains_key(&target)
             || self.searches.len() >= MAX_SEARCHES
+            || self.backoff.get(&target).is_some_and(|b| now < b.until)
         {
             return vec![];
         }
@@ -338,8 +451,25 @@ impl Router {
                 started: now,
             },
         );
+        // Cold discovery to a direct neighbor shortcuts straight to that neighbor
+        // instead of flooding every other neighbor.
+        if self.routes(&target).is_empty() && self.neighbors.contains(&target) {
+            return vec![self.send(
+                target,
+                Message::Discover {
+                    request,
+                    target,
+                    path: vec![self.me],
+                },
+            )];
+        }
+        let has_direct = self
+            .routes(&target)
+            .iter()
+            .any(|r| r.path == [self.me, target]);
         self.neighbors
             .iter()
+            .filter(|n| !(has_direct && **n == target))
             .map(|n| {
                 self.send(
                     *n,
@@ -523,19 +653,34 @@ impl Router {
                     return vec![];
                 }
                 let key = (path[0], request);
-                if target != self.me
-                    && self
-                        .seen
-                        .get(&key)
-                        .is_some_and(|(len, _)| *len <= path.len())
-                {
+                let prefix_len = path.len();
+                let prev = self.seen.get(&key).copied();
+                if target == self.me {
+                    if prev.is_some_and(|s| s.offers >= MAX_TARGET_OFFERS) {
+                        return vec![];
+                    }
+                } else if prev.is_some_and(|s| s.best_len <= prefix_len) {
                     return vec![];
                 }
-                if !self.seen.contains_key(&key) && self.seen.len() >= MAX_SEEN {
+                if prev.is_none() && self.seen.len() >= MAX_SEEN {
                     return vec![];
                 }
-                self.seen
-                    .insert(key, (path.len(), now.saturating_add(SEARCH_MS)));
+                let updated = match prev {
+                    Some(mut s) => {
+                        s.best_len = s.best_len.min(prefix_len);
+                        if target == self.me {
+                            s.offers = s.offers.saturating_add(1);
+                        }
+                        s.until = now.saturating_add(SEARCH_MS);
+                        s
+                    }
+                    None => Seen {
+                        best_len: prefix_len,
+                        offers: u8::from(target == self.me),
+                        until: now.saturating_add(SEARCH_MS),
+                    },
+                };
+                self.seen.insert(key, updated);
                 path.push(self.me);
                 if target == self.me {
                     // Discovery authenticates a usable reverse candidate, not its
@@ -552,6 +697,18 @@ impl Router {
                 }
                 if path.len() > MAX_HOPS {
                     return vec![];
+                }
+                // If the destination is our direct neighbor, deliver straight to it
+                // without flooding other neighbors or storing a pending forward.
+                if self.neighbors.contains(&target) && !path.contains(&target) {
+                    return vec![self.send(
+                        target,
+                        Message::Discover {
+                            request,
+                            target,
+                            path,
+                        },
+                    )];
                 }
                 if self.forward.len() < MAX_SEARCHES || self.forward.contains_key(&key) {
                     self.forward.insert(
@@ -692,11 +849,20 @@ impl Router {
                     )];
                 }
                 let target = *path.last().unwrap();
+                let mut removed = false;
                 if let Some(routes) = self.routes.get_mut(&target) {
+                    let before = routes.len();
                     routes.retain(|r| r.path != path);
+                    removed = routes.len() != before;
                 }
-                self.searches.remove(&target);
-                self.discover(target, now)
+                if removed && self.searches.get(&target).is_some_and(|s| s.satisfied) {
+                    self.searches.remove(&target);
+                }
+                if self.routes(&target).is_empty() {
+                    self.discover(target, now)
+                } else {
+                    vec![]
+                }
             }
             Message::Probe {
                 path,
@@ -904,6 +1070,10 @@ mod tests {
         let mut w = world(&[(0, 3), (0, 1), (1, 2), (2, 3)]);
         let actions = w[0].discover(n(3), 0);
         run(&mut w, 0, actions, 1);
+        // Request an alternative route explicitly now that cold direct discovery shortcuts.
+        w[0].searches.remove(&n(3));
+        let actions = w[0].discover(n(3), 1);
+        run(&mut w, 0, actions, 1);
         let alternate = vec![n(0), n(1), n(2), n(3)];
         let actions = w[0].packet_on(n(3), vec![42], circuit(n(99), n(98), &alternate), 2);
         let paths: Vec<_> = actions
@@ -1102,6 +1272,9 @@ mod tests {
         let mut w = world(&[(0, 3), (0, 1), (1, 2), (2, 3)]);
         let actions = w[0].discover(n(3), 0);
         run(&mut w, 0, actions, 1);
+        w[0].searches.remove(&n(3));
+        let actions = w[0].discover(n(3), 1);
+        run(&mut w, 0, actions, 1);
         assert_eq!(w[3].routes(&n(0)).len(), 2);
         assert_eq!(w[3].routes(&n(0))[1].path, vec![n(3), n(2), n(1), n(0)]);
         assert!(w[3].routes(&n(0)).iter().all(|r| r.rtt_ms == u64::MAX && r.good_samples == 0));
@@ -1170,8 +1343,22 @@ mod tests {
             assert!(nodes[0].searches[&n(3)].satisfied,
                 "cold search nonce is still retained when the first slow reply arrives");
             let actions = nodes[0].tick(1_600);
-            assert!(actions.iter().any(|a| matches!(a, Action::Send(_, Frame {message:Message::Discover {..},..}))));
-            run(&mut nodes, 0, actions, 2_000);
+            assert!(actions.is_empty(), "alternative search skips redundant direct Discover when only direct neighbor exists");
+            assert!(nodes[0].needs_links(), "alternative search opens unsatisfied demand for new neighbors");
+            // Even if an old direct offer arrives for this request, it must not cancel the alternative search.
+            let req = nodes[0].searches[&n(3)].request;
+            nodes[0].receive(
+                n(3),
+                Frame {
+                    scope: n(99),
+                    message: Message::Offer {
+                        request: req,
+                        path: vec![n(0), n(3)],
+                        cursor: 0,
+                    },
+                },
+                2_000,
+            );
             assert!(nodes[0].needs_links(), "old direct offer must not cancel alternative search");
             assert_eq!(nodes[0].search_after[&n(3)], 11_600);
             nodes[0].link_up(n(1)); nodes[1].link_up(n(0));
@@ -1203,6 +1390,9 @@ mod tests {
     fn one_latency_spike_does_not_promote_a_warm_candidate() {
         let mut w = world(&[(0, 3), (0, 1), (1, 2), (2, 3)]);
         let actions = w[0].discover(n(3), 0);
+        run(&mut w, 0, actions, 1);
+        w[0].searches.remove(&n(3));
+        let actions = w[0].discover(n(3), 1);
         run(&mut w, 0, actions, 1);
         let actions = w[0].packet(n(3), vec![1], 2);
         run(&mut w, 0, actions, 3);
@@ -1287,6 +1477,218 @@ mod tests {
         assert!(w[0].tick(107).is_empty());
         let _ = w[0].tick(106 + DEAD_MS);
         assert!(w[0].routes(&n(3)).is_empty());
+    }
+
+    fn clique(size: usize, extra_directory: &[u8]) -> Vec<Router> {
+        let mut all: Vec<u8> = (0..size as u8).collect();
+        all.extend_from_slice(extra_directory);
+        let mut nodes: Vec<_> = (0..size as u8)
+            .map(|i| {
+                let mut r = Router::new(n(i), n(99), n(98));
+                r.directory(all.iter().copied().map(n)).unwrap();
+                r
+            })
+            .collect();
+        for i in 0..size {
+            for j in 0..size {
+                if i != j {
+                    nodes[i].link_up(n(j as u8));
+                }
+            }
+        }
+        nodes
+    }
+
+    fn run_counted(
+        nodes: &mut [Router],
+        from: u8,
+        actions: Vec<Action>,
+        now: u64,
+    ) -> (usize, usize, usize) {
+        let mut queue: VecDeque<_> = actions.into_iter().map(|a| (from, a)).collect();
+        let (mut total, mut discovers, mut offers) = (0, 0, 0);
+        while let Some((src, action)) = queue.pop_front() {
+            if let Action::Send(to, frame) = action {
+                total += 1;
+                match frame.message {
+                    Message::Discover { .. } => discovers += 1,
+                    Message::Offer { .. } => offers += 1,
+                    _ => {}
+                }
+                if (to[0] as usize) < nodes.len() {
+                    let next = nodes[to[0] as usize].receive(n(src), frame, now);
+                    queue.extend(next.into_iter().map(|a| (to[0], a)));
+                }
+            }
+        }
+        (total, discovers, offers)
+    }
+
+    #[test]
+    fn direct_neighbor_cold_discovery_on_clique_uses_at_most_two_frames() {
+        let mut nodes = clique(16, &[]);
+        let actions = nodes[0].discover(n(1), 0);
+        let (total, discovers, offers) = run_counted(&mut nodes, 0, actions, 1);
+        assert_eq!(discovers, 1, "direct neighbor discovery must not flood");
+        assert_eq!(offers, 1);
+        assert!(total <= 2, "expected <= 2 total frames, got {total}");
+        assert_eq!(nodes[0].routes(&n(1))[0].path, vec![n(0), n(1)]);
+    }
+
+    #[test]
+    fn target_caps_offers_per_request_across_fourteen_paths() {
+        // Node 0 connects to 1..=14; each of 1..=14 connects directly to target 15.
+        let mut nodes: Vec<_> = (0..16u8)
+            .map(|i| {
+                let mut r = Router::new(n(i), n(99), n(98));
+                r.directory((0..16u8).map(n)).unwrap();
+                r
+            })
+            .collect();
+        for mid in 1..=14u8 {
+            nodes[0].link_up(n(mid));
+            nodes[mid as usize].link_up(n(0));
+            nodes[mid as usize].link_up(n(15));
+            nodes[15].link_up(n(mid));
+        }
+        let actions = nodes[0].discover(n(15), 0);
+        let (_, discovers, offers) = run_counted(&mut nodes, 0, actions, 1);
+        // Each mid forwards straight to target (14 + 14 = 28 discovers).
+        assert_eq!(discovers, 28);
+        // Target emits at most 2 Offers (each traversing 2 hops back to origin = 4 Offer frames).
+        assert_eq!(offers, 4, "target must send at most 2 offers (2 hops each)");
+        assert_eq!(nodes[0].routes(&n(15)).len(), 2);
+        // Any 3rd duplicate Discover for the same (origin, request) is rejected pre-verify too.
+        let extra = Frame {
+            scope: n(99),
+            message: Message::Discover {
+                request: 1,
+                target: n(15),
+                path: vec![n(0), n(14)],
+            },
+        };
+        assert!(nodes[15].should_drop_before_verify(n(14), &extra, 2));
+        assert!(nodes[15].receive(n(14), extra, 2).is_empty());
+    }
+
+    #[test]
+    fn unreachable_target_backs_off_exponentially_over_sixty_seconds() {
+        // 16 connected nodes + offline target 99 in directory.
+        let mut nodes = clique(16, &[99]);
+        let mut searches_started = 0usize;
+        let mut total_discovers = 0usize;
+        for step in 0..=240u64 {
+            let now = step * 250; // 0..=60_000 ms
+            let actions = nodes[0].packet(n(99), vec![1, 2, 3], now);
+            if !actions.is_empty() {
+                searches_started += 1;
+            }
+            let (_, d, _) = run_counted(&mut nodes, 0, actions, now);
+            total_discovers += d;
+            let tick_actions = nodes[0].tick(now);
+            if !tick_actions.is_empty() {
+                searches_started += 1;
+            }
+            let (_, d2, _) = run_counted(&mut nodes, 0, tick_actions, now);
+            total_discovers += d2;
+        }
+        // Exponential backoff 3s -> 6s -> 12s -> 24s -> 48s caps searches in 60s to 5
+        // (previously 20 rounds in 60s).
+        assert_eq!(
+            searches_started, 5,
+            "expected exactly 5 search rounds in 60s with backoff, got {searches_started}"
+        );
+        // Each search on a 16-clique emits 15 (hop 1) + 15 * 14 (hop 2) = 225 discovers -> 1125 total
+        // (down from 4500+ without backoff).
+        assert_eq!(
+            total_discovers,
+            5 * (15 + 15 * 14),
+            "expected exact bounded discovers over 60s, got {total_discovers}"
+        );
+        // Verify backoff reaches 60s cap and does not fire again until 108s.
+        assert!(nodes[0].discover(n(99), 65_000).is_empty());
+        assert!(nodes[0].discover(n(99), 107_999).is_empty());
+        assert!(!nodes[0].discover(n(99), 108_000).is_empty());
+        // Direct link_up to target clears backoff immediately.
+        nodes[0].expire(111_000);
+        assert!(nodes[0].discover(n(99), 112_000).is_empty());
+        assert!(nodes[0].link_up(n(99)));
+        let direct = nodes[0].discover(n(99), 112_001);
+        assert_eq!(direct.len(), 1);
+    }
+
+    #[test]
+    fn link_flapping_and_broken_frames_never_bypass_discovery_backoff() {
+        let mut nodes = clique(6, &[99]);
+        // Start first search at t=0, let it fail at t=3_000 -> backoff until t=6_000.
+        assert!(!nodes[0].packet(n(99), vec![1], 0).is_empty());
+        // Flap link (0, 1) 10 times within 1s while search is in-flight: zero extra searches.
+        for i in 0..10u64 {
+            nodes[0].link_down(n(1));
+            nodes[0].link_up(n(1));
+            assert!(nodes[0].discover(n(99), 100 + i * 50).is_empty());
+        }
+        // Expire at t=3_000 -> enters backoff until t=6_000.
+        nodes[0].expire(3_000);
+        // Flap links 10 times during backoff and inject Broken frames: zero extra searches.
+        for i in 0..10u64 {
+            let t = 3_100 + i * 100;
+            nodes[0].link_down(n(2));
+            nodes[0].link_up(n(2));
+            let broken = Frame {
+                scope: n(99),
+                message: Message::Broken {
+                    path: vec![n(0), n(2), n(99)],
+                    cursor: 0,
+                },
+            };
+            assert!(nodes[0].receive(n(2), broken, t).is_empty());
+            assert!(nodes[0].discover(n(99), t).is_empty());
+        }
+        // Backoff lifts at t=6_000.
+        assert!(!nodes[0].discover(n(99), 6_000).is_empty());
+    }
+
+    #[test]
+    fn forwarding_never_triggers_needs_links_on_connected_transit_but_keeps_cold_bridge() {
+        // Connected transit node (degree 2): forwarding an unsatisfied Discover does not trigger needs_links.
+        let mut transit = Router::new(n(1), n(99), n(98));
+        transit.directory([n(0), n(1), n(2), n(3), n(4)]).unwrap();
+        transit.link_up(n(0));
+        transit.link_up(n(2));
+        let discover = Frame {
+            scope: n(99),
+            message: Message::Discover {
+                request: 42,
+                target: n(4),
+                path: vec![n(0)],
+            },
+        };
+        let forwarded = transit.receive(n(0), discover, 10);
+        assert_eq!(forwarded.len(), 1);
+        assert!(
+            !transit.needs_links(),
+            "connected transit node must not auto-dial for forwarded discoveries"
+        );
+
+        // Cold 1-link bridge (only neighbor is upstream node 0 in path): still sets needs_links
+        // so cold multi-hop chain discovery can bridge without preconnecting.
+        let mut bridge = Router::new(n(1), n(99), n(98));
+        bridge.directory([n(0), n(1), n(2), n(3)]).unwrap();
+        bridge.link_up(n(0));
+        let discover = Frame {
+            scope: n(99),
+            message: Message::Discover {
+                request: 43,
+                target: n(3),
+                path: vec![n(0)],
+            },
+        };
+        assert!(bridge.receive(n(0), discover, 10).is_empty());
+        assert!(
+            bridge.needs_links(),
+            "dead-end 1-link bridge must still dial next hop during cold discovery"
+        );
     }
 }
 
