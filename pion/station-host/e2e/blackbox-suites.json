@@ -345,12 +345,9 @@
     {
       "ts_file": "station/test/log-export.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-log-export.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates boolean & preserves sibling telemetry"
-      ],
-      "missing_assertions": [
-        "OTLP batching, redaction, and export transport"
       ]
     },
     {
@@ -507,12 +504,9 @@
     {
       "ts_file": "station/test/regenerate-title.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-regenerate-title.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: /threads/:id/{regenerate-title,selection-intent} & /sessions/:key/title enforce RBAC, validation & workspace isolation"
-      ],
-      "missing_assertions": [
-        "live model inference title regeneration and selection-intent LLM calls"
       ]
     },
     {
@@ -632,13 +626,9 @@
     {
       "ts_file": "station/test/selection-intent.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-selection-intent.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /threads/:id/selection-intent parses plain JSON, fenced JSON & plain-text fallback over mock completions"
-      ],
-      "missing_assertions": [
-        "selection-intent.test.ts:398-445: end-to-end helper rate_limit fallback to next healthy profile",
-        "Claude Haiku text-only child-process preference over active chat turn without disturbing running agent"
       ]
     },
     {

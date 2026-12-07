@@ -103,6 +103,31 @@ test("blackbox HTTP: GET /overview automaticDecisions recovers cleanly after dro
     const openOpt = parsed?.automaticDecisions?.policy?.options?.find((o: any) => o.id === "open");
     assert.equal(doneOpt?.count, 1, JSON.stringify(parsed?.automaticDecisions));
     assert.equal(openOpt?.count, 0, JSON.stringify(parsed?.automaticDecisions));
+
+    // Verify `decision_checks_session` index was rebuilt on disk and EXPLAIN QUERY PLAN uses it (bounded scan),
+    // even while a concurrent WAL reader holds an open snapshot alongside concurrent GET /overview calls.
+    const walReader = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      walReader.exec("BEGIN");
+      const snap = walReader.prepare("SELECT COUNT(*) AS c FROM decision_checks").get() as { c: number };
+      assert.ok(snap.c >= 11);
+      const [ovA, ovB] = await Promise.all([
+        adminRaw(owner.conn, "GET", "/overview", { "stillfail-lang": "en" }),
+        adminRaw(owner.conn, "GET", "/overview", { "stillfail-lang": "en" }),
+      ]);
+      assert.equal(ovA.status, 200);
+      assert.equal(ovB.status, 200);
+      assert.equal(JSON.parse(ovA.body.toString("utf8"))?.automaticDecisions?.policy?.checked, 1);
+      assert.equal(JSON.parse(ovB.body.toString("utf8"))?.automaticDecisions?.policy?.checked, 1);
+      walReader.exec("COMMIT");
+
+      const rebuilt = walReader.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='decision_checks_session'").get() as { name: string } | undefined;
+      assert.equal(rebuilt?.name, "decision_checks_session", "expected decision_checks_session index to be rebuilt on restart");
+      const plan = walReader.prepare("EXPLAIN QUERY PLAN SELECT result FROM decision_checks WHERE session = ?").all(skey) as Array<{ detail: string }>;
+      assert.ok(plan.some((r) => r.detail.includes("decision_checks_session")), `expected EXPLAIN QUERY PLAN to use decision_checks_session, got ${JSON.stringify(plan)}`);
+    } finally {
+      walReader.close();
+    }
   } finally {
     await ep.close();
     await station.stop();

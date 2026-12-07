@@ -70,7 +70,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         turn: fn(t : WarmTurn) -> Result[Unit,String] {
           let result = acp_exchange(Some(w),p,spec,t.prompt,t.input,stop,retry_open=retry_open)
           // (one let go as the station stops goes on under the next process: its transcript not cut)
-          match result { Err(e) if !host_runtime::cancelled(leave) => p.kept.cut_short(host_runtime::cancelled(stop),e); _ => () }
+          match result { Err(e) if !host_runtime::cancelled(leave) => p.kept.cut_short(host_runtime::cancelled(stop),e,on_live=acp_emit_live(t.input,AcpRun::of(spec,t.input).secrets)); _ => () }
           result
         },
         leavable: fn() -> Bool { p.session != "" && !p.opening },
