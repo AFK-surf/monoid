@@ -288,10 +288,17 @@ export class WorkspaceConnects {
     d.config.listen?.(() => void this.refreshDirectory().catch((e) => log.warn("connects", "the connect directory not brought in line with config.json", { error: (e as Error).message })));
     void this.settleMoving();
     d.bus.on(EVENT, (peer, request, workspace) => this.taken(peer, request, workspace));
-    d.bus.on(MOVED, async (_peer, request) => {
+    d.bus.on(MOVED, async (peer, request, workspace) => {
       const known = knownIn(request?.connect);
-      if (known === null || typeof request?.station !== "string") throw new Error("no such connect");
-      this.remote.moved(localOf(known, d.here()), request.station);
+      if (known === null || typeof request?.station !== "string" || request.station === "") throw new Error("no such connect");
+      if (request.station === HUB_PEER) {
+        if (typeof workspace !== "string" || !this.inWorkspace(workspace, peer) || !isHubConnectId(request.hubConnectId)) {
+          throw new Error("no such connect");
+        }
+        this.remote.moved(localOf(known, d.here()), HUB_PEER, request.hubConnectId as string, workspace);
+      } else {
+        this.remote.moved(localOf(known, d.here()), request.station, undefined, workspace);
+      }
       return { ok: true };
     });
     // Whether this station connected its own connects as it started (or will not): after that a call waits no more.
@@ -646,19 +653,56 @@ export class WorkspaceConnects {
 
   private async deliverFromHub(workspace: string, connect: string, described: Described, event: ChatEvent): Promise<void> {
     if (event.type === "message" && this.d.hub().quietIn(workspace)) throw new Retiring();
-    const id = this.remote.hubAlias(workspace, connect) ?? `${connect}@hub.${workspace}`;
     const imported = this.entries().find((c) => c?.hubImported === connect && this.workspaceOf(c) === workspace && c?.enabled !== false);
     if (imported !== undefined) {
       await this.d.hub().receive(imported.id, event);
       return;
     }
-    await this.remote.learnHub(id, workspace, described, connect);
     const thread = threadOfEvent(event);
+    const home = workspace === this.d.home();
+    const alias = await this.remote.resolveHubAlias(
+      workspace,
+      connect,
+      described,
+      hubConnectIdFor,
+      (localId) => this.entryOf(localId) !== undefined,
+      (localId) => this.d.store.hasConnectThread?.(localId, workspace, home, thread.channel, thread.threadTs) === true,
+    );
+    const id = alias ?? `${connect}@hub.${workspace}`;
+    await this.remote.learnHub(id, workspace, described, connect);
     const moved = this.d.hub().movedTo(id, thread.channel, thread.threadTs);
     if (moved !== null && moved !== this.d.here()) {
       await this.d.bus.ask(moved, { method: EVENT, workspace, hubRelay: true, connect: `${connect}@hub`, event });
     } else {
       await this.d.hub().receive(id, event);
+    }
+  }
+
+  /// Notifies peer stations in `workspace` that connector `localId` moved to `station` (including `"hub"` with
+  /// `hubConnectId`), so remote stations hosting its historical threads update `remote-connects.json` to reuse
+  /// their existing local connect ID rather than spawning duplicate `@hub.<ws>` sessions.
+  #tellHubMove(workspace: string, localId: string, station: string, hubConnectId?: string, extraPeers?: Iterable<string>): void {
+    const here = this.d.here();
+    const known = knownOf(localId, here);
+    const peers = new Set<string>();
+    for (const p of this.d.stations(workspace)) {
+      if (typeof p?.id === "string" && p.id !== "" && p.id !== here) peers.add(p.id);
+    }
+    if (extraPeers !== undefined) {
+      for (const raw of extraPeers) {
+        const bare = bareStationId(raw);
+        if (bare !== "" && bare !== here) peers.add(bare);
+      }
+    }
+    const payload = {
+      method: MOVED,
+      workspace,
+      connect: known,
+      station,
+      ...(hubConnectId !== undefined ? { hubConnectId } : {}),
+    };
+    for (const peer of peers) {
+      void this.d.bus.ask(peer, payload).catch(() => {});
     }
   }
 
@@ -702,12 +746,17 @@ export class WorkspaceConnects {
         }
         await this.remote.forgetHub(localId);
         await this.d.reconcileConnect!(kind, localId);
+        this.#tellHubMove(workspace, localId, this.d.here());
         answer = { id: localId };
         return;
       }
 
       const entry = this.entryOf(id);
-      if (entry === undefined && stage === "finish" && this.remote.hubAlias(workspace, connectId) === id) { answer = { id: connectId, localId: id }; return; }
+      if (entry === undefined && stage === "finish" && this.remote.hubAlias(workspace, connectId) === id) {
+        this.#tellHubMove(workspace, id, HUB_PEER, connectId);
+        answer = { id: connectId, localId: id };
+        return;
+      }
       if (entry === undefined || this.workspaceOf(entry) !== workspace || !ROUTED.includes(kindOf(entry) as ConnectKind)) throw new Refused(404, "No Slack or Feishu connector of that ID in this workspace");
       const kind = kindOf(entry);
       const print = fingerprint(kind, entry[kind]);
@@ -747,12 +796,14 @@ export class WorkspaceConnects {
         await this.d.reconcileConnect!(kind, id);
         await this.remote.learnHub(id, workspace, described, connectId);
         const routes = readRoutes();
+        this.#tellHubMove(workspace, id, HUB_PEER, connectId, routes.map((r) => r.station));
         const feishuThreads = kind === "feishu" ? this.d.feishuThreads?.snapshot(id) : null;
         answer = { id: connectId, localId: id, token: transfer.token, config: hubConfigFromStation(entry, this.d.here()), threads: routes, ...(feishuThreads == null ? {} : { feishuThreads }) };
         return;
       }
       if (stage === "abort" && pending === undefined && typeof body.token === "string" && entry.hubAbortToken === body.token) {
         await this.d.reconcileConnect!(kind, id);
+        this.#tellHubMove(workspace, id, this.d.here());
         answer = { id: connectId, localId: id };
         return;
       }
@@ -773,6 +824,8 @@ export class WorkspaceConnects {
         }
       });
       await this.d.reconcileConnect!(kind, id);
+      if (stage === "finish") this.#tellHubMove(workspace, id, HUB_PEER, connectId);
+      else this.#tellHubMove(workspace, id, this.d.here());
       answer = { id: connectId, localId: id };
     });
     return answer;
