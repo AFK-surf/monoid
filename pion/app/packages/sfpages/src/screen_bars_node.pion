@@ -75,7 +75,7 @@ fn center_button_node(parent : view::View, pg : ScreenPage, in_bar? : Bool) -> U
   let b = screen_round_node(parent, pg, fn() { "sliders" }, fn() { sf::t("web-pages.screen.panel") }, fn(b) {
     center_open(pg, .Node(b), "center")
   }, in_bar=in_bar)
-  screen_asked(b, pg, ["center", "logs", "apps"], fn(asked) { center_open(pg, .Node(b), asked) })
+  screen_asked(b, pg, ["center", "logs", "apps", "display"], fn(asked) { center_open(pg, .Node(b), asked) })
 }
 
 ///|
@@ -89,6 +89,11 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   if asked == "apps" {
     debug_apps_open(s, u, from)
+    return
+  }
+  // (a fixture's 受控端显示, as 控制中心's row opens it)
+  if asked == "display" {
+    host_display_panel_open(s, u, from)
     return
   }
   let open = fn() {
@@ -239,7 +244,7 @@ fn screen_bar_words_node(parent : view::View, pg : ScreenPage, named : Bool) -> 
     let line = fn() {
       let st = s.state_now()
       if s.open_said() && !s.can_take_over() {
-        settings::text(st, "line")
+        curtain_line(s, settings::text(st, "line"))
       } else {
         ""
       }
@@ -303,6 +308,8 @@ fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
       }
     }, loc="src/sfpages/screen_bars_node.mbt:291:5-312:7@stillfail")
     mic_button_node(bar, pg, along_row=true, in_bar=true)
+    // (the Mac black to whoever sits at it: said lit, a press away from taking it down)
+    curtain_button_node(bar, pg, along_row=true, in_bar=true)
     bar.show(at_once=true, fn() { s.open_said() }, fn(k) { center_button_node(k, pg, in_bar=true) }, loc="src/sfpages/screen_bars_node.mbt:314:5-314:101@stillfail")
     // (a panel's bar of its own: the panel's close at its end, beside what it closes, where the system has bars too:
     // among the chat's actions in them it read as another thing's; the user, 2026-11-06)
@@ -460,6 +467,7 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
                   sim_debug_toggle_node(k, pg)
                 }, loc="src/sfpages/screen_bars_node.mbt:470:17-473:19@stillfail")
                 mic_button_node(end, pg, along_row=true, in_bar=true)
+                curtain_button_node(end, pg, along_row=true, in_bar=true)
                 if pg.on_window is Some(handed) {
                   let page = fn() -> Option[sfbase::Page] { collections::opt_map(u.at, fn(at) { .Screen(at) }) }
                   end.show(at_once=true, fn() { collections::opt_map_or(page(), false, sfbase::window_opens_for) }, fn(k) {
@@ -544,6 +552,7 @@ fn screen_tab_bar_inner(bar : view::View, pg : ScreenPage, narrow : () -> Bool) 
     }
   }, loc="src/sfpages/screen_bars_node.mbt:535:3-557:5@stillfail")
   mic_button_node(bar, pg, along_row=true, in_bar=true)
+  curtain_button_node(bar, pg, along_row=true, in_bar=true)
   // (a window of its own, where one takes it: beside 控制中心, as a chat's bar has it)
   if pg.on_window is Some(handed) {
     let page = fn() -> Option[sfbase::Page] { collections::opt_map(u.at, fn(at) { .Screen(at) }) }
@@ -598,7 +607,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         base
       }
     } else {
-      settings::text(st, "line")
+      curtain_line(s, settings::text(st, "line"))
     }
   }
   let tabs_shown = fn() {
@@ -637,6 +646,11 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
           let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: s.mic_icon(), label: s.mic_label(), on: s.mic_on.get(), disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.mbt:659:19-659:164@stillfail")
           t.on_press(fn() { s.toggle_mic() }) |> ignore
         }, loc="src/sfpages/screen_bars_node.mbt:658:9-661:11@stillfail")
+        // (隐私幕布 up: the Mac black to whoever sits at it, said lit, a press taking it down)
+        r.show(along_row=true, fn() { s.curtain_now() == Some(true) }, fn(k) {
+          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "shield-check", label: sf::t("web-pages.screen.curtainOff"), on: true, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion:viewer-curtain")
+          t.on_press(fn() { curtain_toggled(s) }) |> ignore
+        }, loc="src/sfpages/screen_bars_node.pion:viewer-curtain-show")
         r.show(at_once=true, fn() { s.open_said() }, fn(k) {
           let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "sliders", label: sf::t("web-pages.screen.panel"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.mbt:663:19-663:170@stillfail")
           t.on_press(fn() { center_open(pg, .Node(t), "center") }) |> ignore
@@ -772,6 +786,7 @@ fn full_tools_node(fill : view::View, pg : ScreenPage) -> Unit {
         paste_button_node(t, pg)
         keyboard_button_node(t, pg)
         mic_button_node(t, pg)
+        curtain_button_node(t, pg)
         center_button_node(t, pg)
         full_button_node(t, pg)
       }, loc="src/sfpages/screen_bars_node.mbt:794:7-803:9@stillfail")
@@ -819,6 +834,7 @@ fn screen_rail_node(p : view::View, pg : ScreenPage) -> (() -> Unit, () -> Bool)
     paste_button_node(rail, pg)
     keyboard_button_node(rail, pg)
     mic_button_node(rail, pg)
+    curtain_button_node(rail, pg)
     rail.show(at_once=true, fn() { s.open_said() }, fn(k) {
       k.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:849:7-849:35@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.mbt:849:7-849:63@stillfail") |> ignore
       center_button_node(k, pg)
