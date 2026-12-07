@@ -795,7 +795,8 @@ fn suspend_holds_every_thread_and_resume_lets_them_go() {
     drop(a);
     let mixed = [gone.to_string(), b.id().to_string()];
     assert_eq!(status("--suspend", &mixed), Some(1));
-    assert!(suspended(b.id()).iter().all(|&n| n >= 1));
+    let held = suspended(b.id());
+    assert!(!held.is_empty() && held.iter().all(|&n| n >= 1), "{held:?}");
     assert_eq!(status("--resume", &[b.id().to_string()]), Some(0));
     let _ = b.kill();
     let _ = b.wait();

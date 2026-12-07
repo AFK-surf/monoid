@@ -1638,7 +1638,7 @@ int64_t sts_proc_spawn(
     DWORD err = ok ? 0 : GetLastError();
     /* The memory fence's variable as the child has it (its environment is `wenv` whole, or this process's). */
     char fence_buf[SF_JOB_MEMORY_ENV_CAP];
-    const char *fence_env = sf_job_memory_env_of(wenv, fence_buf);
+    const char *fence_env = ok && (flags & STS_PROC_NEW_PGID) != 0 ? sf_job_memory_env_of(wenv, fence_buf) : NULL;
 
     if (attr_list != NULL) {
         DeleteProcThreadAttributeList(attr_list);

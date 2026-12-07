@@ -1130,3 +1130,13 @@ impl Agent {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn suspend_never_takes_the_runner_itself_or_pid_0() {
+        assert_eq!(super::suspend(&[std::process::id()], true), 1);
+        assert_eq!(super::suspend(&[0], true), 1);
+        assert_eq!(super::suspend(&[std::process::id()], false), 1);
+    }
+}

@@ -82,8 +82,8 @@ const shell = (pid: number, gib: number, program: string): ProcessInfo[] => [
   { pid: pid + 1, ppid: pid, pgid: pid + 1, bytes: gib * GiB, command: `C:\\Tools\\${program}` },
 ];
 const GiB = 1024 ** 3;
-function windowsWatch(o: { pause: (pids: number[], stop: boolean) => Promise<void>; signals?: [number, string][]; table: () => ProcessInfo[];
-  pressure: () => Pressure; clock?: MemoryOptions["clock"]; beforeFirstLook?: () => Promise<void> }): MemoryWatch {
+function windowsWatch(o: { pause: (pids: number[], stop: boolean) => Promise<void>; signals?: [number, string][]; table: () => ProcessInfo[] | Promise<ProcessInfo[]>;
+  pressure: () => Pressure; clock?: MemoryOptions["clock"]; beforeFirstLook?: () => Promise<void>; savePaused?: (pids: number[]) => Promise<void> }): MemoryWatch {
   return new MemoryWatch({
     ...(o.clock ? { clock: o.clock } : {}),
     pressure: async () => o.pressure(), table: async () => o.table(), totalBytes: () => 64 * GiB,
@@ -92,6 +92,7 @@ function windowsWatch(o: { pause: (pids: number[], stop: boolean) => Promise<voi
     signal: (pid, signal) => void o.signals?.push([pid, signal]),
     pause: o.pause,
     ...(o.beforeFirstLook ? { beforeFirstLook: o.beforeFirstLook } : {}),
+    ...(o.savePaused ? { savePaused: o.savePaused } : {}),
   });
 }
 
@@ -112,7 +113,7 @@ test("a_unit's_processes_pause_and_go_on_in_one_call_and_never_by_a_signal", asy
   assert.deepEqual(signals, [], "no SIGSTOP or SIGCONT where they do nothing");
 });
 
-test("closing_waits_for_what_is_paused_to_go_on", async () => {
+test("closing_waits_for_what_is_paused_to_go_on_and_only_then_writes_down_none", async () => {
   let pressure: Pressure = "high";
   const table = [{ pid: 21, ppid: 20, pgid: 21, bytes: GiB / 2, command: "claude.exe" }, ...shell(30, 6, "lean.exe"), ...shell(40, 5, "lean.exe")];
   let release = () => {};
@@ -124,18 +125,62 @@ test("closing_waits_for_what_is_paused_to_go_on", async () => {
       if (!stop) await held;
       calls.push(`done ${pids.join(",")}`);
     },
+    savePaused: async (pids) => void calls.push(`save [${pids.join(",")}]`),
     table: () => table, pressure: () => pressure,
   });
   await watch.look();
+  assert.deepEqual(calls, ["stop 40,41", "done 40,41", "save [40,41]"]);
   pressure = "normal";
   let closed = false;
   const closing = watch.close().then(() => void (closed = true));
   await flush();
-  assert.deepEqual(calls, ["stop 40,41", "done 40,41", "go 40,41"]);
+  assert.deepEqual(calls.slice(3), ["go 40,41"], "the record stays while the going-on is under way");
   assert.equal(closed, false, "not closed while the going-on is under way");
   release();
   await closing;
-  assert.deepEqual(calls.at(-1), "done 40,41");
+  assert.deepEqual(calls.slice(3), ["go 40,41", "done 40,41", "save []"]);
+});
+
+for (const where of ["table", "pause"] as const) test(`closing_while_a_look_is_at_its_${where}_leaves_nothing_paused`, async () => {
+  const rows = [{ pid: 21, ppid: 20, pgid: 21, bytes: GiB / 2, command: "claude.exe" }, ...shell(30, 6, "lean.exe"), ...shell(40, 5, "lean.exe"), ...shell(50, 4, "cargo.exe")];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let reached = () => {};
+  const atHold = new Promise<void>((resolve) => (reached = resolve));
+  let holding = true;
+  const hold = async () => {
+    if (!holding) return;
+    holding = false;
+    reached();
+    await held;
+  };
+  const suspended = new Map<number, number>();
+  const saved: number[][] = [];
+  const watch = windowsWatch({
+    pause: async (pids, stop) => {
+      if (stop && where === "pause") await hold();
+      for (const pid of pids) suspended.set(pid, (suspended.get(pid) ?? 0) + (stop ? 1 : -1));
+    },
+    savePaused: async (pids) => void saved.push(pids),
+    table: async () => {
+      if (where === "table") await hold();
+      return rows;
+    },
+    pressure: () => "high",
+  });
+  const look = watch.look();
+  await atHold;
+  let closed = false;
+  const closing = watch.close().then(() => void (closed = true));
+  await flush();
+  // A pause under way is waited for (and let go on after); a look held elsewhere is not, and pauses nothing more.
+  assert.equal(closed, where === "table", where === "table" ? "the look is not waited for" : "the pause under way is");
+  release();
+  await closing;
+  await look;
+  assert.ok([...suspended.values()].every((n) => n === 0), `nothing left suspended: ${JSON.stringify([...suspended])}`);
+  assert.deepEqual(saved.at(-1) ?? [], [], "and none written down as paused");
+  if (where === "table") assert.equal(suspended.size, 0, "a look closing meanwhile pauses nothing");
 });
 
 test("pauses_and_goings_on_are_done_one_after_another_in_their_order", async () => {
@@ -169,9 +214,12 @@ test("what_a_station_before_paused_has_gone_on_before_the_first_look_and_before_
     const events: string[] = [];
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
+    let asked = () => {};
+    const going = new Promise<void>((resolve) => (asked = resolve));
     const watch: MemoryWatch = windowsWatch({
       pause: async (pids, stop) => {
         events.push(`${stop ? "stop" : "go"} ${pids.join(",")}`);
+        asked();
         await held;
         events.push(`file there: ${existsSync(file)}`);
       },
@@ -179,6 +227,7 @@ test("what_a_station_before_paused_has_gone_on_before_the_first_look_and_before_
       beforeFirstLook: () => resumePausedBefore(file, (pids) => watch.resumeSaved(pids)),
     });
     const look = watch.look();
+    await going;
     await flush();
     assert.deepEqual(events, ["go 777,778"], "the first look waits for the going-on");
     release();

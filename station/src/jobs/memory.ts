@@ -424,6 +424,8 @@ export class MemoryWatch {
   #inFlight: Promise<Pressure | null> | null = null;
   /// The pauses and goings-on asked so far (`pause`), one after another: one asked is done after those before it.
   #pausing: Promise<void> = Promise.resolve();
+  /// Closing: nothing more is paused.
+  #closed = false;
   #beforeFirstLook: (() => Promise<void>) | null;
 
   constructor(options: MemoryOptions) {
@@ -465,18 +467,21 @@ export class MemoryWatch {
     return this.#pause([...pids], false);
   }
 
-  /// What is paused goes on, and is gone on (`pause`) before this ends: nothing is left stopped behind a station that
-  /// ends.
+  /// What is paused goes on, and has gone on (`pause`) before this ends: nothing is left stopped behind a station that
+  /// ends. A look under way pauses nothing more from now (`#queue`), and what it is pausing (written down in `#paused`
+  /// before it is asked) is let go on after it, in the same order; what is paused is written down as none only once it
+  /// has gone on. The look itself is not waited for: it may be in a stop's grace.
   async close(): Promise<void> {
+    this.#closed = true;
     this.#unhear();
+    await this.#fibers.close();
+    await this.#pausing;
     const paused = [...new Set([...this.#paused.values()].flatMap((p) => p.pids))];
-    const going = this.#pause(paused, false);
+    await this.#pause(paused, false);
     if (this.#paused.size > 0) {
       this.#paused.clear();
       await this.#save();
     }
-    await going;
-    return this.#fibers.close();
   }
 
   /// Pauses or lets go on `pids` together: one `pause` (after those asked before it), else a signal each. Never throws.
@@ -743,8 +748,10 @@ export class MemoryWatch {
     if (waiting.length === 0) return;
     await this.#whose(waiting);
     for (const u of waiting) {
-      await this.#pause(u.pids, true);
+      if (this.#closed) break;
+      // (written down as paused as it is asked, with nothing awaited between the two: closing meanwhile lets it go on)
       this.#paused.set(u.key, { pids: u.pids, label: u.label, session: u.session, bytes: u.bytes });
+      await this.#pause(u.pids, true);
       log.warn("memory", "paused under pressure", { unit: u.key, label: u.label, bytes: u.bytes, session: u.session });
       this.#tell(u, `This station's memory is under pressure, so your ${u.label} (${gib(u.bytes)}) is paused (SIGSTOP) while an earlier command of the agents here runs: what the agents run on this machine queues as other stations' tasks do. It goes on by itself once the memory eases. Stop it if you no longer need it; a build or test suite need not wait, on another station (station_task).`);
     }
