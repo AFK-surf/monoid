@@ -226,7 +226,7 @@ fn wire_signals(db : sql_db::Db, active : Map[String, Int]) -> station_drivers::
 
 fn wire_pick(db : sql_db::Db, dir : String, cfg : base_codec::Json, ids : Array[String], model : Option[String] = None) -> Result[String, String] {
   let candidates = wire_candidates(cfg, dir, ids)
-  match pick_among(db, dir, cfg, "w1", values(prop(cfg, "profiles")), candidates, "claude", model, false, wire_signals(db, Map::new()), Map::new()) {
+  match pick_among(db, dir, cfg, "w1", values(prop(cfg, "profiles")), candidates, "claude", model, false, wire_signals(db, Map::new()), Map::new(), Map::new(), fn() -> Map[String, Int] { Map::new() }) {
     Ok(p) => Ok(p.id)
     Err(e) => Err(e)
   }

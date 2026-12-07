@@ -529,8 +529,9 @@ struct PeerConnectRouteJob {
   policy : SchedPolicy
   runtime : String
   model : String
-  // Why the policy lets no account of this station run the chat, said by the sessions actor as it asked for the
-  // route ("": it does, or no policy is in force): connect_account_sched.pion `connect_here_refused`.
+  // Why this station, where the policy placed the chat, did not begin it ("": not placed here yet): set as the job
+  // is run again for it (connect_peer_sched.pion), so the policy is asked with this station full or left out, and
+  // the chat is not handed to it a second time.
   here_refused : String
 }
 
@@ -553,6 +554,7 @@ fn PeerConnectRouteJob::settle(
     wake()
   } else {
     let _ = take_settled_local_item(self.route_key)
+    let _ = take_settled_local_job(self.route_key)
     let _ = thread_route_finish(self.route_key)
   }
 }

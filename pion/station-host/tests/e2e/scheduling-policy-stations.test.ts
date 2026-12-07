@@ -494,10 +494,10 @@ test("a connect's mentions are begun as real chats where the policy places them,
   }
 });
 
-test("a connect on the main station itself keeps its chats there to the eighth session and hands the ninth to the standby: full is said as capacity, never as no station", { skip, timeout: 120_000 }, async () => {
+test("a connect on the main station itself keeps its chats there to the eighth session and hands the next to the standby: two threads at once on the last free session, then a full station said as capacity, never as no station", { skip, timeout: 120_000 }, async () => {
   const chat = await slack();
-  // The connect is the main station's own: its chats begin there with no hand-off, and the one past its accounts'
-  // sessions is handed to the standby (`connect.event`), which picks its own account for it.
+  // The connect is the main station's own: its chats begin there with no hand-off, and the ones past its accounts'
+  // sessions are handed to the standby (`connect.event`), which picks its own account for them.
   const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude" } };
   const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east" }, profiles: [account("acct-main-west", "egress-west"), account("acct-main", "egress-east")], connects: [connect] };
   const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")] };
@@ -514,22 +514,62 @@ test("a connect on the main station itself keeps its chats there to the eighth s
     const east = (station: string) => (w.p.describesOf(station).at(-1)?.scheduling?.accountSummary as any[] | undefined)?.find((b) => b.egressGroup === "egress-east");
     const state = () => `main ${JSON.stringify(sessions(w.a.data))} standby ${JSON.stringify(sessions(w.b.data))} started ${JSON.stringify(started())}\n${w.detail()}`;
     await given("each station said its accounts", () => east(w.a.id)?.activeSessions === 0 && east(w.b.id)?.activeSessions === 0, state);
-    // Eight mentions begin on the connect's own station, each on its account of the east, never the first of its
+    // Seven mentions begin on the connect's own station, each on its account of the east, never the first of its
     // runtime.
-    for (let i = 1; i <= 8; i++) {
+    for (let i = 1; i <= 7; i++) {
       chat.mention();
       await given(`chat ${i} under way on the main station`, () => running(w.a.data) === i, state);
     }
-    assert.deepEqual([sessions(w.a.data), sessions(w.b.data)], [Array(8).fill("acct-main"), []], "eight chats on the connect's own station, on the account the policy picked");
+    assert.deepEqual([sessions(w.a.data), sessions(w.b.data)], [Array(7).fill("acct-main"), []], "seven chats on the connect's own station, on the account the policy picked");
+    await given("7 of 8 said", () => east(w.a.id)?.activeSessions === 7, state);
+    // Two more at once, with one session free. Each is placed while the station says 7 of 8, or the second after the
+    // first took the last session: either way one begins on the main station and the other on the standby (the one
+    // that finds no session left is placed again, not told that a station is away), and the account never runs nine.
+    const [eighth, ninth] = [chat.mention(), chat.mention()];
+    await given("one of the two under way on each station", () => running(w.a.data) === 8 && running(w.b.data) === 1, () => `${JSON.stringify([chat.said(eighth), chat.said(ninth)])}\n${state()}`);
+    assert.deepEqual([sessions(w.a.data), sessions(w.b.data)], [Array(8).fill("acct-main"), ["acct-standby"]], "the last free session taken once, the other chat begun on the standby");
+    assert.deepEqual([...chat.said(eighth), ...chat.said(ninth)].filter((t) => /can't be reached/.test(t)), [], "neither thread is told a station is away");
     await given("8 of 8 said", () => east(w.a.id)?.activeSessions === 8, state);
-    // The ninth: the main station is full, which the rule spills over on. It is handed to the standby and begun
-    // there; its thread is told nothing of a station away.
-    const ninth = chat.mention();
-    await given("the ninth under way on the standby", () => running(w.b.data) === 1, () => `${JSON.stringify(chat.said(ninth))}\n${state()}`);
-    assert.deepEqual([sessions(w.a.data).length, sessions(w.b.data)], [8, ["acct-standby"]], "8 of 8 on the connect's own station: the next chat began on the standby");
-    await given("nine processes took their first message", () => started().length === 9, state);
-    assert.deepEqual(started().sort(), [...Array(8).fill("a acct-main"), "b acct-standby"].sort());
-    assert.deepEqual(chat.said(ninth).filter((t) => /can't be reached/.test(t)), [], "the full station is not said to be away");
+    // The next, with the station saying 8 of 8: full, which the rule spills over on. It is handed to the standby and
+    // begun there; its thread is told nothing of a station away.
+    const tenth = chat.mention();
+    await given("the tenth under way on the standby", () => running(w.b.data) === 2, () => `${JSON.stringify(chat.said(tenth))}\n${state()}`);
+    assert.deepEqual([sessions(w.a.data).length, sessions(w.b.data)], [8, ["acct-standby", "acct-standby"]], "8 of 8 on the connect's own station: the next chat began on the standby");
+    await given("ten processes took their first message", () => started().length === 10, state);
+    assert.deepEqual(started().sort(), [...Array(8).fill("a acct-main"), "b acct-standby", "b acct-standby"].sort());
+    assert.deepEqual(chat.said(tenth).filter((t) => /can't be reached/.test(t)), [], "the full station is not said to be away");
+  } finally {
+    await w.stopAll();
+  }
+});
+
+test("a chat the policy places on its connect's own station, which then has no account for it, is placed again and begun on the standby with the connect's model", { skip, timeout: 90_000 }, async () => {
+  const chat = await slack();
+  // The connect binds a model its own station's account turned off. That account lists no models, so the station's
+  // summary says it runs any, and the policy places the chat there: the station's own pick then finds no account.
+  const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude", model: "model-off-here" } };
+  const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east" }, profiles: [{ ...account("acct-main", "egress-east"), disabledModels: ["model-off-here"] }], connects: [connect] };
+  const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")] };
+  const w = await workspace(true, [main, standby], true, [{ STILLFAIL_SLACK_API: chat.api }, {}]);
+  try {
+    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
+    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    await given("the connect's socket", () => chat.connected(), w.detail);
+    assert.equal((await write(toA, mainFirst)).status, 200);
+    await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
+    const made = (data: string) => rows<{ profile: string; model: string | null }>(data, "SELECT profile, model FROM sessions ORDER BY created_at, key").map((r) => `${r.profile} ${r.model}`);
+    const east = (station: string) => (w.p.describesOf(station).at(-1)?.scheduling?.accountSummary as any[] | undefined)?.find((b) => b.egressGroup === "egress-east");
+    const state = () => `main ${JSON.stringify(made(w.a.data))} standby ${JSON.stringify(made(w.b.data))}\n${w.detail()}`;
+    await given("each station said its accounts", () => east(w.a.id)?.activeSessions === 0 && east(w.b.id)?.activeSessions === 0, state);
+    assert.equal(east(w.a.id)?.models, undefined, "the main station's account is said to run any model");
+    // The mention is placed on the main station, which finds no account for the connect's model: the same job asks
+    // the policy again without it and hands the chat to the standby, where it begins with that model. Nothing is
+    // begun on the main station, and the thread is not told a station is away.
+    const root = chat.mention();
+    await given("begun on the standby", () => made(w.b.data).length === 1, () => `${JSON.stringify(chat.said(root))}\n${state()}`);
+    assert.deepEqual([made(w.a.data), made(w.b.data)], [[], ["acct-standby model-off-here"]], "placed again: on the standby's account of the east, with the connect's model");
+    assert.match(ra.up.err(), /has no account for it; asking the policy again/, "the main station said it asked the policy again");
+    assert.deepEqual(chat.said(root).filter((t) => /can't be reached/.test(t)), [], "its thread is not told a station is away");
   } finally {
     await w.stopAll();
   }

@@ -81,25 +81,30 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   of its own, is written in this host. A policy store that cannot be read is never read as no policy: what was last read
   stands, and with nothing read the judgment is refused.
 - A connect's new chat runs on the account `select_profile` gives on the station it begins on, whichever station its
-  message came through, among the accounts its connect binds and never outside them; where it gives none the chat is
-  not begun there, and the station that placed it is answered so (`connect.event refused`) and asks the policy again.
-  Nothing is taken out of a placement before the policy is asked: a station whose accounts are full stays in as full
-  and one that does not answer as offline with the labels it last said, so a rule's spillover on capacity or offline
-  reads it; only a station unfit for another reason is left out.
+  message came through, among the accounts its connect binds and never outside them (kept in the session's
+  `profiles`). Where it gives none the chat is not begun there, and whoever placed it asks the policy again by one
+  loop: another station answered `connect.event refused`, and this station for a chat of its own connect, once.
+  Nothing is asked of a station before the policy places a chat, and nothing is taken out of a placement beforehand:
+  a station that fails for sessions alone stays in as full and one that does not answer as offline with the labels it
+  last said, so a rule's spillover on capacity or offline reads it; only a station unfit for another reason is left out.
+- An account's sessions are one count (`account_loads`): the turns on every profile of it on the station (whichever
+  workspace each serves, one turned off since too) and those other stations run on it, once. The summary says it, the
+  pick holds it against the cap while a policy is in force, and the station's own world reads it; never a second
+  count beside it. With no policy in force the pick counts as before.
 - A station says its accounts to the others only as `describe.scheduling.accountSummary`: buckets with no account's
   id, the asking workspace's alone, each account folded through that workspace's `accountPolicies` first (of a policy
-  in force or shadowed). An account is what the pick counts as one (`resolve_account_key`): two profiles of one
-  subscription are one account with one cap, its sessions counted over every profile of it on the station whichever
-  workspace each serves, those other stations run on it once. A bucket is of one runtime, egress group, billing and
-  set of models (none a profile turned off), the same bytes whatever the profiles' order. The sessions actor says it
-  as a turn starts or ends, as an account's standing changes and as the sessions other stations run on a shared
-  account change, never the sampler; the same bytes again tell nobody. It is left out until first counted (a station
-  from before says none), then `[]` where no account is usable.
+  in force or shadowed). An account is what the pick counts as one (`resolve_account_key`): profiles of one
+  subscription that say the same of themselves are one account with one cap; those that differ (egress group, models,
+  cap) are each said with their own cap and the account's sessions. A bucket is of one runtime, egress group, billing
+  and set of models (none a profile turned off). The sessions actor says it as a turn starts or ends, as an account's
+  standing changes and as the sessions other stations run on a shared account change, never the sampler; the same
+  bytes again tell nobody. It is left out until first counted (a station from before says none), then `[]` where no
+  account is usable.
 - A lent copy carries what a policy judges its account by (egress group, labels, taints) and the id it has on its
   host (`sourceProfileId`), which `accountPolicies` name it by; its host says an account with no egress group as
-  `egressGroup` "". A copy that says nothing of it (lent by a station from before) runs on no station while a policy
-  judges it. A copy that may not run here (not to be borrowed, of another egress group, or of none said) is in no
-  summary of this station's.
+  `egressGroup` "". A copy that says nothing of it (lent by a station from before) is no account for a policy
+  (`is_unsaid_borrowed`): left out of the summary, the world and the pick alike, never given a made-up group. A copy
+  that may not run here (not to be borrowed, of another egress group) is in no summary of this station's.
 - The policies' table is made as the sessions actor starts (`sched_policy_ensure`): a store the Node station made has
   none, and a read that fails is never taken for no policy.
 - A move or connect claim is kept on disk before it is acted on, settled before it is asked again, and never taken

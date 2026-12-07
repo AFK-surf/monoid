@@ -17,10 +17,13 @@ import "station_rules_bridge"
 // refuses is never handed the chat, this station neither. A station that does not answer, or cannot be reached when
 // handed the chat, stays in the world as offline (with the labels, taints and egress group it last said, so the pool
 // it is of still names it): a rule that spills over on "offline" then goes on to its next tier, where one left out
-// would read as no station at all. A station the policy picks that then has no account for the chat (another station
-// answering so when handed it; this one, asked beforehand: connect_account_sched.pion) stays in as full where its
-// accounts' sessions fill them, so a rule's spillover on capacity reads it, and is left out otherwise. Nothing is
-// taken out before the policy is asked: this station's own row says its accounts' sessions as its summary does.
+// would read as no station at all. A station the policy picks that then has no account for the chat stays in as full
+// where it failed for sessions alone, so a rule's spillover on capacity reads it, and is left out otherwise: another
+// station answering so when handed the chat, and this one the same way, by the same words (connect_account_sched.pion)
+// as the sessions actor finds it when it begins the chat (two threads placed here on the last free session: the
+// second finds none). The job is then run again once, with why (`here_refused`), and asks the policy without handing
+// this station the chat a second time. Nothing is taken out before the policy is asked: this station's own row says
+// its accounts' sessions as its summary does.
 
 // What each station last said of its scheduling that does not change by the minute (its labels, taints, egress group
 // and caps), by `<workspace>\n<station>`: what an offline station is still known by. Kept for the process's life,
@@ -54,6 +57,27 @@ fn connect_offline(ws : String, station : String) -> base_codec::Json {
 fn connect_station_said_no(error : String) -> Bool {
   let low = station_common::ascii_lower(error)
   low.contains("refused") || low.contains("no such connect") || low.contains("wrong workspace")
+}
+
+// The jobs whose chat the policy placed on this station, by the thread's route key, until the sessions actor has
+// begun the chat or found no account for it (`take_settled_local_job`, at each settlement).
+let SETTLED_LOCAL_JOBS : Mutex[Map[String, PeerConnectRouteJob]] = Mutex::new(Map::new())
+
+fn take_settled_local_job(key : String) -> Option[PeerConnectRouteJob] {
+  let mut out : Option[PeerConnectRouteJob] = None
+  SETTLED_LOCAL_JOBS.with_lock(fn(m : Map[String, PeerConnectRouteJob]) -> Unit {
+    out = m.get(key)
+    let _ = m.remove(key)
+  })
+  out
+}
+
+// The job that placed a chat on this station, run again now that the station has no account for it (`why`): a fresh
+// placement of the same message (what its first run settled of an older station is done), which the thread's turn
+// stays held for. False where none placed it, it was run again already, or no pool takes it: its thread is then told.
+fn connect_placed_again(connect_pool : WaitPool, waits : WaitPool, placed : Option[PeerConnectRouteJob], why : String) -> Bool {
+  let job = match placed { Some(j) if j.here_refused == "" => j; _ => return false }
+  !(submit_routed_forward(connect_pool, waits, Job::PeerConnectRoute(PeerConnectRouteJob::{ ..job, existing_target: "", here_refused: why })) is ForwardFailed)
 }
 
 // A station that said its accounts have no session free for the chat, as the policy's world takes it: what it said
@@ -170,10 +194,12 @@ fn PeerConnectRouteJob::place_by_policy(
     }
     if chosen == self.here {
       if self.here_refused == "" {
+        // (kept until the sessions actor has begun the chat: it runs this job again where it finds no account for it)
+        SETTLED_LOCAL_JOBS.with_lock(fn(m : Map[String, PeerConnectRouteJob]) -> Unit { m.set(self.route_key, self) })
         self.settle(None, drop_old, Some(self.local_item))
         return
       }
-      // (picked, though it said beforehand that it has no account for the chat: asked again with it full or left out)
+      // (picked again, though it found no account for the chat: asked again with it full or left out)
       io_eprintln(w, "connect.event: this station, placed by the scheduling policy, has no account for the fresh chat; asking the policy again: " + self.here_refused)
       left = connect_left_without(left, self.ws, self.here, self.here_refused, true)
       continue

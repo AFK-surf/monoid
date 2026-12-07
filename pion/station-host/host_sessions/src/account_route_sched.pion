@@ -94,8 +94,7 @@ fn sched_said_account_policies(db : sql_db::Db, ws : String) -> Result[Array[sch
 }
 
 // Whether a profile of config.json's sets anything a policy judges an account by: an egress group, a taint, a label or
-// a share selector; or is another station's login lent here, whose egress group is its lender's to say (one it does
-// not say is no group this station may send it through: scheduling_world.pion).
+// a share selector; or is another station's login lent here, which the policy judges by what its lender said of it.
 fn sched_account_marked(entry : base_codec::Json) -> Bool {
   prop(entry,"egressGroup") is Str(_) || values(prop(entry,"taints")).length() > 0 ||
   (match prop(entry,"labels") { Obj(ls) => ls.length() > 0; _ => false }) || !(prop(prop(entry,"share"),"selector") is Null) ||

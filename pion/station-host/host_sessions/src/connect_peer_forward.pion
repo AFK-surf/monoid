@@ -379,9 +379,6 @@ fn maybe_forward_connect_inbound(
   owner_box : Option[host_runtime::Mailbox[Request]] = None,
   groups : Option[host_connects::GroupBridge] = None,
   local_override : Option[PendingInboundItem] = None,
-  // (the sessions actor's turns and accounts, where a fresh chat's account can be asked of the workspace's scheduling
-  // policy before its station is chosen: connect_account_sched.pion `connect_here_refused`)
-  owner : Option[TurnOwner] = None,
 ) -> ConnectInboundRoute {
   if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" { return ConnectInboundRoute::Local }
   let home_ws = home_workspace(w, data)
@@ -471,7 +468,6 @@ fn maybe_forward_connect_inbound(
           }
         }
       } else { SchedPolicy::none() }
-      let here_refused = match owner { Some(o) if policy.enforced().is_some() => connect_here_refused(w, db, o, ev); _ => "" }
       if !thread_route_try_enter(rkey, local_item) {
         return ConnectInboundRoute::Handled
       }
@@ -500,7 +496,7 @@ fn maybe_forward_connect_inbound(
         // (a connect that binds no runtime runs Claude Code, as its chats are made: model_tiers.pion `inbound_run`)
         runtime: if ev.explicit_runtime != "" { ev.explicit_runtime } else if entry.bind_runtime != "" { entry.bind_runtime } else { "claude" },
         model: if ev.explicit_model != "" { ev.explicit_model } else { field(entry.bind_json, "model") },
-        here_refused,
+        here_refused: "",
       }))
       if route is ForwardFailed {
         let _ = thread_route_finish(rkey)
@@ -554,7 +550,7 @@ fn dispatch_connect_inbound_with_cb(
       None
     }
   }
-  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=ev.quoted, owner=Some(owner)) {
+  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=ev.quoted) {
     Handled => false
     ForwardFailed => {
       match cb { Some(f) => f(w, false); None => () }
@@ -664,7 +660,7 @@ fn finish_connect_inbound_with_quoted(
   } else {
     None
   }
-  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done, quoted=parent_id, quoted_text=quoted_text, quoted_files_json=quoted_files_json, owner_box=Some(owner.box), groups=Some(owner.group_bridge), owner=Some(owner)) {
+  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done, quoted=parent_id, quoted_text=quoted_text, quoted_files_json=quoted_files_json, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
     Handled => false
     ForwardFailed => {
       if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, false) }
@@ -743,7 +739,8 @@ fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundI
 
 /// Core settlement state machine shared by `settle_connect_route_in_actor` and unit tests:
 /// persists or clears `connect_threads`, fails closed without replaying locally if the pin write fails,
-/// otherwise delivers the settled local item and replays queued same-thread events in FIFO order.
+/// otherwise delivers the settled local item and replays queued same-thread events in FIFO order, unless the item
+/// is routed again (a chat the scheduling policy placed here that this station then has no account for).
 fn settle_connect_route_core(
   db : sql_db::Db,
   route_key : String,
@@ -753,7 +750,8 @@ fn settle_connect_route_core(
   pin_st : String,
   drop_old : Bool,
   on_err : (String) -> Unit,
-  on_local : (PendingInboundItem) -> Unit,
+  // (true: the item is being routed again, so the thread's turn is not over and what waits behind it keeps waiting)
+  on_local : (PendingInboundItem) -> Bool,
   on_replay : (PendingInboundItem) -> Unit,
   on_fail : (PendingInboundItem) -> Unit,
 ) -> Unit {
@@ -785,7 +783,7 @@ fn settle_connect_route_core(
     }
   }
   match take_settled_local_item(route_key) {
-    Some(item) => on_local(item)
+    Some(item) => if on_local(item) { return }
     None => ()
   }
   let queued = thread_route_finish(route_key)
@@ -817,6 +815,8 @@ fn settle_connect_route_in_actor(
   let notify_delivered = fn() -> Unit {
     match on_delivered { Some(f) => f(w); None => () }
   }
+  // (the job that placed the chat here by the scheduling policy, where one did: connect_peer_sched.pion)
+  let placed = take_settled_local_job(route_key)
   settle_connect_route_core(
     db,
     route_key,
@@ -826,12 +826,20 @@ fn settle_connect_route_in_actor(
     pin_st,
     drop_old,
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
-    fn(item : PendingInboundItem) -> Unit {
+    fn(item : PendingInboundItem) -> Bool {
       match item {
         PendingInboundItem::Direct(ev, cb) => {
           let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
           let card_ts = ev.message_ts
-          let delivered = handle_connect_inbound(Some(w), db, owner, ev)
+          let refused : Array[String] = []
+          let delivered = handle_connect_inbound(Some(w), db, owner, ev, refusal=Some(refused))
+          if refused.length() > 0 {
+            if connect_placed_again(connect_pool, waits, placed, refused[0]) {
+              io_eprintln(w, "connect.event: this station, where the scheduling policy placed connect " + ev.connect_id + "'s fresh chat, has no account for it; asking the policy again: " + refused[0])
+              return true
+            }
+            connect_refused_told(owner, home_workspace(w, data), ev, refused[0])
+          }
           match cb {
             Some(f) => f(w, delivered)
             None => if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, delivered) }
@@ -845,7 +853,11 @@ fn settle_connect_route_in_actor(
           match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner))) {
             Ok(true) => notify_delivered()
             Ok(false) => ()
-            Err(e) => { io_eprintln(w, e); group_refused_told(owner, home_workspace(w, data), gl, e) }
+            Err(e) => {
+              if e.starts_with(CONNECT_REFUSED) && connect_placed_again(connect_pool, waits, placed, e) { return true }
+              io_eprintln(w, e)
+              group_refused_told(owner, home_workspace(w, data), gl, e)
+            }
           }
         }
         PendingInboundItem::GroupEdit(ge) => {
@@ -861,6 +873,7 @@ fn settle_connect_route_in_actor(
           }
         }
       }
+      false
     },
     fn(item : PendingInboundItem) -> Unit {
       match item {

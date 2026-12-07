@@ -230,7 +230,7 @@ test "explain and simulate: the policy given, kept or the default, over the worl
     sched_j("{\"id\":\"node-b\",\"unanswered\":\"peer transport busy\"}"),
     sched_j("{\"id\":\"sandbox:colab\"}"),
   ]
-  let cfg = sched_j("{\"profiles\":[{\"id\":\"pool-claude-a\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"taints\":[{\"key\":\"k\",\"effect\":\"PreferNoSchedule\"}]},{\"id\":\"off\",\"runtime\":\"codex\",\"enabled\":false},{\"id\":\"lent\",\"runtime\":\"codex\",\"access\":{\"kind\":\"api_key\"},\"priority\":2,\"share\":{\"borrowed\":true,\"host\":\"edge-east-1\",\"workspaces\":[\"w1\"]}}]}")
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"pool-claude-a\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"taints\":[{\"key\":\"k\",\"effect\":\"PreferNoSchedule\"}]},{\"id\":\"off\",\"runtime\":\"codex\",\"enabled\":false},{\"id\":\"lent\",\"runtime\":\"codex\",\"access\":{\"kind\":\"api_key\"},\"priority\":2,\"egressGroup\":\"\",\"share\":{\"borrowed\":true,\"host\":\"edge-east-1\",\"workspaces\":[\"w1\"]}},{\"id\":\"lent-before\",\"runtime\":\"codex\",\"access\":{\"kind\":\"api_key\"},\"share\":{\"borrowed\":true,\"host\":\"edge-east-1\",\"workspaces\":[\"w1\"]}}]}")
   let live = sched_world_of(dir_rows, cfg, "node-a", "w1", Some("w1"))
   let targets = values(prop(live, "targets"))
   sched_must(targets.length() == 3, "sandboxes left out: " + base_codec::json_stringify(live))
@@ -238,8 +238,9 @@ test "explain and simulate: the policy given, kept or the default, over the worl
   sched_must(base_codec::json_stringify(prop(targets[1], "taints")) == "[{\"key\":\"egress\",\"value\":\"edge-only\",\"effect\":\"NoSchedule\"}]" && field(targets[1], "egressGroup") == "egress-east", "a peer's taints and egress group")
   sched_must(field(targets[2], "wakeState") == "offline", "one that did not answer is offline")
   let accounts = values(prop(live, "accounts"))
-  // (this station's accounts in full, the copy lent to it saying so; a station that says no account summary, one from
-  // before, is taken to have one account of its own, never one of this station's)
+  // (this station's accounts in full, the copy lent to it saying so, the copy whose lender said nothing of its egress
+  // group left out; a station that says no account summary, one from before, is taken to have one account of its own,
+  // never one of this station's)
   sched_must(accounts.length() == 4 && field(accounts[0], "billing") == "prepaid" && field(accounts[0], "hostStationId") == "node-a" && field(accounts[1], "hostStationId") == "edge-east-1" && field(accounts[1], "billing") == "metered" && prop(accounts[1], "borrowedCopy") is Bool(true) && base_codec::json_get(accounts[0], "borrowedCopy").is_none(), "accounts: " + base_codec::json_stringify(base_codec::json_arr(accounts)))
   sched_must(field(accounts[2], "id") == "legacy:edge-east-1" && field(accounts[2], "hostStationId") == "edge-east-1" && field(accounts[2], "shareScope") == "host" && field(accounts[3], "id") == "legacy:node-b", "the stations from before: " + base_codec::json_stringify(base_codec::json_arr(accounts)))
   let over_live = sched_of(sched_answer(false, policy, live, body, now))

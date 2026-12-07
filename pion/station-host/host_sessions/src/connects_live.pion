@@ -488,7 +488,9 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
 }
 
 // (a session it makes for a connect's automatic run held for its tier, asked of the message: model_tiers.pion)
-fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "") -> Bool {
+// (`refusal`: where given, why a new chat was not begun here for the scheduling policy is handed back to the caller,
+// which has it placed again, in place of telling its thread: connect_peer_sched.pion)
+fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "", refusal : Option[Array[String]] = None) -> Bool {
   let data = owner.data
   let ack = ev.ack
   let cfg = match w {
@@ -514,7 +516,10 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   // (where the workspace's scheduling policy is in force a new chat's account is its pick, and a chat it lets no
   // account run is not begun here: connect_account_sched.pion)
-  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, base_codec::json_null(), auto) }, now, bound=connect_local_bound(cfg, ev, auto))
+  // (its usual run read of the connect's own bind, so one that binds a model alone keeps it: as a chat handed to
+  // another station reads the bind its station sends)
+  let bind = if auto.is_some() { base_codec::json_null() } else { local_connect_bind(cfg, ev.connect_id).unwrap_or(base_codec::json_null()) }
+  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto) }, now, bound=connect_local_bound(cfg, ev, auto))
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
@@ -534,7 +539,10 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     Err(e) => {
       match ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       match w { Some(world) => io_eprintln(world, "connect inbound error: " + e); None => () }
-      connect_refused_told(owner, home, ev, e)
+      match refusal {
+        Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
+        _ => connect_refused_told(owner, home, ev, e)
+      }
       false
     }
   }

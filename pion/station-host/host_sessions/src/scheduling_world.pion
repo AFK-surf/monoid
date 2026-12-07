@@ -47,12 +47,6 @@ fn sched_share_scope(p : base_codec::Json, here : String, auto : Array[String]) 
   match allow { Arr(_) => base_codec::json_obj([("stations",allow)]); _ => base_codec::json_str("all") }
 }
 
-// The egress group said for a copy whose lender said nothing of its account's (a station from before: one that knows
-// of egress groups says "" where the account has none, host_upkeep `share_lent`): no station's, so the copy is kept
-// off every station while a policy judges it, this one too whether or not it has an egress group of its own (its
-// account may be bound to one nobody told this station of).
-let EGRESS_UNSAID : String = "(unsaid by its host)"
-
 // This station's egress group as config.json's `scheduling` says it ("": none).
 fn station_egress_of(cfg : base_codec::Json) -> String { field(station_scheduling_of(cfg),"egressGroup") }
 
@@ -82,11 +76,9 @@ fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String
   ]
   match prop(p,"models") { Arr(_) => fields.push(("models",prop(p,"models"))); _ => () }
   match prop(p,"priority") { Num(_,_) => fields.push(("priority",prop(p,"priority"))); _ => () }
-  match prop(p,"egressGroup") {
-    // ("": its host said it has none)
-    Str(g) => if g != "" { fields.push(("egressGroup",base_codec::json_str(g))) }
-    _ => if borrowed { fields.push(("egressGroup",base_codec::json_str(EGRESS_UNSAID))) }
-  }
+  // ("": a copy's host said its account has none. A copy whose host said nothing is no account for a policy at all:
+  // account_summary.pion `is_unsaid_borrowed`, left out by whoever lists the accounts)
+  match prop(p,"egressGroup") { Str(g) if g != "" => fields.push(("egressGroup",base_codec::json_str(g))); _ => () }
   match prop(p,"taints") { Arr(_) => fields.push(("taints",prop(p,"taints"))); _ => () }
   match prop(p,"labels") { Obj(_) => fields.push(("labels",prop(p,"labels"))); _ => () }
   fields.push(("shareScope",sched_share_scope(p,here,auto)))
@@ -113,6 +105,7 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
   match usable {
     Some(given) => {
       for a in given {
+        if is_unsaid_borrowed(a.entry) { continue }
         let fields = sched_account_fields(a.entry,here,auto)
         base_codec::json_obj_set(fields,"runtime",base_codec::json_str(a.runtime))
         // (the models it runs, none it has turned off: what the summary says of it)
@@ -125,7 +118,7 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
     }
     None => {
       for p in values(prop(cfg,"profiles")) {
-        if field(p,"id") == "" || prop(p,"enabled") is Bool(false) || !profile_serves_ws(p,Some(ws),home) { continue }
+        if field(p,"id") == "" || prop(p,"enabled") is Bool(false) || !profile_serves_ws(p,Some(ws),home) || is_unsaid_borrowed(p) { continue }
         accounts.push(sched_account(p,here,auto))
       }
     }

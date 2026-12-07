@@ -4,6 +4,8 @@
 
 import "base_codec"
 import "host_connects"
+import "host_mesh"
+import "host_runtime"
 import "sql_db"
 import "station_sys"
 
@@ -242,5 +244,146 @@ test "the policy read for a judgment is the one last kept, and a store made by a
   sched_must(sched_policy_ensure(db) is Ok(_) && sched_policy_ensure(db) is Ok(_), "the table made, once or again")
   sched_must(sched_route_policy(db, "w-node") is Ok(None) && sched_policy_read(db, "w-node") is Ok(p) && p.epoch == 0L, "no policy kept: as before")
   sched_must(sched_policy_merge(db, "w-node", SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[]}"), epoch: 1L }) is Ok((_, true)) && sched_route_policy(db, "w-node") is Ok(Some(_)), "and one can be kept")
+  db.close()
+}
+
+// A turn under way on `profile`, as the sessions actor keeps it.
+fn cas_turn(owner : TurnOwner, key : String, profile : String) -> Unit {
+  let input : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(1)
+  owner.active.set(key, Running::{
+    progress_post: false, pending: None, tried: [], profile: profile, prompt: "", steerable: false, input: match input { Ok(m) => m; Err(e) => panic(e) },
+    unread: false, held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: 0L, trigger_ts: "",
+  })
+}
+
+fn cas_capped(id : String, egress : String, more : String = "") -> String {
+  "{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1,\"egressGroup\":\"" + egress + "\"" + more + "}"
+}
+
+test "a station is full for a chat only where it would run it but for the sessions under way" {
+  let (db, dir, owner) = cas_station("full", cas_capped("acct-west", "egress-west") + "," + cas_capped("acct-east", "egress-east"))
+  cas_enforce(db, 2L)
+  let usual = InboundRun::{ runtime: "claude", profile: "acct-west", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
+  let why = fn(bound : Array[String]) -> String { match connect_account(None, db, owner, Some("w1"), usual, 1800000000000L, bound=bound) { Ok(run) => "on " + run.profile; Err(e) => e } }
+  sched_must(why([]) == "on acct-east", "a session free on the east's account: " + why([]))
+  // The east's one session is taken: the chat would run on it but for that. Full.
+  cas_turn(owner, "s-1", "acct-east")
+  sched_must(why([]).starts_with(CONNECT_FULL), "its account's session taken: full, " + why([]))
+  sched_must(why(["acct-east"]).starts_with(CONNECT_FULL), "bound to that account: full too")
+  // The west's account is full as well, and the chat is bound to it alone. Free of its sessions it still would not
+  // run there (another egress group), and the east's account is outside the binding: the station is unfit for the
+  // chat, not full, so a rule that spills over on capacity alone must not send it on as though a session were short.
+  cas_turn(owner, "s-2", "acct-west")
+  let unfit = why(["acct-west"])
+  sched_must(!unfit.contains(CONNECT_FULL) && unfit.starts_with(SCHED_REFUSED) && unfit.contains("EGRESS_MISMATCH"), "full and of another egress group: unfit, never full: " + unfit)
+  let policy = match sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"capacity\"]}]}").enforced() { Some(p) => p; None => panic("in force") }
+  let main = ("station-main", wire_described("{\"labels\":{\"role\":\"main\"}}", "normal", 0, summary=Some([wire_subscription("", 0)])))
+  let standby = ("station-standby", wire_described("{\"labels\":{\"role\":\"standby\"}}", "normal", 0, summary=Some([wire_subscription("", 0)])))
+  let ask = connect_placement_request("connect-team", "connect-team/chan-1/700.1", "chan-1", "claude", "")
+  let placed = fn(left : Array[(String, base_codec::Json)]) -> String {
+    let rows : Array[base_codec::Json] = []
+    for t in left { rows.push(connect_row(t.0, t.1, "station-main", 0)) }
+    wire_place(policy, rows, ask)
+  }
+  sched_must(placed(connect_left_without([main, standby], "w1", "station-main", CONNECT_REFUSED + unfit, true)).starts_with("refused: "), "unfit: a rule that spills over on capacity alone refuses, " + placed(connect_left_without([main, standby], "w1", "station-main", CONNECT_REFUSED + unfit, true)))
+  sched_must(placed(connect_left_without([main, standby], "w1", "station-main", CONNECT_REFUSED + why([]), true)) == "station-standby", "full: it spills over")
+  // Handed here as another station's chat, the answers are these same words.
+  sched_must(cas_handed(db, dir, owner, "700.2") is Err(e) && e.starts_with(CONNECT_REFUSED + CONNECT_FULL), "handed here while full: answered full")
+  sched_must(cas_handed(db, dir, owner, "700.3", bind="{\"runtime\":\"claude\",\"profile\":\"acct-west\"}") is Err(e) && !e.contains(CONNECT_FULL), "handed here bound to the unfit account: not answered full")
+  // The east's turn ends: a session is free again.
+  let _ = owner.active.remove("s-1")
+  sched_must(why([]) == "on acct-east", "a session free again")
+  db.close()
+
+  // A profile turned off while its turn is still under way fills its account for the other profile of it.
+  let (db2, _, owner2) = cas_station("full-turned-off", cas_capped("acct-a", "egress-east", more=",\"enabled\":false") + "," + cas_capped("acct-a-again", "egress-east"))
+  for id in ["acct-a", "acct-a-again"] {
+    sched_must(db2.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,'{\"state\":\"ok\",\"account\":\"lin@example.com\"}',1)", [base_codec::json_str(id)]) is Ok(_), "a check kept")
+  }
+  cas_enforce(db2, 2L)
+  let again = InboundRun::{ ..usual, profile: "acct-a-again" }
+  sched_must(connect_account(None, db2, owner2, Some("w1"), again, 1800000000000L) is Ok(run) && run.profile == "acct-a-again", "its account free: begun")
+  cas_turn(owner2, "s-off", "acct-a")
+  sched_must(connect_account(None, db2, owner2, Some("w1"), again, 1800000000000L) is Err(e) && e.starts_with(CONNECT_FULL), "the turned-off profile's turn fills the account: full")
+  db2.close()
+}
+
+test "a chat of this station's own connect keeps the model its connect binds, and a group connect's chat the accounts" {
+  let connects = ",\"connects\":[{\"id\":\"connect-team\",\"kind\":\"slack\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"model\":\"model-y\"}},{\"id\":\"group-two\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"acct-west\",\"acct-east-2\"]}},{\"id\":\"group-one\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"profile\":\"acct-east\"}},{\"id\":\"group-west\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"profile\":\"acct-west\"}}]"
+  let profiles = CAS_WEST_FIRST + ",{\"id\":\"acct-east-2\",\"runtime\":\"claude\",\"home\":\"homes/acct-east-2\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"}"
+  let db = sched_db()
+  let dir = sched_scratch("connect-account-own")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  let cfg = sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"},\"profiles\":[" + profiles + "]" + connects + "}")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  let owner = wt_test_owner(dir)
+  cas_enforce(db, 2L)
+  // A mention of the station's own connect, which binds a model and no account: the chat is made on the account the
+  // policy picks, with the connect's model (as one handed to another station keeps the bind its station sends).
+  sched_must(handle_connect_inbound(None, db, owner, cas_event("800.1")), "taken")
+  sched_must(cas_runs(db) == ["acct-east model-y  0"], "the policy's account, the connect's model: " + cas_runs(db).join(" | "))
+  // A group connect that binds two accounts: its chat is on the one the policy admits, and is kept with both and
+  // not pinned, so a later change of account stays among them.
+  let two = match group_account(None, db, owner, cfg, "group-two", Some("w1"), "claude", "acct-west", None, 1800000000000L) { Ok(run) => run; Err(e) => panic(e) }
+  sched_must(two.profile == "acct-east-2" && listed_of(two.profiles) == ["acct-west", "acct-east-2"] && !two.pinned, "among the two it binds: " + two.profile)
+  // One that binds one account: on it, kept to it, pinned. One bound to an account the policy refuses: refused.
+  let one = match group_account(None, db, owner, cfg, "group-one", Some("w1"), "claude", "acct-east", None, 1800000000000L) { Ok(run) => run; Err(e) => panic(e) }
+  sched_must(one.profile == "acct-east" && listed_of(one.profiles) == ["acct-east"] && one.pinned, "the one it binds")
+  sched_must(group_account(None, db, owner, cfg, "group-west", Some("w1"), "claude", "acct-west", None, 1800000000000L) is Err(e) && e.starts_with(SCHED_REFUSED), "bound to an account the policy refuses: refused, not moved")
+  // As the session is kept (group_live.pion): the accounts it keeps to and the pin are in its row.
+  let made = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    group_session_made(t, "group-two:s-1", "group-two", "thread", "space-1", "member-1", two, dir + "/s-1", "token-1", 1800000000001L, base_codec::json_str("w1"))?
+    group_session_made(t, "group-one:s-2", "group-one", "thread", "space-1", "member-1", one, dir + "/s-2", "token-2", 1800000000002L, base_codec::json_str("w1"))
+  })
+  sched_must(made is Ok(_), "kept")
+  sched_must(cas_runs(db) == ["acct-east model-y  0", "acct-east-2  [\"acct-west\",\"acct-east-2\"] 0", "acct-east  [\"acct-east\"] 1"], "the rows: " + cas_runs(db).join(" | "))
+  // With no policy in force a group chat is kept as before: no accounts, not pinned.
+  let plain = InboundRun::{ runtime: "claude", profile: "acct-west", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { group_session_made(t, "group-two:s-3", "group-two", "thread", "space-1", "member-1", plain, dir + "/s-3", "token-3", 1800000000003L, base_codec::json_str("w1")) }) is Ok(_), "kept")
+  sched_must(cas_runs(db)[3] == "acct-west   0", "as before: " + cas_runs(db)[3])
+  db.close()
+}
+
+test "a chat placed here that this station has no account for is placed again once, its thread's turn held meanwhile" {
+  let db = sched_db()
+  let ev = cas_event("900.1")
+  let rkey = thread_route_key(ev.connect_id, ev.channel, ev.thread_ts)
+  let _ = thread_route_finish(rkey)
+  let box : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let job = PeerConnectRouteJob::{
+    plane: host_mesh::PlaneInbox::new(), stop: host_runtime::CancelToken::new(), box: match box { Ok(b) => b; Err(e) => panic(e) }, data: "/data", home_ws: "w1",
+    here: "station-main", ws: "w1", connect_id: ev.connect_id, kind: "slack", existing_target: "station-gone", is_message: true, is_mention: true, auto_mode: true,
+    raw_allow: [], route_key: rkey, request: base_codec::json_null(), local_item: PendingInboundItem::Direct(ev, None), ev: ev, on_done: None, groups: None,
+    policy: SchedPolicy::none(), runtime: "claude", model: "", here_refused: "",
+  }
+  // The policy placed the thread's chat here: its job is kept with the item, and the thread's turn is held.
+  sched_must(thread_route_try_enter(rkey, PendingInboundItem::Direct(ev, None)), "the thread's turn taken")
+  sched_must(!thread_route_try_enter(rkey, PendingInboundItem::Direct(cas_event("900.1"), None)), "a later message of the thread waits behind it")
+  SETTLED_LOCAL_JOBS.with_lock(fn(m : Map[String, PeerConnectRouteJob]) -> Unit { m.set(rkey, job) })
+  SETTLED_LOCAL_ITEMS.with_lock(fn(m : Map[String, PendingInboundItem]) -> Unit { m.set(rkey, PendingInboundItem::Direct(ev, None)) })
+  let placed = take_settled_local_job(rkey)
+  sched_must(placed is Some(_) && take_settled_local_job(rkey) is None, "the job taken once")
+  // The station finds no account for it: the job is run again (a pool takes it), and the settlement leaves the
+  // thread's turn held and replays nothing of what waits behind it.
+  let pool = WaitPool::new(1, 4)
+  let why = CONNECT_REFUSED + CONNECT_FULL + " (no profile to run on)"
+  let mut replayed = 0
+  settle_connect_route_core(db, rkey, "", "", "", "", false,
+    fn(e : String) -> Unit { panic("unexpected settle error: " + e) },
+    fn(_item : PendingInboundItem) -> Bool { connect_placed_again(pool, pool, placed, why) },
+    fn(_item : PendingInboundItem) -> Unit { replayed = replayed + 1 },
+    fn(_item : PendingInboundItem) -> Unit { panic("nothing fails") })
+  sched_must(thread_route_is_active(rkey) && replayed == 0, "placed again: the thread's turn is still held, nothing replayed")
+  // The job run again carries why, and is not handed this station's chat a second time: asked once more, nothing is
+  // placed again and the thread is told.
+  let again = match placed { Some(j) => PeerConnectRouteJob::{ ..j, existing_target: "", here_refused: why }; None => panic("kept") }
+  sched_must(!connect_placed_again(pool, pool, Some(again), why) && !connect_placed_again(pool, pool, None, why), "once only, and only where the policy placed it")
+  // Its second run settles (handed to another station, or refused): the turn ends and what waited is replayed.
+  settle_connect_route_core(db, rkey, "", "", "", "", false,
+    fn(e : String) -> Unit { panic("unexpected settle error: " + e) },
+    fn(_item : PendingInboundItem) -> Bool { panic("no item is settled here the second time") },
+    fn(_item : PendingInboundItem) -> Unit { replayed = replayed + 1 },
+    fn(_item : PendingInboundItem) -> Unit { panic("nothing fails") })
+  sched_must(!thread_route_is_active(rkey) && replayed == 1, "settled: the turn ended, the waiting message replayed")
   db.close()
 }

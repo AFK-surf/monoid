@@ -7,13 +7,11 @@ import "sql_db"
 // whichever station its message came through (its own connect's, or another station's `connect.event` handed here by
 // connect_peer_sched.pion): failover.pion `select_profile`'s among the accounts the chat keeps to, so the policy's own
 // pick (account_route_sched.pion), never the first account of its runtime, and never one outside those its connect
-// binds (`bind.profiles`, else its one `bind.profile`). An account whose sessions fill it as the station counts them
-// for its summary (account_summary.pion: over every profile of the account here, and the stations that share it) is
-// passed over, so the pick and what the station tells the others agree. Where that gives none (the policy lets none
-// run it, or none it admits can take a session now) the chat is not made here and its station is told why
-// (`connect.event`'s answer: the station that placed it asks the policy again, with this one full where it said so
-// and left out otherwise; its own connect's thread is told), never made on an account nobody picked. With no policy
-// in force nothing is read and the run is as it was.
+// binds (`bind.profiles`, else its one `bind.profile`). Where that gives none the chat is not made here, never made
+// on an account nobody picked, and whoever placed it is told why: a pick that fails for sessions alone (it gives an
+// account once every account's sessions are taken as none) says the station is full, any other says it as it is.
+// The station that placed it (this one too, for a chat of its own connect: connect_peer_sched.pion) then asks the
+// policy again, with this one full or left out. With no policy in force nothing is read and the run is as it was.
 
 // What a pick refused by the policy says first (account_route_sched.pion `sched_pick_account`).
 let SCHED_REFUSED : String = "the workspace's scheduling policy lets no account"
@@ -22,8 +20,9 @@ let SCHED_REFUSED : String = "the workspace's scheduling policy lets no account"
 // `may_have_taken_connect_error` reads as a chat never begun here.
 let CONNECT_REFUSED : String = "connect.event refused: "
 
-// What a refusal says where an account that could run the chat has no session free: the station is full for it, not
-// unfit (connect_peer_sched.pion keeps it in the placement as full, so a rule's spillover on capacity reads it).
+// What a refusal says where the chat would be picked an account but for the sessions under way: the station is full
+// for it, not unfit (connect_peer_sched.pion keeps it in the placement as full, so a rule's spillover on capacity
+// reads it; an account full and of another egress group, or outside the chat's binding, does not make it so).
 let CONNECT_FULL : String = "no account that may run it has a session free"
 
 // The accounts a connect binds its chats to, for a message that names no runtime or model of its own (one that does
@@ -32,23 +31,6 @@ fn connect_bound(ev : host_connects::ConnectInboundEvent, bind : base_codec::Jso
   if ev.explicit_runtime != "" || ev.explicit_model != "" { return [] }
   let said = bound_of(bind)
   if said.length() > 0 { said } else if ev.bind_profile != "" { [ev.bind_profile] } else { [] }
-}
-
-// Those of `usable` (a workspace's usable accounts, account_summary.pion) of `runtime` among `among` (none: any)
-// whose sessions fill them: accounts that could run a session now but for their cap.
-fn connect_full_of(usable : Array[UsableAccount], runtime : String, among : Array[String]) -> Array[String] {
-  let full : Array[String] = []
-  for a in usable {
-    let id = field(a.entry, "id")
-    if a.runtime != runtime || (among.length() > 0 && !among.contains(id)) { continue }
-    match a.cap { Some(cap) if cap > 0 && a.active >= cap => full.push(id); _ => () }
-  }
-  full
-}
-
-fn connect_full_accounts(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : String, runtime : String, among : Array[String], now_ms : Int64) -> Array[String] {
-  let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return [] }
-  connect_full_of(usable_accounts(db, owner, cfg, failover_home_ws(w, owner.data), ws, active_by_account(owner), now_ms), runtime, among)
 }
 
 fn listed_of(profiles : base_codec::Json) -> Array[String] {
@@ -66,10 +48,13 @@ fn connect_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : O
   let listed = listed_of(run.profiles)
   let kept = if listed.length() == 0 && bound.length() > 0 { InboundRun::{ ..run, profiles: cmft_profiles_json(Some(bound)), pinned: bound.length() == 1 } } else { run }
   let among = if listed.length() > 0 { listed } else { bound }
-  let full = connect_full_accounts(w, db, owner, of, kept.runtime, among, now_ms)
-  match select_profile_at(w, db, owner, kept.runtime, kept.model, ws, among, full, false, now_ms) {
-    Ok(p) => Ok(InboundRun::{ ..kept, profile: p.id })
-    Err(e) => Err(if full.length() > 0 { CONNECT_FULL + " (" + e + ")" } else { e })
+  let why = match select_profile_at(w, db, owner, kept.runtime, kept.model, ws, among, [], false, now_ms) {
+    Ok(p) => return Ok(InboundRun::{ ..kept, profile: p.id })
+    Err(e) => e
+  }
+  match select_profile_at(w, db, owner, kept.runtime, kept.model, ws, among, [], false, now_ms, uncapped=true) {
+    Ok(_) => Err(CONNECT_FULL + " (" + why + ")")
+    Err(unfit) => Err(unfit)
   }
 }
 
@@ -118,12 +103,17 @@ fn connect_refused_told(owner : TurnOwner, home : Option[String], ev : host_conn
   match owner.cmft.pool { Some(pool) => { let _ = pool.submit(Job::ConnectRefused(job)) }; None => () }
 }
 
-// `connect_account` as a group connect's chat is made (group_live.pion): of its workspace, the runtime, account and
-// model it would run on with no policy, and the account its connect binds ("": none), which it is kept to.
-fn connect_account_of(w : World, db : sql_db::Db, owner : TurnOwner) -> (Option[String], String, String, Option[String], String) -> Result[(String, String, Option[String]), String] {
-  fn(ws : Option[String], runtime : String, profile : String, model : Option[String], bound : String) -> Result[(String, String, Option[String]), String] {
-    let run = InboundRun::{ runtime, profile, profiles: base_codec::json_null(), pinned: false, model, effort: base_codec::json_null() }
-    match connect_account(Some(w), db, owner, ws, run, clock_now_ms(w), bound=if bound == "" { [] } else { [bound] }) { Ok(r) => Ok((r.runtime, r.profile, r.model)); Err(e) => Err(e) }
+// `connect_account` as a group connect's chat is made (group_live.pion): of its connect (`cfg`: config.json), its
+// workspace and the runtime, account and model it would run on with no policy; kept to the accounts its connect
+// binds, which the chat is then made with (its `profiles`, pinned where one).
+fn group_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, connect_id : String, ws : Option[String], runtime : String, profile : String, model : Option[String], now_ms : Int64) -> Result[InboundRun, String] {
+  let run = InboundRun::{ runtime, profile, profiles: base_codec::json_null(), pinned: false, model, effort: base_codec::json_null() }
+  connect_account(w, db, owner, ws, run, now_ms, bound=bound_of(local_connect_bind(cfg, connect_id).unwrap_or(base_codec::json_null())))
+}
+
+fn connect_account_of(w : World, db : sql_db::Db, owner : TurnOwner) -> (String, Option[String], String, String, Option[String]) -> Result[InboundRun, String] {
+  fn(connect_id : String, ws : Option[String], runtime : String, profile : String, model : Option[String]) -> Result[InboundRun, String] {
+    group_account(Some(w), db, owner, disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_null()), connect_id, ws, runtime, profile, model, clock_now_ms(w))
   }
 }
 
@@ -137,23 +127,6 @@ fn group_refused_told(owner : TurnOwner, home : Option[String], gl : GroupLocalI
     channel, thread_ts, groups: Some(owner.group_bridge),
   }
   match owner.cmft.pool { Some(pool) => { let _ = pool.submit(Job::ConnectRefused(job)) }; None => () }
-}
-
-// Why a new chat of `ev` would be refused on this station now ("": it would not, or no policy is in force), asked
-// before its station is chosen so the policy places it without this one (connect_peer_sched.pion).
-fn connect_here_refused(w : World, db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent) -> String {
-  let home = home_workspace(w, owner.data)
-  let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
-  let now = clock_now_ms(w)
-  if ev.kind == "group" {
-    let (runtime, profile, model) = resolve_connect_profile(owner.data, ev.bind_runtime, ev.bind_profile)
-    let run = InboundRun::{ runtime, profile, profiles: base_codec::json_null(), pinned: false, model, effort: base_codec::json_null() }
-    return match connect_account(Some(w), db, owner, ws, run, now, bound=connect_bound(ev, base_codec::json_null())) { Ok(_) => ""; Err(e) => e }
-  }
-  let cfg = disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_null())
-  let auto = resolve_inbound_auto(cfg, ev)
-  let picked = match sched_route_policy(db, ws.unwrap_or("")) { Ok(None) => return ""; _ => connect_picked(Some(w), db, owner, cfg, ws, home, ev, auto) }
-  connect_run(Some(w), db, owner, ws, picked, fn() -> InboundRun { inbound_run(owner.data, ev, base_codec::json_null(), auto) }, now, bound=connect_local_bound(cfg, ev, auto)).1
 }
 
 // `connect_bound` for a message of this station's own connect: an automatic run keeps to its tier's accounts, not the

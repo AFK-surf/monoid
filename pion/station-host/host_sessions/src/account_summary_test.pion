@@ -21,7 +21,25 @@ fn summary_in(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home :
 // The same over a share's slots as given (`<share id>` to `<sessions elsewhere>:<host's cap>`).
 fn summary_shared(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : String, active : Map[String, Int], view : Map[String, String]) -> base_codec::Json {
   let policies = match sched_said_account_policies(db, ws) { Ok(p) => p; Err(e) => panic(e) }
-  account_summary_of(summary_accounts(usable_in(usable_facts(db, owner, cfg, active, view, 1800000000000L), cfg, owner.data, Some("w1"), ws), policies, "station-a", station_egress_of(cfg), 1800000000000L))
+  account_summary_of(summary_accounts(usable_in(usable_profiles(db, owner, cfg, active, view, 1800000000000L), cfg, owner.data, Some("w1"), ws), policies, "station-a", station_egress_of(cfg), 1800000000000L))
+}
+
+// The pick among the profiles `ids` of `cfg` for workspace w1 (failover.pion `pick_among`), with the turns under way
+// and the share's slots as given: what `select_profile` comes to once its candidates are found.
+fn summary_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ids : Array[String], active : Map[String, Int], view : Map[String, String], uncapped : Bool = false) -> Result[String, String] {
+  let candidates = wire_candidates(cfg, owner.data, ids)
+  let accounts : Map[String, String] = Map::new()
+  for p in candidates { accounts.set(p.id, resolve_account_key(db, p)) }
+  let caps = fn(id : String) -> Option[Int] { for p in candidates { if p.id == id { return p.max_concurrent_sessions } }; None }
+  let signals = station_drivers::PoolSignals::{ ..wire_signals(db, active), max_sessions_fn: caps }
+  match pick_among(db, owner.data, cfg, "w1", values(prop(cfg, "profiles")), candidates, "claude", None, false, signals, Map::new(), accounts, fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, view) }, uncapped=uncapped) {
+    Ok(p) => Ok(p.id)
+    Err(e) => Err(e)
+  }
+}
+
+fn summary_enforced(db : sql_db::Db, epoch : Int64) -> Unit {
+  sched_must(sched_policy_merge(db, "w1", SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[]}"), epoch: epoch }) is Ok((_, true)), "the policy in force kept")
 }
 
 fn summary_station(tag : String, cfg : base_codec::Json, joined : String = "") -> (sql_db::Db, TurnOwner) {
@@ -231,14 +249,20 @@ test "an account is billed as the pick reads it, and a lent copy is judged by wh
   sched_must(field(fields("{\"id\":\"p\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"example\",\"key\":\"sk-test\"}}"), "billing") == "metered", "a provider's key")
   sched_must(field(fields("{\"id\":\"e\",\"runtime\":\"claude\"}"), "billing") == "metered", "the environment's")
 
-  // A copy lent here keeps the egress group its host said; "" is its host saying it has none; a copy that says nothing
-  // (lent by a station from before) is of no station's group, on a station with an egress group or with none: its
-  // account may be bound to one nobody told this station of.
+  // A copy lent here keeps the egress group its host said; "" is its host saying it has none. A copy that says
+  // nothing (lent by a station from before) is told apart by that alone, with no word made up for its group: it is
+  // no account for a policy, left out by whoever lists the accounts.
   let copy = fn(more : String) -> String { "{\"id\":\"sh-1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}" + more + ",\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"station-b\"}}" }
   sched_must(field(fields(copy(",\"egressGroup\":\"egress-west\"")), "egressGroup") == "egress-west", "the group its host said")
-  sched_must(base_codec::json_get(fields(copy(",\"egressGroup\":\"\"")), "egressGroup").is_none(), "its host said none: bound to none")
-  sched_must(field(fields(copy("")), "egressGroup") == EGRESS_UNSAID, "nothing said: no station's, whatever this station's own")
-  sched_must(base_codec::json_get(fields("{\"id\":\"own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}"), "egressGroup").is_none(), "an account of this station's own that sets none is bound to none")
+  sched_must(base_codec::json_get(fields(copy(",\"egressGroup\":\"\"")), "egressGroup").is_none() && !is_unsaid_borrowed(sched_j(copy(",\"egressGroup\":\"\""))), "its host said none: bound to none, and said")
+  sched_must(is_unsaid_borrowed(sched_j(copy(""))) && base_codec::json_get(fields(copy("")), "egressGroup").is_none(), "nothing said: known as such, no group made up")
+  sched_must(!is_unsaid_borrowed(sched_j("{\"id\":\"own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")) && !is_unsaid_borrowed(sched_j(copy(",\"egressGroup\":\"egress-west\""))), "an account of this station's own, or a copy whose group was said, is not")
+  // The world a policy decides over holds no such copy, on a station with an egress group or with none.
+  for scheduling in ["{\"egressGroup\":\"egress-east\"}", "{}"] {
+    let cfg = sched_j("{\"scheduling\":" + scheduling + ",\"profiles\":[" + copy("").replace("\"share\":{", "\"home\":\"homes/sh-1\",\"share\":{\"workspaces\":[\"w1\"],") + "," + copy(",\"egressGroup\":\"\"").replace("sh-1", "sh-2").replace("\"share\":{", "\"home\":\"homes/sh-2\",\"share\":{\"workspaces\":[\"w1\"],") + "]}")
+    let world = values(prop(sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true}")], cfg, "station-a", "w1", Some("w1")), "accounts"))
+    sched_must(world.length() == 1 && field(world[0], "id") == "sh-2", "only the copy whose group was said: " + base_codec::json_stringify(base_codec::json_arr(world)))
+  }
   // A lent copy is among what a policy judges, whatever it sets.
   sched_must(sched_account_marked(sched_j(copy(""))) && !sched_account_marked(sched_j("{\"id\":\"own\",\"runtime\":\"claude\"}")), "a lent copy is judged by the policy")
   // The workspace's account policies name it by the id it has on its host, which its host said; its own id here (its
@@ -252,7 +276,7 @@ fn summary_copy(share : String, more : String) -> String {
   "{\"id\":\"" + share + "\",\"runtime\":\"claude\",\"home\":\"homes/" + share + "\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8" + more + ",\"share\":{\"id\":\"" + share + "\",\"borrowed\":true,\"host\":\"station-b\",\"workspaces\":[\"w1\"]}}"
 }
 
-test "a copy lent here that may not run here is no account of this station's in its summary" {
+test "a copy lent here that may not run here is no account of this station's in its summary, nor one its policy picks" {
   // This station egresses through the east. Five copies: one of the east, one whose host said it has no group, one
   // of the west, one whose host said nothing (a station from before), and one of the east its host's workspace says
   // is not to be borrowed (by the id it has on its host).
@@ -270,6 +294,9 @@ test "a copy lent here that may not run here is no account of this station's in 
   let plain = summary_in(db, owner, cfg, "w1", "w1", none)
   sched_must(base_codec::json_stringify(plain) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":2,\"maxConcurrent\":16,\"activeSessions\":0}]", "the copies that may run here alone: " + base_codec::json_stringify(plain))
   sched_must(!base_codec::json_stringify(plain).contains("unsaid") && !base_codec::json_stringify(plain).contains("egress-west"), "nothing of the others")
+  // A station with no egress group of its own leaves the unsaid copy out all the same.
+  let bare = sched_j("{\"profiles\":[" + summary_copy("sh-old", "") + "," + summary_copy("sh-open", ",\"egressGroup\":\"\"") + "]}")
+  sched_must(base_codec::json_stringify(account_summary_of(summary_accounts(usable_accounts(db, owner, bare, Some("w1"), "w1", none, 1800000000000L), [], "station-a", "", 1800000000000L))) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0}]", "an unsaid copy on a station with no egress group: left out too")
   // The workspace's policy says `acct-kept` is not to be borrowed, by its host's id: the copy here is that account,
   // and leaves the summary (said with a NoBorrow taint, the projection would take it for this station's own).
   let policy = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[],\"accountPolicies\":[{\"profileId\":\"acct-kept\",\"noBorrow\":true}]}"), epoch: 3L }
@@ -277,6 +304,14 @@ test "a copy lent here that may not run here is no account of this station's in 
   let kept = summary_in(db, owner, cfg, "w1", "w1", none)
   sched_must(base_codec::json_stringify(kept) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0}]", "the copy not to be borrowed is left out: " + base_codec::json_stringify(kept))
   sched_must(!base_codec::json_stringify(kept).contains("NoBorrow"), "no bucket of a copy that may not be borrowed")
+  // The pick agrees with the summary, copy by copy: the two it counts are picked, each of the three it leaves out is
+  // refused (the one from before as no candidate at all).
+  let view : Map[String, String] = Map::new()
+  sched_must(summary_pick(db, owner, cfg, ["sh-east"], none, view) == Ok("sh-east") && summary_pick(db, owner, cfg, ["sh-open"], none, view) == Ok("sh-open"), "the copies in the summary are picked")
+  for out in ["sh-west", "sh-old", "sh-kept"] {
+    sched_must(summary_pick(db, owner, cfg, [out], none, view) is Err(_), "a copy left out of the summary is not picked: " + out)
+  }
+  sched_must(summary_pick(db, owner, cfg, ["sh-old", "sh-west", "sh-kept", "sh-open"], none, view) == Ok("sh-open"), "among them all, one the summary counts")
   // A policy that names the copy's own id here (its share's) reaches nothing: the account is its host's.
   let wrong = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[],\"accountPolicies\":[{\"profileId\":\"sh-kept\",\"noBorrow\":true}]}"), epoch: 4L }
   sched_must(sched_policy_merge(db, "w1", wrong) is Ok((_, true)), "another policy kept")
@@ -292,26 +327,26 @@ test "a copy lent here that may not run here is no account of this station's in 
   db2.close()
 }
 
-test "an account's sessions are counted over the whole station, and those other stations run on it once" {
+fn summary_same_account(db : sql_db::Db, ids : Array[String]) -> Unit {
+  for id in ids {
+    sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,'{\"state\":\"ok\",\"account\":\"lin@example.com\"}',1)", [base_codec::json_str(id)]) is Ok(_), "a check kept")
+  }
+}
+
+test "an account's sessions are one count, over the whole station and once for those elsewhere: what the summary says is what the pick does" {
   // One subscription under two profiles: the first serves w1 alone, the second w2 alone.
   let split = sched_j("{\"profiles\":[" +
     "{\"id\":\"acct-w1\",\"runtime\":\"claude\",\"home\":\"homes/acct-w1\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"withheld\":[\"w2\"]}," +
     "{\"id\":\"acct-w2\",\"runtime\":\"claude\",\"home\":\"homes/acct-w2\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"withheld\":[\"w1\"]}" +
     "]}")
   let (db, owner) = summary_station("summary-across", split, joined=",\"joined\":[{\"workspace\":\"w2\"}]")
-  for id in ["acct-w1", "acct-w2"] {
-    sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,'{\"state\":\"ok\",\"account\":\"lin@example.com\"}',1)", [base_codec::json_str(id)]) is Ok(_), "a check kept")
-  }
+  summary_same_account(db, ["acct-w1", "acct-w2"])
   let active : Map[String, Int] = Map::new()
   active.set("acct-w1", 8)
   // w1's chats fill the subscription: w2, whose own profile of it runs nothing, has no session free either.
   let w2 = summary_in(db, owner, split, "w1", "w2", active)
   sched_must(base_codec::json_stringify(w2) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":8}]", "the other workspace's sessions fill the same account: " + base_codec::json_stringify(w2))
   sched_must(base_codec::json_stringify(summary_in(db, owner, split, "w1", "w1", active)) == base_codec::json_stringify(w2), "and w1 says the same of it")
-  // A new chat of w2 is not begun on it while a policy is in force: the pick passes the full account over
-  // (connect_account_sched.pion), and says the station is full for it.
-  sched_must(connect_full_of(usable_accounts(db, owner, split, Some("w1"), "w2", active, 1800000000000L), "claude", []) == ["acct-w2"], "full for w2 as the summary counts it")
-  sched_must(connect_full_of(usable_accounts(db, owner, split, Some("w1"), "w2", active, 1800000000000L), "codex", []).length() == 0 && connect_full_of(usable_accounts(db, owner, split, Some("w1"), "w2", active, 1800000000000L), "claude", ["acct-other"]).length() == 0, "of the runtime and the accounts asked alone")
   db.close()
 
   // One subscription shared under two shares, another station running 4 sessions on it: each share says the
@@ -321,46 +356,95 @@ test "an account's sessions are counted over the whole station, and those other 
     "{\"id\":\"acct-a-again\",\"runtime\":\"claude\",\"home\":\"homes/acct-a-again\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"share\":{\"id\":\"sh-a-again\"}}" +
     "]}")
   let (db2, owner2) = summary_station("summary-aliases", twice)
-  for id in ["acct-a", "acct-a-again"] {
-    sched_must(db2.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,'{\"state\":\"ok\",\"account\":\"lin@example.com\"}',1)", [base_codec::json_str(id)]) is Ok(_), "a check kept")
-  }
+  summary_same_account(db2, ["acct-a", "acct-a-again"])
+  summary_enforced(db2, 2L)
   let view : Map[String, String] = Map::new()
   view.set("sh-a", "4:0")
   view.set("sh-a-again", "4:0")
   let idle : Map[String, Int] = Map::new()
   let shared = summary_shared(db2, owner2, twice, "w1", idle, view)
   sched_must(base_codec::json_stringify(shared) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":4}]", "the sessions elsewhere counted once: " + base_codec::json_stringify(shared))
-  // With 3 turns here on one profile and 1 on the other: 4 here and 4 elsewhere, full.
+  // The pick with the policy in force holds the same 4 against the cap: it starts a session there. (Adding up what
+  // each share says would make it 8 of 8 and refuse a chat the summary says there is room for.)
+  sched_must(summary_pick(db2, owner2, twice, ["acct-a", "acct-a-again"], idle, view) is Ok(_), "4 of 8: the pick starts a session, as the summary says it may")
+  sched_must(sched_num(sched_j(base_codec::json_stringify(base_codec::json_int(account_loads(db2, twice, owner2.data, idle, view).get(account_of("claude", "lin@example.com")).unwrap_or(-1))))) == 4.0, "the one count: 4")
+  // With 3 turns here on one profile and 1 on the other: 4 here and 4 elsewhere, full, and the pick starts none.
   idle.set("acct-a", 3)
   idle.set("acct-a-again", 1)
   sched_must(base_codec::json_stringify(summary_shared(db2, owner2, twice, "w1", idle, view)).contains("\"maxConcurrent\":8,\"activeSessions\":8"), "here and elsewhere together: " + base_codec::json_stringify(summary_shared(db2, owner2, twice, "w1", idle, view)))
+  sched_must(summary_pick(db2, owner2, twice, ["acct-a", "acct-a-again"], idle, view) is Err(_), "8 of 8: the pick starts none")
+  sched_must(summary_pick(db2, owner2, twice, ["acct-a", "acct-a-again"], idle, view, uncapped=true) is Ok(_), "(for its sessions alone: free of them it would)")
   db2.close()
+
+  // A profile turned off while its 8 turns are still under way, another of the same subscription still on: the
+  // account is full, in the summary and for the pick.
+  let off = sched_j("{\"profiles\":[" +
+    "{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"enabled\":false}," +
+    "{\"id\":\"acct-a-again\",\"runtime\":\"claude\",\"home\":\"homes/acct-a-again\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}" +
+    "]}")
+  let (db3, owner3) = summary_station("summary-turned-off", off)
+  summary_same_account(db3, ["acct-a", "acct-a-again"])
+  summary_enforced(db3, 2L)
+  let still : Map[String, Int] = Map::new()
+  still.set("acct-a", 8)
+  let none : Map[String, String] = Map::new()
+  let said = summary_shared(db3, owner3, off, "w1", still, none)
+  sched_must(base_codec::json_stringify(said) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":8}]", "the turned-off profile's turns still fill the account: " + base_codec::json_stringify(said))
+  sched_must(summary_pick(db3, owner3, off, ["acct-a-again"], still, none) is Err(_) && summary_pick(db3, owner3, off, ["acct-a-again"], still, none, uncapped=true) == Ok("acct-a-again"), "and the pick starts none on the other profile, for sessions alone")
+  // With no policy in force the pick is as it ever was (it counts the candidates' own turns): nothing changes.
+  let (db4, owner4) = summary_station("summary-no-policy", off)
+  summary_same_account(db4, ["acct-a", "acct-a-again"])
+  sched_must(summary_pick(db4, owner4, off, ["acct-a-again"], still, none) == Ok("acct-a-again"), "no policy: as before")
+  db3.close()
+  db4.close()
 }
 
-test "an account's models are those its profiles run, none they turned off, the same whatever the profiles' order" {
-  let one = fn(id : String, more : String) -> String { "{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8" + more + "}" }
+test "profiles of one account that differ are each said, with the account's sessions, the same whatever their order" {
+  let one = fn(id : String, more : String) -> String { "{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"}" + more + "}" }
   let both = fn(first : String, second : String) -> base_codec::Json { sched_j("{\"profiles\":[" + first + "," + second + "]}") }
-  let a = one("acct-a", ",\"models\":[\"model-b\",\"model-a\",\"model-off\"],\"disabledModels\":[\"model-off\"]")
-  let again = one("acct-a-again", ",\"models\":[\"model-c\",\"model-a\"]")
-  let said = fn(tag : String, cfg : base_codec::Json) -> String {
+  let said = fn(tag : String, cfg : base_codec::Json, turns : Int) -> String {
     let (db, owner) = summary_station(tag, cfg)
-    for id in ["acct-a", "acct-a-again"] {
-      sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,'{\"state\":\"ok\",\"account\":\"lin@example.com\"}',1)", [base_codec::json_str(id)]) is Ok(_), "a check kept")
-    }
-    let text = base_codec::json_stringify(summary_in(db, owner, cfg, "w1", "w1", Map::new()))
+    summary_same_account(db, ["acct-a", "acct-a-again"])
+    let active : Map[String, Int] = Map::new()
+    active.set("acct-a", turns)
+    let text = base_codec::json_stringify(summary_in(db, owner, cfg, "w1", "w1", active))
     db.close()
     text
   }
-  // Two profiles of one subscription: the account runs what either runs, a model one turned off left out.
-  let forward = said("summary-models-1", both(a, again))
-  sched_must(forward == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"models\":[\"model-a\",\"model-b\",\"model-c\"],\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0}]", "the models either profile runs, none turned off: " + forward)
+  // One subscription: one profile runs model-x with a cap of 2, the other model-y with a cap of 8. Each is said in
+  // its own bucket with its own cap, and both with the account's sessions: 2 turns fill model-x and leave model-y 6.
+  let x = one("acct-a", ",\"maxConcurrentSessions\":2,\"models\":[\"model-x\",\"model-off\"],\"disabledModels\":[\"model-off\"]")
+  let y = one("acct-a-again", ",\"maxConcurrentSessions\":8,\"models\":[\"model-y\"]")
+  let two = said("summary-differ-1", both(x, y), 2)
+  sched_must(two == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"models\":[\"model-x\"],\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":2},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"models\":[\"model-y\"],\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":2}]", "each with its own cap and the account's sessions, a model turned off not said: " + two)
   // The same profiles listed the other way round say the same bytes.
-  sched_must(said("summary-models-2", both(again, a)) == forward, "whatever the profiles' order: " + said("summary-models-3", both(again, a)))
-  // One of them keeps to no list: the account runs any model, in either order.
-  let open = one("acct-a-again", "")
-  let any = said("summary-models-4", both(a, open))
-  sched_must(any == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0}]" && said("summary-models-5", both(open, a)) == any, "a profile that keeps to no list: any model, " + any)
+  sched_must(said("summary-differ-2", both(y, x), 2) == two, "whatever the profiles' order: " + said("summary-differ-3", both(y, x), 2))
+  // 8 turns on the account fill both: no model is promised a session the account does not have.
+  let eight = said("summary-differ-4", both(x, y), 8)
+  sched_must(eight.contains("\"maxConcurrent\":2,\"activeSessions\":2") && eight.contains("\"maxConcurrent\":8,\"activeSessions\":8"), "8 turns fill both: " + eight)
+  // Two profiles that say the same of themselves are one account, counted once (never two of 8 each).
+  let same = said("summary-differ-5", both(one("acct-a", ",\"maxConcurrentSessions\":8,\"models\":[\"model-x\"]"), one("acct-a-again", ",\"maxConcurrentSessions\":8,\"models\":[\"model-x\"]")), 3)
+  sched_must(same == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"models\":[\"model-x\"],\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":3}]", "alike: one account, " + same)
+  // Another egress group is a difference too: each in its own bucket.
+  let groups = said("summary-differ-6", both(one("acct-a", ",\"maxConcurrentSessions\":8,\"egressGroup\":\"egress-east\""), one("acct-a-again", ",\"maxConcurrentSessions\":8,\"egressGroup\":\"egress-west\"")), 5)
+  sched_must(groups == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":5},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-west\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":5}]", "by egress group: " + groups)
   // A profile that turned off every model it lists runs none: no account of it.
-  let none = one("acct-a", ",\"models\":[\"model-a\"],\"disabledModels\":[\"model-a\"]")
-  sched_must(said("summary-models-6", sched_j("{\"profiles\":[" + none + "]}")) == "[]", "every model turned off: nothing to run on")
+  sched_must(said("summary-differ-7", sched_j("{\"profiles\":[" + one("acct-a", ",\"maxConcurrentSessions\":8,\"models\":[\"model-x\"],\"disabledModels\":[\"model-x\"]") + "]}"), 0) == "[]", "every model turned off: nothing to run on")
+  // A profile that lists no model and turned one off: it takes any model no profile lists but that one
+  // (`station_drivers::profile_refuses_model`), which a list of what it runs cannot say. Its bucket says no models,
+  // and a chat of the model it turned off is refused by the pick when it comes.
+  let open = sched_j("{\"profiles\":[" + one("acct-a", ",\"maxConcurrentSessions\":8,\"disabledModels\":[\"model-off\"]") + "]}")
+  sched_must(said("summary-differ-8", open, 0) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0}]", "no list: no models said, " + said("summary-differ-9", open, 0))
+  let prof = match parse_profile_config(open, "/data", "acct-a", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  sched_must(profile_models_kept(prof) is None && station_drivers::profile_refuses_model(prof, Some("model-off")) && !station_drivers::profile_refuses_model(prof, Some("model-x")), "and the pick refuses the model it turned off, takes another")
+  sched_must(station_drivers::pick_profile([prof], Some("model-off"), wire_signals(sched_db(), Map::new()), false) is Err(_) && station_drivers::pick_profile([prof], Some("model-x"), wire_signals(sched_db(), Map::new()), false) is Ok(_), "as `pick_profile` reads it")
+}
+
+test "config.json's scheduling may cap the station's sessions" {
+  let ok = match validate_station_scheduling(sched_j("{\"maxSessions\":8,\"egressGroup\":\"egress-east\"}")) { Ok(s) => s; Err(_) => panic("a cap is taken") }
+  sched_must(base_codec::json_stringify(ok) == "{\"egressGroup\":\"egress-east\",\"maxSessions\":8}", "kept in the fixed order: " + base_codec::json_stringify(ok))
+  for bad in ["{\"maxSessions\":0}", "{\"maxSessions\":-1}", "{\"maxSessions\":1.5}", "{\"maxSessions\":\"8\"}"] {
+    sched_must(validate_station_scheduling(sched_j(bad)) is Err(_), "refused: " + bad)
+  }
+  sched_must(validate_station_scheduling(sched_j("{\"maxSessions\":null}")) is Ok(_), "null says none")
 }
