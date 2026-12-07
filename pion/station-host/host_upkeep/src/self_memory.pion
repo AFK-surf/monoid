@@ -128,7 +128,7 @@ pub fn front_in(
   None
 }
 
-/// Reads the machine's process table once for self-memory accounting (`ps` on macOS/Linux; None on Windows).
+/// Reads the machine's process table once for self-memory accounting (`ps` on macOS/Linux, the runner's `--ps` on Windows).
 pub fn read_process_table(w : World, token : host_runtime::CancelToken) -> Option[Array[MemProcEntry]] {
   let rows = match ps_table(w, token) { Some(xs) => xs; None => return None }
   let out : Array[MemProcEntry] = []
