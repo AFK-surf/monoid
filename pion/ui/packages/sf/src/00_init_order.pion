@@ -4199,10 +4199,10 @@ let desk_seg_third : Double = 92.0
 let desk_swatch_line : Double = 0.14
 
 // origin: reader.mbt:1044:1:34:34
-let paper_white_ground : Int64 = 0xF5F3EFFFL
+let paper_white_ground : Int64 = 0xF6F4F0FFL
 
 // origin: reader.mbt:1047:1:31:31
-let paper_light_ink : Int64 = 0x24272BFFL
+let paper_light_ink : Int64 = 0x16181CFFL
 
 // origin: reader.mbt:1050:1:33:33
 let paper_light_muted : Int64 = 0x62656BFFL
@@ -4211,7 +4211,7 @@ let paper_light_muted : Int64 = 0x62656BFFL
 let paper_light_line : Int64 = 0xE7E3DCFFL
 
 // origin: reader.mbt:1056:1:34:34
-let paper_light_accent : Int64 = 0xCC5A34FFL
+let paper_light_accent : Int64 = 0xC44418FFL
 
 // origin: reader.mbt:1059:1:34:34
 let paper_light_raised : Int64 = 0xFFFFFFFFL
@@ -4235,10 +4235,10 @@ let paper_grey_base : Int64 = 0xFBFAF7FFL
 let paper_grey_share : Double = 0.08
 
 // origin: reader.mbt:1080:1:34:34
-let paper_night_ground : Int64 = 0x1B1C1FFFL
+let paper_night_ground : Int64 = 0x16181DFFL
 
 // origin: reader.mbt:1083:1:31:31
-let paper_night_ink : Int64 = 0xECECEDFFL
+let paper_night_ink : Int64 = 0xF3F5F8FFL
 
 // origin: reader.mbt:1086:1:38:38
 let paper_night_ink_share : Double = 0.88
@@ -4247,13 +4247,13 @@ let paper_night_ink_share : Double = 0.88
 let paper_night_muted : Int64 = 0xA4A7ADFFL
 
 // origin: reader.mbt:1092:1:34:34
-let paper_night_raised : Int64 = 0x2A2C31FFL
+let paper_night_raised : Int64 = 0x282B34FFL
 
 // origin: reader.mbt:1095:1:32:32
 let paper_night_line : Int64 = 0x34353AFFL
 
 // origin: reader.mbt:1098:1:34:34
-let paper_night_accent : Int64 = 0xE8734FFFL
+let paper_night_accent : Int64 = 0xE5744DFFL
 
 // origin: reader.mbt:1116:1:31:31
 let desk_found_gap : Double = 10.0
@@ -5460,10 +5460,10 @@ pub let medium_from : Double = 600.0
 pub let large_from : Double = 840.0
 
 // origin: tokens.mbt:915:1:31:31
-let light_palette : Palette = Palette::{ ..web_light, bg: 0xF5F3EFFFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, text: 0x24272BFFL, muted: 0x535559FFL, subtle: 0x535559FFL, line: 0x322D2424L, accent: 0xCC5A34FFL, accent_text: 0x8F2B01FFL, accent_bg: alpha(0x8F2B01FFL, tone_light), green: 0x2F8F5BFFL, green_ink: 0x045B33FFL, red: 0x991302FFL, red_bg: alpha(0x991302FFL, tone_light), green_bg: alpha(0x045B33FFL, tone_light), neutral_bg: 0x322D2413L, secondary_bg: 0x2B28221AL, card: 0xFFFFFFFFL, chip: 0xE8E4DCFFL, hover: 0x24272B0FL, sidebar: 0xECE9E1FFL, selected: 0xE1DBD1FFL }
+let light_palette : Palette = Palette::{ ..web_light, bg: 0xF6F4F0FFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, list: 0xFAF8F5FFL, text: 0x16181CFFL, muted: 0x494E58FFL, subtle: 0x535862FFL, line: 0x2B272023L, line_strong: 0xC3BEB3FFL, accent: 0xC44418FFL, accent_text: 0x8C2904FFL, accent_bg: alpha(0x8C2904FFL, tone_light), green: 0x237D4DFFL, green_ink: 0x045B33FFL, red: 0x991302FFL, red_bg: alpha(0x991302FFL, tone_light), green_bg: alpha(0x045B33FFL, tone_light), neutral_bg: 0x2B272013L, secondary_bg: 0x26231C1BL, card: 0xFFFFFFFFL, chip: 0xE6E1D7FFL, hover: 0x16181C0FL, sidebar: 0xEDE9E2FFL, selected: 0xE1DCD3FFL }
 
 // origin: tokens.mbt:949:1:30:30
-let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x1B1C1FFFL, canvas: 0x26272BFFL, raised: 0x2A2C31FFL, text: 0xECECEDFFL, muted: 0xB8BBC1FFL, subtle: 0xB8BBC1FFL, line: 0xECECED1FL, accent: 0xE8734FFFL, accent_text: 0xF6A383FFL, accent_bg: alpha(0xF6A383FFL, tone_dark), green: 0x5CC08AFFL, green_ink: 0x66CA93FFL, warn_ink: 0xEEAA44FFL, red: 0xFE9D8CFFL, red_bg: alpha(0xFE9D8CFFL, tone_dark), green_bg: alpha(0x66CA93FFL, tone_dark), blue_bg: alpha(0x8EB8FEFFL, tone_dark), amber_bg: alpha(0xEEAA44FFL, tone_dark), neutral_bg: 0xECECED1BL, secondary_bg: 0xF2F3F51BL, line_strong: 0x44464BFFL, card: 0x26272BFFL, chip: 0x313237FFL, sidebar: 0x151517FFL, hover: 0xECECED14L }
+let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, canvas: 0x22252DFFL, raised: 0x282B34FFL, list: 0x1A1D24FFL, paper: 0x22252DFFL, card: 0x22252DFFL, card2: 0x282B34FFL, text: 0xF3F5F8FFL, muted: 0xBDC4D2FFL, subtle: 0xB1B8C6FFL, line: 0xF3F5F820L, accent: 0xE5744DFFL, accent_text: 0xFFA686FFL, accent_bg: alpha(0xFFA686FFL, tone_dark), green: 0x5CC08AFFL, green_ink: 0x66CA93FFL, warn_ink: 0xEEAA44FFL, red: 0xFE9D8CFFL, red_bg: alpha(0xFE9D8CFFL, tone_dark), green_bg: alpha(0x66CA93FFL, tone_dark), blue_bg: alpha(0x8EB8FEFFL, tone_dark), amber_bg: alpha(0xEEAA44FFL, tone_dark), neutral_bg: 0xF3F5F818L, secondary_bg: 0xE8EBF21EL, line_strong: 0x464A56FFL, chip: 0x2B2E38FFL, sidebar: 0x101216FFL, selected: 0x2E323CFFL, hover: 0xF3F5F814L }
 
 // origin: tokens.mbt:1008:1:33:33
 let narrow_control_h : Double = 44.0
@@ -5504,10 +5504,10 @@ let layout_held : signals::Ref[Option[Layout]] = signals::ref_new(Option::None)
 // origin: tokens.mbt:1247:5:39:39
 pub let accents : Array[AccentTone] = [AccentTone::{
   key: "",
-  light: 0xCC5A34FFL,
-  light_text: 0x8F2B01FFL,
-  dark: 0xE8734FFFL,
-  dark_text: 0xF6A383FFL,
+  light: 0xC44418FFL,
+  light_text: 0x8C2904FFL,
+  dark: 0xE5744DFFL,
+  dark_text: 0xFFA686FFL,
   light_grounds: Option::None,
   dark_grounds: Option::None,
 }, AccentTone::{
@@ -6005,7 +6005,7 @@ pub let viz_card_radius : ui::Radius = .Exact(20.0)
 pub let viz_paper : ui::Color = .Exact(0xF6F2EAFFL)
 
 // origin: tokens.mbt:2186:5:38:38
-pub let viz_paper_dark : ui::Color = .Exact(0x26272BFFL)
+pub let viz_paper_dark : ui::Color = .Exact(0x22252DFFL)
 
 // origin: tokens.mbt:2197:1:30:30
 let mark_bar_side : Double = 30.0
