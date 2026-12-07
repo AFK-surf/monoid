@@ -1676,7 +1676,12 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
               let filled = signals::untracked(filled)
               settings::confirm_claude_auth(signals::untracked(sign_in) == "claude", fn() {
                 if !filled {
-                  sfbase::copy_then(words, fn() { copied.set(true) })
+                  // (said only while the code copied is the one shown still)
+                  sfbase::copy_then(words, fn() {
+                    if signals::untracked(code) == words {
+                      copied.set(true)
+                    }
+                  })
                 }
                 (core.open_link)(link)
               })

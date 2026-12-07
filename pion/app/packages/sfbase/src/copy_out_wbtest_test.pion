@@ -119,3 +119,65 @@ test "peek_copy_node: its button says 已复制 only once the clipboard took the
   if !collections::ordered_map_contains_mapkey(copied, "https://example.com/a/page") { panic("taken: the copy kept") }
   t.dispose()
 }
+
+///|
+test "copy_then: answered in the shell that asked; one asked by a shell closed since told to nobody" {
+  let felt : Array[Int] = []
+  let t = copy_rig(felt)
+  window_shells_reset()
+  window_shell_begin(1)
+  let ran : Array[Int] = []
+  in_shell(1, fn() { copy_then("from shell 1", fn() { ran.push(current_shell()) }) })
+  t.frame(ms=16.0)
+  if ran != [1] { panic("told in the shell that asked: \{ran.length()}") }
+  // (the shell closed before its answer: neither done nor said it could not be, in any shell)
+  t.clipboard_refuses(true)
+  let n = toast_n()
+  in_shell(1, fn() { copy_then("from shell 1 again", fn() { ran.push(current_shell()) }) })
+  window_shell_gone(1)
+  t.frame(ms=16.0)
+  if ran.length() != 1 { panic("a closed shell's copy done") }
+  if toast_n() != n { panic("a closed shell's refusal said") }
+  if !t.at_rest() { panic("the answer let go: at rest") }
+  window_shells_reset()
+  t.dispose()
+}
+
+///|
+test "the library's copy keys: a refused copy said in the app's toast (sf::set_copy_failed)" {
+  sf::set_words(fn(key, _) { key })
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    sf::code_block_node(root, fn() { "echo hi" }, fn() { "sh" }, fn() { None }, keys_always=true)
+  }, platform=2, loc="src/sfbase/copy_out_wbtest_test.pion:178")
+  t.clipboard_refuses(true)
+  let n = toast_n()
+  t.click(view::Role::Button, label="复制")
+  t.frame(ms=16.0)
+  if toast_n() != n + 1 || toast_words() != "common.copyFailed" { panic("the code block's refused copy said in the toast: " + toast_words()) }
+  t.dispose()
+}
+
+///|
+test "peek_copy_node: a copy answered after the card shows another value says copied of none of it" {
+  let copied : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+  let value = signals::signal("https://example.com/a")
+  sf::set_words(fn(key, _) { key })
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(b) {
+      b.width(.Is(Some(308.0)), loc="src/sfbase/copy_out_wbtest_test.pion") |> ignore
+      peek_copy_node(b, fn() { value.get() }, "common.link.copy", copied)
+    }, loc="src/sfbase/copy_out_wbtest_test.pion")
+    |> ignore
+  }, loc="src/sfbase/copy_out_wbtest_test.pion:197")
+  let held : Array[(Bool) -> Unit] = []
+  hostapi::host().clipboard_set_then = Some(fn(_s : String, done : (Bool) -> Unit) { held.push(done) })
+  t.click(view::Role::Button, label="common.link.copy")
+  if held.length() != 1 { panic("the copy asked the host") }
+  value.set("https://example.com/b")
+  t.frame(ms=16.0)
+  (held[0])(true)
+  t.run_for(sf::copied_ms / 2.0)
+  if t.find("common.copied") is Some(_) { panic("copied said of a card that shows another value now") }
+  if !collections::ordered_map_contains_mapkey(copied, "https://example.com/a") { panic("the copy kept for the value copied") }
+  t.dispose()
+}

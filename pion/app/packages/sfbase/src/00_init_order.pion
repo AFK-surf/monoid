@@ -8221,6 +8221,9 @@ let ws_window_waiting : collections::OrderedMap[Int, Array[() -> Unit]] = collec
 // (notices_window_frame)
 let notice_cancelled_by : collections::OrderedMap[Int, String] = collections::ordered_map_new()
 
+// (the library's copy keys say a copy the system refused in the toast, as the app's own do: act.pion's copy_then)
+let init_copy_failed : Unit = sf::set_copy_failed(copy_failed_said)
+
 let init_window_shell : Unit = {
   // (the shell in place follows the window in place, and a computation's run its own shell: window_shell.pion)
   ui::window_kept(shell_take, shell_follow_window)

@@ -31,17 +31,24 @@ pub fn acting_reset() -> Unit {
 
 ///|
 /// `text` put on the system's clipboard, `done` run once the system says it took it (ui::clipboard_set_then: as the
-/// next frame begins, never before this returns). Where it refused it (a page not allowed to write it, another program
-/// holding the clipboard), nothing says it was copied: the toast says it could not be, to try again. For what shows
-/// the copy done (a toast, a button's 已复制), so it shows only a copy made.
+/// next frame of the window that asked begins, never before this returns). Where it refused it (a page not allowed to
+/// write it, another program holding the clipboard), nothing says it was copied: the toast says it could not be, to try
+/// again. Either done in the shell that asked, nobody's once it closed (shell_answer). For what shows the copy done (a
+/// toast, a button's 已复制), so it shows only a copy made.
 pub fn copy_then(text : String, done : () -> Unit) -> Unit {
-  ui::clipboard_set_then(text, fn(ok : Bool) {
+  ui::clipboard_set_then(text, shell_answer(fn(ok : Bool) {
     if ok {
       done()
     } else {
-      toast_later(sf::t("common.copyFailed"))
+      copy_failed_said()
     }
-  })
+  }))
+}
+
+///|
+/// A copy the system refused, said in the toast (copy_then's; the library's copy keys', sf::set_copy_failed).
+pub fn copy_failed_said() -> Unit {
+  toast_later(sf::t("common.copyFailed"))
 }
 
 ///|

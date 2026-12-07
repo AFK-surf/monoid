@@ -397,7 +397,10 @@ fn notice_copy_node(v : view::View, m : () -> sfbase::Message, ink : () -> ui::C
     sfbase::copy_then(now.notice_detail, fn() {
       let at = b.cause_at()
       copied.put(now.ts, at)
-      said_from(at)
+      // (said here only while this row is of the message copied still)
+      if signals::untracked(m).ts == now.ts {
+        said_from(at)
+      }
     })
   }, fn(b) {
     sf::style_node(b, fn() { notice_copy_room() }, loc="src/sfpages/message_notice_node.pion@stillfail")
