@@ -462,13 +462,13 @@ fn side_tab_asks(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Arr
 
 ///|
 /// How wide the panel is (else 38% of the page and at least 360), the
-/// chat keeping 360 at least.
+/// chat keeping 320 at least (wide enough for the files and terminal tabs beside a chat).
 pub fn side_width(pane : Double) -> Double {
   let wanted = match panel_own.width.get() {
     Some(w) => w
     Option::None => sf::dmax(360.0, (pane * 0.38).floor())
   }
-  sf::dmax(0.0, sf::dmin(wanted, pane - 360.0))
+  sf::dmax(0.0, sf::dmin(wanted, pane - 320.0))
 }
 
 ///|
@@ -477,7 +477,7 @@ pub fn side_width(pane : Double) -> Double {
 // moved to 00_init_order.pion: side_both_least
 
 ///|
-/// How wide the panel is over the page (ChatPage.css.ts sidePanel on a narrow page: min(460px, 100vw)).
+/// How wide the panel is over the page on a narrow page: at most 560 (min(560, the page)).
 // moved to 00_init_order.pion: side_over_w
 
 ///|
