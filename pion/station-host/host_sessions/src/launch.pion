@@ -551,8 +551,11 @@ fn session_person(db : sql_db::Db, row : Map[String, base_codec::Json]) -> Strin
     creator
   } else {
     match db.first("SELECT email_lower FROM session_creators WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
-      Ok(Some(r)) => text_column(r, "email_lower").trim()
-      _ => ""
+      Ok(Some(r)) => {
+        let from_db = text_column(r, "email_lower").trim()
+        if from_db != "" { from_db } else { remote_meta_starter_email_cached(creator).unwrap_or("") }
+      }
+      _ => remote_meta_starter_email_cached(creator).unwrap_or("")
     }
   }
   if station_drivers::person_tag(candidate) == "" { "" } else { jscase::lower(candidate) }
