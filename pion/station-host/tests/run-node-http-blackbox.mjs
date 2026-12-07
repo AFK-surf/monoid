@@ -315,19 +315,20 @@ function runSuite(suite, childEnv, activeChildren) {
 }
 
 export function buildBlackboxChildEnv(baseEnv, { stationBin, meshNative, runnerBin }) {
-  // stillfail-station-pion embeds all replica/memory/reader builders in-process (commands.pion `run_builder`),
-  // so only forward STILLFAIL_PION_READER when explicitly requested; never fall back to `native.ts path pion-reader`
-  // (which triggers a 24-47 s from-scratch Zig+Pion build on the CI critical path whenever reader sources change).
-  const pionReaderBin = baseEnv.STILLFAIL_PION_READER?.trim() || "";
-  const env = {
+  // Production bundles ship `stillfail-station-pion` as a multi-call binary (scripts/station-bundle.sh symlinks
+  // `stillfail-pion -> stillfail-station-pion` on Unix and mb-reader.ts resolves `stillfail-station-pion.exe` on
+  // Windows). Defaulting STILLFAIL_PION_READER to `stationBin` matches production (`commands.pion` runs embedded
+  // `reader_cli` when realpath(STILLFAIL_PION_READER) == realpath(argv[0]), while Node-side test helpers such as
+  // `blackbox-http-cold-files.test.ts` invoke `stationBin --builder packed`) and eliminates the 24-47 s serial
+  // `native.ts path pion-reader` fallback build on the CI critical path whenever reader sources change.
+  const pionReaderBin = baseEnv.STILLFAIL_PION_READER?.trim() || stationBin;
+  return {
     ...baseEnv,
     STILLFAIL_MB_STATION_BIN: stationBin,
     STILLFAIL_MESH_NATIVE: meshNative,
     STILLFAIL_RUNNER: runnerBin,
+    STILLFAIL_PION_READER: pionReaderBin,
   };
-  if (pionReaderBin) env.STILLFAIL_PION_READER = pionReaderBin;
-  else delete env.STILLFAIL_PION_READER;
-  return env;
 }
 
 async function main() {

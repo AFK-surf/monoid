@@ -135,7 +135,7 @@ test("verifyBlackboxManifestResults handles empty manifest and rejects invalid J
   });
 });
 
-test("buildBlackboxChildEnv does not populate STILLFAIL_PION_READER unless explicitly set", () => {
+test("buildBlackboxChildEnv defaults STILLFAIL_PION_READER to stationBin unless explicitly set", () => {
   const withoutExplicit = buildBlackboxChildEnv(
     { PATH: "/usr/bin" },
     { stationBin: "/tmp/station", meshNative: "/tmp/mesh.node", runnerBin: "/tmp/runner" },
@@ -143,13 +143,13 @@ test("buildBlackboxChildEnv does not populate STILLFAIL_PION_READER unless expli
   assert.equal(withoutExplicit.STILLFAIL_MB_STATION_BIN, "/tmp/station");
   assert.equal(withoutExplicit.STILLFAIL_MESH_NATIVE, "/tmp/mesh.node");
   assert.equal(withoutExplicit.STILLFAIL_RUNNER, "/tmp/runner");
-  assert.equal("STILLFAIL_PION_READER" in withoutExplicit, false);
+  assert.equal(withoutExplicit.STILLFAIL_PION_READER, "/tmp/station");
 
   const withBlank = buildBlackboxChildEnv(
     { PATH: "/usr/bin", STILLFAIL_PION_READER: "   " },
     { stationBin: "/tmp/station", meshNative: "/tmp/mesh.node", runnerBin: "/tmp/runner" },
   );
-  assert.equal("STILLFAIL_PION_READER" in withBlank, false);
+  assert.equal(withBlank.STILLFAIL_PION_READER, "/tmp/station");
 
   const withExplicit = buildBlackboxChildEnv(
     { PATH: "/usr/bin", STILLFAIL_PION_READER: " /custom/stillfail-pion " },
