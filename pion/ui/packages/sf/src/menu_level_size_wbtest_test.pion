@@ -239,10 +239,10 @@ test "a submenu level's back and title stand on its rows' mark column and words"
   }
 
   presenters_reset()
-  set_words(fn(key, _) { if key == "common.back" { "返回" } else { key } })
   let levels : signals::Signal[Array[MenuLevel]] = signals::signal_ref([])
   let panel : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let t = level_size_tester(levels, panel, level_size_first(true))
+  set_words(fn(key, _) { if key == "common.back" { "返回" } else { key } })
   t.run_for(level_size_rest_ms)
   view::transition(fn() {
     levels.set([MenuLevel::{
@@ -286,8 +286,8 @@ test "inline confirm level: right edge (200pt room) locks side with smooth posit
   // 1) Right edge with ~200pt room: expanding from narrow menu to 280pt confirm must stay on Right without flipping to Left,
   //    and push -> back -> mid-slide reversal must stay steady (no snap or side flip)
   presenters_reset()
-  let cancel_label = t("common.cancel")
-  let back_label = t("common.back")
+  let cancel_label = default_words("common.cancel", [])
+  let back_label = default_words("common.back", [])
   let levels : signals::Signal[Array[MenuLevel]] = signals::signal_ref([])
   let panel : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=600.0, dark=false, platform=0, loc="src/controls/menu_level_size_wbtest.mbt:303:11-303:81@ui")

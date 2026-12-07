@@ -62,13 +62,13 @@ fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Arra
 
   let (w, h, platform) = window.unwrap_or(if narrow { (390.0, 844.0, 1) } else { (1280.0, 800.0, 0) })
   set_viewer_host(viewer_host_default())
-  set_words(fn(key, args) {
-    collections::arr_fold(args, collections::ordered_map_get_mapkey(test_words, key).unwrap_or(key), fn(said, a) { said.replace("{" + a.0 + "}", a.1) })
-  })
   let siblings : Array[ViewerEntry] = collections::arr_map(list, fn(n) { ViewerEntry::{ name: n, size: 1.0, mtime: 0.0, mime: "", kind: kind, dir: false } })
   let file = film(name, kind=kind, facts=facts)
   let file = if subtitled { ViewerFile::{ ..file, beside: Some(fn(_, _) { }) } } else { file }
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, dark=dark, platform=platform, loc="src/controls/player_wbtest.mbt:77:11-77:82@ui")
+  set_words(fn(key, args) {
+    collections::arr_fold(args, collections::ordered_map_get_mapkey(test_words, key).unwrap_or(key), fn(said, a) { said.replace("{" + a.0 + "}", a.1) })
+  })
   set_dark(Some(dark))
   // (how it stands pinned from its first frame, as a fixture's: what its nodes are made by)
   match pin {
@@ -418,6 +418,7 @@ test "a frame the host never gives is given up by the app's clock, told as faile
   t.draw()
   t.run_for(player::media_grab_wait_ms * 2.0)
   if !(said.length() == 1) { panic("assert_eq failed at player_wbtest.mbt:427") }
+  set_viewer_host(viewer_host_default())
 }
 
 ///|

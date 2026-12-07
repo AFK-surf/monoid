@@ -19,8 +19,8 @@ fn glass_button_tester(prominent : Bool, dark : Bool, solid : Bool, disabled : s
   let high_contrast = match high_contrast { Some(x) => x, None => false }
 
   presenters_reset()
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=420.0, h=160.0, dark=dark, platform=0, loc="src/controls/glass_button_node_wbtest.mbt:22:11-22:76@ui")
+  set_words(fn(key, _) { key })
   set_dark(Some(dark))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
   let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)

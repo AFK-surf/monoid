@@ -280,6 +280,11 @@ export function isKnownTopic(name: string): name is TopicName {
   return Object.hasOwn(TOPICS, name);
 }
 
+/** The web operator console's topics are released when their last view leaves. */
+export function isAdminTopic(name: string): boolean {
+  return name.startsWith("admin") && isKnownTopic(name);
+}
+
 export function topicsWhere(predicate: (policy: TopicPolicy, name: TopicName) => boolean): ReadonlySet<TopicName> {
   const out = new Set<TopicName>();
   for (const name of TOPIC_NAMES) {

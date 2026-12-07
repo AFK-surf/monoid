@@ -100,7 +100,9 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     const blobOnB = join(b.data, "workspaces", WS, "plugins", "blobs", `${sha(wasm)}.wasm`);
     await given("the install on B", () => { try { return readFileSync(join(b.data, "workspaces", WS, "plugins", "registry.json"), "utf8") === registryText(1); } catch { return false; } }, detail, 40_000);
     const onB = await ownerB("GET", "/plugins");
-    assert.deepEqual(onB.json.plugins, [{ id: ID, state: "ready", why: "" }], onB.text);
+    assert.deepEqual(onB.json.plugins.map(({ id, state, why }: any) => ({ id, state, why })), [{ id: ID, state: "ready", why: "" }], onB.text);
+    assert.deepEqual(onB.json.plugins[0].effectiveCaps, ["sched.hooks"], onB.text);
+    assert.equal(onB.json.plugins[0].quarantined, false, onB.text);
     const t0 = performance.now();
     const ex = await ownerB("POST", "/scheduling/explain", explainBody());
     const ms = performance.now() - t0;

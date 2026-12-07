@@ -2,7 +2,7 @@
 // the directory's one writer:
 //
 // - `GET /plugins`: the registry's canonical text, its epoch, whether its head is one the policy takes now
-//   (`headOk`), each plugin's state here (`plugin_states`) and this station's own `local-state.json`.
+//   (`headOk`), each plugin's state and diagnostics here (`inspect.pion`) and this station's own `local-state.json`.
 // - `POST /plugins/install`: a whole registry a device made (in safe mode signed there: the station signs nothing)
 //   and the modules it names, taken only at `expectedEpoch + 1`, or at `expectedEpoch` for the same body under a head
 //   the policy takes where the one here it no longer takes. It goes through `commit_from` as an offered copy does,
@@ -42,24 +42,21 @@ pub fn refuse_local(l : Local, status : Int, why : String) -> Unit {
   }
 }
 
-/// `GET /plugins`'s answer from the disk here.
+/// `GET /plugins`'s answer from the disk here, from one reckoning: each plugin's state and diagnostics
+/// (`inspect_reckoned`).
 pub fn read_here(data : String, ws : String, policy : reg::SafeModePolicy) -> Result[Array[(String, base_codec::Json)], String] {
-  let r = load_registry(data, ws)?
-  let states : Array[base_codec::Json] = []
-  for s in plugin_states(data, ws, policy)? {
-    states.push(base_codec::json_obj([("id", base_codec::json_str(s.0)), ("state", base_codec::json_str(s.1)), ("why", base_codec::json_str(s.2))]))
-  }
-  let local = match base_codec::json_parse(reg::local_json(load_local(data, ws)?)) {
+  let rk = reckon(data, ws, policy)?
+  let local = match base_codec::json_parse(reg::local_json(rk.local)) {
     Ok(j) => j
     Err(_) => base_codec::json_null()
   }
   Ok([
     ("ok", base_codec::json_bool(true)),
     ("workspace", base_codec::json_str(ws)),
-    ("epoch", base_codec::json_int64(r.epoch)),
-    ("registry", base_codec::json_str(reg::canonical_json(r))),
-    ("headOk", base_codec::json_bool(reg::verify_registry(r, policy) is Ok(_))),
-    ("plugins", base_codec::json_arr(states)),
+    ("epoch", base_codec::json_int64(rk.registry.epoch)),
+    ("registry", base_codec::json_str(reg::canonical_json(rk.registry))),
+    ("headOk", base_codec::json_bool(rk.head_ok is Ok(_))),
+    ("plugins", base_codec::json_arr(inspect_reckoned(data, rk))),
     ("local", local),
   ])
 }

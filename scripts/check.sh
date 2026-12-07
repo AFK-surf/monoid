@@ -596,6 +596,13 @@ if part ts; then
     case "$mode" in
       commit) hygiene_base="--base HEAD" ;;
       push|full) hygiene_base="--base ${range%%..*}" ;;
+      all)
+        if base=$(git merge-base origin/main HEAD 2>/dev/null); then
+          hygiene_base="--base $base"
+        else
+          hygiene_base=""
+        fi
+        ;;
       *) hygiene_base="" ;;
     esac
     # shellcheck disable=SC2086

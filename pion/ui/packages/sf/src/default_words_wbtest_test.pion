@@ -1,4 +1,6 @@
 import "collections"
+import "glass"
+import "ui"
 
 ///|
 test "default_words covers every built-in key in zh and en" {
@@ -84,4 +86,45 @@ test "set_words overrides default_words and increments words_told_count" {
   if !(t("common.copy") == "Copy") { panic("assert_eq failed at default_words_wbtest.mbt:82") }
   set_language(Option::None)
   set_words(prev)
+}
+
+///|
+test "ui::on_reset resets both sf::dark_set and glass::is_dark in lockstep" {
+  set_dark(Some(true))
+  if !(theme().dark && glass::is_dark()) {
+    panic("expected both sf and glass dark before Tester reset")
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=200.0, h=100.0, platform=2)
+  ui::set_view_app(fn(_root) { ui::set_tree_theme(ui_theme_now) })
+  t.draw()
+  if theme().dark || glass::is_dark() {
+    panic("expected Tester reset to clear both sf and glass dark state")
+  }
+}
+
+///|
+test "list_looks_at tracks tree_theme and ui::on_reset clears list_looks_kept" {
+  let t1 = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, platform=0)
+  let default_th = ui::tree_theme()
+  ui::set_view_app(fn(_root) { ui::set_tree_theme(ui_theme_now) })
+  t1.draw()
+  let sf_head_h = list_looks_at(theme().chat_list, 1.0).head_h
+  if list_looks_kept.v is Option::None {
+    panic("expected list_looks_kept to be populated after list_looks_at")
+  }
+  // Same-run tree_theme switch must invalidate cache even without Tester reset
+  ui::set_tree_theme(fn() { default_th })
+  let same_run_default_h = list_looks_at(theme().chat_list, 1.0).head_h
+  if !(same_run_default_h > sf_head_h) {
+    panic("expected list_looks_at to recompute when ui::tree_theme changes in-run")
+  }
+  // And ui::on_reset must clear the cached entry across Tester runs
+  let _ = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, platform=0)
+  if !(list_looks_kept.v is Option::None) {
+    panic("expected Tester reset to clear list_looks_kept")
+  }
+  let default_head_h = list_looks_at(theme().chat_list, 1.0).head_h
+  if !(default_head_h > sf_head_h) {
+    panic("expected fresh default theme head_h to exceed sf ui_theme_now head_h")
+  }
 }

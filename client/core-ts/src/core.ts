@@ -485,9 +485,11 @@ export class Core {
       prefs.followApp(inner.data);
       // What goes out is what the clients' types say (client/core-ts/src/shapes/schema.ts).
       store.setShaped((path, error) => console.warn(`[shape] dropped ${path}: ${error}`));
-      store.setHeld((topic, forUi) => topic.topic === "draft"
-        ? inner.composers.readDraft(String(topic.station), String(topic.chat))
-        : forUi ? inner.data.held(topic) : inner.data.shared(topic), (topic) => inner.data.release(topic));
+      store.setHeld((topic, forUi) => {
+        if (topic.topic === "draft") return inner.composers.readDraft(String(topic.station), String(topic.chat));
+        if (topic.topic === "admin" && inner.cloudSync.adminDenial(String(topic.account))) return undefined;
+        return forUi ? inner.data.held(topic) : inner.data.shared(topic);
+      }, (topic) => inner.data.release(topic));
       inner.data.onChange((topic) => {
         if (topic.topic === "*") {
           for (const [ws] of inner.workspaces.owned()) syncWorkspaceAuth(inner, ws);

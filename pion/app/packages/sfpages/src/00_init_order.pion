@@ -6369,6 +6369,7 @@ let init_pages : Unit = {
   sfbase::on_account_revoked(screen_revoke_account)
   sfbase::on_workspace_owner_change(screen_revoke_workspace_owner)
   sfbase::on_workspace_switched.v = screen_workspace_switched
+  ui::on_reset(screen_leases_reset)
 }
 
 // origin: peeks.mbt:58:1:28:28
