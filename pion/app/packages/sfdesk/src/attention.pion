@@ -144,7 +144,7 @@ pub fn bell_lit(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   // (each read whatever the others hold: what it reads never comes and goes with another's value, its topics held
   // all along, not let go of as 待处理 comes to list a chat and asked again as it lists none; sfapp's
   // bell_reads_wbtest)
-  let chats = attention_groups(src, w, true).length() > 0
+  let chats = attention_any(src)
   let trouble = bell_trouble(src, w) != ""
   let jobs = sfbase::long_jobs_lit(src, w)
   chats || trouble || jobs
@@ -256,6 +256,31 @@ fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool) -
     _ => ()
   }
   groups
+}
+
+///|
+/// Whether any workspace's 待处理 lists a chat not let go here: `attention_groups(src, _, true)` not empty, found at
+/// the first such chat without building the groups (bell_lit's and todo_shown's, again on every change of the marks).
+/// It reads what attention_groups reads, whichever chat it stops at: the marks, and what was let go here (one signal
+/// for all of it, so stopping early leaves no chat's being let go unread) as soon as any chat is listed.
+fn attention_any(src : sfbase::Source) -> Bool {
+  let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
+  guard settings::field(marks, "workspaces") is Some(codec::Json::Object(by)) else { return false }
+  let it = collections::ordered_map_iter_lazy(by)
+  while true {
+    match (it.next)() {
+      Some((_, mark)) => {
+        for i in settings::items(Some(mark), "items") {
+          // (none let go: the first chat listed is one, its key unread)
+          if attention.gone.is_empty() || !attention.gone.contains(attention_key(i)) {
+            return true
+          }
+        }
+      }
+      Option::None => break
+    }
+  }
+  false
 }
 
 ///|
