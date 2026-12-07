@@ -750,7 +750,7 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
       self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, "slackApp"))
     }
   } else {
-    let (code, recovery) = parse_station_error(reply.body, reply.status)
+    let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
     self.rollback_overlay(rt, ov, code, recovery, refused=reply.status >= 400 && reply.status < 500)
   }
 }

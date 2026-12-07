@@ -147,6 +147,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) })
     let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
+    remoting.jobs_ends.waits = Some(waits)
     let awake = AwakeHolder::new()
     let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop))
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
@@ -765,6 +766,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
               Some(JobUpkeepDone) => upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
+              Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []
                 for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }
@@ -894,7 +896,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
                   Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err) }
-                  Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said(code,err) }
+                  Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said_refusal(code,err) }
                   Evict(key) => {
                     owner.notices.clear(key)
                     match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }

@@ -40,12 +40,14 @@ struct TokenQuotas {
   told : Map[String,Int]
   checks : Map[String,Int64]
   quotas : Map[String,Int64]
+  quota_in_flight : Map[String,Int64]
+  quota_waiters : Map[Int64,Array[host_mesh::MemberAsk]]
   login_gens : Map[String,Int64]
   seen : Map[String,Bool]
   mut tickets : Int64
 }
 
-fn TokenQuotas::new() -> TokenQuotas { TokenQuotas::{probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),quotas:Map::new(),login_gens:Map::new(),seen:Map::new(),tickets:0L} }
+fn TokenQuotas::new() -> TokenQuotas { TokenQuotas::{probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),login_gens:Map::new(),seen:Map::new(),tickets:0L} }
 
 fn TokenQuotas::ticket(self : TokenQuotas) -> Int64 { self.tickets = self.tickets + 1L; self.tickets }
 
@@ -91,6 +93,7 @@ fn TokenQuotas::bump_login_generation(self : TokenQuotas, id : String) -> Int64 
   self.login_gens.set(id, next)
   let _ = self.checks.remove(id)
   let _ = self.quotas.remove(id)
+  let _ = self.quota_in_flight.remove(id)
   next
 }
 
@@ -701,9 +704,28 @@ fn ProfileDoor::check(self : ProfileDoor, w : World, id : String, home : String,
 // Profile `id`'s allowance asked off-actor, stamped with a monotonic ticket (> 0) and logical login generation
 // so out-of-order or stale-credential results cannot overwrite a fresh sign-in while routine OAuth refresh succeeds.
 fn ProfileDoor::submit_quota(self : ProfileDoor, id : String, p : base_codec::Json, ask : Option[host_mesh::MemberAsk]) -> Bool {
+  match ask {
+    Some(a) => match self.tokens.quota_in_flight.get(id) {
+      Some(t) if self.tokens.quota_current(id,t) => {
+        match self.tokens.quota_waiters.get(t) {
+          Some(ws) => ws.push(a)
+          None => self.tokens.quota_waiters.set(t,[a])
+        }
+        return true
+      }
+      _ => ()
+    }
+    None => ()
+  }
   let (ticket,before) = self.tokens.begin_quota(id)
   let login_gen = self.tokens.login_generation_of(id)
+  let prev_in_flight = self.tokens.quota_in_flight.get(id)
+  match ask {
+    Some(_) => self.tokens.quota_in_flight.set(id,ticket)
+    None => { let _ = self.tokens.quota_in_flight.remove(id) }
+  }
   if self.submit(QuotaAny(id,base_codec::json_stringify(p),ticket,login_gen),ask) { return true }
+  match prev_in_flight { Some(t) => self.tokens.quota_in_flight.set(id,t); None => { let _ = self.tokens.quota_in_flight.remove(id) } }
   self.tokens.undo_quota(id,before)
   false
 }
@@ -848,12 +870,23 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
     }
     QuotaChecked(token,id,text,ticket,login_gen) => {
       let ask = self.asker(token)
+      match self.tokens.quota_in_flight.get(id) {
+        Some(t) if t == ticket => { let _ = self.tokens.quota_in_flight.remove(id) }
+        _ => ()
+      }
       let prof_opt = config_profile(w,self.data,id)
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
       let (changed, out, notify_err) = self.apply_quota_checked(db, id, text, clock_now_ms(w), ticket, login_gen, prof_opt, cloud_opt, host_upkeep::config_lang(w, self.data))
       match notify_err { Some(e) => io_eprintln(w, e); None => () }
       on_quota_updated(w, db, owner, id)
       answer_json(ask, out)
+      match self.tokens.quota_waiters.get(ticket) {
+        Some(ws) => {
+          let _ = self.tokens.quota_waiters.remove(ticket)
+          for w_ask in ws { answer_json(Some(w_ask), out) }
+        }
+        None => ()
+      }
       changed
     }
     Probed(token,id,generation,info,kind,ticket) => self.probed(w,db,owner,self.asker(token),id,generation,info,kind,ticket)

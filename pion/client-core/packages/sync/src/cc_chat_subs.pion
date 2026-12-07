@@ -547,6 +547,7 @@ fn ClientCore::set_chat_place_mem(
 pub fn ClientCore::set_cloud_origin(self : ClientCore, origin : String) -> Unit {
   if origin.length() > 0 {
     self.cloud_origin = origin
+    self.local_outbox.origin = origin
   }
 }
 

@@ -207,7 +207,7 @@ pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::Manage
     ("GET", 2) => Some(mcp_view(w, managed))
     ("PUT", 2) => {
       if !manages { return Some(mcp_said(403, "Only workspace owners and admins can manage MCP servers.")) }
-      let parsed = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(Obj(fs)) => base_codec::json_obj(fs); Ok(_) => base_codec::json_obj([]); Err(_) => return Some(mcp_said(400, "invalid JSON")) }
+      let parsed = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(Obj(fs)) => base_codec::json_obj(fs); Ok(_) => base_codec::json_obj([]); Err(_) => return Some(generic(400, "invalid JSON")) }
       let patch = match base_codec::json_get(parsed, "servers") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => return Some(mcp_said(400, "servers: a map of server names to configurations, or null to remove")) }
       let before = host_upkeep::managed_mcp_config(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_obj([])))
       let next = match station_tools::merge_managed_mcp_patch(before, patch) { Ok(n) => n; Err(e) => return Some(mcp_said(400, e)) }

@@ -41,11 +41,11 @@ fn batch_line_at(db : sql_db::Db, data : String, names : Map[String, String], ba
   let path = if at < 0 { path_query } else { path_query.slice(0, at) }
   let query = if at < 0 { "" } else { path_query.slice(at + 1, path_query.length()) }
   let ask = host_mesh::member_batch_read(batch.ask, path_query)
-  let raw_r = if !member_batch_path(path) { said(400,"not read in a batch: " + path) }
+  let raw_r = if !member_batch_path(path) { generic(400,"not read in a batch: " + path) }
   else {
     match unseen_path(db, ask.viewer, ask.method, path, moved_text) {
       Some(r) => r
-      None => member_read_view_at(db, data, names, ask.viewer, ask.headers, path, query, now_ms, cancel=Some(batch.cancel)).unwrap_or(said(404,"no route GET " + path))
+      None => member_read_view_at(db, data, names, ask.viewer, ask.headers, path, query, now_ms, cancel=Some(batch.cancel)).unwrap_or(no_route("GET",path,"no route GET " + path))
     }
   }
   let r = runtime_compatible_reply(path_query, batch.ask.headers, "", raw_r)
@@ -53,13 +53,13 @@ fn batch_line_at(db : sql_db::Db, data : String, names : Map[String, String], ba
 }
 
 fn batch_open_at(batches : Map[Int64, MemberBatch], db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk, now_ms : Int64, moved_text : () -> String) -> Option[host_http::Reply] {
-  if ask.body.length() > 1000000 { return Some(said(413,"request too large")) }
+  if ask.body.length() > 1000000 { return Some(generic(413,"request too large")) }
   let paths : Array[String] = []
   match base_codec::json_get(ask.json(), "gets") {
     Some(Arr(gets)) if gets.length() <= 64 => {
-      for item in gets { match item { Str(path) => paths.push(path); _ => return Some(said(400,"gets: at most 64 paths to read")) } }
+      for item in gets { match item { Str(path) => paths.push(path); _ => return Some(generic(400,"gets: at most 64 paths to read")) } }
     }
-    _ => return Some(said(400,"gets: at most 64 paths to read"))
+    _ => return Some(generic(400,"gets: at most 64 paths to read"))
   }
   let batch = MemberBatch::{ ask, paths, at: 0, cancel: host_runtime::CancelToken::new() }
   let kind = member_batch_type(ask.headers)

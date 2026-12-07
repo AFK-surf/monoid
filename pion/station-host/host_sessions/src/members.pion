@@ -29,7 +29,7 @@ fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::Me
   let report_allowed = is_report_path(path) && feedback_offered(w, data, app)
   if ask.viewer.read_only() && ask.method != "GET" && ask.method != "HEAD" &&
   !(ask.method == "POST" && (reads_posted(path) || report_allowed)) && !own_mark(ask.method,path.split("/")) {
-    return Some(said(403,"read-only members cannot change this station"))
+    return Some(coded(403,"read-only members cannot change this station","station.refused.readOnly"))
   }
   match unseen(w,data,db,ask.viewer,ask.method,path) {
     None if ask.method == "PUT" && path == "/drive/upload" => host_connects::drive_upload_length_error(ask.headers, ask.body.to_bytes().length().to_int64())
@@ -252,7 +252,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
           tell_removed(owner.copies,db,key,gone)
           reply(200,"{\"ok\":true}")
         }
-        (_,Err(e)) => said(if e.starts_with("unknown session") { 404 } else { 409 },e)
+        (_,Err(e)) => if e.starts_with("unknown session") { coded(404,e,"station.refused.chat.gone") } else { said(409,e) }
       }
     }
     ("GET",4) if key != "" && parts[3] == "transcript" => answer_read(w,db,owner.data,owner.names,ask_lang(ask),"transcriptFile",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
@@ -263,7 +263,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     }
     ("GET",4) if key != "" && parts[3] == "skills" => session_skills_listed(w,db,owner.data,viewer,key)
     ("POST",4) if key != "" && parts[3] == "archive" => {
-      if !session_here(db,key) { return said(404,"unknown session " + key) }
+      if !session_here(db,key) { return coded(404,"unknown session " + key,"station.refused.chat.gone") }
       cancel_waiting(owner,key)
       match archive_chat(w,db,jobs,owner,None,key) {
         // (answered with its summary, as hub.ts `read(r, "summary", ...)`)
@@ -273,12 +273,12 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     }
     ("DELETE",4) if key != "" && parts[3] == "archive" => member_show_session(w,s,db,owner,events,ask_lang(ask),key)
     ("POST",4) | ("DELETE",4) if thread != "" && parts[3] == "archive" => member_archive_thread(w,s,db,jobs,owner,events,viewer,ask_lang(ask),thread,ask.method == "POST")
-    ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key,jobs) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
-    ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
-    ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key,jobs) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
+    ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
+    ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("DELETE",4) if key != "" && parts[3] == "jobs" => match clear_ended_jobs(db,jobs,events,key) {
       Ok(ids) => { let out : Array[base_codec::Json] = []; for id in ids { out.push(base_codec::json_str(id)) }; reply(200,base_codec::json_stringify(base_codec::json_obj([("removed",base_codec::json_arr(out))]))) }
-      Err((code,e)) => said(code,e)
+      Err((code,e)) => said_refusal(code,e)
     }
     ("POST",3) if parts[1] == "sessions" && parts[2] == "resume-interrupted" => {
       let resumed = resume_interrupted(w,s,engine,db,owner,ask.body,viewer.workspace,viewer.home)
@@ -292,26 +292,26 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("GET",_) if thread != "" && n >= 4 && parts[3] != "" && !["entries","letters","relay"].contains(parts[3]) => match thread_named(db,thread) {
       Ok((id,_)) => {
         let r = thread_view(w,db,owner,ask,id)
-        if r.status != 200 { r } else { said(404,"no route GET " + path) }
+        if r.status != 200 { r } else { no_route("GET",path,"no route GET " + path) }
       }
       Err(r) => r
     }
     ("POST",2) if parts[1] == "threads" => open_conversation_chat(w,db,owner,events,ask)
-    ("POST",3) if parts[1] == "dev" && parts[2] == "inject" => match dev_inject(w,s,engine,db,owner,ask) { Some(r) => r; None => said(404,"no route POST " + path) }
+    ("POST",3) if parts[1] == "dev" && parts[2] == "inject" => match dev_inject(w,s,engine,db,owner,ask) { Some(r) => r; None => no_route("POST",path,"no route POST " + path) }
     ("POST",4) if thread != "" && parts[3] == "sessions" => add_to_chat(w,db,owner,events,ask,thread)
     // (begun, never waited on: hub.ts answers 202 as it starts)
     ("POST",4) if key != "" && parts[3] == "warm" => {
-      if !session_here(db,key) { return said(404,"unknown session " + key) }
+      if !session_here(db,key) { return coded(404,"unknown session " + key,"station.refused.chat.gone") }
       match warm_now(w,s,db,owner,key) { Err(e) => io_eprintln(w,"warming " + key + " failed: " + e); Ok(_) => () }
       reply(202,"{\"ok\":true}")
     }
-    ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask)) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask)) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
-    ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "settings" => match configure_settings(w,db,owner,key,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
     // (read by the reader's own readops, its window as asked: `member_read`)
-    ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query) { Some(r) => r; None => said(404,"this station does not serve GET /admin/api" + path + " yet") } }
+    ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query) { Some(r) => r; None => no_route("GET",path,"this station does not serve GET /admin/api" + path + " yet") } }
     ("POST",4) if thread != "" && parts[3] == "messages" => {
       record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
@@ -320,7 +320,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     _ => match member_read(w,db,owner.data,owner.names,ask,path,query) {
       Some(r) => r
-      None => said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
+      None => no_route(ask.method,path,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
     }
   }
 }
@@ -392,7 +392,7 @@ fn rig_route(db : sql_db::Db, devices : Option[host_devices::DevicesService], po
     ("GET",3) if parts[2] == "log" => submit_rig()
     ("POST",3) if parts[2] == "add" || parts[2] == "settings" || parts[2] == "devices" || parts[2] == "full" || parts[2] == "join" => submit_rig()
     ("POST",4) if parts[1] == "requests" && (parts[3] == "decide" || parts[3] == "revoke") => submit_rig()
-    _ => Some(said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
+    _ => Some(no_route(ask.method,path,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }
 }
 
@@ -416,7 +416,7 @@ pub fn terminal_member_dispatch(connects : Option[host_connects::ConnectsHandle]
         _ => said(404, "no such terminal")
       })
     }
-    _ => Some(said(404, "this station does not serve " + method + " /admin/api" + path + " yet"))
+    _ => Some(no_route(method, path, "this station does not serve " + method + " /admin/api" + path + " yet"))
   }
 }
 
@@ -452,7 +452,7 @@ fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool
     ("GET","/drive/watch") => "watch"
     ("POST","/drive/transfers") => "transfers_post"
     ("GET","/drive/transfers") => "transfers"
-    _ => return Some(said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
+    _ => return Some(no_route(ask.method,path,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }
   let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:action,query:query,watches:c.watches})
   if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
