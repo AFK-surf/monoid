@@ -800,18 +800,14 @@ pub fn hist_step_prod(
   client : builders_core::ShellClient,
   finder : locate::Finder,
   is_cancelled : Bool,
-  now_override : Option[Int64] = None,
+  now_override : Option[() -> Int64] = None,
   on_text_read : Option[() -> Unit] = None,
-  now_fn : Option[() -> Int64] = None,
 ) -> HistStepResult {
   let driver = HistDriver::{
     now_ms: fn() -> Int64 {
-      match now_fn {
+      match now_override {
         Some(f) => f()
-        None => match now_override {
-          Some(t) => t
-          None => host_shim::now_ms()
-        }
+        None => host_shim::now_ms()
       }
     },
     init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] {

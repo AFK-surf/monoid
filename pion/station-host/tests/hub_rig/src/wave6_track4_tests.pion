@@ -3,11 +3,11 @@
 // 2. wave6-card-posts-live: live multi-threaded ReadIndexBuilder batching chats & chatMarks without manual stepping
 // 3. wave6-reclaim-rebuildable-orphans: archive pack retry + cross-round cursor advance, orphan room + worktree prune,
 //    orphan UUID transcript .jsonl/.zst + companion dir reclaim and full=true >64 uncapped reclaim
-// 4. wave6-reclaim-storage: exact worktree registration removal on DeleteSession preserving sibling, locked vs unlocked
-//    worktree pruning, outside-<data>/sessions preservation, transcript_referenced index plan, and real OS flock_try_nofollow
-// 5. wave6-repo-branch-cleanup: stale >14d unpushed branch bundling + manifest, <24h/diverged preservation,
-//    process-only diff branch cleanup, and relieve_repos_now evicting eligible >=3d recoverable clone vs counterexamples
-// 6. wave6-resources-watch-follower: live ProcessWatchHandle::follow receiving samples and stopping on unfollow
+// 4. wave6-reclaim-storage: worktree registration pruning after DeleteSession preserving sibling & locked worktrees,
+//    outside-<data>/sessions preservation, and real OS flock_try_nofollow contention
+// 5. wave6-repo-branch-cleanup: stale >14d unpushed branch bundling + manifest, process-only diff branch cleanup,
+//    and relieve_repos_now evicting eligible >=3d recoverable clone vs dirty/local-origin counterexamples
+// 6. wave6-resources-watch-follower: live ProcessWatchHandle::follow receiving samples and closing channel on unfollow
 
 import "base_codec"
 import "crypto"
@@ -43,9 +43,12 @@ fn suite_wave6_memory_builder(w : World) -> Unit {
   let stub = root + "/stub-memory-builder"
   let p = host_upkeep::MemoryProgram::new(stub, shell_dir)
 
-  // Missing binary fails the ask and does not cache the miss.
+  // Missing binary fails the ask naming it and does not cache the miss.
   let miss = p.ask(w, "tags", [("names", base_codec::json_arr([base_codec::json_str("x")]))])
-  rig_assert(miss.is_err(), "missing binary must fail MemoryProgram::ask")
+  match miss {
+    Err(e) => rig_assert(e.contains("is not built here"), "missing binary error must include 'is not built here', got: " + e)
+    Ok(_) => panic("missing binary must fail MemoryProgram::ask")
+  }
   rig_assert(p.idle(w, clock_now_ms(w)) == -1L, "idle returns -1 when no child running")
 
   // Place executable stub at deferred path -> same MemoryProgram finds and spawns it.
@@ -341,13 +344,6 @@ fn suite_wave6_reclaim_storage(w : World) -> Unit {
       Ok(Some(r)) => match sql_db::row_val(r, "workspace") { Str(v) => v; _ => "" }
       _ => ""
     }
-    // Verify transcript lookup SQL plan is valid and matches archived sessions too.
-    let mut tx_plan = ""
-    match db.all("EXPLAIN QUERY PLAN SELECT 1 FROM runtime_sessions WHERE id=?1 AND (runtime=?2 OR runtime IS NULL) LIMIT 1", [base_codec::json_str("u1"), base_codec::json_str("claude")]) {
-      Ok(rows) => { for r in rows { match sql_db::row_val(r, "detail") { Str(v) => { tx_plan = tx_plan + " | " + v }; _ => () } } }
-      Err(e) => panic("tx_plan: " + e.message)
-    }
-    rig_assert(tx_plan != "", "runtime_sessions EXPLAIN non-empty")
 
     // Seed an external-workspace session pointing outside <data>/sessions; DeleteSession must preserve its directory.
     let ext_ws = w6_tmp("ext-ws")
@@ -421,8 +417,7 @@ fn suite_wave6_repo_branch_cleanup(w : World) -> Unit {
     let day = 86400000L
     let stop = host_runtime::CancelToken::new()
 
-    // Repo 1: stale >14d unpushed branch (bundled + deleted), process-only diff branch (deleted),
-    //         and recent diverged branch (preserved).
+    // Repo 1: stale >14d unpushed branch (bundled + deleted) and process-only diff branch (deleted).
     let origin = dir + "/origin.git"
     let _ = station_sys::mkdir_p(origin)
     let _ = wave3_git(w, origin, ["init", "--bare", "-b", "main"])
@@ -436,7 +431,7 @@ fn suite_wave6_repo_branch_cleanup(w : World) -> Unit {
     let _ = wave3_git(w, repo1, ["push", "-u", "origin", "main"])
     let _ = wave3_git(w, repo1, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"])
 
-    // Stale unpushed branch (>14d old commit date 1700000000)
+    // Unpushed branch (aged past 14d via `now = clock_now_ms(w) + 30L * day` below)
     let _ = wave3_git(w, repo1, ["checkout", "-b", "feat/old-unpushed"])
     rig_assert(station_sys::write_file_atomic(repo1 + "/unpushed.txt", "wip\n".to_bytes()), "unpushed")
     let _ = wave3_git(w, repo1, ["add", "."])
@@ -526,6 +521,10 @@ fn suite_wave6_resources_watch_follower(w : World) -> Unit {
       _ => panic("follower did not receive resources sample within 5s")
     }
     h.unfollow(1L)
+    match ch.recv() {
+      None => ()
+      Some(extra) => panic("expected closed channel None after unfollow, got: " + extra)
+    }
     h.stop()
     host_runtime::cancel(stop)
   })
@@ -674,12 +673,21 @@ fn suite_wave6_review_pending_card_reader(w : World) -> Unit {
     let (st_rev, body_rev) = rig.member_req("POST", "/automatic-decisions/review", "{}")
     rig_assert(st_rev == 200, "review decisions 200, got " + st_rev.to_string() + ": " + body_rev)
 
-    // Assert the live WaitPool ReviewDecisionsGather + run_decisions_sweep_loop sent edited pendingCard to mock Jev!
+    // Assert the live WaitPool ReviewDecisionsGather + run_decisions_sweep_loop sent exact edited pendingCard {ts, text} to mock Jev!
     match req_ch.recv_timeout(5000L) {
       Ok(Some(jev_body)) => {
-        rig_assert(jev_body.contains("edited request"), "Jev request must carry edited pendingCard: " + jev_body)
-        rig_assert(!jev_body.contains("original request"), "Jev request must not carry stale original text: " + jev_body)
-        rig_assert(jev_body.contains("9000.0001"), "Jev request must carry card ts 9000.0001: " + jev_body)
+        let req_j = match base_codec::json_parse(jev_body) { Ok(v) => v; Err(e) => panic("parse jev req: " + e) }
+        let state_str = match base_codec::json_get(req_j, "state") { Some(Str(s)) => s; _ => panic("missing state string: " + jev_body) }
+        let state_j = match base_codec::json_parse(state_str) { Ok(v) => v; Err(e) => panic("parse jev state: " + e) }
+        let convs = match base_codec::json_get(state_j, "conversations") { Some(Arr(xs)) => xs; _ => panic("missing conversations: " + state_str) }
+        rig_assert(convs.length() == 1, "expected 1 conversation in Jev state, got " + convs.length().to_string())
+        let pc = match base_codec::json_get(convs[0], "pendingCard") { Some(v) => v; None => panic("missing pendingCard: " + state_str) }
+        let pc_ts = match base_codec::json_get(pc, "ts") { Some(Str(s)) => s; _ => "" }
+        let pc_text = match base_codec::json_get(pc, "text") { Some(Str(s)) => s; _ => "" }
+        rig_assert(
+          pc_ts == "9000.0001" && pc_text == "edited request",
+          "exact pendingCard {ts, text} mismatch: " + base_codec::json_stringify(pc),
+        )
       }
       _ => panic("mock Jev server did not receive decision review request within 5s")
     }

@@ -45,6 +45,9 @@ pub fn MemoryProgram::idle(self : MemoryProgram, w : World, now : Int64) -> Int6
 
 fn MemoryProgram::started(self : MemoryProgram, w : World) -> Result[proc::Child, String] {
   match self.child { Some(c) => return Ok(c); None => () }
+  if self.program.contains("/") && station_sys::lstat_raw(self.program).is_none() {
+    return Err("the memory's program (" + self.program + ") is not built here")
+  }
   let _ = station_sys::mkdir_p(self.shell_dir)
   let c = proc::child_spawn(w, [self.program, "--builder", "memory", "--shell-dir", self.shell_dir, "--sep", "/"], proc::spawn_options())?
   self.child = Some(c)

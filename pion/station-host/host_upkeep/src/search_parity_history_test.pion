@@ -664,9 +664,9 @@ test "parity(search-history-visibility): abort on concurrent workspace move, ses
   let db3 = make_vis_db(["moving"])
   let now3 = host_shim::now_ms()
   let st3 = builders_search::HistoriesStepper::new(dir, "/", ["needle"], asker, 5, 0, now3, until_ms=Some(now3 + 10L))
-  match builders_search::hist_step_prod(st3, db3, client, finder, false, now_override=Some(now3)) { builders_search::HistStepResult::Yielded => (); _ => panic("y3") }
+  match builders_search::hist_step_prod(st3, db3, client, finder, false, now_override=Some(fn() -> Int64 { now3 })) { builders_search::HistStepResult::Yielded => (); _ => panic("y3") }
   debug_assert(db3.exec("UPDATE sessions SET ws='other' WHERE key='moving'").is_ok(), "move3")
-  match builders_search::hist_step_prod(st3, db3, client, finder, false, now_override=Some(now3 + 100L)) {
+  match builders_search::hist_step_prod(st3, db3, client, finder, false, now_override=Some(fn() -> Int64 { now3 + 100L })) {
     builders_search::HistStepResult::Failed(e) => debug_assert(e.contains("session changed while searching"), "err3: " + e)
     _ => panic("expected timed-out check_visible abort")
   }
@@ -688,10 +688,10 @@ test "parity(search-history-visibility): abort on concurrent workspace move, ses
   let db5 = make_vis_db(["moving", "other"])
   let now5 = host_shim::now_ms()
   let st5 = builders_search::HistoriesStepper::new(dir, "/", ["needle"], asker, 5, 0, now5, until_ms=Some(now5 + 10L))
-  match builders_search::hist_step_prod(st5, db5, client, finder, false, now_override=Some(now5)) { builders_search::HistStepResult::Yielded => (); _ => panic("y5a") }
-  match builders_search::hist_step_prod(st5, db5, client, finder, false, now_override=Some(now5)) { builders_search::HistStepResult::Yielded => (); _ => panic("y5b") }
+  match builders_search::hist_step_prod(st5, db5, client, finder, false, now_override=Some(fn() -> Int64 { now5 })) { builders_search::HistStepResult::Yielded => (); _ => panic("y5a") }
+  match builders_search::hist_step_prod(st5, db5, client, finder, false, now_override=Some(fn() -> Int64 { now5 })) { builders_search::HistStepResult::Yielded => (); _ => panic("y5b") }
   debug_assert(db5.exec("UPDATE sessions SET ws='other' WHERE key='moving'").is_ok(), "move5")
-  match builders_search::hist_step_prod(st5, db5, client, finder, false, now_override=Some(now5 + 100L)) {
+  match builders_search::hist_step_prod(st5, db5, client, finder, false, now_override=Some(fn() -> Int64 { now5 + 100L })) {
     builders_search::HistStepResult::Failed(e) => debug_assert(e.contains("session changed while searching"), "err5: " + e)
     _ => panic("expected timed-out recheck_hits abort")
   }
