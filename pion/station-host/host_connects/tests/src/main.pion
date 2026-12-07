@@ -627,6 +627,12 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--r2-parity" {
+    match test_r2_parity_e2e_all(w, base) {
+      Ok(_) => { io_println(w, "PASS: r2_parity_e2e_all"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -740,6 +746,10 @@ pub fn main(w : World) -> Int {
   }
   match test_wave7b_cc_feishu_failover_e2e(w, base) {
     Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_r2_parity_e2e_all(w, base) {
+    Ok(_) => io_println(w, "PASS: r2_parity_e2e_all")
     Err(e) => return fail(w, e)
   }
   0

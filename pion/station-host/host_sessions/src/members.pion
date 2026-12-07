@@ -218,6 +218,15 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
       return None
     }
   }
+  if ask.method == "DELETE" && parts.length() == 3 && parts[1] == "sessions" {
+    let key = http::url_decode(parts[2].replace("+","%2B"))
+    if key != "" {
+      return match delete_session_deferred_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, owner.copies, CloseWaiter::Member(ask), devices=devices) {
+        Some(r) => Some(if r.status == 200 { reply(200, "{\"ok\":true}") } else { r })
+        None => None
+      }
+    }
+  }
   let rep = member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords)
   defer_said_pending_reply(owner.data, owner.names, owner.stop, pool, ask, path, query, rep)
 }
@@ -243,18 +252,6 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
     ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask))
-    ("DELETE",3) if key != "" => {
-      cancel_waiting(owner,key)
-      match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
-        (gone,Ok(_)) => {
-          owner.notices.clear(key)
-          release_archived_passwords(passwords,key,clock_now_ms(w))
-          tell_removed(owner.copies,db,key,gone)
-          reply(200,"{\"ok\":true}")
-        }
-        (_,Err(e)) => if e.starts_with("unknown session") { coded(404,e,"station.refused.chat.gone") } else { said(409,e) }
-      }
-    }
     ("GET",4) if key != "" && parts[3] == "transcript" => answer_read(w,db,owner.data,owner.names,ask_lang(ask),"transcriptFile",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
     ("GET",4) if key != "" && parts[3] == "widget-state" => {
       let fs : Array[(String,base_codec::Json)] = [("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))]

@@ -346,7 +346,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       }
       "secret_list" | "secret_use" | "secret_run" | "secret_save" | "secret_describe" | "secret_delete" | "secret_cancel" | "secret_reask" => {
         if vault.is_none() { return Some(failure(id,-32601,"vault unavailable")) }
-        let result = vault_command(w,waits,grants,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done,connects=connects)
+        let result = vault_command(w,waits,grants,owner.box,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done,connects=connects)
         match result { Ok(_) => return None; Err(e) => text_result(e,true) }
       }
       "mcp_servers" => match owner.mcp {
@@ -355,7 +355,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       }
       "password_use" | "password_run" | "password_cancel" => {
         let svc = match passwords { Some(p) => p; None => return Some(failure(id,-32601,"password manager unavailable")) }
-        let result = password_command(svc,waits,grants,owner.rooms,call_name,db,session,coerced,id,done)
+        let result = password_command(svc,waits,grants,owner.box,owner.rooms,call_name,db,session,coerced,id,done)
         match result { Ok(_) => return None; Err(e) => text_result(e,true) }
       }
       "feedback_send" | "feedback_reply" if !remoting.feedback => return Some(failure(id, -32602, "unknown tool: " + call_name))

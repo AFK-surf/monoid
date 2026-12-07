@@ -437,7 +437,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
               enqueue_autoarchive_prep_with_cancel(db, c)
             })
-            drain_archived(w,db,owner,remoting,passwords,connects)
+            drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
             let next_d = match auto_timer.next_delay_ms {
               Some(d) => if d < auto_iv { d } else { auto_iv }
               None => auto_iv
@@ -506,7 +506,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           None => ()
           Some(Sys(id, _)) if id == MESH_WAKE => {
             remoting.drain(w, s, engine, owner, waits, connect_pool)
-            drain_archived(w,db,owner,remoting,passwords,connects)
+            drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
             owner.borrow.renew(owner)
             owner.borrow.homes_made(w,data)
             // (a copy placed anew: shown as it is now, and what its host knows of its account asked again)
@@ -664,8 +664,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = done.send(r)
               }
               Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
-              Some(Release(key)) => handle_release(w,s,engine,db,owner,key,serving)
-              Some(ReleaseStopped(key)) => handle_release_stopped(w,s,engine,db,owner,key,serving)
+              Some(Release(key)) => handle_release(w,s,engine,db,jobs,owner,key,serving,connects,passwords,copies,devices=devices)
+              Some(ReleaseStopped(key)) => handle_release_stopped(w,s,engine,db,jobs,owner,key,serving,connects,passwords,copies,devices=devices)
               Some(Serving) => {
                 serving = true
                 set_legacy_edits_handover_ready(true)
@@ -891,7 +891,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   DeletePreset(pid) => admin_presets(w,data,remoting.events,"DELETE","/presets/" + pid,"")
                   GetUsage => admin_get_usage(w,db,data)
                   GetSessionDetail(skey) => admin_get_session_detail(w,db,data,skey)
-                  DeleteSession(key) => delete_local_session(w,db,jobs,owner,key,connects,passwords,copies)
+                  DeleteSession(key) => match delete_local_session_deferred_at(Some(w),clock_now_ms(w),db,jobs,owner,key,connects,passwords,copies,done,devices=devices) { Some(r) => r; None => continue }
                   JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
                   SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
@@ -1125,6 +1125,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       traces.close()
       trace_tx.close()
       owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); unregister_workspace_activity_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
+      for p in owner.rooms.drain_close_waiters_stopping() { p.answer(reply(503, "station stopping")) }
+      // Wait for any active archive/restore/command room leases to finish writing and release before returning.
+      while owner.rooms.has_active_leases() {
+        let mut progressed = false
+        while true {
+          match box.receive() {
+            Some(req) => { drain_stopping_request(owner, req); progressed = true }
+            None => break
+          }
+        }
+        if !owner.rooms.has_active_leases() { break }
+        if !progressed { let _ = host_shim::wait(20L) }
+      }
       drain_tar_waiters_stopping(owner)
       // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)
       let tar_deadline = clock_monotonic_us() / 1000L + TAR_SETTLE_MS
