@@ -100,6 +100,8 @@ pub struct ClientCore {
   screens : ScreensStore
   // what each station said of its workspace's rigs and of its devices (`rigs`, `devices`, cc_rigs_devices.pion)
   rigs_devices : RigsDevicesStore
+  // what each station said of its workspace's plugins (`plugins`, `plugin`, cc_plugins.pion)
+  plugins : PluginsStore
   /// the third-party password manager (`cc_passwords.pion`)
   passwords : PasswordsState
   // what each station said of its logins and their terminals (`machineLogins`, cc_machine_logins.pion)
@@ -504,6 +506,7 @@ pub fn ClientCore::new(
     drive_transfers: DriveTransfersStore::new(),
     screens: ScreensStore::new(),
     rigs_devices: RigsDevicesStore::new(),
+    plugins: PluginsStore::new(),
     passwords: passwords_state_new(),
     machine_logins: MachineLoginsStore::new(),
     cap_revs: CapRevs::new(),
