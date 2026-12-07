@@ -63,8 +63,8 @@ struct SlotSet {
   failed : Map[String, Bool]
   /// The slots let go of whose routes a withdrawal on its way still holds (`retire_slot`), closed as the session stops.
   leaving : Array[RuntimeSession]
-  /// The device calls said last (`client.device`, `client.reports`, `client.focus`, `client.attend`,
-  /// `notify.permission`, by name and window), told again to a slot opened after them (`replay_device_calls`).
+  /// The device calls said last (`TOLD_CALLS`, by name and window), told again to a slot opened after them
+  /// (`replay_device_calls`).
   told : Map[String, (String, base_codec::Json)]
   held : Map[Int64, HeldSub]
   waiting : Array[WaitingSub]
@@ -83,6 +83,9 @@ struct SlotSet {
   mut beta : Bool
   mut verified : Option[vault_core::VerifiedKept]
   mut keys_shown : Option[Array[(String, base_codec::Json)]]
+  /// The files a station sends this phone being fetched now, by name (`adb.ts` `#fetch`): one place they are staged
+  /// on the device, whichever account's slot lends to the station.
+  adb_fetching : Map[String, Bool]
 }
 
 let CALLS_KEPT : Int = 256
@@ -108,6 +111,7 @@ fn SlotSet::new() -> SlotSet {
     beta: false,
     verified: None,
     keys_shown: None,
+    adb_fetching: Map::new(),
   }
 }
 
@@ -276,6 +280,8 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   }
   // (one store of a drive's files kept for the device, the primary's)
   core.drive_kept = dev.core.drive_kept
+  // (one record of what this phone's adb took back for the device, the primary's: `cc_adb_slots.pion`)
+  core.adb_share_device(dev.core)
   wire_app_calls(core)
   core.set_browse_collation(host_collate_names)
   wire_adb_kept(core, dev.sh)
@@ -321,6 +327,8 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   })
   wire_slot_identity(slot)
   wire_slot_mesh(slot)
+  // (this phone's adb lent to the stations of the workspaces this account owns, over its own links)
+  wire_adb_lending(slot)
   Ok(slot)
 }
 
@@ -519,7 +527,7 @@ fn replay_device_calls(slot : RuntimeSession) -> Unit {
       _ => ()
     }
   }
-  for name in ["client.device", "client.reports", "client.attend", "client.focus", "notify.permission"] {
+  for name in TOLD_CALLS {
     for key in dev.slots.told.keys() {
       match dev.slots.told.get(key) {
         Some((n, params)) => if n == name {
@@ -694,6 +702,8 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   slot.core.set_on_device_drive_place_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   slot.core.set_on_prefs_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
   slot.core.set_workspaces_merge(None)
+  // (what it lent ended, nothing of the device's written by it once it no longer hears of the others)
+  slot.core.adb_leave_device()
   slot.core.set_slot_peers(None)
   if slot.db.temporary && !slot.db.is_closed() {
     slot.db.close()
@@ -908,12 +918,17 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
         promote_slot(dev, n)
       }
       retire_slot(slot)
+      // (this phone's adb kept of the accounts left, written by the primary once the one signed out is let go of:
+      // `adb_account_left`)
+      n.core.adb_account_left(sub)
       slots_changed(n)
       // (what every account's said again without it, whether or not the slots left still need deciding: one with no
       // workspace of its own moved none)
       for name in AGGREGATE_TOPICS {
         emit_topic_refresh(n, name)
       }
+      // (this phone's adb of every account's, without its grants and lendings: `adb_value`)
+      emit_topic_refresh(n, "adbShare")
       true
     }
   }

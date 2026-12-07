@@ -204,6 +204,7 @@ fn HubTestRig::start_in_dir(
   auto_serving~ : Bool = true,
   initial_wall_ms~ : Int64 = 1700000000000L,
   initial_mono_ms~ : Int64 = 100000L,
+  launcher_handed_over~ : Bool = false,
 ) -> HubTestRig {
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
   let admin = match admin_res {
@@ -301,8 +302,9 @@ fn HubTestRig::start_in_dir(
     runner_launches: Some(launch_ch),
   }
 
+  let ho_flag : Option[AtomicInt] = if launcher_handed_over { Some(AtomicInt::new(1)) } else { None }
   spawn(s, fn() -> Unit {
-    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), hooks=Some(hooks))
+    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), hooks=Some(hooks), launcher_handed_over=ho_flag)
     let _ = actor_done.send(res)
   })
   let is_ready = match ready.recv_timeout(10000L) {
