@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "test.sched.trap-filter",
+  "version": "0.1.0",
+  "name": "Test trap_filter",
+  "summary": "A hand-assembled schedule plugin for sched_plugin's tests.",
+  "abi": "monoid-plugin-v1",
+  "wasm": {
+    "file": "trap_filter.wasm",
+    "sha256": "55bebb3e60aa3e7ec72757c8ca4cf350b372a42c22143ccf7fd853cabd2a71d8",
+    "profile": "core1+bulk+signext"
+  },
+  "contributes": {
+    "sched": {
+      "hooks": [
+        "filter",
+        "score"
+      ]
+    }
+  },
+  "limits": {
+    "maxMemoryPages": 64,
+    "fuelPerCall": 2000000
+  }
+}

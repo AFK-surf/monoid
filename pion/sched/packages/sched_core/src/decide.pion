@@ -21,6 +21,11 @@ pub struct PluginHooks {
   custom_scorer : Option[(form::Json) -> Array[(String, Double)]]
 }
 
+///| Hooks from a host's filter and scorer (`None` for a hook it does not plug in).
+pub fn plugin_hooks(filter : Option[(form::Json) -> Option[String]], scorer : Option[(form::Json) -> Array[(String, Double)]]) -> PluginHooks {
+  PluginHooks::{ custom_filter: filter, custom_scorer: scorer }
+}
+
 pub fn no_hooks() -> PluginHooks {
   PluginHooks::{ custom_filter: None, custom_scorer: None }
 }

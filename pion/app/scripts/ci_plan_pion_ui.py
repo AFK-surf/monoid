@@ -10,7 +10,7 @@ emits `key=true|false` lines for `GITHUB_OUTPUT`:
   host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host + x64 TS UI link)
   ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules)
-  client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched, schema/perf/math-font parity)
+  client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src)
 
 Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
@@ -40,6 +40,12 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/ci_build_pion_toolchain.sh",
     "pion/app/scripts/ci_plan_pion_ui.py",
 })
+
+SCHED_INPUTS = (
+    "pion/sched/",
+    "pion/wasm_vm/packages/wasm_vm/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+)
 
 CONTRACT_PREFIXES = (
     "cloud/src/",
@@ -93,8 +99,9 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host_win"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
-        elif p.startswith("pion/sched/"):
-            # (the scheduler's own workspace: no UI, host or contract depends on it)
+        elif p.startswith(SCHED_INPUTS) or p == "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json":
+            # (the scheduler's own workspace, and what its sched_plugin links and loads: no UI, host or contract
+            # depends on them)
             out["client_core_test"] = True
         elif p.startswith("client/hermes-host/"):
             out["ui_check"] = True

@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "test.sched.deny-all",
+  "version": "0.1.0",
+  "name": "Test deny_all",
+  "summary": "A hand-assembled schedule plugin for sched_plugin's tests.",
+  "abi": "monoid-plugin-v1",
+  "wasm": {
+    "file": "deny_all.wasm",
+    "sha256": "90b4accae2ada61ba1ee932b91b1b09dd66440f232d2ca612ff4923e19b2ff8f",
+    "profile": "core1+bulk+signext"
+  },
+  "contributes": {
+    "sched": {
+      "hooks": [
+        "filter"
+      ]
+    }
+  },
+  "limits": {
+    "maxMemoryPages": 64,
+    "fuelPerCall": 2000000
+  }
+}

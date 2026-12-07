@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "test.sched.init-fails",
+  "version": "0.1.0",
+  "name": "Test init_fails",
+  "summary": "A hand-assembled schedule plugin for sched_plugin's tests.",
+  "abi": "monoid-plugin-v1",
+  "wasm": {
+    "file": "init_fails.wasm",
+    "sha256": "084670902e922e2ad4943cede5793a3b76bae5ea99f5f5983bb1fc1c711fe31b",
+    "profile": "core1+bulk+signext"
+  },
+  "contributes": {
+    "sched": {
+      "hooks": [
+        "filter",
+        "score"
+      ]
+    }
+  },
+  "limits": {
+    "maxMemoryPages": 64,
+    "fuelPerCall": 2000000
+  }
+}

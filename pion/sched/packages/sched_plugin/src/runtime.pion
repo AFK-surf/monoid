@@ -1,0 +1,447 @@
+///| Schedule plugins plugged into `sched_core` through its `PluginHooks`, failing open.
+///|
+///| A decision calls the hooks once per candidate. Each call hands every plugin that declared the hook the
+///| `monoid-plugin-v1` schedule request (`plugin_sdk`'s `SchedRequest`): `{workload, tier, nowMs, request,
+///| candidates: [candidate]}`, where `request` is the scheduling request as given and the one candidate is the
+///| target as given with `account` (the account as given, or `null`) beside its fields. A filter answers
+///| `{keep: [Bool]}`, a scorer `{scores: [{delta, reason}]}` with `delta` an integer.
+///|
+///| Plugins run in the order of their ids (bytewise), so a set gives the same answer however it was listed: the
+///| first filter that refuses refuses the candidate (`PLUGIN_FILTER`, "refused by <id>"); every scorer's delta is
+///| added as `plugin:<id>/<reason>`, clamped to ±`MAX_PLUGIN_POINTS` (zero deltas add nothing).
+///|
+///| Failing open: a call that traps, runs out of fuel, answers what the host cannot take (not an envelope, not
+///| `done`, too large, outside memory, a wrong count, a delta that is not a whole number) is no opinion: the filter
+///| keeps the candidate and the scorer adds nothing, never failing the decision. Each such call is a `HookFault`
+///| (plugin, op, kind, message, fuel used) in `pluginFaults`, for the host to record; an instance that trapped is
+///| reset and started again before its next call, and one that cannot be is left out from then on. A plugin
+///| that faults `FAULTS_PER_DECISION` times in one decision is left out for the rest of it, so a broken plugin
+///| costs a decision a bounded amount of fuel.
+
+import "form"
+import "sched_core"
+import "plugin_proto" as proto
+
+pub let MAX_PLUGIN_POINTS : Double = 1000.0
+
+pub let FAULTS_PER_DECISION : Int = 3
+
+///| Most faults one decision reports (`pluginFaultsDropped` counts the rest).
+pub let MAX_FAULTS : Int = 64
+
+pub let MAX_REASON_BYTES : Int = 64
+
+pub struct HookFault {
+  plugin : String
+  op : String
+  kind : String
+  message : String
+  fuel_used : Int64
+}
+
+pub fn HookFault::kind(self : HookFault) -> String {
+  self.kind
+}
+
+pub fn HookFault::to_json(self : HookFault) -> form::Json {
+  form::Json::Obj([
+    ("plugin", form::Json::Str(self.plugin)),
+    ("op", form::Json::Str(self.op)),
+    ("kind", form::Json::Str(self.kind)),
+    ("message", form::Json::Str(self.message)),
+    ("fuelUsed", form::Json::Num(self.fuel_used.to_double())),
+  ])
+}
+
+///| A set of running plugins, in id order, with the faults of the decision under way.
+pub struct SchedPluginRuntime {
+  plugins : Array[SchedPluginInstance]
+  faults : Array[HookFault]
+  mut dropped : Int
+}
+
+fn insert_by_id(xs : Array[CompiledSchedPlugin], p : CompiledSchedPlugin) -> Result[Unit, String] {
+  let mut i = 0
+  while i < xs.length() {
+    if xs[i].id == p.id {
+      return Err("plugin " + p.id + " is given twice")
+    }
+    i = i + 1
+  }
+  xs.push(p)
+  let mut k = xs.length() - 1
+  while k > 0 && form::utf16_cmp(xs[k - 1].id, xs[k].id) > 0 {
+    let t = xs[k - 1]
+    xs[k - 1] = xs[k]
+    xs[k] = t
+    k = k - 1
+  }
+  Ok(())
+}
+
+///| Instantiates each plugin (ids must differ) and orders them by id.
+pub fn SchedPluginRuntime::new(plugins : Array[CompiledSchedPlugin]) -> Result[SchedPluginRuntime, String] {
+  let sorted : Array[CompiledSchedPlugin] = []
+  let mut i = 0
+  while i < plugins.length() {
+    insert_by_id(sorted, plugins[i])?
+    i = i + 1
+  }
+  let out : Array[SchedPluginInstance] = []
+  i = 0
+  while i < sorted.length() {
+    out.push(sorted[i].instantiate()?)
+    i = i + 1
+  }
+  Ok(SchedPluginRuntime::{ plugins: out, faults: [], dropped: 0 })
+}
+
+pub fn SchedPluginRuntime::empty() -> SchedPluginRuntime {
+  SchedPluginRuntime::{ plugins: [], faults: [], dropped: 0 }
+}
+
+pub fn SchedPluginRuntime::ids(self : SchedPluginRuntime) -> Array[String] {
+  let out : Array[String] = []
+  let mut i = 0
+  while i < self.plugins.length() {
+    out.push(self.plugins[i].plugin.id)
+    i = i + 1
+  }
+  out
+}
+
+pub fn SchedPluginRuntime::instance(self : SchedPluginRuntime, id : String) -> Option[SchedPluginInstance] {
+  let mut i = 0
+  while i < self.plugins.length() {
+    if self.plugins[i].plugin.id == id {
+      return Some(self.plugins[i])
+    }
+    i = i + 1
+  }
+  None
+}
+
+///| The faults of the decision under way (or the last one).
+pub fn SchedPluginRuntime::faults(self : SchedPluginRuntime) -> Array[HookFault] {
+  self.faults
+}
+
+///| Starts a decision: no faults yet, every plugin's budget whole again, no log lines.
+pub fn SchedPluginRuntime::begin(self : SchedPluginRuntime) -> Unit {
+  while self.faults.length() > 0 {
+    let _ = self.faults.pop()
+  }
+  self.dropped = 0
+  let mut i = 0
+  while i < self.plugins.length() {
+    let p = self.plugins[i]
+    p.faults_now = 0
+    while p.logs.length() > 0 {
+      let _ = p.logs.pop()
+    }
+    i = i + 1
+  }
+}
+
+fn SchedPluginRuntime::note(self : SchedPluginRuntime, f : HookFault) -> Unit {
+  if self.faults.length() < MAX_FAULTS {
+    self.faults.push(f)
+  } else {
+    self.dropped = self.dropped + 1
+  }
+}
+
+///| One call into one plugin: the `done` data, or `None` after a fault (noted, the instance reset).
+fn SchedPluginRuntime::invoke(self : SchedPluginRuntime, p : SchedPluginInstance, op : Int, op_name : String, req : String) -> Option[proto::Json] {
+  if p.broken || p.faults_now >= FAULTS_PER_DECISION {
+    return None
+  }
+  let fuel = p.plugin.fuel_per_call
+  let res = call_plugin(p.inst, op, req, fuel)
+  let used = fuel - p.inst.fuel_remaining()
+  let used_now = if used < 0L { 0L } else if used > fuel { fuel } else { used }
+  let (kind, msg, reset) = match res {
+    Ok(proto::InvokeResult::Done(d)) => return Some(d)
+    Ok(proto::InvokeResult::Err(code, m)) => ("plugin_error", code + ": " + m, false)
+    Ok(proto::InvokeResult::Pending(effects, _)) => {
+      let names : Array[String] = []
+      let mut i = 0
+      while i < effects.length() {
+        names.push(proto::effect_kind(effects[i]))
+        i = i + 1
+      }
+      ("bad_answer", "a schedule hook is pure and asks for no effects (asked: " + join(names, ", ") + ")", false)
+    }
+    Err((k, m)) => (k, m, k == "out_of_fuel" || k == "trap")
+  }
+  self.fault(p, op_name, kind, msg, used_now, reset)
+  None
+}
+
+///| Notes a fault of `p` (resetting it after a trap) and leaves it out once its budget is spent.
+fn SchedPluginRuntime::fault(self : SchedPluginRuntime, p : SchedPluginInstance, op_name : String, kind : String, msg : String, used : Int64, reset : Bool) -> Unit {
+  self.note(HookFault::{ plugin: p.plugin.id, op: op_name, kind, message: msg, fuel_used: used })
+  p.faults_now = p.faults_now + 1
+  if reset {
+    match p.recover() {
+      Ok(_) => ()
+      Err(e) => {
+        p.broken = true
+        self.note(HookFault::{ plugin: p.plugin.id, op: op_name, kind: "reset_failed", message: e + " (left out from now on)", fuel_used: 0L })
+        return
+      }
+    }
+  }
+  if p.faults_now >= FAULTS_PER_DECISION {
+    self.note(HookFault::{
+      plugin: p.plugin.id,
+      op: op_name,
+      kind: "disabled",
+      message: "left out for the rest of this decision after " + FAULTS_PER_DECISION.to_string() + " faults",
+      fuel_used: 0L,
+    })
+  }
+}
+
+///| The schedule request `monoid-plugin-v1` plugins read, from the hook context `sched_core` hands over.
+pub fn plugin_request(ctx : form::Json) -> String {
+  let target = sched_core::jfield(ctx, "target")
+  let cand : Array[(String, proto::Json)] = []
+  let mut has_account = false
+  match target {
+    form::Json::Obj(e) => {
+      let mut i = 0
+      while i < e.length() {
+        if e[i].0 == "account" {
+          has_account = true
+        }
+        cand.push((e[i].0, wire_json(e[i].1)))
+        i = i + 1
+      }
+    }
+    _ => ()
+  }
+  if !has_account {
+    cand.push(("account", wire_json(sched_core::jfield(ctx, "account"))))
+  }
+  proto::json_text(
+    proto::obj([
+      ("workload", wire_json(sched_core::jfield(ctx, "workload"))),
+      ("tier", wire_json(sched_core::jfield(ctx, "tier"))),
+      ("nowMs", wire_json(sched_core::jfield(ctx, "nowMs"))),
+      ("request", wire_json(sched_core::jfield(ctx, "req"))),
+      ("candidates", proto::Json::Arr([proto::Json::Obj(cand)])),
+    ]),
+  )
+}
+
+fn join(xs : Array[String], sep : String) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < xs.length() {
+    if i > 0 {
+      sb.write_string(sep)
+    }
+    sb.write_string(xs[i])
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+fn one_of(data : proto::Json, key : String) -> Option[proto::Json] {
+  match proto::jget(data, key) {
+    Some(proto::Json::Arr(xs)) => if xs.length() == 1 { Some(xs[0]) } else { None }
+    _ => None
+  }
+}
+
+fn printable_reason(s : String) -> Bool {
+  if s.length() > MAX_REASON_BYTES {
+    return false
+  }
+  let mut i = 0
+  while i < s.length() {
+    let b = s.code_unit_at(i)
+    if b < 32 || b == 127 {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+///| The filter hook: the first plugin (by id) that refuses the candidate refuses it.
+pub fn SchedPluginRuntime::filter(self : SchedPluginRuntime, ctx : form::Json) -> Option[String] {
+  let mut req = ""
+  let mut i = 0
+  while i < self.plugins.length() {
+    let p = self.plugins[i]
+    if p.plugin.filter {
+      if req == "" {
+        req = plugin_request(ctx)
+      }
+      match self.invoke(p, proto::OP_SCHED_FILTER, "filter", req) {
+        Some(d) => match one_of(d, "keep") {
+          Some(proto::Json::Bool(true)) => ()
+          Some(proto::Json::Bool(false)) => return Some("refused by " + p.plugin.id)
+          _ => self.fault(p, "filter", "bad_answer", "a filter answers {keep: [Bool]} with one verdict per candidate", 0L, false)
+        }
+        None => ()
+      }
+    }
+    i = i + 1
+  }
+  None
+}
+
+///| The scorer hook: every plugin's delta, as `<id>/<reason>`.
+pub fn SchedPluginRuntime::score(self : SchedPluginRuntime, ctx : form::Json) -> Array[(String, Double)] {
+  let out : Array[(String, Double)] = []
+  let mut req = ""
+  let mut i = 0
+  while i < self.plugins.length() {
+    let p = self.plugins[i]
+    if p.plugin.score {
+      if req == "" {
+        req = plugin_request(ctx)
+      }
+      match self.invoke(p, proto::OP_SCHED_SCORE, "score", req) {
+        Some(d) => match one_of(d, "scores") {
+          Some(s) => {
+            let reason = proto::jstr_or(s, "reason", "")
+            match proto::jget(s, "delta") {
+              Some(proto::Json::Int(n)) =>
+              if !printable_reason(reason) {
+                self.fault(p, "score", "bad_answer", "a reason is at most " + MAX_REASON_BYTES.to_string() + " printable bytes", 0L, false)
+              } else if n != 0L {
+                let v = n.to_double()
+                let clamped = if v > MAX_PLUGIN_POINTS {
+                  MAX_PLUGIN_POINTS
+                } else if v < 0.0 - MAX_PLUGIN_POINTS {
+                  0.0 - MAX_PLUGIN_POINTS
+                } else {
+                  v
+                }
+                out.push((if reason == "" { p.plugin.id } else { p.plugin.id + "/" + reason }, clamped))
+              }
+              Some(_) => self.fault(p, "score", "bad_answer", "a delta is a whole number (no fraction, exponent or non-finite value)", 0L, false)
+              None => self.fault(p, "score", "bad_answer", "a score has no delta", 0L, false)
+            }
+          }
+          None => self.fault(p, "score", "bad_answer", "a scorer answers {scores: [{delta, reason}]} with one per candidate", 0L, false)
+        }
+        None => ()
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
+///| The hooks `sched_core::decide_json_with_hooks` runs; only the hooks some plugin declared are set.
+pub fn SchedPluginRuntime::hooks(self : SchedPluginRuntime) -> sched_core::PluginHooks {
+  let mut any_filter = false
+  let mut any_score = false
+  let mut i = 0
+  while i < self.plugins.length() {
+    if self.plugins[i].plugin.filter {
+      any_filter = true
+    }
+    if self.plugins[i].plugin.score {
+      any_score = true
+    }
+    i = i + 1
+  }
+  sched_core::plugin_hooks(
+    if any_filter { Some(fn(ctx : form::Json) -> Option[String] { self.filter(ctx) }) } else { None },
+    if any_score { Some(fn(ctx : form::Json) -> Array[(String, Double)] { self.score(ctx) }) } else { None },
+  )
+}
+
+pub fn SchedPluginRuntime::faults_json(self : SchedPluginRuntime) -> form::Json {
+  let out : Array[form::Json] = []
+  let mut i = 0
+  while i < self.faults.length() {
+    out.push(self.faults[i].to_json())
+    i = i + 1
+  }
+  form::Json::Arr(out)
+}
+
+///| `sched_core::decide_json` with the runtime's plugins as hooks. With any plugin, the answer also says
+///| `pluginFaults` (and `pluginFaultsDropped` past `MAX_FAULTS`); with none it is `decide_json`'s, byte for byte.
+pub fn decide_json_with_plugins(input : form::Json, rt : SchedPluginRuntime) -> form::Json {
+  if rt.plugins.length() == 0 {
+    return sched_core::decide_json(input)
+  }
+  rt.begin()
+  let out = sched_core::decide_json_with_hooks(input, rt.hooks())
+  match out {
+    form::Json::Obj(e) => {
+      let copy : Array[(String, form::Json)] = []
+      let mut i = 0
+      while i < e.length() {
+        copy.push(e[i])
+        i = i + 1
+      }
+      copy.push(("pluginFaults", rt.faults_json()))
+      if rt.dropped > 0 {
+        copy.push(("pluginFaultsDropped", form::Json::Num(rt.dropped.to_double())))
+      }
+      form::Json::Obj(copy)
+    }
+    other => other
+  }
+}
+
+fn chosen(out : form::Json) -> form::Json {
+  let d = sched_core::jfield(out, "decision")
+  let sel = sched_core::jfield(d, "selected")
+  match d {
+    form::Json::Obj(_) => form::Json::Obj([
+      ("action", sched_core::jfield(d, "action")),
+      ("targetId", sched_core::jfield(sel, "targetId")),
+      ("accountId", sched_core::jfield(sel, "accountId")),
+      ("tier", sched_core::jfield(sel, "tier")),
+    ])
+    _ => form::Json::Null
+  }
+}
+
+fn same(a : form::Json, b : form::Json, key : String) -> Bool {
+  form::json_eq(sched_core::jfield(a, key), sched_core::jfield(b, key))
+}
+
+///| Shadow replay: the same input decided with the `baseline` plugins and with the `shadow` ones, and how the
+///| two differ: `{ok, sameDecision, diff: {actionChanged, chosenChanged, tierChanged, baselineChosen, shadowChosen,
+///| shadowFaults}, baseline, shadow}`. `sameDecision` holds when the action, target, account and tier agree.
+pub fn shadow_decide_json(input : form::Json, baseline : SchedPluginRuntime, shadow : SchedPluginRuntime) -> form::Json {
+  let b = decide_json_with_plugins(input, baseline)
+  let s = decide_json_with_plugins(input, shadow)
+  let bc = chosen(b)
+  let sc = chosen(s)
+  let action_changed = !same(bc, sc, "action")
+  let chosen_changed = !same(bc, sc, "targetId") || !same(bc, sc, "accountId")
+  let tier_changed = !same(bc, sc, "tier")
+  let ok = match (sched_core::jget(b, "ok"), sched_core::jget(s, "ok")) {
+    (Some(form::Json::Bool(true)), Some(form::Json::Bool(true))) => true
+    _ => false
+  }
+  form::Json::Obj([
+    ("ok", form::Json::Bool(ok)),
+    ("sameDecision", form::Json::Bool(!action_changed && !chosen_changed && !tier_changed)),
+    (
+      "diff",
+      form::Json::Obj([
+        ("actionChanged", form::Json::Bool(action_changed)),
+        ("chosenChanged", form::Json::Bool(chosen_changed)),
+        ("tierChanged", form::Json::Bool(tier_changed)),
+        ("baselineChosen", bc),
+        ("shadowChosen", sc),
+        ("shadowFaults", form::Json::Num(shadow.faults.length().to_double() + shadow.dropped.to_double())),
+      ]),
+    ),
+    ("baseline", b),
+    ("shadow", s),
+  ])
+}

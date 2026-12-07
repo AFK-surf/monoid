@@ -25,6 +25,10 @@ on:
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
+      # what pion/sched's sched_plugin links and loads: the Wasm VM, the plugin protocol and the example it runs
+      - "pion/wasm_vm/packages/wasm_vm/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
+      - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
       - "client/hermes-host/**"
       - "bin/stillfail.ps1"
       - "client/core-ts/src/**"
@@ -3230,6 +3234,9 @@ jobs:
             pion/base
             pion/rules
             pion/sched
+            pion/wasm_vm/packages/wasm_vm
+            pion/plugin_sdk/packages/plugin_proto
+            pion/plugin_sdk/examples/sched_vn_affinity
             pion/app/scripts
             client/core-ts/src
             client/i18n
@@ -3298,7 +3305,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
@@ -3424,6 +3431,11 @@ jobs:
             "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
             "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
               --check pion/sched/packages/sched_core/conformance_vectors_test.pion
+            # (schedule plugins on pion/wasm_vm: the vectors on the client's and the station's config, the CLI as its own
+            # process held to sched_plugin in process byte for byte, the hand-assembled test plugins to their generator)
+            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json
+            python3 pion/sched/scripts/plugin_cli_parity.py "$RUNNER_TEMP/stillfail-sched"
+            python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check
           ) > "$RUNNER_TEMP/rules.log" 2>&1 &
           PID_RULES=$!
           (
@@ -3473,7 +3485,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**') }}
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -3596,7 +3608,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-

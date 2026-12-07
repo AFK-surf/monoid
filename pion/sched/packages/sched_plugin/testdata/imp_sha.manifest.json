@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "test.sched.imp-sha",
+  "version": "0.1.0",
+  "name": "Test imp_sha",
+  "summary": "A hand-assembled schedule plugin for sched_plugin's tests.",
+  "abi": "monoid-plugin-v1",
+  "wasm": {
+    "file": "imp_sha.wasm",
+    "sha256": "164168dc55fcc2a86d713211f3bda783603e244c261388d1cd9af193d9e90178",
+    "profile": "core1+bulk+signext"
+  },
+  "contributes": {
+    "sched": {
+      "hooks": [
+        "filter",
+        "score"
+      ]
+    }
+  },
+  "limits": {
+    "maxMemoryPages": 64,
+    "fuelPerCall": 2000000
+  }
+}

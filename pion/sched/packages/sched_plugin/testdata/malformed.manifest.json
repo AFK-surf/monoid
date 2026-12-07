@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "test.sched.malformed",
+  "version": "0.1.0",
+  "name": "Test malformed",
+  "summary": "A hand-assembled schedule plugin for sched_plugin's tests.",
+  "abi": "monoid-plugin-v1",
+  "wasm": {
+    "file": "malformed.wasm",
+    "sha256": "7bbb34fac0bc7f91607deea193ed90b19f9e77f7233f660c7d30bb69c5bdd9e6",
+    "profile": "core1+bulk+signext"
+  },
+  "contributes": {
+    "sched": {
+      "hooks": [
+        "filter",
+        "score"
+      ]
+    }
+  },
+  "limits": {
+    "maxMemoryPages": 64,
+    "fuelPerCall": 2000000
+  }
+}

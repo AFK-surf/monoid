@@ -3,7 +3,8 @@
 Monoid's scheduling core: one pure, deterministic decision (`chat_placement`, `turn_account_route`, `compute_task`)
 over a `SchedulingPolicy` v1, the world and a request, with a white-box `DecisionTrace`. `packages/sched_core` is the
 single source of truth every consumer (the Node and Pion stations, the client core, Monoid Hub, a Gleam port) calls or
-matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
+matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sdk`, on `pion/wasm_vm`) as its
+`PluginHooks`; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over both.
 
 ## Rules
 
@@ -11,6 +12,21 @@ matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
   `extern "C"`, `World`, script VM or Wasm runtime, so it compiles ahead of time for every target (iOS with no JIT
   included). Time is the input's `nowMs`; a weighted split hashes the request key with the input's `seed` (FNV-1a 32).
   Anything a host must plug in goes through `PluginHooks` (`decide_json_with_hooks`), never a new dependency.
+- Only `sched_plugin` links `wasm_vm`; `sched_core` never imports it or `plugin_proto`. A schedule plugin is
+  refused before it loads unless its manifest declares only hooks of the `sched` group, every import it makes is
+  allowed there and served by this host (`monoid.log` alone: no network, store, secret, clock or random number), and
+  its Wasm hashes to the manifest's `sha256`. It runs in a 4 MiB sandbox with fuel the lower of its manifest's and the
+  host's (client and station configs differ only in fuel, never in answer).
+- Every plugin failure is fail-open: running out of fuel, a trap, an answer that is not the protocol's shape (a
+  non-integer, non-finite or oversized number, the wrong count, a pending or error status) is no opinion (the
+  filter keeps, the scorer adds nothing) plus a `HookFault`, and the decision goes on as without it. A plugin is reset
+  after a trap and stops being asked for the rest of a decision after three faults. Plugins run in bytewise id order.
+  With no plugin a decision's bytes are `decide_json`'s.
+- `vectors/plugin_conformance.json` holds decisions made with plugins: each case runs under the client's and the
+  station's config and both must be the same bytes, and `scripts/plugin_cli_parity.py` holds the CLI to it.
+  `--update` follows the rules of the core vectors above. The test plugins in `packages/sched_plugin/testdata` are
+  written by `gen_plugins.py` there (never edited by hand; `--check` holds them); `sched_vn_affinity.wasm` is the build
+  of `pion/plugin_sdk/examples/sched_vn_affinity` whose hash its manifest commits.
 - Constraints are the bounded CEL subset of `packages/sched_core/src/expr.pion` (length, node, depth and step bounds; no loops or
   recursion an expression can drive). Never add a construct that can run unbounded, and keep `validate_policy_json`
   refusing what it cannot check statically.
@@ -56,5 +72,8 @@ matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
 - `pionc build --release --jobs 4 -p sched_cli -o /tmp/stillfail-sched pion/sched`, then
   `/tmp/stillfail-sched conformance pion/sched/vectors/conformance.json` and
   `/tmp/stillfail-sched embed-vectors pion/sched/vectors/conformance.json --check pion/sched/packages/sched_core/conformance_vectors_test.pion`,
-  `/tmp/stillfail-sched projection pion/sched/vectors/projection.json` and
-  `/tmp/stillfail-sched embed-vectors pion/sched/vectors/projection.json --check pion/sched/packages/sched_core/projection_vectors_test.pion`
+  `/tmp/stillfail-sched projection pion/sched/vectors/projection.json`,
+  `/tmp/stillfail-sched embed-vectors pion/sched/vectors/projection.json --check pion/sched/packages/sched_core/projection_vectors_test.pion`,
+  `/tmp/stillfail-sched plugin-conformance pion/sched/vectors/plugin_conformance.json`,
+  `python3 pion/sched/scripts/plugin_cli_parity.py /tmp/stillfail-sched` and
+  `python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check`

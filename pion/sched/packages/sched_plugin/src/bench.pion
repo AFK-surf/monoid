@@ -1,0 +1,73 @@
+///| `pionc bench --package sched_plugin pion/sched` (from the repository's root): one decision of the vectors' case
+///| `vn-connect-affinity-picks-vn` (24 station × account pairs, a filter and a score call each) with
+///| `sched_vn_affinity` on a cached module and a running instance, the same decision with no plugin, and one
+///| filter call. Builds are 0 bytes of this file.
+
+import "form"
+import "sched_core"
+
+fn bench_file(path : String) -> Bytes {
+  for prefix in ["", "../../", "../../../"] {
+    match fs_mmap_ro(prefix + path) {
+      Ok(b) => return b
+      Err(_) => ()
+    }
+  }
+  panic("bench: not found: " + path)
+}
+
+fn bench_load(path : String) -> Result[Bytes, String] {
+  Ok(bench_file(path))
+}
+
+fn bench_case(name : String) -> PluginCase {
+  let vectors = match form::parse_json(bench_file("pion/sched/vectors/plugin_conformance.json").to_string()) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  for c in sched_core::jarr(vectors, "cases") {
+    if sched_core::jstr(c, "name", "") == name {
+      match plugin_case(vectors, c) {
+        Ok(pc) => return pc
+        Err(e) => panic(e)
+      }
+    }
+  }
+  panic("bench: no case " + name)
+}
+
+fn bench_runtime(pc : PluginCase) -> SchedPluginRuntime {
+  match runtime_of(pc.plugins, SchedPluginConfig::station(), bench_load) {
+    Ok(rt) => rt
+    Err(e) => panic(e)
+  }
+}
+
+bench "decide with sched_vn_affinity (24 pairs)" {
+  let pc = bench_case("vn-connect-affinity-picks-vn")
+  let rt = bench_runtime(pc)
+  bench_loop {
+    decide_json_with_plugins(pc.input, rt)
+  }
+}
+
+bench "decide with no plugin (24 pairs)" {
+  let pc = bench_case("vn-connect-affinity-picks-vn")
+  bench_loop {
+    sched_core::decide_json(pc.input)
+  }
+}
+
+bench "one sched_vn_affinity filter call" {
+  let pc = bench_case("vn-connect-affinity-picks-vn")
+  let rt = bench_runtime(pc)
+  let ctx = match form::parse_json(
+    "{\"workload\":\"chat_placement\",\"tier\":\"default\",\"target\":{\"id\":\"vn-hcm-1\",\"labels\":{\"region\":\"vn\"}},\"account\":{\"id\":\"acct-v\"},\"req\":{\"kind\":\"chat_placement\",\"connect\":\"Claude-Monoid\"},\"nowMs\":1796600000000}",
+  ) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  bench_loop {
+    rt.filter(ctx)
+  }
+}

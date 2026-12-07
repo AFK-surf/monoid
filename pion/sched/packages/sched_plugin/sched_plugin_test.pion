@@ -1,0 +1,360 @@
+///| Tests of the schedule plugin host: the real `sched_vn_affinity` build and its golden vectors
+///| (`pion/sched/vectors/plugin_conformance.json`), and the hand-assembled plugins of `testdata/` (`gen_plugins.py`)
+///| that loop, trap, grow, import what they may not or answer what no host should take.
+
+import "form"
+import "sched_core"
+import "plugin_proto" as proto
+import "crypto"
+
+// Checks with a panic kept in every build: `debug_assert` is left out whole under `--release`.
+fn plugin_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+///| A repository file, whichever directory the tests run from.
+fn repo_file(path : String) -> Result[Bytes, String] {
+  for prefix in ["", "../../", "../../../", "../"] {
+    match fs_mmap_ro(prefix + path) {
+      Ok(b) => return Ok(b)
+      Err(_) => ()
+    }
+  }
+  Err("not found: " + path)
+}
+
+let TESTDATA : String = "pion/sched/packages/sched_plugin/testdata/"
+
+let VN_MANIFEST : String = "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
+
+let VN : String = "monoid.example.sched-vn-affinity"
+
+fn must_bytes(path : String) -> Bytes {
+  match repo_file(path) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+}
+
+fn test_plugin_result(key : String, cfg : SchedPluginConfig) -> Result[CompiledSchedPlugin, String] {
+  load_plugin((TESTDATA + key + ".manifest.json", TESTDATA + key + ".wasm"), cfg, repo_file)
+}
+
+fn test_plugin(key : String) -> CompiledSchedPlugin {
+  match test_plugin_result(key, SchedPluginConfig::station()) {
+    Ok(p) => p
+    Err(e) => panic(key + ": " + e)
+  }
+}
+
+fn vn_plugin(cfg : SchedPluginConfig) -> CompiledSchedPlugin {
+  match load_plugin((VN_MANIFEST, TESTDATA + "sched_vn_affinity.wasm"), cfg, repo_file) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+}
+
+fn runtime(ps : Array[CompiledSchedPlugin]) -> SchedPluginRuntime {
+  match SchedPluginRuntime::new(ps) {
+    Ok(rt) => rt
+    Err(e) => panic(e)
+  }
+}
+
+fn parse(s : String) -> form::Json {
+  match form::parse_json(s) {
+    Ok(v) => v
+    Err(e) => panic("bad test JSON: " + e)
+  }
+}
+
+fn refused(key : String, want : String) -> Unit {
+  match test_plugin_result(key, SchedPluginConfig::station()) {
+    Ok(_) => panic(key + " loaded; it must be refused (" + want + ")")
+    Err(e) => plugin_must(e.index_of(want) >= 0, key + ": `" + e + "` does not say " + want)
+  }
+}
+
+///| A hook context as `sched_core` hands it over.
+fn ctx(region : String, drain : Bool, req : String) -> form::Json {
+  let labels = if drain { "{\"region\":\"" + region + "\",\"drain\":\"true\"}" } else { "{\"region\":\"" + region + "\"}" }
+  parse("{\"workload\":\"chat_placement\",\"tier\":\"default\",\"target\":{\"id\":\"t-1\",\"labels\":" + labels +
+    "},\"account\":{\"id\":\"acct-a\"},\"req\":" + req + ",\"nowMs\":1796600000000}")
+}
+
+let VN_REQ : String = "{\"kind\":\"chat_placement\",\"connect\":\"Claude-Monoid\"}"
+
+let PLAIN_REQ : String = "{\"kind\":\"chat_placement\"}"
+
+fn fault_kinds(rt : SchedPluginRuntime) -> String {
+  let out : Array[String] = []
+  for f in rt.faults() {
+    out.push(f.kind)
+  }
+  form::json_stringify(sched_core::str_list_json(out))
+}
+
+// ── The real plugin ───────────────────────────────────────────────────────────────────────────────────────────────
+
+test "the sched_vn_affinity fixture is the build its manifest commits" {
+  let wasm = must_bytes(TESTDATA + "sched_vn_affinity.wasm")
+  let m = match proto::parse_manifest(must_bytes(VN_MANIFEST).to_string()) {
+    Ok(m) => m
+    Err(_) => panic("the example's manifest does not parse")
+  }
+  plugin_must(crypto::sha256_hex(wasm) == m.wasm.sha256, "testdata/sched_vn_affinity.wasm hashes to the manifest's sha256")
+  let report = proto::audit_wasm(m, wasm, m.wasm.sha256)
+  plugin_must(report.ok, "the example passes the audit")
+  match report.module {
+    Some(md) => {
+      for im in md.imports {
+        plugin_must(im.module != "pion_rt", "no pion_rt import")
+      }
+    }
+    None => panic("no module")
+  }
+}
+
+test "plugin golden vectors hold byte for byte on client and station" {
+  let report = run_plugin_conformance(parse(must_bytes("pion/sched/vectors/plugin_conformance.json").to_string()), false, repo_file)
+  let failures = sched_core::jarr(report, "failures")
+  if failures.length() > 0 {
+    panic("plugin conformance failures: " + form::json_stringify(form::Json::Arr(failures)))
+  }
+  plugin_must(sched_core::jnum(report, "cases", 0.0) >= 20.0, "at least 20 plugin vectors")
+}
+
+test "sched_vn_affinity filters and scores through the hooks" {
+  let rt = runtime([vn_plugin(SchedPluginConfig::station())])
+  rt.begin()
+  plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "a vn station passes")
+  match rt.filter(ctx("vn", true, VN_REQ)) {
+    Some(why) => plugin_must(why == "refused by " + VN, "the refusal names the plugin")
+    None => panic("a draining station is refused")
+  }
+  let pinned = "{\"kind\":\"chat_placement\",\"labels\":{\"data_residency\":\"vn\"}}"
+  plugin_must(rt.filter(ctx("sg", false, pinned)) is Some(_), "a pinned request refuses sg")
+  let s = rt.score(ctx("vn", false, VN_REQ))
+  plugin_must(s.length() == 1 && s[0].0 == VN + "/vn-connect-affinity" && s[0].1 == 80.0, "+80 for vn")
+  let near = rt.score(ctx("hk", false, VN_REQ))
+  plugin_must(near.length() == 1 && near[0].1 == 20.0, "+20 nearby")
+  plugin_must(rt.score(ctx("us", false, VN_REQ)).length() == 0, "zero deltas add nothing")
+  plugin_must(rt.score(ctx("vn", false, PLAIN_REQ)).length() == 0, "no connect, no affinity")
+  plugin_must(rt.faults().length() == 0, "no faults")
+}
+
+test "client and station configs load the same plugin to the same fuel" {
+  let a = vn_plugin(SchedPluginConfig::client())
+  let b = vn_plugin(SchedPluginConfig::station())
+  plugin_must(a.fuel_per_call() == 2000000L && b.fuel_per_call() == 2000000L, "the manifest's fuelPerCall on both")
+  let tight = SchedPluginConfig::{ ..SchedPluginConfig::station(), host_max_fuel: 1000L }
+  match load_plugin((VN_MANIFEST, TESTDATA + "sched_vn_affinity.wasm"), tight, repo_file) {
+    Ok(_) => panic("1000 fuel cannot start sched_vn_affinity")
+    Err(e) => plugin_must(e.index_of("out of fuel") >= 0, "a host cap below the manifest wins: " + e)
+  }
+}
+
+test "the request a plugin reads carries the request and one candidate with its account" {
+  let text = plugin_request(ctx("vn", false, VN_REQ))
+  let j = match proto::parse_json(text) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  plugin_must(proto::jstr_or(proto::jget(j, "request").unwrap_or(proto::Json::Null), "connect", "") == "Claude-Monoid", "request.connect")
+  let cs = proto::jarr(j, "candidates")
+  plugin_must(cs.length() == 1, "one candidate")
+  plugin_must(proto::jstr_or(proto::jget(cs[0], "labels").unwrap_or(proto::Json::Null), "region", "") == "vn", "candidate labels")
+  plugin_must(proto::jstr_or(proto::jget(cs[0], "account").unwrap_or(proto::Json::Null), "id", "") == "acct-a", "candidate account")
+  match proto::jget(j, "nowMs") {
+    Some(proto::Json::Int(n)) => plugin_must(n == 1796600000000L, "nowMs as an integer")
+    _ => panic("nowMs is an integer on the wire")
+  }
+}
+
+test "wire_json keeps whole numbers as integers and drops non-finite ones" {
+  match wire_json(form::Json::Num(3.0)) {
+    proto::Json::Int(n) => plugin_must(n == 3L, "3")
+    _ => panic("3 is an integer")
+  }
+  match wire_json(form::Json::Num(0.5)) {
+    proto::Json::Num(t) => plugin_must(t == "0.5", "0.5 as text")
+    _ => panic("0.5 stays a number")
+  }
+  plugin_must(wire_json(form::Json::Num(1.0 / 0.0)) is proto::Json::Null, "Inf is null")
+  let nan = 0.0 / 0.0
+  plugin_must(wire_json(form::Json::Num(nan)) is proto::Json::Null, "NaN is null")
+}
+
+test "no plugins decide exactly as decide_json" {
+  let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"node-a\",\"runtimes\":[\"claude\"]}],\"accounts\":[{\"id\":\"a\",\"profileId\":\"a\",\"runtime\":\"claude\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"},\"nowMs\":1}")
+  let a = form::json_stringify(decide_json_with_plugins(input, SchedPluginRuntime::empty()))
+  plugin_must(a == form::json_stringify(sched_core::decide_json(input)), "byte for byte")
+}
+
+test "plugins run in id order and a set refuses the same plugin twice" {
+  let rt = runtime([test_plugin("flat_bonus"), vn_plugin(SchedPluginConfig::station())])
+  let ids = rt.ids()
+  plugin_must(ids.length() == 2 && ids[0] == VN && ids[1] == "test.sched.flat-bonus", "sorted bytewise")
+  match SchedPluginRuntime::new([test_plugin("flat_bonus"), test_plugin("flat_bonus")]) {
+    Ok(_) => panic("the same id twice is refused")
+    Err(e) => plugin_must(e.index_of("twice") >= 0, e)
+  }
+}
+
+// ── Refused before anything runs ──────────────────────────────────────────────────────────────────────────────────
+
+test "imports a schedule hook may not have are refused at load" {
+  refused("imp_http", "unknown_import")
+  refused("imp_kv", "imports")
+  refused("imp_secret", "unknown_import")
+  refused("imp_now", "sched_impure")
+  refused("imp_random", "sched_impure")
+  refused("imp_sha", "unserved_import")
+  refused("imp_pion_rt", "pion_rt_import")
+  refused("imp_env", "foreign_import")
+}
+
+test "a wrong ABI, a failing init, a looping start and too much memory are refused at load" {
+  refused("bad_abi", "monoid_plugin_abi() is not 1")
+  refused("init_fails", "bad_config")
+  refused("start_loop", "out of fuel")
+  refused("big_memory", "memory_limit")
+}
+
+test "a manifest without schedule hooks or with a wrong hash is refused" {
+  let wasm = must_bytes(TESTDATA + "flat_bonus.wasm")
+  let tool = "{\"schema\":1,\"id\":\"test.tool\",\"version\":\"0.1.0\",\"name\":\"T\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"t.wasm\",\"sha256\":\"" +
+  crypto::sha256_hex(wasm) + "\"},\"contributes\":{\"tools\":[{\"name\":\"t\",\"description\":\"d\",\"inputSchema\":{}}]}}"
+  match compile_sched_plugin(tool, wasm, SchedPluginConfig::station()) {
+    Ok(_) => panic("a tool plugin is not a schedule plugin")
+    Err(e) => plugin_must(e.index_of("no schedule hooks") >= 0, e)
+  }
+  let manifest = must_bytes(TESTDATA + "flat_bonus.manifest.json").to_string()
+  match compile_sched_plugin(manifest, must_bytes(TESTDATA + "deny_all.wasm"), SchedPluginConfig::station()) {
+    Ok(_) => panic("another module than the manifest's is refused")
+    Err(e) => plugin_must(e.index_of("sha256_mismatch") >= 0, e)
+  }
+  match compile_sched_plugin("{\"schema\":1}", wasm, SchedPluginConfig::station()) {
+    Ok(_) => panic("a bad manifest is refused")
+    Err(e) => plugin_must(e.index_of("manifest refused") >= 0, e)
+  }
+}
+
+// ── Failing open while it runs ────────────────────────────────────────────────────────────────────────────────────
+
+test "a looping plugin runs out of fuel, fails open and is left out after its budget" {
+  let rt = runtime([test_plugin("loop")])
+  rt.begin()
+  let mut i = 0
+  while i < 10 {
+    plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "the candidate is kept")
+    plugin_must(rt.score(ctx("vn", false, VN_REQ)).length() == 0, "no points")
+    i = i + 1
+  }
+  plugin_must(fault_kinds(rt) == "[\"out_of_fuel\",\"out_of_fuel\",\"out_of_fuel\",\"disabled\"]", fault_kinds(rt))
+  plugin_must(rt.faults()[0].fuel_used == 100000L, "it used its whole fuel")
+  // a new decision gives it its budget back
+  rt.begin()
+  plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "kept")
+  plugin_must(rt.faults().length() == 1, "one fault this decision")
+}
+
+test "a trap resets the instance and the next call answers" {
+  let rt = runtime([test_plugin("trap_filter")])
+  rt.begin()
+  plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "a trapping filter keeps the candidate")
+  plugin_must(fault_kinds(rt) == "[\"trap\"]", fault_kinds(rt))
+  plugin_must(rt.faults()[0].message.index_of("unreachable") >= 0, rt.faults()[0].message)
+  let s = rt.score(ctx("vn", false, VN_REQ))
+  plugin_must(s.length() == 1 && s[0].0 == "test.sched.trap-filter/after-reset" && s[0].1 == 7.0, "the reset instance scores")
+}
+
+test "out-of-bounds memory and a division by zero trap and fail open" {
+  for kw in [("oob", "out of bounds memory access"), ("div_zero", "integer divide by zero")] {
+    let (key, word) = kw
+    let rt = runtime([test_plugin(key)])
+    rt.begin()
+    plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, key + " keeps")
+    plugin_must(rt.score(ctx("vn", false, VN_REQ)).length() == 0, key + " scores nothing")
+    plugin_must(fault_kinds(rt) == "[\"trap\",\"trap\"]", key + ": " + fault_kinds(rt))
+    plugin_must(rt.faults()[0].message.index_of(word) >= 0, rt.faults()[0].message)
+  }
+}
+
+test "memory.grow past the 4 MiB sandbox is refused cleanly" {
+  let rt = runtime([test_plugin("grow")])
+  rt.begin()
+  plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "kept")
+  plugin_must(fault_kinds(rt) == "[\"trap\"]", fault_kinds(rt))
+  match rt.instance("test.sched.grow") {
+    Some(inst) => plugin_must(inst.memory_bytes() <= 4194304L, "memory stays within 4 MiB")
+    None => panic("no instance")
+  }
+}
+
+test "answers no host takes fail open" {
+  let cases : Array[(String, String, String)] = [
+    ("inf_score", "score", "bad_answer"),
+    ("float_score", "score", "bad_answer"),
+    ("nan_text", "score", "bad_answer"),
+    ("malformed", "filter", "bad_answer"),
+    ("malformed", "score", "bad_answer"),
+    ("wrong_count", "filter", "bad_answer"),
+    ("wrong_count", "score", "bad_answer"),
+    ("error_status", "filter", "plugin_error"),
+    ("pending", "filter", "bad_answer"),
+    ("huge", "filter", "answer_too_large"),
+    ("wild_answer", "filter", "bad_answer"),
+  ]
+  for c in cases {
+    let (key, op, kind) = c
+    let rt = runtime([test_plugin(key)])
+    rt.begin()
+    if op == "filter" {
+      plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, key + " keeps the candidate")
+    } else {
+      plugin_must(rt.score(ctx("vn", false, VN_REQ)).length() == 0, key + " adds nothing")
+    }
+    plugin_must(fault_kinds(rt) == "[\"" + kind + "\"]", key + " " + op + ": " + fault_kinds(rt))
+  }
+}
+
+test "a decision with a faulty plugin is the decision without it" {
+  let input = parse(
+    "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"vn-1\",\"labels\":{\"region\":\"vn\"},\"runtimes\":[\"claude\"]},{\"id\":\"us-1\",\"labels\":{\"region\":\"us\"},\"runtimes\":[\"claude\"]}],\"accounts\":[{\"id\":\"a\",\"profileId\":\"a\",\"runtime\":\"claude\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"connect\":\"Claude-Monoid\"},\"nowMs\":1}",
+  )
+  let alone = decide_json_with_plugins(input, runtime([vn_plugin(SchedPluginConfig::station())]))
+  for key in ["loop", "trap_filter", "oob", "grow", "malformed", "huge", "inf_score", "pending"] {
+    let both = decide_json_with_plugins(input, runtime([vn_plugin(SchedPluginConfig::station()), test_plugin(key)]))
+    plugin_must(
+      form::json_stringify(sched_core::jfield(both, "decision")) == form::json_stringify(sched_core::jfield(alone, "decision")) ||
+      key == "trap_filter",
+      key + " changes the decision",
+    )
+    plugin_must(sched_core::jarr(both, "pluginFaults").length() > 0, key + " is reported")
+  }
+}
+
+test "a plugin's log lines reach the host" {
+  let rt = runtime([test_plugin("log")])
+  rt.begin()
+  let s = rt.score(ctx("vn", false, VN_REQ))
+  plugin_must(s.length() == 1 && s[0].1 == 3.0, "it scores")
+  match rt.instance("test.sched.log") {
+    Some(inst) => plugin_must(inst.logs().length() == 1 && inst.logs()[0] == "{\"st", "the four bytes it logged")
+    None => panic("no instance")
+  }
+}
+
+test "shadow replay compares the two sets" {
+  let input = parse(
+    "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"vn-1\",\"labels\":{\"region\":\"vn\"},\"runtimes\":[\"claude\"],\"usage\":{\"turns\":4,\"cores\":8}},{\"id\":\"us-1\",\"labels\":{\"region\":\"us\"},\"runtimes\":[\"claude\"],\"usage\":{\"turns\":0,\"cores\":8}}],\"accounts\":[{\"id\":\"a\",\"profileId\":\"a\",\"runtime\":\"claude\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"connect\":\"Claude-Monoid\"},\"nowMs\":1}",
+  )
+  let out = shadow_decide_json(input, SchedPluginRuntime::empty(), runtime([vn_plugin(SchedPluginConfig::station())]))
+  plugin_must(sched_core::jfield(out, "sameDecision") is form::Json::Bool(false), "vn moves the choice")
+  plugin_must(sched_core::jstr(sched_core::jfield(sched_core::jfield(out, "diff"), "shadowChosen"), "targetId", "") == "vn-1", "to vn-1")
+  let same = shadow_decide_json(input, runtime([vn_plugin(SchedPluginConfig::station())]), runtime([vn_plugin(SchedPluginConfig::station()), test_plugin("loop")]))
+  plugin_must(sched_core::jfield(same, "sameDecision") is form::Json::Bool(true), "a faulty shadow plugin changes nothing")
+}

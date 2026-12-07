@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "test.sched.wrong-count",
+  "version": "0.1.0",
+  "name": "Test wrong_count",
+  "summary": "A hand-assembled schedule plugin for sched_plugin's tests.",
+  "abi": "monoid-plugin-v1",
+  "wasm": {
+    "file": "wrong_count.wasm",
+    "sha256": "e16ab1e18ac2f43ba01222cec464961c26395aae8bb1465b611a00929b637175",
+    "profile": "core1+bulk+signext"
+  },
+  "contributes": {
+    "sched": {
+      "hooks": [
+        "filter",
+        "score"
+      ]
+    }
+  },
+  "limits": {
+    "maxMemoryPages": 64,
+    "fuelPerCall": 2000000
+  }
+}
