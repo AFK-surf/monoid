@@ -2,6 +2,7 @@
 // comes in (here the sync does it, whatever is shown: rule 6).
 import { Effect } from "effect";
 import { Choose } from "./choose.ts";
+import { placeNew } from "./choose-place.ts";
 import type { Inner } from "./core.ts";
 import { handlers } from "./core/execute.ts";
 import type { Call } from "./core/calls.ts";
@@ -82,6 +83,8 @@ export function installChoose(inner: Inner): Choose {
             const station = field("station");
             yield* attempt(() => choose.assertCreateStation(station, of));
             const ask = yield* attempt(() => choose.create(station, of));
+            // (automatic assignment: made only where the workspace's scheduling policy puts it, choose-place.ts)
+            yield* placeNew(inner, choose, station, of, ask);
             // (by the key the page named it by as its first words were sent: the topic's `next`)
             const key = field("key");
             const made = yield* handlers.chatCreate!(inner, { kind: "chatCreate", station, ask, ...(key !== "" ? { key } : {}) }, progress, at, ctx);

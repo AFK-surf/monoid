@@ -552,6 +552,9 @@ fn ClientCore::choose_assert_create_station(self : ClientCore, station : String,
     return Ok(())
   }
   let sid = present::choose_station_id(station)
+  if self.choose.placed.get(scope_ws) == Some(sid) {
+    return Ok(())
+  }
   let allowlisted = choose_allowlisted(online)
   for i in 0..<allowlisted.length() {
     if cj_string(allowlisted[i], "station") == Some(station) || cj_string(allowlisted[i], "id") == Some(sid) {

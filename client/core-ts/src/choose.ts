@@ -654,6 +654,9 @@ export class Choose implements Owner {
   /// The station automatic assignment last showed per workspace: kept while another is not a whole step less busy, so a
   /// CPU sample crossing a quarter (every 10 s) does not swap the station, and with it the model, under the person.
   readonly #autoShown = new Map<string, string>();
+  /// Where the workspace's scheduling policy put a scope's next new chat (choose-place.ts): its station's id, shown and
+  /// made on as automatic assignment's pick until a chat is made under it.
+  readonly #placed = new Map<string, string>();
 
   /// The preference on this device. A chat or preset with a model keeps its own choice.
   setDefaultTui(on: boolean): void {
@@ -896,7 +899,7 @@ export class Choose implements Owner {
     view.autoStation = autoMode;
     let station: J;
     if (autoMode) {
-      station = this.#pickBest(allowlisted, scope, binds?.model ?? null);
+      station = this.#placedIn(scope, online) ?? this.#pickBest(allowlisted, scope, binds?.model ?? null);
       view.down = false;
       view.stations = online;
     } else {
@@ -1452,10 +1455,50 @@ export class Choose implements Owner {
     const picked = this.#pickedOne(scope);
     if (!this.#isAutoMode(scope, online, picked)) return;
     const sid = stationId(station);
-    const ok = this.#allowlisted(online).some((s) => s.station === station || s.id === sid);
+    const ok = this.#allowlisted(online).some((s) => s.station === station || s.id === sid) || this.#placed.get(scope) === sid;
     if (!ok) {
       throw CoreError.invalid(t("core-logic.choose.error.auto_empty"));
     }
+  }
+
+  /// The station up of `scope` the scheduling policy put its next new chat on (never a task-only one), if any.
+  #placedIn(scope: string, online: J[]): J | undefined {
+    const id = this.#placed.get(scope);
+    return id === undefined ? undefined : online.find((s) => s.id === id && s.mode !== "tasks");
+  }
+
+  /// What `POST /scheduling/place` is asked for a new chat on `station` made with `ask` (choose-place.ts): null where
+  /// the scheduler is not asked: a board draft's, a station picked by hand or bound by the preset, or the station the
+  /// policy put it on already (taken: the next is asked again).
+  placeAsk(station: string, oName: string, ask: J): J | null {
+    if (oName !== "new") return null;
+    const scope = ofAddress(station);
+    const found = this.#online(scope);
+    if (!Array.isArray(found) || !this.#isAutoMode(scope, found[0], this.#pickedOne(scope))) return null;
+    const sid = stationId(station);
+    const placed = this.#placed.get(scope);
+    this.#placed.delete(scope);
+    if (placed === sid) return null;
+    if (placed !== undefined) this.#changed();
+    const preset = text(get(ask, "preset")) ?? text(get(get(ask, "presetCopy"), "id"));
+    return {
+      kind: "chat",
+      workspace: scope,
+      ...(typeof ask.runtime === "string" ? { runtime: ask.runtime } : {}),
+      ...(typeof ask.model === "string" ? { model: ask.model } : {}),
+      ...(preset !== null ? { presetId: preset } : {}),
+    };
+  }
+
+  /// The policy put `scope`'s new chat on station `id`: kept as its pick, its name, while it is up and takes chats
+  /// (undefined where it is not: never another in its place).
+  placeOn(scope: string, id: string): string | undefined {
+    const found = this.#online(scope);
+    const s = Array.isArray(found) ? found[0].find((x) => x.id === id && x.mode !== "tasks") : undefined;
+    if (s === undefined) return undefined;
+    this.#placed.set(scope, id);
+    this.#changed();
+    return typeof s.name === "string" && s.name !== "" ? s.name : id;
   }
 
   /// `newChat.create`: what a new chat on `station` is asked to be made with, as picked there: in the new chat's own

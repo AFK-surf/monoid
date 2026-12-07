@@ -1,0 +1,138 @@
+// Where the workspace's scheduler puts a new chat made by automatic assignment, 1:1 with
+// `client/core-ts/src/choose-place.ts` (`placeNew`) and `client/core-ts/src/choose.ts` (`placeAsk`, `placeOn`,
+// `#placedIn`): `POST /scheduling/place` on the station it is about to be made on, asked once as `newChat.create`
+// makes it, never decided here (pion/sched is the station's alone). A station from before it (404, 405, 501) and a
+// policy `off` or `shadow` leave the chat where it was to be made; under `enforce` it is made only where the policy
+// put it: elsewhere it is not made here, the policy's station becomes the pick and the person is told to send again;
+// refused, or the station failing to answer, nothing is made.
+
+import "base_codec"
+import "i18n"
+import "protocol"
+import "present"
+
+/// `#placedIn`: the station up of `scope_ws` the scheduling policy put its next new chat on (never a task-only one).
+fn ClientCore::choose_placed_in(self : ClientCore, scope_ws : String, online : Array[base_codec::Json]) -> Option[base_codec::Json] {
+  let id = match self.choose.placed.get(scope_ws) {
+    Some(x) => x
+    None => return None
+  }
+  for i in 0..<online.length() {
+    if cj_string(online[i], "id") == Some(id) && cj_string(online[i], "mode") != Some("tasks") {
+      return Some(online[i])
+    }
+  }
+  None
+}
+
+/// `placeAsk`: what `POST /scheduling/place` is asked for a new chat on `station` made with `ask`; None where the
+/// scheduler is not asked (a board draft's, a station picked by hand or bound by the preset, or the station the policy
+/// put it on already: taken, the next asked again).
+fn ClientCore::choose_place_ask(self : ClientCore, station : String, of_name : String, ask : base_codec::Json) -> Option[base_codec::Json] {
+  if of_name != "new" {
+    return None
+  }
+  let scope_ws = choose_scope_of(station)
+  let online = match self.choose_online(scope_ws) {
+    Ok((up, _)) => up
+    Err(_) => return None
+  }
+  if !self.choose_is_auto_mode(scope_ws, online, self.choose_picked_one(scope_ws)) {
+    return None
+  }
+  let sid = present::choose_station_id(station)
+  let placed = self.choose.placed.get(scope_ws)
+  self.choose.placed.remove(scope_ws)
+  if placed == Some(sid) {
+    return None
+  }
+  if placed.is_some() {
+    self.choose_changed()
+  }
+  let fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat")), ("workspace", base_codec::json_str(scope_ws))]
+  match present::cj_get(ask, "runtime") { Some(base_codec::Json::Str(r)) => fields.push(("runtime", base_codec::json_str(r))); _ => () }
+  match present::cj_get(ask, "model") { Some(base_codec::Json::Str(m)) => fields.push(("model", base_codec::json_str(m))); _ => () }
+  let preset = match present::cj_text(ask, "preset") {
+    Some(p) => Some(p)
+    None => present::cj_text(present::cj_at(ask, "presetCopy"), "id")
+  }
+  match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
+  Some(base_codec::json_obj(fields))
+}
+
+/// `placeOn`: the policy put `scope_ws`'s new chat on station `id`: kept as its pick, its name, while it is up and takes
+/// chats (None where it is not: never another in its place).
+fn ClientCore::choose_place_on(self : ClientCore, scope_ws : String, id : String) -> Option[String] {
+  let online = match self.choose_online(scope_ws) {
+    Ok((up, _)) => up
+    Err(_) => return None
+  }
+  for i in 0..<online.length() {
+    if cj_string(online[i], "id") == Some(id) && cj_string(online[i], "mode") != Some("tasks") {
+      self.choose.placed.set(scope_ws, id)
+      self.choose_changed()
+      return match cj_string(online[i], "name") {
+        Some(n) => if n.length() > 0 { Some(n) } else { Some(id) }
+        None => Some(id)
+      }
+    }
+  }
+  None
+}
+
+/// `placeNew`: asks the scheduler where a new chat on `station` made with `ask` goes; `k` told Ok where it is to be
+/// made there, the refusal otherwise (at once where it is not asked).
+fn ClientCore::choose_place_new(self : ClientCore, station : String, of_name : String, ask : base_codec::Json, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let request = match self.choose_place_ask(station, of_name, ask) {
+    Some(r) => r
+    None => {
+      k(Ok(()))
+      return
+    }
+  }
+  let lang = self.lang
+  let failed = fn(error : String) -> Unit {
+    k(Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.place_failed", [("error", error)]))))
+  }
+  let sent = self.station_send_k(station, "POST", "/scheduling/place", base_codec::json_obj([("request", request)]), "scheduling-place", fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::Answered(status, said) =>
+      if status >= 200 && status < 300 {
+        k(self.choose_placed(station, said))
+      } else if status == 404 || status == 405 || status == 501 {
+        // (a station from before it)
+        k(Ok(()))
+      } else {
+        failed(match present::cj_text(said, "error") { Some(e) => e; None => status.to_string() })
+      }
+      StationGot::NotAnswered(why) => failed(why)
+    }
+  }, on_drop=fn() -> Unit { k(Err(self.gate_err())) })
+  if !sent {
+    failed(i18n::tr(lang, "core-views.station.offline", [("name", self.station_display_name(station))]))
+  }
+}
+
+fn ClientCore::choose_placed(self : ClientCore, station : String, answer : base_codec::Json) -> Result[Unit, protocol::CoreError] {
+  if present::cj_text(answer, "mode") != Some("enforce") {
+    return Ok(())
+  }
+  let decision = present::cj_at(answer, "decision")
+  let target = match present::cj_text(present::cj_at(decision, "selected"), "targetId") {
+    Some(t) => t
+    None => {
+      let why = match present::cj_text(decision, "why") {
+        Some(w) => w
+        None => match present::cj_text(decision, "action") { Some(a) => a; None => "" }
+      }
+      return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_refused", [("why", why)])))
+    }
+  }
+  if target == present::choose_station_id(station) {
+    return Ok(())
+  }
+  match self.choose_place_on(choose_scope_of(station), target) {
+    Some(name) => Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_moved", [("name", name)])))
+    None => Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_unavailable", [("name", target)])))
+  }
+}

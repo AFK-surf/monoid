@@ -1,0 +1,105 @@
+// POST /scheduling/place as a new chat is made by automatic assignment (cc_choose_place.pion), 1:1 with
+// client/core-ts/test/choose-place.test.ts: Maple (`st1`) off the allowlist, Elm (`st2`) busy and Oak (`st3`) idle on
+// it, each a stand-in station holding its replies until the test answers them. Made-up stations and people.
+
+import "base_codec"
+import "effect"
+import "i18n"
+
+let CP_BUSY : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":5,\"running\":4,\"warm\":0},\"profiles\":[{\"id\":\"q1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
+let CP_IDLE : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
+
+/// The core with Elm and Oak on the allowlist (Oak shown) and their stand-ins: (Elm, Oak).
+fn cp_core(rt : effect::Runtime, st1 : ChStation) -> (ClientCore, ChStation, ChStation) {
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st2", CP_BUSY)
+  ch_overview(core, "st3", CP_IDLE)
+  let elm = ChStation::new()
+  let oak = ChStation::new()
+  core.attach_station_transport(ch_st("st2"), elm.transport(), workspace=CH_WS)
+  core.attach_station_transport(ch_st("st3"), oak.transport(), workspace=CH_WS)
+  (core, elm, oak)
+}
+
+/// `newChat.create` on `station`, its `/scheduling/place` answered by `st` as `status` `body` says: what it answered.
+fn cp_create(rt : effect::Runtime, core : ClientCore, st : ChStation, id : Int, station : String, status : Int, body : String) -> base_codec::Json {
+  ch_must(ch_call(core, id, "newChat.create", "{\"station\":\"" + ch_st(station) + "\"}").is_none(), "answered once placed")
+  let _ = rt.run_ready()
+  st.answer("POST", "/scheduling/place", status, body)
+  let _ = rt.run_ready()
+  ch_later(core, id)
+}
+
+fn cp_enforce(decision : String) -> String {
+  "{\"ok\":true,\"mode\":\"enforce\",\"epoch\":3,\"policyHash\":\"h\",\"decision\":" + decision + "}"
+}
+
+fn cp_made(f : base_codec::Json, station : String) -> Bool {
+  ch_text(f, ["ok", "station"]) == ch_st(station)
+}
+
+fn cp_refused(f : base_codec::Json) -> String {
+  ch_must(ch_s(f, "ok") == "absent", "refused: " + base_codec::json_stringify(f))
+  ch_text(f, ["error", "message"])
+}
+
+test "automatic assignment asks the station once; a station from before, off and shadow make the chat where it was to be made" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  ch_must(ch_text(ch_new_chat(core, 1), ["station", "id"]) == "st3", "Oak shown")
+  let off = cp_create(rt, core, oak, 2, "st3", 200, "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}")
+  ch_must(cp_made(off, "st3"), "off: made on Oak: " + base_codec::json_stringify(off))
+  ch_must(oak.count("POST", "/scheduling/place") == 1, "asked once")
+  let asked = oak.asked[0].2
+  ch_must(asked.contains("\"request\":{\"kind\":\"chat\",\"workspace\":\"" + CH_WS + "\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}"), "what it asked: " + asked)
+  let mut id = 3
+  for status in [404, 405, 501] {
+    ch_must(cp_made(cp_create(rt, core, oak, id, "st3", status, "{\"error\":\"no route POST /scheduling/place\"}"), "st3"), "a station from before: " + status.to_string())
+    id += 1
+  }
+  let shadow = cp_create(rt, core, oak, id, "st3", 200, "{\"ok\":true,\"mode\":\"shadow\",\"epoch\":2,\"policyHash\":\"h\",\"decision\":{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}}")
+  ch_must(cp_made(shadow, "st3"), "shadow: decided, not followed")
+  let same = cp_create(rt, core, oak, id + 1, "st3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q2\"}}"))
+  ch_must(cp_made(same, "st3"), "enforce on the station shown")
+}
+
+test "enforce elsewhere: nothing made here, the policy's station picked, and sending again makes it there without asking again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _, oak) = cp_core(rt, st1)
+  let moved = cp_refused(cp_create(rt, core, oak, 1, "st3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"p1\"}}")))
+  ch_must(moved == i18n::tr("zh", "core-logic.choose.error.place_moved", [("name", "Maple")]), "said where: " + moved)
+  ch_must(oak.count("POST", "/sessions") == 0, "nothing made on Oak")
+  // (the policy's, though not on the allowlist: what the station decided stands over the core's own pick)
+  ch_must(ch_text(ch_new_chat(core, 2), ["station", "id"]) == "st1", "Maple picked")
+  // (made there with Maple's own accounts, without asking again)
+  let made = ch_ok(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"}")
+  ch_must(ch_s(made, "station") == ch_st("st1") && st1.count("POST", "/scheduling/place") == 0, "made on Maple: " + base_codec::json_stringify(made))
+}
+
+test "enforce refused, a station of the policy's not up, or the station failing: nothing made, never the policy got round" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  let refused = cp_refused(cp_create(rt, core, oak, 1, "st3", 200, cp_enforce("{\"action\":\"reject\",\"selected\":null,\"candidates\":[],\"why\":\"capacity\"}")))
+  ch_must(refused == i18n::tr("zh", "core-logic.choose.error.place_refused", [("why", "capacity")]), "refused: " + refused)
+  ch_must(ch_text(ch_new_chat(core, 2), ["station", "id"]) == "st3", "refused: the pick stays")
+  let gone = cp_refused(cp_create(rt, core, oak, 3, "st3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"gone-9\"}}")))
+  ch_must(gone == i18n::tr("zh", "core-logic.choose.error.place_unavailable", [("name", "gone-9")]), "not up: " + gone)
+  let mut id = 4
+  for status in [500, 503, 403] {
+    let failed = cp_refused(cp_create(rt, core, oak, id, "st3", status, "{\"error\":\"the station is busy; try again shortly\"}"))
+    ch_must(failed == i18n::tr("zh", "core-logic.choose.error.place_failed", [("error", "the station is busy; try again shortly")]), status.to_string() + ": " + failed)
+    id += 1
+  }
+  ch_must(oak.count("POST", "/sessions") == 0, "nothing made")
+}
+
+test "a station picked by hand: the scheduler is not asked" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, elm, oak) = cp_core(rt, st1)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
+  let made = ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\"}")
+  ch_must(ch_s(made, "station") == ch_st("st2"), "made on Elm")
+  ch_must(elm.count("POST", "/scheduling/place") + oak.count("POST", "/scheduling/place") + st1.count("POST", "/scheduling/place") == 0, "not asked")
+}

@@ -411,7 +411,10 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   let mut station : Option[base_codec::Json] = None
   let mut stations_shown : Array[base_codec::Json] = []
   if auto_mode {
-    station = self.choose_pick_best(allowlisted, scope_ws, binds_model)
+    station = match self.choose_placed_in(scope_ws, online) {
+      Some(placed) => Some(placed)
+      None => self.choose_pick_best(allowlisted, scope_ws, binds_model)
+    }
     set("down", base_codec::json_bool(false))
     stations_shown = online
   } else {
