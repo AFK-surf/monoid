@@ -106,7 +106,12 @@ test "chat holds: what the word has counted since is never taken twice, and neve
   let book = SchedShadow::new()
   sched_must(ch_to(book, kept, ch_here(6)) == "station-main", "local: 6 of 8")
   sched_must(ch_to(book, kept, ch_here(7)) == "station-main" && ch_to(book, kept, ch_here(7)) == "station-standby", "local: 7 of 8, then full")
-  sched_must(chat_uncounted([5, 7], 7) == 1 && chat_uncounted([6, 7], 8) == 0 && chat_uncounted([6, 6], 7) == 1 && chat_uncounted([7, 5], 9) == 0 && chat_uncounted([3], 2) == 1, "each hold and those as large")
+  let un = fn(bases : Array[Int], said : Int) -> Int {
+    let held : Array[(Double, Double)] = []
+    for b in bases { held.push((b.to_double(), 1.0)) }
+    sched_uncounted(held, said.to_double()).to_int()
+  }
+  sched_must(un([5, 7], 7) == 1 && un([6, 7], 8) == 0 && un([6, 6], 7) == 1 && un([7, 5], 9) == 0 && un([3], 2) == 1, "each hold and those as large")
 }
 
 test "chat holds: a chat asked again is held once, chats asked with no key each on their own, and neither is the other" {
