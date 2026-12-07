@@ -16,10 +16,10 @@ test "parity(egress): admin_ops host_sample_cached refreshes egress and slow hos
   let sample_info = fn() -> base_codec::Json {
     base_codec::json_obj([("hostname", base_codec::json_str("box"))])
   }
-  let no_gpus = fn() -> base_codec::Json { base_codec::json_null() }
+  let no_load = base_codec::json_obj([])
 
   // 1. Egress lookup is queued off-thread (not run synchronously during the request).
-  // Host/GPU cold-seed runs immediately in bg_immediate, while egress is deferred in pending_egress.
+  // Host cold-seed runs immediately in bg_immediate, while egress is deferred in pending_egress.
   let pending_bg : Array[() -> Unit] = []
   let mut defer_first = true
   let spawn_defer_egress = fn(job : () -> Unit) -> Unit {
@@ -30,7 +30,7 @@ test "parity(egress): admin_ops host_sample_cached refreshes egress and slow hos
       job()
     }
   }
-  let first = host_sample_cached(1_000_000L, spawn_defer_egress, sample_info, no_gpus, cache, egress)
+  let first = host_sample_cached(1_000_000L, spawn_defer_egress, sample_info, no_load, cache, egress)
   debug_assert(pending_bg.length() == 1, "egress lookup scheduled asynchronously")
   debug_assert(calls.load() == 0, "egress ask did not block request thread")
   debug_assert(base_codec::json_get(first, "egress") is None, "egress omitted before async lookup completes")
@@ -38,7 +38,7 @@ test "parity(egress): admin_ops host_sample_cached refreshes egress and slow hos
   // 2. Once background egress finishes, next request immediately sees JP/NRT.
   pending_bg[0]()
   debug_assert(calls.load() == 1, "background egress ran once")
-  let second = host_sample_cached(1_000_000L + 1_000L, fn(j) { j() }, sample_info, no_gpus, cache, egress)
+  let second = host_sample_cached(1_000_000L + 1_000L, fn(j) { j() }, sample_info, no_load, cache, egress)
   let eg2 = match base_codec::json_get(second, "egress") {
     Some(v) => v
     None => panic("expected egress after background lookup")
@@ -57,7 +57,7 @@ test "parity(egress): admin_ops host_sample_cached refreshes egress and slow hos
     1_000_000L + 10_000L,
     fn(job : () -> Unit) -> Unit { stalled.push(job) },
     slow_info,
-    no_gpus,
+    no_load,
     cache,
     egress,
   )
@@ -69,7 +69,7 @@ test "parity(egress): admin_ops host_sample_cached refreshes egress and slow hos
   debug_assert(slow_info_called.load() == 1, "deferred background sampler completed")
 
   // 4. After 30m+ recheck fails -> last-good egress retained.
-  let third = host_sample_cached(1_000_000L + 3_600_000L, fn(j) { j() }, sample_info, no_gpus, cache, egress)
+  let third = host_sample_cached(1_000_000L + 3_600_000L, fn(j) { j() }, sample_info, no_load, cache, egress)
   let eg3 = match base_codec::json_get(third, "egress") {
     Some(v) => v
     None => panic("expected retained egress after failed recheck")
@@ -207,24 +207,41 @@ test "parity(load): /admin-api/host reads plane.host_load().cpuBusy.share" {
   debug_assert(got_share == Some(0.43), "plane_cpu_busy_share reads rounded cpuBusy.share")
 
   let cache = host_upkeep::HostSampleCache::new(host_upkeep::GpuSampleCache::new())
-  let egress = host_upkeep::EgressLook::default_cloudflare()
-  let body = host_sample_cached(
-    1000L,
-    fn(job : () -> Unit) -> Unit { job() },
-    fn() -> base_codec::Json {
-      let cur = plane.host_load()
-      host_sample_body(1000L, "/tmp", "test-host", "Test CPU", 0.5, [0.5, 0.25, 0.1], base_codec::json_null(), egress=None, cpu_busy=plane_cpu_busy_share(cur))
-    },
-    fn() -> base_codec::Json { base_codec::json_get(plane.host_load(), "gpus").unwrap_or(base_codec::json_null()) },
-    cache,
-    egress,
-  )
+  let egress = host_upkeep::EgressLook::new(fn() -> Result[String, String] { Err("offline") })
+  let info_calls = AtomicInt::new(0)
+  let read_info = fn() -> base_codec::Json {
+    let _ = info_calls.fetch_add(1)
+    host_sample_body(1000L, "/tmp", "test-host", "Test CPU", 0.5, [0.5, 0.25, 0.1], base_codec::json_null(), egress=None)
+  }
+
+  // Request at startup before run_host_load finishes its first GPU/CPU probe must not poison
+  // the 10 s cache with `gpus: null` or `cpuBusy: null`.
+  let early_plane = host_mesh::PlaneInbox::new()
+  let early_body = host_sample_cached(1000L, fn(job : () -> Unit) -> Unit { job() }, read_info, early_plane.host_load(), cache, egress)
+  debug_assert(base_codec::json_get(early_body, "gpus") is Some(Null), "early gpus is null before first probe")
+  debug_assert(base_codec::json_get(early_body, "cpuBusy") is Some(Null), "early cpuBusy is null before first probe")
+  debug_assert(info_calls.load() == 1, "cold host info sampled once")
+
+  // Intermediate run_host_load publication (`gpus: null` before probe_host_gpus finishes)
+  let pre_gpu_load = base_codec::json_obj([
+    ("os", base_codec::json_str("linux")),
+    ("gpus", base_codec::json_null()),
+  ])
+  early_plane.set_host_description(pre_gpu_load, false, false, base_codec::json_obj([]), "normal")
+  let mid_body = host_sample_cached(1010L, fn(job : () -> Unit) -> Unit { job() }, read_info, early_plane.host_load(), cache, egress)
+  debug_assert(base_codec::json_get(mid_body, "gpus") is Some(Null), "pre-probe gpus stays null")
+  debug_assert(info_calls.load() == 1, "cached host info reused within 10 s")
+
+  // 25 ms later (well within SAMPLE_FRESH_MS = 10 s), plane publishes real GPUs + cpuBusy.
+  // /admin-api/host must surface both immediately while still reusing cached host info.
+  let body = host_sample_cached(1025L, fn(job : () -> Unit) -> Unit { job() }, read_info, plane.host_load(), cache, egress)
+  debug_assert(info_calls.load() == 1, "cached host info still reused when plane load updates")
   match base_codec::json_get(body, "cpuBusy") {
-    Some(Num(v, _)) => debug_assert(v == 0.43, "host_sample_cached returns cpuBusy 0.43, got " + v.to_string())
+    Some(Num(v, _)) => debug_assert(v == 0.43, "host_sample_cached returns live cpuBusy 0.43, got " + v.to_string())
     _ => panic("expected numeric cpuBusy in /admin-api/host body")
   }
   match base_codec::json_get(body, "gpus") {
-    Some(Arr(gs)) => debug_assert(gs.length() == 1, "host_sample_cached attaches gpus from plane")
+    Some(Arr(gs)) => debug_assert(gs.length() == 1, "host_sample_cached attaches live gpus from plane")
     _ => panic("expected gpus array in /admin-api/host body")
   }
 }
