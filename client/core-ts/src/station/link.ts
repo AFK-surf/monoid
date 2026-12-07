@@ -108,6 +108,12 @@ export const STREAM_HELD_MS = 25_000;
 /// opening a chat, which then goes first: store.ts `turn`). A frame's time.
 export const EVENTS_SLICE_MS = 16;
 export const BRIEF_MAX_MS = 8_000;
+/// Maximum consecutive brief (< STREAM_HELD_MS) `auth_gen_changed` rotations allowed to reopen immediately at 0 ms
+/// without `reconnecting` flicker before falling back to normal reconnect backoff (bounded against feedback loops).
+export const AUTH_ROTATE_FAST_MAX = 8;
+/// Maximum consecutive brief full-snapshot (`afresh`) `auth_gen_changed` rotations allowed to reopen immediately at 0 ms
+/// before entering `costly` exponential backoff.
+export const AUTH_ROTATE_COSTLY_MAX = 2;
 
 /// The steps in flight and the phase of a session at work, as its stream says them.
 /// `tasks` and `plan`: what it has going in the background (each with since when, on this device's clock) and its
@@ -934,6 +940,7 @@ export class Links {
       /// Streams in a row that ended before STREAM_HELD_MS; of those, the ones read afresh that heard nothing to go on from.
       let brief = 0;
       let costly = 0;
+      let authRotations = 0;
       let reached = false;
       // Whether a stream the station ended for its lock is opened again at once (`LOCK_ENDED`): once, and again only after
       // a station refused this device for its lock since (what the try at once was for).
@@ -991,7 +998,7 @@ export class Links {
               span.end();
               if (self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen)) {
                 hurriedWakeGen = link.wakeGen;
-                brief = costly = 0;
+                brief = costly = authRotations = 0;
                 record(core.host, "link wait", () => `${stationTag(address)} 0s (open timed out after wake)`);
                 return { again: true, why: t("station.core.streamIdle") } as const;
               }
@@ -1026,7 +1033,7 @@ export class Links {
               if (lock) mayHurry = true;
               if (!lock && error.status === undefined && self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen)) {
                 hurriedWakeGen = link.wakeGen;
-                brief = costly = 0;
+                brief = costly = authRotations = 0;
                 record(core.host, "link wait", () => `${stationTag(address)} 0s (open failed after wake) why=${said(error.message)}`);
                 return { again: true, why: error.message } as const;
               }
@@ -1232,16 +1239,28 @@ export class Links {
             link.heard = null;
             link.viaHub = false;
             const woke = why === GONE || why === NETWORK || why === t("station.core.replaced");
-            const postWakeHurry = !woke && self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen);
-            if (postWakeHurry) hurriedWakeGen = link.wakeGen;
+            const authRotated = why === "auth_gen_changed";
             const lasted = core.host.nowMs() - openedAt;
             // Brief, and the next would read the whole station again: one read afresh that heard nothing to go on from.
             const afresh = snapshotted && link.cursor.since === sinceBefore;
-            if (!woke && !postWakeHurry && !postFreezeIdle) {
+            let authFast = false;
+            if (authRotated) {
+              authRotations = lasted < STREAM_HELD_MS ? authRotations + 1 : 1;
+              costly = lasted < STREAM_HELD_MS && afresh ? costly + 1 : 0;
+              authFast = authRotations <= AUTH_ROTATE_FAST_MAX && costly <= AUTH_ROTATE_COSTLY_MAX;
+            } else {
+              authRotations = 0;
+            }
+            const postWakeHurry = !woke && !authFast && self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen);
+            if (postWakeHurry) hurriedWakeGen = link.wakeGen;
+            if (postWakeHurry) {
+              brief = costly = authRotations = 0;
+            } else if (authRotated) {
+              if (!authFast) brief = lasted < STREAM_HELD_MS ? brief + 1 : 0;
+              else if (lasted >= STREAM_HELD_MS) brief = 0;
+            } else if (!woke && !postFreezeIdle) {
               brief = lasted < STREAM_HELD_MS ? brief + 1 : 0;
               costly = lasted < STREAM_HELD_MS && afresh ? costly + 1 : 0;
-            } else if (postWakeHurry) {
-              brief = costly = 0;
             }
             // Another way to the station is up (the requests moved to it, or one beside the way gone answers): the station
             // is reached, and the stream opens again there, going on from its last event, the station still shown as
@@ -1249,17 +1268,18 @@ export class Links {
             // its requests moved between the LAN and a relay (2026-10-18). One that ended at once waits its RECONNECT_MS, and
             // so do brief ones in a row (STREAM_HELD_MS).
             const standing = why !== GONE && why !== NETWORK && (self.#requests.wire.standing?.(link.addr) ?? false);
+            const quiet = standing || authFast;
             const endMessage = why === "ended" ? t("station.core.disconnected") : why;
-            self.#setDiag(link, { lastEnd: endMessage, lastEndAt: core.host.nowMs(), downAt: link.down, cloudDown: core.status.cloudDown() }, standing);
-            if (!standing) self.setLink(address, { state: "reconnecting", message: endMessage });
+            self.#setDiag(link, { lastEnd: endMessage, lastEndAt: core.host.nowMs(), downAt: link.down, cloudDown: core.status.cloudDown() }, quiet);
+            if (!quiet) self.setLink(address, { state: "reconnecting", message: endMessage });
             // Ended by the station for its lock after it stood (this device or its member taken out): the next try is
             // refused, and its refusal is what shows the waiting page (views/lock.ts `refused`, from the entries it
             // tells), so it is made at once, not RECONNECT_MS later (2026-11-11: up to 2.3 s of 正在重连 first).
             // Nothing else ends a connection so: a station restarting or a way gone waits as before.
-            const hurry = !woke && !postWakeHurry && !postFreezeIdle && lasted >= RECONNECT_MS && opened.success.ended?.() === LOCK_ENDED;
+            const hurry = !woke && !authFast && !postWakeHurry && !postFreezeIdle && lasted >= RECONNECT_MS && opened.success.ended?.() === LOCK_ENDED;
             if (postWakeHurry) record(core.host, "link wait", () => `${stationTag(address)} 0s (ended after wake) why=${said(why)}`);
             else if (postFreezeIdle) record(core.host, "link wait", () => `${stationTag(address)} 0s (silent after freeze grace) why=${said(why)}`);
-            return { again: woke || postWakeHurry || postFreezeIdle || (standing && lasted >= RECONNECT_MS && brief <= 1), hurry, why, lasted, bytes: opened.success.came?.bytes ?? read, read, events } as const;
+            return { again: woke || authFast || postWakeHurry || postFreezeIdle || (!authRotated && standing && lasted >= RECONNECT_MS && brief <= 1), hurry, why, lasted, bytes: opened.success.came?.bytes ?? read, read, events } as const;
           }),
         );
         if ("done" in ended) return;
@@ -1314,7 +1334,7 @@ export class Links {
         if (byWake) self.#noteWake(link, woken.wake);
         record(core.host, "link woke", () => `${stationTag(address)} by ${woken === null ? "its time" : byWake ? "a wake (UI back, network, retry)" : "the cloud or its pings (back)"} after ${Math.round((core.host.nowMs() - waitFrom) / 1000)}s`);
         self.#setDiag(link, { retryAt: null, retryWaitMs: null, cloudDown: core.status.cloudDown() }, woken === null);
-        if (byWake) brief = costly = 0;
+        if (byWake) brief = costly = authRotations = 0;
         if (woken !== null) self.#retrying(address);
         // (woken with the others: of a workspace not in view, behind those of the one in view, as above)
         if (byWake && self.#told.later(ofAddress(address))) yield* self.#behindInView(OTHER_WORKSPACE_MOST_MS, ofAddress(address));

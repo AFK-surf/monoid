@@ -22,6 +22,8 @@ struct ViewWorkState {
   resources_chunks : Map[String, (Bytes) -> Unit]
   drive_watch_chunks : Map[String, (Bytes) -> Unit]
   events_streams : Map[String, ((Array[(String, String)]) -> Unit, (Bytes) -> Unit)]
+  rates_stations : Map[String, Bool]
+  mut started : Bool
   net_readings : Map[String, base_codec::Json]
   way_readings : Map[String, (Option[String], Option[String])]
   mut changelog_feed : Option[Bytes]
@@ -42,6 +44,8 @@ fn ViewWorkState::new() -> ViewWorkState {
     resources_chunks: Map::new(),
     drive_watch_chunks: Map::new(),
     events_streams: Map::new(),
+    rates_stations: Map::new(),
+    started: false,
     net_readings: Map::new(),
     way_readings: Map::new(),
     changelog_feed: None,
@@ -62,6 +66,8 @@ fn ViewWorkState::reset(self : ViewWorkState) -> Unit {
   self.resources_chunks.clear()
   self.drive_watch_chunks.clear()
   self.events_streams.clear()
+  self.rates_stations.clear()
+  self.started = false
   self.net_readings.clear()
   self.way_readings.clear()
   self.changelog_feed = None
@@ -237,17 +243,31 @@ fn vw_make_transport(vw : ViewWorkState, st : String) -> sync::StationTransport 
   }
 }
 
+fn vw_stream_headers(vw : ViewWorkState, st : String, path : String) -> Array[(String, String)] {
+  let hdrs : Array[(String, String)] = []
+  if vw.rates_stations.get(st).unwrap_or(false) {
+    hdrs.push(("stillfail-live-rates", "1"))
+  }
+  if path.contains("since=") {
+    hdrs.push(("stillfail-resumed", "1"))
+  }
+  hdrs
+}
+
 fn vw_make_event_stream(vw : ViewWorkState, st : String) -> sync::StationEventStream {
   sync::StationEventStream::{
     open_live_k: None,
     open_k: fn(
-      _path : String,
+      path : String,
       _headers : Array[(String, String)],
       on_headers : (Array[(String, String)]) -> Unit,
       on_chunk : (Bytes) -> Unit,
       _k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
       vw.events_streams.set(st, (on_headers, on_chunk))
+      if vw.started {
+        on_headers(vw_stream_headers(vw, st, path))
+      }
     },
   }
 }
@@ -376,13 +396,17 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     return ok_resp(base_codec::json_bool(true))
   }
   if op == "viewwork.start" {
+    let rates = get_str_arr(args, "ratesStations")
+    vw.rates_stations.clear()
+    for st in rates {
+      vw.rates_stations.set(st, true)
+    }
     sess.core.start()
     let _ = sess.rt.run_ready()
-    let rates = get_str_arr(args, "ratesStations")
     for st in vw.events_streams.keys() {
       match vw.events_streams.get(st) {
         Some((on_headers, on_chunk)) => {
-          let hdrs : Array[(String, String)] = if rates.contains(st) {
+          let hdrs : Array[(String, String)] = if vw.rates_stations.get(st).unwrap_or(false) {
             [("stillfail-live-rates", "1")]
           } else {
             []
@@ -393,6 +417,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
         None => ()
       }
     }
+    vw.started = true
     let _ = sess.rt.run_ready()
     sess.core.resources_tune()
     let _ = sess.rt.run_ready()
@@ -637,11 +662,16 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     let payload = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("entries", base_codec::json_arr(arr))])
     let chunk = ("event: lock\ndata: " + base_codec::json_stringify(payload) + "\n\n").to_bytes()
     match vw.events_streams.get(st) {
-      Some((_, on_chunk)) => on_chunk(chunk)
+      Some((_, on_chunk)) => {
+        on_chunk(chunk)
+        let _ = sess.rt.run_ready()
+        sess.core.membership.clear_pending_auth_confirm(ws)
+        // Rotate the open stream onto the post-seed authGen (matching a real station's subsequent event/heartbeat).
+        on_chunk("event: ping\ndata: {}\n\n".to_bytes())
+      }
       None => return err_resp("no open events stream for lockSeed on " + st)
     }
     let _ = sess.rt.run_ready()
-    sess.core.membership.clear_pending_auth_confirm(ws)
     return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.lockApprove" {
@@ -675,7 +705,13 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     let payload = base_codec::json_obj([("workspace", base_codec::json_str(vw.lock_ws)), ("entries", base_codec::json_arr(arr))])
     let chunk = ("event: lock\ndata: " + base_codec::json_stringify(payload) + "\n\n").to_bytes()
     match vw.events_streams.get(st) {
-      Some((_, on_chunk)) => on_chunk(chunk)
+      Some((_, on_chunk)) => {
+        on_chunk(chunk)
+        let _ = sess.rt.run_ready()
+        // Rotate the open stream onto the post-approve authGen (matching a real station's subsequent heartbeat
+        // between `approved` and later `viewwork.streamChunk` causes such as `rates`).
+        on_chunk("event: ping\ndata: {}\n\n".to_bytes())
+      }
       None => return err_resp("no open events stream for lockApprove on " + st)
     }
     return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
