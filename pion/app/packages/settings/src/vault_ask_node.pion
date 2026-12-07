@@ -355,9 +355,26 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     })
   }
   let ready = fn() { !under() && !empty() && valid_time() }
+  let has_acts = fn() {
+    match answer() {
+      Option::Some(.Approve(_)) | Option::Some(.SetUp) | Option::Some(.Empty) => true
+      Option::Some(.NoKey) => !on_vault && foot
+      _ => false
+    }
+  }
+  let has_foot_row = fn() {
+    has_acts() || (extra is Some(_) && extra_shown() && (match answer() {
+      Option::Some(.NoKey) | Option::Some(.NotHere) => true
+      _ => false
+    }))
+  }
   // where there is no answer to give here: a line saying so
   v.show(fn() { vault_line_words(answer()) != "" }, fn(s) {
-    sf::words_node(s, fn() { vault_line_words(answer()) }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+    if foot {
+      ask_tray_note_node(s, fn() { vault_line_words(answer()) }, standalone=fn() { !has_foot_row() })
+    } else {
+      sf::words_node(s, fn() { vault_line_words(answer()) }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+    }
   }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   // a secret the person types in: its fields over the buttons (a login's account first, where the agent named none),
   // its ends where theirs are on a card (out in its foot corners)
@@ -581,22 +598,23 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     |> ignore
   }
-  let has_foot_row = fn() {
-    (match answer() {
-      Option::Some(.Approve(_)) | Option::Some(.SetUp) | Option::Some(.Empty) => true
-      Option::Some(.NoKey) => !on_vault && foot
-      _ => false
-    }) || (extra is Some(_) && extra_shown() && (match answer() {
-      Option::Some(.NoKey) | Option::Some(.NotHere) => true
-      _ => false
-    }))
-  }
   v.show(has_foot_row, fn(s) {
     s.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
-    s.pick(picks, fn(r, two) {
+    s.pick(fn() { (has_acts(), picks()) }, fn(r, state) {
+      let (shows_acts, two) = state
       // (across what holds it: ask_room's)
       r.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
-      if !two {
+      if !shows_acts {
+        r.box(fn(f) {
+          sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+          f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+          match extra {
+            Some(x) => x(f)
+            Option::None => ()
+          }
+        }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        |> ignore
+      } else if !two {
         foot_row(r, false)
       } else {
         // (the first that has the room whole: how long beside the buttons, else on its own line over them)

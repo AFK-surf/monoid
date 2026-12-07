@@ -507,7 +507,7 @@ fn vault_request_node(card : view::View, core : settings::Core, here : () -> set
       sf::button_node(s, fn() { sf::t("web-pages.vault.openChat") }, fn() {
         let rv = signals::untracked(row)
         (core.open_chat)(signals::untracked(ws) + "/" + settings::text(rv, "station"), settings::text(rv, "session"), "")
-      }, tone=.Ghost, loc="src/sfpages/vault.pion@stillfail")
+      }, tone=.Ghost, card_words=true, loc="src/sfpages/vault.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/vault.pion@stillfail")
   }, extra_shown=fn() { settings::text(row(), "station") != "" }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() }, on_set_up=fn() {
