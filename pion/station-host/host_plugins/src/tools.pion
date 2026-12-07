@@ -25,7 +25,7 @@ import "wasm_vm"
 
 /// Longest tool name: 64 less a runtime's `mcp__stillfail__`.
 pub let MAX_TOOL_NAME : Int = 47
-/// The host's own limits, whatever a manifest says (memory: `WasmConfig::plugin`'s 256 pages).
+/// The host's own limits, whatever a manifest says (memory: the 16 MiB sandbox's 256 pages).
 pub let HOST_FUEL_MOST : Int64 = 100000000L
 pub let HOST_STEPS_MOST : Int64 = 16L
 pub let CALL_DEADLINE_MS : Int64 = 60000L
@@ -301,7 +301,8 @@ fn Run::fuel(self : Run) -> Int64 {
 }
 
 fn Run::go(self : Run, wasm : Bytes, args : proto::Json) -> Ran {
-  let cfg = wasm_vm::WasmConfig::plugin(self.n.m.limits.max_memory_pages, self.fuel())
+  // (the VM holds memory to the sandbox's 4 or 16 MiB; the manifest's own limit is held after every invoke)
+  let cfg = if self.n.m.limits.max_memory_pages <= 64L { wasm_vm::WasmConfig::sandbox_4mib() } else { wasm_vm::WasmConfig::sandbox_16mib() }
   let module = match wasm_vm::compile(wasm, cfg) {
     Ok(m) => m
     Err(e) => return Ran::Trapped("the module does not load: " + e)
@@ -404,6 +405,9 @@ fn Run::invoke(self : Run, inst : wasm_vm::WasmInstance, name : String, args : A
   let r = match inst.call(name, all) {
     Ok(r) => r
     Err(t) => return Err(Ran::Trapped(t.to_string()))
+  }
+  if inst.memory_size() > self.n.m.limits.max_memory_pages * 65536L {
+    return Err(Ran::Trapped("memory grew past the manifest's " + self.n.m.limits.max_memory_pages.to_string() + " pages"))
   }
   if r.length() != 1 {
     return Err(Ran::Trapped(name + " answered no value"))
