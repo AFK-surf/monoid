@@ -48,8 +48,8 @@ fn ro_parse_pref(raw : String) -> (String, String) {
   (s, c)
 }
 
-fn ro_save_pref(src : sfbase::Source, size : String, corner : String) -> Unit {
-  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rateOverlay", codec::Json::String(size + "," + corner))])), fn(_) { })
+fn ro_save_pref(src : sfbase::Source, size : String, corner : String, answered : () -> Unit) -> Unit {
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rateOverlay", codec::Json::String(size + "," + corner))])), fn(_) { answered() })
 }
 
 fn ro_turn_off(src : sfbase::Source) -> Unit {
@@ -257,12 +257,19 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
 
     let set_size = fn(next_size : String) {
       temp_expanded.set(false)
-      ro_save_pref(src, next_size, signals::untracked(corner_pref))
+      // (the corner a drag just asked for, not yet in prefs, stays where it is)
+      ro_save_pref(src, next_size, signals::untracked(corner_now), fn() { })
     }
 
     let set_corner = fn(next_corner : String) {
       corner_asked.set(Some(next_corner))
-      ro_save_pref(src, signals::untracked(size_pref), next_corner)
+      // (answered, Ok or Err, the ask is done: a drag back to the corner prefs already say changes no prefs and
+      // would otherwise keep it held, past another window's change)
+      ro_save_pref(src, signals::untracked(size_pref), next_corner, fn() {
+        if corner_asked.untracked() == Some(next_corner) {
+          corner_asked.set(Option::None)
+        }
+      })
     }
     // (prefs said the corner asked for: theirs from now on)
     layer.reacts(fn() { corner_pref() }, fn(c) {
