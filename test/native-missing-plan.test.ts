@@ -1020,6 +1020,113 @@ exec "${realNode}" "$@"
   assert.equal(readFileSync(tickFile, "utf8").trim(), "3");
 });
 
+test("acquire-pipeline-natives.sh builds missing linux-x64 launcher locally on branches without waiting on gh", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "acquire-branch-launcher-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), out = join(dir, "out"), targetDir = join(dir, "cargo-target"), logFile = join(dir, "calls.log");
+  mkdirSync(bin, { recursive: true });
+  const realNode = process.execPath;
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ]; then
+  echo "abcdef0123456789abcdef01"
+  exit 0
+fi
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  echo "launcher:linux-x64"
+  exit 0
+fi
+exec "${realNode}" "$@"
+`);
+  writeFileSync(join(bin, "uname"), `#!/usr/bin/env bash
+if [ "$1" = "-s" ]; then echo Linux; elif [ "$1" = "-m" ]; then echo x86_64; else echo Linux; fi
+`);
+  writeFileSync(join(bin, "cargo"), `#!/usr/bin/env bash
+echo "cargo:$*" >> "${logFile}"
+mkdir -p "${targetDir}/debug"
+printf '#!/bin/sh\necho stillfail-station-test\n' > "${targetDir}/debug/stillfail-station"
+chmod +x "${targetDir}/debug/stillfail-station"
+`);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+echo "gh:$*" >> "${logFile}"
+exit 99
+`);
+  for (const name of ["node", "uname", "cargo", "gh"]) chmodSync(join(bin, name), 0o755);
+  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher", "mesh"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      CARGO_TARGET_DIR: targetDir,
+      JOB_END: String(Math.floor(Date.now() / 1000) + 180),
+      GITHUB_REF: "refs/pull/10968/merge",
+      GITHUB_SHA: "deadbeef",
+      GITHUB_REPOSITORY: "AFK-surf/monoid",
+    },
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  const calls = readFileSync(logFile, "utf8").trim().split("\n");
+  assert.equal(calls.length, 1, calls.join("\n"));
+  assert.match(calls[0]!, /^cargo:build --locked --manifest-path station\/native\/launcher\/Cargo\.toml --bin stillfail-station$/);
+  const archive = join(out, "launcher-linux-x64-abcdef0123456789abcdef01.tar.gz");
+  const list = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
+  assert.equal(list.status, 0, list.stderr);
+  assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
+});
+
+test("acquire-pipeline-natives.sh on main falls back to local launcher AND runner when deadline already elapsed", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "acquire-main-fallback-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), out = join(dir, "out"), targetDir = join(dir, "cargo-target"), logFile = join(dir, "calls.log");
+  mkdirSync(bin, { recursive: true });
+  const realNode = process.execPath;
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ]; then
+  echo "$3-0123456789abcdef"
+  exit 0
+fi
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  echo "launcher:linux-x64 runner:linux-x64"
+  exit 0
+fi
+exec "${realNode}" "$@"
+`);
+  writeFileSync(join(bin, "uname"), `#!/usr/bin/env bash
+if [ "$1" = "-s" ]; then echo Linux; elif [ "$1" = "-m" ]; then echo x86_64; else echo Linux; fi
+`);
+  writeFileSync(join(bin, "cargo"), `#!/usr/bin/env bash
+echo "cargo:$*" >> "${logFile}"
+if [[ "$*" == *"launcher/Cargo.toml"* ]]; then
+  mkdir -p "${targetDir}/debug"
+  printf '#!/bin/sh\necho launcher\n' > "${targetDir}/debug/stillfail-station"
+  chmod +x "${targetDir}/debug/stillfail-station"
+else
+  exit 1
+fi
+`);
+  for (const name of ["node", "uname", "cargo"]) chmodSync(join(bin, name), 0o755);
+  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher", "runner"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      CARGO_TARGET_DIR: targetDir,
+      JOB_END: String(Math.floor(Date.now() / 1000) - 5),
+      GITHUB_REF: "refs/heads/main",
+      ACQUIRE_POLL_SLEEP: "0",
+    },
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  const calls = readFileSync(logFile, "utf8").trim().split("\n");
+  assert.equal(calls.length, 2, calls.join("\n"));
+  assert.match(calls[0]!, /launcher\/Cargo\.toml/);
+  assert.match(calls[1]!, /runner\/Cargo\.toml/);
+  const list = spawnSync("tar", ["-tzf", join(out, "launcher-linux-x64-launcher-0123456789abcdef.tar.gz")], { encoding: "utf8" });
+  assert.equal(list.status, 0, list.stderr);
+  assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
+});
+
 test("main-natives-linux.yml push paths cover every watched native input file", () => {
   const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
   const pathsBlock = /paths:\n((?:      - .+\n)+)/.exec(yml);
