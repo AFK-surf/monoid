@@ -138,8 +138,8 @@ test("every job that restores pionc's CAS saves its own slot after, bounded, and
     }
     assert.ok(restores.size > 0, `${file} keeps pionc's CAS`);
     assert.deepEqual([...saves.keys()].sort(), [...restores.keys()].sort(), `${file}: a save for every restore`);
-    // (the hosted readers' steps are one YAML anchor for four jobs, natives-<target> theirs and natives-build's: plan
-    // builds a target's Pion parts in one of those jobs a run, never two)
+    // (hosted build/reader steps are YAML anchors shared across natives-build-linux/natives-build and the 5 reader/harness
+    // jobs: plan builds a target's Pion parts in one of those jobs a run, never two)
     for (const [slot, n] of [...restores, ...saves]) assert.equal(n, 1, `${file}: slot ${slot} once`);
   }
   // (main alone saves: a branch's entries pushed others out of a full cache and were evicted in minutes themselves)

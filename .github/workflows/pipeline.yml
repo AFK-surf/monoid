@@ -684,7 +684,7 @@ jobs:
   # Keep the single dependency and status used by station, natives-store, done, and the Windows preview.
   natives:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers]
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && (needs.natives-build-linux.result != 'skipped' || needs.natives-readers-linux.result != 'skipped' || needs.natives-build.result != 'skipped' || needs.natives-linux-readers.result != 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.natives-build-linux.result != 'skipped' || needs.natives-readers-linux.result != 'skipped' || needs.natives-build.result != 'skipped' || needs.natives-linux-readers.result != 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

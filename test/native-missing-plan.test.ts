@@ -780,6 +780,9 @@ exit 1
     branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · mesh)","status":"in_progress","conclusion":null}]}',
     sleepEpochs: [1000, 1015],
   });
+  assert.equal(crossShaUnrelatedSlot.res.status, 1, crossShaUnrelatedSlot.res.stdout + crossShaUnrelatedSlot.res.stderr);
+  assert.match(crossShaUnrelatedSlot.res.stdout, /launcher:linux-x64/);
+
   // 18. wait-shell.sh also recognizes decoupled natives-build-linux job names on PR branches and main.
   const hostSplitPr = runWait({
     ref: "refs/heads/feat/test",
