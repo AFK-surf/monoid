@@ -126,7 +126,9 @@ class PlanPionUiTest(unittest.TestCase):
             "station/src/api/oldest.ts",
             "station/src/api/runtime-compat.ts",
             "station/src/api/routes/events.ts",
+            "station/src/read/runtime-view.ts",
             "station/src/agents/runtime.ts",
+            "pion/station-host/host_sessions/src/runtime_compat.pion",
         ):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             res = plan_paths([p])

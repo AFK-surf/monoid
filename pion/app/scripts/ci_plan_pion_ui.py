@@ -49,6 +49,8 @@ CONTRACT_PREFIXES = (
 
 CONTRACT_EXACT = frozenset({
     "station/src/agents/runtime.ts",
+    "station/src/read/runtime-view.ts",
+    "pion/station-host/host_sessions/src/runtime_compat.pion",
 })
 
 

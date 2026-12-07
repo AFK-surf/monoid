@@ -606,15 +606,7 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
     request_k: fn(_m, p, h, _b, k) {
       seen_req_headers.push((p, h))
       if p == "/chats?shared=1" {
-        let supports_agy = match header_said(h, RUNTIMES_HEADER) {
-          Some(v) => v.contains("agy")
-          None => false
-        }
-        let body = if supports_agy {
-          "[{\"id\":\"chat:c-agy\",\"session\":\"chat:c-agy\",\"thread\":42,\"title\":\"Neon Chat\",\"lastActiveAt\":1000,\"mineOf\":[{\"id\":\"lin@example.com\",\"email\":\"lin@example.com\"}],\"agents\":[{\"key\":\"chat:c-agy\",\"runtime\":\"agy\",\"process\":\"idle\"}]}]"
-        } else {
-          "[]"
-        }
+        let body = "[{\"id\":\"chat:c-agy\",\"session\":\"chat:c-agy\",\"thread\":42,\"title\":\"Neon Chat\",\"lastActiveAt\":1000,\"mineOf\":[{\"id\":\"lin@example.com\",\"email\":\"lin@example.com\"}],\"agents\":[{\"key\":\"chat:c-agy\",\"runtime\":\"agy\",\"process\":\"idle\"}]}]"
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
       } else if p.starts_with("/chats?marks=1") {
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"reads\":{},\"pins\":{},\"selves\":[]}".to_bytes() }))

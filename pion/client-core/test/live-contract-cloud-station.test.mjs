@@ -26,6 +26,7 @@ import { gzipSync, zstdCompressSync } from "node:zlib";
 import { registerRestartTests } from "./live-contract-restart.mjs";
 import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
+import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -345,7 +346,7 @@ class Loopback {
     this.stationMarks = { reads: {}, pins: {}, kept: [], dismissed: [], hidden: [], muted: [], selves: [] };
     this.stationProfiles = [];
     this.chatResponses = new Map();
-    this.sse = new Set(); // { res, supported, supportsServices }
+    this.sse = new Set(); // { res, send }
     this.posted = [];
     this.sockets = new Set();
     this.server = http.createServer((req, res) => this.#take(req, res));
@@ -412,6 +413,18 @@ class Loopback {
   #json(res, status, body, headers = {}) {
     res.writeHead(status, { "content-type": "application/json", ...headers });
     res.end(JSON.stringify(body));
+  }
+  /// Station JSON answer projected through the real `station/src/api/runtime-compat.ts` (`runtimeCompatible`).
+  #stationJson(req, res, p, raw, status, body, headers = {}) {
+    const reqHeaders = Object.fromEntries(
+      Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]),
+    );
+    const adapted = runtimeCompatible(
+      { method: req.method, path: p, headers: reqHeaders, query: [], body: Buffer.from(raw, "utf8"), lang: "en" },
+      { status, headers: { "content-type": "application/json", ...headers }, body: Buffer.from(JSON.stringify(body)) },
+    );
+    res.writeHead(adapted.status, adapted.headers);
+    res.end(adapted.body);
   }
   /// `validRedirect` of `cloud/src/auth.ts`: the web app's callback on this cloud's origin, an app's, or a loopback
   /// listener of a command-line client.
@@ -680,18 +693,27 @@ class Loopback {
     if (build !== null && build >= STATION.countedFrom && build < STATION.oldestCore) {
       return this.#refuse(res, `${method} ${p}: core build ${said} is under OLDEST_CORE ${STATION.oldestCore}`, 426, "core_too_old");
     }
-    const rawRuntimes = req.headers[STATION.runtimesHeader];
-    const supported = new Set(
-      rawRuntimes === undefined
-        ? STATION.legacyRuntimes
-        : String(rawRuntimes).split(",").map((s) => s.trim()).filter((s) => /^[a-z][a-z0-9-]{0,39}$/.test(s)),
-    );
-    const supportsServices = String(req.headers[STATION.profileServicesHeader] ?? "").trim() === "1";
     const headers = { "stillfail-build": this.stationBuild };
     if (method === "GET" && p === "/events") {
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers });
+      // Pipe `/events` frames through the real `station/src/api/runtime-compat.ts` (`runtimeCompatible`).
+      let emitRaw = (text) => res.write(text);
+      const inner = {
+        [Symbol.asyncIterator]() { return inner; },
+        next: async () => ({ done: true, value: undefined }),
+        return: async () => ({ done: true, value: undefined }),
+        relay(send) { emitRaw = send; },
+      };
+      const reqHeaders = Object.fromEntries(
+        Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]),
+      );
+      const adapted = runtimeCompatible(
+        { method: "GET", path: "/events", headers: reqHeaders, query: [], body: Buffer.alloc(0), lang: "en" },
+        { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers }, body: inner },
+      );
+      adapted.body.relay((text) => res.write(text), () => {});
+      res.writeHead(200, adapted.headers);
       res.write(": connected\n\n");
-      const entry = { res, supported, supportsServices };
+      const entry = { res, send: (text) => emitRaw(text) };
       this.sse.add(entry);
       res.on("close", () => this.sse.delete(entry));
       return;
@@ -733,19 +755,13 @@ class Loopback {
     }
     if (method === "GET" && p === "/overview") {
       const overview = { id: STATION_ID, name: "Contract Station", online: true };
-      if (this.stationProfiles.length > 0) {
-        overview.profiles = this.stationProfiles.filter((prof) => {
-          if (prof.access?.kind === "service" && !supportsServices) return false;
-          if (typeof prof.runtime === "string" && !supported.has(prof.runtime)) return false;
-          return true;
-        });
-      }
-      return this.#json(res, 200, overview, headers);
+      if (this.stationProfiles.length > 0) overview.profiles = this.stationProfiles;
+      return this.#stationJson(req, res, p, raw, 200, overview, headers);
     }
     if (method === "GET" && p === "/chats") {
       if (url.searchParams.get("archived") === "1" && this.archive) {
         this.archive(url.searchParams.get("page") ?? "").then(
-          page => this.#json(res, 200, page, headers),
+          page => this.#stationJson(req, res, p, raw, 200, page, headers),
           err => res.destroy(err),
         );
         return;
@@ -755,10 +771,7 @@ class Loopback {
       if (kind) {
         const answer = () => new Promise((resolve) => {
           res.once("finish", resolve);
-          const payload = kind === "shared"
-            ? this.stationChats.filter((chat) => typeof chat.runtime !== "string" || supported.has(chat.runtime))
-            : this.stationMarks;
-          this.#json(res, 200, payload, headers);
+          this.#stationJson(req, res, p, raw, 200, kind === "shared" ? this.stationChats : this.stationMarks, headers);
         });
         if (this.chatResponses.has(kind)) this.chatResponses.set(kind, answer);
         else answer();
@@ -785,27 +798,8 @@ class Loopback {
     return this.#json(res, 404, { error: "no route" }, headers);
   }
   pushSse(event, data, id) {
-    // Enforce `station/src/api/runtime-compat.ts`: a `session` frame whose runtime is absent from the stream's
-    // advertised `stillfail-runtimes` (or `LEGACY` when omitted) is rewritten to `event: session-removed`, and
-    // `overview` filters out `service` profiles / unsupported runtimes.
-    for (const { res, supported, supportsServices } of this.sse) {
-      let ev = event;
-      let out = data;
-      if (event === "session" && typeof data?.runtime === "string" && !supported.has(data.runtime)) {
-        ev = "session-removed";
-        out = { key: data.key };
-      } else if (event === "overview" && Array.isArray(data?.profiles)) {
-        out = {
-          ...data,
-          profiles: data.profiles.filter((prof) => {
-            if (prof.access?.kind === "service" && !supportsServices) return false;
-            if (typeof prof.runtime === "string" && !supported.has(prof.runtime)) return false;
-            return true;
-          }),
-        };
-      }
-      res.write(`${id ? `id: ${id}\n` : ""}event: ${ev}\ndata: ${JSON.stringify(out)}\n\n`);
-    }
+    const frame = `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const { send } of this.sse) send(frame);
   }
 }
 
@@ -854,9 +848,15 @@ test("live contract: the contract read from the cloud's and station's sources", 
   const pionOldest = numberOf(read("pion/client-core/packages/sync/src/station_build.pion"), "station_build.pion", "OLDEST_STATION");
   assert.equal(pionOldest, OLDEST_STATION, "pion/client-core OLDEST_STATION follows client/core-ts/src/station/oldest.ts");
   // The core advertises every runtime the real station runs (`station/src/agents/runtime.ts` `RUNTIME_KINDS`),
-  // never falling back to `runtime-compat.ts` `LEGACY`.
+  // matching both Node and Pion stations (`runtime_compat.pion` `KNOWN_RUNTIME_KINDS`), never falling back to `LEGACY`.
   const pionRuntimes = listOf(read("pion/client-core/packages/present/src/choose_words.pion"), "choose_words.pion", "CHOOSE_RUNTIMES");
   assert.deepEqual(pionRuntimes, STATION.runtimeKinds, "pion/client-core CHOOSE_RUNTIMES matches station/src/agents/runtime.ts RUNTIME_KINDS");
+  const stationPionRuntimes = listOf(
+    read("pion/station-host/host_sessions/src/runtime_compat.pion").replace(/,\s*\]/g, "]"),
+    "runtime_compat.pion",
+    "KNOWN_RUNTIME_KINDS",
+  );
+  assert.deepEqual(stationPionRuntimes, STATION.runtimeKinds, "pion/station-host KNOWN_RUNTIME_KINDS matches station/src/agents/runtime.ts RUNTIME_KINDS");
   for (const modern of ["hermes", "agy", "pi", "copilot", "kiro"]) {
     assert.ok(STATION.runtimeKinds.includes(modern) && !STATION.legacyRuntimes.includes(modern), `${modern} requires stillfail-runtimes`);
   }
