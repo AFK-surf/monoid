@@ -369,11 +369,7 @@ fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit
       sync_mem_accounts_from_list(sess, left_stored, left_sessions)
       // (closed and deleted by the pool once nothing holds it: never while a switch to it holds it staged, never once
       // it is signed in here again)
-      // (and what the device keeps of its plugins' modules: `forgetAccount`)
-      let forget_db = fn() -> Unit {
-        slot_dev(sess).core.plugin_modules_signed_out(sub)
-        pool_forget_db(sess, sub)
-      }
+      let forget_db = fn() -> Unit { pool_forget_db(sess, sub) }
       let answered = fn() -> Unit {
         k_over()
         emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))

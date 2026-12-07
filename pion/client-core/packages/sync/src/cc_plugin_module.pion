@@ -9,7 +9,8 @@
 // exactly `sha256`. It is kept as the account's, under its workspace (`plugin_kept_id`), in the device's kept files
 // (`DriveKept`, kind `plugin`, PLUGINS_MAX for all of them), its bytes a value of the host's storage (written whole
 // and renamed over by the shell). Kept, it is read back and hashed again before it is answered (by the shell off the
-// core's thread where it can, the host storage's `read_verified_k`); anything else of it is let go and it is read
+// core's thread where it can, the host storage's `read_verified_k`), and written down as read now (`touch`); anything
+// else of it is let go (one whose bytes are still being written is not taken as kept: never let go) and it is read
 // again of the station. Not kept, it is read a piece at a time (`plugin_module_k`) and only then kept: a module refused
 // is never kept. Answered `{ path, sha256, size, cached }`; a host that keeps no files has `path` null and the bytes
 // beside the answer, as `fonts.file` gives them.
@@ -147,6 +148,7 @@ fn ClientCore::plugin_module_go(self : ClientCore, id : Int64, a : PluginAsk, f 
     match kept {
       PmKept::PmBytes(b, verified, path) =>
       if verified || crypto::sha256_hex(b) == a.sha256 {
+        self.drive_kept.touch(kept_id)
         return self.reply_later(plugin_module_said(id, a, size, path, b, true))
       } else {
         // (changed on the device: let go, and read again)

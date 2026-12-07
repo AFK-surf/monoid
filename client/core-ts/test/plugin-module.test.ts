@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { Effect } from "effect";
+import { Deferred, Effect } from "effect";
 import type { Inner } from "../src/core.ts";
 import { callAuthTarget } from "../src/core.ts";
 import { parseCall } from "../src/core/calls.ts";
@@ -64,11 +64,11 @@ const forked: Promise<unknown>[] = [];
 const flushed = () => Promise.all(forked.splice(0));
 
 /// An env over `st`, its kept files those of `host` (a FakeHost: its storage the files, `/kept/<key>` each).
-function envOf(st: Station, host: FakeHost, o: { locked?: boolean; ws?: string; sub?: string } = {}) {
+function envOf(st: Station, host: FakeHost, o: { locked?: boolean; ws?: string; sub?: string; most?: number } = {}) {
   let gen = 1;
   let sub: string | null = o.sub ?? SUB;
   const held = new Map<string, PluginsRead>();
-  const kept = new DriveKept(host);
+  const kept = o.most === undefined ? new DriveKept(host) : new DriveKept(host, { file: 0, played: 0, chat: 0, sent: 0, outbox: 0, plugin: o.most });
   const inner = { driveKept: kept, host, runner: { fork: (e: Effect.Effect<unknown>) => void forked.push(Effect.runPromise(e)) } } as unknown as Inner;
   const env: PluginsEnv = {
     sub: () => sub,
@@ -340,4 +340,126 @@ test("through the core: kept as its account's, answered from the device, and let
   assert.equal(stale?.error?.code, "plugin_stale", JSON.stringify(stale));
   assert.equal((await moduleCall(5, hex(sha256(next))))?.ok?.cached, false);
   assert.equal(files(t.host).length, 1);
+});
+
+/// A host whose storage writes wait for `release` while `hold` (a module being written meanwhile).
+function heldHost() {
+  const host = fileHost();
+  const set = host.storageSet.bind(host);
+  let gate: Deferred.Deferred<void> | null = null;
+  host.storageSet = (key, value) => (gate === null ? set(key, value) : Effect.andThen(Deferred.await(gate), set(key, value)));
+  return {
+    host,
+    hold: () => void (gate = Deferred.makeUnsafe<void>()),
+    release: () => {
+      const g = gate;
+      gate = null;
+      if (g !== null) Deferred.doneUnsafe(g, Effect.void);
+    },
+  };
+}
+
+test("the least lately answered module goes first: one answered again is kept over one written after it", async () => {
+  const [a, b, c] = [moduleOf(10), moduleOf(11), moduleOf(12)];
+  const host = fileHost();
+  const most = 2 * a.length;
+  const envs = [a, b, c].map((m) => envOf(stationOf(registryWith(m), m), host, { most }));
+  const has = (m: Uint8Array) => Effect.runPromise(envs[0]!.kept.has(pluginKeptId(SUB, WS, hex(sha256(m)))));
+  const later = () => host.time.pass(61_000, 61_000);
+  ok(await run(envs[0]!.env, hex(sha256(a))));
+  await later();
+  ok(await run(envs[1]!.env, hex(sha256(b))));
+  await later();
+  assert.equal(ok(await run(envs[0]!.env, hex(sha256(a)))).cached, true);
+  await later();
+  ok(await run(envs[2]!.env, hex(sha256(c))));
+  assert.deepEqual([await has(a), await has(b), await has(c)], [true, false, true], "b, the least lately answered, let go");
+});
+
+test("a module being written is not taken as damaged by a call beside it: nothing of it is let go, the writer's path stands", async () => {
+  const wasm = moduleOf();
+  const sha = hex(sha256(wasm));
+  const h = heldHost();
+  // (the host checks what is kept off the core's thread: what it found comes back after whatever finished meanwhile)
+  let reads: Deferred.Deferred<void> | null = Deferred.makeUnsafe<void>();
+  h.host.storageGetVerified = (key, want) => {
+    const found = h.host.storage.get(key)?.slice();
+    const said = found === undefined ? null : hex(sha256(found)) === want ? { bytes: found, verified: true } : ("damaged" as const);
+    return reads === null ? Effect.succeed(said) : Effect.as(Deferred.await(reads), said);
+  };
+  const e = envOf(stationOf(registryWith(wasm), wasm), h.host);
+  h.hold();
+  const first = Effect.runPromise(Effect.result(runPlugin(e.env, callOf(sha))));
+  await new Promise((r) => setImmediate(r));
+  const second = Effect.runPromise(Effect.result(runPlugin(e.env, callOf(sha))));
+  await new Promise((r) => setImmediate(r));
+  // (the first's bytes written and answered, then what the second's read found comes back)
+  h.release();
+  const a = ok(await first);
+  assert.equal(a.cached, false);
+  const g = reads;
+  reads = null;
+  Deferred.doneUnsafe(g, Effect.void);
+  ok(await second);
+  await flushed();
+  const key = String(a.path).slice("/kept/".length);
+  assert.deepEqual([...(h.host.storage.get(key) ?? [])], [...wasm], "the writer's file stands");
+  assert.deepEqual(files(h.host), [key]);
+  assert.deepEqual(ok(await run(e.env, sha)), { ...a, cached: true });
+});
+
+test("the account's standing moved while the module was being written: refused, and what was written let go", async () => {
+  const wasm = moduleOf();
+  const sha = hex(sha256(wasm));
+  const h = heldHost();
+  const e = envOf(stationOf(registryWith(wasm), wasm), h.host);
+  h.hold();
+  const first = Effect.runPromise(Effect.result(runPlugin(e.env, callOf(sha))));
+  await new Promise((r) => setImmediate(r));
+  e.bump();
+  h.release();
+  assert.equal(err(await first).code, "auth_stale");
+  await flushed();
+  assert.deepEqual(files(h.host), []);
+  assert.equal(await Effect.runPromise(e.kept.has(pluginKeptId(SUB, WS, sha))), false);
+});
+
+/// A core whose station serves `wasm` as the plugin's module, with `call` asking `plugin.module` of it.
+async function coreWith(wasm: Uint8Array) {
+  const t = await started();
+  t.host.storagePath = (key) => (t.host.storage.has(key) ? `/kept/${key}` : null);
+  const reg = registryWith(wasm, "ws");
+  stationReplies(t.host, (req) => {
+    const url = new URL(req.url);
+    if (url.pathname.endsWith("/plugins") && req.method === "GET") return status(200, answerOf(reg));
+    if (!url.pathname.endsWith("/plugins/module")) return undefined;
+    const offset = Number(url.searchParams.get("offset"));
+    return new Raw({ status: 200, headers: [["stillfail-total", String(wasm.length)]], body: wasm.slice(offset, offset + pieceLength(wasm.length, offset)) });
+  });
+  const ui = t.core.connect();
+  const ask = async (id: number) => {
+    call(t.core, ui, id, "plugin.module", { workspace: "ws", station: "st", id: PLUGIN, sha256: hex(sha256(wasm)) });
+    await t.host.settle();
+    return answers(t.host.takeEmitted(), id) as { ok?: Record<string, unknown> } | undefined;
+  };
+  return { t, ask };
+}
+
+test("through the core: the workspace left, its modules go", async () => {
+  const { t, ask } = await coreWith(moduleOf());
+  assert.equal((await ask(1))?.ok?.cached, false);
+  assert.equal(files(t.host).length, 1);
+  t.core.inner.data.dropWorkspace("ws");
+  await t.host.settle();
+  assert.deepEqual(files(t.host), []);
+});
+
+test("through the core: the account signed out, its modules go", async () => {
+  const { t, ask } = await coreWith(moduleOf());
+  assert.equal((await ask(1))?.ok?.cached, false);
+  const sub = t.core.inner.workspaces.owner("ws");
+  assert.ok(sub !== null);
+  await Effect.runPromise(Effect.ignore(t.core.inner.accounts.signOut(sub)));
+  await t.host.settle();
+  assert.deepEqual(files(t.host), []);
 });

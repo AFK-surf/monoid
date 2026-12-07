@@ -721,13 +721,23 @@ export class DriveKept {
   }
 
   /// The key of the one part holding the whole of the file `id`, `size` long (kept so: `keep` of it whole at 0), its
-  /// bytes not read; null where it is not kept so.
+  /// bytes not read; null where it is not kept so, or its bytes are still being written (a reader then would find
+  /// them missing and let go of what the writer is about to answer with).
   partKey(id: string, size: number): Effect.Effect<string | null> {
     return Effect.map(this.#db(), (sql) => {
       const kept = sql === null ? null : this.#kept(sql, id);
       if (sql === null || kept === null || kept.size !== size) return null;
       const r = sql.all("SELECT at, length, key FROM part WHERE id = ? AND at < ? AND at + length > ? ORDER BY at", [id, size, 0]).find((p) => Number(p[0]) === 0 && Number(p[1]) === size);
-      return r === undefined ? null : String(r[2]);
+      return r === undefined || this.#putting.has(String(r[2])) ? null : String(r[2]);
+    });
+  }
+
+  /// The file `id` written down as read now (at most once in USED_EVERY_MS): the least lately read go first.
+  touch(id: string): Effect.Effect<void> {
+    return Effect.map(this.#db(), (sql) => {
+      const kept = sql === null ? null : this.#kept(sql, id);
+      const now = this.#host.nowMs();
+      if (sql !== null && kept !== null && now - kept.used >= USED_EVERY_MS) sql.run("UPDATE kept SET used = ? WHERE id = ?", [now, id]);
     });
   }
 

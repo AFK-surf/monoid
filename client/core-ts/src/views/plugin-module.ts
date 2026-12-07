@@ -9,7 +9,8 @@
 // the same bytes or not), in the device's kept files (drive-kept.ts, kind `plugin`, PLUGINS_MAX for all of them, the
 // least lately read let go first), its bytes a value of the host's storage (written whole and renamed over by the
 // shell, `storage.set`). Kept, it is read back and hashed again before it is answered (by the host off the core's
-// thread where it can, `storageGetVerified`); anything else of it is let go and it is read again of the station. Not
+// thread where it can, `storageGetVerified`), and written down as read now; anything else of it is let go and it is
+// read again of the station (one whose bytes are still being written is not taken as kept: never let go). Not
 // kept, it is read a piece at a time (`moduleOf`: each piece as long as it is there, the station saying the size, 16
 // at most, all of it hashing to `sha256`), and only then kept: a module refused is never kept. Answered `{ path,
 // sha256, size, cached }`; a host that keeps no files (a web page, a database that would not open) has `path` null and
@@ -41,6 +42,8 @@ export type ModuleKeep = {
   /// `bytes` kept as `id`: whether they were, and where as a file (null: not one).
   put(id: string, bytes: Uint8Array): Effect.Effect<{ kept: boolean; path: string | null }>;
   forget(id: string): Effect.Effect<void>;
+  /// `id` written down as read now (its place in PLUGINS_MAX's least lately read).
+  touch(id: string): Effect.Effect<void>;
 };
 
 const notRunnable = () => new CoreError("plugin_not_runnable", t("core-misc.plugin.notRunnable"), 409);
@@ -91,7 +94,10 @@ export function runModule(env: PluginsEnv, c: ModuleCall): Effect.Effect<unknown
       path !== null ? { path, sha256: c.sha256, size, cached } : new Beside({ path: null, sha256: c.sha256, size, cached }, bytes);
     const kept = yield* env.modules.get(id, size, c.sha256);
     yield* standing;
-    if (kept !== null && kept !== "damaged" && (kept.verified || hex(sha256(kept.bytes)) === c.sha256)) return said(kept.path, kept.bytes, true);
+    if (kept !== null && kept !== "damaged" && (kept.verified || hex(sha256(kept.bytes)) === c.sha256)) {
+      yield* env.modules.touch(id);
+      return said(kept.path, kept.bytes, true);
+    }
     // (changed on the device, cut short or gone from under its row: let go, and read again)
     if (kept !== null) yield* env.modules.forget(id);
     const bytes = yield* Effect.mapError(moduleOf(env, at, `sha256=${c.sha256}`, size, c.sha256, stands), (e) => (e.code === "plugin_tampered" ? tamperedModule() : e));
@@ -131,6 +137,7 @@ export function modulesOf(inner: Inner): ModuleKeep {
         return { kept: key !== null, path: key === null ? null : (host.storagePath?.(key) ?? null) };
       }),
     forget: (id) => kept.forget(id),
+    touch: (id) => kept.touch(id),
   };
 }
 

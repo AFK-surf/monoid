@@ -9,6 +9,7 @@ import "base_codec"
 import "crypto"
 import "effect"
 import "plugin_registry" as reg
+import "sql"
 
 let PMT_PLUGIN : String = "dev.example.view"
 
@@ -313,5 +314,165 @@ test "plugin module: its params are read strictly, nothing asked of a station be
     rg_must(rg_err(rg_frame(core, 10 + i)).0.length() > 0, "refused: " + bad[i])
   }
   rg_must(st.seen.length() == 0, "nothing asked: " + st.seen.join(" | "))
+  core.stop()
+}
+
+/// What `plugin.module` of `wasm` answered as call `id`, its registry and pieces served as asked.
+fn pmt_fetch(core : ClientCore, st : LwStation, id : Int, wasm : Bytes) -> base_codec::Json {
+  let sha = crypto::sha256_hex(wasm)
+  pmt_ask(core, st, id, sha, pgt_answer(pmt_reg(wasm, true, "")))
+  let _ = pmt_serve(st, wasm, sha, pmt_clean())
+  rg_frame(core, id)
+}
+
+test "plugin module: one answered from the device is written down as read now, so the least lately answered goes first" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let sim = KeptSim::new(rt)
+  let core = pmt_core(rt, "pmt-lru", st, sim, true)
+  let a = pmt_module(10)
+  let b = pmt_module(11)
+  // (two plugins of the workspace, one module each)
+  let other = "dev.example.other"
+  let r = pmt_reg(a, true, "")
+  let both = reg::PluginRegistry::{ ..r, entries: [r.entries[0], reg::InstalledPlugin::{ ..r.entries[0], id: other, wasm_sha256: crypto::sha256_hex(b), wasm_size: b.length().to_int64() }] }
+  let answer = pgt_answer(both)
+  let used = fn(m : Bytes) -> Int64 {
+    match sim.kept.get(plugin_kept_id("u-alice", LW_WS, crypto::sha256_hex(m))) {
+      Some(row) => p_int64(row, 4)
+      None => -1L
+    }
+  }
+  let ask = fn(id : Int, plugin : String, m : Bytes) -> String {
+    let sha = crypto::sha256_hex(m)
+    rg_must(lw_call(core, id, "plugin.module", pgt_params(",\"id\":\"" + plugin + "\",\"sha256\":\"" + sha + "\"")).is_none(), "later")
+    let _ = rt.run_ready()
+    if rg_held(st, "GET /plugins ") > 0 {
+      let _ = rg_answer(st, "GET /plugins ", 200, answer)
+    }
+    let _ = pmt_serve(st, m, sha, pmt_clean())
+    rg_s(rg_at(rg_at(rg_frame(core, id), "ok"), "cached"))
+  }
+  rg_must(ask(1, PMT_PLUGIN, a) == "false", "a kept")
+  rt.advance(61000)
+  let _ = rt.run_ready()
+  rg_must(ask(2, other, b) == "false", "b kept")
+  rg_must(used(a) >= 0L && used(a) < used(b), "a read before b")
+  rt.advance(61000)
+  let _ = rt.run_ready()
+  rg_must(ask(3, PMT_PLUGIN, a) == "true", "a answered from the device")
+  rg_must(used(a) > used(b), "a now read after b: b goes first")
+  core.stop()
+}
+
+test "plugin module: a module being written is not taken as damaged by a call beside it; the writer's path stands" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let sim = KeptSim::new(rt)
+  let core = pmt_core(rt, "pmt-beside", st, sim, true)
+  // (the shell checks what is kept off the core's thread: what it found comes back after what finished meanwhile)
+  let later : Array[() -> Unit] = []
+  core.set_font_storage(FontStorage::{
+    fetch_parts_k: fn(_u : String, _l : Option[Int64], _p : (Int64) -> Unit, k : (Result[AskReply, String]) -> Unit) -> Unit { k(Err("none")) },
+    path: fn(key : String) -> Option[String] { if sim.storage.get(key).is_some() { Some("/kept/" + key) } else { None } },
+    read_verified_k: fn(key : String, sha : String, k : (Result[FontRead, String]) -> Unit) -> Unit {
+      let found = match sim.storage.get(key) {
+        None => FontRead::Missing
+        Some(b) => if crypto::sha256_hex(b) == sha { FontRead::BytesRead(b, true) } else { FontRead::Damaged }
+      }
+      later.push(fn() -> Unit { k(Ok(found)) })
+    },
+  })
+  // (a write lands in the storage only as it is answered)
+  let sets : Array[() -> Unit] = []
+  let db = match sql::Sql::open(sim.sh, "drive-kept") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("drive-kept open")
+  }
+  core.drive_kept = DriveKept::new(Some(db), KeptHost::{
+    get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(sim.storage.get(key))) },
+    set_k: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+      sets.push(fn() -> Unit {
+        sim.storage.set(key, v)
+        k(Ok(()))
+      })
+    },
+    delete_k: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      sim.storage.remove(key)
+      k(Ok(()))
+    },
+    saved_read_k: None,
+    random: fn(n : Int) -> Bytes {
+      let b = Bytes::new(n)
+      b[0] = (sets.length() + 1) as Byte
+      b
+    },
+  }, fn() -> Int64 { rt.now() })
+  let wasm = pmt_module(0)
+  let sha = crypto::sha256_hex(wasm)
+  pmt_ask(core, st, 1, sha, pgt_answer(pmt_reg(wasm, true, "")))
+  let _ = pmt_serve(st, wasm, sha, pmt_clean())
+  // (the first's bytes on their way: the second reads its own of the station and answers them beside)
+  pmt_ask(core, st, 2, sha, pgt_answer(pmt_reg(wasm, true, "")))
+  let _ = pmt_serve(st, wasm, sha, pmt_clean())
+  // (the first's write answered, then whatever the second's read found comes back)
+  for f in sets.copy() {
+    f()
+  }
+  sets.clear()
+  let _ = rt.run_ready()
+  for f in later.copy() {
+    f()
+  }
+  later.clear()
+  let _ = rt.run_ready()
+  let frames = lw_frames(core)
+  let frame = fn(id : Int) -> base_codec::Json {
+    match lw_frame(frames, id) {
+      Some(f) => f
+      None => base_codec::Json::Null
+    }
+  }
+  let a = rg_at(frame(1), "ok")
+  rg_must(rg_s(rg_at(a, "cached")) == "false" && rg_str(a, "path").starts_with("/kept/"), "the writer's path: " + rg_s(frame(1)))
+  rg_must(rg_s(rg_at(frame(2), "ok")) != "null", "the second answered: " + rg_s(frame(2)) + " | " + st.seen.join(" | "))
+  let key = rg_str(a, "path").slice(6, rg_str(a, "path").length())
+  rg_must(sim.storage.get(key).is_some() && pmt_files(sim) == 1, "the writer's file stands")
+  core.stop()
+}
+
+test "plugin module: the account's standing moved while the module was being written: refused, what was written let go" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let sim = KeptSim::new(rt)
+  let core = pmt_core(rt, "pmt-moved", st, sim, true)
+  let wasm = pmt_module(0)
+  let sha = crypto::sha256_hex(wasm)
+  sim.hold_sets = true
+  pmt_ask(core, st, 1, sha, pgt_answer(pmt_reg(wasm, true, "")))
+  let _ = pmt_serve(st, wasm, sha, pmt_clean())
+  let _ = core.auth.bump_workspace(LW_WS)
+  sim.hold_sets = false
+  sim.release_sets()
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale", "refused: " + rg_s(rg_frame(core, 1)))
+  rg_must(pmt_files(sim) == 0 && sim.kept.get(plugin_kept_id("u-alice", LW_WS, sha)).is_none(), "nothing kept")
+  core.stop()
+}
+
+test "plugin module: the workspace left through drop_workspace, its modules go" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let sim = KeptSim::new(rt)
+  let core = pmt_core(rt, "pmt-left", st, sim, true)
+  let wasm = pmt_module(0)
+  let _ = pmt_fetch(core, st, 1, wasm)
+  rg_must(pmt_files(sim) == 1, "kept")
+  match core.drop_workspace(LW_WS) {
+    Ok(_) => ()
+    Err(e) => panic("drop: " + e)
+  }
+  let _ = rt.run_ready()
+  rg_must(pmt_files(sim) == 0 && sim.kept.get(plugin_kept_id("u-alice", LW_WS, crypto::sha256_hex(wasm))).is_none(), "let go")
   core.stop()
 }

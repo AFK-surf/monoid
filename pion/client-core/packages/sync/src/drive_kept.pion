@@ -887,7 +887,8 @@ pub fn DriveKept::drop_download(self : DriveKept, id : String) -> Unit {
 }
 
 /// The key of the one part holding the whole of the file `id`, `size` long (kept so: `keep_k` of it whole at 0), its
-/// bytes not read (`partKey`); None where it is not kept so.
+/// bytes not read (`partKey`); None where it is not kept so, or its bytes are still being written (a reader then would
+/// find them missing and let go of what the writer is about to answer with).
 pub fn DriveKept::part_key(self : DriveKept, id : String, size : Int64) -> Option[String] {
   let db = match self.sql {
     Some(d) => d
@@ -900,10 +901,28 @@ pub fn DriveKept::part_key(self : DriveKept, id : String, size : Int64) -> Optio
   let rows = kept_rows(db, KEPT_PARTS_IN, [kj_str(id), kj_int(size), kj_int(0L)])
   for i in 0..<rows.length() {
     if sql::col_int64(rows[i], 0) == 0L && sql::col_int64(rows[i], 1) == size {
-      return Some(sql::col_text(rows[i], 2))
+      let key = sql::col_text(rows[i], 2)
+      return if self.putting.get(key).is_some() { None } else { Some(key) }
     }
   }
   None
+}
+
+/// The file `id` written down as read now (`touch`, at most once in USED_EVERY_MS): the least lately read go first.
+pub fn DriveKept::touch(self : DriveKept, id : String) -> Unit {
+  match self.sql {
+    Some(db) =>
+    match self.row(db, id) {
+      Some(r) => {
+        let now = (self.now)()
+        if now - r.used >= USED_EVERY_MS {
+          kept_run(db, KEPT_USED, [kj_int(now), kj_str(id)])
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
 }
 
 /// The files kept whose names start with `from` (which ends with "\n") let go, but those `stays` keeps and what is

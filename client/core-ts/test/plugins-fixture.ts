@@ -70,5 +70,5 @@ export function answerOf(reg: PluginRegistry, o: { headOk?: boolean; states?: Re
 export const NO_MODULES: Pick<PluginsEnv, "held" | "hold" | "modules"> = {
   held: () => null,
   hold: () => {},
-  modules: { get: () => Effect.succeed(null), put: () => Effect.succeed({ kept: false, path: null }), forget: () => Effect.void },
+  modules: { get: () => Effect.succeed(null), put: () => Effect.succeed({ kept: false, path: null }), forget: () => Effect.void, touch: () => Effect.void },
 };
