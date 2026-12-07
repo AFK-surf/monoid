@@ -26,7 +26,8 @@
 ///|   station's `scheduling.accountSummary` buckets with a usable account become one account each, scoped to that
 ///|   station alone (`summary:<station>:<index>`, its egress group the bucket's alone; `[]`: it has none). A summary
 ///|   carries no profile, so the station folds the workspace's `accountPolicies` into its buckets before it says them. A station from before that says no summary
-///|   gets one account of its own (`legacy:<station>`, the request's runtime) only with `allowLegacyFallback`.
+///|   gets one account of its own (`legacy:<station>`, the request's runtime) only with `allowLegacyFallback`. Both
+///|   say `summary: true`: their ids are made up here, so no `accountPolicies` entry reaches them in a decision.
 ///|   Nothing is ever shared with every station on a station's behalf.
 
 import "form"
@@ -245,6 +246,7 @@ pub fn project_summary_account(station : String, index : Int, b : form::Json) ->
   fields.push(("billing", form::Json::Str(jstr(b, "billing", "prepaid"))))
   fields.push(("hostStationId", form::Json::Str(station)))
   fields.push(("shareScope", form::Json::Str("host")))
+  fields.push(("summary", form::Json::Bool(true)))
   // (never the station's: an account that says no egress group is not bound to one)
   let egress = jstr(b, "egressGroup", "")
   if egress != "" {
@@ -300,6 +302,7 @@ pub fn project_legacy_account(station : String, runtime : String) -> form::Json 
   fields.push(("billing", form::Json::Str("prepaid")))
   fields.push(("hostStationId", form::Json::Str(station)))
   fields.push(("shareScope", form::Json::Str("host")))
+  fields.push(("summary", form::Json::Bool(true)))
   form::Json::Obj(fields)
 }
 
