@@ -116,3 +116,10 @@ test "parity(bus): plugin.* is routed to the plugins' sink alone and never let i
   let r = PeerRequest::local("w", "p", "{\"method\":\"plugin.blob.get\"}", inbox)
   bus_ck(dispatch_peer_request(narrow, "plugin.blob.get", move r) is DispatchPeer::Unsupported, "unsupported without the plugins")
 }
+
+test "parity(bus): plugin.* keeps the stations level by itself: it takes the syncs' own exchanges, never a person's" {
+  for m in ["plugin.registry.head", "plugin.registry.get", "plugin.registry.offer", "plugin.blob.get"] {
+    bus_ck(background_peer_method(m) && !priority_peer_method(m), m + " is a sync's")
+  }
+  bus_ck(!background_peer_method("login.call"), "a person's request is not")
+}
