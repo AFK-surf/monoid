@@ -150,7 +150,7 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
     const fixtureRoot = path.join(dir, "fixture/pion");
     const peers = path.join(fixtureRoot, "client-core/packages");
     fs.mkdirSync(peers, { recursive: true });
-    for (const name of ["base", "rules"]) fs.symlinkSync(path.join(repoRoot, "pion", name), path.join(fixtureRoot, name), "dir");
+    for (const name of ["base", "rules", "plugin_registry", "plugin_sdk"]) fs.symlinkSync(path.join(repoRoot, "pion", name), path.join(fixtureRoot, name), "dir");
     for (const name of fs.readdirSync(packages)) {
       if (name !== "core_runtime") fs.symlinkSync(path.join(packages, name), path.join(peers, name), "dir");
     }
