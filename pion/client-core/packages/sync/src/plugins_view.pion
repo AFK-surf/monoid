@@ -224,6 +224,113 @@ fn pv_shown_of(manifest : String) -> (String, String) {
   }
 }
 
+/// The sidebar applets a row names, at most (`ROW_VIEWS`).
+pub let PLUGIN_ROW_VIEWS : Int = 2
+
+/// The titles of the sidebar applets `granted` (an entry's `granted_caps`) gives (`appletsGranted`): `ui.view` of two
+/// words, the slot and the title (`plugin_registry` effective.pion `grant_key`).
+fn pv_applets_granted(granted : String) -> Array[String] {
+  let out : Array[String] = []
+  let all = match base_codec::json_parse(granted) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return out
+  }
+  for g in all {
+    if !pv_is_obj(g) || pv_str(base_codec::json_get(g, "key")) != "ui.view" {
+      continue
+    }
+    let params = pv_arr(base_codec::json_get(g, "params"))
+    if params.length() != 2 || pv_str(Some(params[0])) != "sidebar_applet" {
+      continue
+    }
+    match params[1] {
+      base_codec::Json::Str(t) => out.push(t)
+      _ => ()
+    }
+  }
+  out
+}
+
+/// A view's title: the empty one where it names none; None where it is no text.
+fn pv_view_title(v : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(v, "title") {
+    Some(base_codec::Json::Str(t)) => Some(t)
+    Some(_) => None
+    None => Some("")
+  }
+}
+
+/// The ids of the sidebar applets a plugin was granted (`contributes.views[]` of slot `sidebar_applet`, each an id as
+/// `plugin_proto`'s manifest has one, as `reg::effective_manifest` cuts them: by its title, none of two that share
+/// one), `PLUGIN_ROW_VIEWS` at most (`shownOf`'s `views`).
+fn pv_views_of(manifest : String, granted : String) -> Array[String] {
+  let out : Array[String] = []
+  let m = match base_codec::json_parse(manifest) {
+    base_codec::JsonParseResult::Ok(m) => m
+    base_codec::JsonParseResult::Err(_) => return out
+  }
+  let applets : Array[base_codec::Json] = []
+  match base_codec::json_get(m, "contributes") {
+    Some(c) =>
+    if pv_is_obj(c) {
+      for v in pv_arr(base_codec::json_get(c, "views")) {
+        if pv_is_obj(v) && pv_str(base_codec::json_get(v, "slot")) == "sidebar_applet" {
+          applets.push(v)
+        }
+      }
+    }
+    None => ()
+  }
+  if applets.length() == 0 {
+    return out
+  }
+  let given = pv_applets_granted(granted)
+  for v in applets {
+    if out.length() >= PLUGIN_ROW_VIEWS {
+      break
+    }
+    let title = match pv_view_title(v) {
+      Some(t) => t
+      None => continue
+    }
+    let mut same = 0
+    for x in applets {
+      match pv_view_title(x) {
+        Some(t) => if t == title { same += 1 }
+        None => ()
+      }
+    }
+    let id = pv_str(base_codec::json_get(v, "id"))
+    if same == 1 && given.contains(title) && pv_is_view_id(id) {
+      out.push(id)
+    }
+  }
+  out
+}
+
+fn pv_views_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for v in pv_views_of(e.manifest_json, e.granted_caps) {
+    out.push(base_codec::json_str(v))
+  }
+  out
+}
+
+/// Whether `s` is a view's id: `[a-z][a-z0-9_]{0,63}` (`plugin_proto` manifest.pion `is_ident`).
+fn pv_is_view_id(s : String) -> Bool {
+  if s.length() == 0 || s.length() > 64 {
+    return false
+  }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let lower = c >= 97 && c <= 122
+    if !(lower || (i > 0 && ((c >= 48 && c <= 57) || c == 95))) {
+      return false
+    }
+  }
+  true
+}
+
 /// The tier a grant needs (`tierOfGrant`, `plugin_proto` `permissions`): an unknown one the highest.
 pub fn plugin_tier_of_grant(key : String, params : Array[String]) -> String {
   match key {
@@ -300,6 +407,7 @@ fn pv_row_fields(read : PluginsRead, e : reg::InstalledPlugin) -> Array[(String,
     ("tier", base_codec::json_str(proto::tier_name(e.tier))),
     ("enabled", base_codec::json_bool(e.enabled)),
     ("state", base_codec::json_str(state)),
+    ("views", base_codec::Json::Arr(pv_views_json(e))),
   ]
 }
 

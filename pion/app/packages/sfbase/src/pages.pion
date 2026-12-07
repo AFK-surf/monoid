@@ -1228,6 +1228,7 @@ fn setting_kind(r : settings::Route) -> String {
     .AdbShare(_) => "AdbShare"
     .Plugins => "Plugins"
     .Plugin(_) => "Plugin"
+    .WorkspacePluginView(_, _) => "WorkspacePluginView"
     .NewProfile(_) => "NewProfile"
     .ProfileAccount(_) => "ProfileAccount"
     .VaultItems => "VaultItems"

@@ -46,13 +46,24 @@ fn words_in(a : Array[codec::Json]) -> Array[String] {
 }
 
 ///|
-/// The rail's places in workspace `ws`, in their order: the core's, and 看板 where it stands while 实验性功能's
-/// 对话列表看板视图 is on (board_rail_at).
+/// `items` (rail_items') but the plugins' applets: the places a person puts in, moves and takes out, the last of which
+/// stays.
+fn rail_own(items : Array[String]) -> Array[String] {
+  collections::arr_filter(items, fn(i) { !i.starts_with("plugin:") })
+}
+
+///|
+/// The rail's places in workspace `ws`, in their order: the core's, 看板 where it stands while 实验性功能's
+/// 对话列表看板视图 is on (board_rail_at), and at their end the workspace's plugins' sidebar applets while 实验性功能's
+/// `plugins` is on (sfbase's plugin_rail_places: off, nothing of them is read).
 pub fn rail_items(src : sfbase::Source, ws : String) -> Array[String] {
   let places = words_in(settings::items(rail_of(src, ws), "items"))
   match board_rail_at(src, ws, places) {
     Some(at) => collections::arr_insert(places, at, "board")
     Option::None => ()
+  }
+  for p in sfbase::plugin_rail_places(src, ws) {
+    places.push(p.0)
   }
   places
 }
@@ -122,6 +133,15 @@ fn board_rail_changed(src : sfbase::Source, ws : String) -> Bool {
 fn rail_label(src : sfbase::Source, place : String) -> String {
   if place == "board" {
     return sf::t("web-main.board.board")
+  }
+  // (a plugin's sidebar applet: the plugin's name)
+  if place.starts_with("plugin:") {
+    let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
+    let applets = sfbase::plugin_rail_places(src, ws)
+    return match collections::arr_search_by(applets, fn(p) { p.0 == place }) {
+      Some(i) => applets[i].1
+      None => place
+    }
   }
   match collections::arr_search_by(settings::items(rail_view(src), "places"), fn(p) { settings::text(Some(p), "id") == place }) {
     Some(i) => settings::text(Some(settings::items(rail_view(src), "places")[i]), "label")
@@ -554,6 +574,7 @@ fn rail_icon(place : String) -> String {
     "profiles" => "quota"
     "connects" => "plug"
     "usage" => "chart"
+    p if p.starts_with("plugin:") => "boxes"
     _ => "server"
   }
 }
@@ -660,7 +681,8 @@ fn rail_stations_label_now(src : sfbase::Source, ws : String) -> String {
 ///|
 /// The rail kept as rail_keep keeps it, its answer told to `answered`.
 fn rail_keep_told(src : sfbase::Source, ws : String, items : Array[String], answered : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
-  let rest = collections::arr_filter(items, fn(i) { i != "board" })
+  // (a plugin's applet is no place the core keeps: it stands where the rail_items puts it)
+  let rest = collections::arr_filter(rail_own(items), fn(i) { i != "board" })
   let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("rails", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [(ws, codec::Json::Array(collections::arr_map(rest, fn(i) { codec::Json::String(i) })))]; collections::ordered_map_from_array(pairs) })))])
   if sfbase::board_feature.get() {
     let at = match collections::arr_search_by(items, fn(i) { i == "board" }) {

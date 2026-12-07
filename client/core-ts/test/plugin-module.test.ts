@@ -107,7 +107,8 @@ function envOf(st: Station, host: FakeHost, o: { locked?: boolean; ws?: string; 
   return { env, kept, inner, held, bump: () => void gen++, signOut: () => void (sub = null) };
 }
 
-const callOf = (sha: string, o: { ws?: string; id?: string } = {}) => parsePlugin("plugin.module", { workspace: o.ws ?? WS, station: "st1", id: o.id ?? PLUGIN, sha256: sha })!;
+const callOf = (sha: string, o: { ws?: string; id?: string; bytes?: boolean } = {}) =>
+  parsePlugin("plugin.module", { workspace: o.ws ?? WS, station: "st1", id: o.id ?? PLUGIN, sha256: sha, ...(o.bytes ? { bytes: true } : {}) })!;
 const run = (env: PluginsEnv, sha: string, o: { ws?: string; id?: string } = {}) => Effect.runPromise(Effect.result(runPlugin(env, callOf(sha, o))));
 const ok = (r: { _tag: string; success?: unknown; failure?: unknown }): Record<string, unknown> => {
   assert.equal(r._tag, "Success", JSON.stringify(r.failure));
@@ -133,7 +134,7 @@ test("read a piece at a time and kept whole; asked again, answered from the devi
   const { env } = envOf(st, host);
   const first = ok(await run(env, sha));
   const [key] = files(host);
-  assert.deepEqual(first, { path: `/kept/${key}`, sha256: sha, size: wasm.length, cached: false });
+  assert.deepEqual(first, { path: `/kept/${key}`, sha256: sha, size: wasm.length, cached: false, manifest: st.reg.entries[0]!.manifest_json, granted: st.reg.entries[0]!.granted_caps });
   assert.equal(pieces(st), 3, st.asked.join(" | "));
   assert.deepEqual([...host.storage.get(key!)!], [...wasm], "kept as it was read");
   const asked = st.asked.length;
@@ -277,9 +278,10 @@ test("a host that keeps no files has the bytes beside the answer; a call whose a
   const wasm = moduleOf();
   const sha = hex(sha256(wasm));
   const host = new FakeHost();
-  const r = (await Effect.runPromise(Effect.result(runPlugin(envOf(stationOf(registryWith(wasm), wasm), host).env, callOf(sha))))) as { _tag: string; success?: unknown };
+  const reg = registryWith(wasm);
+  const r = (await Effect.runPromise(Effect.result(runPlugin(envOf(stationOf(reg, wasm), host).env, callOf(sha))))) as { _tag: string; success?: unknown };
   assert.ok(r.success instanceof Beside);
-  assert.deepEqual(r.success.value, { path: null, sha256: sha, size: wasm.length, cached: false });
+  assert.deepEqual(r.success.value, { path: null, sha256: sha, size: wasm.length, cached: false, manifest: reg.entries[0]!.manifest_json, granted: reg.entries[0]!.granted_caps });
   assert.equal(r.success.bytes.length, wasm.length);
   // (the account's standing moved while the module was read: refused, nothing kept)
   const st = stationOf(registryWith(wasm), wasm);
@@ -292,7 +294,7 @@ test("a host that keeps no files has the bytes beside the answer; a call whose a
 
 test("its params are read strictly, and CallAuth takes it for a read of the workspace it names", () => {
   const sha = "a".repeat(64);
-  assert.deepEqual(parsePlugin("plugin.module", { workspace: WS, station: "st1", id: PLUGIN, sha256: sha }), { kind: "module", workspace: WS, station: "st1", id: PLUGIN, sha256: sha });
+  assert.deepEqual(parsePlugin("plugin.module", { workspace: WS, station: "st1", id: PLUGIN, sha256: sha }), { kind: "module", workspace: WS, station: "st1", id: PLUGIN, sha256: sha, bytes: false });
   for (const bad of [{ sha256: "A".repeat(64) }, { sha256: "a".repeat(63) }, { id: "NotAnId" }, { id: "nodots" }, { station: "a/b" }, { station: "" }, { workspace: "" }]) {
     assert.throws(() => parsePlugin("plugin.module", { workspace: WS, station: "st1", id: PLUGIN, sha256: sha, ...bad }), JSON.stringify(bad));
   }
@@ -462,4 +464,21 @@ test("through the core: the account signed out, its modules go", async () => {
   await Effect.runPromise(Effect.ignore(t.core.inner.accounts.signOut(sub)));
   await t.host.settle();
   assert.deepEqual(files(t.host), []);
+});
+
+test("asked `bytes: true`, a module kept as a file comes with its bytes beside the answer too, read or kept", async () => {
+  const wasm = moduleOf();
+  const sha = hex(sha256(wasm));
+  const st = stationOf(registryWith(wasm), wasm);
+  const host = fileHost();
+  const { env } = envOf(st, host);
+  const asked = (async () => (await Effect.runPromise(Effect.result(runPlugin(env, callOf(sha, { bytes: true }))))) as { _tag: string; success?: unknown });
+  for (const cached of [false, true]) {
+    const r = await asked();
+    assert.ok(r.success instanceof Beside, `beside (cached ${cached})`);
+    const [key] = files(host);
+    assert.deepEqual(r.success.value, { path: `/kept/${key}`, sha256: sha, size: wasm.length, cached, manifest: st.reg.entries[0]!.manifest_json, granted: st.reg.entries[0]!.granted_caps });
+    assert.deepEqual([...r.success.bytes], [...wasm]);
+  }
+  assert.equal(parsePlugin("plugin.module", { workspace: WS, station: "st1", id: PLUGIN, sha256: sha, bytes: "yes" })!.kind === "module" && (parsePlugin("plugin.module", { workspace: WS, station: "st1", id: PLUGIN, sha256: sha, bytes: "yes" }) as { bytes: boolean }).bytes, false, "only `true` asks it");
 });

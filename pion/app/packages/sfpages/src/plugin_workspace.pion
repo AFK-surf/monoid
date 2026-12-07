@@ -4,6 +4,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "ui"
 import "view"
 
 // A workspace's own plugins in 设置 › 插件 (the core's `plugins` and `plugin` topics and `plugin.*` calls,
@@ -358,6 +359,10 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
 pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () -> settings::Here, station : String, id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
   let read = fn() {
+    // (实验性功能's `plugins` off: nothing of it read, as a plugin gone)
+    if !sfbase::plugins_feature.get() {
+      return settings::Read::{ value: Some(codec::Json::Null), error: Option::None, version: 0 }
+    }
     let (name, params) = sfbase::plugin_ask(ws(), station, id)
     (core.topic)(name, params).get()
   }
@@ -383,6 +388,10 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         }
         out.push("toggle")
         out.push("facts")
+        // (its sidebar applets, each a page of its own here: on a wide screen the rail has them too)
+        if settings::flag(pv(), "enabled") && state() == "ready" && settings::items(pv(), "views").length() > 0 {
+          out.push("views")
+        }
         out.push("grants")
         if can_write() {
           out.push("uninstall")
@@ -472,6 +481,18 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         fact(fn() { sf::t("web-pages.plugins.ws.fact.by") }, fn() { plugin_member_name(core, here(), settings::text(pv(), "installedBy")) }, none)
         fact(fn() { sf::t("web-pages.plugins.ws.fact.station") }, fn() { plugin_station_name(plugin_rows(core, here), station) }, none)
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      "views" =>
+      sf::section_node(b, fn() { sf::t("web-pages.plugins.view.section") }, note=fn() { sf::t("web-pages.plugins.view.sectionNote") }, fn(g) {
+        sf::group_node(g, fn(rows) {
+          rows.each(fn() { settings::items(pv(), "views") }, fn(x) { x.stringify() }, fn(row, x) {
+            let view = match x.untracked() {
+              codec::Json::String(s) => s
+              _ => ""
+            }
+            sf::link_row_node(row, fn() { view }, fn() { (core.push)(.WorkspacePluginView(sfbase::plugin_route(station, id), view)) }, chevron=true, loc="src/sfpages/plugin_workspace.pion@stillfail")
+          }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+        }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       "grants" => {
         let grants = fn() { settings::items(pv(), "permissions") }
         sf::section_node(b, fn() { sf::t("web-pages.plugins.ws.grants") }, note=fn() {
@@ -515,5 +536,35 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       _ => ()
     }
+  })
+}
+
+///|
+/// A workspace plugin's sidebar applet as a page of its own (`设置 › 插件 › … › <view>`, `.WorkspacePluginView`): its
+/// plugin (`<station>#<id>`, sfbase's plugin_route_of) and view, drawn by sfbase's plugin_view_node, titled as its
+/// manifest titles it once its module is here, its plugin's name before.
+pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, plugin : String, view : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let (station, id) = match sfbase::plugin_route_of(plugin) {
+    Some(p) => p
+    Option::None => ("", plugin)
+  }
+  let ws = fn() { here().workspace }
+  let pv = fn() {
+    let (name, params) = sfbase::plugin_ask(ws(), station, id)
+    (core.topic)(name, params).get().value
+  }
+  sf::page_node(v, fn() {
+    // (实验性功能's `plugins` off: nothing of it read)
+    if !sfbase::plugins_feature.get() || ws() == "" || station == "" {
+      return view
+    }
+    let t = sfbase::plugin_view_of(ws(), station, id, view).title.get()
+    if t != "" { t } else if pv() is Some(codec::Json::Object(_)) { plugin_name(pv()) } else { view }
+  }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["view"] }, fn(b, _key) {
+    sf::page_card_node(b, fn(k) {
+      // (10 in from its edges: its corner the buttons' in it and that, the corner rule's)
+      sf::style_node(k, fn() { ui::style(px=.S2_5, py=.S2_5) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      sfbase::plugin_view_node(k, src, ws, id, view, of=station)
+    }, loc="src/sfpages/plugin_workspace.pion@stillfail")
   })
 }

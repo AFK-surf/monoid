@@ -139,6 +139,19 @@ const registries = [
     fx.entryOf(4, { manifest: "not json" }),
     fx.entryOf(5, { grants: Array.from({ length: 36 }, (_, i) => [i % 3 ? "net.http" : i % 5 ? "ui.view" : "mystery", i < 4 ? Array.from({ length: 20 }, (_, j) => (j === 0 ? "message_card" : `https://h${i}-${j}.example.com/${(j % 4 ? "p" : '"é').repeat(j * 8)}`)) : [`https://h${i}.example.com/`]]) }),
     fx.entryOf(6, { grants: [["secret.raw", ["k", "Label"]], ["kv", ["station", "65536"]], ["tool", ["linear"]], ["k".repeat(70), []]] }),
+    // (sidebar applets: the first two good ids of that slot alone, of those granted by a title no other has)
+    fx.entryOf(7, {
+      manifest: fx.manifestOf("d", {
+        views: [{ slot: "message_card", id: "card", title: "Card" }, { slot: "sidebar_applet", id: "Bad", title: "B" }, { slot: "sidebar_applet", id: "a".repeat(65), title: "L" }, "x", { slot: "sidebar_applet", id: "ungiven", title: "U" }, { slot: "sidebar_applet", id: "counter" }, { slot: "sidebar_applet", id: "z_9", title: "中文" }, { slot: "sidebar_applet", id: "third", title: "T" }],
+      }),
+      grants: [["ui.view", ["message_card", "Card"]], ["ui.view", ["sidebar_applet", "B"]], ["ui.view", ["sidebar_applet", "L"]], ["ui.view", ["sidebar_applet", ""]], ["ui.view", ["sidebar_applet", "中文"]], ["ui.view", ["sidebar_applet", "T"]]],
+    }),
+    fx.entryOf(10, {
+      manifest: fx.manifestOf("e", { views: [{ slot: "sidebar_applet", id: "a", title: "Same" }, { slot: "sidebar_applet", id: "b", title: "Same" }, { slot: "sidebar_applet", id: "c", title: 7 }, { slot: "sidebar_applet", id: "d", title: "D" }, { slot: "sidebar_applet", id: "e", title: "E" }] }),
+      grants: [["ui.view", ["sidebar_applet", "Same"]], ["ui.view", ["sidebar_applet", "D", "x"]], ["ui.view", ["message_card", "D"]], ["tool", ["sidebar_applet", "D"]], ["ui.view", ["sidebar_applet", "E"]]],
+    }),
+    fx.entryOf(8, { manifest: JSON.stringify({ name: "n", contributes: { views: { slot: "sidebar_applet", id: "x" } } }) }),
+    fx.entryOf(9, { manifest: JSON.stringify({ name: "n", contributes: [] }) }),
   ], 4);
   const answers = [
     ["many", fx.answerOf(many, { states: { "dev.example.p003": ["quarantined", "trapped"], "dev.example.p004": ["weird", "?"] }, quarantined: { "dev.example.p003": ["trapped 3 times", 3, 1790000000123] } })],
