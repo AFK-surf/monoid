@@ -965,6 +965,11 @@ const OP_VECTORS = [
   ["loginSession.revoke", { account: "acc-1", id: "ls-1" }],
   ["account.setPicture", { account: "acc-1", picture: "data:image/png;base64,AA==" }],
   ["account.removePicture", { account: "acc-1" }],
+  ["account.referral", { account: "acc-1" }],
+  ["account.claimReferral", { account: "acc-1", code: "ABCD2345" }],
+  ["workspace.invite", { account: "acc-1", workspace: "ws-1", role: "member" }],
+  ["workspace.invite", { account: "acc-1", workspace: "ws-1", role: "member", email: null }],
+  ["workspace.invite", { account: "acc-1", workspace: "ws-1", role: "admin", email: "" }],
 ];
 
 test("W27d Ops Parity: 100% 1:1 diff against real client/core-ts/src/ops.ts across all expanded ops (0 diffs)", async () => {

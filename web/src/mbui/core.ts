@@ -15,6 +15,8 @@ import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
+import { type KeptIn, ReferralClaimer, taken } from "./referral.ts";
+import { handedOn } from "../login/handed.ts";
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
 // the native hosts carry (apps/mbui src/sfbase/inter_face_js.mbt)
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
@@ -37,6 +39,28 @@ const REPORT_FIRST = 2 ** 31 + 1;
 let nextReport = REPORT_FIRST;
 
 const gate = new ErrorGate();
+
+/// This browser's storage, where it has one (a private window's may refuse).
+function kept(): KeptIn | null {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
+// Someone's referral code the page was opened with, taken off its address and kept before anything reads it (the
+// sign-in it may go to, the link the app is told): claimed as the account that signs in (referral.ts).
+{
+  const ref = taken(location, kept(), Date.now());
+  if (ref.replaceUrl !== null) {
+    try {
+      history.replaceState(history.state, "", ref.replaceUrl);
+    } catch {
+      // Address replacement refused: the code is kept all the same.
+    }
+  }
+}
 
 /// An error of the page's or of its core's worker, sent to the core as the app's are (its `client.error` span, mbui's
 /// reports.mbt), only while the worker runs.
@@ -71,6 +95,8 @@ function toApp(data: unknown, from: Worker): void {
   if (typeof data !== "object" || data === null) return;
   // (the handover's answer; a `fatal` ends the worker, a `rejoin` hands the accounts again: then the app's, as all)
   if (cores.heard(data, from)) return;
+  // (the referral's claim, this page's own, which hears the core's authorization as the app does: referral.ts)
+  if (referral.heard(data)) return;
   const id = (data as { id?: unknown }).id;
   // (the reports' and the screens' devices' own calls, screen-peripherals.ts: past REPORT_FIRST too)
   if (typeof id === "number" && id >= REPORT_FIRST) return;
@@ -108,6 +134,8 @@ function startWorker(): void {
     void navigator.storage?.persist?.().catch(() => false);
     // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
     const started = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
+    // (a core another than before: its authorization heard anew)
+    referral.reset();
     started.onmessage = (event: MessageEvent) => toApp(event.data, started);
     started.onerror = (event) => {
       cores.ended(started);
@@ -213,6 +241,9 @@ function load(src: string): Promise<void> {
   });
 }
 
+/// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
+/// (handover.ts), once the accounts are handed (below).
+const referral = new ReferralClaimer(kept, handedOn(), (message) => cores.current?.postMessage(message), () => Date.now());
 startWorker();
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
@@ -245,6 +276,7 @@ takeShare((channel, json) => host()?.post(channel, json), (open) => {
 });
 await starting;
 await cores.handOver;
+referral.want();
 await appFetched;
 await bootMarkOut();
 await load(appScript);
