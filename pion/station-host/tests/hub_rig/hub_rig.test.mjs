@@ -127,3 +127,6 @@ test("hub-rig(wave6-review-pending-card-reader): live WaitPool ReviewDecisionsGa
 test("hub-rig(wave6-clone-excl-race): 8-way concurrent OS-thread clone_file excl=true race yields 1 winner, 7 EEXIST, 0 .clone-* leftovers", () => runSuite("wave6-clone-excl-race"));
 test("hub-rig(wave6-context-lower-cap): lowering context cap on idle and running over-cap sessions triggers compaction and preserves context_before", () => runSuite("wave6-context-lower-cap"));
 test("hub-rig(wave6-agent-start-errors-steer): launch failure persists failed turn & notice and follow-up steers into active turn", () => runSuite("wave6-agent-start-errors-steer"));
+test("hub-rig(wave7-stats-reads-live): live run_comma_indexes serves CommaIndexAsk::Read for outflowChats & outflowUsage with workspace isolation", () => runSuite("wave7-stats-reads-live"));
+test("hub-rig(wave7-waiting-progress-midturn): live actor.pion::run mid-turn waiting steer, re-declare, and all_done cancel", () => runSuite("wave7-waiting-progress-midturn"));
+test("hub-rig(wave7-wal-upkeep-patrol): live UpkeepHandle::start + start_forewarn_patrol truncates stillfail.db-wal via wal_checkpoint_hard", () => runSuite("wave7-wal-upkeep-patrol"));
