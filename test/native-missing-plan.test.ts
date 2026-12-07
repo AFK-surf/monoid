@@ -1074,7 +1074,7 @@ exit 99
   assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
 });
 
-test("acquire-pipeline-natives.sh on main falls back to local launcher AND runner when deadline already elapsed", { skip: process.platform === "win32" }, (t) => {
+test("acquire-pipeline-natives.sh on main builds missing linux-x64 launcher immediately without polling and preserves runner fallback", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-main-fallback-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin"), out = join(dir, "out"), targetDir = join(dir, "cargo-target"), logFile = join(dir, "calls.log");
@@ -1086,6 +1086,7 @@ if [ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ]; then
   exit 0
 fi
 if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  echo "missing:$*" >> "${logFile}"
   echo "launcher:linux-x64 runner:linux-x64"
   exit 0
 fi
@@ -1112,16 +1113,17 @@ fi
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
       CARGO_TARGET_DIR: targetDir,
-      JOB_END: String(Math.floor(Date.now() / 1000) - 5),
+      JOB_END: String(Math.floor(Date.now() / 1000) + 180),
       GITHUB_REF: "refs/heads/main",
-      ACQUIRE_POLL_SLEEP: "0",
+      ACQUIRE_POLL_SLEEP: "60",
     },
   });
   assert.equal(run.status, 0, run.stderr + run.stdout);
   const calls = readFileSync(logFile, "utf8").trim().split("\n");
-  assert.equal(calls.length, 2, calls.join("\n"));
-  assert.match(calls[0]!, /launcher\/Cargo\.toml/);
-  assert.match(calls[1]!, /runner\/Cargo\.toml/);
+  assert.equal(calls.length, 3, calls.join("\n"));
+  assert.match(calls[0]!, /^missing:scripts\/native\.ts missing launcher:linux-x64 runner:linux-x64$/);
+  assert.match(calls[1]!, /launcher\/Cargo\.toml/);
+  assert.match(calls[2]!, /runner\/Cargo\.toml/);
   const list = spawnSync("tar", ["-tzf", join(out, "launcher-linux-x64-launcher-0123456789abcdef.tar.gz")], { encoding: "utf8" });
   assert.equal(list.status, 0, list.stderr);
   assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);

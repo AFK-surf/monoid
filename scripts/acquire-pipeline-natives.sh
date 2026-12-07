@@ -11,9 +11,9 @@
 # $STILLFAIL_NATIVE_INBOX before `native.ts ensure`. A part not restored by the deadline is left to `ensure`, whose
 # error says what is missing, except for `runner` and `launcher` on Linux x64: built here with cargo for this job's
 # tests alone (never published), as these jobs have no cargo-zigbuild, and changes to station/native/{runner,launcher}
-# are published only once they merge (on branches, `launcher` builds locally in ~10 s immediately instead of waiting on
-# pipeline.yml's queued natives-build-linux; on main, both fall back to a local build only if not published by the
-# deadline).
+# are published only once they merge (`launcher` builds locally in ~10 s immediately whenever still unpublished — on
+# branches instead of waiting on pipeline.yml's queued natives-build-linux, and on main if still unpublished after
+# wait-shell).
 set -euo pipefail
 
 target="${1:?usage: acquire-pipeline-natives.sh <target> <reserve-seconds> <out-dir> <part>...}"
@@ -31,9 +31,11 @@ specs=()
 for part in "$@"; do specs+=("$part:$target"); done
 missing="$(node scripts/native.ts missing "${specs[@]}")"
 [ -z "$missing" ] && exit 0
+missing_specs=()
 assets=()
 for spec in $missing; do
   part="${spec%%:*}"
+  missing_specs+=("$spec")
   assets+=("$part-$target-$(node scripts/native.ts key "$part" "$target").tar.gz")
 done
 lacking() {
@@ -43,10 +45,11 @@ lacking() {
 }
 # The runner's archive built here, as native.ts unpacks one: its file at the archive's root.
 runner_here() {
-  local spec a
-  for spec in $missing; do
+  local i spec a
+  for i in "${!missing_specs[@]}"; do
+    spec="${missing_specs[$i]}"
     [ "${spec%%:*}" = runner ] || continue
-    a="runner-$target-$(node scripts/native.ts key runner "$target").tar.gz"
+    a="${assets[$i]}"
     [ -f "$out/$a" ] && continue
     if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! command -v cargo >/dev/null 2>&1; then continue; fi
     echo "runner:$target not published nor handed over: building it here for this job alone"
@@ -58,11 +61,12 @@ runner_here() {
 # The launcher's archive built here, as native.ts unpacks one: its file at the archive's root (debug build, ~10 s,
 # matching station-host-portable and launcher-and-guards).
 launcher_here() {
-  local spec a tmp target_dir
+  local i spec a tmp target_dir
   target_dir="${CARGO_TARGET_DIR:-station/native/launcher/target}"
-  for spec in "$@"; do
+  for i in "${!missing_specs[@]}"; do
+    spec="${missing_specs[$i]}"
     [ "${spec%%:*}" = launcher ] || continue
-    a="launcher-$target-$(node scripts/native.ts key launcher "$target").tar.gz"
+    a="${assets[$i]}"
     [ -f "$out/$a" ] && continue
     if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! command -v cargo >/dev/null 2>&1; then continue; fi
     echo "launcher:$target not published nor handed over: building it here for this job alone"
@@ -76,10 +80,18 @@ launcher_here() {
     fi
   done
 }
+# Build missing linux-x64 launcher locally right away (~10 s) on both branches and main (on main, wait-shell already
+# waited for published launcher before this job started; if it is still unpublished, building locally avoids stalling
+# 105 s and hitting the 3-minute job cap or missing cargo-zigbuild).
+launcher_here
+lacking || exit 0
 if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
   non_runner=()
-  for spec in $missing; do
-    [ "${spec%%:*}" = runner ] || non_runner+=("$spec")
+  for i in "${!missing_specs[@]}"; do
+    spec="${missing_specs[$i]}"
+    [ "${spec%%:*}" = runner ] && continue
+    [ -f "$out/${assets[$i]}" ] && continue
+    non_runner+=("$spec")
   done
   if [ "${#non_runner[@]}" -gt 0 ]; then
     echo "main: waiting for published $(echo "${non_runner[@]}")"
@@ -90,7 +102,6 @@ if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
       exit 2
     fi
     t0=$SECONDS
-    still_missing="${non_runner[*]}"
     while [ "$(date +%s)" -lt "$deadline" ]; do
       rem=$(( deadline - $(date +%s) ))
       [ "$rem" -le 0 ] && break
@@ -102,20 +113,10 @@ if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
         break
       fi
     done
-    # Only fall back to a local launcher build if launcher is still unpublished after the deadline.
-    if [ -n "$still_missing" ]; then
-      # shellcheck disable=SC2086
-      launcher_here $still_missing
-    fi
   fi
   runner_here
   exit 0
 fi
-# On branches, build missing linux-x64 launcher locally right away (~10 s) so launcher PRs never stall waiting on
-# pipeline.yml's queued natives-build-linux or crash on missing cargo-zigbuild.
-# shellcheck disable=SC2086
-launcher_here $missing
-lacking || exit 0
 echo "not published: $(echo $missing); restoring from the same-SHA pipeline's natives-build artifacts"
 deadline=$(( JOB_END - reserve ))
 t0=$SECONDS
