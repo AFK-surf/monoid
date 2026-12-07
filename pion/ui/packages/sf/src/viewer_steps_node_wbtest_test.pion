@@ -10,8 +10,6 @@ test "viewer_steps_node: awake_for controls left and right arrows independently 
   let left_on = signals::signal(false)
   let right_on = signals::signal(false)
   let steps : Array[Int] = []
-  let prev_label = t("web-main.preview.prevKey")
-  let next_label = t("web-main.preview.nextKey")
   let tr = ui::Tester::tree(fn(root) {
     let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let tips = TipLayer::new(fn() { tips_at.v })
@@ -23,6 +21,8 @@ test "viewer_steps_node: awake_for controls left and right arrows independently 
     }, loc="src/controls/viewer_steps_node_wbtest.mbt:15:7-29:9@ui")
     |> ignore
   }, w=800.0, h=600.0, platform=0, theme=ui_theme_now, loc="src/controls/viewer_steps_node_wbtest.mbt:11:12-36:4@ui")
+  let prev_label = t("web-main.preview.prevKey")
+  let next_label = t("web-main.preview.nextKey")
   tr.draw()
   // Both hidden at rest: neither button is reachable in semantics or clickable
   if !(tr.all(.Button, label=prev_label).length() == 0) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:39: initial hidden: left unreachable") }
@@ -59,7 +59,6 @@ test "viewer_steps_node: awake_for controls left and right arrows independently 
 ///|
 test "viewer_steps_node: its viewer saying so, a side goes and comes at once, unreachable the moment it is hidden" {
   let on = signals::signal(true)
-  let prev_label = t("web-main.preview.prevKey")
   let tr = ui::Tester::tree(fn(root) {
     viewer_bars_at_once_lend(root, fn(_) { true })
     let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -72,6 +71,7 @@ test "viewer_steps_node: its viewer saying so, a side goes and comes at once, un
     }, loc="src/controls/viewer_steps_node_wbtest.mbt:79:7-84:9@ui")
     |> ignore
   }, w=800.0, h=600.0, platform=0, theme=ui_theme_now, loc="src/controls/viewer_steps_node_wbtest.mbt:74:12-91:4@ui")
+  let prev_label = t("web-main.preview.prevKey")
   tr.draw()
   if !(tr.all(.Button, label=prev_label).length() == 1) { panic("assert_eq failed at viewer_steps_node_wbtest.mbt:93: shown") }
   on.set(false)
