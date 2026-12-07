@@ -3120,6 +3120,57 @@ test "R7 vv2: wait of 5 minutes asks Node, which decides when it is due" {
   assert_run(is_some(zv_words(s)), "VV2 Node not asked")
 }
 
+test "active progress reminder asks Node with active=true, swallows words failure, and track_silent_wait preserves reminder" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "claude")
+  a.agent = Some(Agent::{ generation: 1, handle: 1 })
+  let t = Turn::{
+    id: "turn-ap-1",
+    declared: None,
+    auth_retried: false,
+    codex_retried: false,
+    passive: false,
+    by: base_codec::json_obj([]),
+    asked_before: None,
+    started_at: 0.0,
+    first_live_at: None,
+    tools_count: 1,
+    last_tool_at: 0.0,
+    wait_watch: false,
+    last_live_at: 0.0,
+    open_tools: ["tool-1"],
+  }
+  a.turn = Some(t)
+  s.actors.current.gen.counters.now = 600000.0
+  let cur = s.actors.current
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.on_live(a, base_codec::json_obj([("kind", sessions_core::jstr("end")), ("id", sessions_core::jstr("tool-1"))]))
+    k(effect::Exit::Succeeded(()))
+  })
+  s.drive(fn(method : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if method == "node.words" && args.length() > 0 && opt_str_is(sessions_core::str_of(Some(args[0])), "silentProgress") {
+      Some(Err(sessions_core::jstr("boom")))
+    } else {
+      Some(Ok(base_codec::json_bool(false)))
+    }
+  })
+  match zv_words(s) {
+    Some(args) => {
+      assert_run(
+        args.length() == 4 && sessions_core::truthy(args[3]),
+        "active silentProgress passes active=true: " + base_codec::json_stringify(base_codec::json_arr(args)),
+      )
+    }
+    None => panic("active silentProgress not asked")
+  }
+  // Failure of node.words must not fail the actor task or set progress_reminded_at.
+  assert_run(a.progress_reminded_at == 0.0, "failed words must not mark reminded")
+  // Preserving a mid-turn reminder across track_silent_wait prevents immediate duplicate reminder on wake.
+  a.progress_reminded_at = 600000.0
+  s.actors.current.track_silent_wait(a, t)
+  assert_run(a.progress_reminded_at == 600000.0, "track_silent_wait preserves reminder within same silence")
+}
+
 test "R7 vv3: give_up tells the opener it failed" {
   let s = r2_new()
   let a = s.actors.actor("s1", "claude")

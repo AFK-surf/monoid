@@ -543,8 +543,10 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         req.retry_hub_event(e)
       } else {
         // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
-        // thread, never dropped without a word)
-        if from_hub { let _ = hub_refused_told(owner, self.plane, home, req.workspace, request, e) } else { io_eprintln(w, "connect inbound error: " + e) }
+        // thread, never dropped without a word; one the pool cannot tell now is given again by the Hub)
+        if from_hub {
+          if hub_refused_told(owner, self.plane, home, req.workspace, request, e) is Some(false) { req.retry_hub_event(e); return }
+        } else { io_eprintln(w, "connect inbound error: " + e) }
         req.answer(Err(e))
       }
     }

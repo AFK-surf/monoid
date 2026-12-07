@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_mesh"
 import "station_common"
+import "station_tools"
 
 // A profile's login handed to another station to host (index.ts `moveProfile`, `moveOwn`; a whole station's move,
 // move/accounts.ts), and one handed here (`take`: `takeShared`, `takeOwn`). Its sign-in files go with it and are let go
@@ -26,7 +27,8 @@ fn Sharing::take_request_kept(self : Sharing, now : Option[base_codec::Json], ke
   match now {
     Some(p) if !borrowed_profile(p) => {
       match self.selector_refusal(p,to,ws,done="handed over") { Some(e) => return Err(e); None => () }
-      if base_codec::json_stringify(jget(jget(p,"share"),"selector")) != base_codec::json_stringify(carried) { return Err("this account's share selector changed after its move to that station began: the move is not asked again as it was") }
+      // (alike whatever order their keys were written in)
+      if station_tools::canonical_json(jget(jget(p,"share"),"selector")) != station_tools::canonical_json(carried) { return Err("this account's share selector changed after its move to that station began: the move is not asked again as it was") }
     }
     _ => if !(carried is Null) {
       let as_kept = base_codec::json_obj([("share",base_codec::json_obj([("selector",carried)]))])
