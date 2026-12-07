@@ -10,6 +10,7 @@ import "jscase"
 import "sql_db"
 import "station_common"
 import "station_conv"
+import "station_ops"
 
 pub struct Store {
   pub db : sql_db::Db
@@ -146,7 +147,11 @@ pub fn notice_kept(text : String, code : String) -> Option[String] {
     Some(base_codec::Json::Num(n, raw)) => out.push(("restAt", base_codec::Json::Num(n, raw)))
     _ => ()
   }
-  Some(base_codec::json_stringify(base_codec::json_obj(out)))
+  let built = base_codec::json_obj(out)
+  if !station_ops::valid_code(built) {
+    return None
+  }
+  Some(base_codec::json_stringify(built))
 }
 
 pub struct ChatListFilter {

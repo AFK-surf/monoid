@@ -233,88 +233,52 @@
       "ts_file": "station/test/notice-code.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_ops/src/notice_code_test.pion",
-          "test": "valid_code: keys, members and arguments as the declaration says"
-        },
-        {
-          "file": "pion/station-main/packages/station_ops/src/notice_code_test.pion",
-          "test": "valid_code: values bounded"
-        },
-        {
-          "file": "pion/station-main/packages/station_ops/src/notice_code_test.pion",
-          "test": "valid_code: at most 4 codes deep; notice_words says a code whole whatever its validity"
-        },
-        {
-          "file": "pion/station-main/packages/station_ops/src/notice_bodies_test.pion",
-          "test": "a notice's code and words match Node byte for byte (station/test/notice-bodies.json)"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion",
-          "test": "parity(notice-code): station notice emission sites preserve valid noticeCode payloads across clear and failure"
-        }
+        {"file": "pion/station-main/packages/station_ops/src/notice_code_test.pion", "test": "valid_code: keys, members and arguments as the declaration says"},
+        {"file": "pion/station-main/packages/station_ops/src/notice_code_test.pion", "test": "valid_code: values bounded"},
+        {"file": "pion/station-main/packages/station_ops/src/notice_code_test.pion", "test": "valid_code: at most 4 codes deep; notice_words says a code whole whatever its validity"},
+        {"file": "pion/station-main/packages/station_ops/src/notice_bodies_test.pion", "test": "a notice's code and words match Node byte for byte (station/test/notice-bodies.json)"},
+        {"file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion", "test": "parity(notice-code): station notice emission sites preserve valid noticeCode payloads across clear and failure"},
+        {"file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion", "test": "parity(notice-code): entries.notice column upgrade, invalid JSON drop, failed prefix sync, and >4000-unit guard"}
       ],
       "bugs_fixed": [
-        "host_sessions/src/turns.pion: verified coded station notices across turn failure and clear_context_in_tx through reader entries output"
+        "host_sessions/src/turns.pion: verified coded station notices across turn failure and clear_context_in_tx through reader entries output",
+        "pion/station-main/packages/station_store/src/store.pion: notice_kept now validates built JSON against station_ops::valid_code so >4000-unit or invalid notice codes are stored as NULL"
       ],
       "missing_assertions": [
-        "turns.pion::finish(w, ...) live runtime failure wrapper and cross-module move/accounts/mesh notice emission sites; all 5 failure notice classifications (rateLimit, auth, failedWhy, failed, modelWhy) and clear_context_in_tx are verified."
+        "station/test/notice-code.test.ts:187-209,269-291 (cross-module overageCreditsCode, unreadableDirCode, ccCoded, sayCodeOf, and RenewRefused helper assertions)"
       ],
-      "notes": "Core notice_code schema validation, depth/length bounds, and byte-for-byte wording parity are verified in station_ops."
+      "notes": "Notice code schema validation, depth/length bounds, byte-for-byte notice-bodies.json parity, all 5 turn failure classifications, clear_context_in_tx, entries.notice column upgrade, invalid JSON drop, failed prefix sync, and >4000-unit NULL guard are verified; cross-module helper assertions remain partial."
     },
     {
       "ts_file": "station/test/notice-last-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
-          "test": "parity(notice-last-bounded): native tail readable without guard, missing-letter-index bounded via Archive::step, and 64-bit key preserved"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion",
-          "test": "parity(notice-last-bounded): 80 vs 800 vm_steps boundedness, time-only v1 guard upgrade, and empty guard"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
-          "test": "rihc parity(notice-last-bounded & notice-legacy-edits-bounded): turnNotices handover, cancel sharing, INSERT OR REPLACE invalidation, and native edits index"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion",
-          "test": "parity(notice-last-bounded & notice-legacy-edits-bounded): INSERT OR REPLACE invalidation, single-snapshot, unbuilt-view 503, and handover/cancel"
-        }
+        {"file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion", "test": "parity(notice-last-bounded): native tail readable without guard, missing-letter-index bounded via Archive::step, and 64-bit key preserved"},
+        {"file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion", "test": "parity(notice-last-bounded): 80 vs 800 vm_steps boundedness, time-only v1 guard upgrade, and empty guard"},
+        {"file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion", "test": "rihc parity(notice-last-bounded & notice-legacy-edits-bounded): turnNotices handover, cancel sharing, INSERT OR REPLACE invalidation, and native edits index"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(notice-last-bounded & notice-legacy-edits-bounded): INSERT OR REPLACE invalidation, single-snapshot, unbuilt-view 503, and handover/cancel"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(notice-bounded-live): live concurrent turnNotices multi-chat batch and legacy-edits handover/cancel isolation"}
       ],
       "bugs_fixed": [
         "host_sessions/src/{read_index_extended,member_reads}.pion: wired LAST_MESSAGE_PENDING in bring_on to ReadIndexBuilder::prepare_archive_last and verified turnNotices + INSERT OR REPLACE"
       ],
-      "missing_assertions": [
-        "turnNotices preparing multiple chats in one batch while preserving edited text and isolating single-caller cancellation"
-      ],
-      "notes": "80 vs 800 vm_steps boundedness (non-message-letters & missing-letter-index), time-only v1 guard upgrade, completed empty guard, 64-bit key preservation, and Archive::step convergence verified on real SQLite; Readers handover cancellation remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 80 vs 800 vm_steps boundedness, v1 guard upgrade, empty guard, 64-bit key, INSERT OR REPLACE invalidation, single-snapshot, and live concurrent multi-chat batch turnNotices preserving edited text with single-caller cancel isolation verified."
     },
     {
       "ts_file": "station/test/notice-legacy-edits-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
-          "test": "parity(notice-legacy-edits-bounded): 80/800 bounded probe, 65-entry tail n=17 vs n=16, 64-bit key, old entries_target 64/65, and snapshot"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
-          "test": "rihc parity(notice-last-bounded & notice-legacy-edits-bounded): turnNotices handover, cancel sharing, INSERT OR REPLACE invalidation, and native edits index"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion",
-          "test": "parity(notice-last-bounded & notice-legacy-edits-bounded): INSERT OR REPLACE invalidation, single-snapshot, unbuilt-view 503, and handover/cancel"
-        }
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion", "test": "parity(notice-legacy-edits-bounded): 80/800 bounded probe, 65-entry tail n=17 vs n=16, 64-bit key, old entries_target 64/65, and snapshot"},
+        {"file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion", "test": "rihc parity(notice-last-bounded & notice-legacy-edits-bounded): turnNotices handover, cancel sharing, INSERT OR REPLACE invalidation, and native edits index"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(notice-last-bounded & notice-legacy-edits-bounded): INSERT OR REPLACE invalidation, single-snapshot, unbuilt-view 503, and handover/cancel"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(notice-bounded-live): live concurrent turnNotices multi-chat batch and legacy-edits handover/cancel isolation"}
       ],
       "bugs_fixed": [
         "host_sessions/src/member_reads.pion: verified native entries_edits index without legacy_edit_meta and turnNotices handover prep"
       ],
-      "missing_assertions": [
-        "Two concurrent turnNotices calls sharing one legacy-edits preparation with single-caller cancel isolation"
-      ],
-      "notes": "prepared=false/true 80/800 503 with 0 unbounded merged reads, 65-entry tail n=17 vs n=16, 64-bit edit key, old entries_target 64/65, 64/65 dirty keys, and dual-connection snapshot isolation verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 80/800 503 bounded probe, 65-entry tail, 64-bit edit key, old entries_target 64/65, 64/65 dirty keys, unbuilt-view 503, dual-connection snapshot, and live concurrent turnNotices legacy-edits handover/cancel isolation verified."
     },
     {
       "ts_file": "station/test/notify.test.ts",
