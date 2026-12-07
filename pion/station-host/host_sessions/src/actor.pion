@@ -59,7 +59,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
   let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L}
   let notices = InboxNotices::new()
-  let jobs = open_jobs(w,data,port,db,schedule,notices)
+  let jobs = open_jobs(w,data,port,db,schedule,notices,fence=probed_job_fence(w,stop))
   let comma_bridge = host_connects::CommaBridge::new()
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
   remoting.xshare = xshare

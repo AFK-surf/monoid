@@ -118,7 +118,8 @@ fn jobs_tell(db : sql_db::Db, notices : InboxNotices, said : (String) -> Unit) -
   }
 }
 
-fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule, notices : InboxNotices) -> station_jobs::JobManager {
+// `fence`: how this machine's jobs are fenced (job_fence_probe.pion), the ones started again here too.
+fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule, notices : InboxNotices, fence : Option[station_jobs::JobFence] = None) -> station_jobs::JobManager {
   let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
   jobs.on_unfollowed = fn(id : String) -> Unit { let _ = schedule.adopted.remove(id) }
   jobs.env_for = fn(session : String, env : Array[String]) -> Array[String] { job_git_env(data,db,home_workspace(w,data),session,env) }
@@ -131,6 +132,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     }
     match persist_job_state(db, schedule, j) { Some(e) => io_eprintln(w, e); None => () }
   }
+  jobs.fence = fence
   let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
   for id in report.adopted { schedule.adopted.set(id,true) }
   // (jobs the station before this one started, Node's at a handover, kept only in the store: followed as they run)

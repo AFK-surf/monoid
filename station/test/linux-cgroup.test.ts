@@ -1,5 +1,5 @@
-// Jobs fenced in memory-capped cgroup scopes (src/jobs/linux-cgroup.ts): the ceiling's formula and its overrides, the
-// probe's every way out, the station's own oom_score_adj, and the leader's shell run for real under a stand-in for
+// Jobs fenced in memory-capped cgroup scopes (src/jobs/linux-cgroup.ts): the ceiling's formula and its overrides, all
+// the jobs' ceiling together (their slice's) and each way back to scopes alone, the probe's every way out, the station's own oom_score_adj, and the leader's shell run for real under a stand-in for
 // systemd-run (one that runs the command, one that fails before it): the job runs once, its exit code passed on, its
 // group the leader's, and stopped by it whole (jobs.ts `stop`).
 import assert from "node:assert/strict";
@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { Jobs, WRAPPER } from "../src/jobs/jobs.ts";
 import {
-  FENCE, type Fence, JOB_OOM_SCORE, LIMIT_ALIGN, killedNote, PROBE_SCRIPT, fencedShell, lowerOomScore, memoryLimits, probeFence, type ProbeIo, scopeArgv,
+  FENCE, type Fence, JOB_OOM_SCORE, JOBS_SLICE, LIMIT_ALIGN, jobsLimit, killedNote, PROBE_SCRIPT, SLICE_PROBE_SCRIPT, fencedShell, lowerOomScore, memoryLimits,
+  probeFence, type ProbeIo, scopeArgv, sliceArgs,
 } from "../src/jobs/linux-cgroup.ts";
 import { OOM_FIRST } from "../src/jobs/memory.ts";
 import { groupAlive } from "../src/ops/group.ts";
@@ -49,7 +50,8 @@ function standIn(dir: string, ok: boolean): string {
   return path;
 }
 
-const fenceOf = (systemdRun: string): Fence => ({ argv: [systemdRun, "--user", "--scope", "--"], limits: { max: GiB, high: null } });
+const fenceOf = (systemdRun: string, total: number | null = null): Fence =>
+  ({ argv: [systemdRun, "--user", "--scope", ...(total !== null ? [`--slice=${JOBS_SLICE}`] : []), "--"], limits: { max: GiB, high: null }, total });
 
 /// The job's shell as jobs.ts `spawn` makes it.
 const jobShell = (command: string, exit: string, log: string): [string, string[]] =>
@@ -101,6 +103,25 @@ describe("the memory ceiling", () => {
       "-p", "MemoryMax=100", "-p", "MemoryHigh=85", "-p", "OOMPolicy=kill", "--",
     ]);
     assert.deepEqual(scopeArgv("/sr", { max: 100, high: null }), ["/sr", "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=100", "-p", "OOMPolicy=kill", "--"]);
+    assert.deepEqual(scopeArgv("/sr", { max: 100, high: null }, true), [
+      "/sr", "--user", "--scope", "--quiet", "--collect", "--slice=stillfail-jobs.slice", "-p", "MemoryMax=100", "-p", "OOMPolicy=kill", "--",
+    ]);
+  });
+
+  test("all the jobs' together: what the machine leaves, never under one job's own; its override as it is, 0 none", () => {
+    assert.equal(jobsLimit(16 * GiB, {}, 12 * GiB), 12 * GiB);
+    assert.equal(jobsLimit(16 * GiB, {}, GiB), 12 * GiB, "a job's lower ceiling leaves all the jobs' where it was");
+    assert.equal(jobsLimit(16 * GiB, {}, 14 * GiB), 14 * GiB, "a job's ceiling set over it is kept");
+    assert.equal(jobsLimit(22561415168, {}, GiB)! % LIMIT_ALIGN, 0);
+    assert.equal(jobsLimit(16 * GiB, { STILLFAIL_JOBS_MEMORY_LIMIT_BYTES: "300000000" }, GiB), 3e8);
+    assert.equal(jobsLimit(16 * GiB, { STILLFAIL_JOBS_MEMORY_LIMIT_BYTES: "0" }, GiB), null);
+    for (const bad of ["", "-1", "1.5", "2G", "x"]) assert.equal(jobsLimit(16 * GiB, { STILLFAIL_JOBS_MEMORY_LIMIT_BYTES: bad }, GiB), 12 * GiB, bad);
+    assert.deepEqual(sliceArgs(3e8), ["--user", "set-property", "--runtime", "stillfail-jobs.slice", "MemoryMax=300000000"]);
+  });
+
+  test("the killed note names all the jobs' ceiling where they have one", () => {
+    assert.match(killedNote({ max: GiB, high: null }), /this job's memory ceiling of 1024 MiB$/);
+    assert.match(killedNote({ max: GiB, high: null }, 3 * GiB), /this job's memory ceiling of 1024 MiB or at all jobs' together of 3072 MiB$/);
   });
 
   test("the Pion station's leader script is this one, byte for byte", () => {
@@ -108,6 +129,11 @@ describe("the memory ceiling", () => {
     const decl = /pub let JOB_FENCE : String = ([\s\S]*?)\n\n/.exec(source)![1]!;
     const literals = [...decl.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`) as string);
     assert.equal(literals.join(""), FENCE);
+    assert.equal(/pub let JOBS_SLICE : String = "([^"]*)"/.exec(source)![1], JOBS_SLICE);
+    const sliceProbe = /pub let JOB_SLICE_PROBE_SCRIPT : String = "((?:[^"\\]|\\.)*)"/.exec(source)![1]!;
+    assert.equal(JSON.parse(`"${sliceProbe}"`), SLICE_PROBE_SCRIPT);
+    const probe = /pub let JOB_PROBE_SCRIPT : String = "((?:[^"\\]|\\.)*)"/.exec(source)![1]!;
+    assert.equal(JSON.parse(`"${probe}"`), PROBE_SCRIPT);
   });
 
   test("a job starts as likely to be taken by the OOM killer as the memory watch makes it", () => {
@@ -117,45 +143,100 @@ describe("the memory ceiling", () => {
 });
 
 describe("the probe", () => {
-  const io = (over: Partial<ProbeIo> = {}): ProbeIo & { asked: string[][] } => {
+  /// A machine of 16 GiB whose user manager does all it is asked; `slice`: what the slice's memory.max reads back
+  /// (default: as set), `own`: the probe scope's.
+  const io = (over: Partial<ProbeIo> & { slice?: string; own?: string } = {}): ProbeIo & { asked: string[][] } => {
     const asked: string[][] = [];
+    let set = "max";
     return {
       asked,
       os: "linux", env: {}, total: () => 16 * GiB, swapBytes: async () => 8 * GiB,
-      find: async () => "/usr/bin/systemd-run",
+      find: async (name) => `/usr/bin/${name}`,
       run: async (program, args) => {
         asked.push([program, ...args]);
-        return `${12 * GiB}\n`;
+        if (program === "/usr/bin/systemctl") {
+          set = args.at(-1)!.replace("MemoryMax=", "");
+          return "";
+        }
+        const own = over.own ?? /MemoryMax=(\d+)/.exec(args.join(" "))![1]!;
+        return args.at(-1) === SLICE_PROBE_SCRIPT ? `${own}\n${over.slice ?? set}\n` : `${own}\n`;
       },
       ...over,
     };
   };
+  const limits = memoryLimits(16 * GiB, {}, 8 * GiB)!;
 
-  test("fences where a probe scope reads back its memory.max", async () => {
+  test("fences in the slice where a probe scope reads back its memory.max and the slice's", async () => {
     const i = io();
+    const { fence, alone } = await probeFence(i);
+    assert.deepEqual(fence, { argv: scopeArgv("/usr/bin/systemd-run", limits, true), limits, total: 12 * GiB });
+    assert.equal(alone, "");
+    assert.ok(fence!.argv.includes("--slice=stillfail-jobs.slice"));
+    assert.deepEqual(i.asked, [["/usr/bin/systemctl", ...sliceArgs(12 * GiB)], [...fence!.argv, "/bin/sh", "-c", SLICE_PROBE_SCRIPT]]);
+  });
+
+  test("the slice's ceiling is its own override, a job's its own", async () => {
+    const env = { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "262144000", STILLFAIL_JOBS_MEMORY_LIMIT_BYTES: "314572800" };
+    const i = io({ env });
     const { fence } = await probeFence(i);
-    assert.deepEqual(fence, { argv: scopeArgv("/usr/bin/systemd-run", memoryLimits(16 * GiB, {}, 8 * GiB)!), limits: memoryLimits(16 * GiB, {}, 8 * GiB) });
-    assert.deepEqual(i.asked, [[...fence!.argv, "/bin/sh", "-c", PROBE_SCRIPT]]);
+    assert.deepEqual([fence!.limits.max, fence!.total], [262144000, 314572800]);
+    assert.deepEqual(i.asked[0], ["/usr/bin/systemctl", "--user", "set-property", "--runtime", "stillfail-jobs.slice", "MemoryMax=314572800"]);
+  });
+
+  test("falls back to each job's own scope, outside the slice, where the slice cannot hold them; said why", async () => {
+    const failing = (what: string): ProbeIo["run"] => async (program, args) => {
+      if (program.endsWith(what) && (what === "systemctl" || args.includes(`--slice=${JOBS_SLICE}`))) throw new Error(`Failed: ${what}\nmore`);
+      return `${12 * GiB}\n`;
+    };
+    const cases: [Parameters<typeof io>[0], RegExp][] = [
+      [{ env: { STILLFAIL_JOBS_MEMORY_LIMIT_BYTES: "0" } }, /^STILLFAIL_JOBS_MEMORY_LIMIT_BYTES=0$/],
+      [{ find: async (name) => (name === "systemctl" ? null : `/usr/bin/${name}`) }, /^no systemctl$/],
+      // (set-property refused: no such property for this manager, its bus gone)
+      [{ run: failing("systemctl") }, /^Failed: systemctl$/],
+      // (the scope not made in the slice)
+      [{ run: failing("systemd-run") }, /^Failed: systemd-run$/],
+      // (the slice's memory.max not what was set: the property not applied, or the scope not put in the slice)
+      [{ slice: "max" }, /slice's memory.max not as set \(\d+ max\)/],
+      [{ slice: String(6 * GiB) }, /not as set/],
+      [{ slice: "" }, /not as set/],
+    ];
+    for (const [over, why] of cases) {
+      const i = io(over);
+      const said = await probeFence(i);
+      assert.deepEqual(said.fence, { argv: scopeArgv("/usr/bin/systemd-run", limits), limits, total: null }, String(why));
+      assert.ok(!said.fence!.argv.some((a) => a.startsWith("--slice")), "no slice in a job's arguments");
+      assert.match(said.alone, why);
+      assert.equal(said.why, "");
+    }
+    // (the slice never asked for where it is turned off)
+    const off = io({ env: { STILLFAIL_JOBS_MEMORY_LIMIT_BYTES: "0" } });
+    await probeFence(off);
+    assert.deepEqual(off.asked, [[...scopeArgv("/usr/bin/systemd-run", limits), "/bin/sh", "-c", PROBE_SCRIPT]]);
   });
 
   test("takes memory.max as the kernel keeps it, rounded down to its page", async () => {
-    const env = { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "2000000000" };
+    const env = { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "2000000000", STILLFAIL_JOBS_MEMORY_LIMIT_BYTES: "0" };
     // (the kernel's 4 KiB page: 2000000000 kept as 1999998976; 64 KiB: 1999962112)
     for (const kept of ["1999998976", "1999962112", "2000000000"]) {
-      const { fence, why } = await probeFence(io({ env, run: async () => `${kept}\n` }));
+      const { fence, why } = await probeFence(io({ env, own: kept }));
       assert.equal(fence?.limits.max, 2e9, `${kept}: ${why}`);
+      const sliced = await probeFence(io({ env: { STILLFAIL_JOBS_MEMORY_LIMIT_BYTES: "2000000000" }, slice: kept }));
+      assert.equal(sliced.fence?.total, 2e9, `the slice's ${kept}: ${sliced.alone}`);
     }
     for (const kept of ["1999934464", "2000065536", "0", "-1", "max", "1e9", " "]) {
-      const { fence, why } = await probeFence(io({ env, run: async () => `${kept}\n` }));
+      const { fence, why } = await probeFence(io({ env, own: kept }));
       assert.equal(fence, null, kept);
       assert.match(why, /not delegated/);
     }
   });
 
-  test("sets no MemoryHigh on a machine without swap", async () => {
+  test("sets no MemoryHigh on a machine without swap, and none on the slice ever", async () => {
     const { fence } = await probeFence(io({ swapBytes: async () => 0 }));
     assert.deepEqual(fence!.limits, { max: 12 * GiB, high: null });
     assert.ok(!fence!.argv.some((a) => a.startsWith("MemoryHigh=")));
+    const swapped = io();
+    await probeFence(swapped);
+    assert.ok(!swapped.asked[0]!.some((a) => a.includes("MemoryHigh")), "the slice's property is MemoryMax alone");
   });
 
   test("does not elsewhere, each said why", async () => {
@@ -173,6 +254,7 @@ describe("the probe", () => {
       const said = await probeFence(io(over));
       assert.equal(said.fence, null);
       assert.match(said.why, why);
+      assert.equal(said.alone, "");
     }
   });
 });
@@ -240,6 +322,20 @@ describe("the leader's shell", { skip: WINDOWS ? "a POSIX shell's" : false }, ()
     assert.equal(readFileSync(join(dir, "log"), "utf8"), `${killedNote(fenceOf("x").limits)}\n`, "its log says why");
     assert.match(killedNote(fenceOf("x").limits), /memory ceiling of 1024 MiB$/);
     assert.equal(readFileSync(join(dir, "scoped"), "utf8"), "scoped\n");
+  });
+});
+
+describe("the leader's shell in the slice", { skip: WINDOWS ? "a POSIX shell's" : false }, () => {
+  test("a job killed there is told of both ceilings, its exit file written whole", async () => {
+    const dir = scratch();
+    const fence = fenceOf(standIn(dir, true), 3 * GiB);
+    const shell = fencedShell(jobShell("kill -9 $PPID", join(dir, "exit"), join(dir, "log")), fence, join(dir, "m"));
+    assert.ok(shell[1].includes(`--slice=${JOBS_SLICE}`));
+    const { code } = await runGrouped(shell, dir);
+    assert.equal(code, 137);
+    assert.equal(readFileSync(join(dir, "exit"), "utf8"), "137");
+    assert.equal(readFileSync(join(dir, "log"), "utf8"), `${killedNote(fence.limits, 3 * GiB)}\n`);
+    assert.match(readFileSync(join(dir, "log"), "utf8"), /all jobs' together of 3072 MiB/);
   });
 });
 
