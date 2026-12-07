@@ -34,6 +34,9 @@ import "utf16"
 //   screen-center, -stats (-dark)       driving a Windows desktop that changes its scale: 控制中心 open; the view's
 //                                       figures open
 //   screen-keys (-dark)                 the same, 按键 open by the keyboard (组合键, F1–F12…)
+//   screen-deck, -shift, -pad (-dark)   the same, 全键盘 up: its keys; ⇧ locked (the marks over the digits shown) and ⌃
+//                                       held for the next key; its trackpad chosen
+//   screen-deck-mac (-dark)             全键盘 up driving a Mac (⌃ ⌥ ⌘, delete, return)
 //   screen-simulator, -center, -logs,   driving an iOS Simulator: its page, what debugs an app beside the picture; 控制中心
 //     -apps, -device (-dark)            open; its 日志 open; its 重启 App open; 设备 showing
 //   screen-pages, -user-pages (-dark)   a tab of the station's browser as a browser shows it: an agent's (its address,
@@ -146,7 +149,7 @@ pub fn open_screen_fixture(mode : String) -> Unit {
     mode
   }
   screen_fix_mode.v = m
-  let at = if m == "screen-windows" || m == "screen-window" || m == "screen-mic-active" || m.starts_with("screen-mac") {
+  let at = if m == "screen-windows" || m == "screen-window" || m == "screen-mic-active" || m.starts_with("screen-mac") || m.starts_with("screen-deck") {
     sfbase::ScreenAt::{ ..screen_fix_at, screen: "desktop", title: "Willow 的屏幕" }
   } else if m == "screen-user-pages" || m == "screen-user-tabs" {
     sfbase::ScreenAt::{ ..screen_fix_at, screen: "browser:u_mail", title: "收件箱 - Proton Mail" }
@@ -179,6 +182,15 @@ pub fn open_screen_fixture(mode : String) -> Unit {
     "screen-mac-display" => u.asked_panel.set("display")
     "screen-user-tabs" => u.asked_panel.set("tabs")
     "screen-keys" => u.asked_panel.set("keys")
+    "screen-deck" | "screen-deck-mac" => u.asked_panel.set("deck")
+    "screen-deck-shift" => u.asked_panel.set("deck-shift")
+    "screen-deck-pad" => {
+      u.asked_panel.set("deck")
+      u.deck_pad_lock.set(true)
+      u.pad.x = 0.62
+      u.pad.y = 0.42
+      u.pad.placed = true
+    }
     "screen-stats" => u.asked_panel.set("net")
     "screen-simulator-center" => u.asked_panel.set("center")
     "screen-simulator-logs" => u.asked_panel.set("logs")
@@ -308,6 +320,16 @@ pub fn screen_fixture_stream(params : codec::Json, on_value : (codec::Json, Opti
       if m == "screen-center-mic" {
         st.set("mic", screen_fix_mic)
       }
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
+    }
+    "screen-deck" | "screen-deck-shift" | "screen-deck-pad" | "screen-deck-mac" => {
+      live(true, true, [], Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
+      let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Option::None, Option::None) {
+        codec::Json::Object(o) => o.copy()
+        _ => collections::ordered_map_new()
+      }
+      st.set("kind", codec::Json::String("desktop"))
+      st.set("title", codec::Json::String(if m == "screen-deck-mac" { "Willow 的 Mac" } else { "Windows 桌面" }))
       on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     "screen-mac" | "screen-mac-curtain" | "screen-mac-center" | "screen-mac-curtain-center" | "screen-mac-display" => {
