@@ -1042,3 +1042,139 @@ test "用量: expanding or folding all items and switching rank while expanded w
   if usage_pick.all.get() != false || usage_pick.rank.get() != "people" { panic("rank switch must commit cleanly once compact answers") }
   if t.find("林") is Option::None { panic("people list must appear after rank switch commits") }
 }
+
+///|
+test "用量: auto-to-owner toggle hides when no automated owners exist, switches cleanly when present, and drops system:auto filter" {
+  usage_reset()
+  // 1. Default fixture has no hasAutoOwner: toggle stays hidden.
+  let t0 = setting_tester(.Usage, 1280.0, platform=0, h=2400.0)
+  t0.draw()
+  let label0 = sf::t("web-main.usage.autoToOwner")
+  if t0.find(label0) is Some(_) { panic("autoToOwner toggle must stay hidden when hasAutoOwner is absent") }
+
+  // 2. When hasAutoOwner is true, toggling ON requests autoToOwner=true and clears only=("people","system:auto") on both narrow and wide windows.
+  for case in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    usage_reset()
+    let make_auto_usage = fn(attributed : Bool) -> codec::Json {
+      let people_items : Array[codec::Json] = if attributed {
+        [
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("lin@example.com")),
+            ("title", codec::Json::String("林")),
+            ("costText", codec::Json::String("$100")),
+            ("share", codec::Json::Number(1.0, Option::None)),
+            ("shareText", codec::Json::String("100%")),
+            ("tokensText", codec::Json::String("100 万")),
+          ])),
+        ]
+      } else {
+        [
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("system:auto")),
+            ("title", codec::Json::String("自动任务")),
+            ("costText", codec::Json::String("$70")),
+            ("share", codec::Json::Number(0.7, Option::None)),
+            ("shareText", codec::Json::String("70%")),
+            ("tokensText", codec::Json::String("70 万")),
+          ])),
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("lin@example.com")),
+            ("title", codec::Json::String("林")),
+            ("costText", codec::Json::String("$30")),
+            ("share", codec::Json::Number(0.3, Option::None)),
+            ("shareText", codec::Json::String("30%")),
+            ("tokensText", codec::Json::String("30 万")),
+          ])),
+        ]
+      }
+      let series : Array[codec::Json] = if attributed {
+        [
+          codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("costText", codec::Json::String("$100"))])),
+        ]
+      } else {
+        [
+          codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("system:auto")), ("name", codec::Json::String("自动任务")), ("costText", codec::Json::String("$70"))])),
+          codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("costText", codec::Json::String("$30"))])),
+        ]
+      }
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("split", codec::Json::String("people")),
+        ("hasAutoOwner", codec::Json::True),
+        ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))),
+        ("empty", codec::Json::False),
+        ("tiles", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String("$100")), ("change", codec::Json::Null), ("sub", codec::Json::String("按 API 标准单价估算"))])),
+        ])),
+        ("versus", codec::Json::String("比前 7 天")),
+        ("period", codec::Json::String("近 7 天")),
+        ("series", codec::Json::Array(series)),
+        ("daily", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("day", codec::Json::String("2026-10-02")),
+            ("label", codec::Json::String("今天")),
+            ("cost", codec::Json::Number(100.0, Option::None)),
+            ("costText", codec::Json::String("$100")),
+            ("name", codec::Json::String("今天")),
+            ("tick", codec::Json::String("今天")),
+            ("shares", codec::Json::Array(if attributed { [codec::Json::Number(1.0, Option::None)] } else { [codec::Json::Number(0.7, Option::None), codec::Json::Number(0.3, Option::None)] })),
+            ("partsText", codec::Json::Array(if attributed { [codec::Json::String("$100")] } else { [codec::Json::String("$70"), codec::Json::String("$30")] })),
+          ])),
+        ])),
+        ("many", codec::Json::False),
+        ("top", codec::Json::Number(100.0, Option::None)),
+        ("lists", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("people")),
+            ("title", codec::Json::String("按人")),
+            ("items", codec::Json::Array(people_items)),
+            ("parts", codec::Json::Array([])),
+          ])),
+        ])),
+        ("notes", codec::Json::Array([])),
+        ("basis", codec::Json::String("按各服务商公开的 API 价格折算，不是实际账单。")),
+      ]))
+    }
+    let raw_json = make_auto_usage(false)
+    let attr_json = make_auto_usage(true)
+    let saw_auto_true = signals::ref_new(false)
+    let t = setting_tester(.Usage, w, platform=platform, h=2400.0, over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "usage" {
+          let is_auto = match collections::ordered_map_get_mapkey(params, "autoToOwner") {
+            Some(codec::Json::True) => true
+            _ => false
+          }
+          if is_auto {
+            saw_auto_true.v = true
+            sfbase::Topic::{ value: Some(attr_json), error: Option::None, version: 2 }
+          } else {
+            sfbase::Topic::{ value: Some(raw_json), error: Option::None, version: 1 }
+          }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      } }
+    })
+    t.draw()
+    let label = sf::t("web-main.usage.autoToOwner")
+    if t.find(label) is Option::None { panic("autoToOwner toggle must show when hasAutoOwner is true: label=" + label + " drawn=" + t.drawn_text()) }
+    // Start with people list and only=("people","system:auto") active.
+    usage_pick.rank.set("people")
+    usage_pick.only.set(("people", "system:auto"))
+    t.draw()
+    if t.find("$70") is Option::None || t.find("70 万") is Option::None { panic("expected 自动任务 ($70) row while toggle is off") }
+    t.click(.Switch, label=label)
+    t.run_for(ui::move_most_ms)
+    if !saw_auto_true.v { panic("turning switch on must request usage with autoToOwner=true") }
+    if !usage_pick.auto_to_owner.get() { panic("usage_pick.auto_to_owner must become true") }
+    if usage_pick.only.get() != ("", "") { panic("turning switch on must clear stale system:auto filter") }
+    if t.find("$70") is Some(_) || t.find("70 万") is Some(_) { panic("自动任务 ($70) row must disappear once attributed to owner") }
+    if t.find(label) is Option::None { panic("autoToOwner toggle must remain visible while on") }
+    // Turn back off.
+    t.click(.Switch, label=label)
+    t.run_for(ui::move_most_ms)
+    if usage_pick.auto_to_owner.get() { panic("usage_pick.auto_to_owner must return to false") }
+    if t.find("$70") is Option::None || t.find("70 万") is Option::None { panic("自动任务 ($70) row must return once toggle is off") }
+  }
+}

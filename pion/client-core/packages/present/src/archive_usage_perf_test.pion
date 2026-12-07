@@ -77,8 +77,8 @@ fn archive_usage_fixture() -> (Array[UsageSource], Array[base_codec::Json]) {
 fn archive_usage_projections(sources : Array[UsageSource], members : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let viewer = base_codec::json_obj([("id", base_codec::json_str("user0@example.com")), ("email", base_codec::json_str("user0@example.com"))])
   let model = base_codec::json_obj([("list", base_codec::json_str("models")), ("key", base_codec::json_str("claude-opus-5-5"))])
-  let pick_model = UsagePick::{ split: None, only: Some(model), day: None, all: false, prices: false }
-  let pick_today = UsagePick::{ split: None, only: None, day: Some(usage_local_day(ARCHIVE_USAGE_NOW, 480)), all: false, prices: false }
+  let pick_model = UsagePick::{ split: None, only: Some(model), day: None, all: false, prices: false, auto_to_owner: false }
+  let pick_today = UsagePick::{ split: None, only: None, day: Some(usage_local_day(ARCHIVE_USAGE_NOW, 480)), all: false, prices: false, auto_to_owner: false }
   [
     usage_view(sources, 7, ARCHIVE_USAGE_NOW, 480, viewer, members),
     usage_view(sources, 7, ARCHIVE_USAGE_NOW, 480, viewer, members, pick=pick_model),

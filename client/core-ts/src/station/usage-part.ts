@@ -100,6 +100,9 @@ export function withPart(held: J, part: unknown, day: string, since: number): J 
   const detailSince = get(part, "detailSince") ?? get(held, "detailSince");
   const remoteRuns = Array.isArray(get(held, "remoteRuns")) && Array.isArray(get(part, "remoteRuns"))
     ? [...arr(get(held, "remoteRuns")).filter((r) => n(get(r, "at")) < since), ...arr(get(part, "remoteRuns"))] : undefined;
+  const owners = isObject(get(held, "owners")) || isObject(get(part, "owners"))
+    ? { ...(isObject(get(held, "owners")) ? (get(held, "owners") as J) : {}), ...(isObject(get(part, "owners")) ? (get(part, "owners") as J) : {}) }
+    : undefined;
   return {
     ...rest,
     since: get(part, "since") ?? get(held, "since") ?? null,
@@ -110,6 +113,7 @@ export function withPart(held: J, part: unknown, day: string, since: number): J 
     threads: { ...(get(held, "threads") as J | undefined), ...(get(part, "threads") as J | undefined) },
     people: { ...(get(held, "people") as J | undefined), ...(get(part, "people") as J | undefined) },
     profiles: get(part, "profiles") ?? get(held, "profiles"),
+    ...(owners !== undefined ? { owners } : {}),
     ...(remoteRuns !== undefined ? { remoteRuns } : {}),
     ...(isObject(history) ? { [isObject(full) ? "history" : "partialHistory"]: { ...history, ...(total !== undefined ? { tokens: total } : {}), days: updatedDays } } : {}),
   };

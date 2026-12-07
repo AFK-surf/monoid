@@ -91,7 +91,7 @@ fn ug_row_corner() -> Double {
 /// Four-dimensional spending breakdown card (`对话 | 人 | 模型 | 账号`): people, chats, models and accounts each a full
 /// ranked list with cost, subtitle, share, and progress bar, as the core lists them (the chats no station names any
 /// more one row of the core's, `deleted/all`).
-fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option[codec::Json], press : UsagePress) -> Unit {
+fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option[codec::Json], chart : () -> Option[codec::Json], press : UsagePress) -> Unit {
   let rank_keys = ["chats", "people", "models", "profiles"]
   let rank_labels = fn() {
     [
@@ -121,12 +121,17 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
         head.gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         sf::words_node(head, fn() { sf::t("web-main.usage.breakdown") }, fn() { ug_card_title }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         head.box(fn(bar) {
-          bar.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          bar.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
           sf::segmented_node(bar, rank_labels, fn() { collections::arr_search(rank_keys, usage_pick.rank.get()).unwrap_or(0) }, fn(i) {
             match collections::arr_get(rank_keys, i) {
               Some(rk) => (press.rank)(rk)
               Option::None => ()
             }
+          }, loc="src/sfpages/usage_node.pion@stillfail")
+          bar.show(fn() { usage_pick.auto_to_owner.get() || settings::flag(chart(), "hasAutoOwner") || settings::flag(v(), "hasAutoOwner") }, fn(sw) {
+            sw.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+            sf::words_node(sw, fn() { sf::t("web-main.usage.autoToOwner") }, fn() { ug_legend_words }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+            sf::switch_node(sw, fn() { usage_pick.auto_to_owner.get() }, fn(on) { (press.auto_to_owner)(on) }, fn() { sf::t("web-main.usage.autoToOwner") }, loc="src/sfpages/usage_node.pion@stillfail")
           }, loc="src/sfpages/usage_node.pion@stillfail")
         }, loc="src/sfpages/usage_node.pion@stillfail")
         |> ignore
@@ -1419,7 +1424,7 @@ fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[
                 }
               }, loc="src/sfpages/usage_node.pion@stillfail")
             } else {
-              usage_ranks_node(p, core, v, press)
+              usage_ranks_node(p, core, v, chart, press)
             }
           }, loc="src/sfpages/usage_node.pion@stillfail")
         }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1683,6 +1688,7 @@ struct UsagePress {
   only : ((String, String)) -> Unit
   all : (Bool) -> Unit
   rank : (String) -> Unit
+  auto_to_owner : (Bool) -> Unit
 }
 
 ///|
@@ -1719,11 +1725,11 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     r
   }
   let read = fn() {
-    read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=usage_pick.only.get(), day=usage_pick.day.get(), all=usage_pick.all.get()))
+    read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=usage_pick.only.get(), day=usage_pick.day.get(), all=usage_pick.all.get(), auto_to_owner=usage_pick.auto_to_owner.get()))
   }
   let value = fn() { read().value }
   // Keep the chart's unfiltered view subscribed while the selected totals and chats are read.
-  let chart_ask = fn() { usage_ask(here(), usage_pick.days.get(), usage_pick.split.get()) }
+  let chart_ask = fn() { usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), auto_to_owner=usage_pick.auto_to_owner.get()) }
   let chart_read = fn() { read_of(chart_ask()) }
   let chart = fn() { chart_read().value }
   // When `only` picks a dimension other than the chart's current split (or an item rolled into 其他),
@@ -1741,7 +1747,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     if in_base_series {
       return base
     }
-    { let subject = (read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=only)).value); match subject {
+    { let subject = (read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=only, auto_to_owner=usage_pick.auto_to_owner.get())).value); match subject {
       Option::Some(_) => { let filtered_period = subject; filtered_period }
       None => base
     } }
@@ -1804,8 +1810,9 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       let only = if split == shown_split { usage_pick.only.get() } else { ("", "") }
       let station = usage_pick.station.get()
       let all = usage_pick.all.get()
+      let auto_to_owner = usage_pick.auto_to_owner.get()
       pressed.set(Some((days, split)))
-      let w = sfbase::switch_answered(src, usage_reads(here(), days, split, only, day, station, all=all), usage_shown_at, fn() {
+      let w = sfbase::switch_answered(src, usage_reads(here(), days, split, only, day, station, all=all, auto_to_owner=auto_to_owner), usage_shown_at, fn() {
         usage_pick.days.set(days)
         usage_pick.split.set(split)
         usage_pick.only.set(only)
@@ -1835,10 +1842,11 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       }
       let days = usage_pick.days.get()
       let split = usage_pick.split.get()
-      let asks = usage_reads(here(), days, split, only, usage_pick.day.get(), usage_pick.station.get(), all=false)
+      let auto_to_owner = usage_pick.auto_to_owner.get()
+      let asks = usage_reads(here(), days, split, only, usage_pick.day.get(), usage_pick.station.get(), all=false, auto_to_owner=auto_to_owner)
       // (the bars' own where it is of another dimension than theirs: chart_shown's, the days whole)
       if only.0 != "" {
-        asks.push(usage_ask(here(), days, split, only=only))
+        asks.push(usage_ask(here(), days, split, only=only, auto_to_owner=auto_to_owner))
       }
       let w = sfbase::switch_answered(src, asks, usage_shown_at, fn() {
         usage_pick.only.set(only)
@@ -1861,7 +1869,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       }
       let w = sfbase::switch_answered(
         src,
-        usage_reads(here(), usage_pick.days.get(), usage_pick.split.get(), usage_pick.only.get(), usage_pick.day.get(), usage_pick.station.get(), all=next_all),
+        usage_reads(here(), usage_pick.days.get(), usage_pick.split.get(), usage_pick.only.get(), usage_pick.day.get(), usage_pick.station.get(), all=next_all, auto_to_owner=usage_pick.auto_to_owner.get()),
         usage_shown_at,
         fn() { usage_pick.all.set(next_all) },
       )
@@ -1885,7 +1893,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       }
       let w = sfbase::switch_answered(
         src,
-        usage_reads(here(), usage_pick.days.get(), usage_pick.split.get(), usage_pick.only.get(), usage_pick.day.get(), usage_pick.station.get(), all=false),
+        usage_reads(here(), usage_pick.days.get(), usage_pick.split.get(), usage_pick.only.get(), usage_pick.day.get(), usage_pick.station.get(), all=false, auto_to_owner=usage_pick.auto_to_owner.get()),
         usage_shown_at,
         fn() {
           usage_pick.rank.set(rk)
@@ -1897,7 +1905,34 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       }
     })
   }
-  let choice : UsagePress = UsagePress::{ pressed: pressed, press: press, only: only_press, all: all_press, rank: rank_press }
+  let auto_to_owner_press = fn(next_auto : Bool) {
+    signals::untracked(fn() {
+      guard usage_pick.auto_to_owner.get() != next_auto else { return }
+      match waiting.v {
+        Some(w) => {
+          waiting.v = Option::None
+          w.give_up()
+        }
+        Option::None => ()
+      }
+      let days = usage_pick.days.get()
+      let split = usage_pick.split.get()
+      let cur_only = usage_pick.only.get()
+      let next_only = if next_auto && cur_only == ("people", "system:auto") { ("", "") } else { cur_only }
+      let asks = usage_reads(here(), days, split, next_only, usage_pick.day.get(), usage_pick.station.get(), all=usage_pick.all.get(), auto_to_owner=next_auto)
+      if next_only.0 != "" {
+        asks.push(usage_ask(here(), days, split, only=next_only, auto_to_owner=next_auto))
+      }
+      let w = sfbase::switch_answered(src, asks, usage_shown_at, fn() {
+        usage_pick.auto_to_owner.set(next_auto)
+        usage_pick.only.set(next_only)
+      })
+      if w.waiting() {
+        waiting.v = Some(w)
+      }
+    })
+  }
+  let choice : UsagePress = UsagePress::{ pressed: pressed, press: press, only: only_press, all: all_press, rank: rank_press, auto_to_owner: auto_to_owner_press }
   let range_labels = fn() {
     [
       sf::t("web-main.usage.days", args=[("n", "7")]),
