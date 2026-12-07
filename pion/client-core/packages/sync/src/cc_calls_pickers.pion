@@ -289,7 +289,6 @@ fn ClientCore::call_chat_tabs(self : ClientCore, action : String, params : base_
     auto: match p.get("auto") { Some(base_codec::Json::Bool(false)) => false; _ => true },
     was: if action == "replace" { param_opt_str(p, "was") } else { None },
     to: if action == "move" { pk_num_of(p.get("to")) } else { None },
-    owner: match param_opt_str(p, "owner") { Some(o) if o != "" => Some(o); _ => None },
   }
   match views::tabs_changed(kept, agents, false, session, change) {
     Some(next) => {

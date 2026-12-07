@@ -2,7 +2,7 @@
 // opening, closing, bringing to the front and closing them all change what is kept (`chat.tabs.*`).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changed, isWeb, tabsOf, type Change } from "../src/chat-tabs.ts";
+import { changed, tabsOf, type Change } from "../src/chat-tabs.ts";
 import { parseCall } from "../src/core/calls.ts";
 import { apply, call, subscribe, v } from "./helpers.ts";
 import { started } from "./station-fixture.ts";
@@ -29,34 +29,6 @@ test("a_chat_shows_the_tabs_kept_it_has_and_the_one_in_front", () => {
   assert.deepEqual(tabsOf(undefined, AGENTS, false, "a1"), { open: [] });
   assert.deepEqual(tabsOf(undefined, AGENTS, true, "a1"), { open: ["a1"], shown: "a1", auto: true });
   assert.deepEqual(tabsOf({ tabs: [] }, AGENTS, true, "a1"), { open: [] }, "kept empty: closed on purpose");
-});
-
-test("a_page_of_the_open_web_is_kept_beside_the_chat_by_its_id_its_http_address_and_its_account", () => {
-  const WEB = `web:${JSON.stringify(["web-3", "https://github.com/AFK-surf/monoid", "acct-a"])}`;
-  assert.equal(isWeb(WEB), true);
-  assert.equal(isWeb(`web:${JSON.stringify(["web-1", "http://localhost:3000/x", "acct-a"])}`), true);
-  for (const bad of ["web:", "web:[]", "web:x", `web:${JSON.stringify(["", "https://a.b", "a"])}`, `web:${JSON.stringify(["w", "javascript:alert(1)", "a"])}`,
-    `web:${JSON.stringify(["w", "ftp://a.b", "a"])}`, `web:${JSON.stringify(["w", "HTTPS://a.b", "a"])}`, `web:${JSON.stringify(["w", "https://a.b"])}`,
-    `web:${JSON.stringify(["w", "https://a.b", ""])}`, `web:${JSON.stringify(["w", "https://a.b", 3])}`, `web:${JSON.stringify(["w", "https://a.b", "a", "x"])}`,
-    `web:${JSON.stringify([1, "https://a.b", "a"])}`, `web:${JSON.stringify(["w", 2, "a"])}`, `screen:${JSON.stringify(["w", "https://a.b"])}`]) {
-    assert.equal(isWeb(bad), false, bad);
-  }
-  const kept = { tabs: ["a1", WEB, 'web:["w","file:///etc/passwd","acct-a"]', 'web:["w2","https://example.com"]'], active: WEB };
-  assert.deepEqual(tabsOf(kept, AGENTS, false, null), { open: ["a1", WEB], shown: WEB });
-  assert.deepEqual(changed({ tabs: ["a1"] }, AGENTS, false, null, open(WEB)), { tabs: ["a1", WEB], active: WEB });
-  // Closed: gone, never kept to be reopened.
-  assert.deepEqual(changed(kept, AGENTS, false, null, close(WEB)), { tabs: ["a1"], active: "a1" });
-  assert.deepEqual(changed({ tabs: ["a1", WEB, "jobs"], active: WEB }, AGENTS, false, null, { action: "clear", tab: null, auto: true }), { tabs: [], active: WEB, closed: [{ tabs: ["a1", "jobs"], at: 0 }] });
-  // Another account's, hidden for `owner`: left as it is by closing others, to the right or all.
-  const THEIRS = `web:${JSON.stringify(["web-9", "https://example.com/secret", "acct-b"])}`;
-  const both = { tabs: ["a1", THEIRS, WEB, "jobs"], active: "a1" };
-  const mine = { auto: true, owner: "acct-a" };
-  assert.deepEqual(changed(both, AGENTS, false, null, { action: "clear", tab: null, ...mine }), { tabs: [THEIRS], active: "a1", closed: [{ tabs: ["a1", "jobs"], at: 0, active: "a1" }] });
-  assert.deepEqual(changed(both, AGENTS, false, null, { action: "closeOthers", tab: "a1", ...mine }), { tabs: ["a1", THEIRS], active: "a1", closed: [{ tabs: ["jobs"], at: 1 }] });
-  assert.deepEqual(changed(both, AGENTS, false, null, { action: "closeRight", tab: "a1", ...mine }), { tabs: ["a1", THEIRS], active: "a1", closed: [{ tabs: ["jobs"], at: 1 }] });
-  assert.deepEqual(changed({ tabs: ["a1", THEIRS], active: "a1" }, AGENTS, false, null, { action: "closeRight", tab: "a1", ...mine }), null);
-  // No owner said (an older client): as before, all of them.
-  assert.deepEqual(changed(both, AGENTS, false, null, { action: "closeOthers", tab: "a1", auto: true }), { tabs: ["a1"], active: "a1", closed: [{ tabs: ["jobs"], at: 1 }] });
 });
 
 test("an_agents_history_opens_after_the_histories_open_and_anything_else_last", () => {

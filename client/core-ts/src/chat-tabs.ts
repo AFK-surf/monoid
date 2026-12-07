@@ -91,25 +91,6 @@ function isView(key: string): boolean {
   }
 }
 
-/// A page of the open web beside the chat in the app's own browser (`web:["<id>","<url>","<owner>"]`): its session's
-/// id (the app's, one per page), the http(s) address it was opened at (its scheme in lower case) and the account it was
-/// opened for, all the app needs to open it again for that account alone.
-export function isWeb(key: string): boolean {
-  return webOwner(key) !== null;
-}
-
-/// A page of the open web's account (`isWeb`'s third), null for any other tab.
-function webOwner(key: string): string | null {
-  if (!key.startsWith("web:")) return null;
-  try {
-    const v: unknown = JSON.parse(key.slice("web:".length));
-    return Array.isArray(v) && v.length === 3 && typeof v[0] === "string" && v[0] !== "" && typeof v[1] === "string" &&
-      (v[1].startsWith("http://") || v[1].startsWith("https://")) && typeof v[2] === "string" && v[2] !== "" ? v[2] : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Station pages opened beside a chat, keyed by the station rather than its current folder: its files, its page, this
  *  device's adb lent to its agents (`adb:`, the app's). */
 function isStationPage(key: string): boolean {
@@ -140,7 +121,7 @@ function chatHas(agents: readonly unknown[]): { histories: Set<string>; jobs: Se
 }
 
 /// The tabs a chat shows: those kept (`kept`, prefs `chatTabs`) that it has — an agent's history, a service of one of
-/// its agents' (`service:<job>`), 任务, 文件, 往来, a visualization, a file in the viewer, a station's screen, a page of the open web — all of them while its agents are not known yet (the
+/// its agents' (`service:<job>`), 任务, 文件, 往来, a visualization, a file in the viewer, a station's screen — all of them while its agents are not known yet (the
 /// panel holds its place); the one in front: the one kept so, else the first. None kept: none, but where its agent has
 /// no chat yet (`noChat`, by its `session`) its history, opened by itself (`auto`: a client where the panel would lie
 /// over the chat shows none).
@@ -149,7 +130,7 @@ export function tabsOf(kept: unknown, agents: readonly unknown[], noChat: boolea
   const auto = chosen === null && noChat && session !== null;
   const tabs = chosen ?? (auto && session !== null ? [session] : []);
   const has = chatHas(agents);
-  const known = (key: string) => key === JOBS || key === FILES || key === LETTERS || key === THINGS || key === SUBCHATS || isFile(key) || isView(key) || isScreen(key) || isTerminal(key) || isStationPage(key) || isWeb(key) || (key.startsWith("service:") && has.jobs.has(key.slice("service:".length))) || has.histories.has(key);
+  const known = (key: string) => key === JOBS || key === FILES || key === LETTERS || key === THINGS || key === SUBCHATS || isFile(key) || isView(key) || isScreen(key) || isTerminal(key) || isStationPage(key) || (key.startsWith("service:") && has.jobs.has(key.slice("service:".length))) || has.histories.has(key);
   const open = agents.length ? tabs.filter(known) : tabs;
   const active = isObject(kept) && typeof kept.active === "string" ? kept.active : null;
   const shown = active !== null && open.includes(active) ? active : open[0];
@@ -169,9 +150,6 @@ export type Change = {
   auto: boolean;
   was?: string;
   to?: number;
-  /// The account the client shows the chat's pages of the open web for: those of another (kept on this device while it
-  /// was signed in) are hidden there, and closing others, to the right or all leaves them as they are.
-  owner?: string;
 };
 
 /// What is kept after a change, from what the chat shows (`tabsOf`; `auto` false: a client that shows none opened by
@@ -188,7 +166,7 @@ export function changed(kept: unknown, agents: readonly unknown[], noChat: boole
   const has = chatHas(agents);
   const { histories } = has;
   const isAgent = (key: string) => histories.has(key);
-  const known = (key: string) => key === JOBS || key === FILES || key === LETTERS || key === THINGS || key === SUBCHATS || isFile(key) || isView(key) || isScreen(key) || isTerminal(key) || isStationPage(key) || isWeb(key) || (key.startsWith("service:") && has.jobs.has(key.slice("service:".length))) || has.histories.has(key);
+  const known = (key: string) => key === JOBS || key === FILES || key === LETTERS || key === THINGS || key === SUBCHATS || isFile(key) || isView(key) || isScreen(key) || isTerminal(key) || isStationPage(key) || (key.startsWith("service:") && has.jobs.has(key.slice("service:".length))) || has.histories.has(key);
   const tab = change.tab ?? "";
   const keep = (tabs: string[], front: string | null, closed: ClosedTabBatch[] = prevClosed): Kept => {
     const trimmed = closed.length > CLOSED_MAX ? closed.slice(closed.length - CLOSED_MAX) : closed;
@@ -198,16 +176,10 @@ export function changed(kept: unknown, agents: readonly unknown[], noChat: boole
       ...(trimmed.length > 0 ? { closed: trimmed } : {}),
     };
   };
-  // (a page of the open web closed is gone: never kept to be reopened, its address no longer on this device)
   const pushClosed = (batch: ClosedTabBatch): ClosedTabBatch[] => {
-    const tabs = batch.tabs.filter((k) => !isWeb(k));
-    if (tabs.length === 0) return prevClosed;
-    const kept: ClosedTabBatch = batch.active !== undefined && !isWeb(batch.active) ? { tabs, at: batch.at, active: batch.active } : { tabs, at: batch.at };
-    const next = [...prevClosed, kept];
+    const next = [...prevClosed, batch];
     return next.length > CLOSED_MAX ? next.slice(next.length - CLOSED_MAX) : next;
   };
-  // (another account's page of the open web, hidden where the client shows the chat for `owner`: left as it is)
-  const hidden = (key: string) => change.owner !== undefined && change.owner !== "" && webOwner(key) !== null && webOwner(key) !== change.owner;
   switch (change.action) {
     case "open": {
       if (isAgent(tab) && !open.includes(tab)) {
@@ -228,21 +200,19 @@ export function changed(kept: unknown, agents: readonly unknown[], noChat: boole
     case "closeOthers": {
       const idx = open.indexOf(tab);
       if (idx < 0 || open.length <= 1) return null;
-      const closedTabs = open.filter((k) => k !== tab && !hidden(k));
-      if (closedTabs.length === 0) return null;
+      const closedTabs = open.filter((k) => k !== tab);
       const batch: ClosedTabBatch = {
         tabs: closedTabs,
         at: idx === 0 ? 1 : 0,
         ...(shown !== null && closedTabs.includes(shown) ? { active: shown } : {}),
       };
-      return keep(open.filter((k) => k === tab || hidden(k)), tab, pushClosed(batch));
+      return keep([tab], tab, pushClosed(batch));
     }
     case "closeRight": {
       const idx = open.indexOf(tab);
       if (idx < 0 || idx >= open.length - 1) return null;
-      const closedTabs = open.slice(idx + 1).filter((k) => !hidden(k));
-      if (closedTabs.length === 0) return null;
-      const next = [...open.slice(0, idx + 1), ...open.slice(idx + 1).filter(hidden)];
+      const next = open.slice(0, idx + 1);
+      const closedTabs = open.slice(idx + 1);
       const nextFront = shown !== null && closedTabs.includes(shown) ? tab : shown;
       const batch: ClosedTabBatch = {
         tabs: closedTabs,
@@ -281,10 +251,8 @@ export function changed(kept: unknown, agents: readonly unknown[], noChat: boole
       return keep(open, tab);
     case "clear": {
       if (open.length === 0) return keep([], active);
-      const left = open.filter(hidden);
-      const gone = open.filter((k) => !hidden(k));
-      const batch: ClosedTabBatch = shown !== null && gone.includes(shown) ? { tabs: gone, at: 0, active: shown } : { tabs: gone, at: 0 };
-      return keep(left, active, gone.length > 0 ? pushClosed(batch) : prevClosed);
+      const batch: ClosedTabBatch = shown !== null ? { tabs: open, at: 0, active: shown } : { tabs: open, at: 0 };
+      return keep([], active, pushClosed(batch));
     }
     case "replace": {
       const was = change.was ?? "";

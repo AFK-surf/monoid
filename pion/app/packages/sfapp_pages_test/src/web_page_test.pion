@@ -919,14 +919,15 @@ let wpt_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session:
 
 ///|
 /// The desktop app over the made-up core's chat at `fps`, on `platform`, a link tapped there beside it.
-fn wpt_side_desk(fps : Double, platform? : Int) -> ui::Tester {
+fn wpt_side_desk(fps : Double, platform? : Int, w? : Double) -> ui::Tester {
   let platform = platform.unwrap_or(0)
+  let w = w.unwrap_or(1440.0)
   sfapp::new_run()
   wpt_last.v = Option::None
   let src = sffixture::fixture("chat-info")
   wpt_src.v = Some(src)
   sfbase::open_chat(wpt_chat)
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=platform)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=900.0, platform=platform)
   t.set_frame_period(1000.0 / fps)
   t.set_window_opens(true)
   t.set_windows_in_process(true)
@@ -1365,7 +1366,7 @@ test "web page: one chat's tab in a window of its own; another chat tapping the 
 }
 
 ///|
-test "web page: its account signed out and in again, its tab is never opened again by itself; tapped anew, a page of its own (60 fps)" {
+test "web page: its account signed out and in again, its tab gone with it, never opened again; tapped anew, a page of its own (60 fps)" {
   let t = wpt_side_desk(60.0)
   sfbase::open_link(wpt_url)
   wpt_settle(t)
@@ -1376,10 +1377,63 @@ test "web page: its account signed out and in again, its tab is never opened aga
   wpt_settle(t)
   wpt_owned(t)
   wpt_settle(t)
-  wpt_check(wpt_tabs().1 == tab && !sfbase::web_session_held(old), "its tab not opened again")
+  wpt_check(!wpt_tabs().0.contains(tab) && !sfbase::web_session_held(old), "its tab gone with its sign-in, nothing of it kept")
   wpt_check(wpt_opened(t) == 1, "nothing loaded: \{wpt_opened(t)}")
   sfbase::open_link(wpt_url)
   wpt_settle(t)
   let _ = wpt_tab_took()
   wpt_check(wpt_at().id != old && sfbase::web_session_held(wpt_at().id) && wpt_opened(t) == 2, "a page of its own")
+}
+
+///|
+test "web page: pages beside a chat are this run's alone: never asked of the core, gone with their account from every chat, another account's left as they are by closing others, to the right and all (60 fps)" {
+  // (wide enough for its four tabs' names whole)
+  let t = wpt_side_desk(60.0, w=2200.0)
+  guard wpt_src.v is Some(src) else { panic("no src") }
+  sfdesk::side_change(src, wpt_chat, "open", Some("jobs"))
+  sfdesk::side_change(src, wpt_chat, "open", Some("files"))
+  wpt_settle(t)
+  sfbase::open_link("https://example.com/one")
+  wpt_settle(t)
+  sfbase::open_link("https://example.com/two")
+  wpt_settle(t)
+  let (tabs, _) = wpt_tabs()
+  wpt_check(tabs.length() == 4 && tabs[0] == "jobs" && tabs[1] == "files", "the core's first, then its pages: " + tabs.join(","))
+  // (another account's of this chat, kept as it was signed in: never shown here, never changed from here)
+  let theirs_key = sfbase::web_side_key("acct-b", "ws1/st1:s-c1")
+  let theirs = ["web:[\"web-x-1\",\"https://example.com/secret\",\"acct-b\"]"]
+  sfbase::web_side_put(theirs_key, theirs, "")
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0.length() == 4, "another account's not shown")
+  let one = wpt_tabs().0[2]
+  // (moving them: sfdesk's web_tab_wbtest)
+  sfdesk::side_change(src, wpt_chat, "closeRight", Some(one))
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0.length() == 3, "closed to its right: " + wpt_tabs().0.join(","))
+  sfdesk::side_change(src, wpt_chat, "closeOthers", Some("files"))
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0 == ["files"], "others closed: " + wpt_tabs().0.join(","))
+  sfbase::open_link("https://example.com/three")
+  wpt_settle(t)
+  sfdesk::side_change(src, wpt_chat, "clear", Option::None)
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0.is_empty(), "all closed")
+  wpt_check(sfbase::web_side_tabs(theirs_key) == theirs, "another account's as it was")
+  // its account leaving: every chat's of it gone, this one's not in view too
+  sfbase::open_link("https://example.com/four")
+  wpt_settle(t)
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" })
+  wpt_settle(t)
+  sfbase::open_link("https://example.com/five")
+  wpt_settle(t)
+  sfbase::accounts_subs_sync([])
+  sfbase::web_sessions_owner_left("acct-a")
+  wpt_settle(t)
+  wpt_check(sfbase::web_side_tabs(sfbase::web_side_key("acct-a", "ws1/st1:s-c1")).is_empty() && sfbase::web_side_tabs(sfbase::web_side_key("acct-a", "ws1/st1:s-c2")).is_empty(), "every chat's gone, the one not in view too")
+  // (the core kept none of them, ever)
+  match sfbase::chat_view_now(src, wpt_chat) {
+    Some(v) => wpt_check(!collections::arr_any(v.tabs.open, fn(k) { k.starts_with("web:") }), "the core's tabs hold no page: " + v.tabs.open.join(","))
+    Option::None => ()
+  }
+  wpt_check(sfbase::web_side_tabs(theirs_key) == theirs, "another account's as it was")
 }

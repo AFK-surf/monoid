@@ -174,33 +174,6 @@ fn ct_is_view(key : String) -> Bool {
   }
 }
 
-/// A page of the open web beside the chat in the app's own browser (`web:["<id>","<url>","<owner>"]`, `isWeb`): its
-/// session's id, the http(s) address it was opened at and the account it was opened for.
-pub fn ct_is_web(key : String) -> Bool {
-  ct_web_owner(key) is Some(_)
-}
-
-/// A page of the open web's account (`webOwner`), None for any other tab.
-fn ct_web_owner(key : String) -> Option[String] {
-  match ct_parsed(key, "web:") {
-    Some(v) => {
-      let url_ok = v.length() == 3 && (match v[1] {
-        base_codec::Json::Str(u) => u.starts_with("http://") || u.starts_with("https://")
-        _ => false
-      })
-      match v {
-        _ if url_ok && ct_nonempty(v[0]) && ct_nonempty(v[2]) =>
-        match v[2] {
-          base_codec::Json::Str(o) => Some(o)
-          _ => None
-        }
-        _ => None
-      }
-    }
-    None => None
-  }
-}
-
 /// Station pages opened beside a chat: its files, its page, this device's adb lent to its agents.
 fn ct_is_station_page(key : String) -> Bool {
   let prefix = if key.starts_with("drive:") { "drive:" } else if key.starts_with("station:") { "station:" } else if key.starts_with("adb:") { "adb:" } else { return false }
@@ -236,7 +209,7 @@ fn ct_has(agents : Array[base_codec::Json]) -> (Array[String], Array[String]) {
 
 fn ct_known(key : String, histories : Array[String], jobs : Array[String]) -> Bool {
   key == "jobs" || key == "files" || key == "letters" || key == "things" || key == "subchats" || ct_is_file(key) ||
-  ct_is_view(key) || ct_is_screen(key) || ct_is_terminal(key) || ct_is_station_page(key) || ct_is_web(key) ||
+  ct_is_view(key) || ct_is_screen(key) || ct_is_terminal(key) || ct_is_station_page(key) ||
   (key.starts_with("service:") && jobs.contains(key.slice(8, key.length()))) || histories.contains(key)
 }
 
@@ -321,9 +294,6 @@ pub struct TabsChange {
   pub auto : Bool
   pub was : Option[String]
   pub to : Option[Double]
-  /// The account the client shows the chat's pages of the open web for (`owner`): another's left as it is by closing
-  /// others, to the right or all.
-  pub owner : Option[String]
 }
 
 fn ct_kept(tabs : Array[String], front : Option[String], closed : Array[ClosedBatch]) -> base_codec::Json {
@@ -400,35 +370,10 @@ pub fn tabs_changed(kept : Option[base_codec::Json], agents : Array[base_codec::
     Some(t) => t
     None => ""
   }
-  // (a page of the open web closed is gone: never kept to be reopened)
   let push_closed = fn(b : ClosedBatch) -> Array[ClosedBatch] {
-    let tabs : Array[String] = []
-    for k in b.tabs {
-      if !ct_is_web(k) {
-        tabs.push(k)
-      }
-    }
-    if tabs.length() == 0 {
-      return prev_closed
-    }
-    let act = match b.active {
-      Some(a) => if ct_is_web(a) { None } else { Some(a) }
-      None => None
-    }
     let next = prev_closed.copy()
-    next.push(ClosedBatch::{ tabs, at: b.at, active: act })
+    next.push(b)
     ct_last(next)
-  }
-  // (another account's page of the open web, hidden for `owner`: left as it is)
-  let hidden = fn(k : String) -> Bool {
-    match change.owner {
-      Some(o) if o != "" =>
-      match ct_web_owner(k) {
-        Some(w) => w != o
-        None => false
-      }
-      _ => false
-    }
   }
   match change.action {
     "open" => {
@@ -462,23 +407,12 @@ pub fn tabs_changed(kept : Option[base_codec::Json], agents : Array[base_codec::
       if idx < 0 || open.length() <= 1 {
         return None
       }
-      let closed_tabs : Array[String] = []
-      let left : Array[String] = []
-      for k in open {
-        if k == tab || hidden(k) {
-          left.push(k)
-        } else {
-          closed_tabs.push(k)
-        }
-      }
-      if closed_tabs.length() == 0 {
-        return None
-      }
+      let closed_tabs = ct_without(open, tab)
       let act = match shown {
         Some(s) => if closed_tabs.contains(s) { Some(s) } else { None }
         None => None
       }
-      Some(ct_kept(left, Some(tab), push_closed(ClosedBatch::{ tabs: closed_tabs, at: if idx == 0 { 1.0 } else { 0.0 }, active: act })))
+      Some(ct_kept([tab], Some(tab), push_closed(ClosedBatch::{ tabs: closed_tabs, at: if idx == 0 { 1.0 } else { 0.0 }, active: act })))
     }
     "closeRight" => {
       let idx = ct_index(open, tab)
@@ -486,17 +420,7 @@ pub fn tabs_changed(kept : Option[base_codec::Json], agents : Array[base_codec::
         return None
       }
       let next = ct_range(open, 0, idx + 1)
-      let closed_tabs : Array[String] = []
-      for k in ct_range(open, idx + 1, open.length()) {
-        if hidden(k) {
-          next.push(k)
-        } else {
-          closed_tabs.push(k)
-        }
-      }
-      if closed_tabs.length() == 0 {
-        return None
-      }
+      let closed_tabs = ct_range(open, idx + 1, open.length())
       let shown_closed = match shown {
         Some(s) => closed_tabs.contains(s)
         None => false
@@ -556,20 +480,7 @@ pub fn tabs_changed(kept : Option[base_codec::Json], agents : Array[base_codec::
       if open.length() == 0 {
         return Some(ct_kept([], active, prev_closed))
       }
-      let left : Array[String] = []
-      let gone : Array[String] = []
-      for k in open {
-        if hidden(k) {
-          left.push(k)
-        } else {
-          gone.push(k)
-        }
-      }
-      let act = match shown {
-        Some(s) => if gone.contains(s) { Some(s) } else { None }
-        None => None
-      }
-      Some(ct_kept(left, active, if gone.length() > 0 { push_closed(ClosedBatch::{ tabs: gone, at: 0.0, active: act }) } else { prev_closed }))
+      Some(ct_kept([], active, push_closed(ClosedBatch::{ tabs: open, at: 0.0, active: shown })))
     }
     _ => {
       // replace
@@ -579,7 +490,7 @@ pub fn tabs_changed(kept : Option[base_codec::Json], agents : Array[base_codec::
       }
       let at = ct_index(open, was)
       if at < 0 || was == tab {
-        return tabs_changed(kept, agents, no_chat, session, TabsChange::{ action: "open", tab: change.tab, auto: change.auto, was: change.was, to: change.to, owner: change.owner })
+        return tabs_changed(kept, agents, no_chat, session, TabsChange::{ action: "open", tab: change.tab, auto: change.auto, was: change.was, to: change.to })
       }
       if open.contains(tab) {
         return Some(ct_kept(ct_without(open, was), Some(tab), prev_closed))

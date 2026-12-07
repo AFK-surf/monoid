@@ -64,7 +64,6 @@ fn handle_l3_pickers_op(op : String, args : base_codec::Json) -> Option[String] 
       auto: match get_json(c, "auto") { base_codec::Json::Bool(b) => b; _ => true },
       was: get_opt_str(c, "was"),
       to: l3p_num(get_json(c, "to")),
-      owner: get_opt_str(c, "owner"),
     }
     return Some(ok_resp(match views::tabs_changed(kept, agents, no_chat, session, change) { Some(v) => v; None => base_codec::json_null() }))
   }

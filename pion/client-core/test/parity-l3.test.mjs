@@ -3613,9 +3613,7 @@ test("Sub-suite 21: findGo, relayView, mentionView, commands.find, chat tabs and
   // ── chat tabs ──
   const TABS = ["s1", "s2", "s3", "jobs", "files", "letters", "things", "subchats", "service:j1", "service:j9", 'file:["s1","a/b","b"]', 'file:["s1"]',
     'view:["chat","ws/st","s1","a.txt","a.txt",12]', 'view:["drive","ws/st","/","a","a",1,2]', 'view:["drive","ws/st","/","a","a",1]', 'screen:["ws/st","d1"]',
-    'terminal:["ws/st","t1"]', 'terminal:["ws/st","t1","/tmp"]', 'terminal:["","t1"]', 'drive:["ws/st"]', 'station:["ws/st"]', 'adb:[""]', "weird", "screen:x",
-    'web:["web-1","https://a.example/x","acct-a"]', 'web:["web-2","http://localhost:3000","acct-b"]', 'web:["","https://a.example","a"]', 'web:["w","javascript:x","a"]',
-    'web:["w","https://a.example/x"]', 'web:["w","https://a.example/x",""]', 'web:["w"]', "web:x"];
+    'terminal:["ws/st","t1"]', 'terminal:["ws/st","t1","/tmp"]', 'terminal:["","t1"]', 'drive:["ws/st"]', 'station:["ws/st"]', 'adb:[""]', "weird", "screen:x"];
   const ACTIONS_T = ["open", "close", "closeOthers", "closeRight", "move", "reopen", "front", "clear", "replace"];
   for (let i = 0; i < per * 2; i++) {
     const agents = rng.next() < 0.2 ? [] : [{ session: { key: "s1" }, jobs: [{ id: "j1" }] }, ...(rng.next() < 0.5 ? [{ session: { key: "s2" }, jobs: [] }] : [])];
@@ -3634,7 +3632,7 @@ test("Sub-suite 21: findGo, relayView, mentionView, commands.find, chat tabs and
     const noChat = rng.next() < 0.3;
     const session = rng.next() < 0.4 ? null : rng.pick(["s1", "s4"]);
     const action = rng.pick(ACTIONS_T);
-    const change = { action, tab: action === "clear" || action === "reopen" ? null : rng.pick(TABS), auto: rng.next() < 0.7, ...(action === "replace" ? { was: rng.pick(TABS) } : {}), ...(action === "move" ? { to: rng.int(0, 8) } : {}), ...(rng.next() < 0.5 ? { owner: rng.pick(["acct-a", "acct-b", ""]) } : {}) };
+    const change = { action, tab: action === "clear" || action === "reopen" ? null : rng.pick(TABS), auto: rng.next() < 0.7, ...(action === "replace" ? { was: rng.pick(TABS) } : {}), ...(action === "move" ? { to: rng.int(0, 8) } : {}) };
     const args = { kept: kept ?? null, agents, noChat, session };
     assertExact(tabs.tabsOf(kept, agents, noChat, session), await rpc.call("tabs.of", args), `tabsOf ${JSON.stringify(args)}`);
     assertExact(tabs.changed(kept, agents, noChat, session, change) ?? null, await rpc.call("tabs.changed", { ...args, change }), `changed ${JSON.stringify({ ...args, change })}`);

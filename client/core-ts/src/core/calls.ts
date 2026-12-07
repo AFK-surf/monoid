@@ -68,7 +68,7 @@ export type Call =
   | { kind: "decisionReply"; station: string; thread: number; seq: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown }
   | { kind: "decisionDismiss"; op: ops.Request; station: string; thread: number; seq: number }
   /// A chat's side-panel tabs changed (chat-tabs.ts): by the key they are kept under, the tab.
-  | { kind: "chatTabs"; chat: string; action: "open" | "close" | "closeOthers" | "closeRight" | "move" | "reopen" | "front" | "clear" | "replace"; tab: string | null; auto: boolean; was?: string; to?: number; owner?: string }
+  | { kind: "chatTabs"; chat: string; action: "open" | "close" | "closeOthers" | "closeRight" | "move" | "reopen" | "front" | "clear" | "replace"; tab: string | null; auto: boolean; was?: string; to?: number }
   /// Dismisses a chat's failed migration notice locally until a newer failure arrives.
   | { kind: "chatDismissMoveFailed"; station: string; session: string; at: number }
   | { kind: "chatRetryIn"; station: string; session: string; id: string }
@@ -778,7 +778,6 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["was", S, action === "replace" ? "req" : "opt"],
         ["to", "u32", action === "move" ? "req" : "opt"],
         ["auto", "bool", "opt"],
-        ["owner", S, "opt"],
       ]);
       if (p.chat === "") throw CoreError.invalid(t("core-misc.params.missing", { field: "chat" }));
       if (needsTab && p.tab === "") throw CoreError.invalid(t("core-misc.params.missing", { field: "tab" }));
@@ -791,7 +790,6 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         auto: p.auto !== false,
         ...(action === "replace" ? { was: p.was as string } : {}),
         ...(action === "move" ? { to: p.to as number } : {}),
-        ...(typeof p.owner === "string" && p.owner !== "" ? { owner: p.owner } : {}),
       };
     }
     case "chat.dismissMoveFailed": {

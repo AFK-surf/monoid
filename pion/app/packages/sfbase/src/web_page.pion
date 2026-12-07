@@ -750,8 +750,14 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
     }
   }
   for id in mine {
-    web_revoked_ids.set(id, true)
     web_forget(id)
+  }
+  // (its side tabs, of every chat, shown or not: gone, nothing of them kept)
+  let prefix = who + "\u{1}"
+  for k in web_side_held.keys() {
+    if k.starts_with(prefix) {
+      web_side_put(k, [], "")
+    }
   }
   ui::browser_drop_partition(web_partition(who))
   web_sessions_changed()
@@ -977,7 +983,9 @@ pub fn web_pages_reset() -> Unit {
   web_last_urls.clear()
   web_chats.clear()
   web_owners.clear()
-  web_revoked_ids.clear()
+  for k in web_side_held.keys() {
+    web_side_put(k, [], "")
+  }
   web_drawn_in.clear()
   web_tab_windows.clear()
   web_session_count.v = 0
@@ -1008,11 +1016,6 @@ let web_drawn : collections::OrderedMap[String, Int] = collections::ordered_map_
 ///|
 /// The windows each page is drawn in now, by id, the last drawn last (web_session_drawn).
 let web_drawn_in : collections::OrderedMap[String, Array[Int]] = collections::ordered_map_new()
-
-///|
-/// The pages of sign-ins that ended, by id: a side tab of one never opened again, the same account signed in again
-/// too (a link tapped anew opens a page of its own).
-let web_revoked_ids : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 ///|
 /// The pages held, by id, the one drawn or opened last at the end.
@@ -1104,9 +1107,6 @@ pub fn web_tab_adopt(at : WebPageAt) -> Unit {
 /// now, of that account's sign-in now; None for an address the app's browser does not open, an account not known, or an
 /// id another page has.
 pub fn web_tab_at(id : String, url : String, owner : String) -> Option[WebPageAt] {
-  if web_revoked_ids.contains(id) {
-    return Option::None
-  }
   match web_tab_ats.get(id) {
     Some(a) => if a.url == url && a.owner == owner { Some(a) } else { Option::None }
     Option::None => {
@@ -1459,4 +1459,67 @@ pub fn web_tab_window_at(url : String, owner : String, chat : String) -> Option[
     }
   }
   Option::None
+}
+
+// A chat's side tabs of the open web are held here alone, in memory, by the account they were opened for and the chat
+// (web_side_key): never kept in the device's prefs with the chat's other tabs (the core's chat.tabs), so an address
+// opened by one account is never written down, nor shown to another account on this device, and nothing of them
+// outlives the run or the account's sign-in (web_sessions_owner_left lets them go, every chat's).
+
+///|
+/// Each chat's side tabs of the open web (web_tab_key's), in their order, and the one of them in front over its other
+/// tabs ("" none: the core's), by web_side_key: a signal each, followed by that chat's alone.
+// kept across runs: put back by web_pages_reset
+let web_side_held : collections::OrderedMap[String, (signals::Signal[Array[String]], signals::Signal[String])] = collections::ordered_map_new()
+
+///|
+fn web_side_of(key : String) -> (signals::Signal[Array[String]], signals::Signal[String]) {
+  match web_side_held.get(key) {
+    Some(s) => s
+    Option::None => {
+      let s = (signals::signal([], same=fn(a, b) { a == b }), signals::signal("", same=fn(a, b) { a == b }))
+      web_side_held.set(key, s)
+      s
+    }
+  }
+}
+
+///|
+/// Side tabs of the open web held by `key` (web_side_key's), in their order, followed; none for "".
+pub fn web_side_tabs(key : String) -> Array[String] {
+  if key == "" {
+    return []
+  }
+  web_side_of(key).0.get()
+}
+
+///|
+/// The side tab of the open web held by `key` in front ("" none), followed.
+pub fn web_side_front(key : String) -> String {
+  if key == "" {
+    return ""
+  }
+  web_side_of(key).1.get()
+}
+
+///|
+/// The side tabs of the open web held by `key` put as `tabs`, in front `front` ("" none); "" holds none.
+pub fn web_side_put(key : String, tabs : Array[String], front : String) -> Unit {
+  guard key != "" else { return }
+  let (t, f) = web_side_of(key)
+  signals::start_batch()
+  t.set(tabs)
+  f.set(if tabs.contains(front) { front } else { "" })
+  signals::end_batch()
+}
+
+///|
+/// What a chat's side tabs of the open web are held by: account `owner` and the chat's key (`<station>:<session>`);
+/// "" where the account is not known (none held, none shown).
+pub fn web_side_key(owner : String, chat : String) -> String {
+  if owner == "" {
+    ""
+  } else {
+    owner + "\u{1}" + chat
+  }
 }
