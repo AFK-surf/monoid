@@ -211,6 +211,8 @@ export interface DirectoryHost {
   removeWorkspace(id: string): void;
   standard(sub: string): boolean;
   memberCap(workspace: string): number;
+  stationCap(workspace: string): number;
+  rigCap(workspace: string): number;
   seats(workspace: string, invited?: boolean): number;
   addEmails(by: string, workspace: string, role: Role, wanted: string[]): { joined: string[]; added: string[]; already: string[]; view: ChangedView | null };
   toMail(by: string, workspace: string, joined: string[], added: string[], already: string[], reportsSent: boolean): AddedMail;

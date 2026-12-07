@@ -493,7 +493,8 @@ fn launch_workspace_skills(data : String, row : Map[String, base_codec::Json], h
 }
 
 // A session continued from a terminal keeps its original prompt until its context is cleared (actor.ts).
-fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String) -> Result[String, String] {
+// When `for_continued` is true, builds the full station instructions wrapped in `continued_here(...)` on its first turn.
+fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String, for_continued~ : Bool = false) -> Result[String, String] {
   let key = text_column(row, "key")
   let channel = if key.starts_with("channel:") {
     db.first("SELECT outbound_mode, system_instructions FROM cloud_channel_sessions WHERE chat_key=? LIMIT 1", [base_codec::json_str(key)]).unwrap_or(None)
@@ -501,7 +502,7 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
   let extra = match channel { Some(r) => text_column(r, "system_instructions").trim(); None => "" }
   let isolated = match channel { Some(r) => text_column(r, "outbound_mode") == "mcp_only"; None => false }
   let project = optional(text_column(row, "cwd"))
-  if !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
+  if !for_continued && !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
   let own_name = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
     Ok(b) => match base_codec::json_parse(b.to_string()) {
       Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }

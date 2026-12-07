@@ -59,6 +59,7 @@ test "parity(background-work-read): startup recovery dispatches kick:waiting, wa
       called.push("kick:" + key)
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(res.is_ok(), "deliver_pending_with should succeed")
   called.sort()
