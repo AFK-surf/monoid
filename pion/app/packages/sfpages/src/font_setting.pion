@@ -189,7 +189,7 @@ fn font_typo_custom_count(typo : Option[codec::Json]) -> Int {
 }
 
 ///|
-/// Number of customized visible controls inside the collapsible "阅读与排版" drawer (5 controls: codeScale,
+/// Number of customized visible controls under 更多排版 (5 controls: codeScale,
 /// global CJK scale, global CJK weight, cjkAutoSpace, codeLigatures; excludes outer textSize/lineHeight).
 fn font_advanced_custom_count(typo : Option[codec::Json]) -> Int {
   let mut n = 0
@@ -229,6 +229,7 @@ struct FontPageCtx {
   text_size_drag : signals::Signal[Option[Double]]
   code_scale_drag : signals::Signal[Option[Double]]
   fonts_undo_snap : signals::Signal[Option[(Option[codec::Json], Option[codec::Json])]]
+  wide : () -> Bool
 }
 
 ///|
@@ -248,7 +249,7 @@ fn FontPageCtx::faces_view(self : FontPageCtx) -> Option[codec::Json] {
 
 ///|
 fn FontPageCtx::typo(self : FontPageCtx) -> Option[codec::Json] {
-  settings::field(self.prefs(), "typography")
+  settings::typography(self.prefs())
 }
 
 ///|
@@ -336,15 +337,6 @@ fn FontPageCtx::slot_button_label(self : FontPageCtx, place : String, is_cjk : B
 }
 
 ///|
-fn FontPageCtx::own_of(self : FontPageCtx, p : String) -> Int {
-  if p == "code" {
-    (self.core.own_code_face)()
-  } else {
-    0
-  }
-}
-
-///|
 fn FontPageCtx::as_chosen(self : FontPageCtx, p : String) -> Int {
   let id = self.chosen_of(p)
   if id == "" || (self.core.face_here)(id) {
@@ -375,17 +367,9 @@ fn FontPageCtx::cjk_host_face(self : FontPageCtx, id : String) -> Int {
 }
 
 ///|
-/// Host face representing the real default for `role` during hover preview (bypasses any custom `face_ui` like Menlo).
+/// The host face 默认 for `role` is in: the app's own, whatever is chosen now (0, the face chosen, never stands for it).
 fn FontPageCtx::default_preview_face(self : FontPageCtx, role : String) -> Int {
-  match role {
-    "code" => (self.core.own_code_face)()
-    "ui" =>
-    match self.shown_in("inter") {
-      0 => hostapi::face_sys_default
-      f => f
-    }
-    _ => hostapi::face_sys_default
-  }
+  if role == "code" { (self.core.own_code_face)() } else { (self.core.own_ui_face)() }
 }
 
 ///|
@@ -605,7 +589,8 @@ fn sanitize_typography_snapshot(typo : Option[codec::Json]) -> Option[codec::Jso
 ///|
 fn FontPageCtx::reset_all(self : FontPageCtx) -> Unit {
   let p = signals::untracked(fn() { self.prefs() })
-  self.fonts_undo_snap.set(Some((settings::field(p, "fonts"), sanitize_typography_snapshot(settings::field(p, "typography")))))
+  self.fonts_undo_snap.set(Some((settings::field(p, "fonts"), sanitize_typography_snapshot(settings::typography(p)))))
+  settings::typography_let_go()
   (self.core.call)(
     "prefs.set",
     codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("fonts", codec::Json::Object(preset_patch(font_presets[0]))), ("typography", codec::Json::Null)]; collections::ordered_map_from_array(pairs) })),
@@ -627,6 +612,7 @@ fn FontPageCtx::undo_reset(self : FontPageCtx) -> Unit {
         Some(t) => t
         None => codec::Json::Null
       })
+      settings::typography_let_go()
       (self.core.call)("prefs.set", codec::Json::Object(patch), sfbase::answer_unread)
     }
     Option::None => ()
@@ -678,7 +664,8 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
   let slot = if is_cjk { font_cjk_slot_of(place) } else { place }
   let sample_key = font_slot_sample_key(place, is_cjk)
   let chosen = fn() { ctx.chosen_of(slot) }
-  let own = fn() { ctx.own_of(place) }
+  // (默认 in the app's own face and a face not here yet in it too; only 跟随界面 in 0, the interface's as chosen now)
+  let own = fn() { if is_cjk { hostapi::face_sys_default } else { ctx.default_preview_face(place) } }
   let picked_local = fn() {
     let c = chosen()
     if c.starts_with(local_prefix) { utf16::substr(c, start=utf16::len(local_prefix), end=utf16::len(c)) } else { "" }
@@ -758,13 +745,13 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
                 sf::t("web-pages.appearance.fonts.cjkFollowUi", args=[("name", ctx.name_of_id(ctx.chosen_of("uiCjk")))])
               }
               face_panel_row_node(rows, ctx, "", fn() { sf::t("web-pages.appearance.fonts.followUi") }, fn() { 0 }, fn() { chosen() == "" }, fn() { ("", false) }, fn() { pick_curated("") }, note_text=follow_note)
-              face_panel_row_node(rows, ctx, "none", fn() { sf::t("web-pages.appearance.fonts.cjkNone") }, fn() { 0 }, fn() { chosen() == "none" }, fn() { ("", false) }, fn() { pick_curated("none") }, tried_key="\u{2}", sample_key=sample_key)
+              face_panel_row_node(rows, ctx, "none", fn() { sf::t("web-pages.appearance.fonts.cjkNone") }, own, fn() { chosen() == "none" }, fn() { ("", false) }, fn() { pick_curated("none") }, tried_key="\u{2}", sample_key=sample_key)
             } else {
-              face_panel_row_node(rows, ctx, "", fn() { sf::t("web-pages.appearance.fonts.default") }, fn() { 0 }, fn() { chosen() == "" }, fn() { ("", false) }, fn() { pick_curated("") }, sample_key=sample_key)
+              face_panel_row_node(rows, ctx, "", fn() { sf::t("web-pages.appearance.fonts.default") }, own, fn() { chosen() == "" }, fn() { ("", false) }, fn() { pick_curated("") }, sample_key=sample_key)
             }
           } else {
             let none = if place == "text" { "web-pages.appearance.fonts.followUi" } else { "web-pages.appearance.fonts.default" }
-            face_panel_row_node(rows, ctx, "", fn() { sf::t(none) }, own, fn() { chosen() == "" }, fn() { ("", false) }, fn() { pick_curated("") }, sample_key=sample_key)
+            face_panel_row_node(rows, ctx, "", fn() { sf::t(none) }, if place == "text" { fn() { 0 } } else { own }, fn() { chosen() == "" }, fn() { ("", false) }, fn() { pick_curated("") }, sample_key=sample_key)
           }
         }, loc="src/sfpages/font_setting.pion@stillfail")
       }, loc="src/sfpages/font_setting.pion@stillfail")
@@ -931,7 +918,7 @@ fn face_choice_node(parent : view::View, name : () -> String, face : () -> Int, 
     Some(f) => f
     Option::None => fn() { sf::t(sample_key) }
   }
-  sf::choice_row_node(parent, name, on, press=press, note=sample, compact=true, label_made=fn(line) { face_in_node(line, name, face, face_name_words) }, note_made=fn(n) { face_in_node(n, sample, face, face_sample_words) }, trail=fn(e) {
+  sf::choice_row_node(parent, name, on, press=press, note=sample, compact=true, label_made=fn(line) { face_in_node(line, name, face, fn() { face_name_words }) }, note_made=fn(n) { face_in_node(n, sample, face, fn() { face_sample_words }) }, trail=fn(e) {
     e.show(fn() { status().0 != "" }, fn(room) {
       sf::style_node(room, fn() { face_status_room }, loc="src/sfpages/font_setting.pion@stillfail")
       room.shrink(.Is(0.0), loc="src/sfpages/font_setting.pion@stillfail") |> ignore
@@ -944,7 +931,7 @@ fn face_choice_node(parent : view::View, name : () -> String, face : () -> Int, 
 }
 
 ///|
-fn face_in_node(parent : view::View, words : () -> String, face : () -> Int, style : ui::TextStyle, person? : () -> Bool, cjk? : () -> Option[view::CjkOverride], size_scale? : () -> Double, line_scale? : () -> Double, mono? : Bool) -> view::View {
+fn face_in_node(parent : view::View, words : () -> String, face : () -> Int, style : () -> ui::TextStyle, person? : () -> Bool, cjk? : () -> Option[view::CjkOverride], size_scale? : () -> Double, line_scale? : () -> Double, mono? : Bool) -> view::View {
   let mono = match mono { Some(v) => v, None => false }
 
   parent.box(fn(w) {
@@ -954,7 +941,7 @@ fn face_in_node(parent : view::View, words : () -> String, face : () -> Int, sty
       [text::span(words(), face=if f == 0 { Option::None } else { Some(f) }, mono=mono)]
     }), loc="src/sfpages/font_setting.pion@stillfail")
     .words_look(.By(fn() {
-      let base = ui::style_words(style)
+      let base = ui::style_words(style())
       let ss = match size_scale {
         Some(f) => f()
         Option::None => 1.0
@@ -969,7 +956,7 @@ fn face_in_node(parent : view::View, words : () -> String, face : () -> Int, sty
         view::WordsLook::{ ..base, size: base.size * ss, line: base.line * ss * ls }
       }
     }), loc="src/sfpages/font_setting.pion@stillfail")
-    .ink(.By(fn() { ui::style_ink(style) }), loc="src/sfpages/font_setting.pion@stillfail")
+    .ink(.By(fn() { ui::style_ink(style()) }), loc="src/sfpages/font_setting.pion@stillfail")
     |> ignore
     if person is Some(_) || cjk is Some(_) {
       w.runs_look(.By(fn() {
