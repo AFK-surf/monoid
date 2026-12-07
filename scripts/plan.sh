@@ -75,9 +75,10 @@ decide() {
   # twice a day (station/package.json's packages) without changing the core. One that does change it ships with the
   # next release, its core made anew because the key changed. pion/app and pion/ui (their packages, their invar pin)
   # and how its APK is made (android-pion.sh, pion/app/scripts, and the pionc it is built with: pion/app/TOOLCHAIN,
-  # bootstrapped by pion/station/scripts/ensure-pionc.sh) are what it is made of too.
+  # bootstrapped by pion/station/scripts/ensure-pionc.sh) are what it is made of too, and the Pion core it carries
+  # beside Hermes (android-pion.sh STILLFAIL_CORE=dual: pion/client-core and the workspaces it is built on).
   android_beta=false
-  if has '^(pion/app/(android|ios|native|assets|tools)/|pion/app/mbui\.json$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)'; then android_beta=true; fi
+  if has '^(pion/app/(android|ios|native|assets|tools)/|pion/app/mbui\.json$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)'; then android_beta=true; fi
   # The beta Mac app: pion/app's in the Electron one's place (scripts/release.sh --beta desktop), released, as the
   # Android one, for a change to what its Mac app is made of (its code, its Mac host, the client's, media's, vendor's)
   # or to how it is built and released, as Windows' below: pion/app and pion/ui, their invar pin and the pionc they are

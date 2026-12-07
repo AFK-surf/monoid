@@ -16,13 +16,16 @@
 #                   core (`client/core-ts` in Hermes: apple_core.mm, linux_core.c, win_core.c, android_core.c). It
 #                   leaves only `core_api.h`'s names (and `mb_core_data_dir` off Apple) undefined, and defines no
 #                   `mb_core_*`, `pion_core_runtime_*` or `sf_shell_*`. The web always uses the page's core.
+#   dual            Android alone: `packages/stillfail_host_dual`, the Pion core's library (as `pion`) with its host
+#                   compiled `-DSTILLFAIL_CORE_DUAL`, for `android-pion.sh` to link beside the Hermes core
+#                   (`client/hermes-host/android_core.c` built `-DSTILLFAIL_CORE_DUAL`): each process runs one of them.
 #
 # Environment overrides:
 #   PIONC              Path to pionc binary (default: pionc on PATH or ~/.pion/bin/pionc)
 #   STILLFAIL_SHELL_DIR Directory containing prebuilt libstillfail_shell.{a,so,lib}
 #   BUILD_MODE         --release (default) or --dev
 #   PIONC_JOBS         pionc --jobs (default: pionc's own)
-#   STILLFAIL_CORE     pion (default) or ts (above)
+#   STILLFAIL_CORE     pion (default), ts or dual (Android alone) (above)
 #   STILLFAIL_STATICLIB 1: macOS and Linux build the Pion core's app as a static library too (link-stillfail.sh)
 #   PION_WASM_OPT      web: the wasm-opt pionc runs on the release wasm (else `wasm-opt`/`moon-wasm-opt` on PATH or
 #                      ~/.moon/bin). A release web build without one fails: unoptimized it is ~6 MB larger raw.
@@ -68,8 +71,13 @@ STILLFAIL_CORE="${STILLFAIL_CORE:-pion}"
 case "$STILLFAIL_CORE" in
   pion) HOST_PKG="$APP_DIR/packages/stillfail_host"; LIB_TAG=""; CORE_LINK="" ;;
   ts)   HOST_PKG="$APP_DIR/packages/stillfail_host_ts"; LIB_TAG="_ui_ts"; CORE_LINK="the app's core_api.h core (STILLFAIL_CORE=ts)" ;;
-  *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion or ts, not $STILLFAIL_CORE" >&2; exit 2 ;;
+  dual) HOST_PKG="$APP_DIR/packages/stillfail_host_dual"; LIB_TAG="_ui_dual"; CORE_LINK="libstillfail_shell.so and the Hermes core (STILLFAIL_CORE=dual)" ;;
+  *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion, ts or dual, not $STILLFAIL_CORE" >&2; exit 2 ;;
 esac
+[ "$STILLFAIL_CORE" != dual ] || [ "$PLATFORM" = android ] || {
+  echo "build-stillfail.sh: STILLFAIL_CORE=dual is Android's alone, not $PLATFORM's" >&2
+  exit 2
+}
 
 # STILLFAIL_CORE=ts on macOS and Linux: the UI's static library, for the app to link with its own core; and with
 # STILLFAIL_STATICLIB=1 (link-stillfail.sh's) the Pion core's app as one (STILLFAIL_CORE=pion), which the platform's

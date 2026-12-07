@@ -212,6 +212,14 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
             "$RUNNER_TEMP/stillfail_host_android_test"
+            # the same over Android's dual-core build (STILLFAIL_CORE=dual), and the choice of core it keeps
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_CORE_DUAL -Ipion/app/native \
+              -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+              pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_dual_test"
+            "$RUNNER_TEMP/stillfail_host_android_dual_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native \
+              pion/app/native/core_mode_switch_test.c -lpthread -o "$RUNNER_TEMP/core_mode_switch_test"
+            "$RUNNER_TEMP/core_mode_switch_test"
             # the Pion core's place on Windows, win_core.c's for every variant (pure logic)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
             "$RUNNER_TEMP/stillfail_host_win_dir_test"
@@ -1994,7 +2002,7 @@ jobs:
           # The two independent Android gates run in parallel in the background beside the Linux builds:
           # (1) Native arm64 staticlib + JNI link gate (`scripts/check-native-host.sh android`), and
           # (2) Android Java + manifest + resource + apk.lock compile gate (`scripts/check-android-java.py`,
-          #     staging via `ANDROID_PION_STAGE_ONLY=1 android-pion.sh` for both ts and pion on variant=beta).
+          #     staging via `ANDROID_PION_STAGE_ONLY=1 android-pion.sh` for ts, pion and dual on variant=beta).
           # Check out pion.lock's git dependencies before launching either gate so neither writes
           # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
           T_A0="$(date +%s)"

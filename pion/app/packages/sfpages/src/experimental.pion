@@ -7,7 +7,8 @@ import "signals"
 import "view"
 
 // 实验性功能 (ExperimentalPage): per-device switches for features still being completed or explored, plus
-// workspace-scoped experimental features (such as Antigravity file input, configured per workspace via a dialog).
+// workspace-scoped experimental features (such as Antigravity file input, configured per workspace via a dialog), and,
+// first, which core an app carrying both runs (纯 Pion 核心: `sfbase::core_mode_host`, Android's), from its next start.
 
 ///|
 // moved to 00_init_order.pion: AGY_FILE_INPUT_KEY
@@ -47,7 +48,13 @@ fn agy_file_input_summary(core : settings::Core) -> String {
 ///|
 pub fn experimental_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let keys = fn() {
-    let out = collections::arr_map(settings::experimental_items(core), fn(e) { e.0 })
+    let out : Array[String] = []
+    if sfbase::core_mode_status() is Some(_) {
+      out.push(CORE_MODE_KEY)
+    }
+    for e in settings::experimental_items(core) {
+      out.push(e.0)
+    }
     out.push(AGY_FILE_INPUT_KEY)
     out
   }
@@ -57,7 +64,9 @@ pub fn experimental_node(v : view::View, core : settings::Core, on_back~ : () ->
 
 ///|
 fn experimental_item(v : view::View, core : settings::Core, id : String) -> Unit {
-  if id == AGY_FILE_INPUT_KEY {
+  if id == CORE_MODE_KEY {
+    core_mode_item(v)
+  } else if id == AGY_FILE_INPUT_KEY {
     v.box(fn(at) {
       sf::setting_link_node(at, fn() { sf::t("web-pages.agyFileInput.title") }, fn() { agy_file_input_summary(core) }, fn() {
         let (x, y, w, h) = at.placed_window_now()
@@ -125,4 +134,43 @@ fn agy_file_input_panel(core : settings::Core, from : sf::Anchor) -> Unit {
     }, loc="src/sfpages/experimental.mbt:121:7-178:9@stillfail")
     |> ignore
   })
+}
+
+///|
+/// The key of 纯 Pion 核心's row among the page's.
+// moved to 00_init_order.pion: CORE_MODE_KEY
+
+///|
+/// 纯 Pion 核心: the switch as the host keeps it (on: the next start runs the Pion core), and under it what this
+/// process runs and when a change takes, or that this build fell back to the classic core as it started.
+fn core_mode_item(v : view::View) -> Unit {
+  let bits = fn() {
+    match sfbase::core_mode_status() {
+      Some(b) => b
+      Option::None => 0
+    }
+  }
+  sf::setting_switch_node(v, fn() { sf::t("web-pages.coreMode.title") }, fn() { sfbase::core_mode_on(bits()) }, fn(on) {
+    if !sfbase::core_mode_turn(on) {
+      sfbase::toast_later(sf::t("web-pages.coreMode.saveFailed"))
+    }
+  }, note=fn() { core_mode_note(bits()) }, loc="src/sfpages/experimental.pion:core_mode_item@stillfail")
+}
+
+///|
+/// What 纯 Pion 核心's row says under its title, by the host's bits.
+pub fn core_mode_note(bits : Int) -> String {
+  let on = sfbase::core_mode_on(bits)
+  let active = sfbase::core_mode_active_pion(bits)
+  if sfbase::core_mode_fell_back(bits) && !on {
+    sf::t("web-pages.coreMode.fellBack")
+  } else if on != active {
+    sf::t("web-pages.coreMode.saved")
+  } else {
+    sf::t("web-pages.coreMode.note", args=[("engine", if active {
+      sf::t("web-pages.coreMode.enginePion")
+    } else {
+      sf::t("web-pages.coreMode.engineTs")
+    })])
+  }
 }

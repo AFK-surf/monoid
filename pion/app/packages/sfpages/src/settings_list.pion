@@ -238,8 +238,14 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   device.push(settings_row(.Network, "network", "refresh", sf::t("web-pages.settings.nav.network"), words=settings_words_network))
   device.push(settings_row(.KeptFiles, "files", "disk", sf::t("android-settings.files.title"), value=kept, words=settings_words_files))
   let exp = settings::experimental_items_from(prefs)
-  if !exp.is_empty() {
-    let exp_on = collections::arr_filter(exp, fn(i) { i.1 }).length()
+  // (纯 Pion 核心 is one of them where the app carries both cores: the page is there even with no other)
+  let core_mode = sfbase::core_mode_status()
+  if !exp.is_empty() || core_mode is Some(_) {
+    let core_on = match core_mode {
+      Some(bits) if sfbase::core_mode_on(bits) => 1
+      _ => 0
+    }
+    let exp_on = collections::arr_filter(exp, fn(i) { i.1 }).length() + core_on
     device.push(settings_row(.Experimental, "experimental", "sparks", sf::t("web-pages.experimental.title"), value=if exp_on > 0 {
       sf::t("web-pages.experimental.enabledCount", args=[("n", exp_on.to_string())])
     } else {

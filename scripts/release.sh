@@ -40,9 +40,17 @@ set -eu
 # The feeds installed apps update from carry the Hermes core's apps alone (pion/app's STILLFAIL_CORE=ts): an
 # environment that asks for the Pion core's (pion/app/scripts' STILLFAIL_CORE=pion, made apart and put on no feed) is
 # refused before anything is built, signed or put, whatever is asked of this script.
+# Android's APK carries both cores (pion/app/scripts/beta.sh build: android-pion.sh's STILLFAIL_CORE=dual, under ts as
+# here), so STILLFAIL_CORE=dual is taken where Android alone is asked.
 case "${STILLFAIL_CORE:-ts}" in
   ts) ;;
-  *) echo "release.sh: the release feeds ship STILLFAIL_CORE=ts alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
+  dual)
+    for asked in "$@"; do
+      case $asked in --beta | android) ;; *) echo "release.sh: STILLFAIL_CORE=dual is Android's alone, not $asked's" >&2; exit 1 ;; esac
+    done
+    case " $* " in *" android "*) ;; *) echo "release.sh: STILLFAIL_CORE=dual is Android's alone: name android" >&2; exit 1 ;; esac
+    ;;
+  *) echo "release.sh: the release feeds ship STILLFAIL_CORE=ts (or Android's dual) alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mktemp -d)
