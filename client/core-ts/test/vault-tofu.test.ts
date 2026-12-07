@@ -926,12 +926,12 @@ test("Full Vaults E2E: B pre-registers -> A setupPreview -> A setup (exactRecipi
     const sent = () => JSON.parse(new TextDecoder().decode(devB.host.storage.get(sentKey))) as Record<string, { fp: string; at: number }>;
     const firstSent = sent()["ws/st"]!;
     assert.ok(firstSent.fp.includes(meshB.deviceId()));
-    assert.equal((await devB.core.inner.runner.run(currentPreRegs(devB.core.inner, "s1"))).has("ws/st"), true);
+    assert.equal((await devB.core.inner.runner.run(currentPreRegs(devB.core.inner, "s1")))?.has("ws/st"), true);
     const putBeforeRenewal = putAttempts;
     await devB.core.inner.runner.run(new Vaults(devB.core.inner, "ws", null).preRegSetUp());
     assert.equal(putAttempts, putBeforeRenewal, "a new Vaults instance takes the persisted successful PUT");
     devB.host.store(sentKey, { "ws/st": { fp: firstSent.fp, at: firstSent.at - PREREG_RENEW_SECS } });
-    assert.equal((await devB.core.inner.runner.run(currentPreRegs(devB.core.inner, "s1"))).has("ws/st"), false);
+    assert.equal((await devB.core.inner.runner.run(currentPreRegs(devB.core.inner, "s1")))?.has("ws/st"), false);
     revokedOnce = true;
     await devB.core.inner.runner.run(new Vaults(devB.core.inner, "ws", null).preRegSetUp());
     assert.equal(putAttempts, putBeforeRenewal + 1);
@@ -972,7 +972,7 @@ test("Full Vaults E2E: B pre-registers -> A setupPreview -> A setup (exactRecipi
         lock: null,
       }));
       await cold.host.time.pass(200);
-      assert.equal((await coldCore.inner.runner.run(currentPreRegs(coldCore.inner, "s1"))).has("ws/st"), true);
+      assert.equal((await coldCore.inner.runner.run(currentPreRegs(coldCore.inner, "s1")))?.has("ws/st"), true);
       assert.equal(workspaceLockReads, 0, "unlocked Hub workspace with Cloud lock:null must trigger 0 GET /lock calls");
       assert.equal(personReads, 0, "initial account and Hub stream refreshes skip a station with a current registration");
       assert.equal(coldCore.inner.meshNow(), null, "cold refresh leaves the endpoint uninitialized");

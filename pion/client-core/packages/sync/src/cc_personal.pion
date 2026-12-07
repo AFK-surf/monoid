@@ -90,6 +90,14 @@ struct PersonalState {
   /// Whether the cloud was asked this run whether the person has a lock, for a read the Hub's stations left
   /// unasked (`#cloudHintsChecked`): a hint alone, once.
   mut cloud_hinted : Bool
+  /// The cloud said the person keeps a lock, nothing pinned here and no read of all their stations answered since
+  /// (`#cloudHinted`, `personal_lock_known` `unverified`): never a lock, only what a decision reads them for.
+  mut cloud_unverified : Bool
+  /// The read of all the person's stations `personal_verify_hint_k` runs (`#verifying`): those asked meanwhile wait.
+  mut verifying : Bool
+  verify_waiters : Array[() -> Unit]
+  /// The `person` events read this run (`personTolds`), by what each said and the head pinned as it came.
+  person_told : Map[String, Bool]
   /// The failed rows of what this device signed (`#pending`, `pendingAs`: `#letBe`'s), kept as the TypeScript core keeps
   /// them.
   pending : Array[base_codec::Json]
@@ -149,6 +157,10 @@ fn PersonalState::new() -> PersonalState {
     tries: Map::new(),
     again: Map::new(),
     cloud_hinted: false,
+    cloud_unverified: false,
+    verifying: false,
+    verify_waiters: [],
+    person_told: Map::new(),
     pending: [],
     pins: 0,
     blocked: None,

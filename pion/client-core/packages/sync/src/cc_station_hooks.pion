@@ -159,6 +159,9 @@ fn ClientCore::wire_station_hooks(
       self.station_stream_opened(station)
     },
     fn(lock_payload : base_codec::Json) -> Unit {
+      if self.lock_event_settled(target_ws, lock_payload) {
+        return
+      }
       self.lock_event_told(target_ws, station, lock_payload)
       let _ = self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
     },
@@ -173,6 +176,10 @@ fn ClientCore::wire_station_hooks(
     })
   })
   events.set_lock_apply_hook(fn(lock_payload : base_codec::Json) -> Result[Unit, String] {
+    // (the head of a lock held that was turned off, told again: nothing moved, `views/lock.ts` `event` `lock`)
+    if self.lock_event_settled(target_ws, lock_payload) {
+      return Ok(())
+    }
     self.lock_event_told(target_ws, station, lock_payload)
     self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
   })

@@ -180,6 +180,7 @@ test "lock-events parity: workspace lock pin/extend/reset, moved force_word chan
       let dj = match base_codec::json_parse(ev.1) { Ok(v) => v; Err(e) => panic(e) }
       debug_assert(le_str_field(dj, "genesis") == Some(pgen), "person genesis")
       debug_assert(le_int_field(dj, "length") == Some(2), "person length == 2")
+      debug_assert(le_str_field(dj, "head") == Some(station_cloud::hash_of_entry(pg1)), "person head == hash of its last entry")
     }
   }
   debug_assert(saw_lock && saw_person, "moved open emits both lock (force_word) and person events")

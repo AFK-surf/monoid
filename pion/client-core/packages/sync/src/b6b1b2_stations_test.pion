@@ -552,7 +552,7 @@ test "b6b1b2 lock-stations: a handed-over stream rereads the person event from b
   (next.on_chunk)(": connected\n\n".to_bytes())
   let _ = rt.run_ready()
   b6b1b2_cloud_must(station.person_reads() == before, "the handover itself must not reread the personal lock")
-  (next.on_chunk)("id: abcdef.2\nevent: person\ndata: {}\n\n".to_bytes())
+  (next.on_chunk)("id: abcdef.2\nevent: person\ndata: {\"genesis\":\"g\",\"length\":1,\"head\":\"h2\"}\n\n".to_bytes())
   let _ = rt.run_ready()
   b6b1b2_cloud_must(station.person_reads() == before + 1, "a read before the handover cannot cover the new stream's replay")
   core.events.set_wants_host(rt, false)
@@ -562,10 +562,10 @@ test "b6b1b2 lock-stations: a handed-over stream rereads the person event from b
   (latest.on_chunk)(": connected\n\n".to_bytes())
   let _ = rt.run_ready()
   station.hold_person = true
-  (latest.on_chunk)("id: abcdef.3\nevent: person\ndata: {}\n\n".to_bytes())
+  (latest.on_chunk)("id: abcdef.3\nevent: person\ndata: {\"genesis\":\"g\",\"length\":1,\"head\":\"h3\"}\n\n".to_bytes())
   let _ = rt.run_ready()
   b6b1b2_cloud_must(station.held_person.length() == 1, "the new stream must have its own read out")
-  (latest.on_chunk)("id: abcdef.4\nevent: person\ndata: {}\n\n".to_bytes())
+  (latest.on_chunk)("id: abcdef.4\nevent: person\ndata: {\"genesis\":\"g\",\"length\":1,\"head\":\"h4\"}\n\n".to_bytes())
   let _ = rt.run_ready()
   b6b1b2_cloud_must(station.held_person.length() == 1, "the replay must wait while the current read is out")
   station.hold_person = false
