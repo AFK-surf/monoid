@@ -98,10 +98,18 @@ fn active_progress(db : sql_db::Db, key : String, home : String, now : Int64, re
   silent_progress_eval(db,key,home,now,reminded_at,true)
 }
 
+// Whether a live step payload may open or close a tool call, read without parsing it: every streamed text delta of
+// every session passes here, and only tool starts and step ends move `active_progress_live`.
+fn active_progress_step_hint(payload : String) -> Bool {
+  payload.contains("\"end\"") || (payload.contains("\"start\"") && payload.contains("\"tool\""))
+}
+
 // Tracks open tool calls for an active turn and steers a progress reminder once all open tool calls finish
-// when the starter enabled `duringTurn` and the silence interval has elapsed.
-fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home : String, payload : String, now_wall : Int64) -> Unit {
+// when the starter enabled `duringTurn` and the silence interval has elapsed. `home` reads the station's home
+// workspace from disk, so it is asked only once every cheaper guard has passed.
+fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home : () -> String, payload : String, now_wall : Int64) -> Unit {
   let run = match owner.active.get(key) { Some(r) => r; None => return }
+  if !active_progress_step_hint(payload) { return }
   let parsed = match base_codec::json_parse(payload) { Ok(j) => j; Err(_) => return }
   let ev = prop(parsed,"event")
   let kind = field(ev,"kind")
@@ -127,15 +135,20 @@ fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home :
   }
   ap.open_tools = kept
   if !closed || ap.open_tools.length() != 0 { return }
-  if !run.steerable || run.unread || run.pending.is_some() || owner.rooms.held(key) || owner.waiting.contains(key) || owner.stopping.contains(key) { return }
+  if !run.steerable || run.unread || run.pending.is_some() || owner.rooms.held(key) || owner.waiting.contains(key) || owner.stopping.contains(key) || owner.archived.contains(key) { return }
   if ap.checked_at > 0L && now_wall - ap.checked_at < ACTIVE_PROGRESS_CHECK_GAP_MS { return }
-  // Do not nudge a turn that has already declared its end state (e.g. waiting/all_done/need_human).
+  ap.checked_at = now_wall
+  // Do not nudge an archived session (sessions_actors `archived_k`) or a turn that has already declared its end
+  // state (waiting/all_done/need_human).
+  match db.first("SELECT archived_at FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r,"archived_at") { Null => (); _ => return }
+    _ => return
+  }
   match db.first("SELECT declared FROM turns WHERE id=?1",[base_codec::json_str(run.turn)]) {
     Ok(Some(r)) => if text_column(r,"declared") != "" { return }
     _ => ()
   }
-  ap.checked_at = now_wall
-  match active_progress(db,key,home,now_wall,owner.progress_reminded.get(key).unwrap_or(0L)) {
+  match active_progress(db,key,home(),now_wall,owner.progress_reminded.get(key).unwrap_or(0L)) {
     Some(words) => if run.input.send(user_line(words)) { owner.progress_reminded.set(key,now_wall) }
     None => ()
   }

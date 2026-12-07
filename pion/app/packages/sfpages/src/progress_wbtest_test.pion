@@ -27,23 +27,39 @@ test "progress reports: reminding while working is one switch, off at first, tur
     t.draw()
     let title = sf::t("web-pages.progress.duringTurn")
     // (its words carried into the app: a key shown as is means the word tables were not made again)
-    if title == "web-pages.progress.duringTurn" || sf::t("web-pages.progress.duringTurnNote") == "web-pages.progress.duringTurnNote" { panic("words not carried: " + at) }
+    for key in ["web-pages.progress.duringTurn", "web-pages.progress.duringTurnNote", "web-pages.progress.when", "web-pages.progress.intervalNote", "web-pages.progress.intervalNoteWorking", "web-pages.progress.requireNote", "web-pages.progress.requireNoteWorking"] {
+      if sf::t(key) == key { panic("words not carried: " + key + " " + at) }
+    }
+    // (the notes as they are with it off: a waiting agent's alone; with it on: a working one's as well)
+    let waiting_only = fn(when : String) {
+      if !(t.find(sf::t("web-pages.progress.intervalNote")) is Some(_)) || !(t.find(sf::t("web-pages.progress.intervalNoteWorking")) is Option::None) { panic("interval note while waiting only, " + when + ": " + at) }
+      if !(t.find(sf::t("web-pages.progress.requireNote")) is Some(_)) || !(t.find(sf::t("web-pages.progress.requireNoteWorking")) is Option::None) { panic("require note while waiting only, " + when + ": " + at) }
+    }
+    let working_too = fn(when : String) {
+      if !(t.find(sf::t("web-pages.progress.intervalNoteWorking")) is Some(_)) || !(t.find(sf::t("web-pages.progress.intervalNote")) is Option::None) { panic("interval note while working too, " + when + ": " + at) }
+      if !(t.find(sf::t("web-pages.progress.requireNoteWorking")) is Some(_)) || !(t.find(sf::t("web-pages.progress.requireNote")) is Option::None) { panic("require note while working too, " + when + ": " + at) }
+    }
+    if !(t.find(sf::t("web-pages.progress.when")) is Some(_)) { panic("its section's title: " + at) }
     let state = fn() { t.get(.Switch, label=title).check }
     if !(state() is Some(view::Check::Off)) { panic("off at first: " + at) }
     if !(t.find(sf::t("web-pages.progress.duringTurnNote")) is Some(_)) { panic("its note under it: " + at) }
+    waiting_only("at first")
     // (turned on: on as it is tapped, before the core answers, and still on once it has)
     t.click(.Switch, label=title)
     if !(state() is Some(view::Check::On)) { panic("on at once: " + at) }
+    t.draw()
+    working_too("on at once")
     t.run_for(ui::move_most_ms)
     if !(state() is Some(view::Check::On)) { panic("on as the core says: " + at) }
-    // (the interval's and the strength's notes say the same with it on)
-    if !(t.find(sf::t("web-pages.progress.intervalNote")) is Some(_)) { panic("interval note: " + at) }
-    if !(t.find(sf::t("web-pages.progress.requireNote")) is Some(_)) { panic("strength note: " + at) }
+    working_too("on as the core says")
     // (and off again)
     t.click(.Switch, label=title)
     if !(state() is Some(view::Check::Off)) { panic("off at once: " + at) }
+    t.draw()
+    waiting_only("off at once")
     t.run_for(ui::move_most_ms)
     if !(state() is Some(view::Check::Off)) { panic("off as the core says: " + at) }
+    waiting_only("off as the core says")
     if !(t.audit() == []) { panic("audit: " + at) }
   }
 }
