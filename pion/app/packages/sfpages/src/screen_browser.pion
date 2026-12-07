@@ -215,8 +215,8 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
     }
   }
   m.box(fn(row) {
-    sf::style_node(row, fn() { browser_tabs_row }, in_row=true, loc="src/sfpages/screen_browser.mbt:209:5-209:64@stillfail")
-    row.grow(.Is(1.0), loc="src/sfpages/screen_browser.mbt:210:5-210:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.mbt:210:5-210:38@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.mbt:210:5-210:63@stillfail") |> ignore
+    sf::style_node(row, fn() { browser_tabs_row }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
+    row.grow(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
     sf::tab_bar_node(row, fn() { sf::t(if browser_shown(s) { "web-pages.screen.tabs" } else { "web-pages.screen.windows" }) }, fn() { collections::arr_map(tabs().0, fn(t) { t.key }) }, fn() {
       let all = tabs().0
       match collections::arr_search_by(all, fn(t) { t.current }) {
@@ -229,7 +229,7 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
         Some(t) => tab_do(s, u, t.press, pg.close)
         Option::None => ()
       }
-    }, fn(key) { collections::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, fn(b, key, shown) { sf::tab_words_node(b, fn() { collections::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, shown, loc="src/sfpages/screen_browser.mbt:230:27-230:114@stillfail") |> ignore }, close=fn(key) {
+    }, fn(key) { collections::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, fn(b, key, shown) { sf::tab_words_node(b, fn() { collections::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, shown, loc="src/sfpages/screen_browser.pion@stillfail") |> ignore }, close=fn(key) {
       match signals::untracked(fn() { tab_of(key) }) {
         Option::Some(at) if (match at.close { Some(a) => true, _ => false }) => match at.close { Some(a) => tab_do(s, u, a, pg.close), _ => panic("unreachable") }
         _ => ()
@@ -241,13 +241,13 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
           tab_do(s, u, .Add, pg.close)
         }, side=sf::side_tab_side)
         |> ignore
-      }, loc="src/sfpages/screen_browser.mbt:240:9-246:11@stillfail")
+      }, loc="src/sfpages/screen_browser.pion@stillfail")
       |> ignore
-    }, at_once=true, tips=pg.tips, tip=fn(_) { true }, loc="src/sfpages/screen_browser.mbt:211:5-252:6@stillfail")
-    .grow(.Is(1.0), loc="src/sfpages/screen_browser.mbt:211:5-253:19@stillfail")
-    .min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.mbt:211:5-254:30@stillfail")
+    }, at_once=true, tips=pg.tips, tip=fn(_) { true }, loc="src/sfpages/screen_browser.pion@stillfail")
+    .grow(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_browser.mbt:208:3-256:5@stillfail")
+  }, loc="src/sfpages/screen_browser.pion@stillfail")
   |> ignore
 }
 
@@ -264,16 +264,16 @@ fn view_narrow(v : view::View, _u : ScreenUi) -> Bool {
 fn browser_bar_node(b : view::View, pg : ScreenPage) -> Unit {
   browser_seen(pg.s)
   b.box(fn(bar) {
-    sf::style_node(bar, fn() { browser_bar_box }, loc="src/sfpages/screen_browser.mbt:273:5-273:50@stillfail")
+    sf::style_node(bar, fn() { browser_bar_box }, loc="src/sfpages/screen_browser.pion@stillfail")
     bar.box(fn(row) {
-      sf::style_node(row, fn() { browser_tools_row }, loc="src/sfpages/screen_browser.mbt:275:7-275:54@stillfail")
+      sf::style_node(row, fn() { browser_tools_row }, loc="src/sfpages/screen_browser.pion@stillfail")
       let narrow = fn() { view_narrow(row, pg.u) }
       // (控制中心 offers → and ⟳ where it is narrow: center_node)
       row.reacts(narrow, fn(n) { pg.u.narrow_bar = n })
       browser_tools_node(row, pg, narrow=narrow)
-    }, loc="src/sfpages/screen_browser.mbt:274:5-280:7@stillfail")
+    }, loc="src/sfpages/screen_browser.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_browser.mbt:272:3-282:5@stillfail")
+  }, loc="src/sfpages/screen_browser.pion@stillfail")
   |> ignore
 }
 
@@ -300,8 +300,8 @@ fn browser_tools_node(row : view::View, pg : ScreenPage, narrow~ : () -> Bool) -
     }
     let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("url", codec::Json::String(go))])
     (s.src.call)("screen.openUrl", codec::Json::Object(p), screen_act(sf::t("web-pages.screen.goUrlWhat")))
-  }, fn() { sf::t("web-pages.screen.addressHint") }, fn() { browser_act(s, "screen.back", sf::t("web-pages.screen.backWhat")) }, fn() { browser_act(s, "screen.forward", sf::t("web-pages.screen.forwardWhat")) }, fn() { browser_act(s, "screen.reload", sf::t("web-pages.screen.reloadWhat")) }, can_back=can_drive, can_forward=can_drive, can_reload=can_drive, editable=can_drive, keys_shown=fn() { !narrow() }, placeholder=fn() { sf::t("web-pages.screen.addressHint") }, tips=pg.tips, framed=true, loc="src/sfpages/screen_browser.mbt:303:13-331:4@stillfail")
-  bar.grow(.Is(1.0), loc="src/sfpages/screen_browser.mbt:332:3-332:20@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.mbt:332:3-332:36@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.mbt:332:3-332:61@stillfail") |> ignore
+  }, fn() { sf::t("web-pages.screen.addressHint") }, fn() { browser_act(s, "screen.back", sf::t("web-pages.screen.backWhat")) }, fn() { browser_act(s, "screen.forward", sf::t("web-pages.screen.forwardWhat")) }, fn() { browser_act(s, "screen.reload", sf::t("web-pages.screen.reloadWhat")) }, can_back=can_drive, can_forward=can_drive, can_reload=can_drive, editable=can_drive, keys_shown=fn() { !narrow() }, placeholder=fn() { sf::t("web-pages.screen.addressHint") }, tips=pg.tips, framed=true, loc="src/sfpages/screen_browser.pion@stillfail")
+  bar.grow(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
   // asked to take the keys (⌘L, a new tab), here as it is made or as it is asked
   bar.reacts(fn() { u.address_asked.get() }, fn(n) {
     if n > u.address_done {
@@ -317,7 +317,7 @@ fn browser_tools_node(row : view::View, pg : ScreenPage, narrow~ : () -> Bool) -
     !view_tabs(s).0.is_empty()
   }
   let bar_holds = fn() { narrow() || sf::soft_keyboard() || pg.in_tab }
-  row.show(at_once=true, fn() { bar_holds() && tabs() }, fn(k) { tabs_button_node(k, pg) }, loc="src/sfpages/screen_browser.mbt:348:3-348:92@stillfail")
+  row.show(at_once=true, fn() { bar_holds() && tabs() }, fn(k) { tabs_button_node(k, pg) }, loc="src/sfpages/screen_browser.pion@stillfail")
   // (where the tabs have no row of their own the address keeps the room: ⟳ is the 控制中心's, a new tab the tabs'
   // panel's first row, ＋ here only where there is no tabs' button to hold it)
   row.show(at_once=true, fn() {
@@ -329,7 +329,7 @@ fn browser_tools_node(row : view::View, pg : ScreenPage, narrow~ : () -> Bool) -
       tab_do(s, pg.u, .Add, pg.close)
     })
     |> ignore
-  }, loc="src/sfpages/screen_browser.mbt:351:3-360:5@stillfail")
+  }, loc="src/sfpages/screen_browser.pion@stillfail")
 }
 
 ///|
@@ -362,23 +362,23 @@ fn tabs_button_node(k : view::View, pg : ScreenPage, side? : Double) -> Unit {
     })
   }
   let b = sf::action_box_node(k, fn() { label() + " \{count()}" }, open, fn(b) {
-    sf::style_node(b, fn() { browser_count_box }, in_row=true, loc="src/sfpages/screen_browser.mbt:393:5-393:63@stillfail")
+    sf::style_node(b, fn() { browser_count_box }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
     // (in a bar of tools, as big as they are: what is pressed side by side is one height; in a pane's own bar, its keys')
     let side = match side {
       Some(d) => Some(d)
       Option::None => if pg.tab_pads is Some(_) { Some(round_bar_side) } else { Option::None }
     }
     if side is Some(d) {
-      b.width(.Is(Some(d)), loc="src/sfpages/screen_browser.mbt:400:7-400:27@stillfail").height(.Is(Some(d)), loc="src/sfpages/screen_browser.mbt:400:7-400:47@stillfail") |> ignore
+      b.width(.Is(Some(d)), loc="src/sfpages/screen_browser.pion@stillfail").height(.Is(Some(d)), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
     }
     sf::hover_ground_node(b)
     b.box(fn(sq) {
-      sf::style_node(sq, fn() { browser_count_square }, in_row=true, loc="src/sfpages/screen_browser.mbt:404:7-404:69@stillfail")
-      sq.shapes(.By(fn() { browser_count_square_shapes(sf::theme().p.text, sf::radii.sm) }), loc="src/sfpages/screen_browser.mbt:405:7-405:92@stillfail") |> ignore
-      sf::mark_words_node(sq, fn() { "\{count()}" }, fn() { browser_count_words }, loc="src/sfpages/screen_browser.mbt:406:7-406:83@stillfail") |> ignore
-    }, loc="src/sfpages/screen_browser.mbt:403:5-407:7@stillfail")
+      sf::style_node(sq, fn() { browser_count_square }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
+      sq.shapes(.By(fn() { browser_count_square_shapes(sf::theme().p.text, sf::radii.sm) }), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
+      sf::mark_words_node(sq, fn() { "\{count()}" }, fn() { browser_count_words }, loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
+    }, loc="src/sfpages/screen_browser.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_browser.mbt:392:11-409:5@stillfail")
+  }, loc="src/sfpages/screen_browser.pion@stillfail")
   sf::tip_node(pg.tips, b, label) |> ignore
   // (asked from elsewhere, a fixture's: opened as it is made)
   screen_asked(b, pg, ["tabs"], fn(_) { open(b) })
@@ -430,8 +430,8 @@ fn tabs_node(v : view::View, s : ScreenSess, u : ScreenUi, done : () -> Unit, cl
       sf::panel_row_node(n, fn() { sf::t("web-pages.screen.newTab") }, fn() {
         done()
         tab_do(s, u, .Add, close)
-      }, icon=fn() { "plus" }, loc="src/sfpages/screen_browser.mbt:458:7-466:8@stillfail")
-    }, loc="src/sfpages/screen_browser.mbt:457:5-467:7@stillfail")
+      }, icon=fn() { "plus" }, loc="src/sfpages/screen_browser.pion@stillfail")
+    }, loc="src/sfpages/screen_browser.pion@stillfail")
     // (the panel's last, where nothing is under the tabs: the last tab's key, else none; one for all of them)
     let last_tab = signals::computed(fn(_) {
       let all = tabs().0
@@ -447,9 +447,9 @@ fn tabs_node(v : view::View, s : ScreenSess, u : ScreenUi, done : () -> Unit, cl
           Some(i) => tab_do(s, u, signals::untracked(tabs).0[i].press, close)
           None => ()
         }
-      }, icon=fn() { if browser_shown(s) { "web" } else if t.get().0 == "screen" { "monitor" } else { "square" } }, note=fn() { if browser_shown(s) { t.get().2 } else { "" } }, end=if t.untracked().3 { "check" } else { "" }, last=fn() { last_tab.get() == t.get().0 }, loc="src/sfpages/screen_browser.mbt:471:7-485:8@stillfail")
-    }, loc="src/sfpages/screen_browser.mbt:470:5-486:7@stillfail")
-  }, loc="src/sfpages/screen_browser.mbt:456:3-487:5@stillfail")
+      }, icon=fn() { if browser_shown(s) { "web" } else if t.get().0 == "screen" { "monitor" } else { "square" } }, note=fn() { if browser_shown(s) { t.get().2 } else { "" } }, end=if t.untracked().3 { "check" } else { "" }, last=fn() { last_tab.get() == t.get().0 }, loc="src/sfpages/screen_browser.pion@stillfail")
+    }, loc="src/sfpages/screen_browser.pion@stillfail")
+  }, loc="src/sfpages/screen_browser.pion@stillfail")
   // (the page's address copied, or sent to the chat open; a closable tab closed)
   v.show(at_once=true, fn() { s.said.get() |> ignore; address_shown(s) != "" || current_closable() }, fn(f) {
     sf::panel_group_node(f, fn() { "" }, fn(g) {
@@ -461,23 +461,23 @@ fn tabs_node(v : view::View, s : ScreenSess, u : ScreenUi, done : () -> Unit, cl
             sfbase::toast_later(sf::t("web-pages.remote.urlCopied"))
           }
           done()
-        }, icon=fn() { "copy" }, loc="src/sfpages/screen_browser.mbt:492:9-504:10@stillfail")
+        }, icon=fn() { "copy" }, loc="src/sfpages/screen_browser.pion@stillfail")
         sf::panel_row_node(ub, fn() { sf::t("web-pages.remote.sendUrlToChat") }, fn() {
           let url = address_shown(s)
           if url != "" {
             send_url_to_open_chat(s.src, url)
           }
           done()
-        }, icon=fn() { "send" }, last=fn() { !current_closable() }, loc="src/sfpages/screen_browser.mbt:505:9-516:10@stillfail")
-      }, loc="src/sfpages/screen_browser.mbt:491:7-517:9@stillfail")
+        }, icon=fn() { "send" }, last=fn() { !current_closable() }, loc="src/sfpages/screen_browser.pion@stillfail")
+      }, loc="src/sfpages/screen_browser.pion@stillfail")
       g.show(at_once=true, fn() { current_closable() }, fn(cl) {
         sf::panel_row_node(cl, fn() { sf::t("web-pages.screen.closeTabFull") }, fn() {
           done()
           close_tab(s, u, s.screen, browser_tabs_of(s).1, close)
-        }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/screen_browser.mbt:519:9-528:10@stillfail")
-      }, loc="src/sfpages/screen_browser.mbt:518:7-529:9@stillfail")
-    }, loc="src/sfpages/screen_browser.mbt:490:5-530:7@stillfail")
-  }, loc="src/sfpages/screen_browser.mbt:489:3-531:5@stillfail")
+        }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/screen_browser.pion@stillfail")
+      }, loc="src/sfpages/screen_browser.pion@stillfail")
+    }, loc="src/sfpages/screen_browser.pion@stillfail")
+  }, loc="src/sfpages/screen_browser.pion@stillfail")
 }
 
 ///|

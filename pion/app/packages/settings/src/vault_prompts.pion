@@ -105,11 +105,11 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
     sf::button_node(v, fn() { tr("web-pages.vault.promptLater") }, fn() {
       close()
       hide()
-    }, disabled=giving, loc="src/sfapp/settings/vault_prompts.mbt:96:5-104:6@stillfail")
+    }, disabled=giving, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
     |> ignore
     sf::button_node(v, fn() { tr("web-pages.vault.promptGive") }, fn() {
       act(core, tr("web-pages.vault.addDeviceWhat"), "vault.addDevice", obj(give_fields), done=tr("web-pages.vault.addedDevice"))
-    }, tone=.Primary, busy=giving, loc="src/sfapp/settings/vault_prompts.mbt:106:5-114:6@stillfail")
+    }, tone=.Primary, busy=giving, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
     |> ignore
   }
   sf::panel_nodes(tr("web-pages.vault.promptTitle"), from=.Unanchored, gone=hide, foot=foot, fn(v, close) {
@@ -142,33 +142,33 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
     let item_count = count(rv, "vaultItems")
     let is_ws_vault = text(rv, "vaultScope") == "workspace"
     v.box(fn(col) {
-      sf::style_node(col, fn() { key_ask_column }, loc="src/sfapp/settings/vault_prompts.mbt:147:7-147:51@stillfail")
+      sf::style_node(col, fn() { key_ask_column }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
       // Prominent verification card at top of body: variable-length device name & verification code stand out clearly
       // for careful human inspection rather than wrapping inside the header title.
       if has_info {
         col.box(fn(info) {
-          sf::style_node(info, fn() { key_ask_info.then(sf::panel_card_out_node(info)) }, loc="src/sfapp/settings/vault_prompts.mbt:152:11-152:90@stillfail")
-          info.radius(.Is(sf::quiet_card_corner), loc="src/sfapp/settings/vault_prompts.mbt:153:11-153:49@stillfail") |> ignore
+          sf::style_node(info, fn() { key_ask_info.then(sf::panel_card_out_node(info)) }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+          info.radius(.Is(sf::quiet_card_corner), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
           if device_text != "" {
             info.box(fn(block) {
-              sf::style_node(block, fn() { key_ask_field }, loc="src/sfapp/settings/vault_prompts.mbt:156:15-156:60@stillfail")
-              sf::words_node(block, fn() { tr("web-pages.vault.promptDevice") }, fn() { key_ask_label }, loc="src/sfapp/settings/vault_prompts.mbt:157:15-157:105@stillfail") |> ignore
-              sf::words_node(block, fn() { device_text }, fn() { key_ask_device }, loc="src/sfapp/settings/vault_prompts.mbt:158:15-158:83@stillfail") |> ignore
-            }, loc="src/sfapp/settings/vault_prompts.mbt:155:13-159:15@stillfail")
+              sf::style_node(block, fn() { key_ask_field }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+              sf::words_node(block, fn() { tr("web-pages.vault.promptDevice") }, fn() { key_ask_label }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+              sf::words_node(block, fn() { device_text }, fn() { key_ask_device }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+            }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
             |> ignore
           }
           if dev_code != "" {
             info.box(fn(block) {
-              sf::style_node(block, fn() { key_ask_field }, loc="src/sfapp/settings/vault_prompts.mbt:164:15-164:60@stillfail")
-              sf::words_node(block, fn() { tr("web-pages.vault.promptDeviceCode") }, fn() { key_ask_label }, loc="src/sfapp/settings/vault_prompts.mbt:165:15-165:109@stillfail") |> ignore
+              sf::style_node(block, fn() { key_ask_field }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+              sf::words_node(block, fn() { tr("web-pages.vault.promptDeviceCode") }, fn() { key_ask_label }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
               block.box(fn(code_line) {
-                sf::style_node(code_line, fn() { key_ask_line }, loc="src/sfapp/settings/vault_prompts.mbt:167:17-167:65@stillfail")
+                sf::style_node(code_line, fn() { key_ask_line }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
                 code_line
-                .words_runs(.By(fn() { [text::span(dev_code, mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(key_ask_code), loc="src/sfapp/settings/vault_prompts.mbt:168:17-172:18@stillfail")
+                .words_runs(.By(fn() { [text::span(dev_code, mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(key_ask_code), loc="src/sfapp/settings/vault_prompts.pion@stillfail")
                 |> ignore
-              }, loc="src/sfapp/settings/vault_prompts.mbt:166:15-174:17@stillfail")
+              }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
               |> ignore
-            }, loc="src/sfapp/settings/vault_prompts.mbt:163:13-176:15@stillfail")
+            }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
             |> ignore
           }
           if owner_who != "" {
@@ -185,32 +185,32 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
               }
             }
             info.box(fn(line) {
-              sf::style_node(line, fn() { key_ask_kv }, loc="src/sfapp/settings/vault_prompts.mbt:193:15-193:56@stillfail")
-              line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/vault_prompts.mbt:194:15-194:40@stillfail") |> ignore
-              sf::words_node(line, fn() { tr("web-pages.vault.promptOwner") }, fn() { key_ask_kv_key }, loc="src/sfapp/settings/vault_prompts.mbt:195:15-195:104@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/vault_prompts.mbt:195:15-195:120@stillfail") |> ignore
-              sf::words_node(line, owner_text, fn() { key_ask_kv_val }, loc="src/sfapp/settings/vault_prompts.mbt:196:15-196:72@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/vault_prompts.mbt:196:15-196:88@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/vault_prompts.mbt:196:15-196:113@stillfail") |> ignore
-            }, loc="src/sfapp/settings/vault_prompts.mbt:192:13-197:15@stillfail")
+              sf::style_node(line, fn() { key_ask_kv }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+              line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+              sf::words_node(line, fn() { tr("web-pages.vault.promptOwner") }, fn() { key_ask_kv_key }, loc="src/sfapp/settings/vault_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+              sf::words_node(line, owner_text, fn() { key_ask_kv_val }, loc="src/sfapp/settings/vault_prompts.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/vault_prompts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+            }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
             |> ignore
           }
           if at_text != "" {
             info.box(fn(line) {
-              sf::style_node(line, fn() { key_ask_kv }, loc="src/sfapp/settings/vault_prompts.mbt:202:15-202:56@stillfail")
-              line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/vault_prompts.mbt:203:15-203:40@stillfail") |> ignore
-              sf::words_node(line, fn() { tr("web-pages.vault.promptAskedAt") }, fn() { key_ask_kv_key }, loc="src/sfapp/settings/vault_prompts.mbt:204:15-204:106@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/vault_prompts.mbt:204:15-204:122@stillfail") |> ignore
-              sf::words_node(line, fn() { at_text }, fn() { key_ask_kv_val }, loc="src/sfapp/settings/vault_prompts.mbt:205:15-205:78@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/vault_prompts.mbt:205:15-205:94@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/vault_prompts.mbt:205:15-205:119@stillfail") |> ignore
-            }, loc="src/sfapp/settings/vault_prompts.mbt:201:13-206:15@stillfail")
+              sf::style_node(line, fn() { key_ask_kv }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+              line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+              sf::words_node(line, fn() { tr("web-pages.vault.promptAskedAt") }, fn() { key_ask_kv_key }, loc="src/sfapp/settings/vault_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+              sf::words_node(line, fn() { at_text }, fn() { key_ask_kv_val }, loc="src/sfapp/settings/vault_prompts.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/vault_prompts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+            }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
             |> ignore
           }
-        }, loc="src/sfapp/settings/vault_prompts.mbt:151:9-209:11@stillfail")
+        }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
         |> ignore
       }
       sf::words_node(col, fn() { fill(body_key, [("vault", text(rv, "vaultName")), ("at", at_text), ("owner", owner_who)]) }, fn() {
         key_ask_body
-      }, loc="src/sfapp/settings/vault_prompts.mbt:212:7-214:9@stillfail")
+      }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
       |> ignore
       col.box(fn(scope_) {
-        sf::style_node(scope_, fn() { key_ask_scope }, loc="src/sfapp/settings/vault_prompts.mbt:217:9-217:54@stillfail")
-        sf::words_node(scope_, fn() { text(rv, "workspaceName") + " · " + text(rv, "vaultName") }, fn() { key_ask_where }, loc="src/sfapp/settings/vault_prompts.mbt:218:9-218:122@stillfail") |> ignore
+        sf::style_node(scope_, fn() { key_ask_scope }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+        sf::words_node(scope_, fn() { text(rv, "workspaceName") + " · " + text(rv, "vaultName") }, fn() { key_ask_where }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
         sf::words_node(scope_, fn() {
           match (is_ws_vault, has_items) {
             (true, true) => fill("web-pages.vault.promptScopeWorkspaceItems", [("n", item_count.to_string())])
@@ -218,11 +218,11 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
             (false, true) => fill("web-pages.vault.promptScopePersonalItems", [("n", item_count.to_string())])
             (false, false) => tr("web-pages.vault.promptScopePersonal")
           }
-        }, fn() { key_ask_body }, loc="src/sfapp/settings/vault_prompts.mbt:219:9-230:10@stillfail")
+        }, fn() { key_ask_body }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
         |> ignore
-      }, loc="src/sfapp/settings/vault_prompts.mbt:216:7-232:9@stillfail")
+      }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
       |> ignore
-    }, loc="src/sfapp/settings/vault_prompts.mbt:146:5-234:7@stillfail")
+    }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
     |> ignore
   })
 }

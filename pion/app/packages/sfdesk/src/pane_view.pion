@@ -193,7 +193,7 @@ fn pane_room(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> PaneRo
   let room = match room_held.v {
     Some(h) if physical_equal(h.src, src) && h.ww == ww && (physical_equal(h.w, w) || h.w == w) && same_board(h.board, board_frame_src.v) => h.room
     _ => {
-      let room = signals::untracked(fn() { signals::computed(fn(_) { pane_room_now(src, w, ww) }, loc="src/sfdesk/pane_view.mbt:188:44-188:98@stillfail") })
+      let room = signals::untracked(fn() { signals::computed(fn(_) { pane_room_now(src, w, ww) }, loc="src/sfdesk/pane_view.pion@stillfail") })
       { let r = room_held; r.v = (Some(RoomHeld::{ src: src, board: board_frame_src.v, w: w, ww: ww, room: room })) }
       room
     }
@@ -361,8 +361,8 @@ struct FoldGoes {
 ///|
 fn fold_goes_reset() -> Unit {
   pane_page_wait.reset()
-  fold_goes.way.put(1.0, loc="src/sfdesk/pane_view.mbt:401:3-401:25@stillfail")
-  fold_goes.glass.put(0.0, loc="src/sfdesk/pane_view.mbt:402:3-402:27@stillfail")
+  fold_goes.way.put(1.0, loc="src/sfdesk/pane_view.pion@stillfail")
+  fold_goes.glass.put(0.0, loc="src/sfdesk/pane_view.pion@stillfail")
   fold_goes.from = Option::None
   fold_goes.to = Option::None
   fold_goes.was = Option::None
@@ -475,8 +475,8 @@ fn fold_moves_from(at : Double, to : FoldLook, was_look? : FoldLook) -> Unit {
   }
   fold_goes.from = Some(from)
   fold_goes.to = Some(to)
-  fold_goes.way.put(0.0, loc="src/sfdesk/pane_view.mbt:513:3-513:25@stillfail")
-  fold_goes.way.go(1.0, motion::moved(over=fold_far(from, to)), velocity=v_norm, at=at, loc="src/sfdesk/pane_view.mbt:514:3-514:86@stillfail")
+  fold_goes.way.put(0.0, loc="src/sfdesk/pane_view.pion@stillfail")
+  fold_goes.way.go(1.0, motion::moved(over=fold_far(from, to)), velocity=v_norm, at=at, loc="src/sfdesk/pane_view.pion@stillfail")
   fold_glass_goes(to, at, move_ms=ui::move_ms(fold_far(from, to)))
   fold_said()
   match sfbase::app.nav.top() {
@@ -509,7 +509,7 @@ fn fold_put(to : FoldLook, at : Double) -> Unit {
       fold_goes.shown_look = Some(mid)
     }
   } else {
-    fold_goes.way.put(1.0, loc="src/sfdesk/pane_view.mbt:547:5-547:27@stillfail")
+    fold_goes.way.put(1.0, loc="src/sfdesk/pane_view.pion@stillfail")
     fold_goes.from = Some(to)
     fold_goes.to = Some(to)
     fold_goes.shown_look = if to.showing >= 0.99 { Some(to) } else { Option::None }
@@ -532,14 +532,14 @@ fn fold_glass_goes(to : FoldLook, at : Double, move_ms? : Double) -> Unit {
   }
   if to.glass > 0.0 {
     if move_ms > 0.0 {
-      g.go(to.glass, motion::tween(move_ms, ease=.Out), at=at, loc="src/sfdesk/pane_view.mbt:568:7-568:60@stillfail")
+      g.go(to.glass, motion::tween(move_ms, ease=.Out), at=at, loc="src/sfdesk/pane_view.pion@stillfail")
     } else {
-      g.put(to.glass, loc="src/sfdesk/pane_view.mbt:570:7-570:22@stillfail")
+      g.put(to.glass, loc="src/sfdesk/pane_view.pion@stillfail")
     }
   } else if move_ms > 0.0 {
-    g.go(0.0, motion::tween(if to.band >= 1.0 { move_ms + sf::dur_ms } else { move_ms }, ease=.InOut), at=at, loc="src/sfdesk/pane_view.mbt:573:5-573:107@stillfail")
+    g.go(0.0, motion::tween(if to.band >= 1.0 { move_ms + sf::dur_ms } else { move_ms }, ease=.InOut), at=at, loc="src/sfdesk/pane_view.pion@stillfail")
   } else {
-    g.put(0.0, loc="src/sfdesk/pane_view.mbt:575:5-575:15@stillfail")
+    g.put(0.0, loc="src/sfdesk/pane_view.pion@stillfail")
   }
 }
 
@@ -571,10 +571,10 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   fold_goes.shift = 0.0
   fold_goes.press_laid_w = Option::None
   fold_goes.shown_look = Option::None
-  fold_goes.way.put(1.0, loc="src/sfdesk/pane_view.mbt:607:3-607:25@stillfail")
-  fold_goes.glass.put(0.0, loc="src/sfdesk/pane_view.mbt:608:3-608:27@stillfail")
-  let side_at_c = signals::computed(fn(_) { pane_side_at(src, v) }, loc="src/sfdesk/pane_view.mbt:609:19-609:68@stillfail")
-  let rail_at_c = signals::computed(fn(_) { pane_rail_at(src, v) }, loc="src/sfdesk/pane_view.mbt:610:19-610:68@stillfail")
+  fold_goes.way.put(1.0, loc="src/sfdesk/pane_view.pion@stillfail")
+  fold_goes.glass.put(0.0, loc="src/sfdesk/pane_view.pion@stillfail")
+  let side_at_c = signals::computed(fn(_) { pane_side_at(src, v) }, loc="src/sfdesk/pane_view.pion@stillfail")
+  let rail_at_c = signals::computed(fn(_) { pane_rail_at(src, v) }, loc="src/sfdesk/pane_view.pion@stillfail")
   let side_at = fn() { if signals::active_sub() is Option::None { pane_side_at(src, v) } else { side_at_c.get() } }
   let rail_at = fn() { if signals::active_sub() is Option::None { pane_rail_at(src, v) } else { rail_at_c.get() } }
   nav_hold(src)
@@ -668,14 +668,14 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   v.show(fn() { wide_takes_back(src) }, fn(b) {
     b.follows_back(fn(step) { wide_back_step(src, held, hint, step) }) |> ignore
     b.owns(fn() { wide_back_left(held, hint, v.cause_at()) }) |> ignore
-  }, loc="src/sfdesk/pane_view.mbt:707:3-710:5@stillfail")
+  }, loc="src/sfdesk/pane_view.pion@stillfail")
   v.follows_forward(when=fn() { wide_takes_forward(src) }, fn(step) { wide_forward_step(src, fwd_held, hint, step) })
   |> ignore
   v.owns(fn() { wide_back_left(fwd_held, hint, v.cause_at()) }) |> ignore
   v.box(fn(row) {
     fold_goes.parts.clear()
     fold_goes.parts.push(row)
-    row.row(.Is(true), loc="src/sfdesk/pane_view.mbt:717:5-717:22@stillfail").grow(.Is(1.0), loc="src/sfdesk/pane_view.mbt:717:5-717:36@stillfail") |> ignore
+    row.row(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
     // the rail and the sidebar's column: what the block takes of the row, open or folded, where its move has got
     row.box(fn(col) {
       fold_goes.parts.push(col)
@@ -688,9 +688,9 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
           }
           Option::None => Some(0.0)
         }
-      }), loc="src/sfdesk/pane_view.mbt:721:7-730:10@stillfail")
+      }), loc="src/sfdesk/pane_view.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/pane_view.mbt:719:5-732:7@stillfail")
+    }, loc="src/sfdesk/pane_view.pion@stillfail")
     |> ignore
     // the page's pane in what the column leaves, its stack under the bars at the top (pane_top: a margin, as what is
     // laid over what holds it takes none of that one's padding)
@@ -698,28 +698,28 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       fold_goes.parts.push(pane)
       let pane_clips = fn() { pane_fold_locked(fold_drawn_at(pane)) }
       pane
-      .grow(.Is(1.0), loc="src/sfdesk/pane_view.mbt:739:7-740:21@stillfail")
-      .ground(.By(fn() { if pane_clips() { sf::theme().p.bg } else { 0L } }), loc="src/sfdesk/pane_view.mbt:739:7-741:77@stillfail")
-      .clips(.By(pane_clips), loc="src/sfdesk/pane_view.mbt:739:7-742:29@stillfail")
-      .bounds_input(.By(pane_clips), loc="src/sfdesk/pane_view.mbt:739:7-743:36@stillfail")
+      .grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail")
+      .ground(.By(fn() { if pane_clips() { sf::theme().p.bg } else { 0L } }), loc="src/sfdesk/pane_view.pion@stillfail")
+      .clips(.By(pane_clips), loc="src/sfdesk/pane_view.pion@stillfail")
+      .bounds_input(.By(pane_clips), loc="src/sfdesk/pane_view.pion@stillfail")
       |> ignore
       pane.box(fn(page) {
-        page.grow(.Is(1.0), loc="src/sfdesk/pane_view.mbt:746:9-746:27@stillfail").over(.Is(true), loc="src/sfdesk/pane_view.mbt:746:9-746:42@stillfail").margin(.By(fn() { (0.0, pane_top(), 0.0, 0.0) }), loc="src/sfdesk/pane_view.mbt:746:9-746:91@stillfail") |> ignore
+        page.grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail").over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").margin(.By(fn() { (0.0, pane_top(), 0.0, 0.0) }), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
         // (the stack the tree's, each page its island: page_pane.mbt)
         pane_pages(page, src, tips)
-      }, loc="src/sfdesk/pane_view.mbt:745:7-749:9@stillfail")
+      }, loc="src/sfdesk/pane_view.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/pane_view.mbt:736:5-751:7@stillfail")
+    }, loc="src/sfdesk/pane_view.pion@stillfail")
     |> ignore
-  }, loc="src/sfdesk/pane_view.mbt:714:3-753:5@stillfail")
+  }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
   // the block over them (reaching over the page shown a while), the tree's: its ground and the rail (dock_node)
   v.box(fn(b) {
-    b.over(.Is(true), loc="src/sfdesk/pane_view.mbt:757:5-757:21@stillfail") |> ignore
+    b.over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
     dock_node(b, side_at, fn(r) {
       rail_node(r, src, tips, rail_at, glass=fn() { fold_goes.glass.value_at(fold_drawn_at(b)) })
     })
-  }, loc="src/sfdesk/pane_view.mbt:756:3-761:5@stillfail")
+  }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
   // The rail's closed look follows the block's target, at the cause of the change.
   v.reacts(fn() {
@@ -730,22 +730,22 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   }, fn(bar) { wide.closed.set(bar) })
   // the sidebar made once, the tree's, over the block where it lays its sidebar out (side_node)
   v.box(fn(sides) {
-    sides.over(.Is(true), loc="src/sfdesk/pane_view.mbt:772:5-772:25@stillfail") |> ignore
+    sides.over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
     side_node(sides, src, tips, side_at)
-  }, loc="src/sfdesk/pane_view.mbt:771:3-774:5@stillfail")
+  }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
   // the block's line over all it holds (dock_edge_node)
   v.box(fn(line) {
-    line.over(.Is(true), loc="src/sfdesk/pane_view.mbt:778:5-778:24@stillfail") |> ignore
+    line.over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
     dock_edge_node(line, side_at)
-  }, loc="src/sfdesk/pane_view.mbt:777:3-780:5@stillfail")
+  }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
   // the sidebar's edge, the tree's, over the block (its rows under its strip), but where a list's thumb of the
   // sidebar's is shown there: the thumb's (@ui.yield_thumbs)
   v.show(fn() { pane_edge_stands(src, v) }, fn(n) {
-    n.over(.Is(true), loc="src/sfdesk/pane_view.mbt:785:5-785:21@stillfail") |> ignore
+    n.over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
     pane_edge(n, v, src, tips)
-  }, loc="src/sfdesk/pane_view.mbt:784:3-787:5@stillfail")
+  }, loc="src/sfdesk/pane_view.pion@stillfail")
   back_hint_node(v, hint)
 }
 
@@ -1048,8 +1048,8 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
   let sized = fn() { !wide.folded.get() || wide.peeking.get() }
   let fold = fn() { wide.folded.set(!wide.folded.get()) }
   n
-  .width(.Is(Some(ui::Space::px(.S3))), loc="src/sfdesk/pane_view.mbt:1089:3-1090:38@stillfail")
-  .height(.By(fn() { Some(sf::dmax(0.0, n.window_h() - pane_top())) }), loc="src/sfdesk/pane_view.mbt:1089:3-1091:67@stillfail")
+  .width(.Is(Some(ui::Space::px(.S3))), loc="src/sfdesk/pane_view.pion@stillfail")
+  .height(.By(fn() { Some(sf::dmax(0.0, n.window_h() - pane_top())) }), loc="src/sfdesk/pane_view.pion@stillfail")
   .offset(.By(fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
@@ -1058,7 +1058,7 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
       }
       Option::None => (0.0, pane_top())
     }
-  }), loc="src/sfdesk/pane_view.mbt:1089:3-1100:6@stillfail")
+  }), loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
   // (dragged on past either end, its line drawn aside as a string, sprung back as it is let go; folded, none)
   let visible_side_w = fn() -> Double {
@@ -1135,22 +1135,22 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
         Option::None => ()
       }
     }
-  }, tips=tips, side=.Right, pull=pull, loc="src/sfdesk/pane_view.mbt:1120:11-1188:4@stillfail")
+  }, tips=tips, side=.Right, pull=pull, loc="src/sfdesk/pane_view.pion@stillfail")
   // (a list's thumb of the sidebar's shown under its strip: the thumb's there)
   ui::yield_thumbs(e)
   // (a button's as the web's is: its pointer the resizing one while open; read out as what a press does; Enter, Space
   // or a screen reader's press of it, as a press of it is)
   sf::action_box_node(e, words, fn(_) { fold() }, in_node=true, fn(v) {
     v
-    .focus_ring(.Is(Option::None), loc="src/sfdesk/pane_view.mbt:1194:5-1195:26@stillfail")
-    .cursor(.By(fn() { if wide.folded.get() { Option::None } else { Some(.ResizeX) } }), loc="src/sfdesk/pane_view.mbt:1194:5-1196:79@stillfail")
+    .focus_ring(.Is(Option::None), loc="src/sfdesk/pane_view.pion@stillfail")
+    .cursor(.By(fn() { if wide.folded.get() { Option::None } else { Some(.ResizeX) } }), loc="src/sfdesk/pane_view.pion@stillfail")
     |> ignore
-  }, loc="src/sfdesk/pane_view.mbt:1193:3-1198:5@stillfail")
+  }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
   e.box(fn(g) {
-    g.over(.Is(true), loc="src/sfdesk/pane_view.mbt:1201:5-1201:21@stillfail").padding(.Is((ui::Space::px(sf::edge_in), 0.0, 0.0, 0.0)), loc="src/sfdesk/pane_view.mbt:1201:5-1201:78@stillfail") |> ignore
-    sf::edge_look_node(g, fn() { false }, fn() { e.pointed() || e.focus_shown() || held.get() }, fn() { held.get() }, line=fn() { !wide.folded.get() }, pull=pull, loc="src/sfdesk/pane_view.mbt:1202:5-1209:6@stillfail")
+    g.over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").padding(.Is((ui::Space::px(sf::edge_in), 0.0, 0.0, 0.0)), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
+    sf::edge_look_node(g, fn() { false }, fn() { e.pointed() || e.focus_shown() || held.get() }, fn() { held.get() }, line=fn() { !wide.folded.get() }, pull=pull, loc="src/sfdesk/pane_view.pion@stillfail")
     |> ignore
-  }, loc="src/sfdesk/pane_view.mbt:1200:3-1211:5@stillfail")
+  }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
 }

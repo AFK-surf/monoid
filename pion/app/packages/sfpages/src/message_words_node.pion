@@ -38,7 +38,7 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
   let runs_now = signals::computed(fn(_) {
     let now = m()
     sf::found_weight(sfbase::person_runs(now.text, now.words, sf::theme().p.accent, chat_title=chat_title_of(now), service_inline=service_inline), found())
-  }, loc="src/sfpages/message_words_node.mbt:32:18-38:5@stillfail")
+  }, loc="src/sfpages/message_words_node.pion@stillfail")
   let runs = fn() { runs_now.get() }
   // (what a find marks of them: found_marks; and the passage lit where they have it: passage_marks)
   let found_now = fn() {
@@ -65,8 +65,8 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
   }
   let words = v.box(fn(w) {
     w
-    .words_runs(.By(runs), loc="src/sfpages/message_words_node.mbt:64:5-65:26@stillfail")
-    .runs_marks(.By(marks), loc="src/sfpages/message_words_node.mbt:64:5-66:27@stillfail")
+    .words_runs(.By(runs), loc="src/sfpages/message_words_node.pion@stillfail")
+    .runs_marks(.By(marks), loc="src/sfpages/message_words_node.pion@stillfail")
     // (what a go-to brings before the eyes in them, where they have it: sought_part)
     .sought(fn() { collections::opt_map(sf::sought_part(runs(), found_now(), lit().0), fn(r) { ui::runs_piece(w, r.0, r.1) }) })
     // (how they are set, all from the theme: one binding for the three)
@@ -81,14 +81,14 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
         view::WordsLook::{ ..base, size: base.size * ps, line: base.line * ps * ls }
       }
       (look, view::RunsLook::{ ..view::runs_plain, link: t.p.blue, words: true }, ui::style_ink(t.t.words))
-    }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.mbt:83:15-83:36@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.mbt:83:15-83:55@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.mbt:83:15-83:68@stillfail") |> ignore })
+    }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.pion@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.pion@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore })
     |> ignore
-  }, loc="src/sfpages/message_words_node.mbt:63:15-86:5@stillfail")
+  }, loc="src/sfpages/message_words_node.pion@stillfail")
   // (its links pressed, each held for its menu, and their cards where `cards` says them: made once it has a link)
   sf::words_links_node(v, words, runs, fn(h) { sfbase::open_link(h) }, hold=Some(fn(href, at) {
     let now = signals::untracked(m)
     message_link_held_for(href, at, link_to_in(now)(href), src?=src)
-  }), cards=cards, loc="src/sfpages/message_words_node.mbt:88:3-98:4@stillfail")
+  }), cards=cards, loc="src/sfpages/message_words_node.pion@stillfail")
   words
 }
 
@@ -196,7 +196,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   v.box(fn(b) {
     let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
     if !embedded_at_start {
-      b.padding(.Is((bubble_side, bubble_top, bubble_side, bubble_top)), loc="src/sfpages/message_words_node.mbt:223:7-223:72@stillfail") |> ignore
+      b.padding(.Is((bubble_side, bubble_top, bubble_side, bubble_top)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
       glass::neutral_bubble_decorate(b, outgoing=true, tail, max_w=bubble_max_w) |> ignore
       // (sent from here a moment ago: plain text bubble flies as one from the composer field)
       match flies_from {
@@ -213,7 +213,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         Option::None => ()
       }
     } else if !outbox_at_start {
-      b.padding(.Is((6.0, 6.0, 6.0, 6.0)), loc="src/sfpages/message_words_node.mbt:240:7-240:42@stillfail").gap(.Is(5.0), loc="src/sfpages/message_words_node.mbt:240:7-240:55@stillfail") |> ignore
+      b.padding(.Is((6.0, 6.0, 6.0, 6.0)), loc="src/sfpages/message_words_node.pion@stillfail").gap(.Is(5.0), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
       if may_fly {
         glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength, max_w=bubble_max_w) |> ignore
       } else {
@@ -223,7 +223,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       sf::style_node(b, fn() {
         let pad = if has_embedded() { bubble_embedded_pad } else { bubble }
         pad.then(ui::style(max_w=.Fixed(mine_most_of((here.width)()))))
-      }, loc="src/sfpages/message_words_node.mbt:247:7-250:9@stillfail")
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
       glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength) |> ignore
     }
     // (on the page's way to a wider column (a side panel sliding out), laid out as wide as where it goes, as long as it
@@ -247,7 +247,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         } else {
           (0.0, 0.0)
         }
-      }, fn(_, _) { 0.0 }, loc="src/sfpages/message_words_node.mbt:262:7-277:8@stillfail")
+      }, fn(_, _) { 0.0 }, loc="src/sfpages/message_words_node.pion@stillfail")
       |> ignore
     }
     if signals::untracked(fn() { sfbase::column_set_off_count() > 0 }) {
@@ -282,7 +282,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             }
             Option::None => ()
           }
-        }, embedded=true, loc="src/sfpages/message_words_node.mbt:302:21-322:10@stillfail")
+        }, embedded=true, loc="src/sfpages/message_words_node.pion@stillfail")
         if quote_shared_id != "" {
           fly.shares(qcard, sent_quote_part(0), quote_shared_id, particle=true)
         }
@@ -306,7 +306,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         }
       }
       b.box(fn(wbox) {
-        wbox.padding(.Is((8.0, 1.0, 8.0, 2.0)), loc="src/sfpages/message_words_node.mbt:346:9-346:47@stillfail") |> ignore
+        wbox.padding(.Is((8.0, 1.0, 8.0, 2.0)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
         match flies_from {
           Some((x, y)) => {
             let cut_from = fn(to : (Double, Double, Double, Double)) {
@@ -321,7 +321,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           Option::None => ()
         }
         person_words_node(wbox, m, found=found, found_at=found_at, lit=lit, cards?=cards, src=src) |> ignore
-      }, loc="src/sfpages/message_words_node.mbt:345:7-361:9@stillfail")
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
       |> ignore
     } else {
       let made_at = b.cause_at()
@@ -343,11 +343,11 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             }
             Option::None => ()
           }
-        }, embedded=true, loc="src/sfpages/message_words_node.mbt:373:21-393:10@stillfail")
+        }, embedded=true, loc="src/sfpages/message_words_node.pion@stillfail")
         if quote_shared_id != "" && qslot.cause_at() == made_at {
           fly.shares(qcard, sent_quote_part(0), quote_shared_id, particle=true)
         }
-      }, loc="src/sfpages/message_words_node.mbt:365:7-397:9@stillfail")
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
       match files_place {
         Some(place) =>
         b.show(fn() { embed_file() is Some(_) }, fn(fslot) {
@@ -365,7 +365,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
               Option::None => ()
             }
           }
-        }, loc="src/sfpages/message_words_node.mbt:400:11-415:13@stillfail")
+        }, loc="src/sfpages/message_words_node.pion@stillfail")
         Option::None => ()
       }
       b.show(fn() { embed_upload() is Some(_) }, fn(uslot) {
@@ -383,11 +383,11 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           } else {
             Option::None
           }
-        }, open=fn() { false }, embedded=true, loc="src/sfpages/message_words_node.mbt:421:9-448:10@stillfail")
+        }, open=fn() { false }, embedded=true, loc="src/sfpages/message_words_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/message_words_node.mbt:418:7-450:9@stillfail")
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
       b.box(fn(wbox) {
-        sf::style_node(wbox, fn() { if has_embedded() { bubble_embedded_words } else { bubble_plain_words } }, loc="src/sfpages/message_words_node.mbt:452:9-452:111@stillfail")
+        sf::style_node(wbox, fn() { if has_embedded() { bubble_embedded_words } else { bubble_plain_words } }, loc="src/sfpages/message_words_node.pion@stillfail")
         match flies_from {
           Some((x, y)) => {
             let cut_from = fn(to : (Double, Double, Double, Double)) {
@@ -402,10 +402,10 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           Option::None => ()
         }
         person_words_node(wbox, m, found=found, found_at=found_at, lit=lit, cards?=cards, src=src) |> ignore
-      }, loc="src/sfpages/message_words_node.mbt:451:7-467:9@stillfail")
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
       |> ignore
     }
-  }, loc="src/sfpages/message_words_node.mbt:220:3-470:5@stillfail")
+  }, loc="src/sfpages/message_words_node.pion@stillfail")
   |> ignore
 }
 
@@ -488,7 +488,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   }
   message_row_frame_node(v, key, side, top, fn(r) {
     r.box(fn(col) {
-      sf::style_node(col, fn() { mine_column }, loc="src/sfpages/message_words_node.mbt:563:7-563:48@stillfail")
+      sf::style_node(col, fn() { mine_column }, loc="src/sfpages/message_words_node.pion@stillfail")
       // (what it quotes ahead of its files and words, in the order the composer held them: mine_message's; its place
       // the row's as it was made, what was sent from here its key's: the row's own, which the core's row that takes it
       // over is told as too (sfbase's thumb_occurrence, by rows_sent_as), so its thumbnails and a preview opened from
@@ -594,7 +594,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         picked_of_by(b, key)
         let cards = message_link_card(src, here.station, fn() { "" }, m)
         mine_bubble_node(b, src, here, m, fn() { if said() { found() } else { [] } }, fn() { if said() { found_at() } else { Option::None } }, lit=fn() { if said() { lit() } else { ("", 0L) } }, cards=(here.tips, fn(l) { if said() { cards(l) } else { Option::None } }), tail=fn() { !is_followed() }, embed_quote=embed_quote, embed_file=embed_file, embed_upload=embed_upload, out=out, files_place=files_place, file_by=file_by, file_at=fn() { at() + "/f" }, quote_shared_id=collections::arr_get(quote_ids, 0).unwrap_or(""), flies_of=flies_of, lead_view=lead_view, flies_from=if b.cause_at() == made_at { flies_from } else { Option::None }, words_room=if b.cause_at() == made_at { words_room } else { Option::None }, fly=fly)
-      }, loc="src/sfpages/message_words_node.mbt:684:7-717:9@stillfail")
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
       // (on its way a while: sending_shows_ms from when it was sent (`since`), the moment its 正在发送 may stand in for
       // its time; due on the frames' clock, never read of the source's as it is drawn. Only while it is still going:
       // sent, failed or said by the core, nothing is due for it, the moment called off)
@@ -660,7 +660,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
                   _ => 1.0
                 }
               }
-            }), loc="src/sfpages/message_words_node.mbt:760:13-783:16@stillfail")
+            }), loc="src/sfpages/message_words_node.pion@stillfail")
             |> ignore
           } else {
             // (the moment it is sent: its lead not on its way yet as that moment's frame is drawn, where its flight is
@@ -693,7 +693,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
                 Some(b) => b.flight_across_now()
                 Option::None => 1.0
               }
-            }), loc="src/sfpages/message_words_node.mbt:813:13-821:16@stillfail")
+            }), loc="src/sfpages/message_words_node.pion@stillfail")
             |> ignore
           }
         }
@@ -743,9 +743,9 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             // (failed at once, as its words fly here: coming in with all that is under them, no way of its own)
             MineUnsent => outbox_unsent_node(u, src, here, fn() { out().unwrap_or(chat_body_no_out) })
           }
-        }, loc="src/sfpages/message_words_node.mbt:843:9-878:11@stillfail")
-      }, loc="src/sfpages/message_words_node.mbt:749:7-879:9@stillfail")
-    }, loc="src/sfpages/message_words_node.mbt:562:5-880:7@stillfail")
+        }, loc="src/sfpages/message_words_node.pion@stillfail")
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
+    }, loc="src/sfpages/message_words_node.pion@stillfail")
     |> ignore
   })
 }
@@ -814,7 +814,7 @@ fn person_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         picked_of_by(w, key)
         person_words_node(w, m, found=found, found_at=found_at, lit=lit, cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), src=src)
         |> ignore
-      }, loc="src/sfpages/message_words_node.mbt:962:9-978:11@stillfail")
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
       message_files_node(b, src, here.tips, message_files_at(here, fn() { m().said }, share=fn() { share }), fn() {
         let now = m()
         beside_quotes(now.quotes, now.attachments)
@@ -932,7 +932,7 @@ fn SentFly::flies_in(self : SentFly, v : view::View, part : String, from : ((Dou
   } else {
     from
   }
-  v.flies_in(self.flight, from_fn, up_late=up_late, bare_from=bare_from, far_of=sent_far, lead=lead, in_list=in_list, cut_from?=cut_from, container=container, particle=particle, loc="src/sfpages/message_words_node.mbt:1111:3-1111:134@stillfail") |> ignore
+  v.flies_in(self.flight, from_fn, up_late=up_late, bare_from=bare_from, far_of=sent_far, lead=lead, in_list=in_list, cut_from?=cut_from, container=container, particle=particle, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
   if lead {
     (self.led)(v)
   }
@@ -946,7 +946,7 @@ fn SentFly::shares(self : SentFly, v : view::View, part : String, id : String, p
   let particle = match particle { Some(x) => x, None => false }
 
   let lead = part == self.lead
-  v.shared(.Is(id), self.flight, container=true, up_late=sent_up_late, far_of=sent_far, lead=lead, particle=particle, loc="src/sfpages/message_words_node.mbt:1123:3-1123:105@stillfail") |> ignore
+  v.shared(.Is(id), self.flight, container=true, up_late=sent_up_late, far_of=sent_far, lead=lead, particle=particle, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
   if lead {
     (self.led)(v)
   }

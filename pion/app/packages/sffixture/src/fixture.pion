@@ -2007,7 +2007,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
               }
               Option::None => ()
             }
-          }, loc="src/sffixture/fixture.mbt:2928:22-2976:13@stillfail")
+          }, loc="src/sffixture/fixture.pion@stillfail")
         })
       }
       (_, Some(.True), _) => {
@@ -2739,6 +2739,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
         // a screen's preview's frame taken (chat-screens): the fixture sends no other
         // a screen's preview's frame taken (chat-screens): the fixture sends no other
         "screen.ack" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        // a screen's view's input: the screen's page's fixture says back what its station would of it
+        "screen.input" => {
+          (sfbase::screen_made_input.v)(params)
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
         // what a simulator's 日志 and 重启 App read (screen-simulator)
         // what a simulator's 日志 and 重启 App read (screen-simulator)
         "screen.logs" => {

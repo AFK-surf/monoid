@@ -117,29 +117,29 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
       station_info_from_source(src, r.station, from, role=sf::t("common.confirmFact.sourceStation"), show=StationInfoShow::{
         ..StationInfoShow::compact(),
         meters: false,
-      }), station_info_from_source(src, to.address, to.name, role=sf::t("common.confirmFact.targetStation"), show=StationInfoShow::target())], loc="src/sfpages/chat_handoff.mbt:118:7-126:9@stillfail")
+      }), station_info_from_source(src, to.address, to.name, role=sf::t("common.confirmFact.targetStation"), show=StationInfoShow::target())], loc="src/sfpages/chat_handoff.pion@stillfail")
     for line in lines {
-      sf::words_node(v, fn() { line }, fn() { st_memory }, loc="src/sfpages/chat_handoff.mbt:128:9-128:61@stillfail") |> ignore
+      sf::words_node(v, fn() { line }, fn() { st_memory }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
     }
     v.show(fn() { running.get() }, fn(n) {
       sf::words_node(n, fn() { sf::t("web-pages.chat.handoff.doing") }, fn() {
         st_memory
-      }, loc="src/sfpages/chat_handoff.mbt:131:9-133:11@stillfail")
+      }, loc="src/sfpages/chat_handoff.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/chat_handoff.mbt:130:7-135:9@stillfail")
+    }, loc="src/sfpages/chat_handoff.pion@stillfail")
     v.show(fn() { refused.get() != "" && !running.get() }, fn(n) {
-      sf::words_node(n, fn() { refused.get() }, fn() { refusal_words }, loc="src/sfpages/chat_handoff.mbt:137:9-137:74@stillfail") |> ignore
-    }, loc="src/sfpages/chat_handoff.mbt:136:7-138:9@stillfail")
+      sf::words_node(n, fn() { refused.get() }, fn() { refusal_words }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
+    }, loc="src/sfpages/chat_handoff.pion@stillfail")
   }, fn(v, shut) {
     shut_by.v = shut
     sf::button_node(v, fn() { sf::t("common.cancel") }, fn() {
       shown.v = false
       shut()
-    }, tone=.Ghost, loc="src/sfpages/chat_handoff.mbt:142:7-145:21@stillfail")
+    }, tone=.Ghost, loc="src/sfpages/chat_handoff.pion@stillfail")
     |> ignore
     sf::button_node(v, fn() { sf::t("web-pages.chat.handoff.action") }, go, tone=.Primary, busy=fn() { running.get() }, disabled=fn() {
       running.get()
-    }, loc="src/sfpages/chat_handoff.mbt:147:7-149:9@stillfail")
+    }, loc="src/sfpages/chat_handoff.pion@stillfail")
     |> ignore
   }, on_gone=fn() { shown.v = false })
   if asked {

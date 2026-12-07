@@ -156,13 +156,29 @@ fn get_job_store_row(
   }
 }
 
-fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+fn jobs_store_dispatch_op(
+  op : String,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  job_sandboxes : Map[String, base_codec::Json],
+  args : Array[base_codec::Json],
+) -> Option[base_codec::Json] {
   match op {
-    "now" => reply(Ok(base_codec::json_int64(remote_now())))
     "getJob" => {
       let id = arg_str(args, 0)
-      reply(Ok(get_job_store_row(self.db, self.jobs.get(id), self.job_sandboxes, id)))
+      Some(get_job_store_row(db, jobs.get(id), job_sandboxes, id))
     }
+    _ => None
+  }
+}
+
+fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+  match jobs_store_dispatch_op(op, self.db, self.jobs, self.job_sandboxes, args) {
+    Some(v) => { reply(Ok(v)); return }
+    None => ()
+  }
+  match op {
+    "now" => reply(Ok(base_codec::json_int64(remote_now())))
     "jobsUp" => reply(Ok(self.jobs_up()))
     "jobEnded" => {
       let id = arg_str(args,0)

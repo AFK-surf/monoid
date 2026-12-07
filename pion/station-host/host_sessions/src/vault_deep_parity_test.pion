@@ -68,7 +68,7 @@ test "parity(vault-elsewhere): from_before vs unreachable errors, incoming_refus
     caller: host_vault::Caller::{ token: "t", workspace: "ws1" }, home: "ws1", grant: dummy_grant,
   }
   let m = away.lock()
-  m.set(valid_id, Away::{ station: "st-orchard", ws: "ws1", session: "s1", done: ch, remote: dummy_remote })
+  m.set(valid_id, Away::{ station: "st-orchard", ws: "ws1", session: "s1", done: ch, remote: Some(dummy_remote) })
   away.unlock()
   debug_assert(taken_from(away, valid_id, "st-other", "ws1", true).is_none(), "wrong peer cannot take command")
   debug_assert(taken_from(away, valid_id, "st-orchard", "ws2", true).is_none(), "wrong workspace cannot take command")

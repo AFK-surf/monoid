@@ -1,0 +1,89 @@
+// Feature-6 Launcher <-> Vault handover IPC tests (`host_main/src/lifecycle.pion`).
+// Exercises real `Launcher::attach_vault_hooks` and `Launcher::process_control_message`
+// ("carried" before attach, "carried" after attach, and "handover" export) so suppressing
+// attach_vault, vault export, or carried import fails immediately.
+
+import "base_codec"
+import "json"
+
+fn vhl_launcher() -> Launcher {
+  Launcher::{
+    fd: 3,
+    carries: true,
+    heartbeats: false,
+    sleep_capable: false,
+    sleep_exit: AtomicInt::new(0),
+    ready: false,
+    pending: "",
+    carried: Mutex::new(default_carried()),
+    handover: AtomicInt::new(0),
+    handed_over: AtomicInt::new(0),
+    ports_id: -1L,
+    mcp_id: -1L,
+    shown_mcp: -1,
+    shown_admin: -1,
+    passwords: None,
+    vault: None,
+    updates: None,
+  }
+}
+
+test "parity(vault-handover-launcher): attach_vault_hooks imports buffered vault, live carried imports & strips secrets, and handover exports vault" {
+  let control = vhl_launcher()
+  let nop_hup = fn() -> Unit {}
+  let nop_freeze_pw = fn() -> Option[json::JsonValue] { None }
+  let nop_apply_pw = fn(_ : json::JsonValue) -> Unit {}
+  let nop_say = fn(_ : String) -> Result[Unit, String] { Ok(()) }
+
+  // 1) "carried" arriving BEFORE attach_vault is buffered in control.carried.
+  let early_line = "{\"op\":\"carried\",\"carried\":{\"live.plans\":[],\"vault\":{\"keeper\":{\"boxes\":[],\"held\":[]},\"unsaved\":[[\"r1\",{\"value\":\"sec1\"}]]}}}"
+  let keep1 = match control.handle_control_line(early_line, nop_say, nop_hup, nop_freeze_pw, nop_apply_pw) {
+    Ok(k) => k
+    Err(e) => panic(e)
+  }
+  debug_assert(keep1, "early carried keeps control loop running")
+  let before_cur = control.carried.lock()
+  debug_assert(json::stringify(field_value(before_cur, "vault")) != "null", "vault buffered before attach")
+  control.carried.unlock()
+
+  // 2) attach_vault_hooks imports buffered vault, strips "vault" from control.carried, and calls finish.
+  let imported : Array[String] = []
+  let finished = AtomicInt::new(0)
+  let export_doc = match base_codec::json_parse("{\"keeper\":{\"boxes\":[],\"held\":[]},\"unsaved\":[[\"r3\",{\"value\":\"sec3\"},[{\"ws\":\"w\",\"owner\":\"alice@example.test\"}]]]}") {
+    Ok(v) => v
+    Err(_) => panic("export doc")
+  }
+  control.attach_vault_hooks(VaultHandoverHooks::{
+    export_carried: fn() -> Option[base_codec::Json] { Some(export_doc) },
+    import_carried: fn(bj : base_codec::Json) -> Unit { imported.push(base_codec::json_stringify(bj)) },
+    finish: fn() -> Unit { finished.store(1) },
+  })
+  debug_assert(control.vault.is_some(), "control.vault attached")
+  debug_assert(imported.length() == 1 && imported[0].contains("sec1"), "buffered vault imported on attach")
+  debug_assert(finished.load() == 1, "finish called on attach")
+  let after_attach = control.carried.lock()
+  debug_assert(json::stringify(field_value(after_attach, "vault")) == "null", "vault stripped after attach")
+  control.carried.unlock()
+
+  // 3) Live "carried" message while vault is attached MUST import directly and strip "vault"!
+  let live_line = "{\"op\":\"carried\",\"carried\":{\"live.plans\":[],\"vault\":{\"keeper\":{\"boxes\":[],\"held\":[]},\"unsaved\":[[\"r2\",{\"value\":\"sec2\"}]]}}}"
+  let keep2 = match control.handle_control_line(live_line, nop_say, nop_hup, nop_freeze_pw, nop_apply_pw) {
+    Ok(k) => k
+    Err(e) => panic(e)
+  }
+  debug_assert(keep2, "live carried keeps loop running")
+  debug_assert(imported.length() == 2 && imported[1].contains("sec2"), "attached vault received live carried IPC")
+  let after_live = control.carried.lock()
+  debug_assert(json::stringify(field_value(after_live, "vault")) == "null", "live carried vault stripped")
+  control.carried.unlock()
+
+  // 4) "handover" op exports live vault payload into {"carry":{"vault":...}} and sets handover=1!
+  let said : Array[String] = []
+  let keep3 = match control.handle_control_line("{\"op\":\"handover\"}", fn(s : String) -> Result[Unit, String] { said.push(s); Ok(()) }, nop_hup, nop_freeze_pw, nop_apply_pw) {
+    Ok(k) => k
+    Err(e) => panic(e)
+  }
+  debug_assert(!keep3, "handover stops control loop")
+  debug_assert(control.handover.load() == 1, "handover flag set")
+  debug_assert(said.length() == 1 && said[0].contains("\"vault\"") && said[0].contains("sec3"), "handover exported vault payload")
+}

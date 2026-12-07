@@ -73,14 +73,14 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
     }
     let x = if capsule && at_foot { card_foot_words_in(chooser_h) } else { chooser_x }
     b
-    .row(.Is(true), loc="src/controls/chooser_node.mbt:100:7-101:21@ui")
-    .height(.By(fn() { Some(row_h()) }), loc="src/controls/chooser_node.mbt:100:7-102:42@ui")
-    .padding(.Is((x, 0.0, x, 0.0)), loc="src/controls/chooser_node.mbt:100:7-103:37@ui")
-    .gap(.Is(chooser_gap_in), loc="src/controls/chooser_node.mbt:100:7-104:31@ui")
+    .row(.Is(true), loc="src/controls/chooser_node.pion@ui")
+    .height(.By(fn() { Some(row_h()) }), loc="src/controls/chooser_node.pion@ui")
+    .padding(.Is((x, 0.0, x, 0.0)), loc="src/controls/chooser_node.pion@ui")
+    .gap(.Is(chooser_gap_in), loc="src/controls/chooser_node.pion@ui")
     // (always a full capsule, matching the rest of interactive controls)
-    .radius(.Is(1.0e6), loc="src/controls/chooser_node.mbt:100:7-106:25@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/chooser_node.mbt:100:7-107:34@ui")
-    .ground(.By(fn() { if lit() { ui::tree_theme().color(.Hover) } else { 0L } }), loc="src/controls/chooser_node.mbt:100:7-108:83@ui")
+    .radius(.Is(1.0e6), loc="src/controls/chooser_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/chooser_node.pion@ui")
+    .ground(.By(fn() { if lit() { ui::tree_theme().color(.Hover) } else { 0L } }), loc="src/controls/chooser_node.pion@ui")
     |> ignore
     // (the choice's icon before its words, where its choices have them)
     match icon_of {
@@ -90,10 +90,10 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
       }) |> ignore
       Option::None => ()
     }
-    words_node(b, words, fn() { if lit() { chooser_words_lit } else { chooser_words } }, loc="src/controls/chooser_node.mbt:110:7-110:91@ui") |> ignore
-    icon_node(b, "chevron-down", chooser_chevron, .By(fn() { if lit() { theme().p.text } else { theme().p.muted } }), loc="src/controls/chooser_node.mbt:111:7-111:119@ui")
+    words_node(b, words, fn() { if lit() { chooser_words_lit } else { chooser_words } }, loc="src/controls/chooser_node.pion@ui") |> ignore
+    icon_node(b, "chevron-down", chooser_chevron, .By(fn() { if lit() { theme().p.text } else { theme().p.muted } }), loc="src/controls/chooser_node.pion@ui")
     |> ignore
-  }, loc="src/controls/chooser_node.mbt:83:11-114:4@ui")
+  }, loc="src/controls/chooser_node.pion@ui")
   if press is Option::None {
     menu_drag_button(b, side=side, presented=false, count=fn() { choices().length() }, can=fn() { !disabled() }) |> ignore
   }
@@ -164,9 +164,9 @@ fn ChooserMenu::keys(self : ChooserMenu, v : view::View, can : () -> Bool, opens
 fn ChooserMenu::menu(self : ChooserMenu, b : view::View, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, side : view::Side, eager : Bool, icon_of? : (String) -> String, loc~ : String = "") -> Unit {
   let open = self.open
   let hold = fn() {
-    let holder = self.layer.box(made_for=loc, fn(h) { h.over(.Is(true), loc="src/controls/chooser_node.mbt:194:55-194:71@ui") |> ignore }, loc="src/controls/chooser_node.mbt:194:18-194:84@ui").lives_with(b)
+    let holder = self.layer.box(made_for=loc, fn(h) { h.over(.Is(true), loc="src/controls/chooser_node.pion@ui") |> ignore }, loc="src/controls/chooser_node.pion@ui").lives_with(b)
     holder.show(fn() { open.get() }, at_once=true, fn(m) {
-      m.over(.Is(true), loc="src/controls/chooser_node.mbt:196:7-196:23@ui").opened_by(view::Opener::ByNode(b.id())) |> ignore
+      m.over(.Is(true), loc="src/controls/chooser_node.pion@ui").opened_by(view::Opener::ByNode(b.id())) |> ignore
       let now = chosen()
       let icon = fn(id : String) { match icon_of { Some(f) => f(id), Option::None => "" } }
       let items = collections::arr_map(choices(), fn(c) { Some(menu_item_of(c.1, chosen=c.0 == now, icon=icon(c.0), fn() { choose(c.0) })) })
@@ -175,7 +175,7 @@ fn ChooserMenu::menu(self : ChooserMenu, b : view::View, choices : () -> Array[(
         open.set(false)
         (item.select)()
       }, fn() { open.set(false) }, min_w=chooser_menu_w, side=side, false, check_end=icon_of is Some(_))
-    }, loc="src/controls/chooser_node.mbt:195:5-217:7@ui")
+    }, loc="src/controls/chooser_node.pion@ui")
   }
   if eager {
     hold()

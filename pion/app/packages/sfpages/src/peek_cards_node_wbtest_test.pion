@@ -152,7 +152,7 @@ fn peek_faded_apart(faults : Array[String], name : String) -> (Array[String], Ar
     name == "coming back" &&
     f.starts_with("words ") &&
     f.contains(":1, under 4.5") &&
-    (f.contains("ui/src/controls/meter_atoms_node.mbt:") || f.contains("stillfail/src/sfapp/settings/station_net_node.mbt:"))
+    (f.contains("ui/src/controls/meter_atoms_node.pion") || f.contains("stillfail/src/sfapp/settings/station_net_node.pion"))
   })
   (faded, collections::arr_filter(faults, fn(f) { !faded.contains(f) }))
 }

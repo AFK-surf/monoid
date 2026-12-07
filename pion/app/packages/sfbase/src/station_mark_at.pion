@@ -63,9 +63,9 @@ pub fn station_mark_at_node(parent : view::View, address : () -> String, emoji :
     }
   }, fn(m, which) {
     match which {
-      0 => sf::station_mark_node(m, emoji, icon, side, ink, stint, loc="src/sfbase/station_mark_at.mbt:72:12-72:67@stillfail")
-      1 => sf::icon_node(m, "monitor", side, .By(ink), loc="src/sfbase/station_mark_at.mbt:73:12-73:54@stillfail") |> ignore
-      _ => sf::icon_node(m, "server", side, .By(ink), loc="src/sfbase/station_mark_at.mbt:74:12-74:53@stillfail") |> ignore
+      0 => sf::station_mark_node(m, emoji, icon, side, ink, stint, loc="src/sfbase/station_mark_at.pion@stillfail")
+      1 => sf::icon_node(m, "monitor", side, .By(ink), loc="src/sfbase/station_mark_at.pion@stillfail") |> ignore
+      _ => sf::icon_node(m, "server", side, .By(ink), loc="src/sfbase/station_mark_at.pion@stillfail") |> ignore
     }
   })
 }

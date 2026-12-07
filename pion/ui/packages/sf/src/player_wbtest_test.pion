@@ -621,7 +621,7 @@ test "player_node speed capsule: 1.0x keeps exact media_rate_h / phone_key_side;
   td.draw()
   let hd2 = td.get(.Button, label="web-pages.drive.player.rate").rect.3
   let player_outgrown = fn(t : ui::Tester) {
-    collections::arr_filter(t.fixed_outgrown(), fn(f) { !f.contains("viewer_bar_node.mbt") })
+    collections::arr_filter(t.fixed_outgrown(), fn(f) { !f.contains("viewer_bar_node.pion") })
   }
   if !(hd2 > media_rate_h) { panic("assertion failed at player_wbtest.mbt:638: desktop 2.0x speed height grew: \{dmath::format_double_shortest(hd2)}") }
   if !(player_outgrown(td) == []) { panic("assert_eq failed at player_wbtest.mbt:639: desktop 2.0x fixed_outgrown: \{repr_array(collections::arr_map(player_outgrown(td), fn(x) { utf16::debug_quote(x) }))}") }

@@ -75,7 +75,7 @@ fn tab_closing_prune(r : sfbase::ChatRef, tabs : Array[String]) -> Unit {
     } else {
       true
     }
-  }, loc="src/sfdesk/tab_full_node.mbt:61:3-68:5@stillfail")
+  }, loc="src/sfdesk/tab_full_node.pion@stillfail")
 }
 
 ///|
@@ -85,7 +85,7 @@ fn tab_closing_clear_chat(r : sfbase::ChatRef) -> Unit {
     return
   }
   let prefix = tabs_key(r) + "\n"
-  tab_closing.retain(fn(k, _) { !k.starts_with(prefix) }, loc="src/sfdesk/tab_full_node.mbt:78:3-78:57@stillfail")
+  tab_closing.retain(fn(k, _) { !k.starts_with(prefix) }, loc="src/sfdesk/tab_full_node.pion@stillfail")
 }
 
 ///|
@@ -101,7 +101,7 @@ fn tab_held(n : view::View, held : sf::LiveMap[String, Int], r : sfbase::ChatRef
   n.owns(fn() {
     match held.get(key) {
       Option::Some(c) if c > 1 => held.set(key, c - 1)
-      _ => held.remove(key, loc="src/sfdesk/tab_full_node.mbt:94:12-94:28@stillfail")
+      _ => held.remove(key, loc="src/sfdesk/tab_full_node.pion@stillfail")
     }
   })
   |> ignore
@@ -150,7 +150,7 @@ fn tab_held_beside(n : view::View, r : sfbase::ChatRef, tab : String) -> Unit {
 ///|
 /// 全屏 in a panel's bar, in `e`: chat `r`'s tab in front (`front()`, as it is at the press) over the whole window.
 fn tab_full_key_node(e : view::View, r : sfbase::ChatRef, front : () -> String, tips : sf::TipLayer, linked~ : () -> Option[paint::CornerOf]) -> Unit {
-  sf::icon_button_node(e, "expand", fn() { sf::t("web-main.preview.fullWindow") }, fn() { sfbase::tab_full_open(r, front()) }, tips=tips, linked=linked, loc="src/sfdesk/tab_full_node.mbt:149:3-149:143@stillfail")
+  sf::icon_button_node(e, "expand", fn() { sf::t("web-main.preview.fullWindow") }, fn() { sfbase::tab_full_open(r, front()) }, tips=tips, linked=linked, loc="src/sfdesk/tab_full_node.pion@stillfail")
   |> ignore
 }
 
@@ -185,7 +185,7 @@ pub fn tab_full_layer_node(v : view::View, src : sfbase::Source) -> Unit {
     }
   }
   v.box(fn(layer) {
-    layer.over(.Is(true), loc="src/sfdesk/tab_full_node.mbt:184:5-184:25@stillfail") |> ignore
+    layer.over(.Is(true), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
     layer.owns(fn() { sfbase::tab_full_close() }) |> ignore
     layer.reacts(fn() { (sfbase::tab_full.get() is Option::Some(_), asked() is Some(_)) }, fn(now) {
       if now.0 && !now.1 {
@@ -197,8 +197,8 @@ pub fn tab_full_layer_node(v : view::View, src : sfbase::Source) -> Unit {
         Some(f) => tab_full_node(n, src, f)
         None => ()
       }
-    }, loc="src/sfdesk/tab_full_node.mbt:191:5-196:7@stillfail")
-  }, loc="src/sfdesk/tab_full_node.mbt:183:3-197:5@stillfail")
+    }, loc="src/sfdesk/tab_full_node.pion@stillfail")
+  }, loc="src/sfdesk/tab_full_node.pion@stillfail")
   |> ignore
 }
 
@@ -212,10 +212,10 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull) -> U
   // (while it is open: the pages under it take no press, key or wheel; back and Escape put it back in its panel; the
   // keyboard's focus its own ground's as it opens, never a field of the page under it or of its own, given back as it
   // goes)
-  sf::fullscreen_overlay_node(n, back, auto_focus=true, first_takes=fn(_) { false }, loc="src/sfdesk/tab_full_node.mbt:211:3-211:85@stillfail")
+  sf::fullscreen_overlay_node(n, back, auto_focus=true, first_takes=fn(_) { false }, loc="src/sfdesk/tab_full_node.pion@stillfail")
   // (on the page's ground, as the tab is beside the chat; its bar on it too, as a file read over the whole window has
   // its bar on its paper: full_ink)
-  .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/tab_full_node.mbt:211:3-214:41@stillfail")
+  .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/tab_full_node.pion@stillfail")
   |> ignore
   // (a field of the page under it, the composer's, let go of: its keys, Escape too, no longer its)
   n.focus_let_go()
@@ -265,24 +265,24 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull) -> U
   })
   let bar_shown = fn() { !(sf::native_on() && native_replaces_bar) }
   n.box(fn(page) {
-    page.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:267:5-267:23@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:267:5-267:49@stillfail") |> ignore
+    page.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
     // (under the bar, clear of the column of the system's bars down its trailing edge: an iPhone Duo's on its side)
     page.box(fn(top) {
-      top.height(.By(fn() { Some(room().0 + (if bar_shown() { sf::viewer_bar_h_now() } else { 0.0 })) }), loc="src/sfdesk/tab_full_node.mbt:270:7-270:105@stillfail").shrink(.Is(0.0), loc="src/sfdesk/tab_full_node.mbt:270:7-270:121@stillfail") |> ignore
-    }, loc="src/sfdesk/tab_full_node.mbt:269:5-271:7@stillfail")
+      top.height(.By(fn() { Some(room().0 + (if bar_shown() { sf::viewer_bar_h_now() } else { 0.0 })) }), loc="src/sfdesk/tab_full_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
+    }, loc="src/sfdesk/tab_full_node.pion@stillfail")
     |> ignore
     page.box(fn(body) {
       body
-      .grow(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:274:7-275:21@stillfail")
-      .shrink(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:274:7-276:23@stillfail")
-      .basis(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:274:7-277:28@stillfail")
-      .min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:274:7-278:33@stillfail")
+      .grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail")
+      .min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail")
       .padding(.By(fn() {
         // (web service and visualization pages beside Duo's native bars with their browser bar at top run edge to
         // edge at the foot rather than leaving a strip of page background under a dark webview)
         let foot = if web_tab && sf::native_on() && !sf::keys_at_foot(width()) { 0.0 } else { room().1 }
         (0.0, 0.0, sf::native_clear(), foot)
-      }), loc="src/sfdesk/tab_full_node.mbt:274:7-286:8@stillfail")
+      }), loc="src/sfdesk/tab_full_node.pion@stillfail")
       |> ignore
       if sfbase::view_tab_file(tab) is Some(_) {
         side_view_node(body, src, r, tab, fn(b) { sf::dmax(0.0, b.window_w() - sf::native_clear()) }, Option::None, tools=false)
@@ -291,16 +291,16 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull) -> U
       } else if tab_file(tab) is Some((session, path, name)) {
         file_tab_node(body, src, r, session, path, name, Option::None, tips)
       }
-    }, loc="src/sfdesk/tab_full_node.mbt:273:5-295:7@stillfail")
+    }, loc="src/sfdesk/tab_full_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfdesk/tab_full_node.mbt:266:3-297:5@stillfail")
+  }, loc="src/sfdesk/tab_full_node.pion@stillfail")
   |> ignore
   // its bar across the top, over it: back to the chat by its name, the tab's name, 移到侧边 (omitted beside Duo's
   // native bars when those hold close and 移到侧边)
   n.box(fn(layer) {
-    layer.over(.Is(true), loc="src/sfdesk/tab_full_node.mbt:302:5-302:25@stillfail") |> ignore
+    layer.over(.Is(true), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
     layer.show(at_once=true, bar_shown, fn(b) {
-      b.over(.Is(true), loc="src/sfdesk/tab_full_node.mbt:304:7-304:23@stillfail") |> ignore
+      b.over(.Is(true), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
       let ink = full_ink
       sf::viewer_bar_node(b, fn() {
         match sfbase::chat_view_now(src, r) {
@@ -317,17 +317,17 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull) -> U
         }
         // (在新窗口打开 where a window of its own can show it: the tab there, this put away as it goes: tab_window_open)
         row.show(at_once=true, fn() { tab_window_offered(r, tab) }, fn(w) {
-          sf::tool_node(w, fn() { sf::ToolSaid::{ icon: "external", label: sf::t("web-pages.screen.window"), on: false, disabled: false } }, ink, corner, fn() { tab_window_open(src, r, tab) |> ignore }, tip=tips, loc="src/sfdesk/tab_full_node.mbt:332:13-339:14@stillfail")
+          sf::tool_node(w, fn() { sf::ToolSaid::{ icon: "external", label: sf::t("web-pages.screen.window"), on: false, disabled: false } }, ink, corner, fn() { tab_window_open(src, r, tab) |> ignore }, tip=tips, loc="src/sfdesk/tab_full_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfdesk/tab_full_node.mbt:331:11-341:13@stillfail")
-        sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "panel-open", label: sf::t("web-main.preview.moveBeside"), on: false, disabled: false } }, ink, corner, fn() { side_put_beside(r) }, tip=tips, loc="src/sfdesk/tab_full_node.mbt:342:11-349:12@stillfail")
+        }, loc="src/sfdesk/tab_full_node.pion@stillfail")
+        sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "panel-open", label: sf::t("web-main.preview.moveBeside"), on: false, disabled: false } }, ink, corner, fn() { side_put_beside(r) }, tip=tips, loc="src/sfdesk/tab_full_node.pion@stillfail")
         |> ignore
-      }, back, tips, loc="src/sfdesk/tab_full_node.mbt:306:7-354:8@stillfail")
+      }, back, tips, loc="src/sfdesk/tab_full_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/tab_full_node.mbt:303:5-356:7@stillfail")
-  }, loc="src/sfdesk/tab_full_node.mbt:301:3-357:5@stillfail")
+    }, loc="src/sfdesk/tab_full_node.pion@stillfail")
+  }, loc="src/sfdesk/tab_full_node.pion@stillfail")
   |> ignore
-  tips_at.v = Some(n.box(fn(l) { l.over(.Is(true), loc="src/sfdesk/tab_full_node.mbt:359:36-359:52@stillfail") |> ignore }, loc="src/sfdesk/tab_full_node.mbt:359:22-359:65@stillfail"))
+  tips_at.v = Some(n.box(fn(l) { l.over(.Is(true), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore }, loc="src/sfdesk/tab_full_node.pion@stillfail"))
 }
 
 // A tab of a chat's side panel in a window of its own, its third place (sfbase's window.mbt: a window of this run beside
@@ -409,12 +409,12 @@ fn tab_window_back(src : sfbase::Source, f : sfbase::TabFull) -> Unit {
 /// under that as the panel draws it. `on_close`: what closes the window.
 pub fn tab_window_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull, top~ : () -> Double, on_close~ : () -> Unit) -> Unit {
   let key = tab_hold_key(f.chat, f.tab)
-  n.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:449:3-449:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:449:3-449:44@stillfail") |> ignore
+  n.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
   n.pick(at_once=true, fn() { !held_beside.contains(key) && !held_full.contains(key) }, fn(m, free) {
     if free {
       tab_window_body_node(m, src, f, top, on_close)
     }
-  }, loc="src/sfdesk/tab_full_node.mbt:450:3-454:5@stillfail")
+  }, loc="src/sfdesk/tab_full_node.pion@stillfail")
 }
 
 ///|
@@ -427,7 +427,7 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
   // this window's nodes are let go of)
   let app_src = src
   let src = src.owned_by(n)
-  n.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:473:3-473:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:473:3-473:44@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/tab_full_node.mbt:473:3-473:82@stillfail") |> ignore
+  n.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
   let back = fn() {
     tab_window_back(app_src, f)
     on_close()
@@ -459,7 +459,7 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
   // alone: sf's viewer_bar_node), the tab's name, a file's keys, 移到侧边
   let bar_over = fn(host : view::View) {
     host.box(fn(b) {
-      b.over(.Is(true), loc="src/sfdesk/tab_full_node.mbt:499:7-499:23@stillfail") |> ignore
+      b.over(.Is(true), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
       let ink = full_ink
       sf::viewer_bar_node(b, fn() { "" }, title_now, fn() { if mini { "" } else { sfbase::viewer_tab_title(src, tabs_key(r), tab).1 } }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, top, width, ink, fn(row, corner) {
         if sfbase::view_tab_file(tab) is Some(_) && !mini {
@@ -473,12 +473,12 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
             |> ignore
           })
         } else {
-          sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "panel-open", label: sf::t("web-main.preview.moveBeside"), on: false, disabled: false } }, ink, corner, back, tip=tips, loc="src/sfdesk/tab_full_node.mbt:516:11-523:12@stillfail")
+          sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "panel-open", label: sf::t("web-main.preview.moveBeside"), on: false, disabled: false } }, ink, corner, back, tip=tips, loc="src/sfdesk/tab_full_node.pion@stillfail")
           |> ignore
         }
-      }, on_close, tips, loc="src/sfdesk/tab_full_node.mbt:501:7-528:8@stillfail")
+      }, on_close, tips, loc="src/sfdesk/tab_full_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/tab_full_node.mbt:498:5-530:7@stillfail")
+    }, loc="src/sfdesk/tab_full_node.pion@stillfail")
     |> ignore
   }
   match (tab_service(tab), tab_file(tab)) {
@@ -488,31 +488,31 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
     // not up (connecting, stopped, not found, unreadable), the bar above over what is said in its place
     (Some(job), _) if sfbase::view_tab_file(tab) is Option::None =>
     n.box(fn(body) {
-      body.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:538:9-538:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:538:9-538:53@stillfail") |> ignore
+      body.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
       service_tab_node(body, src, r, job, Option::None, Option::None, Option::None, tips, beside=Some(back), bar=Some(bar_over))
-    }, loc="src/sfdesk/tab_full_node.mbt:537:7-540:9@stillfail")
+    }, loc="src/sfdesk/tab_full_node.pion@stillfail")
     |> ignore
     (_, Some((session, path, name))) if sfbase::view_tab_file(tab) is Option::None =>
     n.box(fn(body) {
-      body.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:544:9-544:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:544:9-544:53@stillfail") |> ignore
+      body.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
       file_tab_node(body, src, r, session, path, name, Option::None, tips, beside=Some(back), bar=Some(bar_over))
-    }, loc="src/sfdesk/tab_full_node.mbt:543:7-546:9@stillfail")
+    }, loc="src/sfdesk/tab_full_node.pion@stillfail")
     |> ignore
     // a file in the viewer: under the bar as over the whole window
     // a file in the viewer: under the bar as over the whole window
     _ => {
       n.box(fn(page) {
-        page.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:551:9-551:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:551:9-551:53@stillfail") |> ignore
-        page.box(fn(t) { t.height(.By(fn() { Some(top() + sf::viewer_bar_h_now()) }), loc="src/sfdesk/tab_full_node.mbt:552:26-552:85@stillfail").shrink(.Is(0.0), loc="src/sfdesk/tab_full_node.mbt:552:26-552:101@stillfail") |> ignore }, loc="src/sfdesk/tab_full_node.mbt:552:9-552:114@stillfail") |> ignore
+        page.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
+        page.box(fn(t) { t.height(.By(fn() { Some(top() + sf::viewer_bar_h_now()) }), loc="src/sfdesk/tab_full_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore }, loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
         page.box(fn(body) {
-          body.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:554:11-554:29@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tab_full_node.mbt:554:11-554:45@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:554:11-554:66@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.mbt:554:11-554:92@stillfail") |> ignore
+          body.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
           side_view_node(body, src, r, tab, fn(b) { b.window_w() }, Option::None, tools=false)
-        }, loc="src/sfdesk/tab_full_node.mbt:553:9-556:11@stillfail")
+        }, loc="src/sfdesk/tab_full_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfdesk/tab_full_node.mbt:550:7-558:9@stillfail")
+      }, loc="src/sfdesk/tab_full_node.pion@stillfail")
       |> ignore
       bar_over(n)
     }
   }
-  tips_at.v = Some(n.box(fn(l) { l.over(.Is(true), loc="src/sfdesk/tab_full_node.mbt:563:36-563:52@stillfail") |> ignore }, loc="src/sfdesk/tab_full_node.mbt:563:22-563:65@stillfail"))
+  tips_at.v = Some(n.box(fn(l) { l.over(.Is(true), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore }, loc="src/sfdesk/tab_full_node.pion@stillfail"))
 }

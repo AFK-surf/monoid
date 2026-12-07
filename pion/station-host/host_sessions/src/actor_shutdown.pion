@@ -13,6 +13,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
   for key in owner.archived {
     cancel_waiting(owner,key)
     owner.cmft.drop(key)
+    let _ = owner.projects_told.remove(key)
     end_archived_site_signins(w,db,owner,key)
     if let Some(browser) = connects { browser.archive_browser(key) }
     remoting.archived(key)

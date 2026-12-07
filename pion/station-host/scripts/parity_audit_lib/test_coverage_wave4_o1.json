@@ -214,15 +214,19 @@
         {
           "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
           "test": "parity(log-export): signed HTTP transport via station_log_emit -> LogExportHandle retries 503, drops 400, blocks disabled leaks, and flushes"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/log_export_settings_parity_test.pion",
+          "test": "parity(log-export): PUT /diagnostics/settings toggles logs, preserves telemetry.errors, checks diagnostics_view, and emits PublishOverview twice"
         }
       ],
       "bugs_fixed": [
         "Implemented OTLP JSON/HTTP log export (host_upkeep/src/log_export.pion, host_upkeep/src/log_export_worker.pion) with secret/email/slug/home/quote/WRITTEN/workspace-id scrubbing, traceId propagation, INFO-before-WARN/ERROR bounded queue eviction, drop counter record, enqueue-time telemetry.logs privacy gate, 4xx drop vs 5xx/network retry with backoff on dedicated worker thread with CancelToken 5s shutdown budget, closed-stream-safe stderr writer (upkeep_write_stderr), and production wiring in host_main/src/{main,rig,actors}.pion"
       ],
       "missing_assertions": [
-        "station/test/log-export.test.ts:45,57,60 (diagnosticsView response check and changed() callback count on PUT /diagnostics/settings)"
+        "log-export.test.ts:40-62: End-to-end HTTP PUT /diagnostics/settings through Remoting::settings_route and full log export stream"
       ],
-      "notes": "OTLP log export, redaction, workspace ID-only export, batching/retry/drop counters, INFO-before-WARN/ERROR eviction, traceId propagation, enqueue-time disabled no-leak privacy check, 5s CancelToken shutdown budget (verified in host_upkeep/tests/contract log-export-shutdown), and writeStderr EIO/EPIPE/ENOSPC handling are ported 1:1; only diagnosticsView response check and changed() callback count in PUT /diagnostics/settings remain partial."
+      "notes": "diagnostics_settings_with, diagnostics_view, role/body validation, and PublishOverview count verified in unit tests; full HTTP route & log export stream remain partial."
     },
     {
       "ts_file": "station/test/log-rotate.test.ts",
@@ -289,31 +293,21 @@
       "status": "partial",
       "pion_tests": [
         {
-          "file": "pion/station-host/host_sessions/src/media_marks_parity_test.pion",
-          "test": "parity(long-chat): Codex contextCompaction item/completed triggers compacted while started and agentMessage do not"
+          "file": "pion/station-host/host_sessions/src/long_chat_parity_test.pion",
+          "test": "parity(long-chat): Codex contextCompaction item/completed dispatches Request::Compacted via codex_handle_notification"
         },
         {
-          "file": "pion/station/packages/sessions_actors/src/long_chat_parity_test.pion",
-          "test": "parity(long-chat): compacted mid-turn in long chat steers once immediately and does not repeat on next turn"
-        },
-        {
-          "file": "pion/station/packages/sessions_actors/src/long_chat_parity_test.pion",
-          "test": "parity(long-chat): compacted when steer refused defers to next prompt once and does not repeat"
-        },
-        {
-          "file": "pion/station/packages/sessions_actors/src/long_chat_parity_test.pion",
-          "test": "parity(long-chat): short chat is not told to read back when compacted"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/session_context_test.pion",
-          "test": "a conversation begun anew after its context was cleared is told so, afresh where asked, its long chat read back"
+          "file": "pion/station-host/host_sessions/src/long_chat_parity_test.pion",
+          "test": "parity(long-chat): compacted mid-turn in long chat steers once; unsteerable/idle injects one-shot next prompt; short chat silent"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/long-chat.test.ts:27-94 (shipping host wiring: host_sessions/src/codex.pion:112-119 drops notification-only item/completed without request id, and bridge_common.pion:134 -> actor.pion:883 -> turns.pion:406 only posts a chat notice without mid-turn steer or one-shot next-prompt long-chat injection)"
+      "bugs_fixed": [
+        "host_sessions/src/{routes,codex,bridge_common,actor,session_context,turns}.pion: wired Codex item/completed contextCompaction and bridge compacted events into Request::Compacted -> handle_compacted (mid-turn steer or one-shot next-prompt injection via build_turn_prompt)"
       ],
-      "notes": "parse_codex::compacted, sessions_actors::ActorRunHandlers::real() compaction steer/defer/short-chat state machine, and session_context_test.pion cleared-conversation long-chat read-back are verified; shipping host_sessions codex notification + mid-turn steer/next-prompt wiring remains partial."
+      "missing_assertions": [
+        "live World/Child codex_frame wrapper invocation in pionc test (codex_handle_notification and handle_compacted are verified directly; live codex_frame(w, child, ...) requires a World/Child process)"
+      ],
+      "notes": "codex_handle_notification compaction dispatch, handle_compacted mid-turn steer/next-prompt injection, and short-chat silence are verified; live codex_frame(w, child, ...) process wrapper remains partial."
     },
     {
       "ts_file": "station/test/loopback.test.ts",
@@ -575,9 +569,15 @@
         {
           "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
           "test": "parity(messages-page-legacy-edits): 80/800 pending, short readable, 64-bit key, numeric order, 64 vs 65 dirty, and snapshot"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
+          "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/member_reads.pion: verified LEGACY_EDITS_PENDING handover gating and CancelToken cancellation through answer_read_at_with_cancel(latestMessages)"
+      ],
       "missing_assertions": [
         "station/test/messages-page-legacy-edits.test.ts:126-146 (Readers pool handover cancellation sharing edit preparation across concurrent readers)"
       ],
@@ -594,9 +594,15 @@
         {
           "file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion",
           "test": "parity(messages-page-legacy-letters): legacy_said + missing entries_letters matrix, 64-bit key preservation, and dual-connection snapshot"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
+          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired PAGE_LETTER_PENDING into ReadIndexBuilder::prepare_page_letters and verified WAL read_snapshot_err isolation"
+      ],
       "missing_assertions": [
         "station/test/messages-page-legacy-letters.test.ts:114-179 (dual-connection snapshot proxy and Readers pool handover cancellation)"
       ],
@@ -609,9 +615,15 @@
         {
           "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
           "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
+          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired LEGACY_SAID_PENDING in bring_on to ReadIndexBuilder::prepare_legacy_said"
+      ],
       "missing_assertions": [
         "station/test/messages-page-legacy-said.test.ts:108-153 (dual-connection changed-key snapshot proxy and Readers pool handover cancellation)"
       ],
@@ -624,9 +636,15 @@
         {
           "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
           "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
+          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/member_reads.pion: verified SAID_PENDING handover gating, cancel sharing, and WAL snapshot through answer_read_at_with_cancel(latestMessages)"
+      ],
       "missing_assertions": [
         "station/test/messages-page-unprepared-said.test.ts:127-168 (dual-connection unprepared-probe snapshot proxy and Readers pool handover cancellation)"
       ],

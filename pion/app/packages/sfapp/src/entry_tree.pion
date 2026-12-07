@@ -36,11 +36,11 @@ fn landing_now(src : sfbase::Source) -> Bool {
 /// A way in in node `v`: `page` made in the room the system's bars leave (what is presented over it, and the loupe, the
 /// window's tree's over all of it: app_tree's).
 fn entry_tree(v : view::View, page : (view::View) -> Unit) -> Unit {
-  v.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/entry_tree.mbt:32:3-32:42@stillfail") |> ignore
+  v.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/entry_tree.pion@stillfail") |> ignore
   v.show(fn() { ui::window_inset_now() }, fn(o) {
-    o.over(.Is(true), loc="src/sfapp/entry_tree.mbt:34:5-34:21@stillfail") |> ignore
-    o.box(fn(b) { b.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/entry_tree.mbt:35:19-35:65@stillfail").moves_window(.Is(true)) |> ignore }, loc="src/sfapp/entry_tree.mbt:35:5-35:101@stillfail") |> ignore
-  }, loc="src/sfapp/entry_tree.mbt:33:3-36:5@stillfail")
+    o.over(.Is(true), loc="src/sfapp/entry_tree.pion@stillfail") |> ignore
+    o.box(fn(b) { b.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/entry_tree.pion@stillfail").moves_window(.Is(true)) |> ignore }, loc="src/sfapp/entry_tree.pion@stillfail") |> ignore
+  }, loc="src/sfapp/entry_tree.pion@stillfail")
   within_bars_tree(v, page)
 }
 

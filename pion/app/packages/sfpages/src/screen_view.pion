@@ -328,13 +328,13 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
     let (ws, _) = screen_workspace_and_station(station)
     let owner = sfbase::workspace_owner_of(ws)
     if owner == "\u{3}pending" {
-      root.grow(.Is(1.0), loc="src/sfpages/screen_view.mbt:372:7-372:25@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:372:7-372:51@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_view.mbt:372:7-372:78@stillfail") |> ignore
-      sf::waiting_node(root, fn(_) { }, loc="src/sfpages/screen_view.mbt:373:7-373:41@stillfail")
+      root.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+      sf::waiting_node(root, fn(_) { }, loc="src/sfpages/screen_view.pion@stillfail")
       return
     }
     if owner == "\u{3}revoked" {
-      root.grow(.Is(1.0), loc="src/sfpages/screen_view.mbt:377:7-377:25@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:377:7-377:51@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_view.mbt:377:7-377:78@stillfail") |> ignore
-      root.words(.By(fn() { sf::t("android-misc.screen.denied") }), loc="src/sfpages/screen_view.mbt:378:7-378:67@stillfail").ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/screen_view.mbt:378:7-378:105@stillfail") |> ignore
+      root.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+      root.words(.By(fn() { sf::t("android-misc.screen.denied") }), loc="src/sfpages/screen_view.pion@stillfail").ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
       return
     }
     let s = screen_sess(src, station, screen)
@@ -361,11 +361,11 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
     if !handed_now {
       u.close_page = close
     }
-    root.grow(.Is(1.0), loc="src/sfpages/screen_view.mbt:405:5-405:23@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:405:5-405:49@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:405:5-405:74@stillfail").clips(.Is(true), loc="src/sfpages/screen_view.mbt:405:5-405:90@stillfail") |> ignore
+    root.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").clips(.Is(true), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
     // (its ground under all of it, a box of its own: the page's, 全屏 the theater's dark)
     root.box(fn(g) {
-      g.over(.Is(true), loc="src/sfpages/screen_view.mbt:408:7-408:23@stillfail").ground(.By(fn() { ui::tree_theme().color(if u.full.get() { .Theater } else { .Bg }) }), loc="src/sfpages/screen_view.mbt:408:7-408:108@stillfail") |> ignore
-    }, loc="src/sfpages/screen_view.mbt:407:5-409:7@stillfail")
+      g.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(if u.full.get() { .Theater } else { .Bg }) }), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+    }, loc="src/sfpages/screen_view.pion@stillfail")
     |> ignore
     let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let pg : ScreenPage = ScreenPage::{
@@ -390,9 +390,9 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
     }
     // back in 全屏 leaves it first
     root.show(at_once=true, fn() { u.full.get() }, fn(b) {
-      b.over(.Is(true), loc="src/sfpages/screen_view.mbt:434:7-434:23@stillfail") |> ignore
+      b.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
       b.takes_back(fn() { screen_unfull(u) }) |> ignore
-    }, loc="src/sfpages/screen_view.mbt:433:5-436:7@stillfail")
+    }, loc="src/sfpages/screen_view.pion@stillfail")
     // the page its 全屏 beside its chat put on top, closed otherwise (its tab closed, the chat left): back beside the
     // chat as it was, not full
     if !in_tab {
@@ -426,7 +426,7 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
       }
     }
     root.pick(at_once=true, look, fn(p, look) {
-      p.grow(.Is(1.0), loc="src/sfpages/screen_view.mbt:470:7-470:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.mbt:470:7-470:38@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:470:7-470:59@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:470:7-470:85@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:470:7-470:110@stillfail") |> ignore
+      p.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
       // inside the bars unless full (ScreenViewer.kt: windowInsetsPadding(safeDrawing); full, edge to edge, no room kept
       // for what its frame keeps it from; the system's bars there down the side: clear of them)
       p.padding(.By(fn() {
@@ -437,7 +437,7 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
         } else {
           (0.0, f.top, end, f.foot)
         }
-      }), loc="src/sfpages/screen_view.mbt:473:7-481:10@stillfail")
+      }), loc="src/sfpages/screen_view.pion@stillfail")
       |> ignore
       match look {
         .Native => screen_native_look(p, pg)
@@ -447,12 +447,12 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
         .Sideways => screen_sideways_look(p, pg)
         .Upright => screen_upright_look(p, pg)
       }
-    }, loc="src/sfpages/screen_view.mbt:469:5-491:7@stillfail")
+    }, loc="src/sfpages/screen_view.pion@stillfail")
     // its tips, over all of it
     root.box(fn(t) {
-      t.over(.Is(true), loc="src/sfpages/screen_view.mbt:494:7-494:23@stillfail") |> ignore
+      t.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
       tips_at.v = Some(t)
-    }, loc="src/sfpages/screen_view.mbt:493:5-496:7@stillfail")
+    }, loc="src/sfpages/screen_view.pion@stillfail")
     |> ignore
   })
 }
@@ -463,14 +463,14 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
 /// up.
 fn screen_native_look(p : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
-  p.show(at_once=true, fn() { browser_shown_now(s) }, fn(b) { browser_bar_node(b, pg) }, loc="src/sfpages/screen_view.mbt:507:3-507:89@stillfail")
+  p.show(at_once=true, fn() { browser_shown_now(s) }, fn(b) { browser_bar_node(b, pg) }, loc="src/sfpages/screen_view.pion@stillfail")
   p.box(fn(fill) {
-    fill.grow(.Is(1.0), loc="src/sfpages/screen_view.mbt:509:5-509:23@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.mbt:509:5-509:39@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:509:5-509:60@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:509:5-509:86@stillfail") |> ignore
+    fill.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
     // as sideways: the keys a phone's keyboard has not while it is up, else the mouse's buttons (the stage's foot's)
     screen_content_node(fill, pg, pair=fn() { !(s.driving_now() && typing_now(fill)) && mouse_shown_now(s) })
     take_over_over_node(fill, pg)
     keys_capsule_over_node(fill, pg, sides=false)
-  }, loc="src/sfpages/screen_view.mbt:508:3-514:5@stillfail")
+  }, loc="src/sfpages/screen_view.pion@stillfail")
   |> ignore
 }
 
@@ -479,12 +479,12 @@ fn screen_native_look(p : view::View, pg : ScreenPage) -> Unit {
 fn screen_full_look(p : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   p.box(fn(fill) {
-    fill.grow(.Is(1.0), loc="src/sfpages/screen_view.mbt:523:5-523:23@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.mbt:523:5-523:39@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:523:5-523:60@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:523:5-523:86@stillfail") |> ignore
+    fill.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
     screen_stage_node(fill, pg, pair=fn() { !typing_now(fill) && mouse_shown_now(s) })
     take_over_over_node(fill, pg)
     keys_capsule_over_node(fill, pg, sides=true)
     full_tools_node(fill, pg)
-  }, loc="src/sfpages/screen_view.mbt:522:3-528:5@stillfail")
+  }, loc="src/sfpages/screen_view.pion@stillfail")
   |> ignore
 }
 
@@ -495,7 +495,7 @@ fn screen_full_look(p : view::View, pg : ScreenPage) -> Unit {
 fn screen_tab_look(p : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   screen_tab_bar_node(p, pg)
-  p.show(at_once=true, fn() { s.taking_over_now() && !pg.sim_wide(p) }, fn(t) { take_over_node(t, pg, in_bar=false, placed=true) }, loc="src/sfpages/screen_view.mbt:539:3-539:132@stillfail")
+  p.show(at_once=true, fn() { s.taking_over_now() && !pg.sim_wide(p) }, fn(t) { take_over_node(t, pg, in_bar=false, placed=true) }, loc="src/sfpages/screen_view.pion@stillfail")
   screen_content_node(p, pg)
 }
 
@@ -505,7 +505,7 @@ fn screen_tab_look(p : view::View, pg : ScreenPage) -> Unit {
 fn screen_viewer_look(p : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   screen_viewer_bar_node(p, pg)
-  p.show(at_once=true, fn() { browser_shown_now(s) }, fn(b) { browser_bar_node(b, pg) }, loc="src/sfpages/screen_view.mbt:549:3-549:89@stillfail")
+  p.show(at_once=true, fn() { browser_shown_now(s) }, fn(b) { browser_bar_node(b, pg) }, loc="src/sfpages/screen_view.pion@stillfail")
   screen_content_node(p, pg)
 }
 
@@ -516,20 +516,20 @@ fn screen_viewer_look(p : view::View, pg : ScreenPage) -> Unit {
 /// once the people on it are tapped.
 fn screen_sideways_look(p : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
-  p.row(.Is(true), loc="src/sfpages/screen_view.mbt:560:3-560:18@stillfail") |> ignore
+  p.row(.Is(true), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
   let said = screen_rail_node(p, pg)
   p.box(fn(col) {
-    col.grow(.Is(1.0), loc="src/sfpages/screen_view.mbt:563:5-563:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.mbt:563:5-563:38@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:563:5-563:59@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:563:5-563:84@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:563:5-563:110@stillfail") |> ignore
-    col.show(at_once=true, fn() { browser_shown_now(s) }, fn(b) { browser_bar_node(b, pg) }, loc="src/sfpages/screen_view.mbt:564:5-564:93@stillfail")
+    col.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+    col.show(at_once=true, fn() { browser_shown_now(s) }, fn(b) { browser_bar_node(b, pg) }, loc="src/sfpages/screen_view.pion@stillfail")
     col.box(fn(fill) {
-      fill.grow(.Is(1.0), loc="src/sfpages/screen_view.mbt:566:7-566:25@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.mbt:566:7-566:41@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:566:7-566:62@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:566:7-566:87@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:566:7-566:113@stillfail") |> ignore
+      fill.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
       // (the mouse's buttons, the keyboard down, floating over its foot's corner: the stage's foot's)
       screen_content_node(fill, pg, pair=fn() { !(s.driving_now() && typing_now(fill)) && mouse_shown_now(s) })
       take_over_over_node(fill, pg)
       keys_capsule_over_node(fill, pg, sides=false)
-    }, loc="src/sfpages/screen_view.mbt:565:5-571:7@stillfail")
+    }, loc="src/sfpages/screen_view.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_view.mbt:562:3-573:5@stillfail")
+  }, loc="src/sfpages/screen_view.pion@stillfail")
   |> ignore
   rail_said_node(p, pg, said)
 }
@@ -542,9 +542,9 @@ fn screen_upright_look(p : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   screen_top_bar_node(p, pg)
-  p.show(at_once=true, fn() { s.taking_over_now() }, fn(t) { take_over_node(t, pg, in_bar=false, placed=true) }, loc="src/sfpages/screen_view.mbt:586:3-586:113@stillfail")
+  p.show(at_once=true, fn() { s.taking_over_now() }, fn(t) { take_over_node(t, pg, in_bar=false, placed=true) }, loc="src/sfpages/screen_view.pion@stillfail")
   screen_content_node(p, pg)
-  p.show(at_once=true, fn() { s.driving_now() && (!s.simulator() || u.typing.get() || pg.catching()) }, fn(f) { foot_node(f, pg) }, loc="src/sfpages/screen_view.mbt:588:3-588:132@stillfail")
+  p.show(at_once=true, fn() { s.driving_now() && (!s.simulator() || u.typing.get() || pg.catching()) }, fn(f) { foot_node(f, pg) }, loc="src/sfpages/screen_view.pion@stillfail")
 }
 
 ///|
@@ -593,9 +593,9 @@ fn screen_catcher_node(root : view::View, pg : ScreenPage) -> Unit {
   let u = pg.u
   root.box(fn(o) {
     // (no room of its own: over the page's top left, of no size, so it is over nothing drawn)
-    o.over(.Is(true), loc="src/sfpages/screen_view.mbt:637:5-637:21@stillfail").width(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:637:5-637:42@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:637:5-637:64@stillfail") |> ignore
+    o.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail").width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
     ui::key_catcher_node(o, sf::t("android-misc.screen.title"), fn(k) { screen_keys_in(pg, k) }, on=.By(fn() { s.driving_now() }), catch_close=true, fn(k) {
-      k.width(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:645:9-645:31@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/screen_view.mbt:645:9-645:53@stillfail") |> ignore
+      k.width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
       u.catcher = Some(k)
       // the input method by what is being typed on: where the mouse last pressed, the screen's own caret not being
       // known here (screen_mouse)
@@ -606,9 +606,9 @@ fn screen_catcher_node(root : view::View, pg : ScreenPage) -> Unit {
         }
       })
       |> ignore
-    }, loc="src/sfpages/screen_view.mbt:638:5-657:6@stillfail")
+    }, loc="src/sfpages/screen_view.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_view.mbt:635:3-659:5@stillfail")
+  }, loc="src/sfpages/screen_view.pion@stillfail")
   |> ignore
   // no longer driving it (只看, the view ended): the keyboard goes, and as it stops, the modifiers held on the keys row
   root.reacts(fn() { s.driving_now() }, fn(driving) {
@@ -712,7 +712,7 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
   }
   let schedule_apply = fn() {
     (pending.v)()
-    pending.v = root.at_moment_active(root.cause_at(), apply, while_covered=true, loc="src/sfpages/screen_view.mbt:763:19-763:84@stillfail")
+    pending.v = root.at_moment_active(root.cause_at(), apply, while_covered=true, loc="src/sfpages/screen_view.pion@stillfail")
   }
   root.when_active(while_covered=true, fn() {
     tree_active.v = true
@@ -729,6 +729,8 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
   root.reacts(visible_in_host, fn(_) { sync_lease() })
   root.owns(fn() { screen_lease_release(src, key, holder_id) }) |> ignore
   root.reacts(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), screen_chroma444(src)) }, fn(_) { schedule_apply() })
+  // 自动匹配本机屏幕 (受控端显示's switch): the display asked for this device's screen as the stage turns
+  screen_auto_fit_node(root, pg)
   // its screen gone (the login's tab closed as it ended): back to where it was opened from
   if at.until_gone {
     root.reacts(fn() { s.phase_now() }, fn(phase) {
@@ -756,7 +758,7 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
       } else {
         sfbase::app.nav.push(.Screen(child_at))
       }
-    }) }, loc="src/sfpages/screen_view.mbt:798:5-810:10@stillfail")
+    }) }, loc="src/sfpages/screen_view.pion@stillfail")
     |> ignore
   })
   // over (ended, gone…): out of 全屏
@@ -818,7 +820,7 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
       u.bps = Option::None
     }
     let next = ((root.cause_at() / sfbase::second_ms).floor() + 1.0) * sfbase::second_ms
-    ticking.v = Some(root.at_moment_active(next, fn() { screen_life_node_tick(root, s, stats_active, ticking, u, next) }, later=true, while_covered=true, loc="src/sfpages/screen_view.mbt:888:24-888:104@stillfail"))
+    ticking.v = Some(root.at_moment_active(next, fn() { screen_life_node_tick(root, s, stats_active, ticking, u, next) }, later=true, while_covered=true, loc="src/sfpages/screen_view.pion@stillfail"))
   }
 
   let ever_rested = signals::ref_new(false)
@@ -1839,5 +1841,5 @@ fn screen_life_node_tick(root : view::View, s : ScreenSess, stats_active : signa
   u.rate_frames = frames
   u.rate_bytes = bytes
   u.seen.set(u.seen.untracked() + 1)
-  ticking.v = Some(root.at_moment_active(at + sfbase::second_ms, fn() { screen_life_node_tick(root, s, stats_active, ticking, u, at + sfbase::second_ms) }, later=true, while_covered=true, loc="src/sfpages/screen_view.mbt:873:24-873:124@stillfail"))
+  ticking.v = Some(root.at_moment_active(at + sfbase::second_ms, fn() { screen_life_node_tick(root, s, stats_active, ticking, u, at + sfbase::second_ms) }, later=true, while_covered=true, loc="src/sfpages/screen_view.pion@stillfail"))
 }

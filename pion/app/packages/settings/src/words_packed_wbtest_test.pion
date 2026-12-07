@@ -1,0 +1,91 @@
+import "collections"
+import "signals"
+import "utf16"
+
+// The five tables, each one string beside the keys they share, unpacked in one pass over their bytes
+// (lazy_words_table): what splitting them by their separators says, entry for entry and in order, and a count's `.one`
+// as `lookup_in` chooses it.
+
+///|
+/// A table's entries in order, as splitting `keys` and `packed` by their separators says them.
+fn split_words_pairs(keys : String, packed : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  if utf16::str_is_empty(keys) {
+    return out
+  }
+  let ks = keys.split("\u{1e}")
+  let ws = packed.split("\u{1e}")
+  for i, k in ks {
+    let parts = ws[i].split("\u{1f}")
+    out.push((k, parts[0]))
+    if parts.length() >= 2 {
+      out.push((k + ".one", parts[1]))
+    }
+  }
+  out
+}
+
+///|
+fn words_pairs(m : collections::OrderedMap[String, String]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => out.push((k, v)), None => break } } }
+  out
+}
+
+///|
+fn same_pairs(a : Array[(String, String)], b : Array[(String, String)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i, p in a {
+    if p.0 != b[i].0 || p.1 != b[i].1 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn unpacked(keys : String, packed : String) -> Array[(String, String)] {
+  let cache : signals::Ref[Option[collections::OrderedMap[String, String]]] = signals::ref_new(Option::None)
+  words_pairs(lazy_words_table(cache, keys, packed))
+}
+
+///|
+test "every table unpacks to what splitting it says, entry for entry and in order, its key once each" {
+  let n = words_keys.split("\u{1e}").length()
+  for packed in [zh_packed, en_packed, zh_tw_packed, ja_packed, ko_packed] {
+    if !(packed.split("\u{1e}").length() == n) { panic("a table says other than words_keys' \{n} keys") }
+    let got = unpacked(words_keys, packed)
+    if !same_pairs(got, split_words_pairs(words_keys, packed)) { panic("a table unpacks unlike its split") }
+    if !(got.length() >= n) { panic("a table unpacks fewer entries than its keys") }
+  }
+  let odd = [
+    ("", ""), ("k", ""), ("k", "v"), ("k", "v\u{1f}one"), ("a\u{1e}b", "\u{1e}"), ("a\u{1e}b\u{1e}c", "x\u{1f}\u{1e}y\u{1e}z\u{1f}1"),
+    ("钥\u{1e}키", "词\u{1f}一\u{1e}단어🙂"),
+  ]
+  for t in odd {
+    let (keys, packed) = t
+    if !same_pairs(unpacked(keys, packed), split_words_pairs(keys, packed)) { panic("\{keys} / \{packed} unpacks unlike its split") }
+  }
+}
+
+///|
+test "a table is built on its first read alone, and kept" {
+  let cache : signals::Ref[Option[collections::OrderedMap[String, String]]] = signals::ref_new(Option::None)
+  if !(cache.v is Option::None) { panic("built before read") }
+  let first = lazy_words_table(cache, "k", "v")
+  let again = lazy_words_table(cache, "other", "words")
+  if !(collections::ordered_map_get_mapkey(again, "k") == Some("v")) { panic("not kept") }
+  if !(collections::ordered_map_get_mapkey(first, "other") == Option::None) { panic("built twice") }
+}
+
+///|
+test "a count's of one is its .one only where the args say n 1 and the table has one" {
+  let t : collections::OrderedMap[String, String] = collections::ordered_map_from_array([("k", "many"), ("k.one", "one"), ("j", "only")])
+  if !(lookup_in(t, "k", []) == Some("many")) { panic("k") }
+  if !(lookup_in(t, "k", [("n", "2")]) == Some("many")) { panic("k n 2") }
+  if !(lookup_in(t, "k", [("x", "y"), ("n", "1")]) == Some("one")) { panic("k n 1") }
+  if !(lookup_in(t, "j", [("n", "1")]) == Some("only")) { panic("j n 1") }
+  if !(lookup_in(t, "z", [("n", "1")]) == Option::None) { panic("z") }
+}

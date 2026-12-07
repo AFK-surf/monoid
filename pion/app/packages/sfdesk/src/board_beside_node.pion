@@ -13,9 +13,9 @@ import "view"
 /// shown there.
 fn board_beside_page(page : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, serial : Int) -> Unit {
   page.pick(fn() { r.station + "\u{1}" + r.session }, fn(p, _) {
-    p.grow(.Is(1.0), loc="src/sfdesk/board_beside_node.mbt:12:7-12:22@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/board_beside_node.mbt:12:7-12:48@stillfail") |> ignore
+    p.grow(.Is(1.0), loc="src/sfdesk/board_beside_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/board_beside_node.pion@stillfail") |> ignore
     board_beside_nodes(p, src, r, tips, serial)
-  }, at_once=true, loc="src/sfdesk/board_beside_node.mbt:9:3-16:4@stillfail")
+  }, at_once=true, loc="src/sfdesk/board_beside_node.pion@stillfail")
 }
 
 ///|
@@ -46,18 +46,18 @@ fn board_beside_nodes(p : view::View, src : sfbase::Source, r : sfbase::ChatRef,
   (sfbase::page_chat_reader(retained, p, serial))(.Chat(r))
   // (drawn while Home's entry is, or kept shown in place while the one on top waits: the pane's)
   let shows = fn() { pane_page_wait.draws(serial) }
-  p.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/board_beside_node.mbt:47:3-47:42@stillfail") |> ignore
+  p.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/board_beside_node.pion@stillfail") |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, retained, r)
   p.box(fn(col) {
-    col.grow(.Is(1.0), loc="src/sfdesk/board_beside_node.mbt:51:5-51:22@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/board_beside_node.mbt:51:5-51:48@stillfail") |> ignore
+    col.grow(.Is(1.0), loc="src/sfdesk/board_beside_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/board_beside_node.pion@stillfail") |> ignore
     chat_body_nodes(col, retained, r, tips, fn() { 0 }, fn(n) {
       n
       .box(fn(at) {
         sfpages::chat_composer_node(at, retained, r, shows=shows, tips=tips, apart=fn() { false }, over_it=fn(o) { wide_composer_bar_node(o, retained, r, tips, fn() { 0 }) }, over_tall=fn() { 36.0 })
-      }, loc="src/sfdesk/board_beside_node.mbt:53:7-65:9@stillfail")
+      }, loc="src/sfdesk/board_beside_node.pion@stillfail")
       |> ignore
     }, shows)
-  }, loc="src/sfdesk/board_beside_node.mbt:50:3-68:5@stillfail")
+  }, loc="src/sfdesk/board_beside_node.pion@stillfail")
   |> ignore
 }

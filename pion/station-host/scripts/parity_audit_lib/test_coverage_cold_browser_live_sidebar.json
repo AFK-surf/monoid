@@ -606,9 +606,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node JS worker_threads stall-termination wrapper: blocked worker timeout & respawn is Node-only; Pion runs cooperative Locator slices in-process (live-locator.test.ts:150-169)"
+        "Concurrent in-flight locate snapshot replaced-session path handoff and Node worker_threads stall-termination (live-locator.test.ts:150-169)"
       ],
-      "notes": "Core locate Finder/Rollouts parity plus concurrent large+small interleaving, cancel isolation, and replaced-session tokenHash identity covered; Node JS worker_threads stall-termination remains Node-only/partial."
+      "notes": "Core locate Finder/Rollouts parity plus concurrent large+small interleaving, cancel isolation, and replaced-session tokenHash identity covered; concurrent in-flight snapshot replacement and Node worker_threads stall-termination remain partial."
     },
     {
       "ts_file": "station/test/live-reader-close.test.ts",
@@ -621,9 +621,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node OwnReader closing a live view while external --sessions reader subprocess is opening or mid-read (live-reader-close.test.ts:18-59)"
+        "Closed-view pending request settlement & resource lifecycle cleanup (live-reader-close.test.ts:18-59)"
       ],
-      "notes": "In-process #live reader cancel handoff covered; real reader process close race remains partial."
+      "notes": "In-process #live reader cancel handoff covered; closed-view request settlement and resource lifecycle race remain partial."
     },
     {
       "ts_file": "station/test/sidebar-legacy-edits-bounded.test.ts",

@@ -34,10 +34,13 @@ struct HelperRefusal {
   state : String
   top : String
   pid : Int64
+  /// What the answer said is `on` beside its error (the curtain's: a put up refused, said with it as it is); None
+  /// where it said none.
+  on : Option[Bool]
 }
 
 fn helper_refusal(code : String, message : String) -> HelperRefusal {
-  HelperRefusal::{ message, code, grant: "", state: "", top: "", pid: 0L }
+  HelperRefusal::{ message, code, grant: "", state: "", top: "", pid: 0L, on: None }
 }
 
 pub struct DesktopHelper {
@@ -317,6 +320,7 @@ fn helper_parse_reply(raw : String) -> Result[base_codec::Json, HelperRefusal] {
           state: station_common::json_str_field(json, "state").unwrap_or(""),
           top: station_common::json_str_field(json, "top").unwrap_or(""),
           pid: station_common::json_int64_field(json, "pid").unwrap_or(0L),
+          on: station_common::json_bool_field(json, "on"),
         })
         None => Ok(json)
       }

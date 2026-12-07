@@ -2931,7 +2931,7 @@ test "a chat's 待处理, 对话目录 and the way back to the newest, on 小屏
               if !((gap - 8.0).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2645: \{at}: capsule to 子会话 \{dmath::format_double_shortest(gap)}") }
               // (the side pane's edge over the sidebar and the page by 6 on 大屏, as wide_back_wbtest.mbt's)
               let faults = collections::arr_filter(t
-                .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.mbt:")) })
+                .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.pion")) })
 
               if !((at, faults) == (at, [])) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:2650") }
             }), _ => Option::None }, _ => Option::None }, _ => Option::None }, _ => Option::None } } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at chat_page_nodes_wbtest.mbt:2628: \{at}: not each on liquid glass: \{repr_array(collections::arr_map(glass, fn(x) { match (x) { Some(o) => repr_some(repr_array(collections::arr_map(o, fn(e) { dmath::format_double_shortest(e) }))), None => "None" } }))}") } } }
@@ -3082,7 +3082,7 @@ test "a chat's page while waiting: shows skeleton bones under the bar, then swit
     let bars = waiting_bone_bars(t, left, 45.0, fy)
     if !(bars >= 6) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2755: \{name}: expected skeleton bars while waiting, got \{bars}") }
     let faults = collections::arr_filter(t
-      .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.mbt:")) })
+      .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.pion")) })
 
     if !((name, faults) == (name, [])) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:2759") }
     // Focus composer and type while waiting, then let data arrive.
@@ -3136,7 +3136,7 @@ test "a chat's page when unreadable: shows localized error pill below top bar ov
         // Skeleton stops breathing on error: no animation frames requested at rest.
         t.assert_idle()
         let faults = collections::arr_filter(t
-          .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.mbt:")) })
+          .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.pion")) })
 
         if !((name, faults) == (name, [])) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:2816") }
       }
@@ -3273,7 +3273,7 @@ test "a chat opened already away from its end with unread messages, on 小屏 an
                         let gap_between = gl[1] - (go[1] + go[3])
                         if !((gap_between - 8.0).abs() < 0.5) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2953: \{at} \{phase}: outline capsule to unread pill \{dmath::format_double_shortest(gap_between)}") }
                         let faults = collections::arr_filter(t
-                          .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.mbt:")) })
+                          .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.pion")) })
 
                         if !((at, phase, faults) == (at, phase, [])) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:2957") }
                         latest.rect

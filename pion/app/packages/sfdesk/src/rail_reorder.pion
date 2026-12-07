@@ -211,8 +211,8 @@ fn RailReorder::row(self : RailReorder, id : String, row : view::View, key : vie
     }
   })
   |> ignore
-  row.offset(.By(fn() { (0.0, if self.held.get() == id { self.follow(row) } else { way.shown(row) }) }), loc="src/sfdesk/rail_reorder.mbt:228:3-228:104@stillfail") |> ignore
-  sf::lift_node(row, fn() { false }, fn() { self.held.get() == id }, rail_lift_scale, loc="src/sfdesk/rail_reorder.mbt:229:3-229:86@stillfail") |> ignore
+  row.offset(.By(fn() { (0.0, if self.held.get() == id { self.follow(row) } else { way.shown(row) }) }), loc="src/sfdesk/rail_reorder.pion@stillfail") |> ignore
+  sf::lift_node(row, fn() { false }, fn() { self.held.get() == id }, rail_lift_scale, loc="src/sfdesk/rail_reorder.pion@stillfail") |> ignore
   // (drawn over the rest of its list, and whole where what scrolls it fades its ends, while held, or gliding to its
   // slot once let go)
   let lifted = fn() { self.held.get() == id || (self.dropped.get() == id && way.goes(row)) }
@@ -284,7 +284,7 @@ fn RailReorder::take(self : RailReorder, id : String, finger : Bool) -> Unit {
   self.ptr.set(0.0)
   // (from where its way had it (a glide into its slot cut short): drawn where the hand has it from there)
   self.lead = r.way.value_at(r.row.cause_at())
-  r.way.put(0.0, loc="src/sfdesk/rail_reorder.mbt:304:3-304:17@stillfail")
+  r.way.put(0.0, loc="src/sfdesk/rail_reorder.pion@stillfail")
   self.held.set(id)
   rail_lifted.set(id)
 }
@@ -398,7 +398,7 @@ fn RailReorder::rescoped(self : RailReorder) -> Bool {
     _ => ()
   }
   { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((_, r)) => {
-    r.way.put(0.0, loc="src/sfdesk/rail_reorder.mbt:418:5-418:19@stillfail")
+    r.way.put(0.0, loc="src/sfdesk/rail_reorder.pion@stillfail")
   }, None => break } } }
   self.order0 = signals::untracked(self.order)
   true
@@ -420,7 +420,7 @@ fn RailReorder::make_way(self : RailReorder, moved : String, to : Int) -> Unit {
       0.0
     }
     match collections::ordered_map_get_mapkey(self.rows, k) {
-      Some(r) => r.way.go(r.row, target, motion::move_damped, loc="src/sfdesk/rail_reorder.mbt:440:18-440:62@stillfail")
+      Some(r) => r.way.go(r.row, target, motion::move_damped, loc="src/sfdesk/rail_reorder.pion@stillfail")
       Option::None => ()
     }
   }
@@ -456,7 +456,7 @@ fn RailReorder::drop(self : RailReorder, id : String, row : view::View, kept : B
     rail_lifted.set("")
   }
   match collections::ordered_map_get_mapkey(self.rows, id) {
-    Some(r) => r.way.go_from(r.row, off, (to - from).to_double() * self.pitch, motion::move_damped, loc="src/sfdesk/rail_reorder.mbt:482:16-482:100@stillfail")
+    Some(r) => r.way.go_from(r.row, off, (to - from).to_double() * self.pitch, motion::move_damped, loc="src/sfdesk/rail_reorder.pion@stillfail")
     Option::None => ()
   }
   self.make_way(id, to)
@@ -473,7 +473,7 @@ fn RailReorder::drop(self : RailReorder, id : String, row : view::View, kept : B
           }
           Option::None =>
           { { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((_, r)) => {
-            r.way.go(r.row, 0.0, motion::move_damped, loc="src/sfdesk/rail_reorder.mbt:499:15-499:56@stillfail")
+            r.way.go(r.row, 0.0, motion::move_damped, loc="src/sfdesk/rail_reorder.pion@stillfail")
           }, None => break } } } }
         }
       }
@@ -513,7 +513,7 @@ fn RailReorder::rebase(self : RailReorder, now : Array[String]) -> Unit {
     }
     { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((id, r)) => {
       if id != held {
-        r.way.put(0.0, loc="src/sfdesk/rail_reorder.mbt:539:9-539:23@stillfail")
+        r.way.put(0.0, loc="src/sfdesk/rail_reorder.pion@stillfail")
       }
     }, None => break } } }
     self.order0 = now
@@ -540,9 +540,9 @@ fn RailReorder::rebase(self : RailReorder, now : Array[String]) -> Unit {
         over = (id, shift.abs())
       }
       if !goes && from == 0.0 {
-        r.way.put(0.0, loc="src/sfdesk/rail_reorder.mbt:566:9-566:23@stillfail")
+        r.way.put(0.0, loc="src/sfdesk/rail_reorder.pion@stillfail")
       } else {
-        r.way.put_at(r.row, from, 0.0, motion::move_damped, at, loc="src/sfdesk/rail_reorder.mbt:568:9-568:64@stillfail")
+        r.way.put_at(r.row, from, 0.0, motion::move_damped, at, loc="src/sfdesk/rail_reorder.pion@stillfail")
       }
     }, None => break } } }
     self.order0 = now

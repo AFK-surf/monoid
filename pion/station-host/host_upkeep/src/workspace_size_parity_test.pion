@@ -288,3 +288,88 @@ test "workspace-size parity: consider_disk_with enforces WorkspaceReader single-
 
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
 }
+
+test "workspace-size parity: patrol_sessions_loop schedules first check at 1m, repeats every CHECK_MS (5m), and reminds after 1h" {
+  // Mirrors station/test/workspace-size.test.ts:134-161 through production patrol_sessions_loop.
+  let data = ws_size_dir("patrol-loop")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let watch = WorkspaceWatch::new(data)
+  let token = host_runtime::CancelToken::new()
+  let clock = [0L]
+  let checks = [0]
+  let told : Array[Int64] = []
+  let ticks = [0]
+  // 1 minute (1 tick) + 12 * 5 minutes (60 ticks) = 61 one-minute patrol ticks.
+  let total_ticks = 1 + 12 * 5
+  let wait_step = fn(ms : Int) -> Result[Unit, String] {
+    if ticks[0] >= total_ticks {
+      host_runtime::cancel(token)
+      return Ok(())
+    }
+    ticks[0] = ticks[0] + 1
+    clock[0] = clock[0] + ms.to_int64()
+    Ok(())
+  }
+  let measure = fn(_d : sql_db::Db, now : Int64) -> Result[Unit, String] {
+    checks[0] = checks[0] + 1
+    watch.consider_reading(
+      "s1",
+      "",
+      "/work",
+      11L * WS_TEST_GIB,
+      true,
+      now,
+      fn(_s : String) -> Bool { true },
+      fn(_s : String, _p : String, _sz : Int64, _lim : Int64, _c : Bool) -> Result[Unit, String] {
+        told.push(now)
+        Ok(())
+      },
+    )
+  }
+  let res = patrol_sessions_loop(
+    token,
+    db,
+    measure,
+    fn(_now : Int64) -> Unit { () },
+    fn(e : String) -> Unit { panic("unexpected patrol error: " + e) },
+    wait_step,
+    fn() -> Int64 { clock[0] },
+  )
+  debug_assert(res.is_ok(), "patrol_sessions_loop finished cleanly")
+  debug_assert(checks[0] == 13, "expected exactly 13 checks (1 at 1m + 12 every 5m), got " + checks[0].to_string())
+  debug_assert(told.length() == 2, "expected initial warning + 1h repeat (2 total), got " + told.length().to_string())
+  debug_assert(told[0] == 60000L, "first warning at 1 minute: " + told[0].to_string())
+  debug_assert(told[1] == 60000L + 12L * WORKSPACE_CHECK_MS, "repeat warning after 1 hour: " + told[1].to_string())
+  db.close()
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
+}
+
+test "workspace-size parity: top-level patrol_sessions invokes real measure callback on real stillfail.db" {
+  let data = ws_size_dir("patrol-top")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  db.close()
+  let stop = host_runtime::CancelToken::new()
+  let calls = [0]
+  let owner = SessionMaintenance::{
+    with_idle: fn(_k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_archived: fn(_k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    pack_history: fn(_k : String, _c : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
+  }
+  let res = patrol_sessions(
+    None,
+    stop,
+    data,
+    owner,
+    3600000L,
+    fn(_d : sql_db::Db, _now : Int64) -> Result[Unit, String] {
+      calls[0] = calls[0] + 1
+      host_runtime::cancel(stop)
+      Ok(())
+    },
+    first_ms=0L,
+    step_ms=1,
+  )
+  debug_assert(res.is_ok(), "patrol_sessions returned cleanly")
+  debug_assert(calls[0] == 1, "patrol_sessions must invoke real measure callback (got " + calls[0].to_string() + ")")
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
+}

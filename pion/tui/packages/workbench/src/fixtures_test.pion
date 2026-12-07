@@ -167,12 +167,12 @@ test "numeric option keys preserve the reply and close semantics" {
   let ui = demo_workbench()
   let _ = ui.open_card(ui.message_for(3L))
   match key(ui, 49)[0] {
-    Action::CallOp(op, raw) => need(op == "decision.answer" && words(test_json(raw), "option") == "Run focused checks", "reply")
+    Action::CallOp(op, raw) => need(op == "decision.answer" && words(raw, "option") == "Run focused checks", "reply")
     _ => panic("decision reply action")
   }
   let _ = ui.open_card(ui.message_for(3L))
   match key(ui, 50)[0] {
-    Action::CallOp(op, raw) => need(op == "decision.close" && words(test_json(raw), "option") == "Dismiss", "close without posting")
+    Action::CallOp(op, raw) => need(op == "decision.close" && words(raw, "option") == "Dismiss", "close without posting")
     _ => panic("decision close action")
   }
   let _ = ui.open_card(ui.message_for(3L))
@@ -188,7 +188,7 @@ test "composer routes editor, real chat send, matching outbox, and mouse scroll 
   }
   let send = key(ui, 13)
   match send[0] {
-    Action::CallOp(op, raw) => need(op == "chat.send" && number(test_json(raw), "thread") == 42L && words(test_json(raw), "text").ends_with("six"), "real chat send")
+    Action::CallOp(op, raw) => need(op == "chat.send" && number(raw, "thread") == 42L && words(raw, "text").ends_with("six"), "real chat send")
     _ => panic("send action")
   }
   let screen = cellbuf::ScreenBuf::new(72, 12)
@@ -212,8 +212,8 @@ test "workspace selection ignores stale chat topics and changes subscriptions" {
   let mut subscribed_new = false
   for action in actions {
     match action {
-      Action::Unsubscribe("chat", params) => dropped_old = number(test_json(params), "thread") == 42L
-      Action::Subscribe("chats", params) => subscribed_new = words(test_json(params), "scope") == "sandbox"
+      Action::Unsubscribe("chat", params) => dropped_old = number(params, "thread") == 42L
+      Action::Subscribe("chats", params) => subscribed_new = words(params, "scope") == "sandbox"
       _ => ()
     }
   }
@@ -261,7 +261,7 @@ test "new chat emits one session.new with the selected station and opens its rep
   need(actions.length() == 1 && key(ui, 13).length() == 0, "no repeated creation while sending")
   match actions[0] {
     Action::CallOp("session.new", params) => {
-      let sent = test_json(params)
+      let sent = params
       need(words(sent, "station") == "team/maple", "station passed")
       let _ = ui.answer("session.new", sent, Ok(test_json("{\"key\":\"new-session\"}")))
       let session = match ui.target { Some(chat) => chat.session; None => "" }
@@ -295,7 +295,7 @@ test "options picker accepts each of the six numbered keys" {
   for i in 1..<7 {
     let _ = ui.open_card(message)
     match key(ui, 48 + i)[0] {
-      Action::CallOp("decision.answer", raw) => need(words(test_json(raw), "option") == "Choice " + i.to_string(), "numeric key selects matching label")
+      Action::CallOp("decision.answer", raw) => need(words(raw, "option") == "Choice " + i.to_string(), "numeric key selects matching label")
       _ => panic("numeric option action")
     }
   }

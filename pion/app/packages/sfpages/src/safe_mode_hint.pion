@@ -96,28 +96,28 @@ fn safe_mode_strip_node(parent : view::View, block : () -> Option[codec::Json], 
   let on_station_page = match on_station_page { Some(v) => v, None => false }
 
   parent.box(fn(row) {
-    sf::style_node(row, fn() { if compact { sm_strip_compact } else { sm_strip } }, loc="src/sfpages/safe_mode_hint.mbt:98:5-98:84@stillfail")
+    sf::style_node(row, fn() { if compact { sm_strip_compact } else { sm_strip } }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
     row.box(fn(left) {
-      left.grow(.Is(1.0), loc="src/sfpages/safe_mode_hint.mbt:100:7-100:25@stillfail").shrink(.Is(1.0), loc="src/sfpages/safe_mode_hint.mbt:100:7-100:41@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/safe_mode_hint.mbt:100:7-100:66@stillfail") |> ignore
-      sf::words_node(left, words, fn() { if compact { sm_strip_words_compact } else { sm_strip_words } }, loc="src/sfpages/safe_mode_hint.mbt:101:7-101:106@stillfail") |> ignore
-    }, loc="src/sfpages/safe_mode_hint.mbt:99:5-102:7@stillfail")
+      left.grow(.Is(1.0), loc="src/sfpages/safe_mode_hint.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/safe_mode_hint.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
+      sf::words_node(left, words, fn() { if compact { sm_strip_words_compact } else { sm_strip_words } }, loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
+    }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
     |> ignore
     row.pick(fn() { safe_mode_action_kind(block(), on_station_page) }, at_once=true, fn(act, kind) {
       match kind {
         1 =>
-        sf::button_node(act, fn() { sf::t("web-pages.security.join") }, on_protect, tone=.Primary, busy=busy, loc="src/sfpages/safe_mode_hint.mbt:107:11-107:107@stillfail") |> ignore
+        sf::button_node(act, fn() { sf::t("web-pages.security.join") }, on_protect, tone=.Primary, busy=busy, loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
         2 =>
-        sf::button_node(act, fn() { sf::t("web-main.versions.update") }, on_update, tone=.Primary, busy=busy, loc="src/sfpages/safe_mode_hint.mbt:109:11-109:107@stillfail") |> ignore
+        sf::button_node(act, fn() { sf::t("web-main.versions.update") }, on_update, tone=.Primary, busy=busy, loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
         3 =>
-        sf::button_node(act, fn() { sf::t("web-pages.stations.unprotected.goUpdate") }, on_open_station, tone=.Plain, loc="src/sfpages/safe_mode_hint.mbt:111:11-111:119@stillfail")
+        sf::button_node(act, fn() { sf::t("web-pages.stations.unprotected.goUpdate") }, on_open_station, tone=.Plain, loc="src/sfpages/safe_mode_hint.pion@stillfail")
         |> ignore
         4 =>
-        sf::button_node(act, fn() { sf::t("web-pages.stations.unprotected.securityAction") }, on_open_security, tone=.Plain, loc="src/sfpages/safe_mode_hint.mbt:114:11-119:12@stillfail")
+        sf::button_node(act, fn() { sf::t("web-pages.stations.unprotected.securityAction") }, on_open_security, tone=.Plain, loc="src/sfpages/safe_mode_hint.pion@stillfail")
         |> ignore
         _ => ()
       }
-    }, loc="src/sfpages/safe_mode_hint.mbt:104:5-123:7@stillfail")
-  }, loc="src/sfpages/safe_mode_hint.mbt:97:3-124:5@stillfail")
+    }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+  }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
   |> ignore
 }
 
@@ -221,9 +221,9 @@ fn safe_mode_banner_card_node(parent : view::View, core : settings::Core, here :
   }
   let on_open_security = fn() { (core.push)(.Security) }
   parent.box(fn(room) {
-    sf::style_node(room, fn() { sm_banner_room }, loc="src/sfpages/safe_mode_hint.mbt:257:5-257:50@stillfail")
+    sf::style_node(room, fn() { sm_banner_room }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
     safe_mode_strip_node(room, block, fn() { safe_mode_banner_body(block()) }, on_protect, on_update, on_open_station, on_open_security, busy, on_station_page=on_station_page)
-  }, loc="src/sfpages/safe_mode_hint.mbt:256:3-269:5@stillfail")
+  }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
   |> ignore
 }
 

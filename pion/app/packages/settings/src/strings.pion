@@ -9,6 +9,18 @@ import "utf16"
 // `{name}` put in by `fill`.
 
 ///|
+// the keys the five tables say, in their order (`\u{1e}` between them: scripts/gen-carried.mjs), never written
+// moved to 00_init_order.pion: words_keys
+
+///|
+// kept across runs: a table, built once from zh_packed on first read and never written
+// moved to 00_init_order.pion: zh_cache
+
+///|
+// kept across runs: a table, built once from en_packed on first read and never written
+// moved to 00_init_order.pion: en_cache
+
+///|
 // kept across runs: a table, built once from zh_tw_packed on first read and never written
 // moved to 00_init_order.pion: zh_tw_cache
 
@@ -21,19 +33,41 @@ import "utf16"
 // moved to 00_init_order.pion: ko_cache
 
 ///|
-fn lazy_words_table(cache : signals::Ref[Option[collections::OrderedMap[String, String]]], packed : String) -> collections::OrderedMap[String, String] {
+/// The table `packed` says (scripts/gen-carried.mjs): each of `keys`' words in its order, `\u{1e}` between keys and a
+/// count's of one (its `.one`) after `\u{1f}` where the language has one; built on its first read and kept in `cache`,
+/// so only the languages said are ever unpacked. One pass over both strings' bytes, each key and its words sliced out
+/// where they stand (both separators are ASCII, never inside a UTF-8 sequence).
+fn lazy_words_table(cache : signals::Ref[Option[collections::OrderedMap[String, String]]], keys : String, packed : String) -> collections::OrderedMap[String, String] {
   match cache.v {
     Some(m) => m
     Option::None => {
-      let m : collections::OrderedMap[String, String] = collections::ordered_map_new()
-      for entry in packed.split("\u{1e}") {
-        if utf16::str_is_empty(entry) {
-          continue
+      let m : collections::OrderedMap[String, String] = collections::ordered_map_new_str()
+      let kn = keys.length()
+      let n = packed.length()
+      let mut k = 0
+      let mut w = 0
+      while k < kn && w <= n {
+        let mut k_end = k
+        while k_end < kn && keys.code_unit_at(k_end) != 0x1e {
+          k_end = k_end + 1
         }
-        let parts = (entry.split("\u{1f}"))
-        if parts.length() >= 2 {
-          m.set(parts[0], parts[1])
+        let mut w_end = w
+        let mut one = -1
+        while w_end < n && packed.code_unit_at(w_end) != 0x1e {
+          if one < 0 && packed.code_unit_at(w_end) == 0x1f {
+            one = w_end
+          }
+          w_end = w_end + 1
         }
+        let key = keys.slice(k, k_end)
+        if one < 0 {
+          m.set(key, packed.slice(w, w_end))
+        } else {
+          m.set(key, packed.slice(w, one))
+          m.set(key + ".one", packed.slice(one + 1, w_end))
+        }
+        k = k_end + 1
+        w = w_end + 1
       }
       cache.v = Some(m)
       m
@@ -42,9 +76,30 @@ fn lazy_words_table(cache : signals::Ref[Option[collections::OrderedMap[String, 
 }
 
 ///|
+/// This package's words in Chinese (built on first read).
+fn zh_words() -> collections::OrderedMap[String, String] {
+  lazy_words_table(zh_cache, words_keys, zh_packed)
+}
+
+///|
+/// This package's words in English (built on first read).
+fn en_words() -> collections::OrderedMap[String, String] {
+  lazy_words_table(en_cache, words_keys, en_packed)
+}
+
+///|
+/// `key`'s words in `table`, a count's of one (`n` 1) its `.one` where the table has one.
 fn lookup_in(table : collections::OrderedMap[String, String], key : String, args : Array[(String, String)]) -> Option[String] {
-  if collections::arr_iter(args).any(fn(a) { a.0 == "n" && a.1 == "1" }) && collections::ordered_map_get_mapkey(table, key + ".one") is Some(one) {
-    return Some(one)
+  if args.length() > 0 {
+    for a in args {
+      if a.0 == "n" && a.1 == "1" {
+        match collections::ordered_map_get_mapkey(table, key + ".one") {
+          Some(one) => return Some(one)
+          Option::None => ()
+        }
+        break
+      }
+    }
   }
   collections::ordered_map_get_mapkey(table, key)
 }
@@ -54,17 +109,17 @@ fn localized(key : String, args? : Array[(String, String)]) -> Option[String] {
   let args = match args { Some(v) => v, None => [] }
 
   match sf::language() {
-    "en" => lookup_in(en, key, args)
-    "zh-TW" => lookup_in(lazy_words_table(zh_tw_cache, zh_tw_packed), key, args)
+    "en" => lookup_in(en_words(), key, args)
+    "zh-TW" => lookup_in(lazy_words_table(zh_tw_cache, words_keys, zh_tw_packed), key, args)
     "ja" =>
-    match lookup_in(lazy_words_table(ja_cache, ja_packed), key, args) {
+    match lookup_in(lazy_words_table(ja_cache, words_keys, ja_packed), key, args) {
       Some(s) => Some(s)
-      Option::None => lookup_in(en, key, args)
+      Option::None => lookup_in(en_words(), key, args)
     }
     "ko" =>
-    match lookup_in(lazy_words_table(ko_cache, ko_packed), key, args) {
+    match lookup_in(lazy_words_table(ko_cache, words_keys, ko_packed), key, args) {
       Some(s) => Some(s)
-      Option::None => lookup_in(en, key, args)
+      Option::None => lookup_in(en_words(), key, args)
     }
     _ => Option::None
   }
@@ -75,7 +130,7 @@ fn localized(key : String, args? : Array[(String, String)]) -> Option[String] {
 fn tr(key : String) -> String {
   match localized(key) {
     Some(s) => s
-    Option::None => collections::ordered_map_get_mapkey(zh, key).unwrap_or(key)
+    Option::None => collections::ordered_map_get_mapkey(zh_words(), key).unwrap_or(key)
   }
 }
 
@@ -128,6 +183,6 @@ fn fill_named(key : String, args : Array[(String, String)], named : (String) -> 
 pub fn said(key : String, args : Array[(String, String)]) -> Option[String] {
   match localized(key, args=args) {
     Some(s) => Some(s)
-    Option::None => lookup_in(zh, key, args)
+    Option::None => lookup_in(zh_words(), key, args)
   }
 }

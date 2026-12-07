@@ -44,16 +44,16 @@ pub fn field_bar_node(root : view::View, on : () -> Bool, labels : () -> FieldBa
     guard !made.v else { return }
     made.v = true
     root.box(made_for=loc, fn(host) {
-      host.over(.Is(true), loc="src/controls/field_bar_node.mbt:45:7-45:26@ui").over_all(.Is(true)) |> ignore
+      host.over(.Is(true), loc="src/controls/field_bar_node.pion@ui").over_all(.Is(true)) |> ignore
       host.show(fn() { current() is Some(_) }, fn(layer) {
         let (enter, exit) = signals::untracked(fn() { (pop_in_for(layer), pop_out_for(layer)) })
         let (look, live) = motion::overlay_presence(layer, enter=enter, exit=exit)
-        layer.over(.Is(true), loc="src/controls/field_bar_node.mbt:51:11-51:31@ui") |> ignore
+        layer.over(.Is(true), loc="src/controls/field_bar_node.pion@ui") |> ignore
         layer.box(made_for=loc, fn(b) {
           ui::keeps_field_menu(b)
-          .over(.Is(true), loc="src/controls/field_bar_node.mbt:53:13-54:28@ui")
-          .alpha(.By(fn() { look().alpha }), loc="src/controls/field_bar_node.mbt:53:13-55:46@ui")
-          .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="src/controls/field_bar_node.mbt:53:13-56:86@ui")
+          .over(.Is(true), loc="src/controls/field_bar_node.pion@ui")
+          .alpha(.By(fn() { look().alpha }), loc="src/controls/field_bar_node.pion@ui")
+          .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="src/controls/field_bar_node.pion@ui")
           .in_use(.By(live))
           |> ignore
           b.reacts(fn() { (current(), root.clear().0) }, fn(state) {
@@ -122,11 +122,11 @@ pub fn field_bar_node(root : view::View, on : () -> Bool, labels : () -> FieldBa
             if !items.is_empty() {
               pick_bar_node(slot, items, compact=tight, loc=loc) |> ignore
             }
-          }, loc="src/controls/field_bar_node.mbt:78:13-139:14@ui")
-        }, loc="src/controls/field_bar_node.mbt:52:11-140:13@ui")
+          }, loc="src/controls/field_bar_node.pion@ui")
+        }, loc="src/controls/field_bar_node.pion@ui")
         |> ignore
-      }, leave=motion::pop_out_ms, loc="src/controls/field_bar_node.mbt:46:7-144:8@ui")
-    }, loc="src/controls/field_bar_node.mbt:44:5-145:7@ui")
+      }, leave=motion::pop_out_ms, loc="src/controls/field_bar_node.pion@ui")
+    }, loc="src/controls/field_bar_node.pion@ui")
     |> ignore
   }
   root.reacts(fn() { current() is Some(_) }, fn(shown) { if shown { make() } })

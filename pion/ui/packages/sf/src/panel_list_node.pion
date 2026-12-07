@@ -39,12 +39,12 @@ pub fn panel_list_node[K : collections::Hash + Eq + collections::MapKey](parent 
   let bleed = at.sides
   let inner = dmax(0.0, bleed - out)
   parent.box(made_for=loc, fn(room) {
-    room.margin(.Is((-bleed, 0.0, -bleed, 0.0)), loc="src/controls/panel_list_node.mbt:44:5-44:48@ui") |> ignore
+    room.margin(.Is((-bleed, 0.0, -bleed, 0.0)), loc="src/controls/panel_list_node.pion@ui") |> ignore
     if fills {
-      room.grow(.Is(1.0), loc="src/controls/panel_list_node.mbt:46:7-46:25@ui").basis(.Is(Some(0.0)), loc="src/controls/panel_list_node.mbt:46:7-46:46@ui") |> ignore
+      room.grow(.Is(1.0), loc="src/controls/panel_list_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/panel_list_node.pion@ui") |> ignore
     }
     match most {
-      Some(m) => room.max_height(.By(fn() { Some(m()) }), loc="src/controls/panel_list_node.mbt:49:18-49:57@ui") |> ignore
+      Some(m) => room.max_height(.By(fn() { Some(m()) }), loc="src/controls/panel_list_node.pion@ui") |> ignore
       Option::None => ()
     }
     // (its keys as last read, and whether their last change put another set in their place (a folder gone into,
@@ -55,7 +55,7 @@ pub fn panel_list_node[K : collections::Hash + Eq + collections::MapKey](parent 
     let scroll = view::Scroll::list()
     room.scrolls_window(scroll, read, fn(b, k) {
       if inner > 0.0 {
-        b.padding(.Is((inner, 0.0, inner, 0.0)), loc="src/controls/panel_list_node.mbt:63:11-63:50@ui") |> ignore
+        b.padding(.Is((inner, 0.0, inner, 0.0)), loc="src/controls/panel_list_node.pion@ui") |> ignore
       }
       // (its rows laid out as the panel's are, their words further in by as far as it reaches out)
       panel_in_lend(b, look, at.words + out, sides=at.sides - out, small=at.small, clear=at.clear, listed=true, round_foot=at.round_foot, round_across=at.round_across)
@@ -70,9 +70,9 @@ pub fn panel_list_node[K : collections::Hash + Eq + collections::MapKey](parent 
       let top = scroll.tuck_height()
       let reach = scroll.reach()
       (0.0, dclamp(at - top, 0.0, panel_list_fade), 0.0, dclamp(reach - at, 0.0, panel_list_fade))
-    }), loc="src/controls/panel_list_node.mbt:84:5-89:8@ui")
+    }), loc="src/controls/panel_list_node.pion@ui")
     |> ignore
-  }, loc="src/controls/panel_list_node.mbt:43:3-91:5@ui")
+  }, loc="src/controls/panel_list_node.pion@ui")
 }
 
 ///|
@@ -86,10 +86,10 @@ pub fn capped_node(parent : view::View, most : () -> Double, body : (view::View)
   let sides = if bleed { panel_in_of(parent).sides } else { 0.0 }
   parent.box(made_for=loc, fn(b) {
     if sides > 0.0 {
-      b.margin(.Is((-sides, 0.0, -sides, 0.0)), loc="src/controls/panel_list_node.mbt:109:7-109:47@ui").padding(.Is((sides, 0.0, sides, 0.0)), loc="src/controls/panel_list_node.mbt:109:7-109:85@ui") |> ignore
+      b.margin(.Is((-sides, 0.0, -sides, 0.0)), loc="src/controls/panel_list_node.pion@ui").padding(.Is((sides, 0.0, sides, 0.0)), loc="src/controls/panel_list_node.pion@ui") |> ignore
     }
-    b.max_height(.By(fn() { Some(most()) }), loc="src/controls/panel_list_node.mbt:111:5-111:44@ui") |> ignore
+    b.max_height(.By(fn() { Some(most()) }), loc="src/controls/panel_list_node.pion@ui") |> ignore
     b.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), body) |> ignore
     panel_fades_past(parent, b)
-  }, loc="src/controls/panel_list_node.mbt:107:3-114:5@ui")
+  }, loc="src/controls/panel_list_node.pion@ui")
 }

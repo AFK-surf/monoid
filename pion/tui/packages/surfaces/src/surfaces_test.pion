@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 import "parity_manifest"
@@ -8,10 +8,10 @@ fn require(value : Bool, message : String) -> Unit {
   if !value { panic(message) }
 }
 
-fn decode(value : String) -> base_codec::Json {
-  match base_codec::json_parse(value) {
-    base_codec::JsonParseResult::Ok(json) => json
-    base_codec::JsonParseResult::Err(note) => panic(note)
+fn decode(value : String) -> codec::Json {
+  match codec::parse_json(value) {
+    Ok(json) => json
+    Err(note) => panic(note)
   }
 }
 
@@ -86,7 +86,7 @@ fn drive_scene() -> Drive {
   drive
 }
 
-fn vt_state(types : Bool, cols : Int, rows : Int) -> base_codec::Json {
+fn vt_state(types : Bool, cols : Int, rows : Int) -> codec::Json {
   obj([("state", obj([
     ("id", str("term-test")), ("types", yes(types)), ("typing", str("Maya")),
     ("cwd", str("/srv/build")), ("cols", num(cols)), ("rows", num(rows)), ("inband", yes(true)),
@@ -260,7 +260,7 @@ fn page_cases() -> Array[Page] {
   ]
 }
 
-fn page_params(page : Page) -> base_codec::Json {
+fn page_params(page : Page) -> codec::Json {
   match page {
     Page::Files | Page::Drive | Page::DriveRead | Page::DrivePlay => decode(
       "{\"station\":\"example/station-a\",\"root\":\"/srv\",\"path\":\"build\",\"size\":2048,\"mtime\":100}"
@@ -281,7 +281,7 @@ fn page_params(page : Page) -> base_codec::Json {
 fn supply_page(view : Surface, ctx : SurfaceContext) -> Surface {
   match view {
     Surface::Remote(remote) => {
-      remote.receive("terminals", obj([("terminals", base_codec::Json::Arr([obj([
+      remote.receive("terminals", obj([("terminals", codec::Json::Array([obj([
         ("id", str("term-test")), ("cwd", str("/srv/build")), ("typing", str("Maya")),
       ])]))]))
       view
@@ -541,4 +541,15 @@ test "safe mode submits the exact six digits and rechecks device ownership" {
     "{\"members\":[{\"you\":false,\"sub\":\"other\",\"groups\":[{\"devices\":[{\"id\":\"phone\",\"nameText\":\"Other phone\",\"removable\":true}]}]}]}"
   )) |> ignore
   require(settings.handle(press(121), 140, 42).is_empty(), "device removal survived a change in ownership")
+}
+
+test "exact integers survive without a decimal text round trip" {
+  require(exact_int64(decode("9007199254740993")) == Some(9007199254740993L), "an id past 2^53 lost its digits")
+  require(exact_int64(num64(-9223372036854775807L - 1L)) == Some(-9223372036854775807L - 1L), "Int64 minimum")
+  require(exact_int64(num64(9223372036854775807L)) == Some(9223372036854775807L), "Int64 maximum")
+  require(exact_int64(decode("9223372036854775808")) is None, "past Int64 was read")
+  require(exact_int64(decode("-42")) == Some(-42L), "negative")
+  require(exact_int64(decode("1.5")) is None && exact_int64(decode("\"7\"")) is None, "a fraction or a string was read")
+  require(num64(9007199254740993L).stringify() == "9007199254740993", "num64 keeps its digits")
+  require(encode_component("a b/é") == "a%20b%2F%C3%A9", "component encoding")
 }

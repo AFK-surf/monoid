@@ -80,8 +80,8 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
         r.note(fn() { sf::t("web-pages.plugins.bitwarden.summary") })
         r.value(fn() { bitwarden_plugin_status(view()) })
         r.chevron()
-      }, loc="src/sfpages/plugins.mbt:93:9-104:10@stillfail")
-    }, loc="src/sfpages/plugins.mbt:92:7-105:9@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
   })
 }
 
@@ -111,17 +111,17 @@ pub fn plugin_detail_node(v : view::View, core : settings::Core, here : () -> se
       }
     }
     out
-  }, loc="src/sfpages/plugins.mbt:126:14-146:5@stillfail")
+  }, loc="src/sfpages/plugins.pion@stillfail")
   sf::page_node(v, fn() { sf::t("web-pages.plugins.bitwarden.name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.bitwarden.lead") }, fn() { keys.get() }, fn(b, key) {
     match key {
       "toggle" =>
       sf::group_node(b, fn(g) {
         sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.bitwarden.enableLabel") }, fn() { settings::flag(view(), "enabled") }, fn(on) {
           bw_act(core, signals::untracked(ws), "setEnabled", [("enabled", (if on { codec::Json::True } else { codec::Json::False }))], sf::t("web-pages.plugins.bitwarden.enableLabel"))
-        }, loc="src/sfpages/plugins.mbt:161:13-174:14@stillfail")
-      }, loc="src/sfpages/plugins.mbt:160:11-175:13@stillfail")
+        }, loc="src/sfpages/plugins.pion@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
       "off-note" =>
-      sf::page_note_node(b, fn() { sf::t("web-pages.plugins.bitwarden.offNote") }, loc="src/sfpages/plugins.mbt:177:11-177:87@stillfail")
+      sf::page_note_node(b, fn() { sf::t("web-pages.plugins.bitwarden.offNote") }, loc="src/sfpages/plugins.pion@stillfail")
       "connect" => bw_connect_card_node(b, core, ws)
       "status" => bw_status_card_node(b, core, ws, view)
       "unlock" => bw_unlock_card_node(b, core, ws, view)
@@ -147,17 +147,17 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
   let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad
   let pill_wrap = fn(parent : view::View, make : (view::View) -> Unit) {
     parent.box(fn(w) {
-      w.margin(.Is((pill_out, 0.0, pill_out, 0.0)), loc="src/sfpages/plugins.mbt:204:7-204:51@stillfail") |> ignore
+      w.margin(.Is((pill_out, 0.0, pill_out, 0.0)), loc="src/sfpages/plugins.pion@stillfail") |> ignore
       make(w)
-    }, loc="src/sfpages/plugins.mbt:203:5-206:7@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     |> ignore
   }
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { sf::t("web-pages.plugins.bitwarden.connect") }, note=fn() { sf::t("web-pages.plugins.bitwarden.separateNote") }, loc="src/sfpages/plugins.mbt:210:5-214:6@stillfail")
+    sf::card_lines_node(k, fn() { sf::t("web-pages.plugins.bitwarden.connect") }, note=fn() { sf::t("web-pages.plugins.bitwarden.separateNote") }, loc="src/sfpages/plugins.pion@stillfail")
     sf::field_node(k, fn() { sf::t("web-pages.plugins.bitwarden.server") }, fn(f) {
       pill_wrap(f, fn(w) {
         w.box(fn(line) {
-          line.row(.Is(true), loc="src/sfpages/plugins.mbt:218:11-218:29@stillfail") |> ignore
+          line.row(.Is(true), loc="src/sfpages/plugins.pion@stillfail") |> ignore
           line.box(fn(slot) {
             sf::segmented_node(slot, fn() {
               [sf::t("web-pages.plugins.bitwarden.serverUs"), sf::t("web-pages.plugins.bitwarden.serverEu"), sf::t("web-pages.plugins.bitwarden.serverCustom")]
@@ -173,48 +173,48 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
                 2 => "custom"
                 _ => "us"
               })
-            }, loc="src/sfpages/plugins.mbt:220:13-245:14@stillfail")
-          }, loc="src/sfpages/plugins.mbt:219:11-246:13@stillfail")
+            }, loc="src/sfpages/plugins.pion@stillfail")
+          }, loc="src/sfpages/plugins.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/plugins.mbt:217:9-248:11@stillfail")
+        }, loc="src/sfpages/plugins.pion@stillfail")
         |> ignore
       })
-    }, loc="src/sfpages/plugins.mbt:215:5-251:7@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     k.show(fn() { bw_server_preset.get() == "custom" }, fn(s) {
       pill_wrap(s, fn(w) {
         sf::input_node(w, bw_server_field, placeholder=sf::t("web-pages.plugins.bitwarden.serverPlaceholder"), solid=true, card_words=true)
         |> ignore
       })
-    }, loc="src/sfpages/plugins.mbt:252:5-263:7@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     sf::field_node(k, fn() { sf::t("web-pages.plugins.bitwarden.email") }, fn(f) {
       pill_wrap(f, fn(w) {
         sf::input_node(w, bw_email_field, placeholder="lin@example.com", solid=true, card_words=true) |> ignore
       })
-    }, loc="src/sfpages/plugins.mbt:264:5-268:7@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     sf::field_node(k, fn() { sf::t("web-pages.plugins.bitwarden.masterPassword") }, fn(f) {
       pill_wrap(f, fn(w) {
         sf::input_node(w, bw_master_field, placeholder="••••••••", secret=true, solid=true, card_words=true) |> ignore
       })
-    }, loc="src/sfpages/plugins.mbt:269:5-273:7@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     k.show(fn() { bw_use_apikey.get() }, fn(s) {
       sf::field_node(s, fn() { sf::t("web-pages.plugins.bitwarden.clientId") }, fn(f) {
         pill_wrap(f, fn(w) {
           sf::input_node(w, bw_client_id_field, placeholder="user.xxxxxxxx-xxxx-...", solid=true, card_words=true) |> ignore
         })
-      }, loc="src/sfpages/plugins.mbt:275:7-279:9@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
       sf::field_node(s, fn() { sf::t("web-pages.plugins.bitwarden.clientSecret") }, fn(f) {
         pill_wrap(f, fn(w) {
           sf::input_node(w, bw_client_secret_field, placeholder="••••••••", secret=true, solid=true, card_words=true) |> ignore
         })
-      }, loc="src/sfpages/plugins.mbt:280:7-284:9@stillfail")
-    }, loc="src/sfpages/plugins.mbt:274:5-285:7@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     k.show(fn() { bw_verify_kind.get() != "" }, fn(s) {
       sf::field_node(s, fn() { sf::t("web-pages.plugins.bitwarden.twoFactorCode") }, fn(f) {
         pill_wrap(f, fn(w) {
           sf::input_node(w, bw_2fa_field, placeholder="123456", solid=true, card_words=true) |> ignore
         })
-      }, loc="src/sfpages/plugins.mbt:287:7-291:9@stillfail")
-    }, loc="src/sfpages/plugins.mbt:286:5-292:7@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     sf::card_foot_node(k, fn(f) {
       sf::button_node(f, fn() { sf::t("web-pages.plugins.bitwarden.connect") }, fn() {
         let mode = if bw_use_apikey.untracked() { "apiKey" } else { "password" }
@@ -255,7 +255,7 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
             bw_2fa_field.follow("")
           }
         })
-      }, tone=.Primary, busy=fn() { settings::is_doing(core, ["password.connect"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/plugins.mbt:294:7-353:8@stillfail")
+      }, tone=.Primary, busy=fn() { settings::is_doing(core, ["password.connect"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/plugins.pion@stillfail")
       |> ignore
       sf::button_node(f, fn() {
         if bw_use_apikey.get() {
@@ -263,25 +263,25 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
         } else {
           sf::t("web-pages.plugins.bitwarden.authApiKey")
         }
-      }, fn() { bw_use_apikey.set(!bw_use_apikey.untracked()) }, tone=.Ghost, card_words=true, loc="src/sfpages/plugins.mbt:355:7-367:8@stillfail")
+      }, fn() { bw_use_apikey.set(!bw_use_apikey.untracked()) }, tone=.Ghost, card_words=true, loc="src/sfpages/plugins.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/plugins.mbt:293:5-369:7@stillfail")
-  }, loc="src/sfpages/plugins.mbt:209:3-370:5@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
+  }, loc="src/sfpages/plugins.pion@stillfail")
 }
 
 ///|
 fn bw_status_card_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { settings::text(view(), "email") }, words=fn() { bitwarden_plugin_status(view()) }, note=fn() { bw_display_host(settings::text(view(), "serverUrl")) }, loc="src/sfpages/plugins.mbt:376:5-381:6@stillfail")
+    sf::card_lines_node(k, fn() { settings::text(view(), "email") }, words=fn() { bitwarden_plugin_status(view()) }, note=fn() { bw_display_host(settings::text(view(), "serverUrl")) }, loc="src/sfpages/plugins.pion@stillfail")
     k.show(fn() { settings::flag(view(), "unlocked") }, fn(s) {
       sf::card_foot_node(s, fn(f) {
-        sf::button_node(f, fn() { sf::t("web-pages.plugins.bitwarden.sync") }, fn() { bw_act(core, signals::untracked(ws), "sync", [], sf::t("web-pages.plugins.bitwarden.sync")) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["password.sync"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/plugins.mbt:384:9-391:10@stillfail")
+        sf::button_node(f, fn() { sf::t("web-pages.plugins.bitwarden.sync") }, fn() { bw_act(core, signals::untracked(ws), "sync", [], sf::t("web-pages.plugins.bitwarden.sync")) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["password.sync"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/plugins.pion@stillfail")
         |> ignore
-        sf::button_node(f, fn() { sf::t("web-pages.plugins.bitwarden.lock") }, fn() { bw_act(core, signals::untracked(ws), "lock", [], sf::t("web-pages.plugins.bitwarden.lock")) }, tone=.Ghost, card_words=true, loc="src/sfpages/plugins.mbt:393:9-399:10@stillfail")
+        sf::button_node(f, fn() { sf::t("web-pages.plugins.bitwarden.lock") }, fn() { bw_act(core, signals::untracked(ws), "lock", [], sf::t("web-pages.plugins.bitwarden.lock")) }, tone=.Ghost, card_words=true, loc="src/sfpages/plugins.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/plugins.mbt:383:7-401:9@stillfail")
-    }, loc="src/sfpages/plugins.mbt:382:5-402:7@stillfail")
-  }, loc="src/sfpages/plugins.mbt:375:3-403:5@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
+  }, loc="src/sfpages/plugins.pion@stillfail")
 }
 
 ///|
@@ -290,17 +290,17 @@ fn bw_unlock_card_node(b : view::View, core : settings::Core, ws : () -> String,
   let bw_unlock_master_field : ui::Field = ui::Field::new()
   let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { sf::t("web-pages.plugins.bitwarden.unlock") }, note=fn() { sf::t("web-pages.plugins.bitwarden.ask.lockedHint") }, loc="src/sfpages/plugins.mbt:412:5-416:6@stillfail")
+    sf::card_lines_node(k, fn() { sf::t("web-pages.plugins.bitwarden.unlock") }, note=fn() { sf::t("web-pages.plugins.bitwarden.ask.lockedHint") }, loc="src/sfpages/plugins.pion@stillfail")
     k.show(fn() { settings::text(view(), "unlockMethod") == "pin" && !settings::flag(view(), "pinLockedOut") }, fn(s) {
-      s.margin(.Is((pill_out, 0.0, pill_out, 0.0)), loc="src/sfpages/plugins.mbt:418:7-418:51@stillfail") |> ignore
+      s.margin(.Is((pill_out, 0.0, pill_out, 0.0)), loc="src/sfpages/plugins.pion@stillfail") |> ignore
       sf::input_node(s, bw_unlock_pin_field, placeholder=sf::t("web-pages.plugins.bitwarden.pinPlaceholder"), secret=true, solid=true, card_words=true)
       |> ignore
-    }, loc="src/sfpages/plugins.mbt:417:5-428:7@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     k.show(fn() { settings::text(view(), "unlockMethod") == "password" || settings::flag(view(), "pinLockedOut") }, fn(s) {
-      s.margin(.Is((pill_out, 0.0, pill_out, 0.0)), loc="src/sfpages/plugins.mbt:430:7-430:51@stillfail") |> ignore
+      s.margin(.Is((pill_out, 0.0, pill_out, 0.0)), loc="src/sfpages/plugins.pion@stillfail") |> ignore
       sf::input_node(s, bw_unlock_master_field, placeholder=sf::t("web-pages.plugins.bitwarden.masterPassword"), secret=true, solid=true, card_words=true)
       |> ignore
-    }, loc="src/sfpages/plugins.mbt:429:5-440:7@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     sf::card_foot_node(k, fn(f) {
       sf::button_node(f, fn() { sf::t("web-pages.plugins.bitwarden.unlock") }, fn() {
         let pv = signals::untracked(view)
@@ -316,10 +316,10 @@ fn bw_unlock_card_node(b : view::View, core : settings::Core, ws : () -> String,
           bw_unlock_pin_field.follow("")
           bw_unlock_master_field.follow("")
         })
-      }, tone=.Primary, busy=fn() { settings::is_doing(core, ["password.unlock"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/plugins.mbt:442:7-470:8@stillfail")
+      }, tone=.Primary, busy=fn() { settings::is_doing(core, ["password.unlock"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/plugins.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/plugins.mbt:441:5-472:7@stillfail")
-  }, loc="src/sfpages/plugins.mbt:411:3-473:5@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
+  }, loc="src/sfpages/plugins.pion@stillfail")
 }
 
 ///|
@@ -335,7 +335,7 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
   sf::group_node(b, fn(g) {
     sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.bitwarden.enableLabel") }, fn() { settings::flag(view(), "enabled") }, fn(on) {
       bw_act(core, signals::untracked(ws), "setEnabled", [("enabled", (if on { codec::Json::True } else { codec::Json::False }))], sf::t("web-pages.plugins.bitwarden.enableLabel"))
-    }, loc="src/sfpages/plugins.mbt:487:5-500:6@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.timeout") }, opener=fn(at) {
       sf::menu_drag_button(at, count=fn() { 4 }) |> ignore
       fn() {
@@ -356,7 +356,7 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
     }, fn(s) {
       s.value(fn() { timeout_label(timeout_val()) })
       s.chevron()
-    }, loc="src/sfpages/plugins.mbt:501:5-539:6@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     let folder_val = fn() { settings::text(view(), "folderName") }
     let folder_label = fn(name : String) {
       if name == "" {
@@ -401,7 +401,7 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
     }, fn(s) {
       s.value(fn() { folder_label(folder_val()) })
       s.chevron()
-    }, loc="src/sfpages/plugins.mbt:548:5-602:6@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     // What a login's URI kept without its own match detection follows on a site's sign-in card (Bitwarden keeps the
     // account's default in each of its clients, not in a sync): the base domain unless set otherwise, as Bitwarden's.
     let match_label = fn(m : String) {
@@ -435,11 +435,11 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
     }, fn(s) {
       s.value(fn() { match_label(match_val()) })
       s.chevron()
-    }, loc="src/sfpages/plugins.mbt:616:5-654:6@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     sf::link_row_node(g, fn() { sf::t("web-pages.plugins.bitwarden.disconnect") }, fn() {
       sf::confirm(sf::t("web-pages.plugins.bitwarden.disconnect"), sf::t("web-pages.plugins.bitwarden.disconnectBody"), sf::t("web-pages.plugins.bitwarden.disconnectConfirm"), danger=true, fn() { bw_act(core, signals::untracked(ws), "disconnect", [], sf::t("web-pages.plugins.bitwarden.disconnect")) })
-    }, danger=true, chevron=false, loc="src/sfpages/plugins.mbt:655:5-669:6@stillfail")
-  }, loc="src/sfpages/plugins.mbt:486:3-670:5@stillfail")
+    }, danger=true, chevron=false, loc="src/sfpages/plugins.pion@stillfail")
+  }, loc="src/sfpages/plugins.pion@stillfail")
 }
 
 ///|
@@ -460,8 +460,8 @@ fn bw_history_section_node(b : view::View, view : () -> Option[codec::Json]) -> 
             "denied" => sf::t("web-pages.plugins.bitwarden.ask.denied")
             _ => sf::t("web-pages.plugins.bitwarden.ask.expired")
           }
-        }, goes=false, chevron=false, loc="src/sfpages/plugins.mbt:681:9-698:10@stillfail")
-      }, loc="src/sfpages/plugins.mbt:678:7-699:9@stillfail")
-    }, loc="src/sfpages/plugins.mbt:676:5-700:7@stillfail")
-  }, loc="src/sfpages/plugins.mbt:675:3-701:5@stillfail")
+        }, goes=false, chevron=false, loc="src/sfpages/plugins.pion@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
+  }, loc="src/sfpages/plugins.pion@stillfail")
 }

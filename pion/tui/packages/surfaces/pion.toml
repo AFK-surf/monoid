@@ -3,7 +3,9 @@ name = "surfaces"
 version = "0.1.0"
 
 [dependencies]
-base_codec = { path = "../../../base/packages/base_codec" }
+base64 = { workspace = true }
+codec = { workspace = true }
+collections = { workspace = true }
 cellbuf = { path = "../cellbuf" }
 input = { path = "../input" }
 widgets = { path = "../widgets" }

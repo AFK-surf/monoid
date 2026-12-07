@@ -503,7 +503,8 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   let made : Array[String] = []
   let begun : Array[Int64] = []
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
+  let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)

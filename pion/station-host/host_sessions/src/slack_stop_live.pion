@@ -163,7 +163,8 @@ fn apply_slack_stop_in_db(
   home_ws : String,
   stop_fn : (String) -> Bool,
 ) -> Bool {
-  apply_slack_stop_coords(db, owner, ev.connect_id, ev.surface, ev.channel, ev.thread_ts, ev.message_ts, ev.workspace, home_ws, stop_fn)
+  let lat = if ev.text.trim() != "" { base_codec::parse_int64_str(ev.text.trim()) } else { None }
+  apply_slack_stop_coords(db, owner, ev.connect_id, ev.surface, ev.channel, ev.thread_ts, ev.message_ts, ev.workspace, home_ws, stop_fn, local_at_override=lat)
 }
 
 /// Peer `connect.event` (`type == "stop"`) handler for Slack surfaces on the receiving station:

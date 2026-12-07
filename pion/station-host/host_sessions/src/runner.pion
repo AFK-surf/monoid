@@ -173,6 +173,9 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
           let raw = line.to_string()
           let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => continue }
           let kind = field(frame,"type")
+          if kind == "assistant" || kind == "stream_event" {
+            let _ = slide_mid_turn_wait_by_data(input.data, input.key, clock_monotonic_us() / 1000L)
+          }
           if kind == "rate_limit_event" {
             match (credential.usage_token(), RateLimitInfo::from_json_value(prop(frame,"rate_limit_info"))) {
               (Some(t),Ok(info)) => { let _ = input.report(Request::Usage(input.key,input.turn,crypto::sha256_hex(t.to_bytes()),info.to_json())) }
@@ -264,6 +267,7 @@ fn result_failure(frame : base_codec::Json) -> String {
   let errors : Array[String] = []
   match prop(frame,"errors") { Arr(xs) => { for x in xs { match x { Str(e) if e.trim() != "" => errors.push(e); _ => () } } }; _ => () }
   let said = if field(frame,"result").trim() != "" { field(frame,"result") } else if errors.length() > 0 { errors.join("\n") } else { field(frame,"subtype") }
-  if parse_claude::classify_result(said) == "model_unsupported" { return "model_unsupported" }
+  let cls = parse_claude::classify_result(said)
+  if cls == "model_unsupported" || cls == "rate_limit" { return cls }
   head_chars(said,1000)
 }

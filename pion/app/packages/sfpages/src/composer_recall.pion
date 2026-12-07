@@ -546,11 +546,11 @@ fn composer_recall_foot_node(parent : view::View, w : sfbase::Writing) -> Unit {
   }
   parent.show(at_once=true, fn() { said() != "" }, fn(n) {
     n
-    .shrink(.Is(1.0), loc="src/sfpages/composer_recall.mbt:534:5-535:21@stillfail")
-    .min_width(.Is(Some(0.0)), loc="src/sfpages/composer_recall.mbt:534:5-536:30@stillfail")
-    .says(.By(fn() { Some(view::said(.Status, label=said())) }), loc="src/sfpages/composer_recall.mbt:534:5-537:63@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/composer_recall.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/composer_recall.pion@stillfail")
+    .says(.By(fn() { Some(view::said(.Status, label=said())) }), loc="src/sfpages/composer_recall.pion@stillfail")
     |> ignore
-    sf::words_node(n, said, fn() { cc_words }, loc="src/sfpages/composer_recall.mbt:539:5-539:47@stillfail").cuts(.Is(true), loc="src/sfpages/composer_recall.mbt:539:5-539:62@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/composer_recall.mbt:539:5-539:87@stillfail") |> ignore
-  }, loc="src/sfpages/composer_recall.mbt:533:3-540:5@stillfail")
+    sf::words_node(n, said, fn() { cc_words }, loc="src/sfpages/composer_recall.pion@stillfail").cuts(.Is(true), loc="src/sfpages/composer_recall.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/composer_recall.pion@stillfail") |> ignore
+  }, loc="src/sfpages/composer_recall.pion@stillfail")
   |> ignore
 }

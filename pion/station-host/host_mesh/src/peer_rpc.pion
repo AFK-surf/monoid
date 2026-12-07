@@ -385,7 +385,7 @@ fn PeerTransport::new() -> PeerTransport {
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.
 fn background_peer_method(method : String) -> Bool {
   method.starts_with("lock.") || method.starts_with("memory.") || method.starts_with("ways.") || method.starts_with("stationMarks.") ||
-  method == "meshScopes.exchange" || method == "meshRelays.exchange"
+  method == "meshScopes.exchange" || method == "meshRelays.exchange" || method == "sched.policy"
 }
 
 fn priority_peer_method(method : String) -> Bool {
@@ -454,7 +454,11 @@ fn Plane::issue(self : Plane,call : mesh_door::ShellEnvelope) -> Int64 {
   let serial=self.serial
   match self.front {
     Some(_) if front_carries(call.op) => self.front_issue(serial,call)
-    _ => host_shim::shell_call(serial,call.op,base_codec::json_stringify(call.args),call.bytes)
+    _ => {
+      let args_json=base_codec::json_stringify(call.args)
+      match self.gate.shell_tap { Some(f) => f(call.op,args_json,call.bytes); None => () }
+      host_shim::shell_call(serial,call.op,args_json,call.bytes)
+    }
   }
   serial
 }

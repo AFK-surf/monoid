@@ -3,6 +3,7 @@ import "sql_db"
 import "host_runtime"
 import "station_common"
 import "station_store"
+import "station_ops"
 import "footprint"
 import "station_sys"
 
@@ -62,10 +63,97 @@ fn state_fields(w : World,data : String) -> Result[Array[(String,base_codec::Jso
   }
 }
 
+fn patch_upkeep_state_with(
+  fs : station_ops::OpsFs,
+  path : String,
+  key : String,
+  value : base_codec::Json,
+  pid : Int,
+  seq : Int,
+  wait : (Int) -> Unit = fn(_ms : Int) -> Unit { () },
+) -> Result[Unit, String] {
+  let fields : Array[(String, base_codec::Json)] = match fs.read_text(path) {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(Obj(f)) => f
+      _ => []
+    }
+    Err(station_ops::FsErr::NotFound) => []
+    Err(e) => return Err(station_ops::fs_err_msg(e))
+  }
+  base_codec::json_obj_set(fields, key, value)
+  let raw = base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes()
+  match station_ops::write_private(fs, path, raw, pid, seq, wait=wait) {
+    Ok(_) => Ok(())
+    Err(e) => Err(station_ops::fs_err_msg(e))
+  }
+}
+
+fn upkeep_disk_fs() -> station_ops::OpsFs {
+  station_ops::OpsFs::{
+    read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
+      match station_sys::read_file_strict(p) {
+        Ok(b) => Ok(b)
+        Err(station_sys::StrictReadErr::NotFound) => Err(station_ops::FsErr::NotFound)
+        Err(station_sys::StrictReadErr::PermissionDenied) => Err(station_ops::FsErr::PermissionDenied("EACCES"))
+        Err(_) => Err(station_ops::FsErr::Other("read error"))
+      }
+    },
+    write_bytes: fn(p : String, b : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::write_file_atomic(p, b, mode) { Ok(()) } else { Err(station_ops::FsErr::Other("write failed")) }
+    },
+    stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    readlink: fn(_p : String) -> Result[String, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) },
+    mkdir_p: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::mkdir_p(p) { Ok(()) } else { Err(station_ops::FsErr::Other("mkdir failed")) }
+    },
+    rename: fn(from : String, to : String) -> Result[Unit, station_ops::FsErr] {
+      let rc = upkeep_rename_status(from.as_cstr(), to.as_cstr())
+      let _ = from.length()
+      let _ = to.length()
+      if rc == 0 {
+        Ok(())
+      } else if rc == 1 {
+        Err(station_ops::FsErr::PermissionDenied("EPERM"))
+      } else if station_sys::stat_raw(from).is_none() {
+        Err(station_ops::FsErr::NotFound)
+      } else {
+        Err(station_ops::FsErr::Other("rename failed"))
+      }
+    },
+    remove: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      let _ = station_sys::unlink(p)
+      Ok(())
+    },
+    truncate: fn(_p : String, _n : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] {
+      match station_sys::read_dir(p) { Some(xs) => Ok(xs); None => Err(station_ops::FsErr::NotFound) }
+    },
+    rotate_in_place_native: None,
+  }
+}
+
+pub fn write_private_retrying(w : World, path : String, raw : String, pid : Int, seq : Int) -> Result[Unit, String] {
+  match station_ops::write_private(upkeep_disk_fs(), path, raw.to_bytes(), pid, seq, wait=fn(ms : Int) -> Unit { sleep_ms(w, ms) }) {
+    Ok(_) => Ok(())
+    Err(e) => Err(station_ops::fs_err_msg(e))
+  }
+}
+
 fn save_field(w : World,data : String,key : String,value : base_codec::Json) -> Result[Unit,String] {
-  let fields = state_fields(w,data)?
-  base_codec::json_obj_set(fields,key,value)
-  fs_write_atomic_bytes(data + "/upkeep-state.json",base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
+  patch_upkeep_state_with(
+    upkeep_disk_fs(),
+    data + "/upkeep-state.json",
+    key,
+    value,
+    getpid(),
+    0,
+    wait=fn(ms : Int) -> Unit {
+      // timer: transient lock retry backoff when writing upkeep-state.json
+      sleep_ms(w, ms)
+    },
+  )
 }
 
 pub fn ArchiveCadence::pack_unfinished_archived(self : ArchiveCadence,w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : String,low : Int64,owner : SessionMaintenance) -> Result[Int,String] {
@@ -341,24 +429,79 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
   Ok(count)
 }
 
+let WORKSPACE_FIRST_MS : Int64 = 60000L
+
+fn patrol_sessions_loop(
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  measure : (sql_db::Db, Int64) -> Result[Unit, String],
+  on_archive : (Int64) -> Unit,
+  on_error : (String) -> Unit,
+  wait_step : (Int) -> Result[Unit, String],
+  now_fn : () -> Int64,
+  first_ms : Int64 = WORKSPACE_FIRST_MS,
+  step_ms : Int = 60000,
+) -> Result[Unit, String] {
+  let mut next_measure = now_fn() + first_ms
+  while !host_runtime::cancelled(t) {
+    wait_step(step_ms)?
+    if host_runtime::cancelled(t) { break }
+    let now = now_fn()
+    if now >= next_measure {
+      match measure(db, now) { Err(e) => on_error(e); Ok(_) => () }
+      next_measure = now_fn() + WORKSPACE_CHECK_MS
+    }
+    on_archive(now)
+  }
+  Ok(())
+}
+
 // The session owner starts this worker once it can grant leases. Its stop
 // token also interrupts pack and reclaim operations during handover.
-pub fn patrol_sessions(w : World,t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : Int64,measure : (sql_db::Db,Int64) -> Result[Unit,String]) -> Result[Unit,String] {
-  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,t)
-  let poll = opened?
-  let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => { poll.close(w); return Err(e.message) } }
-  let cadence = ArchiveCadence::new(clock_now_ms(w))
-  let result = fn() -> Result[Unit,String] {
-    while !host_runtime::cancelled(t) {
-      let _ = poll.wait(w,60000)?
-      if host_runtime::cancelled(t) { break }
-      let now = clock_now_ms(w)
-      match measure(db,now) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-      match cadence.run_archive_upkeep_if_due(w,t,db,data,now,ttl,owner) { Err(e) => io_eprintln(w,e); Ok(_) => () }
+pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : String,owner : SessionMaintenance,ttl : Int64,measure : (sql_db::Db,Int64) -> Result[Unit,String],first_ms : Int64 = WORKSPACE_FIRST_MS,step_ms : Int = 60000) -> Result[Unit,String] {
+  let poll = match w {
+    Some(ww) => {
+      let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(ww,t)
+      Some(opened?)
     }
-    Ok(())
-  }()
+    None => None
+  }
+  let db = match sql_db::Db::attach(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => {
+      match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }
+      return Err(e.message)
+    }
+  }
+  let started = match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L }
+  let cadence = ArchiveCadence::new(started)
+  let mut ticks = 0
+  let result = patrol_sessions_loop(
+    t,
+    db,
+    measure,
+    fn(now : Int64) -> Unit {
+      match w {
+        Some(ww) => match cadence.run_archive_upkeep_if_due(ww, t, db, data, now, ttl, owner) { Err(e) => io_eprintln(ww, e); Ok(_) => () }
+        None => ()
+      }
+    },
+    fn(e : String) -> Unit { match w { Some(ww) => io_eprintln(ww, e); None => () } },
+    fn(ms : Int) -> Result[Unit, String] {
+      match (w, poll) {
+        (Some(ww), Some(p)) => { let _ = p.wait(ww, ms)?; Ok(()) }
+        _ => {
+          ticks += 1
+          if ticks > 2 { host_runtime::cancel(t) }
+          Ok(())
+        }
+      }
+    },
+    fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } },
+    first_ms=first_ms,
+    step_ms=step_ms,
+  )
   db.close()
-  poll.close(w)
+  match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }
   result
 }

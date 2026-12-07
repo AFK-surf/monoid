@@ -46,7 +46,7 @@ pub fn move_target_set(core : Core, address : String, id : String) -> Unit {
   move_chosen.put(address, id)
   (core.call)("prefs.set", obj([("moveTo", obj([(address, str(id))]))]), fn(r) {
     if r is Err(_) {
-      move_chosen.remove(address, loc="src/sfapp/settings/move.mbt:44:7-44:34@stillfail")
+      move_chosen.remove(address, loc="src/sfapp/settings/move.pion@stillfail")
     }
   })
 }

@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "surfaces"
 
 pub let transfer_part_size : Int = 262144
@@ -20,22 +20,22 @@ fn Upload::new(owner : Int, station : String, root : String, path : String, id :
   Upload::{owner, station, root, path, id, bytes, replace, offset: 0, high_water: 0, retries: 0}
 }
 
-pub fn Upload::part(self : Upload) -> (base_codec::Json, Bytes) {
+pub fn Upload::part(self : Upload) -> (codec::Json, Bytes) {
   let total = self.bytes.length()
   let end = self.offset + (if total - self.offset < transfer_part_size { total - self.offset } else { transfer_part_size })
   let params = obj([
     ("station", str(self.station)), ("root", str(self.root)), ("path", str(self.path)), ("id", str(self.id)),
-    ("total", base_codec::json_int(total)), ("offset", base_codec::json_int(self.offset)), ("replace", base_codec::json_bool(self.replace)),
+    ("total", num(total)), ("offset", num(self.offset)), ("replace", codec::Json::boolean(self.replace)),
   ])
   (params, self.bytes.slice(self.offset, end))
 }
 
 /// True means the station confirmed the entire file. False sends the next part
 /// at the station's offset, including when a previous partial upload was lost.
-pub fn Upload::advance(self : Upload, reply : base_codec::Json) -> Result[Bool, String] {
+pub fn Upload::advance(self : Upload, reply : codec::Json) -> Result[Bool, String] {
   let total = self.bytes.length()
   let have = match field(reply, "have") {
-    base_codec::Json::Num(n, _) if n >= 0.0 && n <= total.to_double() && n == n.to_int().to_double() => n.to_int()
+    codec::Json::Number(n, _) if n >= 0.0 && n <= total.to_double() && n == n.to_int().to_double() => n.to_int()
     _ => return Err("Invalid upload offset. Try uploading the file again.")
   }
   if have == total { return Ok(true) }
@@ -62,10 +62,10 @@ pub fn App::download_status(self : App, note : String) -> Unit {
   self.workbench.status(note)
 }
 
-pub fn download_finished(reply : base_codec::Json, offset : Int64, size : Int) -> Result[Bool, String] {
+pub fn download_finished(reply : codec::Json, offset : Int64, size : Int) -> Result[Bool, String] {
   match field(reply, "total") {
-    base_codec::Json::Null => Ok(size < transfer_part_size)
-    base_codec::Json::Num(n, _) if n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() => {
+    codec::Json::Null => Ok(size < transfer_part_size)
+    codec::Json::Number(n, _) if n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() => {
       let end = (offset + size.to_int64()).to_double()
       if end == n { Ok(true) }
       else if end > n || size == 0 { Err("Download ended before the announced size. Try again.") }

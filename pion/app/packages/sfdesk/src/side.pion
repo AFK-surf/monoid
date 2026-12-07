@@ -10,8 +10,8 @@ import "view"
 /// open.
 fn side_top_node(parent : view::View, brand : () -> Double) -> Unit {
   parent.box(fn(top) {
-    top.height(.By(fn() { Some(brand()) }), loc="src/sfdesk/side.mbt:10:5-10:43@stillfail").moves_window(.By(fn() { ui::window_inset_now() && !side_folded() })) |> ignore
-  }, loc="src/sfdesk/side.mbt:9:3-11:5@stillfail")
+    top.height(.By(fn() { Some(brand()) }), loc="src/sfdesk/side.pion@stillfail").moves_window(.By(fn() { ui::window_inset_now() && !side_folded() })) |> ignore
+  }, loc="src/sfdesk/side.pion@stillfail")
   |> ignore
 }
 

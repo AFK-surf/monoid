@@ -1,12 +1,12 @@
-import "base_codec"
+import "codec"
 
-fn form_field(value : base_codec::Json, path : Array[String], label : String, kind : FieldType, required : Bool) -> FormField {
+fn form_field(value : codec::Json, path : Array[String], label : String, kind : FieldType, required : Bool) -> FormField {
   let field_name = path[path.length() - 1]
   let error_value = if path.length() == 2 { get(value, path[0]) } else { value }
   FormField::{ path, label, kind, value: nested_value(value, path), required, error: field(error_value, field_name + "Error") }
 }
 
-fn f(value : base_codec::Json, name : String, label : String, kind : FieldType) -> FormField {
+fn f(value : codec::Json, name : String, label : String, kind : FieldType) -> FormField {
   form_field(value, [name], label, kind, false)
 }
 
@@ -14,23 +14,23 @@ fn action(label : String, effect : SurfaceEffect, enabled : Bool) -> FormAction 
   FormAction::{ label, effect, enabled }
 }
 
-fn command(call : String, params : Array[(String, base_codec::Json)]) -> FormCommand {
+fn command(call : String, params : Array[(String, codec::Json)]) -> FormCommand {
   FormCommand::{ call, params, container: "" }
 }
 
-fn flow_call(prefix : String, operation : String, params : Array[(String, base_codec::Json)], input_value : base_codec::Json) -> SurfaceEffect {
+fn flow_call(prefix : String, operation : String, params : Array[(String, codec::Json)], input_value : codec::Json) -> SurfaceEffect {
   FormCommand::{ call: prefix + operation, params, container: "input" }.effect(input_value)
 }
 
-fn flow_goto(params : Array[(String, base_codec::Json)], label : String, step : String, enabled : Bool) -> FormAction {
+fn flow_goto(params : Array[(String, codec::Json)], label : String, step : String, enabled : Bool) -> FormAction {
   action(label, flow_call("connect.flow.", "go", params, obj([("to", str(step))])), enabled)
 }
 
-fn flow_button(prefix : String, params : Array[(String, base_codec::Json)], label : String, op : String, enabled : Bool) -> FormAction {
+fn flow_button(prefix : String, params : Array[(String, codec::Json)], label : String, op : String, enabled : Bool) -> FormAction {
   action(label, flow_call(prefix, op, params, obj([])), enabled)
 }
 
-fn choice_strings(values : base_codec::Json, key : String) -> Array[String] {
+fn choice_strings(values : codec::Json, key : String) -> Array[String] {
   let out : Array[String] = []
   for item in array(values) {
     let id = if key == "" { text(item) } else { field(item, key) }
@@ -39,8 +39,8 @@ fn choice_strings(values : base_codec::Json, key : String) -> Array[String] {
   out
 }
 
-fn set_default(item : FormField, fallback : base_codec::Json) -> FormField {
-  if item.value is base_codec::Json::Null {
+fn set_default(item : FormField, fallback : codec::Json) -> FormField {
+  if item.value is codec::Json::Null {
     FormField::{ path: item.path, label: item.label, kind: item.kind, value: fallback, required: item.required, error: item.error }
   } else { item }
 }
@@ -60,7 +60,7 @@ fn Settings::rebuild_flow(self : Settings, name : String, prefix : String, submi
     panel.set_fields(widgets, buttons)
     return
   }
-  if state is base_codec::Json::Null {
+  if state is codec::Json::Null {
     panel.note = "Waiting for the station's form…"
     panel.set_fields(widgets, buttons)
     return
@@ -88,7 +88,7 @@ fn Settings::rebuild_flow(self : Settings, name : String, prefix : String, submi
         let regions = choice_strings(get(state, "regions"), "id")
         if regions.length() > 1 { widgets.push(f(state, "region", "Region", FieldType::Choice(regions))) }
         if flag(state, "showKey") { widgets.push(f(state, "key", field(state, "keyLabel"), FieldType::Secret)) }
-        if !(get(state, "signIn") is base_codec::Json::Null) {
+        if !(get(state, "signIn") is codec::Json::Null) {
           let hint = get(state, "signIn")
           let args = [("station", str(station))]
           for label in ["runtime", "access", "service"] {
@@ -122,7 +122,7 @@ fn Settings::rebuild_flow(self : Settings, name : String, prefix : String, submi
   panel.set_fields(widgets, buttons)
 }
 
-fn Settings::connect_fields(self : Settings, state : base_codec::Json, params : Array[(String, base_codec::Json)], widgets : Array[FormField], buttons : Array[FormAction], write : Bool) -> Unit {
+fn Settings::connect_fields(self : Settings, state : codec::Json, params : Array[(String, codec::Json)], widgets : Array[FormField], buttons : Array[FormAction], write : Bool) -> Unit {
   let step = field(state, "step")
   let prefix = "connect.flow."
   let creatable = write && flag(state, "canCreate")
@@ -138,7 +138,7 @@ fn Settings::connect_fields(self : Settings, state : base_codec::Json, params : 
       let teams = choice_strings(get(state, "teams"), "teamId")
       if !teams.is_empty() {
         widgets.push(f(state, "team", "Slack workspace", FieldType::Choice(teams)))
-        buttons.push(flow_goto(params, "Create Slack app", "app", write && !(get(state, "chosen") is base_codec::Json::Null)))
+        buttons.push(flow_goto(params, "Create Slack app", "app", write && !(get(state, "chosen") is codec::Json::Null)))
       }
       buttons.push(flow_goto(params, "Use app and bot tokens", "manual", write))
       buttons.push(flow_goto(params, "Add configuration token", "token", write))
@@ -320,7 +320,7 @@ fn Settings::rebuild_form(self : Settings) -> Unit {
       panel.note = first(value, ["note", "text"])
       let params = [("station", str(station))]
       for name in ["days", "reviewed", "slackDays"] {
-        if base_codec::json_get(value, name) is Some(existing) { params.push((name, existing)) }
+        if lookup(value, name) is Some(existing) { params.push((name, existing)) }
       }
       panel.submit = Some(command("archiving.save", params))
     }
@@ -368,12 +368,12 @@ fn Settings::rebuild_form(self : Settings) -> Unit {
   panel.set_fields(widgets, buttons)
 }
 
-pub fn Settings::terminal_preferences(self : Settings, values : base_codec::Json) -> Unit {
+pub fn Settings::terminal_preferences(self : Settings, values : codec::Json) -> Unit {
   self.values.set("terminalPrefs", values)
   self.rebuild_form()
 }
 
 fn Settings::save_terminal_prefs(self : Settings) -> Array[SurfaceEffect] {
-  if self.form.changes is base_codec::Json::Null { [] }
+  if self.form.changes is codec::Json::Null { [] }
   else { [SurfaceEffect::SaveTerminalPreferences(self.form.changes)] }
 }

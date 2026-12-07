@@ -728,38 +728,39 @@ fn try_slack_status_upgrade(w : World, data : String, connect_id : String) -> Bo
   }
 }
 
-/// Dispatches Slack `working` status (matching `station/src/slack/status.ts:40-90`):
-/// tries `agents.sessions.setStatus`, retries once after manifest upgrade on `not_authorized`,
-/// falls back to `assistant.threads.setStatus`, then `eyes` reaction on the exact trigger message `ts`.
-pub fn slack_call_working(
-  w : World,
-  data : String,
-  connect_id : String,
-  want_ws : String,
-  home_ws : String,
+fn slack_call_working_with(
   channel : String,
   thread_ts : String,
   message_ts : Option[String],
   status_text : String,
   prev_reacted : String,
+  call_api : (String, base_codec::Json) -> Result[String, String],
+  on_not_authorized : Option[() -> Bool],
 ) -> String {
   if channel == "" || thread_ts == "" { return prev_reacted }
   let agent_status = if status_text == "" { "active" } else { "processing" }
-  let call_agent_status = fn() -> Result[Unit, String] {
-    match slack_api_call(w, data, connect_id, want_ws, home_ws, "agents.sessions.setStatus", base_codec::json_obj([
-      ("channel_id", base_codec::json_str(channel)),
-      ("thread_ts", base_codec::json_str(thread_ts)),
-      ("status", base_codec::json_str(agent_status)),
-    ])) {
-      Ok(raw) => slack_api_ok_or_error(raw)
-      Err(e) => Err(e)
-    }
+  let p1 = base_codec::json_obj([
+    ("channel_id", base_codec::json_str(channel)),
+    ("thread_ts", base_codec::json_str(thread_ts)),
+    ("status", base_codec::json_str(agent_status)),
+  ])
+  let mut r1 = match call_api("agents.sessions.setStatus", p1) {
+    Ok(raw) => slack_api_ok_or_error(raw)
+    Err(e) => Err(e)
   }
-  let r1 = match call_agent_status() {
-    Err(e) if e.contains("not_authorized") && status_text != "" => {
-      if try_slack_status_upgrade(w, data, connect_id) { call_agent_status() } else { Err(e) }
+  match r1 {
+    Err(e) if (e.contains("not_authorized") || e.contains("feature_disabled")) => {
+      match on_not_authorized {
+        Some(upgrade_fn) if upgrade_fn() => {
+          r1 = match call_api("agents.sessions.setStatus", p1) {
+            Ok(raw) => slack_api_ok_or_error(raw)
+            Err(e2) => Err(e2)
+          }
+        }
+        _ => ()
+      }
     }
-    other => other
+    _ => ()
   }
   match r1 {
     Ok(_) => return if status_text == "" { "" } else { prev_reacted }
@@ -772,7 +773,7 @@ pub fn slack_call_working(
     ("status", base_codec::json_str(status_text)),
   ]
   if status_text != "" { p2.push(("loading_messages", base_codec::json_str(status_text))) }
-  let r2 = match slack_api_call(w, data, connect_id, want_ws, home_ws, "assistant.threads.setStatus", base_codec::json_obj(p2)) {
+  let r2 = match call_api("assistant.threads.setStatus", base_codec::json_obj(p2)) {
     Ok(raw) => slack_api_ok_or_error(raw)
     Err(e) => Err(e)
   }
@@ -784,16 +785,14 @@ pub fn slack_call_working(
   if status_text != "" {
     let target = match message_ts { Some(m) if m != "" => m; _ => "" }
     if target != "" && prev_reacted != target {
-      // (the work moved on to a newer message: the eyes go with it, never left behind on the one before; a reaction
-      // already gone, `no_reaction`, is as good)
       if prev_reacted != "" {
-        let _ = slack_api_call(w, data, connect_id, want_ws, home_ws, "reactions.remove", base_codec::json_obj([
+        let _ = call_api("reactions.remove", base_codec::json_obj([
           ("channel", base_codec::json_str(channel)),
           ("timestamp", base_codec::json_str(prev_reacted)),
           ("name", base_codec::json_str("eyes")),
         ]))
       }
-      let _ = slack_api_call(w, data, connect_id, want_ws, home_ws, "reactions.add", base_codec::json_obj([
+      let _ = call_api("reactions.add", base_codec::json_obj([
         ("channel", base_codec::json_str(channel)),
         ("timestamp", base_codec::json_str(target)),
         ("name", base_codec::json_str("eyes")),
@@ -803,11 +802,44 @@ pub fn slack_call_working(
     return prev_reacted
   }
   if prev_reacted != "" {
-    let _ = slack_api_call(w, data, connect_id, want_ws, home_ws, "reactions.remove", base_codec::json_obj([
+    let _ = call_api("reactions.remove", base_codec::json_obj([
       ("channel", base_codec::json_str(channel)),
       ("timestamp", base_codec::json_str(prev_reacted)),
       ("name", base_codec::json_str("eyes")),
     ]))
   }
   ""
+}
+
+/// Dispatches Slack `working` status (matching `station/src/slack/status.ts:40-90`):
+/// tries `agents.sessions.setStatus`, retrying once if `on_not_authorized` upgrades the app manifest,
+/// then falls back to `assistant.threads.setStatus`, then `eyes` reaction on the exact trigger message `ts`.
+pub fn slack_call_working(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  channel : String,
+  thread_ts : String,
+  message_ts : Option[String],
+  status_text : String,
+  prev_reacted : String,
+  on_not_authorized~ : Option[() -> Bool] = None,
+) -> String {
+  let upgrade_cb = match on_not_authorized {
+    Some(_) => on_not_authorized
+    None => if status_text != "" { Some(fn() -> Bool { try_slack_status_upgrade(w, data, connect_id) }) } else { None }
+  }
+  slack_call_working_with(
+    channel,
+    thread_ts,
+    message_ts,
+    status_text,
+    prev_reacted,
+    fn(method_name : String, params : base_codec::Json) -> Result[String, String] {
+      slack_api_call(w, data, connect_id, want_ws, home_ws, method_name, params)
+    },
+    upgrade_cb,
+  )
 }

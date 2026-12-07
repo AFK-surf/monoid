@@ -1,4 +1,6 @@
 import "base_codec"
+import "builders_core"
+import "readops_core"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -7,7 +9,7 @@ fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args 
   post_state_at(db, owner, key, args, post, clock_now_ms(w))
 }
 
-fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64) -> base_codec::Json {
+fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64, now_mono_ms : Int64 = -1L) -> base_codec::Json {
   let sender = base_codec::json_str(key)
   let to = field(args,"to")
   let text = field(args,"text")
@@ -38,143 +40,213 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
   if post && field(args,"reply_to").trim() != "" {
     return text_result("reply_to is for an existing Feishu conversation: the ts of a message in it",true)
   }
+  if kind == "need_human" && about.is_some() {
+    let _ = station_store::install_card_post_index(db)
+  }
   let copied_files : Array[String] = []
-  let result = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
-    let turn = t.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",[sender])?
-    if kind != "" && turn.is_none() { return Err(reject("no active turn")) }
-    if kind=="waiting" && prop(args,"watch") is Bool(true) {
-      if !station_store::has_session_active_watch(t,key)? { return Err(reject("start a watch job before waiting with watch: true")) }
-    }
-    let mut thread = base_codec::json_null()
-    let mut number = base_codec::json_null()
-    let mut stamp = base_codec::json_null()
-    let mut post_tid = base_codec::json_null()
-    let mut post_num = 0L
-    let mut post_identity = ""
-    let mut post_card : Option[String] = None
-    let mut post_text = ""
-    let mut post_ws = ""
-    let mut post_paths : Array[String] = []
-    if post {
-      let th = match t.first("SELECT t.id,s.model,s.effort,s.runtime,s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",[sender,base_codec::json_str(to)])? {
-        Some(row) => row
-        None => return Err(reject("unknown chat"))
+  let mut result : Result[String, sql_db::SqlError] = Err(reject("state not recorded"))
+  for attempt in 0..<2 {
+    copied_files.clear()
+    result = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
+      let turn = t.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",[sender])?
+      if kind != "" && turn.is_none() { return Err(reject("no active turn")) }
+      if kind=="waiting" && prop(args,"watch") is Bool(true) {
+        if !station_store::has_session_active_watch(t,key)? { return Err(reject("start a watch job before waiting with watch: true")) }
       }
-      let tid = sql_db::row_val(th,"id")
-      let num = match tid { Num(d,repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()); _ => return Err(reject("invalid thread id")) }
-      let withdraw = field(args,"withdraw")
-      if withdraw != "" {
-        let changed = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",[sender,sql_db::int64_to_json(now_ms),tid,base_codec::json_str(withdraw)])?
-        if changed == 0 { return Err(reject("no open card at that message")) }
-        return Ok("Card withdrawn.")
-      }
-      // (a card goes with the words that ask it: conversations.ts)
-      if text.trim() == "" { return Err(reject(if prop(args,"card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" })) }
-      let identity = base_codec::json_stringify(base_codec::json_obj([("model",sql_db::row_val(th,"model")),("effort",sql_db::row_val(th,"effort")),("runtime",sql_db::row_val(th,"runtime"))]))
-      let card = match prop(args,"card") {
-        Null => None
-        value => {
-          let card = match ConversationCard::from_json_value(value) { Ok(c) => c; Err(e) => return Err(reject(e)) }
-          if card.kind == "options" {
-            let opts = card.options.unwrap_or([])
-            if opts.length() < 1 || opts.length() > 6 { return Err(reject("choose between one and six options")) }
-            for opt in opts {
-              if opt.label.trim() == "" || (opt.action.is_some() && opt.action != Some("reply") && opt.action != Some("close")) { return Err(reject("invalid option")) }
-            }
-          } else if card.kind != "text" { return Err(reject("unsupported conversational card")) }
-          Some(card.to_json())
+      let mut thread = base_codec::json_null()
+      let mut number = base_codec::json_null()
+      let mut stamp = base_codec::json_null()
+      let mut post_tid = base_codec::json_null()
+      let mut post_num = 0L
+      let mut post_identity = ""
+      let mut post_card : Option[String] = None
+      let mut post_text = ""
+      let mut post_ws = ""
+      let mut post_paths : Array[String] = []
+      if post {
+        let th = match t.first("SELECT t.id,s.model,s.effort,s.runtime,s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",[sender,base_codec::json_str(to)])? {
+          Some(row) => row
+          None => return Err(reject("unknown chat"))
         }
-      }
-      let raw_paths = match letter_paths(args) { Ok(ps) => ps; Err(e) => return Err(reject(e)) }
-      let ws_dir = text_column(th, "workspace")
-      let (final_text, final_paths) = match prepare_local_links(text, raw_paths, ws_dir) {
-        Ok(res) => res
-        Err(e) => return Err(reject(e))
-      }
-      if final_paths.length() > LETTER_FILES_MOST {
-        return Err(reject("at most 10 files per message"))
-      }
-      post_tid = tid
-      post_num = num
-      post_identity = identity
-      post_card = card
-      post_text = final_text
-      post_ws = ws_dir
-      post_paths = final_paths
-      thread = tid
-    }
-    let mut about_target : Option[Map[String,base_codec::Json]] = None
-    if kind != "" {
-      about_target = match about {
-        Some(ts) => {
-          let found = t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
-          match found {
-            None => return Err(reject("about must be the ts of a message in your conversation"))
-            Some(r) => {
-              if kind == "need_human" {
-                if !matches_null(sql_db::row_val(r,"proposal")) {
-                  return Err(reject("a project proposal is not a blocking question; do not end with need_human about it"))
-                }
-                let auth_ok = text_column(r,"author_kind") == "agent" && text_column(r,"author") == key
-                let latest_text = match t.first("SELECT text FROM merged WHERE thread=?1 AND n=?2",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n")])? {
-                  Some(m) => text_column(m,"text").trim()
-                  None => ""
-                }
-                if !auth_ok || latest_text == "" {
-                  return Err(reject("about must point to your visible question"))
-                }
+        let tid = sql_db::row_val(th,"id")
+        let num = match tid { Num(d,repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()); _ => return Err(reject("invalid thread id")) }
+        let withdraw = field(args,"withdraw")
+        if withdraw != "" {
+          let changed = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",[sender,sql_db::int64_to_json(now_ms),tid,base_codec::json_str(withdraw)])?
+          if changed == 0 { return Err(reject("no open card at that message")) }
+          return Ok("Card withdrawn.")
+        }
+        // (a card goes with the words that ask it: conversations.ts)
+        if text.trim() == "" { return Err(reject(if prop(args,"card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" })) }
+        let identity = base_codec::json_stringify(base_codec::json_obj([("model",sql_db::row_val(th,"model")),("effort",sql_db::row_val(th,"effort")),("runtime",sql_db::row_val(th,"runtime"))]))
+        let card = match prop(args,"card") {
+          Null => None
+          value => {
+            let card = match ConversationCard::from_json_value(value) { Ok(c) => c; Err(e) => return Err(reject(e)) }
+            if card.kind == "options" {
+              let opts = card.options.unwrap_or([])
+              if opts.length() < 1 || opts.length() > 6 { return Err(reject("choose between one and six options")) }
+              for opt in opts {
+                if opt.label.trim() == "" || (opt.action.is_some() && opt.action != Some("reply") && opt.action != Some("close")) { return Err(reject("invalid option")) }
               }
-              Some(r)
-            }
+            } else if card.kind != "text" { return Err(reject("unsupported conversational card")) }
+            Some(card.to_json())
           }
         }
-        None if !post && kind=="need_human" => t.first("SELECT e.thread,e.n,e.ts FROM thread_sessions m JOIN pending_cards c ON c.thread=m.thread JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE m.session=?1 AND m.left_at IS NULL AND e.author_kind='agent' AND e.author=?1 ORDER BY e.at DESC,e.n DESC LIMIT 1",[sender])?
-        _ => None
-      }
-    }
-    if post {
-      let final_attachments : Option[String] = if post_paths.length() > 0 && post_ws != "" {
-        let uploads_real = match uploads_of(owner.data, post_ws) {
-          Some(u) => {
-            let _ = station_sys::mkdir_p(u)
-            match uploads_of(owner.data, post_ws) {
-              Some(r) => r
-              None => return Err(reject("cannot use chat uploads directory"))
-            }
-          }
-          None => return Err(reject("cannot use chat uploads directory"))
-        }
-        match copy_attachments(post_ws, uploads_real, post_paths, now_ms) {
-          Ok(items) => {
-            for item in items {
-              let p = field(item, "path")
-              if p != "" { copied_files.push(p) }
-            }
-            Some(base_codec::json_stringify(base_codec::json_arr(items)))
-          }
+        let raw_paths = match letter_paths(args) { Ok(ps) => ps; Err(e) => return Err(reject(e)) }
+        let ws_dir = text_column(th, "workspace")
+        let (final_text, final_paths) = match prepare_local_links(text, raw_paths, ws_dir) {
+          Ok(res) => res
           Err(e) => return Err(reject(e))
         }
-      } else {
-        None
+        if final_paths.length() > LETTER_FILES_MOST {
+          return Err(reject("at most 10 files per message"))
+        }
+        if card.is_some() && about.is_some() {
+          return Err(reject("omit about when posting a new card"))
+        }
+        post_tid = tid
+        post_num = num
+        post_identity = identity
+        post_card = card
+        post_text = final_text
+        post_ws = ws_dir
+        post_paths = final_paths
+        thread = tid
       }
-      let msg = station_store::NewMessage::{thread:post_num,ts:None,author_kind:"agent",author:key,agent_identity:Some(post_identity),text:Some(post_text),attachments:final_attachments,quotes:None,declared:optional(state),client:None,card:post_card,options:None,proposal:None,at:now_ms}
-      let (n,_) = station_store::insert_message_in_tx(t,msg)?
-      thread = post_tid
-      number = sql_db::int64_to_json(n)
-      stamp = base_codec::json_str(station_store::format_message_ts(msg.at,n))
-    }
-    if kind != "" {
-      let id = match turn { Some(r) => sql_db::row_val(r,"id"); None => return Err(reject("no active turn")) }
-      match about_target {
-        Some(r) => { thread=sql_db::row_val(r,"thread"); number=sql_db::row_val(r,"n"); stamp=sql_db::row_val(r,"ts") }
-        None => ()
+      let mut about_target : Option[Map[String,base_codec::Json]] = None
+      if kind != "" {
+        about_target = match about {
+          Some(ts) => {
+            if kind == "need_human" {
+              let tids : Array[base_codec::Json] = []
+              if post {
+                tids.push(thread)
+              } else {
+                let trows = t.all("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY joined_at DESC", [sender])?
+                for tr in trows { tids.push(sql_db::row_val(tr, "thread")) }
+              }
+              let sq_args = base_codec::json_obj([
+                ("key", sender),
+                ("threads", base_codec::json_arr(tids)),
+                ("ts", base_codec::json_str(ts)),
+              ])
+              match readops_core::state_question(t, sq_args) {
+                Ok(v) => match field(v, "kind") {
+                  "missing" => return Err(reject("about must be the ts of a message in your conversation"))
+                  "proposal" => return Err(reject("a project proposal is not a blocking question; do not end with need_human about it"))
+                  "invalid" => return Err(reject("about must point to your visible question"))
+                  "answered" => return Err(reject("that question is no longer pending"))
+                  "found" => match prop(v, "about") {
+                    Arr(xs) if xs.length() == 3 => {
+                      let m : Map[String, base_codec::Json] = Map::new()
+                      m.set("thread", xs[0])
+                      m.set("n", xs[1])
+                      m.set("ts", xs[2])
+                      Some(m)
+                    }
+                    _ => return Err(reject("about must point to your visible question"))
+                  }
+                  _ => return Err(reject("about must point to your visible question"))
+                }
+                Err(readops_core::ReadError::Refused(_, msg)) => return Err(reject(msg))
+                Err(e) => return Err(reject(readops_core::read_error_message(e)))
+              }
+            } else {
+              let found = t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
+              match found {
+                None => return Err(reject("about must be the ts of a message in your conversation"))
+                Some(r) => Some(r)
+              }
+            }
+          }
+          None if !post && kind=="need_human" => t.first("SELECT e.thread,e.n,e.ts FROM thread_sessions m JOIN pending_cards c ON c.thread=m.thread JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE m.session=?1 AND m.left_at IS NULL AND e.author_kind='agent' AND e.author=?1 ORDER BY e.at DESC,e.n DESC LIMIT 1",[sender])?
+          _ => None
+        }
       }
-      let _ = t.run("UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8 WHERE id=?9 AND ended_at IS NULL",[base_codec::json_str(state),base_codec::json_str(why),wait_seconds,prop(args,"for"),prop(args,"watch"),thread,number,stamp,id])?
+      if post {
+        let final_attachments : Option[String] = if post_paths.length() > 0 && post_ws != "" {
+          let uploads_real = match uploads_of(owner.data, post_ws) {
+            Some(u) => {
+              let _ = station_sys::mkdir_p(u)
+              match uploads_of(owner.data, post_ws) {
+                Some(r) => r
+                None => return Err(reject("cannot use chat uploads directory"))
+              }
+            }
+            None => return Err(reject("cannot use chat uploads directory"))
+          }
+          match copy_attachments(post_ws, uploads_real, post_paths, now_ms) {
+            Ok(items) => {
+              for item in items {
+                let p = field(item, "path")
+                if p != "" { copied_files.push(p) }
+              }
+              Some(base_codec::json_stringify(base_codec::json_arr(items)))
+            }
+            Err(e) => return Err(reject(e))
+          }
+        } else {
+          None
+        }
+        let msg = station_store::NewMessage::{thread:post_num,ts:None,author_kind:"agent",author:key,agent_identity:Some(post_identity),text:Some(post_text),attachments:final_attachments,quotes:None,declared:optional(state),client:None,card:post_card,options:None,proposal:None,at:now_ms}
+        let (n,_) = station_store::insert_message_in_tx(t,msg)?
+        thread = post_tid
+        number = sql_db::int64_to_json(n)
+        stamp = base_codec::json_str(station_store::format_message_ts(msg.at,n))
+      }
+      if kind != "" {
+        let id = match turn { Some(r) => sql_db::row_val(r,"id"); None => return Err(reject("no active turn")) }
+        match about_target {
+          Some(r) => { thread=sql_db::row_val(r,"thread"); number=sql_db::row_val(r,"n"); stamp=sql_db::row_val(r,"ts") }
+          None => ()
+        }
+        let _ = t.run("UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8 WHERE id=?9 AND ended_at IS NULL",[base_codec::json_str(state),base_codec::json_str(why),wait_seconds,prop(args,"for"),prop(args,"watch"),thread,number,stamp,id])?
+      }
+      if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." })) } else { Ok("Recorded state "+kind+".") }
+    })
+    match result {
+      Err(e) if attempt == 0 && e.message.starts_with(readops_core::CARD_POSTS_PENDING) => {
+        let raw_ids = e.message.slice(readops_core::CARD_POSTS_PENDING.length(), e.message.length())
+        match base_codec::json_parse(raw_ids) {
+          Ok(Arr(xs)) => {
+            for x in xs {
+              let tid = match x { Num(d, _) => d.to_int64(); _ => 0L }
+              if tid > 0L {
+                let mut steps = 0
+                while steps < 64 {
+                  match builders_core::card_posts_step(db, tid, limit=64) {
+                    Ok(true) => break
+                    Ok(false) => steps = steps + 1
+                    Err(_) => break
+                  }
+                }
+              }
+            }
+          }
+          _ => break
+        }
+      }
+      _ => break
     }
-    if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." })) } else { Ok("Recorded state "+kind+".") }
-  })
+  }
   match result {
     Ok(s) => {
+      if kind == "waiting" {
+        match owner.active.get(key) {
+          Some(run) => {
+            let is_watch = prop(args, "watch") is Bool(true)
+            let raw_secs = match prop(args, "seconds") { Num(n, _) if n > 0.0 => clamp_wait_seconds(n); _ => if is_watch { WATCH_WAIT_SECONDS } else { 0L } }
+            if raw_secs > 0L {
+              let eff_mono = if now_mono_ms >= 0L { now_mono_ms } else { clock_monotonic_us() / 1000L }
+              arm_mid_turn_wait(owner, key, run.turn, raw_secs, eff_mono, watch=is_watch)
+            }
+          }
+          None => ()
+        }
+      } else if kind == "all_done" || kind == "need_human" {
+        cancel_mid_turn_wait(owner, key)
+      }
       if field(args,"withdraw")=="" {
         match owner.active.get(key) { Some(run) => run.progress_post = kind==""; None => () }
       }

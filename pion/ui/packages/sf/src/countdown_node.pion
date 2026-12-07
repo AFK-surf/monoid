@@ -26,6 +26,6 @@ fn countdown_now_node_next(ends : () -> Double, now : () -> Double, period : Dou
   v.at_moment(v.logic_at() + (if into <= 0.0 { period } else { into }), fn() {
     said.set(now())
     countdown_now_node_next(ends, now, period, said, v)
-  }, later=true, loc="src/controls/countdown_node.mbt:23:5-26:19@ui")
+  }, later=true, loc="src/controls/countdown_node.pion@ui")
   |> ignore
 }

@@ -35,7 +35,7 @@ fn chat_pops_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   b.show(fn() { view() is Some(_) && sf::native_on() }, fn(n) {
     chat_info_pop_node(n, src, r, view, stint, Option::None)
     chat_jobs_pop_node(n, src, r, Option::None)
-  }, loc="src/sfdesk/chat_pops_node.mbt:29:3-32:5@stillfail")
+  }, loc="src/sfdesk/chat_pops_node.pion@stillfail")
   b.reacts(fn() { b.window_w() }, fn(_) {
     if sf::native_on() {
       own_.info_open.set(false)

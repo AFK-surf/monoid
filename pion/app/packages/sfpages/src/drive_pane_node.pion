@@ -130,7 +130,7 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
   let below = match below { Some(v) => v, None => false }
 
   parent.box(fn(pane) {
-    sf::style_node(pane, fn() { if below { fpane_below } else { fpane_box } }, in_row=!below, loc="src/sfpages/drive_pane_node.mbt:192:5-192:94@stillfail")
+    sf::style_node(pane, fn() { if below { fpane_below } else { fpane_box } }, in_row=!below, loc="src/sfpages/drive_pane_node.pion@stillfail")
     // (what it shows read as it is chosen: the file's start or its picture asked of the station)
     pane.reacts(shown, fn(p) {
       match p {
@@ -150,28 +150,28 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
       match k {
         "" =>
         b.box(fn(n) {
-          sf::style_node(n, fn() { fpane_none_at }, loc="src/sfpages/drive_pane_node.mbt:212:13-212:54@stillfail")
+          sf::style_node(n, fn() { fpane_none_at }, loc="src/sfpages/drive_pane_node.pion@stillfail")
           sf::words_node(n, fn() {
             match shown() {
               .Many(n) => sf::t("web-pages.files.previewMany", args=[("n", n.to_string())])
               _ => sf::t("web-pages.files.previewNone")
             }
-          }, fn() { fpane_none }, loc="src/sfpages/drive_pane_node.mbt:213:13-222:14@stillfail")
-          .words_centered(.Is(true), loc="src/sfpages/drive_pane_node.mbt:213:13-223:38@stillfail")
+          }, fn() { fpane_none }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+          .words_centered(.Is(true), loc="src/sfpages/drive_pane_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/drive_pane_node.mbt:211:11-225:13@stillfail")
+        }, loc="src/sfpages/drive_pane_node.pion@stillfail")
         |> ignore
         _ => {
           guard signals::untracked(shown) is .One(at, e) else { return }
-          sf::style_node(b, fn() { fpane_item }, loc="src/sfpages/drive_pane_node.mbt:229:11-229:49@stillfail")
+          sf::style_node(b, fn() { fpane_item }, loc="src/sfpages/drive_pane_node.pion@stillfail")
           let root = at.root.unwrap_or("")
           let rel = sfbase::dv_join(at.path, e.name)
           let abs = sfbase::dv_absolute(root, rel)
           let way = fpane_way(e)
           fpane_body_node(b, e, way, on_open, fn() { fpane_read(src, at.station, root, rel, e, way, retry=true) }, below)
           b.box(fn(about) {
-            sf::style_node(about, fn() { fpane_about }, loc="src/sfpages/drive_pane_node.mbt:236:13-236:56@stillfail")
-            sf::words_node(about, fn() { e.name }, fn() { fpane_name }, loc="src/sfpages/drive_pane_node.mbt:237:13-237:72@stillfail") |> ignore
+            sf::style_node(about, fn() { fpane_about }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+            sf::words_node(about, fn() { e.name }, fn() { fpane_name }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
             // what it is, as a grid of two columns: what is said, then its value
             let facts : Array[(String, () -> String)] = []
             if !e.dir {
@@ -180,49 +180,49 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
             facts.push((sf::t("web-pages.files.modified"), fn() { e.time_text }))
             facts.push(("Station", station_name))
             about.box(fn(grid) {
-              sf::style_node(grid, fn() { fpane_facts }, loc="src/sfpages/drive_pane_node.mbt:246:15-246:57@stillfail")
+              sf::style_node(grid, fn() { fpane_facts }, loc="src/sfpages/drive_pane_node.pion@stillfail")
               grid.box(fn(said) {
-                sf::style_node(said, fn() { fpane_facts_column }, in_row=true, loc="src/sfpages/drive_pane_node.mbt:248:17-248:79@stillfail")
+                sf::style_node(said, fn() { fpane_facts_column }, in_row=true, loc="src/sfpages/drive_pane_node.pion@stillfail")
                 said.each(fn() { collections::arr_map(facts, fn(f) { f.0 }) }, fn(k) { k }, at_once=true, fn(r, k) {
-                  sf::words_node(r, fn() { k.get() }, fn() { fpane_fact_said }, loc="src/sfpages/drive_pane_node.mbt:250:19-250:80@stillfail") |> ignore
-                }, loc="src/sfpages/drive_pane_node.mbt:249:17-251:19@stillfail")
-                sf::words_node(said, fn() { sf::t("web-pages.files.where") }, fn() { fpane_fact_said }, loc="src/sfpages/drive_pane_node.mbt:252:17-252:104@stillfail") |> ignore
-              }, loc="src/sfpages/drive_pane_node.mbt:247:15-253:17@stillfail")
+                  sf::words_node(r, fn() { k.get() }, fn() { fpane_fact_said }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
+                }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+                sf::words_node(said, fn() { sf::t("web-pages.files.where") }, fn() { fpane_fact_said }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
+              }, loc="src/sfpages/drive_pane_node.pion@stillfail")
               |> ignore
               grid.box(fn(values) {
-                sf::style_node(values, fn() { fpane_values_column }, in_row=true, loc="src/sfpages/drive_pane_node.mbt:256:17-256:82@stillfail")
+                sf::style_node(values, fn() { fpane_values_column }, in_row=true, loc="src/sfpages/drive_pane_node.pion@stillfail")
                 values.each(fn() { collections::arr_makei(facts.length(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(r, i) {
-                  sf::words_node(r, facts[i.untracked()].1, fn() { fpane_fact_value }, loc="src/sfpages/drive_pane_node.mbt:258:19-258:87@stillfail") |> ignore
-                }, loc="src/sfpages/drive_pane_node.mbt:257:17-259:19@stillfail")
+                  sf::words_node(r, facts[i.untracked()].1, fn() { fpane_fact_value }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
+                }, loc="src/sfpages/drive_pane_node.pion@stillfail")
                 // (its path, in the code's letters, on one line, cut where it does not fit)
                 values.box(fn(p) {
                   p
-                  .words_runs(.By(fn() { [text::span(abs, mono=true)] }), look=view::WordsLook::{ ..view::words_plain, size: sf::theme().t.caption, wrap: false, max_lines: 1 }, loc="src/sfpages/drive_pane_node.mbt:262:19-263:176@stillfail")
-                  .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/drive_pane_node.mbt:262:19-264:56@stillfail")
+                  .words_runs(.By(fn() { [text::span(abs, mono=true)] }), look=view::WordsLook::{ ..view::words_plain, size: sf::theme().t.caption, wrap: false, max_lines: 1 }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+                  .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/drive_pane_node.pion@stillfail")
                   |> ignore
-                }, loc="src/sfpages/drive_pane_node.mbt:261:17-266:19@stillfail")
+                }, loc="src/sfpages/drive_pane_node.pion@stillfail")
                 |> ignore
-              }, loc="src/sfpages/drive_pane_node.mbt:255:15-268:17@stillfail")
+              }, loc="src/sfpages/drive_pane_node.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/drive_pane_node.mbt:245:13-270:15@stillfail")
+            }, loc="src/sfpages/drive_pane_node.pion@stillfail")
             |> ignore
             about.box(fn(acts) {
-              sf::style_node(acts, fn() { fpane_actions }, loc="src/sfpages/drive_pane_node.mbt:273:15-273:59@stillfail")
-              acts.wraps(.Is(Some(ui::Space::px(.S1_5))), loc="src/sfpages/drive_pane_node.mbt:274:15-274:56@stillfail") |> ignore
-              sf::button_node(acts, fn() { sf::t("web-pages.drive.open") }, on_open, loc="src/sfpages/drive_pane_node.mbt:275:15-275:85@stillfail") |> ignore
+              sf::style_node(acts, fn() { fpane_actions }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+              acts.wraps(.Is(Some(ui::Space::px(.S1_5))), loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
+              sf::button_node(acts, fn() { sf::t("web-pages.drive.open") }, on_open, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
               if !e.dir {
-                sf::button_node(acts, fn() { sf::t("web-pages.drive.download") }, on_save, tone=.Ghost, icon="download", loc="src/sfpages/drive_pane_node.mbt:277:17-277:120@stillfail") |> ignore
+                sf::button_node(acts, fn() { sf::t("web-pages.drive.download") }, on_save, tone=.Ghost, icon="download", loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
               }
-              sf::button_node(acts, fn() { sf::t("web-pages.drive.copyPath") }, fn() { copy_path(abs) }, tone=.Ghost, icon="copy", loc="src/sfpages/drive_pane_node.mbt:279:15-279:130@stillfail")
+              sf::button_node(acts, fn() { sf::t("web-pages.drive.copyPath") }, fn() { copy_path(abs) }, tone=.Ghost, icon="copy", loc="src/sfpages/drive_pane_node.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/drive_pane_node.mbt:272:13-281:15@stillfail")
+            }, loc="src/sfpages/drive_pane_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/drive_pane_node.mbt:235:11-283:13@stillfail")
+          }, loc="src/sfpages/drive_pane_node.pion@stillfail")
           |> ignore
         }
       }
-    }, loc="src/sfpages/drive_pane_node.mbt:203:5-287:7@stillfail")
-  }, loc="src/sfpages/drive_pane_node.mbt:191:3-288:5@stillfail")
+    }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+  }, loc="src/sfpages/drive_pane_node.pion@stillfail")
   |> ignore
 }
 
@@ -242,7 +242,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
       }
       "picture" =>
       b.box(fn(p) {
-        sf::style_node(p, fn() { fpane_picture_box }, loc="src/sfpages/drive_pane_node.mbt:323:11-323:56@stillfail")
+        sf::style_node(p, fn() { fpane_picture_box }, loc="src/sfpages/drive_pane_node.pion@stillfail")
         p.box(fn(i) {
           // whole, as large as the pane is wide and no taller than its room
           let size = fn() {
@@ -256,29 +256,29 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
             (nw * s, nh * s)
           }
           i
-          .width(.By(fn() { Some(size().0) }), loc="src/sfpages/drive_pane_node.mbt:336:13-337:48@stillfail")
-          .height(.By(fn() { Some(size().1) }), loc="src/sfpages/drive_pane_node.mbt:336:13-338:49@stillfail")
+          .width(.By(fn() { Some(size().0) }), loc="src/sfpages/drive_pane_node.pion@stillfail")
+          .height(.By(fn() { Some(size().1) }), loc="src/sfpages/drive_pane_node.pion@stillfail")
           .image(.By(fn() {
             let key = fpane.picture.get()
             if key == "" { Option::None } else { Some((key, "", 0)) }
-          }), loc="src/sfpages/drive_pane_node.mbt:336:13-342:16@stillfail")
-          .image_contains(.Is(true), loc="src/sfpages/drive_pane_node.mbt:336:13-343:38@stillfail")
+          }), loc="src/sfpages/drive_pane_node.pion@stillfail")
+          .image_contains(.Is(true), loc="src/sfpages/drive_pane_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/drive_pane_node.mbt:324:11-345:13@stillfail")
+        }, loc="src/sfpages/drive_pane_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/drive_pane_node.mbt:322:9-347:11@stillfail")
+      }, loc="src/sfpages/drive_pane_node.pion@stillfail")
       |> ignore
       "text" =>
       b.box(fn(t) {
-        sf::style_node(t, fn() { fpane_text_box }, loc="src/sfpages/drive_pane_node.mbt:351:11-351:53@stillfail")
+        sf::style_node(t, fn() { fpane_text_box }, loc="src/sfpages/drive_pane_node.pion@stillfail")
         if fixed {
-          t.height(.By(fn() { Some(room()) }), loc="src/sfpages/drive_pane_node.mbt:353:13-353:48@stillfail") |> ignore
+          t.height(.By(fn() { Some(room()) }), loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
         } else {
-          t.max_height(.By(fn() { Some(room()) }), loc="src/sfpages/drive_pane_node.mbt:355:13-355:52@stillfail") |> ignore
+          t.max_height(.By(fn() { Some(room()) }), loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
         }
         t.pick(fn() { fpane.text.get() is Some(_) }, at_once=true, fn(x, read) {
           if !read {
-            x.box(fn(w) { sf::style_node(w, fn() { fpane_waiting }, loc="src/sfpages/drive_pane_node.mbt:359:29-359:70@stillfail") }, loc="src/sfpages/drive_pane_node.mbt:359:15-359:73@stillfail") |> ignore
+            x.box(fn(w) { sf::style_node(w, fn() { fpane_waiting }, loc="src/sfpages/drive_pane_node.pion@stillfail") }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
             return
           }
           let words = fpane.text.untracked().unwrap_or("")
@@ -286,49 +286,49 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
           if e.kind == "markdown" {
             sf::capped_node(x, room, fn(m) {
               m.box(fn(prose) {
-                sf::style_node(prose, fn() { fpane_prose }, loc="src/sfpages/drive_pane_node.mbt:367:19-367:62@stillfail")
-                sf::markdown_node(prose, fn() { words }, size=fn() { 12.0 }, ink=fn() { sf::theme().p.text }, document=true, loc="src/sfpages/drive_pane_node.mbt:368:19-368:127@stillfail") |> ignore
+                sf::style_node(prose, fn() { fpane_prose }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+                sf::markdown_node(prose, fn() { words }, size=fn() { 12.0 }, ink=fn() { sf::theme().p.text }, document=true, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                 if cut {
-                  sf::words_node(prose, fn() { sf::t("web-pages.files.previewMore") }, fn() { fpane_more }, loc="src/sfpages/drive_pane_node.mbt:370:21-370:110@stillfail") |> ignore
+                  sf::words_node(prose, fn() { sf::t("web-pages.files.previewMore") }, fn() { fpane_more }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                 }
-              }, loc="src/sfpages/drive_pane_node.mbt:366:17-372:19@stillfail")
+              }, loc="src/sfpages/drive_pane_node.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/drive_pane_node.mbt:365:15-374:17@stillfail")
+            }, loc="src/sfpages/drive_pane_node.pion@stillfail")
             |> ignore
           } else {
             // (its blocks a list's, each made only while it shows: a text's start is long)
             let (blocks, _) = sf::chunk_text(words)
             let keys = collections::arr_makei(blocks.length() + (if cut { 1 } else { 0 }), fn(i) { i })
             x.box(fn(l) {
-              l.grow(.Is(1.0), loc="src/sfpages/drive_pane_node.mbt:381:17-381:32@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_pane_node.mbt:381:17-381:58@stillfail") |> ignore
+              l.grow(.Is(1.0), loc="src/sfpages/drive_pane_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
               // (a block's node taken by the next to show as it no more does, its number that one's; what says the
               // rest is cut made once)
               l.scrolls_reused(view::Scroll::list(), fn() { keys }, est=fpane_block_est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), reuses=fn(i) {
                 i < blocks.length()
               }, fn(r, i) {
                 r.box(fn(c) {
-                  sf::style_node(c, fn() { fpane_code }, loc="src/sfpages/drive_pane_node.mbt:390:21-390:59@stillfail")
+                  sf::style_node(c, fn() { fpane_code }, loc="src/sfpages/drive_pane_node.pion@stillfail")
                   // (a block or what says the rest is cut: which never changes for a node, `reuses`')
                   if signals::untracked(i) < blocks.length() {
                     c.box(fn(w) {
                       w
-                      .words_runs(.By(fn() { [text::span(blocks[i()], mono=true)] }), look=view::WordsLook::{ ..view::words_plain, size: sf::theme().t.caption, wrap: true }, loc="src/sfpages/drive_pane_node.mbt:394:25-395:175@stillfail")
-                      .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/drive_pane_node.mbt:394:25-396:62@stillfail")
+                      .words_runs(.By(fn() { [text::span(blocks[i()], mono=true)] }), look=view::WordsLook::{ ..view::words_plain, size: sf::theme().t.caption, wrap: true }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+                      .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/drive_pane_node.pion@stillfail")
                       |> ignore
-                    }, loc="src/sfpages/drive_pane_node.mbt:393:23-398:25@stillfail")
+                    }, loc="src/sfpages/drive_pane_node.pion@stillfail")
                     |> ignore
                   } else {
-                    sf::words_node(c, fn() { sf::t("web-pages.files.previewMore") }, fn() { fpane_more }, loc="src/sfpages/drive_pane_node.mbt:401:23-401:108@stillfail") |> ignore
+                    sf::words_node(c, fn() { sf::t("web-pages.files.previewMore") }, fn() { fpane_more }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                   }
-                }, loc="src/sfpages/drive_pane_node.mbt:389:19-403:21@stillfail")
+                }, loc="src/sfpages/drive_pane_node.pion@stillfail")
                 |> ignore
               })
               |> ignore
-            }, loc="src/sfpages/drive_pane_node.mbt:380:15-407:17@stillfail")
+            }, loc="src/sfpages/drive_pane_node.pion@stillfail")
             |> ignore
           }
-        }, loc="src/sfpages/drive_pane_node.mbt:357:11-410:13@stillfail")
-      }, loc="src/sfpages/drive_pane_node.mbt:350:9-411:11@stillfail")
+        }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+      }, loc="src/sfpages/drive_pane_node.pion@stillfail")
       |> ignore
       _ => {
         let words = if e.kind == "video" || e.kind == "audio" {
@@ -339,16 +339,16 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
           sf::t("web-pages.files.previewOpen")
         }
         b.box(fn(m) {
-          sf::style_node(m, fn() { fpane_mark }, loc="src/sfpages/drive_pane_node.mbt:422:11-422:49@stillfail")
-          sf::rippled_node(m, open, fpane_mark_corner, fn() { words }, loc="src/sfpages/drive_pane_node.mbt:423:11-423:71@stillfail")
-          sf::icon_node(m, sfbase::dv_kind_icon(if e.dir { "folder" } else { e.kind }), fpane_mark_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/drive_pane_node.mbt:424:11-424:131@stillfail")
+          sf::style_node(m, fn() { fpane_mark }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+          sf::rippled_node(m, open, fpane_mark_corner, fn() { words }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+          sf::icon_node(m, sfbase::dv_kind_icon(if e.dir { "folder" } else { e.kind }), fpane_mark_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/drive_pane_node.pion@stillfail")
           |> ignore
-          sf::words_node(m, fn() { words }, fn() { fpane_mark_words }, loc="src/sfpages/drive_pane_node.mbt:426:11-426:71@stillfail") |> ignore
-        }, loc="src/sfpages/drive_pane_node.mbt:421:9-427:11@stillfail")
+          sf::words_node(m, fn() { words }, fn() { fpane_mark_words }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/drive_pane_node.pion@stillfail")
         |> ignore
       }
     }
-  }, loc="src/sfpages/drive_pane_node.mbt:298:3-431:5@stillfail")
+  }, loc="src/sfpages/drive_pane_node.pion@stillfail")
 }
 
 ///|

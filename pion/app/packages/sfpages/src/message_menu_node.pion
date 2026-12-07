@@ -47,7 +47,7 @@ fn message_agent_card_node(trigger : view::View, src : sfbase::Source, here : Me
   if pointed {
     trigger.points(.Is(true)) |> ignore
   }
-  hand.v = Some(sf::hover_card_node(here.tips, trigger, fn(c) { held.v = agent_card_node(c, src, message_node_ref(here), signals::untracked(agent), here.tips, card) }, tile=true, along_offset=if words_along { -sf::panel_pad - hover_words_in } else { 0.0 }, held=fn() { (held.v)() }, press?=press, pointed?=if pointed { Some(fn() { agent() != "" && trigger.pointed_in() }) } else { Option::None }, loc="src/sfpages/message_menu_node.mbt:50:5-59:6@stillfail"),)
+  hand.v = Some(sf::hover_card_node(here.tips, trigger, fn(c) { held.v = agent_card_node(c, src, message_node_ref(here), signals::untracked(agent), here.tips, card) }, tile=true, along_offset=if words_along { -sf::panel_pad - hover_words_in } else { 0.0 }, held=fn() { (held.v)() }, press?=press, pointed?=if pointed { Some(fn() { agent() != "" && trigger.pointed_in() }) } else { Option::None }, loc="src/sfpages/message_menu_node.pion@stillfail"),)
 }
 
 ///|
@@ -65,10 +65,10 @@ fn message_menu_band_way(row : view::View, key : () -> String) -> motion::Way {
     // (taken for another row: as lit as that one is, at once)
     if k != key_was.v {
       key_was.v = k
-      way.put(if on { 1.0 } else { 0.0 }, loc="src/sfpages/message_menu_node.mbt:80:9-80:44@stillfail")
+      way.put(if on { 1.0 } else { 0.0 }, loc="src/sfpages/message_menu_node.pion@stillfail")
       return
     }
-    way.go(if on { 1.0 } else { 0.0 }, sf::nav_fade, at=row.cause_at(), loc="src/sfpages/message_menu_node.mbt:83:7-83:74@stillfail")
+    way.go(if on { 1.0 } else { 0.0 }, sf::nav_fade, at=row.cause_at(), loc="src/sfpages/message_menu_node.pion@stillfail")
   }, at_start=false)
   way
 }

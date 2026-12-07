@@ -201,7 +201,8 @@ final class Daemon {
         }
         switch curtain.activate(words: request["words"] as? String, owner: owner) {
         case .success: return ["ok": true, "on": true]
-        case .failure(let refused): return ["error": refused.said, "on": false]
+        // (refused: with it as it is, up still where another's is going as the screen locks)
+        case .failure(let refused): return ["error": refused.said, "on": curtain.on]
         }
       }
       channel.line(said)

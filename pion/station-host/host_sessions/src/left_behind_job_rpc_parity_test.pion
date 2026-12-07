@@ -1,0 +1,51 @@
+// Parity test for `station/test/left-behind-job-bounded.test.ts:19-40`:
+// End-to-end `Remoting::jobs_store` `"getJob"` RPC branch + `make_end_left_behind_port` +
+// `station_store::update_job_state` observing `processes` VM steps invariance across 40 vs 400 rows.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and endLeftBehind stay O(1) across 40 vs 400 processes" {
+  let vm_by_scale : Array[Int] = []
+  for unrelated in [40, 400] {
+    let sdb = sbp_open_store()
+    let _ = sdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<unrelated {
+        let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(?1,1,'job','other')", [sql_db::int64_to_json((20000 + i).to_int64())])?
+      }
+      let _ = t.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(876543210,1,'codex','other runtime')", [])?
+      let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('left-job','left-job','mine','running','left-job','','',876543210,1,'')", [])?
+      Ok(())
+    })
+    let jobs = abp_jobs("/tmp/sf-lbj-rpc")
+    let sandboxes : Map[String, base_codec::Json] = Map::new()
+    let mut proc_vm = 0
+    let mut proc_calls = 0
+    let mut saw_scan = false
+    sdb.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+      if sql.contains("processes") {
+        proc_calls += 1
+        proc_vm += vm
+        if sql.contains("SCAN") { saw_scan = true }
+      }
+    }))
+    let row = match jobs_store_dispatch_op("getJob", sdb, jobs, sandboxes, [base_codec::json_str("left-job")]) {
+      Some(v) => v
+      None => panic("jobs_store_dispatch_op must handle getJob")
+    }
+    debug_assert(field(row, "id") == "left-job" && field(row, "state") == "running", "jobs_store getJob RPC returned left-job")
+    let mut done = 0
+    let port = make_end_left_behind_port(sdb, [], fn() -> Int64 { 2000L }, true, 5000L, fn(_) { () }, fn(_) { Some(1L) }, fn(_) { true }, fn(_, _) { () })
+    port(876543210, "left-job", [], fn(res) { debug_assert(res.is_ok(), "endLeftBehind ok"); done += 1 })
+    debug_assert(done == 1, "endLeftBehind replied")
+    debug_assert(station_store::update_job_state(sdb, "left-job", "stopped", None, None, Some(2000L)).is_ok(), "update_job_state stopped")
+    sdb.set_query_observer(None)
+    debug_assert(!saw_scan, "zero SCAN on processes")
+    debug_assert(proc_calls >= 2 && proc_vm > 0 && proc_vm <= 512, "processes vm_steps out of bounds: " + proc_vm.to_string())
+    vm_by_scale.push(proc_vm)
+    let _ = sdb.close()
+  }
+  debug_assert(vm_by_scale[0] == vm_by_scale[1], "RPC getJob + endLeftBehind vm_steps must be invariant across 40 vs 400 rows: " + vm_by_scale[0].to_string() + " vs " + vm_by_scale[1].to_string())
+}
