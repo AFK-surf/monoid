@@ -469,3 +469,187 @@ test "a chat picked the core cannot make a mark of: a toast says why, the `@word
   t.type_text("@")
   if !(t.find("引用对话") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:461: expected true") }
 }
+
+///|
+test "composer with @mention near 1-to-2 line wrap boundary: typing/deleting within 1 line never jumps or clips, and real wrap animates smoothly" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let mark_token = "@[首页的列表改成按天分组]"
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    match name {
+      "draft.get" => done(Ok(codec::Json::Null))
+      "draft.put" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("draft-1"))]))))
+      "session.warm" | "client.focus" | "chat.place" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      "ref.marks" => {
+        let txt = settings::text(Some(params), "text")
+        let prefix = "看 "
+        let marks : Array[codec::Json] = if txt.starts_with(prefix + mark_token) {
+          let a = utf16::len(prefix)
+          let b = a + utf16::len(mark_token)
+          [codec::Json::Object(collections::ordered_map_from_array([("start", codec::Json::Number(a.to_double(), Option::None)), ("end", codec::Json::Number(b.to_double(), Option::None))]))]
+        } else {
+          []
+        }
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("marks", codec::Json::Array(marks))]))))
+      }
+      "ref.at" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      "ref.words" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("runs", codec::Json::Array([]))]))))
+      "ref.styles" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("styles", codec::Json::Array([]))]))))
+      "skill.at" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      _ if name.starts_with("composer.") => (base.call)(name, params, done)
+      _ if name.starts_with("chat.tabs.") => (base.call)(name, params, done)
+      _ => ()
+    }
+  } }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_refs_wbtest_test.pion:505:11-505:110@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("发消息")
+  t.run_for(ui::move_most_ms)
+  t.type_text("看 " + mark_token + " ")
+  t.run_for(ui::move_most_ms)
+  // Verify the @mention mark actually activated and hid `[` and `]` with `\u{200B}`
+  let look = sfbase::refs_look_by("ws1/st1:s-c1", fn() { 0L })
+  let (looked_init, spans_init) = look("看 " + mark_token + " ")
+  if !(spans_init.length() == 2 && !looked_init.contains("[") && !looked_init.contains("]")) {
+    panic("expected @mention mark to activate and hide brackets, got spans=\{spans_init.length()} looked=\{looked_init}")
+  }
+
+  let field_rect = fn() { t.get(.TextField, label=sf::t("web-main.composer.placeholder")).rect }
+  let h_one = field_rect().3
+  // Append ASCII chars until displayed text just wraps to 2 lines, then step back 2 ASCII chars (15pt) and add one
+  // CJK char ("啥", 15pt) so we sit at the exact right edge of line 1: deleting/typing "啥" crosses raw 2<->1 while
+  // staying displayed 1 line (exact repro of the `@mention + 为啥` boundary).
+  let mut added = 0
+  while added < 60 && field_rect().3 <= h_one + 1.0 {
+    t.type_text("a")
+    t.run_for(ui::move_most_ms)
+    added += 1
+  }
+  if !(field_rect().3 > h_one + 10.0) {
+    panic("expected composer field to wrap to 2 lines after appending chars")
+  }
+  t.backspace()
+  t.backspace()
+  t.backspace()
+  t.run_for(ui::move_most_ms)
+  t.type_text("啥")
+  t.run_for(ui::move_most_ms)
+  if !((field_rect().3 - h_one).abs() < 0.5) {
+    panic("expected composer field back at 1 line with trailing 啥")
+  }
+
+  // Helper: visible (unclipped) glyph bounds inside the composer region (below y > 600 on 844-tall phone).
+  let composer_glyph_top = fn() -> Option[(Int, Double)] {
+    let (_, fy, _, _) = field_rect()
+    let mut count = 0
+    let mut min_y = 1.0e9
+    for gc in t.glyph_clips() {
+      let (g, c) = gc
+      let (_, gy, _, gh) = g
+      let (_, cy, _, ch) = c
+      if gy >= fy - 60.0 && gy <= fy + h_one + 60.0 {
+        let vis_top = if gy > cy { gy } else { cy }
+        let vis_bot = if gy + gh < cy + ch { gy + gh } else { cy + ch }
+        if vis_bot - vis_top > 1.0 {
+          count += 1
+          if gy < min_y {
+            min_y = gy
+          }
+        }
+      }
+    }
+    if count > 0 { Some((count, min_y)) } else { Option::None }
+  }
+
+  let (base_count, y0) = match composer_glyph_top() {
+    Some(v) => v
+    Option::None => panic("expected visible composer glyphs at rest on line 1")
+  }
+  if !(base_count >= 10) {
+    panic("expected at least 10 visible composer glyphs, got \{base_count}")
+  }
+
+  // 1) Delete last char while staying on 1 line (raw text crosses 2->1): glyphs must never jump up into bezel.
+  t.backspace()
+  for _ in [0, 1, 2, 3] {
+    if !((field_rect().3 - h_one).abs() < 0.5) {
+      panic("deleting 1 char within line 1 must keep 1-line height")
+    }
+    match composer_glyph_top() {
+      Some((n, y)) => {
+        if !(n >= 10) {
+          panic("deleting 1 char within line 1 must keep glyphs visible, got \{n}")
+        }
+        if !((y - y0).abs() < 0.5) {
+          panic("deleting 1 char within line 1 jumped text vertically: y0=\{dmath::format_double_shortest(y0)}, y=\{dmath::format_double_shortest(y)}")
+        }
+      }
+      Option::None => panic("deleting 1 char within line 1 hid all composer glyphs")
+    }
+    t.draw()
+  }
+  t.run_for(ui::move_most_ms)
+
+  // 2) Type "啥" back while staying on 1 line (raw text crosses 1->2): glyphs must never vanish or clip/slide.
+  t.type_text("啥")
+  for _ in [0, 1, 2, 3] {
+    if !((field_rect().3 - h_one).abs() < 0.5) {
+      panic("typing 1 char within line 1 must keep 1-line height")
+    }
+    match composer_glyph_top() {
+      Some((n, y)) => {
+        if !(n >= 10) {
+          panic("typing 1 char within line 1 clipped/hid composer glyphs: visible=\{n}")
+        }
+        if !((y - y0).abs() < 0.5) {
+          panic("typing 1 char within line 1 shifted text vertically: y0=\{dmath::format_double_shortest(y0)}, y=\{dmath::format_double_shortest(y)}")
+        }
+      }
+      Option::None => panic("typing 1 char within line 1 made all composer glyphs vanish")
+    }
+    t.draw()
+  }
+  t.run_for(ui::move_most_ms)
+
+  // 3) Type "为" to ACTUALLY wrap 1->2 lines (raw text was already 2->2): must animate smoothly, not snap.
+  t.type_text("为")
+  let h_two = field_rect().3
+  if !(h_two > h_one + 10.0) {
+    panic("typing past wrap boundary must expand field to 2 lines")
+  }
+  let early_y = match composer_glyph_top() {
+    Some((_, y)) => y
+    Option::None => panic("expected visible glyphs on frame 1 of 1->2 wrap")
+  }
+  t.run_for(ui::move_most_ms)
+  let settled_two_y = match composer_glyph_top() {
+    Some((_, y)) => y
+    Option::None => panic("expected visible glyphs once settled at 2 lines")
+  }
+  if !(settled_two_y < y0 - 10.0) {
+    panic("expected line 1 top to rise when wrapped to 2 lines: y0=\{dmath::format_double_shortest(y0)}, two=\{dmath::format_double_shortest(settled_two_y)}")
+  }
+  // Early frame must still be between y0 and settled_two_y (smooth animation, not a 1-frame snap to settled_two_y).
+  if !((early_y - settled_two_y).abs() > 3.0) {
+    panic("real 1->2 line wrap with @mention snapped in 1 frame without animating: early_y=\{dmath::format_double_shortest(early_y)}, settled=\{dmath::format_double_shortest(settled_two_y)}, y0=\{dmath::format_double_shortest(y0)}")
+  }
+
+  // 4) Delete that char to shrink 2->1 lines: must also animate smoothly, not snap.
+  t.backspace()
+  let early_shrink_y = match composer_glyph_top() {
+    Some((_, y)) => y
+    Option::None => panic("expected visible glyphs on frame 1 of 2->1 shrink")
+  }
+  t.run_for(ui::move_most_ms)
+  let settled_one_y = match composer_glyph_top() {
+    Some((_, y)) => y
+    Option::None => panic("expected visible glyphs once settled back at 1 line")
+  }
+  if !((settled_one_y - y0).abs() < 0.5) {
+    panic("expected line 1 top to return to y0 after shrinking back: y0=\{dmath::format_double_shortest(y0)}, now=\{dmath::format_double_shortest(settled_one_y)}")
+  }
+  if !((early_shrink_y - y0).abs() > 3.0) {
+    panic("real 2->1 line shrink with @mention snapped in 1 frame without animating: early_y=\{dmath::format_double_shortest(early_shrink_y)}, settled=\{dmath::format_double_shortest(y0)}")
+  }
+}
