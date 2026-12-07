@@ -11,7 +11,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   let bad_rt = fn() -> host_http::Reply {
     let words = host_upkeep::config_lang(w, owner.data)
     let w2 = if lang != "" { words.in_lang(lang) } else { words }
-    said(400, w2.tr("station.admin.badRuntime", []))
+    said_coded(w2, 400, "station.admin.badRuntime")
   }
   let mode = match req.runtime {
     Some(r) if r.trim() != "" => {

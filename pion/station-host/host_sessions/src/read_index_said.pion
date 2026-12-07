@@ -302,7 +302,7 @@ fn MemberSaidReadJob::execute(
     return said(503, "station stopping")
   }
   if host_runtime::cancelled(self.cancel) {
-    return said(503, "read cancelled")
+    return generic(503, "read cancelled")
   }
   let db_path = self.data + "/stillfail.db"
   match active_read_index_builder_for(db_path) {
@@ -316,7 +316,7 @@ fn MemberSaidReadJob::execute(
     return said(503, "station stopping")
   }
   if host_runtime::cancelled(self.cancel) {
-    return said(503, "read cancelled")
+    return generic(503, "read cancelled")
   }
   let db = match sql_db::Db::attach(db_path, wait_ms=5000) {
     Ok(d) => d
@@ -339,7 +339,7 @@ fn MemberSaidReadJob::execute(
     cancel=None,
   ) {
     Some(r) => r
-    None => said(404, "this station does not serve " + self.ask.method + " /admin/api" + self.path + " yet")
+    None => no_route(self.ask.method, self.path, "this station does not serve " + self.ask.method + " /admin/api" + self.path + " yet")
   }
   db.close()
   rep

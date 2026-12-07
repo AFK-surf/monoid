@@ -426,7 +426,7 @@ fn ClientCore::duplex_refusal_rest(self : ClientCore, d : StationDuplex, pieces 
           base_codec::JsonParseResult::Ok(j) => j
           base_codec::JsonParseResult::Err(_) => base_codec::json_null()
         }
-        end(DuplexOpen::Refused(d.status, station_http_error(self.lang, d.status, body), d.status == 404 && is_no_route(body), said))
+        end(DuplexOpen::Refused(d.status, station_http_error(self.lang, d.status, body, origin=self.cloud_origin), station_no_route(d.status, body), said))
       }
     }
   })

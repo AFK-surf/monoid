@@ -33,7 +33,7 @@ CODE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 # Error/refusal string patterns scanned only on lines that actually construct an error/refusal/reply.
 ERROR_CONSTRUCTOR = re.compile(
     r"\b(?:Err|refusal|said|said_json|reply|err_reply|parts_err|presets_error|finish_plain|reply_error|"
-    r"member_reply|make_quota|attempt_elsewhere|answer|send)\s*\("
+    r"member_reply|make_quota|attempt_elsewhere|answer|send|coded|coded_body|said_coded|generic|generic_body|no_route)\s*\("
 )
 LOG_CALL = re.compile(r"\b(?:io_eprintln|io_println|eprintln|println|log_\w+)\s*\(")
 
@@ -47,7 +47,7 @@ MSG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 _HTTP_503_CTOR = re.compile(
     r"(?:\b(?:Err|refusal|said|said_json|reply|err_reply|parts_err|presets_error|finish_plain|reply_error|"
-    r"member_reply)\s*\(\s*\(?|Reply::\{[^}]*status\s*:\s*)$"
+    r"member_reply|coded|generic)\s*\(\s*\(?|Reply::\{[^}]*status\s*:\s*)$"
 )
 _HTTP_503_MSG = re.compile(
     r'(?:"[^"]*(?:unavailable|not available|not supported|unsupported|not implemented|headless|not yet)[^"]*"'

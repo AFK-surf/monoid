@@ -562,7 +562,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
 
   if kind == "opencode-go" {
     let hdrs = [("authorization", "Bearer " + raw_key)]
-    match host_connects::http_request_cancel(w, stop, "GET", opencode_origin(w) + "/v1/usage", hdrs, "", 15000) {
+    match profile_http_request(w, stop, data, "GET", opencode_origin(w) + "/v1/usage", hdrs, "", 15000) {
       Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
         Ok(j) => return opencode_quota_of(j, now)
         Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
@@ -580,7 +580,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
       } else { raw_key }
       let base = env_get(w, "STILLFAIL_KIMI_API").unwrap_or("https://api.kimi.com/coding/v1")
       return check_kimi_quota_core(now, key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
-        match host_connects::http_request_cancel(w, stop, m, u, h, b, t) {
+        match profile_http_request(w, stop, data, m, u, h, b, t) {
           Ok((st, body, _)) => Ok((st, body))
           Err(e) => Err(e)
         }
@@ -588,7 +588,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
     }
     if provider == "minimax-cn" && raw_key.starts_with("sk-cp") {
       let url = env_get(w, "STILLFAIL_MINIMAX_QUOTA_URL").unwrap_or("https://www.minimaxi.com/v1/token_plan/remains")
-      match host_connects::http_request_cancel(w, stop, "GET", url, [("authorization", "Bearer " + raw_key), ("accept", "application/json")], "", 15000) {
+      match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + raw_key), ("accept", "application/json")], "", 15000) {
         Ok((st, body, _)) if st >= 200 && st < 300 => {
           let ws = match base_codec::json_parse(body) { Ok(j) => minimax_windows_of(j); Err(_) => [] }
           if ws.length() > 0 { return base_codec::json_obj(make_quota("ok", ws, None, now)) }
@@ -599,7 +599,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
     }
     if provider == "zai-coding-cn" {
       let url = env_get(w, "STILLFAIL_GLM_QUOTA_URL").unwrap_or("https://open.bigmodel.cn/api/monitor/usage/quota/limit")
-      match host_connects::http_request_cancel(w, stop, "GET", url, [("authorization", "Bearer " + raw_key), ("accept", "application/json")], "", 15000) {
+      match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + raw_key), ("accept", "application/json")], "", 15000) {
         Ok((st, body, _)) if st >= 200 && st < 300 => {
           let ws = match base_codec::json_parse(body) { Ok(j) => glm_coding_windows_of(j); Err(_) => [] }
           if ws.length() > 0 { return base_codec::json_obj(make_quota("ok", ws, None, now)) }
@@ -626,7 +626,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
       "cursor" => return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.cursorUnsupported", [])), now))
       "devin" => return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.devinUnsupported", [])), now))
       "agy" => return agy_quota_probe(w, stop, home, prop(profile, "directQuota") is Bool(true), words, now)
-      "kiro" => return kiro_quota_probe(w, stop, home, profile, words, now)
+      "kiro" => return kiro_quota_probe(w, stop, data, home, profile, words, now)
       "grok" => return grok_quota_probe(w, stop, home, words, now)
       "copilot" => {
         let tok = match copilot_profile_token(w, home, profile) {
@@ -634,7 +634,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
           None => return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.profile.signedOut", [])), now))
         }
         let url = env_get(w, "STILLFAIL_COPILOT_USER_URL").unwrap_or("https://api.github.com/copilot_internal/user")
-        match host_connects::http_request_cancel(w, stop, "GET", url, [("authorization", "token " + tok), ("accept", "application/json"), ("user-agent", "stillfail-station")], "", 15000) {
+        match profile_http_request(w, stop, data, "GET", url, [("authorization", "token " + tok), ("accept", "application/json"), ("user-agent", "stillfail-station")], "", 15000) {
           Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
             Ok(j) => return copilot_quota_of(j, words, now)
             Err(_) => return base_codec::json_obj(make_quota("unsupported", [], None, now))
@@ -647,16 +647,16 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         // (renewed first where it runs out, and once more where the provider refuses it, under Claude Code's locks:
         // quota.ts `claudeWithRefresh`, claude_oauth.pion)
         let cred_dir = if is_machine { claude_machine_dir(w) } else { home }
-        let token = match claude_oauth_token(w, stop, cred_dir, is_machine, "", "") { Ok(t) => t; Err(_) => "" }
+        let token = match claude_oauth_token(w, stop, cred_dir, is_machine, "", "", data=data) { Ok(t) => t; Err(_) => "" }
         if token == "" { return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)) }
         let ask_usage = fn(tok : String) {
           let hdrs = [("authorization", "Bearer " + tok), ("anthropic-beta", "oauth-2025-04-20")]
-          host_connects::http_request_cancel(w, stop, "GET", anthropic_origin(w) + "/api/oauth/usage", hdrs, "", 15000)
+          profile_http_request(w, stop, data, "GET", anthropic_origin(w) + "/api/oauth/usage", hdrs, "", 15000)
         }
         let res1 = ask_usage(token)
         let final_res = match res1 {
           Ok((st, text, _)) if !quota_blocked(text) && claude_auth_status_code(st) && !(st == 403 && text.contains("oauth_scope_insufficient")) => {
-            match claude_oauth_token(w, stop, cred_dir, is_machine, token, "") {
+            match claude_oauth_token(w, stop, cred_dir, is_machine, token, "", data=data) {
               Ok(renewed) => ask_usage(renewed)
               Err(_) => res1
             }
@@ -692,7 +692,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         let aid = field(toks, "account_id")
         if aid != "" { hdrs.push(("chatgpt-account-id", aid)) }
         let base = env_get(w, "STILLFAIL_CHATGPT_API").unwrap_or("https://chatgpt.com")
-        match host_connects::http_request_cancel(w, stop, "GET", base + "/backend-api/wham/usage", hdrs, "", 15000) {
+        match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/usage", hdrs, "", 15000) {
           Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
             Ok(j) => return codex_usage_of(j, words, now)
             Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.chatgptNoWindows", [])), now))

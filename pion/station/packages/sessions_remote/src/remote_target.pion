@@ -485,7 +485,7 @@ pub fn RemoteCtx::task_k(
                 if present {
                   self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
                     bind_k(nex, k, fn(now) {
-                      self.mirrors_of_k(workspace, room_peer, session, now, fn(mex : effect::Exit[Array[MirrorUse]]) -> Unit {
+                      self.mirrors_of_k(workspace, room_peer, session, now, true, fn(mex : effect::Exit[Array[MirrorUse]]) -> Unit {
                         bind_k(mex, k, fn(ms) { after_mirrors(ms) })
                       })
                     })
@@ -2304,6 +2304,7 @@ pub fn RemoteCtx::mirrors_of_k(
   peer : String,
   session : String,
   now : Double,
+  interactive : Bool,
   k : (effect::Exit[Array[MirrorUse]]) -> Unit,
 ) -> Unit {
   let room = self.room(workspace, peer, session)
@@ -2312,129 +2313,127 @@ pub fn RemoteCtx::mirrors_of_k(
   let ended : Map[String, Double] = Map::new()
   self.tasks_of_k(workspace, peer, session, fn(tex : effect::Exit[Array[IncomingTask]]) -> Unit {
     bind_k(tex, k, fn(tasks) {
-      for_each_k(
-        tasks,
-        fn(_i : Int, t : IncomingTask, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          let mirror = match sessions_core::field_of(t.meta, "mirror") {
-            base_codec::Json::Str(ms) => ms
-            _ => {
-              tk(effect::Exit::Succeeded(()))
-              return
+      let mirror_job_ids : Array[String] = []
+      for i in 0..<tasks.length() {
+        match sessions_core::field_of(tasks[i].meta, "mirror") {
+          base_codec::Json::Str(_) => mirror_job_ids.push(self.job_of_task(tasks[i].dir))
+          _ => ()
+        }
+      }
+      self.jobs_ends_map_k(mirror_job_ids, interactive, fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
+        bind_k(eex, k, fn(ends) {
+          for i in 0..<tasks.length() {
+            let t = tasks[i]
+            let mirror = match sessions_core::field_of(t.meta, "mirror") {
+              base_codec::Json::Str(ms) => ms
+              _ => continue
+            }
+            let job = job_end_or_null(ends, self.job_of_task(t.dir))
+            let job_null = match job { base_codec::Json::Null => true; _ => false }
+            let is_safe = match sessions_core::field_of(t.meta, "safe") { base_codec::Json::Bool(true) => true; _ => false }
+            let is_collected = match sessions_core::field_of(t.meta, "collected") { base_codec::Json::Bool(true) => true; _ => false }
+            if opt_str_eq(sessions_core::str_of(sessions_core::jget(job, "state")), "running") || (!job_null && is_safe && !is_collected) {
+              running.set(mirror, true)
+            }
+            match sessions_core::num_of(sessions_core::jget(job, "endedAt")) {
+              Some(at) => {
+                if at != 0.0 {
+                  let prev = match ended.get(mirror) { Some(p) => p; None => 0.0 }
+                  if at > prev {
+                    ended.set(mirror, at)
+                  }
+                }
+              }
+              None => ()
             }
           }
-          self.rstore_k("getJob", [sessions_core::jstr(self.job_of_task(t.dir))], fn(jex : effect::Exit[base_codec::Json]) -> Unit {
-            bind_k(jex, tk, fn(job) {
-              let job_null = match job { base_codec::Json::Null => true; _ => false }
-              let is_safe = match sessions_core::field_of(t.meta, "safe") { base_codec::Json::Bool(true) => true; _ => false }
-              let is_collected = match sessions_core::field_of(t.meta, "collected") { base_codec::Json::Bool(true) => true; _ => false }
-              if opt_str_eq(sessions_core::str_of(sessions_core::jget(job, "state")), "running") || (!job_null && is_safe && !is_collected) {
-                running.set(mirror, true)
-              }
-              match sessions_core::num_of(sessions_core::jget(job, "endedAt")) {
-                Some(at) => {
-                  if at != 0.0 {
-                    let prev = match ended.get(mirror) { Some(p) => p; None => 0.0 }
-                    if at > prev {
-                      ended.set(mirror, at)
-                    }
-                  }
+          self.readdir_names_k(self.rjoin([room, "mirrors"]), fn(rex : effect::Exit[Array[String]]) -> Unit {
+            bind_k(rex, k, fn(mfiles) {
+              let mirrors : Array[String] = []
+              for i in 0..<mfiles.length() {
+                let f = mfiles[i]
+                if f.ends_with(".json") {
+                  mirrors.push(f.slice(0, f.length() - 5))
                 }
-                None => ()
               }
-              tk(effect::Exit::Succeeded(()))
-            })
-          })
-        },
-        fn(fex : effect::Exit[Unit]) -> Unit {
-          bind_k(fex, k, fn(_) {
-            self.readdir_names_k(self.rjoin([room, "mirrors"]), fn(rex : effect::Exit[Array[String]]) -> Unit {
-              bind_k(rex, k, fn(mfiles) {
-                let mirrors : Array[String] = []
-                for i in 0..<mfiles.length() {
-                  let f = mfiles[i]
-                  if f.ends_with(".json") {
-                    mirrors.push(f.slice(0, f.length() - 5))
-                  }
-                }
-                let busy : Map[String, Bool] = Map::new()
-                for_each_k(
-                  mirrors,
-                  fn(_i : Int, name : String, mk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                    if running.contains(name) { busy.set(name, true); mk(effect::Exit::Succeeded(())); return }
-                    self.slot_busy_reason_k(workspace, peer, session, name, "", "", now, false, fn(sex) {
-                      bind_k(sex, mk, fn(why_opt) {
-                        if why_opt is Some(_) { busy.set(name, true) }
-                        mk(effect::Exit::Succeeded(()))
-                      })
+              let busy : Map[String, Bool] = Map::new()
+              for_each_k(
+                mirrors,
+                fn(_i : Int, name : String, mk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                  if running.contains(name) { busy.set(name, true); mk(effect::Exit::Succeeded(())); return }
+                  self.slot_busy_reason_with_k(workspace, peer, session, name, "", "", now, false, tasks, ends, fn(sex) {
+                    bind_k(sex, mk, fn(why_opt) {
+                      if why_opt is Some(_) { busy.set(name, true) }
+                      mk(effect::Exit::Succeeded(()))
                     })
-                  },
-                  fn(bex : effect::Exit[Unit]) -> Unit {
-                    bind_k(bex, k, fn(_) {
-                      self.read_json_k(record, fn(uex : effect::Exit[base_codec::Json]) -> Unit {
-                        match uex {
-                          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                          _ => {
-                            let used0 = match uex {
-                              effect::Exit::Succeeded(v) => v
-                              _ => base_codec::json_obj([])
+                  })
+                },
+                fn(bex : effect::Exit[Unit]) -> Unit {
+                  bind_k(bex, k, fn(_) {
+                    self.read_json_k(record, fn(uex : effect::Exit[base_codec::Json]) -> Unit {
+                      match uex {
+                        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                        _ => {
+                          let used0 = match uex {
+                            effect::Exit::Succeeded(v) => v
+                            _ => base_codec::json_obj([])
+                          }
+                          let marked : Array[String] = []
+                          for i in 0..<mirrors.length() {
+                            let name = mirrors[i]
+                            let no_ts = match as_i64(sessions_core::field_of(used0, name)) {
+                              None => true
+                              Some(_) => false
                             }
-                            let marked : Array[String] = []
-                            for i in 0..<mirrors.length() {
-                              let name = mirrors[i]
-                              let no_ts = match as_i64(sessions_core::field_of(used0, name)) {
-                                None => true
-                                Some(_) => false
-                              }
-                              if no_ts || busy.contains(name) {
-                                marked.push(name)
-                              }
-                            }
-                            let finish_mirrors = fn(used : base_codec::Json) -> Unit {
-                              let out : Array[MirrorUse] = []
-                              for i in 0..<mirrors.length() {
-                                let name = mirrors[i]
-                                let u = match as_i64(sessions_core::field_of(used, name)) { Some(v) => v; None => now }
-                                let e = match ended.get(name) { Some(v) => v; None => 0.0 }
-                                out.push(MirrorUse::{ name: name, used: if u > e { u } else { e }, busy: busy.contains(name) })
-                              }
-                              k(effect::Exit::Succeeded(out))
-                            }
-                            if marked.length() > 0 {
-                              let mut used1 = used0
-                              for i in 0..<marked.length() {
-                                used1 = with_field(used1, marked[i], sessions_core::jnum(now))
-                              }
-                              self.update_json_k(
-                                record,
-                                fn(kept : base_codec::Json) -> Option[base_codec::Json] {
-                                  let mut next_kept = kept
-                                  for i in 0..<marked.length() {
-                                    next_kept = with_field(next_kept, marked[i], sessions_core::jnum(now))
-                                  }
-                                  Some(next_kept)
-                                },
-                                Some(base_codec::json_obj([])),
-                                fn(upex : effect::Exit[Bool]) -> Unit {
-                                  match upex {
-                                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                    _ => finish_mirrors(used1)
-                                  }
-                                },
-                              )
-                            } else {
-                              finish_mirrors(used0)
+                            if no_ts || busy.contains(name) {
+                              marked.push(name)
                             }
                           }
+                          let finish_mirrors = fn(used : base_codec::Json) -> Unit {
+                            let out : Array[MirrorUse] = []
+                            for i in 0..<mirrors.length() {
+                              let name = mirrors[i]
+                              let u = match as_i64(sessions_core::field_of(used, name)) { Some(v) => v; None => now }
+                              let e = match ended.get(name) { Some(v) => v; None => 0.0 }
+                              out.push(MirrorUse::{ name: name, used: if u > e { u } else { e }, busy: busy.contains(name) })
+                            }
+                            k(effect::Exit::Succeeded(out))
+                          }
+                          if marked.length() > 0 {
+                            let mut used1 = used0
+                            for i in 0..<marked.length() {
+                              used1 = with_field(used1, marked[i], sessions_core::jnum(now))
+                            }
+                            self.update_json_k(
+                              record,
+                              fn(kept : base_codec::Json) -> Option[base_codec::Json] {
+                                let mut next_kept = kept
+                                for i in 0..<marked.length() {
+                                  next_kept = with_field(next_kept, marked[i], sessions_core::jnum(now))
+                                }
+                                Some(next_kept)
+                              },
+                              Some(base_codec::json_obj([])),
+                              fn(upex : effect::Exit[Bool]) -> Unit {
+                                match upex {
+                                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                                  _ => finish_mirrors(used1)
+                                }
+                              },
+                            )
+                          } else {
+                            finish_mirrors(used0)
+                          }
                         }
-                      })
+                      }
                     })
-                  },
-                )
-              })
+                  })
+                },
+              )
             })
           })
-        },
-      )
+        })
+      })
     })
   })
 }
@@ -2804,7 +2803,7 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
                               let rec = match as_i64(sessions_core::field_of(again, "seen")) { Some(n) => n; None => now }
                               let seen = if rec > seen_here { rec } else { seen_here }
                               let sweep_mirrors = fn() -> Unit {
-                                self.mirrors_of_k(workspace, peer, session, now, fn(mex) {
+                                self.mirrors_of_k(workspace, peer, session, now, false, fn(mex) {
                                   bind_k(mex, lk, fn(ms) {
                                     let remaining : Array[MirrorUse] = []
                                     for_each_k(ms, fn(_j, m, mk) {
@@ -3498,6 +3497,7 @@ pub fn RemoteCtx::revoke_k(
   let incoming = self.rjoin([self.state.root, "incoming"])
   self.readdir_names_k(incoming, fn(rex : effect::Exit[Array[String]]) -> Unit {
     bind_k(rex, k, fn(names) {
+      let unauth_ids : Array[String] = []
       for_each_k(
         names,
         fn(_i : Int, name : String, nk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -3523,30 +3523,72 @@ pub fn RemoteCtx::revoke_k(
                     }
                   }
                 }
-                if allowed || peer.starts_with("sandbox:") {
-                  nk(effect::Exit::Succeeded(()))
-                  return
+                if !allowed && !peer.starts_with("sandbox:") {
+                  unauth_ids.push("remote_" + name)
                 }
-                let id = "remote_" + name
-                self.rstore_k("getJob", [sessions_core::jstr(id)], fn(gjex : effect::Exit[base_codec::Json]) -> Unit {
-                  bind_k(gjex, nk, fn(job) {
-                    if opt_str_eq(sessions_core::str_of(sessions_core::jget(job, "state")), "running") {
-                      (self.dispatch.jobs_called_k)("stop", [sessions_core::jstr(id)], fn(sex : effect::Exit[base_codec::Json]) -> Unit {
-                        match sex {
-                          effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-                          _ => nk(effect::Exit::Succeeded(()))
-                        }
-                      })
-                    } else {
-                      nk(effect::Exit::Succeeded(()))
-                    }
-                  })
-                })
+                nk(effect::Exit::Succeeded(()))
               }
             }
           })
         },
-        k,
+        fn(fex : effect::Exit[Unit]) -> Unit {
+          bind_k(fex, k, fn(_) {
+            let unique_ids : Array[String] = []
+            let seen_ids : Map[String, Bool] = Map::new()
+            for i in 0..<unauth_ids.length() {
+              let id = unauth_ids[i]
+              if id != "" && !seen_ids.contains(id) {
+                seen_ids.set(id, true)
+                unique_ids.push(id)
+              }
+            }
+            let mut offset = 0
+            sessions_core::iter_sync_k(
+              fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
+                if offset >= unique_ids.length() {
+                  sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
+                  return
+                }
+                let end = if offset + EXPIRE_BATCH_SIZE < unique_ids.length() {
+                  offset + EXPIRE_BATCH_SIZE
+                } else {
+                  unique_ids.length()
+                }
+                let chunk : Array[String] = []
+                for i in offset..<end {
+                  chunk.push(unique_ids[i])
+                }
+                offset = end
+                self.jobs_ends_map_k(chunk, false, fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
+                  bind_k(eex, sk, fn(ends) {
+                    let to_stop : Array[String] = []
+                    for i in 0..<chunk.length() {
+                      let id = chunk[i]
+                      if opt_str_eq(sessions_core::str_of(sessions_core::jget(job_end_or_null(ends, id), "state")), "running") {
+                        to_stop.push(id)
+                      }
+                    }
+                    for_each_k(
+                      to_stop,
+                      fn(_i : Int, id : String, stop_k : (effect::Exit[Unit]) -> Unit) -> Unit {
+                        (self.dispatch.jobs_called_k)("stop", [sessions_core::jstr(id)], fn(sex : effect::Exit[base_codec::Json]) -> Unit {
+                          match sex {
+                            effect::Exit::Interrupted => stop_k(effect::Exit::Interrupted)
+                            _ => stop_k(effect::Exit::Succeeded(()))
+                          }
+                        })
+                      },
+                      fn(stop_ex : effect::Exit[Unit]) -> Unit {
+                        bind_k(stop_ex, sk, fn(_) { sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue)) })
+                      },
+                    )
+                  })
+                })
+              },
+              k,
+            )
+          })
+        },
       )
     })
   })

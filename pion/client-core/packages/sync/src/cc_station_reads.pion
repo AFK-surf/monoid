@@ -145,7 +145,7 @@ fn ClientCore::station_get_k(
 
 /// The error a station's refusal says (`station/requests.ts` `httpError`), from what it said.
 fn ClientCore::station_refusal(self : ClientCore, status : Int, said : base_codec::Json) -> protocol::CoreError {
-  station_http_error(self.lang, status, base_codec::json_stringify(said).to_bytes())
+  station_http_error(self.lang, status, base_codec::json_stringify(said).to_bytes(), origin=self.cloud_origin)
 }
 
 /// Each subscription whose topic `pick` takes, worked out again and sent where it changed.
