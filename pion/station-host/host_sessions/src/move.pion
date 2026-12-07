@@ -524,8 +524,9 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
   let sname = fn(id : String) -> String { match station_of(plane,eff_ws,id) { Some(p) => p.1; None => id.slice(0,12) } }
   let moving = match mine(self.get("moving")) { Obj(fs) if self.stopping() => { let out : Array[(String,base_codec::Json)] = []; for kv in fs { out.push(kv) }; out.push(("stopping",base_codec::json_bool(true))); base_codec::json_obj(out) }; j => j }
   let (peer_settings,peer_settings_err) = fetch_peer_settings(w,data,plane,eff_ws,to_id)
+  let (peer_accounts,peer_accounts_err) = fetch_peer_accounts(w,data,plane,here,eff_ws,to_id)
   let there_disk = room_there(lang,plane,eff_ws,to_id)
-  let sum = host_upkeep::move_summary(w,data,db,lang,here,home,to_id,to_name,action == "status",eff_ws,moving,mine(self.get("last:" + eff_ws)),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),there_disk=there_disk)
+  let sum = host_upkeep::move_summary(w,data,db,lang,here,home,to_id,to_name,action == "status",eff_ws,moving,mine(self.get("last:" + eff_ws)),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),there_disk=there_disk,peer_accounts=peer_accounts,peer_accounts_err=peer_accounts_err)
   db.close()
   self.wake_sizes()
   match sum { Ok(j) => Ok(base_codec::json_stringify(j)); Err(e) => Err(e) }
@@ -560,7 +561,8 @@ fn MoveHandle::page_of(self : MoveHandle, w : World, lang : host_upkeep::Words, 
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
   let name = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => { let (_,n) = p; n }; None => id.slice(0,12) } }
   let (peer_settings,peer_settings_err) = if to != "" && (module == "" || module == "settings") { fetch_peer_settings(w,data,plane,ws,to) } else { (Map::new(),"") }
-  let page = host_upkeep::move_page(w,data,db,lang,here,home,read,ws,moving,mine(self.get("last:" + ws)),name,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes))
+  let (peer_accounts,peer_accounts_err) = if to != "" && (module == "" || module == "accounts") { fetch_peer_accounts(w,data,plane,here,ws,to) } else { (None,"") }
+  let page = host_upkeep::move_page(w,data,db,lang,here,home,read,ws,moving,mine(self.get("last:" + ws)),name,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),peer_accounts=peer_accounts,peer_accounts_err=peer_accounts_err)
   db.close()
   self.wake_sizes()
   match page { Ok(p) => host_http::Reply::{status:200,body:p.to_json()}; Err(e) => move_error(500,e) }
@@ -886,8 +888,9 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
           Ok(pdb) => {
             let sname = fn(id : String) -> String { match station_of(plane,ws,id) { Some(p) => p.1; None => id.slice(0,12) } }
             let (peer_settings, peer_settings_err) = fetch_peer_settings(w,data,plane,ws,to)
+            let (peer_accounts, peer_accounts_err) = fetch_peer_accounts(w,data,plane,here_id,ws,to)
             self.publish_held_plan_with(ws, to, fn() -> Result[host_upkeep::MoveSnapshot,String] {
-              host_upkeep::build_move_snapshot(w,data,pdb,lang,here_id,home_ws,to,ws,base_codec::json_null(),self.get("last:" + ws),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes))
+              host_upkeep::build_move_snapshot(w,data,pdb,lang,here_id,home_ws,to,ws,base_codec::json_null(),self.get("last:" + ws),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),peer_accounts=peer_accounts,peer_accounts_err=peer_accounts_err)
             })
             pdb.close()
           }

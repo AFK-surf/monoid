@@ -785,6 +785,7 @@ pub struct StationEvents {
   mut last_model_overview : Option[base_codec::Json]
   mut last_agent_overview : Option[base_codec::Json]
   mut last_profiled_overview : Option[base_codec::Json]
+  mut last_borrow_overview : Option[base_codec::Json]
   mut last_settings_overview : Option[base_codec::Json]
   mut last_row_overview : Option[base_codec::Json]
   mut last_connects_overview : Option[base_codec::Json]
@@ -906,6 +907,7 @@ pub fn StationEvents::new(
     last_model_overview: None,
     last_agent_overview: None,
     last_profiled_overview: None,
+    last_borrow_overview: None,
     last_settings_overview: None,
     last_row_overview: None,
     last_connects_overview: None,
@@ -925,6 +927,7 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents) -> Unit {
   self.last_model_overview = None
   self.last_agent_overview = None
   self.last_profiled_overview = None
+  self.last_borrow_overview = None
   self.last_settings_overview = None
   self.last_row_overview = None
   self.last_connects_overview = None

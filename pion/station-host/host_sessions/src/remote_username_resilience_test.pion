@@ -147,11 +147,11 @@ test "remote-username-resilience parity: card choices and author helper fall bac
     Err("PeerGone")
   })
   debug_assert(
-    resolve_delivery_author("ou_lin", failing_lookup) == "ou_lin",
-    "resolve_delivery_author falls back to raw author id on PeerGone",
+    resolve_choice_author("ou_lin", failing_lookup) == "ou_lin",
+    "resolve_choice_author falls back to raw author id on PeerGone",
   )
 
-  match choices(db, base_codec::json_str(session_key), resolve_author=failing_lookup) {
+  match choices(db, base_codec::json_str(session_key), 1796000001000L, resolve_author=failing_lookup) {
     Ok((prefix, rows)) => {
       debug_assert(rows.length() == 1, "one untold card choice")
       debug_assert(prefix.contains("ou_lin"), "choice fallback author id preserved: " + prefix)
@@ -256,7 +256,7 @@ test "remote-username-resilience parity: live WaitPool async userName plane look
   let lookup_cached = Some(fn(u : String) -> Result[Option[String], String] {
     Ok(remote_meta_cache_get_user_name(connect_id, u))
   })
-  match choices(db, keyarg, resolve_author=lookup_cached) {
+  match choices(db, keyarg, 1796000001000L, resolve_author=lookup_cached) {
     Ok((prefix, _)) => debug_assert(prefix.contains("ou_lin") && prefix.contains("Ship it"), "falls back to raw viewer id: " + prefix)
     Err(e) => panic("choices failed: " + e)
   }
@@ -280,7 +280,7 @@ test "remote-username-resilience parity: live WaitPool async userName plane look
   debug_assert(rpc_count[0] == 2, "second plane RPC succeeded after recovery")
   debug_assert(!remote_meta_prepare_choices(db, keyarg, stop, dir, "ws1", connect_id, box), "cache hit does not defer")
   debug_assert(rpc_count[0] == 2, "cache hit issues 0 extra RPCs")
-  match choices(db, keyarg, resolve_author=lookup_cached) {
+  match choices(db, keyarg, 1796000001000L, resolve_author=lookup_cached) {
     Ok((prefix, _)) => debug_assert(prefix.contains("Remote Lin") && prefix.contains("Ship it"), "resolved name from WaitPool cache: " + prefix)
     Err(e) => panic("choices after recovery failed: " + e)
   }
@@ -343,7 +343,7 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
   let keyarg = base_codec::json_str(session_key)
 
   // 1. Peer offline: first prepare_and_format_choices defers once (1 job for deduplicated viewer).
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(None) => ()
     _ => panic("expected first batch call to defer to WaitPool")
   }
@@ -359,10 +359,10 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
   }
 
   // Second call MUST NOT loop: both choices proceed with raw viewer fallback and can be marked told.
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(Some((prefix, told))) => {
       debug_assert(told.length() == 2, "both choices returned in batch, got " + told.length().to_string())
-      debug_assert(prefix.contains("ou_lin chose Option A") && prefix.contains("ou_lin chose Option B"), "both choices fall back to ou_lin: " + prefix)
+      debug_assert(prefix.contains("by=\"ou_lin\"") && prefix.contains("Chosen: Option A") && prefix.contains("Chosen: Option B"), "both choices fall back to ou_lin: " + prefix)
     }
     Ok(None) => panic("regression: two choices by same viewer caused infinite defer loop on PeerGone")
     Err(e) => panic("prepare_and_format_choices failed: " + e)
@@ -377,7 +377,7 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
     ).is_ok(),
     "seed batch 2 choice",
   )
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(None) => ()
     _ => panic("expected batch 2 to defer to WaitPool (PeerGone not negatively cached)")
   }
@@ -392,10 +392,10 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
     Ok(Some(_)) => ()
     _ => panic("expected batch 2 wake")
   }
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(Some((prefix, told))) => {
       debug_assert(told.length() == 1, "1 choice in batch 2")
-      debug_assert(prefix.contains("Remote Lin chose Option C"), "resolved Remote Lin in pending_turns path: " + prefix)
+      debug_assert(prefix.contains("by=\"Remote Lin (ou_lin)\"") && prefix.contains("Chosen: Option C"), "resolved Remote Lin in pending_turns path: " + prefix)
     }
     _ => panic("expected batch 2 to resolve Remote Lin")
   }
@@ -403,7 +403,7 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
   // 3. Real route change via remote_connect_moved -> remote_connect_moved_locked invalidates cache & drops stale inflight writeback.
   debug_assert(remote_connect_moved(dir, connect_id, "ws1", "st-origin-2", "st-here").is_ok(), "real remote_connect_moved updates route")
   debug_assert(remote_meta_cache_get_user_name(connect_id, "ou_lin") is None, "remote_connect_moved invalidated existing cache")
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
     Ok(None) => ()
     _ => panic("expected defer after remote_connect_moved")
   }
@@ -442,8 +442,8 @@ test "remote-username-resilience parity: pending_turns batch with two untold cho
   }
   debug_assert(redelivered[0], "take_actor_request must auto-trigger deliver on full-mailbox Lease")
   debug_assert(!remote_meta_take_redeliver(dir), "redeliver flag cleared after take_actor_request")
-  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1") {
-    Ok(Some((prefix, _))) => debug_assert(prefix.contains("NonBlocking Name chose Option C"), "auto-redelivered after Lease drain: " + prefix)
+  match prepare_and_format_choices(db, owner, keyarg, connect_id, "ws1", 1796000005000L) {
+    Ok(Some((prefix, _))) => debug_assert(prefix.contains("by=\"NonBlocking Name (ou_lin)\"") && prefix.contains("Chosen: Option C"), "auto-redelivered after Lease drain: " + prefix)
     _ => panic("expected batch delivery after Lease drain")
   }
 
@@ -531,6 +531,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
       fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
       fn(_tids : Array[Int64]) -> Unit { () },
       fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] { Ok(true) },
+      1796000005000L,
     )
   }
 
@@ -545,11 +546,11 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
     Ok(base_codec::json_obj([("result", base_codec::json_str("Remote Lin"))]))
   })
 
-  // Pass 2 through real deliver_pending loop: delivers prompt containing "Remote Lin chose Option D" into running.input.
+  // Pass 2 through real deliver_pending loop: delivers prompt containing "Remote Lin (ou_lin)" and "Chosen: Option D" into running.input.
   debug_assert(run_deliver().is_ok(), "deliver_pending pass 2")
   match input_box.try_recv() {
     Ok(Some(prompt)) => {
-      debug_assert(prompt.contains("Remote Lin chose Option D"), "deliver_pending prompt must resolve Remote Lin: " + prompt)
+      debug_assert(prompt.contains("Remote Lin (ou_lin)") && prompt.contains("Chosen: Option D"), "deliver_pending prompt must resolve Remote Lin: " + prompt)
       debug_assert(prompt.contains("run check"), "deliver_pending prompt preserves message: " + prompt)
     }
     _ => panic("expected delivered prompt in running.input on pass 2")
@@ -594,6 +595,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
       fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
       fn(_tids : Array[Int64]) -> Unit { () },
       fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] { Ok(true) },
+      1796000005000L,
     )
   }
   debug_assert(run_deliver_tiny1().is_ok(), "defer lease batch")
@@ -614,7 +616,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   }
   match input_box.try_recv() {
     Ok(Some(prompt)) => {
-      debug_assert(prompt.contains("Lease Redeliver Lin chose Option E"), "Lease drain auto-delivered batch: " + prompt)
+      debug_assert(prompt.contains("Lease Redeliver Lin (ou_lin)") && prompt.contains("Chosen: Option E"), "Lease drain auto-delivered batch: " + prompt)
       debug_assert(prompt.contains("lease check"), "Lease drain preserves message: " + prompt)
     }
     _ => panic("expected automatic delivery after consuming single Lease without third message")
@@ -659,6 +661,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
       fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
       fn(_tids : Array[Int64]) -> Unit { () },
       fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] { Ok(true) },
+      1796000005000L,
     )
   }
   debug_assert(run_deliver_tiny2().is_ok(), "defer connects batch")
@@ -683,7 +686,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   }
   match input_box.try_recv() {
     Ok(Some(prompt)) => {
-      debug_assert(prompt.contains("Connects Redeliver Lin chose Option F"), "Http(Connects) drain auto-delivered batch: " + prompt)
+      debug_assert(prompt.contains("Connects Redeliver Lin (ou_lin)") && prompt.contains("Chosen: Option F"), "Http(Connects) drain auto-delivered batch: " + prompt)
       debug_assert(prompt.contains("connects check"), "Http(Connects) drain preserves message: " + prompt)
     }
     _ => panic("expected automatic delivery after consuming single Http(Connects) without third message")

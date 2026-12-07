@@ -77,6 +77,23 @@ test("a_list_with_no_rows_says_it_reads_fails_or_has_none", () => {
   const unread = listNote([station("w/a", "A", "offline")], false, false, ["w/a"]);
   assert.deepEqual([unread.empty, unread.failing[0].text], [false, "A 离线 · 尚未读取会话"]);
   assert.equal(listNote([station("w/a", "A", "offline")], false, false, []).empty, true);
+
+  // Filtered view with 0 matching rows once at least one station is read: empty rather than failing/loading peers.
+  const filteredWithDownPeer = listNote(
+    [station("w/a", "down-1", "error"), { ...station("w/b", "down-2", "offline"), cause: "unreached" }, station("w/c", "C", "connecting"), station("w/d", "D", "online")],
+    false,
+    true,
+    ["w/a", "w/b", "w/c"],
+    true,
+  );
+  assert.deepEqual(filteredWithDownPeer, { reading: false, text: "正在读取会话", failing: [], empty: true });
+  // Filtered view before any station has been read still reports loading / failing.
+  const filteredColdFail = listNote([station("w/a", "down-1", "error")], false, false, ["w/a"], true);
+  assert.equal(filteredColdFail.empty, false);
+  assert.equal(filteredColdFail.failing[0].text, "无法连接「down-1」，正在重试");
+  const filteredColdLoad = listNote([station("w/a", "down-1", "connecting")], false, true, ["w/a"], true);
+  assert.equal(filteredColdLoad.reading, true);
+  assert.equal(filteredColdLoad.empty, false);
 });
 
 test("a_skill_reads_without_its_frontmatter", () => {

@@ -26,6 +26,9 @@ fn mk_protected(name : String, said : (MvFixture) -> Option[LockHeadSaid]) -> In
     Some(e) => mv_must(e.state.stations.get(mv_st()).is_some() && e.state.genesis != lw_hash(fx.chain[0]), "the station in force; its genesis the moved root, not the chain's")
     None => panic("no state")
   }
+  // (the station in the workspace's roster: the page's rows are the workspace's stations now)
+  let roster = "{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"Studio\"}]}"
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(roster), base_codec::json_int64(1L)])
   core.lock_read_part(LW_WS).heads.set(mv_st(), said(fx))
   let n = core.current_safe_mode_view().protected_stations
   core.stop()

@@ -1,6 +1,6 @@
 import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
 import { ulid } from "ulid";
-import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
+import { RIGS_PER_WORKSPACE } from "../../../client/limits.ts";
 import { CODE_TTL_DAYS, isAdmin, newCode, normalizeCode } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
 import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyView, AdminList, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
@@ -291,7 +291,7 @@ export class DirectoryAdmin {
   }
 
   /**
-   * The admin sets how many people a workspace may hold; stations have the shared limit. `reset` (or members null)
+   * The admin sets how many people and full stations a workspace may hold (its rigs the shared cap). `reset` (or members null)
    * gives it back to its creator's plan: no limits of its own, an enterprise one no more.
    */
   adminSetLimits(workspace: string, input: { members?: unknown; stations?: unknown; reset?: unknown }): { members: number; stations: number; reset?: true } {
@@ -299,7 +299,7 @@ export class DirectoryAdmin {
     if (input.reset === true || input.members === null) {
       this.#db.run("UPDATE workspaces SET max_members = NULL, max_stations = NULL WHERE id = ?", workspace);
       this.adminChanged("workspaces");
-      return { members: this.#host.memberCap(workspace), stations: STATIONS_PER_WORKSPACE, reset: true };
+      return { members: this.#host.memberCap(workspace), stations: this.#host.stationCap(workspace), reset: true };
     }
     const limits = limitsOf(input);
     this.#db.run("UPDATE workspaces SET max_members = ?, max_stations = ? WHERE id = ?", limits.members, limits.stations, workspace);
@@ -410,12 +410,10 @@ export class DirectoryAdmin {
       ...(rigs.has(w.id as string) ? { rigs: rigs.get(w.id as string)! } : {}),
       hub_enabled: Boolean(w.hub_enabled),
       ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
-      // As #memberCap has it: its own, or its creator's plan's. Full stations and rigs each use a shared cap for all workspaces.
-      station_seats: STATIONS_PER_WORKSPACE,
-      rig_seats: RIGS_PER_WORKSPACE,
+      // As memberCap, stationCap and rigCap have it: its own (rigs the shared cap), or its creator's plan's.
       ...(w.max_members !== null && w.max_stations !== null
-        ? { seats: w.max_members as number, plan: "enterprise" as const }
-        : { seats: PLANS[plan(w)].members, plan: plan(w) }),
+        ? { seats: w.max_members as number, station_seats: w.max_stations as number, rig_seats: RIGS_PER_WORKSPACE, plan: "enterprise" as const }
+        : { seats: PLANS[plan(w)].members, station_seats: PLANS[plan(w)].stations, rig_seats: PLANS[plan(w)].rigs, plan: plan(w) }),
     }));
   }
 

@@ -1,4 +1,5 @@
 import { ulid } from "ulid";
+import { RIGS_PER_WORKSPACE } from "../../../client/limits.ts";
 import { isAdmin, normalizeCode } from "../admin";
 import { clock, nowSeconds, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
@@ -435,11 +436,25 @@ export class DirectoryWorkspaces {
     return isAdmin(this.#db.env, creator.email as string, creator.sub as string) ? "admin" : this.standard(creator.sub as string) ? "standard" : "free";
   }
 
+  /** A workspace's own limits (one the admin made for a company), or null: its creator's plan's hold. */
+  #own(workspace: string): { members: number; stations: number } | null {
+    const own = this.#db.one("SELECT max_members, max_stations FROM workspaces WHERE id = ?", workspace);
+    return own && own.max_members !== null && own.max_stations !== null ? { members: own.max_members as number, stations: own.max_stations as number } : null;
+  }
+
   /** How many people a workspace may hold: its own limit, or its creator's plan's. */
   memberCap(workspace: string): number {
-    const own = this.#db.one("SELECT max_members, max_stations FROM workspaces WHERE id = ?", workspace);
-    if (own && own.max_members !== null && own.max_stations !== null) return own.max_members as number;
-    return PLANS[this.#plan(workspace)].members;
+    return this.#own(workspace)?.members ?? PLANS[this.#plan(workspace)].members;
+  }
+
+  /** How many full stations a workspace may hold: its own limit, or its creator's plan's. */
+  stationCap(workspace: string): number {
+    return this.#own(workspace)?.stations ?? PLANS[this.#plan(workspace)].stations;
+  }
+
+  /** How many rigs a workspace may hold: one of its own has the shared cap, others their creator's plan's. */
+  rigCap(workspace: string): number {
+    return this.#own(workspace) ? RIGS_PER_WORKSPACE : PLANS[this.#plan(workspace)].rigs;
   }
 
   /** Who a workspace holds or has let in: members, emails added but not signed in yet, and, with `invited`, open invitations. */
