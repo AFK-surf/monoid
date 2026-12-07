@@ -3376,11 +3376,8 @@ jobs:
           test_root="$RUNNER_TEMP/client-core-tests"
           mkdir -p "$test_root/pion"
           trap 'rm -rf "$test_root"' EXIT
-          cp -a pion/{base,client-core,rules} "$test_root/pion/"
-          # (and what the client core's sync links, at the paths its pion.toml names them by)
-          mkdir -p "$test_root/pion/plugin_sdk/packages" "$test_root/pion/plugin_registry/packages"
-          cp -a pion/plugin_sdk/packages/plugin_proto "$test_root/pion/plugin_sdk/packages/"
-          cp -a pion/plugin_registry/packages/plugin_registry "$test_root/pion/plugin_registry/packages/"
+          # (and what the client core's sync links, with the workspaces their pion.toml names deps of)
+          cp -a pion/{base,client-core,rules,plugin_registry,plugin_sdk} "$test_root/pion/"
           awk '
             { print }
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
