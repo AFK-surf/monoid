@@ -292,6 +292,30 @@ const mainFirst = {
   pools: [{ name: "main", labels: { role: "main" } }, { name: "standby", labels: { role: "standby" } }],
   rules: [{ id: "main-first", match: { kind: "chat_placement" }, tiers: [{ name: "main", pool: "main" }, { name: "standby", pool: "standby" }], spilloverOn: ["any"] }],
 };
+test("a station whose scheduling is changed by PUT /scheduling/station tells the others at once: a login lent to it by a share selector is taken back when it no longer matches, and lent again when it does", { skip, timeout: 90_000 }, async () => {
+  // Station A shares a key by a selector for the east's label; B says that label in its scheduling.
+  const shared = { id: "acct-key", name: "Key", access: { kind: "api-provider", provider: "deepseek", key: "sk-test" }, home: "homes/acct-key", env: {}, share: { id: "sh-0123456789", allow: null, selector: { matchLabels: { zone: "east" } } } };
+  const w = await workspace(false, [{ profiles: [shared] }, { scheduling: { labels: { zone: "east" } } }]);
+  try {
+    await w.start(w.a);
+    const rb = await w.start(w.b);
+    const toB = await w.door(w.b, rb.port);
+    const copies = () => ((readJson(join(w.b.data, "config.json"))?.profiles ?? []) as any[]).filter((p) => p?.share?.id === "sh-0123456789" && p?.share?.borrowed === true).length;
+    const says = (scheduling: object) => adminCall(toB, "PUT", "/scheduling/station", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ scheduling })));
+    await given("B, of the east, has its copy", () => copies() === 1, w.detail);
+    // B's owner moves it out of the east. Nothing else happens on either station: the PUT alone wakes B's share,
+    // which tells A, and A takes the copy back.
+    const out = await says({ labels: { zone: "west" } });
+    assert.equal(out.status, 200, out.body);
+    await given("B's copy is taken back", () => copies() === 0, w.detail);
+    // And back into the east: lent again.
+    assert.equal((await says({ labels: { zone: "east" } })).status, 200);
+    await given("B has its copy again", () => copies() === 1, w.detail);
+  } finally {
+    await w.stopAll();
+  }
+});
+
 const subscription = (id: string) => ({ id, name: id, runtime: "claude", home: `homes/${id}`, access: { kind: "subscription" }, maxConcurrentSessions: 8, egressGroup: "egress-east", models: ["claude-opus-5-5"] });
 const stationOf = (role: string, account: string) => ({ maxNudges: 0, scheduling: { labels: { role }, egressGroup: "egress-east" }, profiles: [subscription(account)] });
 

@@ -255,6 +255,14 @@ fn profile_by_id_disk(data : String, id : String) -> Option[base_codec::Json] {
   None
 }
 
+// Profile `id` as config.json has it now (none: it has none such); a config.json that cannot be read is said, never
+// taken for one without the profile.
+fn profile_by_id_read(w : Option[World], data : String, id : String) -> Result[Option[base_codec::Json],String] {
+  let cfg = sh_read_json(w,data + "/config.json")?
+  match jget(cfg,"profiles") { Arr(ps) => { for p in ps { if jstr(p,"id") == id { return Ok(Some(p)) } } }; _ => () }
+  Ok(None)
+}
+
 fn hosted_shares_disk(data : String) -> Map[String,base_codec::Json] {
   let out : Map[String,base_codec::Json] = Map::new()
   for p in config_profiles_disk(data) {
