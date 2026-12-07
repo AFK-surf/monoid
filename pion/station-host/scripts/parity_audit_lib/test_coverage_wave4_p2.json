@@ -580,15 +580,19 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(wave3-projects-classification): <workspace-projects> header injection, chat_configure project/tags, and chat_list project/offset/compact"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
+          "test": "parity(projects-classification): format_workspace_projects_delta enforces <=1 KiB truncation, ellipsis, tag reserve, and delta tracking"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/post.pion: refuse chat_state kind=need_human when about points to a project proposal entry"
       ],
       "missing_assertions": [
-        "station/test/projects-classification.test.ts:620-665,693-729,762-964,979-1019 (workspace-projects header truncation, changed/thread/entries/stateQuestion reader ops, chat_list project/offset/compact pagination, and multi-station peer reclassify/merge batching)"
+        "station/test/projects-classification.test.ts:693-729,762-964,979-1019 (changed/thread/entries/stateQuestion reader ops, chat_list project/offset/compact pagination, and multi-station peer reclassify/merge batching)"
       ],
-      "notes": "Core classification lock, project registration, proposal resolution, reader project/projectLocked/tags/proposal R4/R5 origin-lock isolation, and markCross dismiss lock preservation verified."
+      "notes": "Core classification lock, project registration, proposal resolution, reader project/projectLocked/tags/proposal R4/R5 origin-lock isolation, markCross dismiss lock preservation, and <=1 KiB <workspace-projects> header truncation/ellipsis/tag-reserve/delta tracking verified; reader ops, chat_list pagination, and multi-station peer reclassify/merge batching remain partial."
     },
     {
       "ts_file": "station/test/projects-jsonl-and-sync.test.ts",

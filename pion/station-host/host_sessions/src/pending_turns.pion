@@ -327,7 +327,7 @@ fn pending_batches_read(
         Err(builders_core::StepError::Sql(e)) => return Err(e)
         Err(_) => false
       }
-      let said = sp_db.all(PENDING_SAID_SQL, [])?
+      let said = if station_store::has_any_pending_db(sp_db)? { sp_db.all(PENDING_SAID_SQL, [])? } else { [] }
       match on_said { Some(f) => f(); None => () }
       let unprepared_keys : Map[String, Bool] = Map::new()
       for row in said {

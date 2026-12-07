@@ -1719,6 +1719,17 @@ pub let PENDING_HANDED_LETTERS_SQL : String =
 "JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session " +
 "WHERE d.session = ?1 AND d.delivered_at IS NULL ORDER BY d.rowid LIMIT ?2"
 
+pub let PENDING_SESSIONS_SQL : String =
+"SELECT session FROM (" +
+"SELECT session FROM (SELECT session FROM deliveries WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1) " +
+"UNION ALL " +
+"SELECT session FROM (SELECT session FROM letter_deliveries WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1)" +
+") ORDER BY session LIMIT 1"
+
+pub fn has_any_pending_db(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  Ok(db.first(PENDING_SESSIONS_SQL, [base_codec::json_str("")])?.is_some())
+}
+
 pub fn has_pending_db(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
   match db.first(HAS_PENDING_MESSAGE_SQL, [base_codec::json_str(session)]) {
     Ok(Some(_)) => return Ok(true)
