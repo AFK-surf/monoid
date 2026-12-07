@@ -8706,6 +8706,145 @@ let keys_tray_keys_words : ui::TextStyle = ui::text_style(size=.Caption, color=.
 // origin: screen_keys_tray_node.pion
 let keys_tray_key_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, weight=.Semibold, wrap=false)
 
+// origin: screen_input_deck_node.pion
+let deck_wide_at : Double = 540.0
+
+// origin: screen_input_deck_node.pion
+let deck_head_h : Double = 44.0
+
+// origin: screen_input_deck_node.pion
+let deck_pad_x : Double = 8.0
+
+// origin: screen_input_deck_node.pion
+let deck_pad_top : Double = 2.0
+
+// origin: screen_input_deck_node.pion
+let deck_pad_bottom : Double = 8.0
+
+// origin: screen_input_deck_node.pion
+let deck_gap_wide : Double = 5.0
+
+// origin: screen_input_deck_node.pion
+let deck_gap_x_narrow : Double = 2.0
+
+// origin: screen_input_deck_node.pion
+let deck_gap_y_narrow : Double = 4.0
+
+// origin: screen_input_deck_node.pion: the first row (Esc, F1–F12, Del) as high as this share of the others
+let deck_first_row : Double = 0.72
+
+// origin: screen_input_deck_node.pion: how much of the stage's height the deck may take, upright and across
+let deck_narrow_share : Double = 0.46
+
+// origin: screen_input_deck_node.pion
+let deck_wide_share : Double = 0.62
+
+// origin: screen_input_deck_node.pion
+let deck_key_least_narrow : Double = 38.0
+
+// origin: screen_input_deck_node.pion
+let deck_key_most_narrow : Double = 46.0
+
+// origin: screen_input_deck_node.pion
+let deck_key_least_wide : Double = 28.0
+
+// origin: screen_input_deck_node.pion
+let deck_key_most_wide : Double = 50.0
+
+// origin: screen_input_deck_node.pion
+let deck_max_w : Double = 980.0
+
+// origin: screen_input_deck_node.pion: how far a finger on a key goes before it is a trackpad's, no key sent
+let deck_slop : Double = 14.0
+
+// origin: screen_input_deck_node.pion: how long a slide's trackpad waits for a finger again before its keys come back
+let deck_linger_ms : Double = 220.0
+
+// origin: screen_input_deck_node.pion
+let deck_morph_in_ms : Double = 160.0
+
+// origin: screen_input_deck_node.pion
+let deck_morph_out_ms : Double = 220.0
+
+// origin: screen_input_deck_node.pion: how much of the keys shows while the deck is a trackpad
+let deck_pad_alpha : Double = 0.14
+
+// origin: screen_input_deck_node.pion
+let deck_key_radius : Double = 7.0
+
+// origin: screen_input_deck_node.pion: a corner key's corner in the deck's, concentric with it (26, deck_pad_x in)
+let deck_key_outer_radius : Double = 18.0
+
+// origin: screen_input_deck_node.pion: the room over the head, its pills as far in from the top as from the side
+let deck_head_top : Double = 4.0
+
+// origin: screen_input_deck_node.pion
+let deck_lock_bar_w : Double = 10.0
+
+// origin: screen_input_deck_node.pion
+let deck_lock_bar_under : Double = 5.0
+
+// origin: screen_input_deck_node.pion
+let deck_lock_bar_h : Double = 2.0
+
+// origin: screen_input_deck_node.pion
+let deck_keys_mode : Int = 0
+
+// origin: screen_input_deck_node.pion
+let deck_pad_mode : Int = 1
+
+// origin: screen_input_deck_node.pion
+let deck_two_mode : Int = 2
+
+// origin: screen_input_deck_node.pion
+let deck_done_mode : Int = 3
+
+// origin: screen_input_deck_node.pion: the arrows' inverted T, ↑ over ↓ (DeckKey's `half`)
+let deck_half_up : Int = 1
+
+// origin: screen_input_deck_node.pion
+let deck_half_down : Int = 2
+
+// origin: screen_input_deck_node.pion: between ↑ and ↓
+let deck_split_gap : Double = 2.0
+
+// origin: screen_input_deck_node.pion
+fn deck_box(h : Double) -> ui::Style {
+  ui::style(w=ui::Len::Full, max_w=.Fixed(deck_max_w), h=.Fixed(h), pt=.S1, radius=.Xl3)
+}
+
+// origin: screen_input_deck_node.pion
+fn deck_key_look() -> ui::Style {
+  css_kept(1595, "bg=Tint align=ACenter justify=JCenter")
+}
+
+// origin: screen_input_deck_node.pion
+fn deck_key_box(w : Double, h : Double) -> ui::Style {
+  ui::style(w=.Fixed(w), h=.Fixed(h)).then(deck_key_look())
+}
+
+// origin: screen_input_deck_node.pion
+fn deck_key_locked() -> ui::Style {
+  css_kept(1596, "bg=Accent")
+}
+
+// origin: screen_input_deck_node.pion
+fn deck_system_pill() -> ui::Style {
+  css_kept(1597, "row h=S8 min_w=S11 px=S2_5 gap=S1 radius=Full align=ACenter justify=JCenter")
+}
+
+// origin: screen_input_deck_node.pion
+let deck_char_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, weight=ui::Weight::Medium, wrap=false)
+
+// origin: screen_input_deck_node.pion: set closer, fourteen across a phone
+let deck_close_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, weight=ui::Weight::Medium, wrap=false)
+
+// origin: screen_input_deck_node.pion
+let deck_tight_words : ui::TextStyle = ui::text_style(size=.Xs3, color=.Fg, weight=ui::Weight::Medium, wrap=false)
+
+// origin: screen_input_deck_node.pion
+let deck_named_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, weight=ui::Weight::Medium, wrap=false)
+
 // origin: screen_styles.mbt
 let key_tile_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, weight=.Semibold, wrap=false)
 

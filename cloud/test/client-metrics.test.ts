@@ -93,6 +93,29 @@ test("a station's first round is summed: whole rounds, those resumed, their answ
   });
 });
 
+test("the console view sums first-round counts across slots and leaves them out where only older rows are", () => {
+  const now = 1_796_000_000;
+  const slot = slotOf(now, CLIENT_SLOT);
+  const round = (bytes: number, resumed: boolean) => extractClientMetrics(resources([
+    span("station.first_round", { resumed, "round.requests": 4, "round.bytes": bytes, "round.sent_bytes": 100, "round.unchanged": 1, "round.events_bytes": 50 }),
+  ]), null)!.metrics;
+  // A row written before first rounds were counted carries none of their keys.
+  const older = { counts: { hangs: 2 }, histograms: {} };
+  const view = clientMetricsView(now, [
+    { slot: slot - CLIENT_SLOT, metrics: older },
+    { slot: slot - CLIENT_SLOT, metrics: round(40_000, false) },
+    { slot, metrics: round(2_000, true) },
+  ], []);
+  const { round_samples, round_resumed, round_bytes, round_resumed_bytes, round_sent_bytes, round_requests, round_unchanged, round_events_bytes } = view.week.counts;
+  assert.deepEqual(
+    { round_samples, round_resumed, round_bytes, round_resumed_bytes, round_sent_bytes, round_requests, round_unchanged, round_events_bytes },
+    { round_samples: 2, round_resumed: 1, round_bytes: 42_000, round_resumed_bytes: 2_000, round_sent_bytes: 200, round_requests: 8, round_unchanged: 2, round_events_bytes: 100 },
+  );
+  assert.equal(view.week.counts.hangs, 2);
+  const old = clientMetricsView(now, [{ slot, metrics: older }], []);
+  assert.equal(Object.keys(old.week.counts).some((key) => key.startsWith("round_")), false);
+});
+
 test("extraction allowlists dimensions, takes only the Worker's carrier, and drops identifiers and text", () => {
   const fields = { "os.type": "win32", "service.version": "lin@example.com", "stillfail.net.country": "ZZ", "stillfail.net.org": "Fake ISP" };
   const data = resources([

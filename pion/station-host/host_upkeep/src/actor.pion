@@ -2,6 +2,7 @@ import "host_runtime"
 import "sql_db"
 import "base_codec"
 import "station_common"
+import "station_jobs"
 
 pub struct WorkspaceUse { pub key : String; pub workspace : String }
 
@@ -212,9 +213,11 @@ pub fn UpkeepHandle::start_forewarn_patrol(
   on_warn : (ForewarnWarning) -> Unit,
   interval_ms : Int = 60000,
   stop : Option[host_runtime::CancelToken] = None,
+  wal_cap : Int64 = station_jobs::WAL_CAP,
 ) -> Result[Unit, String] {
   let ready : Channel[Result[Unit, String]] = Channel::new(1)
   let token = match stop { Some(t) => t; None => self.token }
+  let database = self.database
   spawn(s, fn() -> Unit {
     let relay_conflict = move relay_conflict
     let on_warn = move on_warn
@@ -231,6 +234,7 @@ pub fn UpkeepHandle::start_forewarn_patrol(
       match poll.wait(w, wait_ms) { Err(_) => break; Ok(_) => () }
       if host_runtime::cancelled(token) { break }
       let now = clock_now_ms(w)
+      let _ = wal_checkpoint_patrol_step(database, data, wal_cap, on_warn)
       let _ = forewarn_patrol_tick(forewarn, data, relay_conflict, now, on_warn)
       let _ = patrol_runner_sweep(data, now, token)
     }

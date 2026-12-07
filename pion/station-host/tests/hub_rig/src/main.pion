@@ -272,6 +272,9 @@ pub fn main(w : World) -> Int {
     ("wave6-clone-excl-race", suite_wave6_clone_excl_race),
     ("wave6-context-lower-cap", suite_wave6_context_lower_cap),
     ("wave6-agent-start-errors-steer", suite_wave6_agent_start_errors_steer),
+    ("wave7-stats-reads-live", suite_wave7_stats_reads_live),
+    ("wave7-waiting-progress-midturn", suite_wave7_waiting_progress_midturn),
+    ("wave7-wal-upkeep-patrol", suite_wave7_wal_upkeep_patrol),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0

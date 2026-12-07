@@ -62,6 +62,30 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
       };
     }),
   });
+  // A station's first round of sync (cloud/src/client-metrics.ts `station.first_round`): the sums are of whole rounds,
+  // a round cut short counted apart with its bytes in round_cut_bytes alone. Counts missing from older rows read as 0.
+  const firstRound = (): Table => {
+    const whole = Math.max(0, total("round_samples") - total("round_cut"));
+    const average = (value: number, of: number, show: (n: number) => string) => of > 0 ? show(value / of) : missing;
+    const size = (n: number) => format.bytes(Math.round(n));
+    const row = (key: string, show: (n: number) => string, share: string) =>
+      ({ label: word(key), cells: [show(total(key)), share] });
+    return {
+      id: "firstRound", title: word("firstRound"), columns: [word("metric"), word("value"), word("roundShare")],
+      rows: [
+        row("round_samples", count, missing),
+        row("round_resumed", count, percent(total("round_resumed"), whole)),
+        row("round_cut", count, percent(total("round_cut"), total("round_samples"))),
+        row("round_bytes", format.bytes, average(total("round_bytes"), whole, size)),
+        row("round_sent_bytes", format.bytes, average(total("round_sent_bytes"), whole, size)),
+        row("round_resumed_bytes", format.bytes, average(total("round_resumed_bytes"), total("round_resumed"), size)),
+        row("round_events_bytes", format.bytes, average(total("round_events_bytes"), whole, size)),
+        row("round_cut_bytes", format.bytes, average(total("round_cut_bytes"), total("round_cut"), size)),
+        row("round_requests", count, average(total("round_requests"), whole, format.fixed1)),
+        row("round_unchanged", count, percent(total("round_unchanged"), total("round_requests"))),
+      ],
+    };
+  };
   const breakdown = (kind: string): Table => {
     const speed = kind === "via" || kind === "network";
     const rows = arr(get(dims, kind)) ?? [];
@@ -114,6 +138,7 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
         distribution("syncDistribution", ["first_page_ready", "back_contact", "station_open"], syncLatency, true),
         stats("wakeOutcomes", ["back_samples", "back_survived", "back_reopened_resumed", "back_reopened_afresh", "back_unreached_30s", "back_again", "first_page_expired", "first_page_unready", "chat_open_cancelled"], { first_page_unready: firstPageUnready }),
         stats("stationOpenOutcomes", ["station_open_ok", "station_open_failures", "station_resumed", "station_afresh", "race_old", "race_new", "race_neither", "race_main_timeout"]),
+        firstRound(),
       ],
     },
     local: {

@@ -285,6 +285,7 @@ fn screen_stage_node(p : view::View, pg : ScreenPage, pair? : () -> Bool) -> Uni
     // (over the stage, not in it: a press on what is pressed here is its alone, not the screen's under it too)
     screen_stage_foot(st, pg, pair)
     keys_tray_node(st, pg)
+    input_deck_node(st, pg)
   }, loc="src/sfpages/screen_stage.pion@stillfail")
   |> ignore
 }
@@ -373,8 +374,8 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
       Some(f) => {
         let at = stage.cause_at()
         u.zoom.pan_under_bars(0.0, f, at=at)
-        // (按键's tray come up over the pointer: the picture up by as little as shows it)
-        if u.tray_h.untracked() > 0.0 {
+        // (按键's tray or 全键盘 come up over the pointer: the picture up by as little as shows it)
+        if u.tray_over_now() > 0.0 {
           match signals::untracked(fn() { pointer_now(s, u) }) {
             Some(p) => foot_keep(u, p, at)
             Option::None => ()
@@ -1202,7 +1203,7 @@ fn edge_panned(u : ScreenUi, t : Double) -> Bool {
 /// keyboard: none of it is under that.)
 fn edge_pan_follows(u : ScreenUi, at : Double) -> Unit {
   let g = u.gesture
-  let foot = u.tray_h.untracked()
+  let foot = u.tray_over_now()
   if !g.pad && g.drives && g.mode == 1 && (u.zoom.zoomed_at(at) || foot > 0.0) {
     u.edge_pan.go(edge_pan_speed(g.lx, u.box_w.untracked()), edge_pan_speed(g.ly, u.box_h.untracked() - foot), at)
   } else {
@@ -2064,25 +2065,7 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
       if g.mode == 6 && !g.menu_moved {
         g.menu_moved = ((x - g.sx) * (x - g.sx) + (y - g.sy) * (y - g.sy)).sqrt() > screen_slop
       }
-      let dx = x - g.lx
-      let dy = y - g.ly
-      if shown.w > 0.0 && (dx != 0.0 || dy != 0.0) {
-        let dt = sf::dmax(1.0, at - g.last_at)
-        let speed = pad_speed(g.speed, (dx * dx + dy * dy).sqrt(), dt)
-        g.speed = Some(speed)
-        let gain = pad_gain(speed)
-        u.pad.by(dx * gain / shown.w, dy * gain / shown.h)
-        send(pointer_input("move", u.pad.at(), if g.mode == 2 || locked { btn_primary } else { 0 }))
-        if locked {
-          u.lock_at = u.pad.at()
-        }
-        if u.zoom.zoomed_at(at) {
-          u.zoom.keep(u.pad.at(), screen_keep_margin, when=at)
-        }
-        if u.tray_h.untracked() > 0.0 {
-          foot_keep(u, u.pad.at(), at)
-        }
-      }
+      g.speed = pad_finger_moved(u, g.speed, x - g.lx, y - g.ly, at - g.last_at, at, if g.mode == 2 || locked { btn_primary } else { 0 }, send)
     }
     // (where it is on the picture, once each: held still, no move again)
     // (where it is on the picture, once each: held still, no move again)
@@ -2091,6 +2074,29 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
     _ => ()
   }
   ignore(stage)
+}
+
+///|
+/// The trackpad's pointer moved by a finger's (`dx`, `dy`) stage px over `dt` ms at `at` (its pace `speed` before,
+/// smoothed: pad_speed; as far as its pace takes it: pad_gain), sent with `buttons` held; 左键 held from its button let go
+/// of where it is, kept in sight zoomed in and over what floats over the stage's foot. Its pace after.
+fn pad_finger_moved(u : ScreenUi, speed : Option[Double], dx : Double, dy : Double, dt : Double, at : Double, buttons : Int, send : (codec::Json) -> Unit) -> Option[Double] {
+  let shown = u.shown_at(at)
+  guard shown.w > 0.0 && (dx != 0.0 || dy != 0.0) else { return speed }
+  let pace = pad_speed(speed, (dx * dx + dy * dy).sqrt(), sf::dmax(1.0, dt))
+  let gain = pad_gain(pace)
+  u.pad.by(dx * gain / shown.w, dy * gain / shown.h)
+  send(pointer_input("move", u.pad.at(), buttons))
+  if u.left_locked.untracked() {
+    u.lock_at = u.pad.at()
+  }
+  if u.zoom.zoomed_at(at) {
+    u.zoom.keep(u.pad.at(), screen_keep_margin, when=at)
+  }
+  if u.tray_over_now() > 0.0 {
+    foot_keep(u, u.pad.at(), at)
+  }
+  Some(pace)
 }
 
 ///|

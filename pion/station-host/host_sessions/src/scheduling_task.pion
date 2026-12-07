@@ -89,10 +89,16 @@ fn sched_task_policy(db : sql_db::Db, ws : String) -> Result[(base_codec::Json,S
 }
 
 // What a task's world is projected of: the stations' rows as they say they are now (this station's own as the plane
-// keeps its description, host_mesh `host_scheduling_in`), with what this station holds on each (`held_rows`), and no
-// account, which a task runs on none of: nothing read from disk and no account counted on the actor.
+// keeps its description, host_mesh `host_scheduling_in`), with what this station holds on each (`held_rows`), its
+// sandboxes among them (`includeSandboxes`: pion/sched wakes one only for a task that asks for one), and no account,
+// which a task runs on none of: nothing read from disk and no account counted on the actor.
 fn sched_task_live_input(rows : Array[base_codec::Json]) -> base_codec::Json {
-  base_codec::json_obj([("stations",base_codec::json_arr(rows)),("accounts",base_codec::json_arr([])),("fullAccountStations",base_codec::json_arr([])),("allowLegacyFallback",base_codec::json_bool(false))])
+  base_codec::json_obj([("stations",base_codec::json_arr(rows)),("accounts",base_codec::json_arr([])),("fullAccountStations",base_codec::json_arr([])),("allowLegacyFallback",base_codec::json_bool(false)),("includeSandboxes",base_codec::json_bool(true))])
+}
+
+// A task's world input of the directory's `rows` (`sched_task_world_rows`), with what this station holds on each.
+fn SchedSync::task_input(self : SchedSync, rows : Array[base_codec::Json], now_ms : Int64, small : Bool) -> base_codec::Json {
+  sched_task_live_input(self.held_rows(sched_task_world_rows(rows),now_ms,small))
 }
 
 // The stations a task is placed among: a task-only one is its owner's, lent chat by chat (`station_use`), so it runs
@@ -101,6 +107,36 @@ fn sched_task_rows(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for row in rows { if field(row,"mode") != "tasks" && prop(row,"rig") is Null { out.push(row) } }
   out
+}
+
+// Those stations' rows with the Colab sandboxes each says it has (`listed_colab_sandboxes`: `sandbox:<host>:<name>`,
+// this station's `sandbox:<name>`, its `hostId` this station's too), each id once: the directory lists this station's
+// other sandboxes itself. A station gone, not heard from, or with no id starts none of its own.
+fn sched_task_world_rows(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out = sched_task_rows(rows)
+  let hosts = out.copy()
+  let seen : Map[String,Bool] = Map::new()
+  for row in hosts { seen.set(field(row,"id"),true) }
+  for host in hosts {
+    let id = field(host,"id")
+    if id == "" || !(prop(host,"offline") is Null) || !(prop(host,"unanswered") is Null) || prop(host,"online") is Bool(false) { continue }
+    for box in listed_colab_sandboxes([host],true) {
+      if seen.get(field(box,"id")) is Some(_) { continue }
+      seen.set(field(box,"id"),true)
+      match box { Obj(fields) if prop(host,"here") is Bool(true) => base_codec::json_obj_set(fields,"hostId",base_codec::json_str(id)); _ => () }
+      out.push(box)
+    }
+  }
+  out
+}
+
+// The live world input of `/scheduling/explain` and `/simulate` for a compute task: the stations station_task "auto"
+// places among (`sched_task_world_rows`), so both say the same of a task.
+fn sched_task_explained(input : base_codec::Json) -> base_codec::Json {
+  let fields : Array[(String,base_codec::Json)] = match input { Obj(given) => given.copy(); _ => return input }
+  base_codec::json_obj_set(fields,"stations",base_codec::json_arr(sched_task_world_rows(values(prop(input,"stations")))))
+  base_codec::json_obj_set(fields,"includeSandboxes",base_codec::json_bool(true))
+  base_codec::json_obj(fields)
 }
 
 // The decision over `world` as the call's answer carries it: `Ok` `{station, placement}` (`placement`: the decision's
@@ -167,12 +203,13 @@ pub struct TaskPlaced {
   local : Bool
 }
 
-// Of the projection's input: the slots `station` said held, and whether it is this station.
+// Of the projection's input: the slots `station` said held, and whether it is this station (or a sandbox of its own,
+// `sandbox:<name>`, whose task this station's queue says at once).
 fn sched_task_said(input : base_codec::Json, station : String) -> (Double,Bool) {
   for row in values(prop(input,"stations")) {
     if station != "" && field(row,"id") == station {
       let busy = match prop(prop(row,"scheduling"),"busyCpuSlots") { Num(n,_) => n; _ => 0.0 }
-      return (busy,prop(row,"here") is Bool(true))
+      return (busy,prop(row,"here") is Bool(true) || (station.starts_with("sandbox:") && remote_colab_id(station) is None))
     }
   }
   (0.0,false)
@@ -233,7 +270,7 @@ fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : Wai
         if !pool.has_room() { answer(rid,Err("the station is busy; ask again shortly"),done); return }
         // (the stations as they say they are, with what this station holds on them; projected and decided on the pool)
         let now_ms = owner.wall_ms(w)
-        let input = sched_task_live_input(self.sched.held_rows(sched_task_rows(rs),now_ms,sched_task_small(args)))
+        let input = self.sched.task_input(rs,now_ms,sched_task_small(args))
         let (shadow_policy,shadow_mark) = match shadow { Some(p) => (p.text,p.mark()); None => ("","") }
         let job = SchedTaskJob::{box:self.box,plugins:self.plugins,ws:ws,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:now_ms,done:done,shadow_policy:shadow_policy,shadow_mark:shadow_mark,shadow:self.sched.shadow}
         if !pool.submit(SchedTask(job)) { answer(rid,Err("the station is busy; ask again shortly"),done) }
