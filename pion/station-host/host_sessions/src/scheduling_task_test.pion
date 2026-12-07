@@ -43,7 +43,7 @@ fn task_placed_by(policy : base_codec::Json, source : String, rows : Array[base_
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
   let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
   let input = sched_world_input(sched_task_rows(rows), sched_j("{\"profiles\":[]}"), "node-linux-a", "w1", Some("w1"))
-  let job = SchedTaskJob::{ box: box, session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(policy), source: source, input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "lin@example.com")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: "", shadow: SchedShadow::new(), ws: "w1" }
+  let job = SchedTaskJob::{ box: box, session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(policy), source: source, input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "lin@example.com")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: "", shadow_mark: "", shadow: SchedShadow::new(), ws: "w1" }
   job.run()
   match box.try_recv() { Ok(Some(TaskPlaced(p))) => p; _ => panic("the actor was handed no placement") }
 }
@@ -134,7 +134,7 @@ test "station_task auto: the workspace's policy in force, the built-in one for n
   sched_must(source("task-w1") == "builtin", "none kept")
   sched_must(sched_policy_merge(db, "task-w1", sched_kept(SCHED_T_SHADOW)) is Ok(_), "shadow kept")
   sched_must(source("task-w1") == "builtin", "shadowed")
-  match sched_task_policy(db, "task-w1") { Ok((_, _, Some(p))) => sched_must(field(p, "mode") == "shadow", "judged beside"); _ => panic("the shadow policy is judged beside") }
+  match sched_task_policy(db, "task-w1") { Ok((_, _, Some(p))) => sched_must(field(p.policy(), "mode") == "shadow", "judged beside"); _ => panic("the shadow policy is judged beside") }
   sched_must(sched_policy_merge(db, "task-w1", SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]}"), epoch: 2L }) is Ok(_), "off kept")
   sched_must(source("task-w1") == "builtin", "off")
   let kept = SchedPolicy::{ ..sched_kept(TASK_T_POLICY), epoch: 3L }
@@ -155,7 +155,7 @@ test "station_task auto: a stopping station answers the call, and the tool's sch
   box.stop()
   let answers : Channel[host_http::Reply] = Channel::new(1)
   let call = task_call("")
-  let job = SchedTaskJob::{ box: box, session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: "{\"stations\":[]}", request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(answers), shadow_policy: "", shadow: SchedShadow::new(), ws: "w1" }
+  let job = SchedTaskJob::{ box: box, session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: "{\"stations\":[]}", request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(answers), shadow_policy: "", shadow_mark: "", shadow: SchedShadow::new(), ws: "w1" }
   job.run()
   match answers.try_recv() { Ok(Some(r)) => sched_must(r.body.contains("station stopping") && r.body.contains("\"isError\":true"), "told: " + r.body); _ => panic("the call was left unanswered") }
   let decl = match find_tool_decl("station_task") { Some(d) => d; None => panic("station_task") }

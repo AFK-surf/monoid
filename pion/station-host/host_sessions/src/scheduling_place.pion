@@ -103,6 +103,7 @@ fn Remoting::sched_place(self : Remoting, w : World, owner : TurnOwner, pool : W
         let input = sched_live_input(w,self.db,owner,ws,rs)
         let mut here = ""
         for row in rs { if prop(row,"here") is Bool(true) { here = field(row,"id") } }
+        if here == "" { here = sched_here(owner.data).0 }
         let job = SchedPlaceJob::{ask:ask,kept:kept,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:owner.wall_ms(w),shadow:self.sched.shadow,here:here}
         if !pool.submit(SchedPlace(job)) { ask.answer(503,"application/json",said(503,"the station is busy; try again shortly").body) }
       }
@@ -128,9 +129,9 @@ fn SchedPlaceJob::run(self : SchedPlaceJob) -> Unit {
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   let request = j(self.request)
   let r = sched_place_answer(self.kept,sched_projected(j(self.input),runtime=field(request,"runtime")),request,self.now_ms)
-  if field(self.kept.policy(),"mode") == "shadow" {
+  if r.status == 200 && field(self.kept.policy(),"mode") == "shadow" {
     let decision = prop(j(r.body),"decision")
-    self.shadow.record(self.ask.viewer.workspace,"chat",self.now_ms,self.here,field(prop(decision,"selected"),"targetId"),sched_shadow_reason(decision))
+    self.shadow.record(self.ask.viewer.workspace,self.kept.mark(),"chat",self.now_ms,self.here,field(prop(decision,"selected"),"targetId"),sched_shadow_reason(decision))
   }
   self.ask.answer(r.status,"application/json",r.body)
 }

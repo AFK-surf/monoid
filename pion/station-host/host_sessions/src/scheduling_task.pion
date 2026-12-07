@@ -29,6 +29,10 @@ fn sched_task_auto(args : base_codec::Json) -> Bool {
 // where it runs, which gives it no CPU slot.
 fn sched_task_small(args : base_codec::Json) -> Bool { prop(args,"small") is Bool(true) || field(args,"taskClass").trim() == "small" }
 
+// Whether the call takes the screen, by either way of saying it: `screen`, or `require.screen`. It goes as `screen`
+// where it runs, which holds the screen for it alone.
+fn sched_task_screen(args : base_codec::Json) -> Bool { prop(args,"screen") is Bool(true) || prop(prop(args,"require"),"screen") is Bool(true) }
+
 // What pion/sched takes of the call, by its own names (sched_core `request_of`): `taskClass` (`small` is "small"),
 // `require` and `prefer` as given, `require` with the screen the call takes (`screen`) and, where it names no least
 // memory, the whole GiB its ceiling asks (`memoryMaxBytes`, no field of pion/sched's), so a task with a 16 GiB
@@ -40,9 +44,10 @@ fn sched_task_request(args : base_codec::Json, session : String, requester : Str
   let class = field(args,"taskClass").trim()
   if class != "" { out.push(("taskClass",base_codec::json_str(class))) } else if prop(args,"small") is Bool(true) { out.push(("taskClass",base_codec::json_str("small"))) }
   let require : Array[(String,base_codec::Json)] = match prop(args,"require") { Obj(given) => given.copy(); _ => [] }
-  if prop(args,"screen") is Bool(true) { base_codec::json_obj_set(require,"screen",base_codec::json_bool(true)) }
+  if sched_task_screen(args) { base_codec::json_obj_set(require,"screen",base_codec::json_bool(true)) }
   match (prop(prop(args,"require"),"memoryMaxBytes"),prop(prop(args,"require"),"minMemGiB")) {
-    (Num(n,_),Null) => require.push(("minMemGiB",base_codec::json_int((n / GIB).ceil().to_int())))
+    (Num(_,_),Num(m,_)) if m > 0.0 => ()
+    (Num(n,_),_) => base_codec::json_obj_set(require,"minMemGiB",base_codec::json_num((n / GIB).ceil()))
     _ => ()
   }
   if require.length() > 0 || prop(args,"require") is Obj(_) { out.push(("require",base_codec::json_obj(require))) }
@@ -54,12 +59,14 @@ fn sched_task_request(args : base_codec::Json, session : String, requester : Str
 // command; `require` and `prefer` are objects; and what it asks of the machine is what the station that runs it
 // takes (sessions_remote `spec_resources`: `require.cpus` a whole number from 1 to 1024, one for a small task, and
 // `require.memoryMaxBytes` whole bytes, 64 MiB at least), so a call no station would start is refused before one is
-// picked. A task that takes the screen goes only where a station says it has one (`scheduling.hasScreen`).
+// picked; a small task takes no screen (as there). A task that takes the screen goes only where a station says it has
+// one (`scheduling.hasScreen`).
 fn sched_task_unplaced(args : base_codec::Json) -> String {
   let action = field(args,"action").trim()
   if action != "run" && action != "prepare" { return "station \"auto\" places run and prepare alone: name the station the task was placed on (the station its answer said)" }
   match station_tools::station_task_refusal(args) { Some(why) => return why; None => () }
   for k in ["require","prefer"] { match prop(args,k) { Null | Obj(_) => (); _ => return k + ": an object, as station_task's schema says it" } }
+  if sched_task_small(args) && sched_task_screen(args) { return "a small task cannot use the screen: nothing was started" }
   let require = prop(args,"require")
   let asked = base_codec::json_obj([("cpus",prop(require,"cpus")),("memoryMaxBytes",prop(require,"memoryMaxBytes")),("small",base_codec::json_bool(sched_task_small(args)))])
   match sessions_remote::spec_resources(asked) { Some(why) => "require: " + why + ": nothing was started"; None => "" }
@@ -68,14 +75,14 @@ fn sched_task_unplaced(args : base_codec::Json) -> String {
 // The policy a task of workspace `ws` is placed by, and whose it is: the workspace's own in force ("workspace"), else
 // (none kept, off or shadowed) the one every station takes then ("builtin"); and the workspace's own where it is in
 // shadow (judged beside it, never followed). One that cannot be read places nothing.
-fn sched_task_policy(db : sql_db::Db, ws : String) -> Result[(base_codec::Json,String,Option[base_codec::Json]),String] {
+fn sched_task_policy(db : sql_db::Db, ws : String) -> Result[(base_codec::Json,String,Option[SchedPolicy]),String] {
   let kept = match sched_policy_standing(db,ws) { Ok(p) => p; Err(e) => return Err(e) }
   if kept.epoch <= 0L { return Ok((default_policy(),"builtin",None)) }
   let policy = kept.policy()
   match field(policy,"mode") {
     "enforce" => Ok((policy,"workspace",None))
     "off" => Ok((default_policy(),"builtin",None))
-    "shadow" => Ok((default_policy(),"builtin",Some(policy)))
+    "shadow" => Ok((default_policy(),"builtin",Some(kept)))
     _ => Err("the scheduling policy kept cannot be read")
   }
 }
@@ -139,6 +146,7 @@ struct SchedTaskJob {
   done : host_http::Pending
   // The workspace's policy in shadow ("": none), judged beside the placement and kept in `shadow` under `ws`.
   shadow_policy : String
+  shadow_mark : String
   shadow : SchedShadow
   ws : String
 }
@@ -151,21 +159,37 @@ pub struct TaskPlaced {
   placed : Result[String,String]
   done : host_http::Pending
   now_ms : Int64
+  // The slots the station placed on said held (`busyCpuSlots`, 0 for none said), and whether it is this one.
+  base_busy : Double
+  local : Bool
+}
+
+// Of the projection's input: the slots `station` said held, and whether it is this station.
+fn sched_task_said(input : base_codec::Json, station : String) -> (Double,Bool) {
+  for row in values(prop(input,"stations")) {
+    if station != "" && field(row,"id") == station {
+      let busy = match prop(prop(row,"scheduling"),"busyCpuSlots") { Num(n,_) => n; _ => 0.0 }
+      return (busy,prop(row,"here") is Bool(true))
+    }
+  }
+  (0.0,false)
 }
 
 fn SchedTaskJob::run(self : SchedTaskJob) -> Unit {
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   let args = j(self.args)
   let explain = prop(args,"explain") is Bool(true)
-  let world = sched_projected(j(self.input))
+  let input = j(self.input)
+  let world = sched_projected(input)
   let request = j(self.request)
   let placed = sched_task_placed(j(self.policy),self.source,world,request,self.now_ms,explain)
   if self.shadow_policy != "" && !explain {
     let station = fn(r : Result[String,String]) -> base_codec::Json { match r { Ok(t) => j(t); Err(t) => j(t) } }
     let shadowed = station(sched_task_placed(j(self.shadow_policy),"workspace",world,request,self.now_ms,false))
-    self.shadow.record(self.ws,"task",self.now_ms,field(station(placed),"station"),field(shadowed,"station"),sched_shadow_reason(prop(shadowed,"placement")))
+    self.shadow.record(self.ws,self.shadow_mark,"task",self.now_ms,field(station(placed),"station"),field(shadowed,"station"),sched_shadow_reason(prop(shadowed,"placement")))
   }
-  if self.box.send(Request::TaskPlaced(TaskPlaced::{session:self.session,rid:self.rid,args:self.args,placed:placed,done:self.done,now_ms:self.now_ms})) { wake() } else { answer(self.rid,Err("station stopping"),self.done) }
+  let (base_busy,local) = match placed { Ok(t) => sched_task_said(input,field(j(t),"station")); Err(_) => (0.0,false) }
+  if self.box.send(Request::TaskPlaced(TaskPlaced::{session:self.session,rid:self.rid,args:self.args,placed:placed,done:self.done,now_ms:self.now_ms,base_busy:base_busy,local:local})) { wake() } else { answer(self.rid,Err("station stopping"),self.done) }
 }
 
 // Where the tasks placed by this process went, by session and key: the same key again is the same task, sent where
@@ -200,8 +224,8 @@ fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : Wai
         // (the stations as they say they are, with what this station holds on them; projected and decided on the pool)
         let now_ms = owner.wall_ms(w)
         let input = sched_task_live_input(self.sched.held_rows(sched_task_rows(rs),now_ms,sched_task_small(args)))
-        let shadow_policy = match shadow { Some(p) => base_codec::json_stringify(p); None => "" }
-        let job = SchedTaskJob::{box:self.box,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:now_ms,done:done,shadow_policy:shadow_policy,shadow:self.sched.shadow,ws:ws}
+        let (shadow_policy,shadow_mark) = match shadow { Some(p) => (p.text,p.mark()); None => ("","") }
+        let job = SchedTaskJob::{box:self.box,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:now_ms,done:done,shadow_policy:shadow_policy,shadow_mark:shadow_mark,shadow:self.sched.shadow,ws:ws}
         if !pool.submit(SchedTask(job)) { answer(rid,Err("the station is busy; ask again shortly"),done) }
       }
     }
@@ -215,8 +239,8 @@ fn Remoting::task_placed(self : Remoting, p : TaskPlaced) -> Unit {
   if prop(args,"explain") is Bool(true) { answer(p.rid,Ok(said),p.done); return }
   let placed = match base_codec::json_parse(said) { Ok(v) => v; Err(_) => base_codec::json_null() }
   // (a run held on its station until that station's word counts it; a prepare starts nothing yet)
-  if field(args,"action").trim() == "run" { self.sched.hold_task(field(placed,"station"),args,p.now_ms) }
-  self.task_send(p.session,args,field(placed,"station"),prop(placed,"placement"),p.rid,p.done)
+  if field(args,"action").trim() == "run" { self.sched.hold_task(p.session + "\u{0}" + field(args,"key"),field(placed,"station"),args,p.now_ms,p.base_busy) }
+  self.task_send(p.session,args,field(placed,"station"),prop(placed,"placement"),p.rid,p.done,local=p.local)
 }
 
 // The call with `station` named, as the agent would have named it: a small task by its class `small` there too.
@@ -224,6 +248,7 @@ fn sched_task_named(args : base_codec::Json, station : String) -> base_codec::Js
   let fields : Array[(String,base_codec::Json)] = []
   match args { Obj(given) => { for kv in given { if kv.0 != "station" { fields.push(kv) } } }; _ => () }
   if sched_task_small(args) { base_codec::json_obj_set(fields,"small",base_codec::json_bool(true)) }
+  if sched_task_screen(args) { base_codec::json_obj_set(fields,"screen",base_codec::json_bool(true)) }
   fields.push(("station",base_codec::json_str(station)))
   base_codec::json_obj(fields)
 }
@@ -231,10 +256,12 @@ fn sched_task_named(args : base_codec::Json, station : String) -> base_codec::Js
 // The task sent to `station` as one named there, its answer saying where it went (`station`) and why (`placement`),
 // a refusal too: what follows (get, log, stop, station_file, start) names that station. Its place is kept once it may
 // run there: as a run's start is asked, or a prepare took.
-fn Remoting::task_send(self : Remoting, session : String, args : base_codec::Json, station : String, placement : base_codec::Json, rid : String, done : host_http::Pending) -> Unit {
+fn Remoting::task_send(self : Remoting, session : String, args : base_codec::Json, station : String, placement : base_codec::Json, rid : String, done : host_http::Pending, local : Bool = false) -> Unit {
   let key = field(args,"key")
   let prepare = field(args,"action").trim() == "prepare"
   self.tool("station_task",session,sched_task_named(args,station),fn(r : Result[base_codec::Json,String]) -> Unit {
+    // (what it came to lets go of its hold where it holds nothing: scheduling_observe.pion)
+    self.sched.task_answered(session + "\u{0}" + key,r is Ok(_),match r { Ok(v) => prop(v,"syncing") is Bool(true); Err(_) => false },local)
     match r {
       Err(e) => answer(rid,Err("placed on " + station + ": " + e),done)
       Ok(v) => {
