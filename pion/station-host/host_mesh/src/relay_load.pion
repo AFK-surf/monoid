@@ -3,9 +3,16 @@ import "host_shim"
 import "mesh_door"
 import "station_common"
 
+/// Minimum interval between end-to-end `iroh.probeRelay` RTT samples for the same home relay (10 min).
+/// `iroh.relayStatus` still runs every 60 s in memory so `relay_conflict` stays immediate without creating
+/// an ephemeral relay endpoint every minute.
+let RELAY_LOAD_PROBE_MS : Int64 = 600000L
+
 struct RelaySample {
   mut endpoint : Int64
   mut next : Int64
+  mut next_probe : Int64
+  mut probed_home : String
   mut status : Int64
   mut probe : Int64
   mut probe_at : Int64
@@ -15,7 +22,7 @@ struct RelaySample {
 }
 
 fn RelaySample::new() -> RelaySample {
-  RelaySample::{endpoint:-1L,next:0L,status:0L,probe:0L,probe_at:0L,home:"",ping_relay:"",round_trip:0L}
+  RelaySample::{endpoint:-1L,next:0L,next_probe:0L,probed_home:"",status:0L,probe:0L,probe_at:0L,home:"",ping_relay:"",round_trip:0L}
 }
 
 fn Plane::publish_relay_load(self : Plane) -> Unit {
@@ -42,6 +49,8 @@ fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
   if relay.endpoint != self.net.endpoint {
     relay.endpoint = self.net.endpoint
     relay.next = now
+    relay.next_probe = 0L
+    relay.probed_home = ""
     relay.status = 0L
     relay.probe = 0L
     relay.home = ""
@@ -75,7 +84,9 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
     }
     self.inbox.relay_conflict.store(if conflict { 1 } else { 0 })
     self.publish_relay_load()
-    if relay.home != "" {
+    if relay.home != "" && (relay.probed_home != relay.home || relay.next_probe <= now) {
+      relay.probed_home = relay.home
+      relay.next_probe = now + RELAY_LOAD_PROBE_MS
       relay.probe_at = now
       relay.probe = self.issue(mesh_door::ShellEnvelope::{
         op:"iroh.probeRelay",

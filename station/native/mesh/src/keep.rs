@@ -82,6 +82,7 @@ async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, tok
             .secret_key(key.clone())
             .clear_ip_transports()
             .relay_mode(alone_on(endpoint, relay, entries, &key, token))
+            .net_report_config(iroh::NetReportConfig::minimal())
             .alpns(vec![ALPN.to_vec()])
             .bind(),
     )
@@ -142,6 +143,7 @@ pub async fn probe(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>
             .secret_key(key.clone())
             .clear_ip_transports()
             .relay_mode(alone_on(endpoint, relay, entries, &key, token))
+            .net_report_config(iroh::NetReportConfig::minimal())
             .alpns(vec![ALPN.to_vec()])
             .bind(),
     )
