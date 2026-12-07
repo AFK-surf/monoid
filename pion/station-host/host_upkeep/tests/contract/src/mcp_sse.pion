@@ -355,7 +355,7 @@ fn mcp_sse_security_and_managed_case(w : World, root : String) -> Result[Unit, S
     let exposed = mgr.exposed()
     debug_assert(exposed.length() == 1 && exposed[0].name == "stream__hello", "exported stream__hello")
     let reply = mgr.call_tool(w, "stream", "hello", base_codec::json_obj([]))
-    debug_assert(base_codec::json_stringify(reply).contains("from-sse"), "ManagedMcp call_tool returned from-sse")
+    debug_assert(base_codec::json_stringify(reply).contains("from-sse"), "ManagedMcp call_tool returned from-sse: " + base_codec::json_stringify(reply))
 
     mgr.stop()
     host_runtime::cancel(srv_stop)
