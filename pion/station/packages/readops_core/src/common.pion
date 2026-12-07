@@ -630,11 +630,11 @@ pub fn str_split_byte(s : String, sep : Int) -> Array[String] {
   let mut start = 0
   for i in 0..<b.length() {
     if (b[i].to_int() & 0xFF) == sep {
-      out.push(host_shim::str_slice_bytes(s, start, i))
+      out.push(host_shim::slice_bytes_str(b, start, i))
       start = i + 1
     }
   }
-  out.push(host_shim::str_slice_bytes(s, start, b.length()))
+  out.push(host_shim::slice_bytes_str(b, start, b.length()))
   out
 }
 

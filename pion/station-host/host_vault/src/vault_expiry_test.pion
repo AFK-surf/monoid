@@ -1,0 +1,54 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// pending.pion beside station/src/vault/secrets.ts `#settle(r, "expired")`: a request let go closes its card and queues
+// its outcome in the same write, as a decision does.
+
+fn ve_db() -> sql_db::Db {
+  let db = vp_db()
+  vp_ok(db.exec(
+    "CREATE TABLE entries(thread INTEGER,n INTEGER,ts TEXT,kind TEXT,author_kind TEXT,author TEXT,text TEXT,card TEXT,at INTEGER,target INTEGER,PRIMARY KEY(thread,n));" +
+    "CREATE TABLE closed_cards(thread INTEGER,n INTEGER,viewer TEXT,at INTEGER,PRIMARY KEY(thread,n,viewer));" +
+    "INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w','t','alice@x',NULL),('s2','w','t2','alice@x',NULL);" +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,5,'c1','message','agent','s1','may I?','{\"type\":\"options\",\"vault\":{\"request\":\"r1\"}}',1),(2,7,'c2','message','agent','s2','may I?','{\"type\":\"options\",\"vault\":{\"request\":\"r2\"}}',1);",
+  ), "store")
+  vp_ok(station_store::install_card_outbox(db), "card outbox")
+  for row in [("r1", "s1", 1, "c1", 1000), ("r2", "s2", 2, "c2", 50000)] {
+    let (id, session, thread, ts, at) = row
+    let body = "{\"ws\":\"w\",\"id\":\"" + id + "\",\"session\":\"" + session + "\",\"vault\":\"plain\",\"owner\":\"alice@x\",\"item\":\"it\",\"at\":" + at.to_string() + ",\"status\":\"pending\"}"
+    let _ = vp_ok(db.run("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w',?,?,'pending',?,?,?)", [text(id), text(session), text(body), base_codec::json_int(thread), text(ts)]), "request " + id)
+  }
+  db
+}
+
+fn ve_count(db : sql_db::Db, sql : String) -> Int {
+  match db.first(sql, []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+}
+
+test "a vault request let go as its day ends closes its card and queues its outcome, its agent told" {
+  let db = ve_db()
+  let now_ms = (1000L + 86400L) * 1000L
+  let said = expire_pending_request(db, "w", "r1", now_ms)
+  debug_assert(said == Some("The request for 「it」 (r1) was let go. Nobody decided it within a day; ask again only if it is still needed."), "its agent is told it was let go")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM vault_requests WHERE id='r1' AND status='expired'") == 1, "expired")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=1 AND n=5") == 1, "its card closed in the same write")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM card_outbox WHERE thread=1 AND ts='c1' AND field='vault' AND json_extract(outcome,'$.status')='expired'") == 1, "its outcome queued")
+  debug_assert(expire_pending_request(db, "w", "r1", now_ms + 1000L).is_none(), "let go once")
+  debug_assert(expire_pending_request(db, "w", "r2", now_ms).is_none(), "one within its day waits")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=2") == 0, "its card waits")
+  db.close()
+}
+
+test "a vault request let go as it is read, or as its chat ends, closes its card too" {
+  let db = ve_db()
+  let _ = vp_ok(pending_requests(db, "w", vp_member("w", "sub_alice", "alice@x"), false, 1000L + 86400L), "read pending")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=1 AND n=5") == 1, "read past its day: card closed")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM card_outbox WHERE thread=1") == 1, "read past its day: outcome queued")
+  debug_assert(vp_ok(expire_session_pending(db, "s2"), "end the chat") == 1, "its chat ended")
+  debug_assert(ve_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=2 AND n=7") == 1, "chat ended: card closed")
+  db.close()
+}

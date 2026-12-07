@@ -96,3 +96,15 @@ test("hub-rig(store-wave2): forward schema columns, automated turn attribution, 
 test("hub-rig(fb98-borrowed-recovery): unavailable borrowed profile skipped until host recovery restores selection", () => runSuite("fb98-borrowed-recovery"));
 test("hub-rig(replica-handoff-e2e): live HandoffOpen creates SQLite chat, wakes agent turn, reuses idempotent key, and refuses unavailable runtime", () => runSuite("replica-handoff-e2e"));
 test("hub-rig(peer-handover-nonblocking): slow stale-link session.message forward does not block move.open or concurrent text+attachment forwarding", () => runSuite("peer-handover-nonblocking"));
+test("hub-rig(slack-stop-wave4): startup queued stop, steered turn stop, clock-ahead Slack ts, and slack_stops dedup", () => runSuite("slack-stop-wave4"));
+test("hub-rig(slack-routes-wave4): PUT/DELETE /connects validation and live app_mention -> hub turn delivery", () => runSuite("slack-routes-wave4"));
+test("hub-rig(replica-handoff-wave4): live HandoffOpen creates SQLite chat, enforces idempotency key, continues turns, refuses unknown runtime", () => runSuite("replica-handoff-wave4"));
+test("hub-rig(xshare-live-actor-wave4): real XshareHandle -> run_xwork -> letter_from_peer wakes live actor.pion::run and revokes cleanly", () => runSuite("xshare-live-actor-wave4"));
+test("hub-rig(relay-conversation-wave4): multi-agent Slack thread chat_leave excludes departed agent on follow-up mention", () => runSuite("relay-conversation-wave4"));
+test("hub-rig(hub-tools-live-wave4): live MCP chat_post text card + withdraw, session_send waking receiver actor, chat_list & chat_history", () => runSuite("hub-tools-live-wave4"));
+test("hub-rig(hub-routes-live-wave4): live Settings, GetSessionDetail, GetOverview, SessionFile read/traversal guard, Entries", () => runSuite("hub-routes-live-wave4"));
+test("hub-rig(wave5-chat-history-pending-card): component ReadIndexBuilder concurrent historyPendingCard handover prep sharing when one cancels", () => runSuite("wave5-chat-history-pending-card"));
+test("hub-rig(wave5-chat-history-reader): component ReadIndexBuilder concurrent chatHistoryMessages handover prep sharing when one cancels", () => runSuite("wave5-chat-history-reader"));
+test("hub-rig(wave5-chat-list-reader-worker): component ReadIndexBuilder recentChatList handover wait, abandoned cancel, shared prep, and retry", () => runSuite("wave5-chat-list-reader-worker"));
+test("hub-rig(wave5-conversation-extra-cc): two-agent conversation cc posts once to picked Slack thread only", () => runSuite("wave5-conversation-extra-cc"));
+test("hub-rig(wave5-handover-recovery-launcher): launcher handover / handover.json auto-resume + pending merge vs crash manual resume and plan-error fallback", () => runSuite("wave5-handover-recovery-launcher"));

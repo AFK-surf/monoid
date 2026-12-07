@@ -941,7 +941,13 @@ pub fn AttendState::chat(
     out = cl_with(out, "agents", base_codec::json_arr(next_agents))
   }
   out = set_unread_fields(out, calc_unread_line(visit.read, visit.at))
+  // (its end laid out reads on past what follows never shown: `tail`, the last entry loaded with its page at its end)
   let short = cl_is_true(value, "newer")
+  let last = match base_codec::json_get(value, "lastEntry") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+  let tail = if !short && last > newest { last } else { newest }
   let mut up_to = 0
   for i in 0..<shown.length() {
     let f = shown[i]
@@ -955,8 +961,9 @@ pub fn AttendState::chat(
             Some(es) => if es < newest { es } else { newest }
             None => newest
           }
-          if end_at > up_to {
-            up_to = end_at
+          let reach = if end_at >= newest { tail } else { end_at }
+          if reach > up_to {
+            up_to = reach
           }
         }
         match fc.seen {

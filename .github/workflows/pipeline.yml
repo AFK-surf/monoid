@@ -1657,6 +1657,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
       STILLFAIL_CHECK_PART: ts
+      # Pin Node test concurrency to all 4 vCPUs (Node's `concurrency: true` defaults to `availableParallelism() - 1` = 3,
+      # leaving 25% of the runner idle during `tests: cloud` on `range=all` / catch-up `main` runs).
+      STILLFAIL_NODE_TEST_JOBS: 4
     steps:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
@@ -2333,6 +2336,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
       - uses: ./.github/actions/node

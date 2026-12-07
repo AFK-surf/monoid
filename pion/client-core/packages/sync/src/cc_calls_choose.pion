@@ -699,6 +699,10 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     Some(c) => ask.push(("context", present::cj_opt_num(Some(c))))
     None => ()
   }
+  match carry {
+    Some(c) => match present::cj_text(c, "placedTier") { Some(t) => ask.push(("placedTier", base_codec::json_str(t))); None => () }
+    None => ()
+  }
   // The preset picked: all of it as the device holds it (`presetCopy`), with what it binds; by its id only on a
   // station from before that lists it.
   // (the preset picked as the scheduler was asked, where it was: carried, never what is picked meanwhile)

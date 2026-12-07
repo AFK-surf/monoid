@@ -232,6 +232,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.drive_transfers_shown(topic)
   } else if topic.name == "rigs" || topic.name == "devices" {
     self.rigs_devices_shown(topic)
+  } else if is_plugin_topic(topic) {
+    self.plugins_shown(topic)
   } else if views::owed_read_of(topic.name) == Some("machineLogins") {
     self.machine_logins_shown(topic)
   } else if views::owed_read_of(topic.name).is_some() {
@@ -327,6 +329,7 @@ fn ClientCore::station_stream_opened(
   // (its logins likewise, once read on its link; its rigs and devices only while its workspace's are shown)
   self.machine_logins_stream_opened(st)
   self.rigs_devices_stream_opened(st)
+  self.plugins_stream_opened(st)
   self.station_choices_opened(st)
   // (each Slack connect's app, behind everything else: `#slackConnects`)
   self.slack_apps_again(st)

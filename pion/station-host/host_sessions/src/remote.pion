@@ -239,6 +239,9 @@ fn Remoting::resume_jobs_queue(self : Remoting) -> Unit {
 // How long until the programs' next timer is due (-1: none).
 fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
   let mut best = self.logins.delay(now)
+  // timer: a retry after a failure, with a backoff (a login's end told another station not reached: logins_cards.pion)
+  let owed = self.logins.owed_delay(now)
+  if owed >= 0L && (best < 0L || owed < best) { best = owed }
   let actor_due = match self.hosts { Some(h) => h.actors.next_timer_delay(now); None => -1L }
   // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion).
   for wait in [self.events.delay(now), self.events.samples_delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now)] {
@@ -250,6 +253,7 @@ fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
 fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
   self.logins.tick(now)
   self.logins_said()
+  self.login_owed_tick(now)
   self.events.tick(now)
   self.event_samples_tick(now)
   tick_left_behind_jobs(self.db, self.left_behind, now, fn(g : Int) -> Bool { alive(g, true) }, fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) })
@@ -426,6 +430,8 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     req.answer(match heard { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
     return
   }
+  // (heard from: what is owed to it told, the cards here waiting on its logins asked of it: logins_cards.pion)
+  self.login_heard(req.peer)
   if req.method().starts_with("login.") { self.login_request(req,request); return }
   // (a station moving its vault items here a page at a time, and taking back what it put: move/vault.ts `answer`)
   let method = req.method()

@@ -1,0 +1,147 @@
+// The TypeScript core's plugins (`plugins_parity_data_test.pion`, written by
+// `pion/client-core/scripts/gen-plugins-parity.mjs`) against `pion/plugin_registry` and this core's: the registry's one
+// text, its body's hash and head payload byte for byte, each change a call makes, a head the TypeScript core signed
+// taken by `verify_registry` for its owner alone, and the pages a station's answer makes, value for value.
+
+import "base_codec"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+
+fn plp_eq(got : String, want : String, what : String) -> Unit {
+  if got != want {
+    panic("plugins_parity: " + what + "\n  got:  " + got + "\n  want: " + want)
+  }
+}
+
+fn plp_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("plugins_parity: " + what)
+  }
+}
+
+fn plp_int64(s : String) -> Int64 {
+  base_codec::parse_int64_str(s).unwrap_or(0L)
+}
+
+fn plp_int(s : String) -> Int {
+  match base_codec::parse_int64_str(s) {
+    Some(n) => n.to_int()
+    None => 0
+  }
+}
+
+fn plp_parse(text : String) -> reg::PluginRegistry {
+  match reg::parse_registry(text) {
+    Ok(r) => r
+    Err(e) => panic("plugins_parity: plugin_registry refuses what the TypeScript core wrote: " + e + "\n" + text)
+  }
+}
+
+fn plp_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("plugins_parity: not JSON: " + text)
+  }
+}
+
+test "plugins parity: the registry's text, body hash and head payload are plugin_registry's byte for byte" {
+  for c in plp_registries() {
+    let r = plp_parse(c.1)
+    plp_eq(reg::canonical_json(r), c.1, c.0 + " text")
+    plp_eq(reg::body_sha256(r), c.2, c.0 + " body")
+    plp_eq(base_codec::hex_encode(reg::registry_head_payload(r)), c.3, c.0 + " payload")
+  }
+}
+
+test "plugins parity: each change a call makes is the TypeScript core's" {
+  for c in plp_edits() {
+    let r = plp_parse(c.0)
+    let got = match plugins_edit(c.1, c.2, c.3 == "true", r) {
+      Ok(n) => reg::canonical_json(n)
+      Err(code) => "err " + code
+    }
+    plp_eq(got, c.4, c.1 + " " + c.2)
+  }
+}
+
+test "plugins parity: a head the TypeScript core signed is taken for its owner alone" {
+  for c in plp_signed() {
+    let r = plp_parse(c.0)
+    let owner = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: c.1, sub: c.2 }])
+    plp_must(reg::verify_registry(r, owner) is Ok(_), "the owner's head is refused: " + c.0)
+    plp_must(reg::verify_registry(r, reg::SafeModePolicy::Open) is Ok(_), "a valid head is refused outside safe mode")
+    let other = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: c.1, sub: "sub-someone-else" }])
+    plp_must(reg::verify_registry(r, other) is Err(_), "a head taken for another member")
+    plp_must(reg::verify_registry(r, reg::SafeModePolicy::Locked([])) is Err(_), "a head taken with no owner")
+    // (the same head over another epoch's body is no signature of it)
+    let moved = reg::PluginRegistry::{ ..r, epoch: r.epoch + 1L }
+    plp_must(reg::verify_registry(moved, owner) is Err(_), "a head taken for another body")
+  }
+}
+
+test "plugins parity: texts no station serves are read by neither core" {
+  for c in plp_refused() {
+    plp_must(reg::parse_registry(c) is Err(_), "plugin_registry reads " + c)
+  }
+  for c in plp_unread() {
+    plp_must(plugins_read_of(plp_json(c), "ws-plugins").is_none(), "an answer read: " + c)
+  }
+}
+
+fn plp_viewer(i : String) -> PluginsViewer {
+  match i {
+    "0" => PluginsViewer::{ locked: false, can_write: true, can_sign: false }
+    "1" => PluginsViewer::{ locked: true, can_write: false, can_sign: false }
+    _ => PluginsViewer::{ locked: true, can_write: true, can_sign: true }
+  }
+}
+
+test "plugins parity: a station's answer makes the TypeScript core's pages and plugin pages" {
+  let reads : Map[String, PluginsRead] = Map::new()
+  for a in plp_answers() {
+    match plugins_read_of(plp_json(a.1), "ws-plugins") {
+      Some(r) => reads.set(a.0, r)
+      None => panic("plugins_parity: an answer the TypeScript core reads is none here: " + a.0)
+    }
+  }
+  for c in plp_views() {
+    let read = match reads.get(c.0) {
+      Some(r) => r
+      None => panic("plugins_parity: no answer " + c.0)
+    }
+    let v = plp_viewer(c.1)
+    let got = if c.2 == "page" {
+      plugins_value("st1", read, v, plp_int64(c.3))
+    } else {
+      plugin_value("st1", read, v, c.3)
+    }
+    plp_eq(base_codec::json_stringify(got), base_codec::json_stringify(plp_json(c.4)), c.0 + " " + c.2 + " " + c.3)
+  }
+}
+
+test "plugins parity: words are cut where the TypeScript core cuts them" {
+  for c in plp_cuts() {
+    plp_eq(plugins_cut(c.0, plp_int(c.1)), c.2, "cut " + c.1)
+  }
+}
+
+test "plugins parity: each grant's tier is the one plugin_proto gives it" {
+  for m in plp_manifests() {
+    let parsed = match proto::parse_manifest(m.1) {
+      Ok(x) => x
+      Err(_) => panic("plugins_parity: example manifest refused: " + m.0)
+    }
+    for p in proto::permissions(parsed) {
+      plp_eq(plugin_tier_of_grant(p.key, p.params), proto::tier_name(p.tier), m.0 + " " + p.key)
+    }
+  }
+}
+
+test "plugins parity: whose head a registry has is what verify_registry says of its owner" {
+  for c in plp_heads() {
+    let r = plp_parse(c.0)
+    let owner = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: c.1, sub: c.2 }])
+    let got = if reg::verify_registry(r, owner) is Ok(_) { "ok" } else { "err" }
+    plp_eq(got, c.3, "head of " + c.0)
+  }
+}
