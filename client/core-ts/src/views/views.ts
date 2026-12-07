@@ -2271,6 +2271,9 @@ export class Views implements Owner {
   /// offline to connecting made both workspaces' marks again, 4-7 ms in Hermes on a Mac Studio at a workspace of real
   /// size (2026-11-11).
   readonly #stationsNamed = new Map<string, Derived<{ address: string; name: string }[]>>();
+  /// The scope's stations by address, name, emoji and icon alone (no `link` topic subscription): views that show only
+  /// a station's label/mark (such as `#opened` sub-chat lists) do not recompute on mobile/P2P link flaps.
+  readonly #stationsPlaced = new Map<string, Derived<{ address: string; name: string; emoji: string | null; icon: string | null }[] | null>>();
   /// A login of a station's, as its station last told it (null: not told): its program, when it runs out of time.
   loginOf(station: string, id: string): { name: string; ends: number | null } | null {
     return this.#core.loginOf?.(station, id) ?? null;
@@ -2291,6 +2294,29 @@ export class Views implements Owner {
         return last !== undefined && equal(last, next) ? last : (last = next);
       });
       this.#stationsNamed.set(scope, kept);
+    }
+    return kept.get();
+  }
+
+  #stationsPlacedOf(scope: string): { address: string; name: string; emoji: string | null; icon: string | null }[] | null {
+    let kept = this.#stationsPlaced.get(scope);
+    if (kept === undefined) {
+      let last: { address: string; name: string; emoji: string | null; icon: string | null }[] | null | undefined;
+      kept = computed(() => {
+        const v = this.value({ topic: "workspace", workspace: scope });
+        if (v === undefined || !("ok" in v)) return (last = null);
+        const systems = keptOs(this.#core.data, scope);
+        const next = arr(get(v.ok, "stations")).flatMap((s) => {
+          const id = str(get(s, "id"));
+          if (id === null) return [];
+          const emoji = str(get(s, "emoji")) || null;
+          const own = str(get(s, "icon")) || null;
+          const os = emoji === null && own === null ? osIcon(systems[id]) : null;
+          return [{ address: `${scope}/${id}`, name: str(get(s, "name")) ?? id, emoji, icon: own ?? os }];
+        });
+        return last !== undefined && last !== null && equal(last, next) ? last : (last = next);
+      });
+      this.#stationsPlaced.set(scope, kept);
     }
     return kept.get();
   }
@@ -4454,6 +4480,49 @@ export class Views implements Owner {
   /// of its columns, its record not read (Data.chatNamedMany): what is shown of it is its title and that it is archived.
   /// `places` false: no station's name nor mark (#chatSubchats': the workspace's record read for them alone weighed more
   /// than a search's few hits; the app takes them of the chat's own `opened`).
+  #openedItem(
+    at: string,
+    session: string,
+    row: J | undefined,
+    foundTitle: string | null,
+    fallbackTitle: string | null,
+    place: { name: string; emoji: string | null; icon: string | null; several: boolean } | null,
+    archived: boolean,
+    led: boolean,
+    fallbackNew: string,
+    archivedNote: string,
+  ): J {
+    const title = (isObject(row) ? str(get(row, "title")) : null) || (foundTitle ? foundTitle : null) || fallbackTitle || fallbackNew;
+    const out: J = { station: at, session, title };
+    if (place !== null) {
+      out.stationName = place.name;
+      if (place.several && place.emoji) out.stationEmoji = place.emoji;
+      if (place.several && place.icon) out.stationIcon = place.icon;
+    }
+    if (isObject(row)) {
+      // (its row's mark, tone, line, last words and agents, as the chats' list's row says them)
+      const state = this.#openedState(row);
+      if (state.mark !== null) out.mark = state.mark;
+      if (state.tone !== null) out.tone = state.tone;
+      if (state.text !== null) {
+        out.stateText = state.text;
+        if (state.lead !== null) {
+          out.stateLead = state.lead;
+          if (state.leadText !== null) out.stateLeadText = state.leadText;
+          if (state.rest !== null) out.stateRest = state.rest;
+        }
+      }
+      if (state.last !== null) out.last = state.last;
+      if (state.agents.length > 0) out.agents = state.agents;
+    }
+    if (archived) {
+      out.archived = true;
+      out.note = archivedNote;
+    }
+    if (led) out.led = true;
+    return out;
+  }
+
   #openedEntries(station: string, raw: J, opts?: { archivedRecords?: boolean; places?: boolean }): { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] {
     const items: { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] = [];
     const rawOpened = arr(get(raw, "opened"));
@@ -4465,59 +4534,33 @@ export class Views implements Owner {
     });
     const named = this.#core.data.chatNamedMany(asked.flatMap((a) => (a === null ? [] : [[a.at, a.session] as const])), { archivedRecords: opts?.archivedRecords });
     // (each one's station by name and, its workspace having several, by its mark, as a list's row has it (#placeOf):
-    // the stations each workspace has, asked once, and each station resolved once across all opened sub-chats)
-    const stationsIn = new Map<string, StationInfo[] | null>();
-    const stationCache = new Map<string, { s: StationInfo; several: boolean } | null>();
-    const stationOf = (at: string): { s: StationInfo; several: boolean } | null => {
+    // reads `#stationsPlacedOf` without `link.online` so mobile/P2P link flaps never invalidate `#opened`)
+    const stationsIn = new Map<string, { address: string; name: string; emoji: string | null; icon: string | null }[] | null>();
+    const stationCache = new Map<string, { name: string; emoji: string | null; icon: string | null; several: boolean } | null>();
+    const stationOf = (at: string): { name: string; emoji: string | null; icon: string | null; several: boolean } | null => {
       const hit = stationCache.get(at);
       if (hit !== undefined) return hit;
       const scope = ofAddress(at);
       let list = stationsIn.get(scope);
       if (list === undefined) {
-        const got = this.#stationsOr(scope);
-        list = Array.isArray(got) ? got : null;
+        list = this.#stationsPlacedOf(scope);
         stationsIn.set(scope, list);
       }
       const s = list?.find((x) => x.address === at);
-      const res = s === undefined || list === null ? null : { s, several: list.length > 1 };
+      const res = s === undefined || list === null ? null : { name: s.name, emoji: s.emoji, icon: s.icon, several: list.length > 1 };
       stationCache.set(at, res);
       return res;
     };
+    const fallbackNew = t("core-views.new_chat");
+    const archivedNote = t("core-views.search.archived");
     for (let idx = 0; idx < asked.length; idx++) {
       const a = asked[idx];
       if (a === null) continue;
       const { o, at, session } = a;
       const found = named.get(`${at}\u0001${session}`);
       const row = found?.row as J | undefined;
-      const title = str(get(row, "title")) || (found?.title ? found.title : null) || str(get(o, "title")) || t("core-views.new_chat");
-      const out: J = { station: at, session, title };
       const place = opts?.places === false ? null : stationOf(at);
-      if (place !== null) {
-        out.stationName = place.s.name;
-        if (place.several && place.s.emoji) out.stationEmoji = place.s.emoji;
-        if (place.several && place.s.icon) out.stationIcon = place.s.icon;
-      }
-      if (isObject(row)) {
-        // (its row's mark, tone, line, last words and agents, as the chats' list's row says them)
-        const state = this.#openedState(row);
-        if (state.mark !== null) out.mark = state.mark;
-        if (state.tone !== null) out.tone = state.tone;
-        if (state.text !== null) {
-          out.stateText = state.text;
-          if (state.lead !== null) {
-            out.stateLead = state.lead;
-            if (state.leadText !== null) out.stateLeadText = state.leadText;
-            if (state.rest !== null) out.stateRest = state.rest;
-          }
-        }
-        if (state.last !== null) out.last = state.last;
-        if (state.agents.length > 0) out.agents = state.agents;
-      }
-      if (found?.archived === true) {
-        out.archived = true;
-        out.note = t("core-views.search.archived");
-      }
-      if (get(o, "led") === true) out.led = true;
+      const out = this.#openedItem(at, session, row, found?.title ?? null, str(get(o, "title")), place, found?.archived === true, get(o, "led") === true, fallbackNew, archivedNote);
       items.push({ item: out, at, row, thread: u64(get(row, "thread")) ?? found?.thread ?? null, idx });
     }
     return items;
@@ -4547,19 +4590,200 @@ export class Views implements Owner {
   #opened(station: string, raw: J): J[] {
     const rawOpened = arr(get(raw, "opened"));
     if (rawOpened.length === 0) return [];
-    const key = `${lang()}\u0000${brand.name()}\u0000${station}\u0000${this.#openedKey(rawOpened)}`;
+    const curLang = lang();
+    const key = `${curLang}\u0000${brand.name()}\u0000${station}\u0000${this.#openedKey(rawOpened)}`;
     let kept = this.#openedKept.get(key);
     if (kept === undefined) {
       // (hold only `opened`, not the whole parent row, so superseded parent rows can be collected)
-      const snap: J = { opened: rawOpened };
+      // Two-stage reactive cache:
+      // 1) `resolved` resolves moved targets, SQL `namedMany` columns (no `$chat-record`), station places (no `link`),
+      //    and pre-freezes immutable archived/unfound items in descending `idx` order. Active sub-chat runtime state
+      //    updates skip Stage 1 completely (0 SQLite queries, 0 `chatNow` calls, 0 archived/station work).
+      // 2) `kept` subscribes ONLY to the active sub-chats' `$chat-record` keys, reuses unchanged active item objects
+      //    by `row` reference identity, and assembles rank buckets 0..4 in O(K + N) with zero sort comparisons.
+      type OpenedPlace = { name: string; emoji: string | null; icon: string | null; several: boolean };
+      type ActiveDesc = {
+        idx: number;
+        at: string;
+        session: string;
+        id: string;
+        foundTitle: string | null;
+        fallbackTitle: string | null;
+        led: boolean;
+        place: OpenedPlace | null;
+      };
+      type ResolvedOpened = {
+        active: ActiveDesc[];
+        unfound: { idx: number; item: J }[];
+        archived: J[];
+      };
+      const samePlace = (a: OpenedPlace | null, b: OpenedPlace | null): boolean =>
+        a === b || (a !== null && b !== null && a.name === b.name && a.emoji === b.emoji && a.icon === b.icon && a.several === b.several);
+      const sameActiveDesc = (a: ActiveDesc, b: ActiveDesc): boolean =>
+        a === b
+        || (a.idx === b.idx
+          && a.at === b.at
+          && a.session === b.session
+          && a.id === b.id
+          && a.foundTitle === b.foundTitle
+          && a.fallbackTitle === b.fallbackTitle
+          && a.led === b.led
+          && samePlace(a.place, b.place));
+      let prevResolved: ResolvedOpened | undefined;
+      let prevUnfoundByIdx = new Map<number, J>();
+      let prevArchivedByIdx = new Map<number, J>();
+      const resolved = computed((): ResolvedOpened => {
+        const asked: ({ o: J; at: string; session: string } | null)[] = rawOpened.map((o) => {
+          const where = this.#openedAt(station, o);
+          return where === null ? null : { o, ...where };
+        });
+        const pairs: [string, string][] = [];
+        for (let i = 0; i < asked.length; i++) {
+          const a = asked[i];
+          if (a !== null) pairs.push([a.at, a.session]);
+        }
+        const named = this.#core.data.chatNamedMany(pairs, { archivedRecords: false, records: false });
+        const stationsIn = new Map<string, { address: string; name: string; emoji: string | null; icon: string | null }[] | null>();
+        const placeCache = new Map<string, OpenedPlace | null>();
+        const placeOf = (at: string): OpenedPlace | null => {
+          const hit = placeCache.get(at);
+          if (hit !== undefined) return hit;
+          const scope = ofAddress(at);
+          let list = stationsIn.get(scope);
+          if (list === undefined) {
+            list = this.#stationsPlacedOf(scope);
+            stationsIn.set(scope, list);
+          }
+          const s = list?.find((x) => x.address === at);
+          const res = s === undefined || list === null ? null : { name: s.name, emoji: s.emoji, icon: s.icon, several: list.length > 1 };
+          placeCache.set(at, res);
+          return res;
+        };
+        const active: ActiveDesc[] = [];
+        const unfound: { idx: number; item: J }[] = [];
+        const archived: J[] = [];
+        const nextUnfoundByIdx = new Map<number, J>();
+        const nextArchivedByIdx = new Map<number, J>();
+        const fallbackNew = t("core-views.new_chat");
+        const archivedNote = t("core-views.search.archived");
+        // Iterate descending so active/unfound/archived arrays are already ordered by `b.idx - a.idx`.
+        for (let idx = asked.length - 1; idx >= 0; idx--) {
+          const a = asked[idx];
+          if (a === null) continue;
+          const { o, at, session } = a;
+          const found = named.get(`${at}\u0001${session}`);
+          const place = placeOf(at);
+          const led = get(o, "led") === true;
+          const fallbackTitle = str(get(o, "title"));
+          if (found === undefined) {
+            const out = this.#openedItem(at, session, undefined, null, fallbackTitle, place, false, led, fallbackNew, archivedNote);
+            const shapedItem = asShaped("OpenedChat", out) ?? sharedValue(out);
+            const old = prevUnfoundByIdx.get(idx);
+            const item = old !== undefined && equal(old, shapedItem) ? old : shapedItem;
+            nextUnfoundByIdx.set(idx, item);
+            unfound.push({ idx, item });
+          } else if (found.archived === true) {
+            const out = this.#openedItem(at, session, undefined, found.title, fallbackTitle, place, true, led, fallbackNew, archivedNote);
+            const shapedItem = asShaped("OpenedChat", out) ?? sharedValue(out);
+            const old = prevArchivedByIdx.get(idx);
+            const item = old !== undefined && equal(old, shapedItem) ? old : shapedItem;
+            nextArchivedByIdx.set(idx, item);
+            archived.push(item);
+          } else {
+            active.push({ idx, at, session, id: found.id, foundTitle: found.title, fallbackTitle, led, place });
+          }
+        }
+        const nextResolved: ResolvedOpened = { active, unfound, archived };
+        if (prevResolved !== undefined && equal(prevResolved, nextResolved)) return prevResolved;
+        prevUnfoundByIdx = nextUnfoundByIdx;
+        prevArchivedByIdx = nextArchivedByIdx;
+        return (prevResolved = nextResolved);
+      });
       let prev: J[] | undefined;
+      let lastResolved: ResolvedOpened | undefined;
+      let activeCache = new Map<number, { desc: ActiveDesc; row: unknown; item: J; rank: number }>();
       kept = computed(() =>
         timed("chat.opened", () => {
-          // (the archived ones shown by their titles alone: archived, none of their marks or lines is shown)
-          const next = this.#openedEntries(station, snap, { archivedRecords: false })
-            .sort((a, b) => this.#openedRank(a.item) - this.#openedRank(b.item) || b.idx - a.idx)
-            .map((x) => x.item);
-          return prev !== undefined && equal(prev, next) ? prev : (prev = sharedValue(next));
+          const r = resolved.get();
+          const sameResolved = r === lastResolved;
+          if (!sameResolved) lastResolved = r;
+          let next: J[];
+          if (r.active.length === 0) {
+            if (!sameResolved) activeCache.clear();
+            if (r.unfound.length === 0) {
+              next = r.archived;
+            } else {
+              next = new Array<J>(r.unfound.length + r.archived.length);
+              let p = 0;
+              for (let i = 0; i < r.unfound.length; i++) next[p++] = r.unfound[i]!.item;
+              for (let i = 0; i < r.archived.length; i++) next[p++] = r.archived[i]!;
+            }
+          } else {
+            const byKey = new Map<string, { station: string; archived: boolean; id: string; cols: never[]; record: unknown }>();
+            for (let i = 0; i < r.active.length; i++) {
+              const a = r.active[i]!;
+              const k = `${a.at}\u0001${a.id}`;
+              if (!byKey.has(k)) byKey.set(k, { station: a.at, archived: false, id: a.id, cols: [], record: undefined });
+            }
+            const foundList = [...byKey.values()];
+            this.#core.data.chatRecords(foundList);
+            const nextCache = sameResolved ? activeCache : new Map<number, { desc: ActiveDesc; row: unknown; item: J; rank: number }>();
+            const b0: J[] = [];
+            const b1: J[] = [];
+            const b2: J[] = [];
+            const b3: { idx: number; item: J }[] = [];
+            const fallbackNew = t("core-views.new_chat");
+            const archivedNote = t("core-views.search.archived");
+            for (let i = 0; i < r.active.length; i++) {
+              const a = r.active[i]!;
+              const row = byKey.get(`${a.at}\u0001${a.id}`)?.record;
+              const cached = activeCache.get(a.idx);
+              let item: J;
+              let rank: number;
+              if (cached !== undefined && cached.row === row && (sameResolved || sameActiveDesc(cached.desc, a))) {
+                item = cached.item;
+                rank = cached.rank;
+                if (!sameResolved) nextCache.set(a.idx, { desc: a, row, item, rank });
+              } else {
+                const out = this.#openedItem(a.at, a.session, row, isObject(row) ? a.foundTitle : null, a.fallbackTitle, a.place, false, a.led, fallbackNew, archivedNote);
+                const shapedItem = asShaped("OpenedChat", out) ?? sharedValue(out);
+                item = cached !== undefined && equal(cached.item, shapedItem) ? cached.item : shapedItem;
+                rank = this.#openedRank(item);
+                nextCache.set(a.idx, { desc: a, row, item, rank });
+              }
+              if (rank === 0) b0.push(item);
+              else if (rank === 1) b1.push(item);
+              else if (rank === 2) b2.push(item);
+              else b3.push({ idx: a.idx, item });
+            }
+            if (!sameResolved) activeCache = nextCache;
+            next = new Array<J>(b0.length + b1.length + b2.length + b3.length + r.unfound.length + r.archived.length);
+            let p = 0;
+            for (let i = 0; i < b0.length; i++) next[p++] = b0[i]!;
+            for (let i = 0; i < b1.length; i++) next[p++] = b1[i]!;
+            for (let i = 0; i < b2.length; i++) next[p++] = b2[i]!;
+            // Two-pointer descending-idx merge of rank-3 active items and pre-sorted unfound items.
+            let ai = 0;
+            let ui = 0;
+            while (ai < b3.length && ui < r.unfound.length) {
+              if (b3[ai]!.idx >= r.unfound[ui]!.idx) next[p++] = b3[ai++]!.item;
+              else next[p++] = r.unfound[ui++]!.item;
+            }
+            while (ai < b3.length) next[p++] = b3[ai++]!.item;
+            while (ui < r.unfound.length) next[p++] = r.unfound[ui++]!.item;
+            for (let i = 0; i < r.archived.length; i++) next[p++] = r.archived[i]!;
+          }
+          if (prev !== undefined && prev.length === next.length) {
+            let sameRef = true;
+            for (let i = 0; i < next.length; i++) {
+              if (prev[i] !== next[i]) {
+                sameRef = false;
+                break;
+              }
+            }
+            if (sameRef || equal(prev, next)) return prev;
+          }
+          return (prev = sharedValue(next));
         }),
       );
     }
