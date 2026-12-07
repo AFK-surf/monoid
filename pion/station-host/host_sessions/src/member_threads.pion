@@ -34,7 +34,7 @@ fn ensure_conversation_chat_in_db(db : sql_db::Db, key : String, email : String,
       None => return Err(reject("could not open the chat"))
     }
     let id = row_id(row,"id")?
-    match t.first("SELECT t.id, t.default_hidden FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND t.surface != 'chat' ORDER BY ts.joined_at ASC, t.id ASC LIMIT 1",[base_codec::json_str(anchor)])? {
+    match t.first("SELECT t.id, t.default_hidden FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN thread_state s ON s.thread = t.id LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message' WHERE ts.session = ?1 AND t.surface != 'chat' ORDER BY COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC LIMIT 1",[base_codec::json_str(anchor)])? {
       Some(origin) => {
         let origin_id = row_id(origin,"id")?
         let id_j = sql_db::int64_to_json(id)

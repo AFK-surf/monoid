@@ -219,27 +219,35 @@ test "external connect chat exposes origin.thread, reflects hidden marks, and ca
     Arr(xs) => xs
     v => panic("expected array: " + base_codec::json_stringify(v))
   }
-  debug_assert(ada_rows.length() == 1, "one row")
+  if ada_rows.length() != 1 { panic("expected one row for ada, got " + ada_rows.length().to_string()) }
   let origin = prop(ada_rows[0], "origin")
-  debug_assert(field(origin, "thread") == wx.to_string(), "origin.thread must equal wx thread id")
-  debug_assert(field(ada_rows[0], "hidden") == "true", "ada sees hidden=true before home chat")
+  if base_codec::json_stringify(prop(origin, "thread")) != wx.to_string() {
+    panic("origin.thread must equal wx thread id, got " + base_codec::json_stringify(origin))
+  }
+  if base_codec::json_stringify(prop(ada_rows[0], "hidden")) != "true" {
+    panic("ada must see hidden=true before home chat, got " + base_codec::json_stringify(prop(ada_rows[0], "hidden")))
+  }
 
   let bo_rows = match conv_read(db, "chats", [("viewer", bo), ("words", words), ("archived", base_codec::json_bool(false))]) {
     Arr(xs) => xs
     v => panic("expected array: " + base_codec::json_stringify(v))
   }
-  debug_assert(field(bo_rows[0], "hidden") == "false", "bo sees hidden=false via shown_chats")
+  if base_codec::json_stringify(prop(bo_rows[0], "hidden")) != "false" {
+    panic("bo must see hidden=false via shown_chats, got " + base_codec::json_stringify(prop(bo_rows[0], "hidden")))
+  }
 
   let ada_marks = conv_read(db, "chatMarks", [("viewer", ada), ("ownOnly", base_codec::json_bool(true))])
   let hidden_ids = values(prop(ada_marks, "hidden"))
-  debug_assert(hidden_ids.length() == 1 && base_codec::json_stringify(hidden_ids[0]) == wx.to_string(), "chatMarks.hidden includes external origin thread")
+  if hidden_ids.length() != 1 || base_codec::json_stringify(hidden_ids[0]) != wx.to_string() {
+    panic("chatMarks.hidden must include external origin thread, got " + base_codec::json_stringify(prop(ada_marks, "hidden")))
+  }
 
   // Opening home chat carries default_hidden, hidden_chats, and shown_chats onto the new chat thread.
   let (home_id, fresh) = match ensure_conversation_chat_in_db(db, "wx:u1:t1", "ada@x.com", "", 200L) {
     Ok(v) => v
     Err(e) => panic(e.message)
   }
-  debug_assert(fresh && home_id != wx, "created distinct home thread")
+  if !fresh || home_id == wx { panic("expected distinct home thread") }
   let ada_after = match conv_read(db, "chats", [("viewer", ada), ("words", words), ("archived", base_codec::json_bool(false))]) {
     Arr(xs) => xs
     v => panic("expected array: " + base_codec::json_stringify(v))
@@ -253,8 +261,14 @@ test "external connect chat exposes origin.thread, reflects hidden marks, and ca
     Arr(xs) => xs
     v => panic("expected array: " + base_codec::json_stringify(v))
   }
-  debug_assert(field(ada_after[0], "hidden") == "true", "ada stays hidden after home chat")
-  debug_assert(field(bo_after[0], "hidden") == "false", "bo stays shown after home chat")
-  debug_assert(field(cy_after[0], "hidden") == "true", "third viewer inherits default_hidden after home chat")
+  if base_codec::json_stringify(prop(ada_after[0], "hidden")) != "true" {
+    panic("ada must stay hidden after home chat, got " + base_codec::json_stringify(prop(ada_after[0], "hidden")))
+  }
+  if base_codec::json_stringify(prop(bo_after[0], "hidden")) != "false" {
+    panic("bo must stay shown after home chat, got " + base_codec::json_stringify(prop(bo_after[0], "hidden")))
+  }
+  if base_codec::json_stringify(prop(cy_after[0], "hidden")) != "true" {
+    panic("third viewer must inherit default_hidden after home chat, got " + base_codec::json_stringify(prop(cy_after[0], "hidden")))
+  }
   db.close()
 }

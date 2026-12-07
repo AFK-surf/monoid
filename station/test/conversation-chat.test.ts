@@ -78,3 +78,35 @@ test("homeChat, sessionHomeThread, and idempotent ensureConversationChat (§3.3)
     await r.close();
   }
 });
+
+test("carryHiddenFromOrigin selects latest-active external origin and carries visibility into home chat", async () => {
+  const r = new Rig();
+  try {
+    const older = r.store.openThread("weixin:bot1", "u1", "t-old", "Old", "u1");
+    const newer = r.store.openThread("weixin:bot1", "u1", "t-new", "New", "u1");
+    r.store.insertSession({
+      key: "bot1:u1:multi", connect: "bot1", scope: "thread", title: "WeChat",
+      runtime: "claude", profile: "cc", workspace: "/w/wx", token: "twx", createdAt: 1000, lastActiveAt: 1000,
+    });
+    r.store.joinThread(older.id, "bot1:u1:multi", "bot1");
+    r.store.joinThread(newer.id, "bot1:u1:multi", "bot1");
+    // Give `newer` the latest message so it is the active origin matching listThreads().
+    r.store.insertMessage({ thread: older.id, authorKind: "person", author: "u1", text: "first", ts: "1", createdAt: 1000 });
+    r.store.insertMessage({ thread: newer.id, authorKind: "person", author: "u1", text: "latest", ts: "2", createdAt: 2000 });
+
+    // Older origin has opposite visibility; newer origin has default_hidden=1, ada hidden, bo shown.
+    r.store.setChatHidden("bo@example.com", older.id, true);
+    r.store.setDefaultHidden(newer.id, true);
+    r.store.setChatHidden("ada@example.com", newer.id, true);
+    r.store.setChatHidden("bo@example.com", newer.id, false);
+
+    const home = ensureConversationChat(r.hub, "bot1:u1:multi", "ada@example.com", null);
+    assert.notEqual(home.id, older.id);
+    assert.notEqual(home.id, newer.id);
+    assert.equal(r.store.chatHiddenFor("ada@example.com", home.id), true, "ada stays hidden from latest origin");
+    assert.equal(r.store.chatHiddenFor("bo@example.com", home.id), false, "bo stays shown via shown_chats from latest origin");
+    assert.equal(r.store.chatHiddenFor("cy@example.com", home.id), true, "third viewer inherits default_hidden from latest origin");
+  } finally {
+    await r.close();
+  }
+});

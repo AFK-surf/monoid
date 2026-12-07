@@ -325,10 +325,10 @@ pub fn sql_chat_upsert(only_new : Bool = false) -> String {
     exprs.push(col.1)
     updates.push(col.0 + " = excluded." + col.0)
   }
-  updates.push("made = CASE WHEN chat.made = 3 THEN -3 ELSE 3 END")
+  updates.push("made = CASE WHEN chat.made = 4 THEN -4 ELSE 4 END")
   let conflict = if only_new { "DO NOTHING" } else { "DO UPDATE SET " + updates.join(", ") }
   "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, made, " +
-  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, 3, " +
+  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, 4, " +
   exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) ON CONFLICT (station, archived, id) " + conflict
 }
 

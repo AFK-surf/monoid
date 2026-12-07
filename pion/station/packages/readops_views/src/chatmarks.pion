@@ -454,6 +454,17 @@ pub fn chat_marks(
   let reads : Map[String, base_codec::Json] = Map::new()
   let hidden : Array[base_codec::Json] = []
   let muted : Array[base_codec::Json] = []
+  let add_unique_threads = fn(rows : Array[Map[String, base_codec::Json]], out : Array[base_codec::Json]) -> Unit {
+    let seen : Map[String, Bool] = Map::new()
+    for i in 0..<rows.length() {
+      let r = rows[i]
+      let k = readops_core::js_text(readops_core::field(r, "thread"))
+      if !seen.contains(k) {
+        seen.set(k, true)
+        out.push(readops_core::field(r, "thread"))
+      }
+    }
+  }
   if ids.length() > 0 {
     let ids_j = readops_core::ids_json(ids)
     let r_rows = match db.all(
@@ -466,17 +477,6 @@ pub fn chat_marks(
     for i in 0..<r_rows.length() {
       let r = r_rows[i]
       reads.set(readops_core::js_text(readops_core::field(r, "thread")), readops_core::field(r, "n"))
-    }
-    let add_unique_threads = fn(rows : Array[Map[String, base_codec::Json]], out : Array[base_codec::Json]) -> Unit {
-      let seen : Map[String, Bool] = Map::new()
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        let k = readops_core::js_text(readops_core::field(r, "thread"))
-        if !seen.contains(k) {
-          seen.set(k, true)
-          out.push(readops_core::field(r, "thread"))
-        }
-      }
     }
     let m_rows = match db.all(
       "SELECT thread FROM muted_chats WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))",
@@ -496,15 +496,7 @@ pub fn chat_marks(
       Ok(rs) => rs
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
-    let seen : Map[String, Bool] = Map::new()
-    for j in 0..<h_rows.length() {
-      let r = h_rows[j]
-      let k = readops_core::js_text(readops_core::field(r, "thread"))
-      if !seen.contains(k) {
-        seen.set(k, true)
-        hidden.push(readops_core::field(r, "thread"))
-      }
-    }
+    add_unique_threads(h_rows, hidden)
   }
   if own_only {
     return Ok(

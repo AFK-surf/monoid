@@ -3604,11 +3604,17 @@ export class StationsSync {
     return w.whole || w.ids.size > 0 || w.threads.size > 0;
   }
 
-  /// A row of the list its station makes, as read or told (undefined: gone), and which row its thread's.
+  /// A row of the list its station makes, as read or told (undefined: gone), and which row(s) belong to its thread.
   #sharedPut(link: Link, id: string, row: Record<string, any> | undefined): void {
     const prev = link.sharedRows!.get(id);
     const was = u64(prev?.thread) ?? u64(get(prev?.origin, "thread"));
-    if (was !== null && link.sharedThreads.get(was) === id) link.sharedThreads.delete(was);
+    if (was !== null) {
+      const ids = link.sharedThreads.get(was);
+      if (ids !== undefined) {
+        ids.delete(id);
+        if (ids.size === 0) link.sharedThreads.delete(was);
+      }
+    }
     if (row === undefined) {
       link.sharedRows!.delete(id);
       link.sidecarIds.delete(id);
@@ -3625,7 +3631,14 @@ export class StationsSync {
       }
     }
     const thread = u64(row?.thread) ?? u64(get(row?.origin, "thread"));
-    if (thread !== null) link.sharedThreads.set(thread, id);
+    if (thread !== null) {
+      let ids = link.sharedThreads.get(thread);
+      if (ids === undefined) {
+        ids = new Set();
+        link.sharedThreads.set(thread, ids);
+      }
+      ids.add(id);
+    }
   }
 
   #made(address: string, rows: Rows): void {
@@ -3658,13 +3671,19 @@ export class StationsSync {
     const wantedThreads = new Set(w.threads);
     const ids = new Set(w.ids);
     for (const thread of wantedThreads) {
-      let id = link.sharedThreads.get(thread);
-      if (id === undefined && hasSidecarOnly) {
-        const existing = data.chatOfThread(address, thread) ?? data.chatOfOriginThread(address, thread);
-        const found = str(get(existing, "id"));
-        if (found !== null) id = found;
+      const mapped = link.sharedThreads.get(thread);
+      if (mapped !== undefined) {
+        for (const id of mapped) ids.add(id);
       }
-      if (id !== undefined) ids.add(id);
+      if (hasSidecarOnly) {
+        const direct = data.chatOfThread(address, thread);
+        const directId = str(get(direct, "id"));
+        if (directId !== null) ids.add(directId);
+        for (const row of data.chatsOfOriginThread(address, thread)) {
+          const found = str(get(row, "id"));
+          if (found !== null) ids.add(found);
+        }
+      }
     }
     const extraReproject = { ids, threads: wantedThreads };
     const whole = w.whole;
@@ -4530,7 +4549,7 @@ export class StationsSync {
   readPosition(address: string, thread: number): number | null {
     const position = this.#core.data.readPosition(address, thread);
     const link = this.#links.get(address);
-    const hasShared = link?.sharedThreads.has(thread) || (link !== undefined && link.sidecarIds.size > 0 && this.#core.data.chatOfThread(address, thread) !== undefined);
+    const hasShared = link?.sharedThreads.has(thread) || (link !== undefined && link.sidecarIds.size > 0 && (this.#core.data.chatOfThread(address, thread) !== undefined || this.#core.data.chatsOfOriginThread(address, thread).length > 0));
     if (position === null || !hasShared || link?.own == null) return position;
     return Math.min(position, link.own.reads.get(thread) ?? 0);
   }

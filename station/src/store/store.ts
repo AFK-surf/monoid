@@ -4703,7 +4703,7 @@ export class Store {
   /// Copies default_hidden, hidden_chats and shown_chats from a conversation's origin thread onto its new home chat thread.
   carryHiddenFromOrigin(targetThread: number, anchor: string): void {
     const origin = this.#one(
-      "SELECT t.id, t.default_hidden FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ? AND t.surface != ? ORDER BY ts.joined_at ASC, t.id ASC LIMIT 1",
+      "SELECT t.id, t.default_hidden FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN thread_state s ON s.thread = t.id LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message' WHERE ts.session = ? AND t.surface != ? ORDER BY COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC LIMIT 1",
       anchor,
       STILLFAIL_SURFACE,
     ) as { id: number; default_hidden: number } | undefined;

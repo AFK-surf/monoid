@@ -786,3 +786,43 @@ test "session-removed and thread-removed delete shared_sidecar, and read_shared_
     None => panic("expected extra_events for st2")
   }
 }
+
+test "project_shared_marks and scoped_shared_mark_keys use origin.thread when thread is null" {
+  let ext = j_set_field(
+    b6c1_sc_row("ext-1", "WeChat", 100.0),
+    "origin",
+    base_codec::json_obj([("surface", base_codec::json_str("weixin:bot1")), ("thread", base_codec::json_int(77))]),
+  )
+  let keys = scoped_shared_mark_keys([ext])
+  let mut has_hidden_77 = false
+  for k in keys {
+    if j_str(k, "kind") == "hidden" && j_str(k, "k") == "77" {
+      has_hidden_77 = true
+    }
+  }
+  b6c1_sc_must(has_hidden_77, "scoped_shared_mark_keys must include hidden mark for origin.thread 77")
+
+  let hidden_row = project_shared_marks(
+    ext,
+    base_codec::json_null(),
+    "alice@example.com",
+    ["alice@example.com"],
+    fn(kind : String, key : String) -> Option[String] {
+      if kind == "hidden" && key == "77" { Some("1") } else { None }
+    },
+    true,
+    true,
+  )
+  b6c1_sc_must(j_bool(hidden_row, "hidden"), "project_shared_marks must project hidden=true from origin.thread")
+
+  let shown_row = project_shared_marks(
+    hidden_row,
+    base_codec::json_null(),
+    "alice@example.com",
+    ["alice@example.com"],
+    fn(_kind : String, _key : String) -> Option[String] { None },
+    true,
+    true,
+  )
+  b6c1_sc_must(!j_bool(shown_row, "hidden"), "project_shared_marks must clear hidden when origin.thread mark is absent")
+}

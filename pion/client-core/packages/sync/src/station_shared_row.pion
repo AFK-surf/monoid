@@ -458,8 +458,8 @@ fn StationEvents::reproject_shared_marks_in_burst(
       " WHERE c.station = ?1 AND c.archived = 0 AND c.id IN (SELECT value FROM json_each(?2))" +
       " UNION ALL " + cols + " FROM chat c INDEXED BY chat_thread" + sidecar + kept +
       " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))" +
-      " UNION ALL " + cols + " FROM chat c" + sidecar + kept +
-      " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IS NULL AND json_extract(c.json, '$.origin.thread') IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))",
+      " UNION ALL " + cols + " FROM chat c INDEXED BY chat_origin_thread" + sidecar + kept +
+      " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IS NULL AND c.origin_thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))",
       params=[address, base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ts)))],
     )
   }
