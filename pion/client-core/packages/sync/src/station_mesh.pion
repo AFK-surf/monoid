@@ -301,13 +301,6 @@ pub fn StationMesh::get_k(self : StationMesh, k : (effect::Exit[mesh::Mesh]) -> 
     }
     None => ()
   }
-  match self.keying {
-    Some(d) => {
-      self.keying = None
-      let _ = d.fail(effect::EffectError::Custom("mesh transport closed"))
-    }
-    None => ()
-  }
   match self.making {
     Some(d) => {
       d.wait_k(k)

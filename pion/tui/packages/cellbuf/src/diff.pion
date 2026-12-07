@@ -45,7 +45,8 @@ fn color256_index(rgb : Int) -> Int {
   let cube_idx = 16 + ri * 36 + gi * 6 + bi
 
   // xterm-256 grayscale ramp 232..255: levels 8, 18, ..., 238.
-  let raw_gray = (luma(rgb) - 3) / 10
+  // Euclidean RGB distance to (v, v, v) is minimized at the channel mean (r + g + b) / 3.
+  let raw_gray = (r + g + b - 9) / 30
   let gray_step = if raw_gray < 0 { 0 } else if raw_gray > 23 { 23 } else { raw_gray }
   let gray_val = 8 + gray_step * 10
   let gray_d = dist2(r, g, b, gray_val, gray_val, gray_val)

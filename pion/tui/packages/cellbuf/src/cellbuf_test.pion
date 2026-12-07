@@ -30,25 +30,25 @@ test "wide boundaries reposition and never cross a row" {
 }
 
 test "256-color and 16-color quantization use true xterm palette and never collapse fg onto bg" {
-  // Dark theme background 0x131721 must map to xterm grayscale 233 (#121212),
-  // never cube blue 17 (#00005f), and stay distinct from muted/accent/text.
-  if color256_index(0x131721) != 233 { panic("dark background should map to grayscale 233") }
-  if color256_index(0x1a2130) != 234 { panic("dark panel should map to grayscale 234") }
-  if color256_index(0xe3e8f3) != 254 { panic("dark text should map to grayscale 254") }
+  // Dark theme background 0x131721 must map to Euclidean-nearest xterm grayscale 234 (#1c1c1c,
+  // dist^2=131 vs 233 dist^2=251), never cube blue 17 (#00005f), and stay distinct from panel/text.
+  if color256_index(0x131721) != 234 { panic("dark background should map to grayscale 234") }
+  if color256_index(0x1a2130) != 235 { panic("dark panel should map to grayscale 235") }
+  if color256_index(0xe3e8f3) != 255 { panic("dark text should map to grayscale 255") }
   if color256_index(0xa0aabf) != 145 { panic("dark muted should map to neutral gray 145") }
   if color256_index(0xaab9ff) != 147 { panic("dark accent should map to lavender 147") }
-  if color256_index(0x354468) != 238 { panic("dark selection_bg should map to slate gray 238") }
+  if color256_index(0x354468) != 239 { panic("dark selection_bg should map to slate gray 239") }
 
   // Light theme colors stay distinct as well.
   if color256_index(0xf8faff) != 231 { panic("light background should map to white 231") }
-  if color256_index(0x20283a) != 235 { panic("light text should map to dark gray 235") }
+  if color256_index(0x20283a) != 236 { panic("light text should map to dark gray 236") }
   if color256_index(0x545e73) != 241 { panic("light muted should map to medium gray 241") }
 
   // Distinct RGBs that quantize to the same 256-color or 16-color index still emit legible contrast.
   let screen256 = ScreenBuf::new(4, 1)
   let _ = screen256.draw(0, 0, 4, "A", Style::{fg: 0x131621, bg: 0x131721, attrs: 0, link_id: 0})
   let diff256 = screen256.diff(false, 2)
-  if !diff256.contains(";38;5;255;48;5;233m") {
+  if !diff256.contains(";38;5;255;48;5;234m") {
     panic("256-color fg/bg collision guard failed: " + diff256)
   }
 
@@ -56,7 +56,7 @@ test "256-color and 16-color quantization use true xterm palette and never colla
   let screen_same = ScreenBuf::new(4, 1)
   let _ = screen_same.draw(0, 0, 4, " ", Style::{fg: 0x131721, bg: 0x131721, attrs: 0, link_id: 0})
   let diff_same = screen_same.diff(false, 2)
-  if !diff_same.contains(";38;5;233;48;5;233m") {
+  if !diff_same.contains(";38;5;234;48;5;234m") {
     panic("identical RGB fg/bg should not be rewritten")
   }
 
