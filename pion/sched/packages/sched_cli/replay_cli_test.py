@@ -26,7 +26,7 @@ def check(cond, what):
         bad.append(what)
 
 
-def run(exe, args, data=None, path=None):
+def run(exe, args, data=None):
     r = subprocess.run([exe] + args, input=data, capture_output=True)
     out = json.loads(r.stdout) if r.stdout.strip() else None
     return r.returncode, out, r.stderr.decode()
@@ -172,7 +172,7 @@ def cases(exe, tmp):
     blocked = sh["divergeRate"] > 0.5
     check(rep["verdict"]["readyForEnforce"] == (not blocked), "diverge gate %r" % rep["verdict"])
     code, rep, _ = run(exe, ["replay", write(tmp, "shadow.ndjson", slines), "--max-diverge-rate", "0", "--strict", "--max-p99-us", "2147483647"])
-    check(code == 1 and rep["ok"] and rep["verdict"]["blockers"] == ["divergeRate %s is over 0" % json.dumps(sh["divergeRate"])], "--strict diverge: %d %r" % (code, rep["verdict"]))
+    check(code == 1 and rep["ok"] and rep["verdict"]["blockers"] == ["divergeRate %d/%d is over 0" % (sh["diverged"], sh["compared"])], "--strict diverge: %d %r" % (code, rep["verdict"]))
 
     # 5. Bad lines are counted with their line (blank lines counted, never decided) and the first ten kept.
     blines = ["", "  "]
@@ -200,7 +200,7 @@ def cases(exe, tmp):
     rejects = run(exe, ["replay", log, "--max-reject-rate", "0", "--max-p99-us", "0"])[1]
     want = []
     if acts["reject"]:
-        want.append("rejectRate %s is over 0" % json.dumps(round(acts["reject"] / n, 4)))
+        want.append("rejectRate %d/%d is over 0" % (acts["reject"], n))
     want.append("p99 %d us is over 0 us" % rejects["latencyUs"]["p99"])
     check(rejects["verdict"]["blockers"] == want, "gates %r != %r" % (rejects["verdict"]["blockers"], want))
     code, _, _ = run(exe, ["replay", log, "--max-p99-us", "0", "--strict"])
@@ -218,10 +218,44 @@ def cases(exe, tmp):
     code, rep, _ = run(exe, ["replay", write(tmp, "pl.ndjson", [json.dumps(r) for r, _ in some]), "--plugin", pl[0][0], pl[0][1], "--max-p99-us", "2147483647"])
     check(code == 0 and rep["pluginFaults"] == want_faults and want_faults > 0, "plugin faults %r != %d" % (rep and rep["pluginFaults"], want_faults))
     check(("%d plugin fault(s)" % want_faults) in rep["verdict"]["blockers"], "plugin gate %r" % rep["verdict"])
+    keep = ["--plugin", PLUGIN + "keep_all.manifest.json", PLUGIN + "keep_all.wasm"]
+    code, rep, _ = run(exe, ["replay", log, "--max-p99-us", "2147483647", "--strict"] + keep)
+    check(code == 0 and rep["pluginFaults"] == 0 and rep["actions"] == acts and rep["verdict"]["readyForEnforce"], "a plugin that keeps all: %r" % (rep and rep["verdict"]))
     code, rep, _ = run(exe, ["replay", log, "--plugin", PLUGIN + "missing.json", PLUGIN + "loop.wasm"])
     check(code == 1 and rep["ok"] is False, "a plugin that cannot load")
 
-    # 8. Arguments: what replay does not take is a usage error (2, nothing on stdout); a bad value or file exits 1.
+    # 8. Gates compare exact shares: 1 of 20001 blocks a gate of 0, 20 of 2001 passes one of 0.01 (said 0 and 0.01 to
+    # 4 decimals), 21 of 2001 does not. Each `reject` line says `admit_now` was done: one divergence and one reject each.
+    ok_rec, ok_out = next((r, o) for (r, _), o in zip(recs, oracle) if (o["decision"] or {}).get("action") == "admit_now")
+    no_rec = next(r for (r, _), o in zip(recs, oracle) if (o["decision"] or {}).get("action") == "reject")
+    hit = json.dumps(dict(ok_rec, actualTarget=ok_out["decision"]["selected"]["targetId"]))
+    miss = json.dumps(dict(no_rec, actualAction="admit_now"))
+    for k, of, most, want in ((1, 20001, "0", 1), (20, 2001, "0.01", 0), (21, 2001, "0.01", 1)):
+        big = write(tmp, "gate.ndjson", [miss] * k + [hit] * (of - k))
+        code, rep, _ = run(exe, ["replay", big, "--max-diverge-rate", most, "--max-reject-rate", most, "--max-p99-us", "2147483647", "--strict"])
+        sh = rep["shadow"]
+        check(code == want and sh["compared"] == of and sh["diverged"] == k and rep["actions"]["reject"] == k, "%d of %d at %s: exit %d %r" % (k, of, most, code, rep["verdict"]))
+        blocks = ["divergeRate %d/%d is over %s" % (k, of, most), "rejectRate %d/%d is over %s" % (k, of, most)] if want else []
+        check(rep["verdict"]["blockers"] == blocks and sh["divergeRate"] == (0 if k == 1 else round(k / of, 4)), "%d of %d: %r" % (k, of, rep["verdict"]["blockers"]))
+    # 9. A world of null reads the raw rows; `includeSandboxes` goes with them to the projection.
+    raw = next(r for r, _ in recs if "rawStations" in r)
+    a = run(exe, ["replay", "--max-p99-us", "2147483647"], data=json.dumps(raw).encode())[1]
+    b = run(exe, ["replay", "--max-p99-us", "2147483647"], data=json.dumps(dict(raw, world=None)).encode())[1]
+    check(b["evaluated"] == 1 and b["byTarget"] == a["byTarget"] and b["byRule"] == a["byRule"], "world null: %r" % b["errorSamples"])
+    rows = [
+        {"id": "gpu-a", "online": True, "os": "linux", "arch": "x64", "load": {"cpus": 8, "gpus": [{"name": "made-up"}], "loadAvg": [0, 0, 0]},
+         "scheduling": {"taskCpuSlots": 8, "freeCpuSlots": 0, "accountSummary": [{"runtime": "claude", "usableCount": 1}]}},
+        {"id": "sandbox:edge-east-1:colab-g4", "name": "colab-g4", "kind": "sandbox", "sandboxKind": "colab", "gpu": "G4", "accounts": 2,
+         "hostId": "edge-east-1", "os": "linux", "arch": "x86_64", "tasks": True},
+    ]
+    task = {"policy": {"version": 1}, "rawStations": rows, "request": {"kind": "compute_task", "require": {"gpu": True}}, "nowMs": 5}
+    for sandboxes, target in ((True, "sandbox:edge-east-1:colab-g4"), (False, "gpu-a")):
+        rep = run(exe, ["replay"], data=json.dumps(dict(task, includeSandboxes=sandboxes)).encode())[1]
+        check(rep["evaluated"] == 1 and list(rep["byTarget"]) == [target], "includeSandboxes %s: %r" % (sandboxes, rep["byTarget"]))
+    wake = run(exe, ["replay"], data=json.dumps(dict(task, includeSandboxes=True)).encode())[1]
+    check(wake["actions"]["wakeup"] == 1, "the Colab VM is woken: %r" % wake["actions"])
+
+    # 10. Arguments: what replay does not take is a usage error (2, nothing on stdout); a bad value or file exits 1.
     for args in (["--bogus"], ["--policy"], [log, log], ["--policy", off, "--policy", off], ["--strict", "--strict"],
                  ["--plugin", "m.json"], ["--max-p99-us"], ["-"], [log, "--shadow-plugin", "m", "w"]):
         r = subprocess.run([exe, "replay"] + args, input=b"", capture_output=True)

@@ -3522,6 +3522,8 @@ jobs:
             # process held to sched_plugin in process byte for byte, the hand-assembled test plugins to their generator)
             "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json
             python3 pion/sched/scripts/plugin_cli_parity.py "$RUNNER_TEMP/stillfail-sched"
+            # (`replay` as its own process, held to `decide` of each record of logs made from the vectors)
+            python3 pion/sched/packages/sched_cli/replay_cli_test.py "$RUNNER_TEMP/stillfail-sched"
             python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check
           ) > "$RUNNER_TEMP/rules.log" 2>&1 &
           PID_RULES=$!

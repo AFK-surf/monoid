@@ -37,7 +37,11 @@ import "sched_plugin"
 
 extern "C" fn exit(code : Int) -> Unit
 extern "C" fn read(fd : Int, buf : Ptr, count : Int) -> Int
-extern "C" fn open(path : Ptr, flags : Int, mode : Int) -> Int
+extern "C" fn fopen(path : Ptr, mode : Ptr) -> Ptr
+extern "C" fn fdopen(fd : Int, mode : Ptr) -> Ptr
+extern "C" fn fread(buf : Ptr, size : Int64, count : Int64, f : Ptr) -> Int64
+extern "C" fn ferror(f : Ptr) -> Int
+extern "C" fn fclose(f : Ptr) -> Int
 
 ///| The most stdin a command reads (4 MiB, every byte counted): a bigger input is refused, never held whole.
 let max_stdin : Int = 4194304
@@ -220,16 +224,17 @@ fn main(w : World) -> Unit {
   }
 }
 
-///| The lines of `fd`, each handed to `take` with its place (1-based) as it ends, a last one with no newline too, and
-///| one longer than `max_stdin` bytes as `None`, its bytes dropped as they are read. A failed read is an error.
-fn each_line(fd : Int, take : (Int, Option[String]) -> Unit) -> Result[Unit, String] {
+///| The lines of `f`, each handed to `take` with its place (1-based) as it ends, a last one with no newline too, and
+///| one longer than `max_stdin` bytes as `None`: once past, its count stays there and its bytes are let go as they
+///| are read, so no line's length wraps or is held. A failed read is an error.
+fn each_line(f : Ptr, take : (Int, Option[String]) -> Unit) -> Result[Unit, String] {
   let mut sb = StringBuilder::new()
   let mut size = 0
   let mut no = 1
   while true {
     let buf = Bytes::new(stdin_chunk).to_string()
-    let n = read(fd, buf.as_cstr(), stdin_chunk)
-    if n < 0 {
+    let n = fread(buf.as_cstr(), 1L, stdin_chunk.to_int64(), f).to_int()
+    if n == 0 && ferror(f) != 0 {
       return Err("read error")
     }
     let mut at = 0
@@ -237,7 +242,10 @@ fn each_line(fd : Int, take : (Int, Option[String]) -> Unit) -> Result[Unit, Str
     while i <= n {
       if i == n || buf.code_unit_at(i) == 10 {
         size = size + (i - at)
-        if size <= max_stdin {
+        if size > max_stdin {
+          size = max_stdin + 1
+          sb = StringBuilder::new()
+        } else {
           sb.write_string(buf.slice(at, i))
         }
         // (a line ends at its newline, the last one at the end of the input)
@@ -314,18 +322,22 @@ fn replay(w : World, args : Array[String]) -> Unit {
     None => return
   }
   let path = given.get("").unwrap_or("")
-  // (a path holding a NUL would be cut short to some other file)
-  let fd = if path == "" { 0 } else if path.contains(Bytes::new(1).to_string()) { -1 } else { open(path.as_cstr(), 0, 0) }
-  if fd < 0 {
-    return bad(w, "cannot open " + path)
+  if path.contains(Bytes::new(1).to_string()) {
+    // (a NUL would cut the path short to some other file)
+    return bad(w, "cannot open a path holding a NUL")
+  }
+  let f = if path == "" { fdopen(0, "rb".as_cstr()) } else { fopen(path.as_cstr(), "rb".as_cstr()) }
+  if ptr_is_null(f) {
+    return bad(w, "cannot open " + (if path == "" { "stdin" } else { path }))
   }
   let r = Replay::new(policy)
-  let outcome = each_line(fd, fn(no, line) {
+  let outcome = each_line(f, fn(no, line) {
     match line {
       None => r.error(no, "the line is longer than " + max_stdin.to_string() + " bytes")
       Some(text) => if text.trim() != "" { r.line(no, text, fn(input) { sched_plugin::decide_json_with_plugins(input, rt) }) }
     }
   })
+  let _ = fclose(f)
   match outcome {
     Ok(_) => ()
     Err(e) => return bad(w, "cannot read " + (if path == "" { "stdin" } else { path }) + ": " + e)

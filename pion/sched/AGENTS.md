@@ -102,7 +102,8 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   `/tmp/stillfail-sched projection pion/sched/vectors/projection.json`,
   `/tmp/stillfail-sched embed-vectors pion/sched/vectors/projection.json --check pion/sched/packages/sched_core/projection_vectors_test.pion`,
   `/tmp/stillfail-sched plugin-conformance pion/sched/vectors/plugin_conformance.json`,
-  `python3 pion/sched/scripts/plugin_cli_parity.py /tmp/stillfail-sched` and
+  `python3 pion/sched/scripts/plugin_cli_parity.py /tmp/stillfail-sched`,
+  `python3 pion/sched/packages/sched_cli/replay_cli_test.py /tmp/stillfail-sched` and
   `python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check`
 - `ZIG=<zig 0.16> QEMU=<qemu-aarch64> bash pion/sched/scripts/arm64-parity.sh <dir> /tmp/stillfail-sched` (the arm64 leg
   of `pion-ui.yml`'s `pion-client-core-test`)

@@ -2,14 +2,16 @@
 ///| one report, to judge a policy in shadow before it is enforced.
 ///|
 ///| A record is `{policy?, world, request, nowMs?, seed?, actualTarget?, actualAction?}`, or one with `rawStations`
-///| (`accounts?`, `fullAccountStations?`, `allowLegacyFallback?`) where it says no `world`: stations' rows as a
-///| station or the Hub's `describe` says them, projected by `sched_core::project_world_json` for the request's
-///| `runtime` first. A policy given to the replay stands for every record's own. A line that is no such record, or
-///| whose decision says `ok: false`, is counted as an error (the first 10 kept as `{line, error}`, `line` its 1-based
-///| place in the log) and the replay goes on. A record saying a non-empty `actualTarget` (what was really done) is
-///| compared by the target selected (none selected diverges), else one saying a non-empty `actualAction` by the action.
-///| A line's latency is its projection and decision on the monotonic clock in microseconds, one `Int` a line kept for
-///| the percentiles (nearest rank). Every count's keys are in bytewise order; no rule, reason or target is `(none)`.
+///| (`accounts?`, `fullAccountStations?`, `allowLegacyFallback?`, `includeSandboxes?`) where its `world` is missing or
+///| null: stations' rows as a station or the Hub's `describe` says them, projected by `sched_core::project_world_json`
+///| for the request's `runtime` first. A policy given to the replay stands for every record's own. A line that is no
+///| such record (a `world` not an object, `rawStations` not an array), or whose decision says `ok: false`, is counted
+///| as an error (the first 10 kept as `{line, error}`, `line` its 1-based place in the log) and the replay goes on.
+///| A record saying a non-empty `actualTarget` (what was really done) is compared by the target selected (none
+///| selected diverges), else one saying a non-empty `actualAction` by the action. A line's latency is its projection
+///| and decision on the monotonic clock in microseconds, one `Int` a line kept for the percentiles (nearest rank).
+///| Every count's keys are in bytewise order; no rule, reason or target is `(none)`. The report says each rate to 4
+///| decimals; a gate compares the exact share.
 
 import "form"
 import "sched_core"
@@ -64,13 +66,21 @@ fn Replay::input(self : Replay, rec : form::Json) -> Result[form::Json, String] 
     (Some(p), _) | (None, Some(p)) => p
     (None, None) => return Err("the record says no policy (give one, or --policy)")
   }
-  let world = match (sched_core::jget(rec, "world"), sched_core::jget(rec, "rawStations")) {
-    (Some(v), _) => v
-    (None, Some(rows)) => {
+  // (a `world` of null is none: the raw rows are read)
+  let said = match sched_core::jget(rec, "world") {
+    Some(form::Json::Null) => None
+    w => w
+  }
+  let world = match (said, sched_core::jget(rec, "rawStations")) {
+    (Some(form::Json::Obj(e)), _) => form::Json::Obj(e)
+    (Some(_), _) => return Err("the record's world is not an object")
+    (None, Some(form::Json::Arr(rows))) => {
       let runtime = sched_core::jstr(sched_core::jfield(rec, "request"), "runtime", "")
-      let given = [("stations", rows), ("requestRuntime", form::Json::Str(runtime))]
-      sched_core::project_world_json(pick(rec, ["accounts", "fullAccountStations", "allowLegacyFallback"], given))
+      let given = [("stations", form::Json::Arr(rows)), ("requestRuntime", form::Json::Str(runtime))]
+      let keys = ["accounts", "fullAccountStations", "allowLegacyFallback", "includeSandboxes"]
+      sched_core::project_world_json(pick(rec, keys, given))
     }
+    (None, Some(_)) => return Err("the record's rawStations is not an array")
     (None, None) => return Err("the record says neither world nor rawStations")
   }
   Ok(pick(rec, ["request", "nowMs", "seed"], [("policy", policy), ("world", world)]))
@@ -126,7 +136,7 @@ pub fn Replay::line(self : Replay, no : Int, text : String, decide : (form::Json
   if !same && self.samples.length() < 20 {
     let selected = if target == "" { form::Json::Null } else { form::Json::Str(target) }
     let names = ["line", "actualTarget", "selectedTarget", "actualAction", "action", "ruleId", "reason"]
-    let (said, done) = (sched_core::jfield(rec, "actualTarget"), sched_core::jfield(rec, "actualAction"))
+    let (said, done) = (str_json(rec, "actualTarget"), str_json(rec, "actualAction"))
     self.samples.push(obj(names, [num(no), said, selected, done, form::Json::Str(action), form::Json::Str(rule), form::Json::Str(reason)]))
   }
 }
@@ -135,13 +145,28 @@ fn num(n : Int) -> form::Json {
   form::Json::Num(n.to_double())
 }
 
+///| A field of `rec` as said when a string, else null.
+fn str_json(rec : form::Json, key : String) -> form::Json {
+  match sched_core::jget(rec, key) {
+    Some(form::Json::Str(s)) => form::Json::Str(s)
+    _ => form::Json::Null
+  }
+}
+
+///| `n` of `of` as a share, to 4 decimals (0 of none): what the report says, never what a gate compares.
 fn rate(n : Int, of : Int) -> Double {
   if of == 0 { 0.0 } else { sched_core::round4(n.to_double() / of.to_double()) }
 }
 
-///| The `p`th percentile (of 100) by nearest rank of sorted `xs` (0 when there is none).
+///| Whether `n` of `of` is a share over `most`, compared unrounded (none of none is none).
+fn over(n : Int, of : Int, most : Double) -> Bool {
+  of > 0 && n.to_double() / of.to_double() > most
+}
+
+///| The `p`th percentile (1..100) by nearest rank of sorted `xs` (0 when there is none), in `Int64` so no size wraps.
 fn rank(xs : Array[Int], p : Int) -> Int {
-  if xs.length() == 0 { 0 } else { xs[(p * xs.length() + 99) / 100 - 1] }
+  let at = (p.to_int64() * xs.length().to_int64() + 99L) / 100L - 1L
+  if xs.length() == 0 { 0 } else if at >= xs.length().to_int64() { xs[xs.length() - 1] } else if at < 0L { xs[0] } else { xs[at.to_int()] }
 }
 
 fn obj(names : Array[String], values : Array[form::Json]) -> form::Json {
@@ -169,13 +194,13 @@ pub fn Replay::report(self : Replay, gates : Gates) -> form::Json {
   }
   let (evaluated, errors, faults) = (self.n("n", "evaluated"), self.n("n", "errors"), self.n("n", "pluginFaults"))
   let (compared, matched) = (self.n("n", "compared"), self.n("n", "matched"))
-  let (divergence, rejects, p99) = (rate(compared - matched, compared), rate(self.n("actions", "reject"), evaluated), rank(lat, 99))
+  let (diverged, rejects, p99) = (compared - matched, self.n("actions", "reject"), rank(lat, 99))
   let blockers : Array[String] = []
   for check in [
     (evaluated == 0, "no line was decided"),
     (errors > 0, errors.to_string() + " line(s) not decided"),
-    (divergence > gates.max_diverge_rate, "divergeRate " + divergence.to_string() + " is over " + gates.max_diverge_rate.to_string()),
-    (rejects > gates.max_reject_rate, "rejectRate " + rejects.to_string() + " is over " + gates.max_reject_rate.to_string()),
+    (over(diverged, compared, gates.max_diverge_rate), "divergeRate " + diverged.to_string() + "/" + compared.to_string() + " is over " + gates.max_diverge_rate.to_string()),
+    (over(rejects, evaluated, gates.max_reject_rate), "rejectRate " + rejects.to_string() + "/" + evaluated.to_string() + " is over " + gates.max_reject_rate.to_string()),
     (p99 > gates.max_p99_us, "p99 " + p99.to_string() + " us is over " + gates.max_p99_us.to_string() + " us"),
     (faults > 0, faults.to_string() + " plugin fault(s)"),
   ] {
@@ -195,7 +220,7 @@ pub fn Replay::report(self : Replay, gates : Gates) -> form::Json {
       obj(action_names, actions), group("byRule"), group("byReason"), group("byTarget"),
       obj(
         ["compared", "matched", "diverged", "matchRate", "divergeRate", "samples"],
-        [num(compared), num(matched), num(compared - matched), form::Json::Num(rate(matched, compared)), form::Json::Num(divergence), form::Json::Arr(self.samples)],
+        [num(compared), num(matched), num(diverged), form::Json::Num(rate(matched, compared)), form::Json::Num(rate(diverged, compared)), form::Json::Arr(self.samples)],
       ),
       num(faults), obj(["count", "p50", "p95", "p99", "max"], [num(lat.length()), num(rank(lat, 50)), num(rank(lat, 95)), num(p99), num(rank(lat, 100))]),
       obj(["readyForEnforce", "blockers"], [form::Json::Bool(blockers.length() == 0), sched_core::str_list_json(blockers)]),
