@@ -193,7 +193,7 @@ export function accountRestricted(text: string): boolean {
   return ACCOUNT_RESTRICTED.some((s) => lower.includes(s));
 }
 /// What its messages (any runtime's) say when it is the account: signed out, a key refused, not allowed, or restricted.
-const AUTH = ["unauthorized", "authenticat", "not logged in", "sign in", "log in", "api key", "permission_denied", "invalid credential", "bearer token", "invalid_token", "token expired", "expired token", "expiredtoken", ...ACCOUNT_RESTRICTED];
+const AUTH = ["unauthorized", "authenticat", "not logged in", "sign in", "log in", "api key", "permission_denied", "invalid credential", "bearer token", "invalid_token", "invalid_grant", "token expired", "expired token", "expiredtoken", ...ACCOUNT_RESTRICTED];
 /// What they say when the provider turns away where the request comes from, whoever asks: its region. Only what says
 /// so: a 403 that does not is `denied`, its cause not known.
 const REFUSED = ["request not allowed", "unsupported_country", "unsupported country", "not available in your region", "region is not supported", "not authorized in this region", "user location is not supported"];
