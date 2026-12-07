@@ -44,6 +44,7 @@ sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
 reader_cli = { workspace = true }
 json = { workspace = true }
 http = { workspace = true }
+websocket = { workspace = true }
 
 [link.linux]
 c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c", "native/serial.c"]

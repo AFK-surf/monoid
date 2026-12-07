@@ -441,6 +441,57 @@ fn auth_recheck_decision(db : sql_db::Db, done : ProfileDone, accepted : Bool) -
   }
 }
 
+// When an auth-recheck waiter's own profile finishes with a non-ok check (`failed`/`login`/`blocked`),
+// try switching an unpinned session onto another healthy profile before failing the turn. Mirrors
+// `handle_auth_failure_ended`: releases borrow slot, respects borrowed-account handoff, and restores
+// `pending`, `thread_id`, and `trigger_ts` on the resumed active run.
+fn settle_auth_recheck_failed_switch(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  wt : SuspendedAuthTurn,
+  now_ms : Int64,
+  on_start : (Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String],
+) -> Bool {
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(wt.key)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
+  if pinned { return false }
+  let next_tried : Array[String] = []
+  for t in wt.run.tried { next_tried.push(t) }
+  if !has_name(next_tried, wt.run.profile) { next_tried.push(wt.run.profile) }
+  if next_tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
+  let rt = text_column(row, "runtime")
+  let model = optional(text_column(row, "model"))
+  let ws = optional(text_column(row, "ws"))
+  let listed = parse_session_profiles(row)
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, next_tried, true, now_ms) {
+    Ok(p) => p
+    Err(_) => return false
+  }
+  let (updated, _) = match commit_account_switch_tx(db, owner, wt.key, wt.run.profile, next.id, now_ms) {
+    Some(pair) => pair
+    None => return false
+  }
+  owner.borrow.release_slot(wt.key)
+  if failover_needs_borrowed_handoff(w_opt, owner, wt.key, next.id, text_column(updated, "runtime"), text_column(updated, "ws")) {
+    return false
+  }
+  match on_start(updated, wt.run.turn, wt.run.prompt, next_tried) {
+    Ok(_) => {
+      if owner.active.contains(wt.key) {
+        owner.active[wt.key].pending = wt.run.pending
+        owner.active[wt.key].thread_id = wt.run.thread_id
+        owner.active[wt.key].trigger_ts = wt.run.trigger_ts
+      }
+      true
+    }
+    Err(_) => false
+  }
+}
+
 fn settle_auth_recheck_waiters(
   w : World,
   s : Scope,
@@ -463,8 +514,24 @@ fn settle_auth_recheck_waiters(
     let wt = match pop_next_auth_recheck_waiter(owner, id, stale_only, cur_gen) { Some(v) => v; None => break }
     if owner.active.contains(wt.key) || owner.stopping.get(wt.key) == Some(wt.run.turn) { continue }
     if !should_retry {
-      finish_suspended_auth_turn_no_deliver(w, s, engine, db, owner, wt)
-      need_deliver = true
+      let resumed = if !stale_only {
+        settle_auth_recheck_failed_switch(
+          Some(w),
+          db,
+          owner,
+          wt,
+          owner.wall_ms(w),
+          fn(row : Map[String, base_codec::Json], turn : String, prompt : String, tried : Array[String]) -> Result[Unit, String] {
+            start_runner(w, s, engine, db, owner, row, wt.key, turn, prompt, false, tried)
+          },
+        )
+      } else {
+        false
+      }
+      if !resumed {
+        finish_suspended_auth_turn_no_deliver(w, s, engine, db, owner, wt)
+        need_deliver = true
+      }
       continue
     }
     let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(wt.key)]) {
