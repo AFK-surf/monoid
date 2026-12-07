@@ -1170,6 +1170,84 @@ fn sql_archived_ssv() -> String {
   "FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
 }
 
+/// Per-station archived search prefiltered in SQL by up to 3 longest LIKE-safe words (walking `chat_station_archive`
+/// in archive order with zero temp B-tree): `json_extract` runs only on candidate rows rather than every archived chat.
+fn sql_archived_search_ssv() -> String {
+  "SELECT id, thread, archived_at, session, title, " +
+  "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
+  "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
+  "json_type(json, '$.archived.alone') IS 'true', ord " +
+  "FROM chat WHERE station = ?1 AND archived = 1 AND archived_mark = 1 " +
+  "AND (?2 = '' OR title LIKE ?2 ESCAPE '\\' OR json LIKE ?2 ESCAPE '\\') " +
+  "AND (?3 = '' OR title LIKE ?3 ESCAPE '\\' OR json LIKE ?3 ESCAPE '\\') " +
+  "AND (?4 = '' OR title LIKE ?4 ESCAPE '\\' OR json LIKE ?4 ESCAPE '\\') " +
+  "ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?5"
+}
+
+fn is_like_safe_word_ssv(w : String) -> Bool {
+  let n = w.length()
+  if n == 0 { return false }
+  let mut i = 0
+  while i < n {
+    let b0 = w.code_unit_at(i)
+    if b0 < 0x80 {
+      if b0 < 0x20 || b0 == 0x22 || b0 == 0x5C { return false }
+      i += 1
+    } else if b0 >= 0xE0 && b0 <= 0xEF && i + 2 < n {
+      let b1 = w.code_unit_at(i + 1)
+      let b2 = w.code_unit_at(i + 2)
+      if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 { return false }
+      let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+      let caseless_cjk =
+        (cp >= 0x3000 && cp <= 0x9FFF) ||
+        (cp >= 0xAC00 && cp <= 0xD7AF) ||
+        (cp >= 0xF900 && cp <= 0xFAFF) ||
+        (cp >= 0xFF00 && cp <= 0xFF20) ||
+        (cp >= 0xFF5B && cp <= 0xFFEF)
+      if !caseless_cjk { return false }
+      i += 3
+    } else {
+      return false
+    }
+  }
+  true
+}
+
+fn like_escape_ssv(w : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_byte(37 as Byte) // '%'
+  for i in 0..<w.length() {
+    let c = w.code_unit_at(i)
+    if c == 37 || c == 95 { // '%' or '_'
+      sb.write_byte(92 as Byte) // '\'
+    }
+    sb.write_byte(c as Byte)
+  }
+  sb.write_byte(37 as Byte) // '%'
+  sb.to_string()
+}
+
+fn archive_like_patterns_ssv(words : Array[String]) -> (String, String, String) {
+  let safe : Array[String] = []
+  for w in words {
+    if is_like_safe_word_ssv(w) && !safe.contains(w) { safe.push(w) }
+  }
+  // Insertion sort by descending length (then lexicographical) to pick the 3 most selective words.
+  for i in 1..<safe.length() {
+    let cur = safe[i]
+    let mut j = i - 1
+    while j >= 0 && (safe[j].length() < cur.length() || (safe[j].length() == cur.length() && safe[j] > cur)) {
+      safe[j + 1] = safe[j]
+      j -= 1
+    }
+    safe[j + 1] = cur
+  }
+  let p1 = if safe.length() > 0 { like_escape_ssv(safe[0]) } else { "" }
+  let p2 = if safe.length() > 1 { like_escape_ssv(safe[1]) } else { "" }
+  let p3 = if safe.length() > 2 { like_escape_ssv(safe[2]) } else { "" }
+  (p1, p2, p3)
+}
+
 /// `archive.ts` `dayLabel`: the chat list's day headings, with the year before this one's.
 fn archive_day_label_ssv(at : Int64, now : Int64, offset : Int, lang : String) -> String {
   let label = format_day_label(at, now, offset, lang)
@@ -1192,6 +1270,7 @@ pub fn project_archive(
   briefs : Array[StationBrief],
   now_ms : Int64,
   counts : Map[String, Int] = Map::new(),
+  search_cache : Option[Map[String, (String, Array[Array[base_codec::Json]])]] = None,
   query : String = "",
   limit : Int = 50,
   offset_at : (Int64) -> Int = fn(_) { 0 },
@@ -1238,20 +1317,56 @@ pub fn project_archive(
     }
   }
   let items : Array[base_codec::Json] = []
+  let mut matched_total = 0
   if read.length() > 0 {
-    let cap = if words.length() > 0 || limit <= 0 { -1 } else { limit }
+    let searching = words.length() > 0
+    let cap = if searching || limit <= 0 { -1 } else { limit }
     // (each station's window, then merged: newest first, then the stations' order, place and id)
     let windows : Array[Array[Array[base_codec::Json]]] = []
-    for b in read {
-      match db.all(sql_archived_ssv(), params=[base_codec::json_str(b.address), base_codec::json_int(cap)]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rs) => windows.push(rs)
+    if searching {
+      let (p1, p2, p3) = archive_like_patterns_ssv(words)
+      let ckey = p1 + "\u{1}" + p2 + "\u{1}" + p3
+      let use_sql_filter = p1.length() > 0
+      for b in read {
+        let cached : Option[Array[Array[base_codec::Json]]] = match search_cache {
+          Some(sc) => match sc.get(b.address) {
+            Some((k, rs)) if k == ckey => Some(rs)
+            _ => None
+          }
+          None => None
+        }
+        match cached {
+          Some(rs) => windows.push(rs)
+          None => {
+            let res = if use_sql_filter {
+              db.all(sql_archived_search_ssv(), params=[base_codec::json_str(b.address), base_codec::json_str(p1), base_codec::json_str(p2), base_codec::json_str(p3), base_codec::json_int(cap)])
+            } else {
+              db.all(sql_archived_ssv(), params=[base_codec::json_str(b.address), base_codec::json_int(cap)])
+            }
+            match res {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(rs) => {
+                match search_cache {
+                  Some(sc) => sc.set(b.address, (ckey, rs))
+                  None => ()
+                }
+                windows.push(rs)
+              }
+            }
+          }
+        }
+      }
+    } else {
+      for b in read {
+        match db.all(sql_archived_ssv(), params=[base_codec::json_str(b.address), base_codec::json_int(cap)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rs) => windows.push(rs)
+        }
       }
     }
     let heads : Array[Int] = []
     for _ in windows { heads.push(0) }
-    let rows : Array[(Int, Array[base_codec::Json])] = []
-    while cap < 0 || rows.length() < cap {
+    while cap < 0 || items.length() < cap {
       let mut best = -1
       for w in 0..<windows.length() {
         if heads[w] >= windows[w].length() { continue }
@@ -1266,20 +1381,21 @@ pub fn project_archive(
         if ax > ay { best = w }
       }
       if best < 0 { break }
-      rows.push((best, windows[best][heads[best]]))
+      let row = windows[best][heads[best]]
       heads[best] = heads[best] + 1
-    }
-    for pair in rows {
-      let (w, row) = pair
-      let s = read[w]
+      let title = sql::col_opt_text(row, 4).unwrap_or("")
+      let last_text = sql::col_opt_text(row, 5).unwrap_or("")
+      if searching && !contains_all_words_ssv(title, words) && !contains_all_words_ssv(last_text, words) {
+        continue
+      }
+      matched_total += 1
+      if limit > 0 && items.length() >= limit {
+        continue
+      }
+      let s = read[best]
       let station = s.address
       let id = sql::col_text(row, 0)
       let at = sql::col_opt_int64(row, 2).unwrap_or(0L)
-      let title = sql::col_opt_text(row, 4).unwrap_or("")
-      let last_text = sql::col_opt_text(row, 5).unwrap_or("")
-      if words.length() > 0 && !contains_all_words_ssv(title, words) && !contains_all_words_ssv(last_text, words) {
-        continue
-      }
       let af : Array[(String, base_codec::Json)] = [
         ("station", base_codec::json_str(station)),
         ("id", base_codec::json_str(id)),
@@ -1300,8 +1416,8 @@ pub fn project_archive(
       items.push(base_codec::json_obj(af))
     }
   }
-  let total = if words.length() == 0 { available } else { items.length() }
-  let shown_n = if limit > 0 && limit < items.length() { limit } else { items.length() }
+  let total = if words.length() == 0 { available } else { matched_total }
+  let shown_n = items.length()
   let offset = offset_at(now_ms)
   let day_labels : Array[String] = []
   let day_items : Array[Array[base_codec::Json]] = []

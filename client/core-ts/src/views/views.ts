@@ -3161,6 +3161,19 @@ export class Views implements Owner {
     return this.value({ topic: kind === "chats" ? "chatRows" : "archivedRows", station });
   }
 
+  /// Only the two fields `archive` reads from a station's `link` (`archiveReading` when searching, and `archiveFailed`),
+  /// narrowed via `store.select` so unrelated `link` transitions (`catching`, `way`, pings) never recompute `archive`.
+  archiveLink(station: string, wantReading: boolean): { reading: boolean; failed: string | null } {
+    const raw = this.#core.store.select({ topic: "link", station }, (v) => {
+      const state = v !== undefined && "ok" in v ? v.ok : null;
+      const reading = wantReading && get(state, "archiveReading") === true ? "1" : "0";
+      const failed = get(state, "archiveFailed");
+      return typeof failed === "string" ? `${reading}\u0001${failed}` : reading;
+    });
+    const sep = raw.indexOf("\u0001");
+    return sep < 0 ? { reading: raw === "1", failed: null } : { reading: raw[0] === "1", failed: raw.slice(sep + 1) };
+  }
+
   /// Has what is being computed made again in `ms` (clock.ts `reached`).
   #againIn(ms: number): void {
     if (Number.isFinite(ms)) this.#moments.reached(untracked(() => this.#core.host.nowMs()) + Math.ceil(ms));
