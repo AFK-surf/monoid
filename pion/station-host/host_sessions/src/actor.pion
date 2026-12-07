@@ -380,7 +380,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         (Some(m), Some(p)) => spawn(s, fn() -> Unit {
           m.fence(w, s, data, p, box)
           if fenced_first && box.send(Request::ConnectsFenced) { wake() }
-          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault); None => () }
+          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, moves=Some(m)); None => () }
         })
         (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault) }); None => () }
         _ => ()

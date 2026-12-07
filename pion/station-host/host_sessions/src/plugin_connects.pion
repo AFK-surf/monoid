@@ -2,7 +2,10 @@
 // (whose kinds are Slack's, Feishu's, Comma's and a group's alone): each plugin with a connect granted and runnable
 // here, of a workspace this is a full station of, whose claim in the connect directory this station holds
 // (`plugin_connect_claim`, origin `plugin`), runs on a driver thread of its own; one whose claim another station holds
-// yields to it. Which run is settled on this thread as the registry, a plugin's local state or the directory changes
+// yields to it. One no station claimed yet is claimed by one station alone, never two dialing out at once
+// (`settle_plugin_claim`): the workspace's other full stations asked first which of them could run it, only their
+// leader claims it, and it starts only once its claim went to every one of them that answers and is still this one's.
+// Which run is settled on this thread as the registry, a plugin's local state or the directory changes
 // (`connects_wait`), never on a timer. A connect's secret is a `credentials` provider's of the workspace, else the vault
 // item its owner opened to the workspace (host_plugins `connect_secret`). Signal providers (host_plugins providers.pion) run beside
 // them, on every full station: no claim is made for one.
@@ -13,6 +16,7 @@
 // (`plugin_connect_post`, on `connect_pool`). As the station stops or hands over, every connect is drained first
 // (`drain_plugin_connects`, within `STOP_BUDGET_MS`): no frame taken after, the plugin's STOP run, its sockets closed.
 
+import "base_codec"
 import "host_connects"
 import "host_mesh"
 import "host_plugins"
@@ -61,7 +65,7 @@ pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage) -> host_connects
 }
 
 /// Runs the connects on this thread until the station stops (`drain_plugin_connects`).
-fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginTools, plane : host_mesh::PlaneInbox, inbound : Channel[host_connects::ConnectInboundEvent], box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor] = None) -> Unit {
+fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginTools, plane : host_mesh::PlaneInbox, inbound : Channel[host_connects::ConnectInboundEvent], box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor] = None, moves : Option[MoveHandle] = None) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     // (which plugins may claim whom reckoned for every workspace before any chat is judged by it: one a member began
     // through a claim that holds goes on over a restart, one whose claim went meanwhile does not)
@@ -74,9 +78,11 @@ fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginT
         if !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) && box.send(Request::PluginClaimsChanged) { wake() }
       }
     })
+    // (the connects left to another station's first claim, each until when: this thread's alone)
+    let deferred : Map[String, Int64] = Map::new()
     while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
       let _ = PLUGIN_CONNECTS_SETTLING.lock()
-      settle_plugin_connects(w, s, data, tools, plane, inbound, vault)
+      settle_plugin_connects(w, s, data, tools, plane, inbound, vault, moves, box, deferred)
       PLUGIN_CONNECTS_SETTLING.unlock()
       tell_plugin_cards(data, field(remote_connects_here(data), "station"), tell_of(plane))
       host_plugins::connects_wait()
@@ -84,14 +90,15 @@ fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginT
   })
 }
 
-// Which connects run here, brought in line: a claim made where none was (told the workspace's stations), each one held
-// here started, each running that is no longer runnable or held here drained.
-fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, plane : host_mesh::PlaneInbox, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor]) -> Unit {
+// Which connects run here, brought in line: a claim made where none was (`settle_plugin_claim`, told the workspace's
+// stations), each one held here started, each running that is no longer runnable or held here drained.
+fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, plane : host_mesh::PlaneInbox, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], moves : Option[MoveHandle], box : host_runtime::Mailbox[Request], deferred : Map[String, Int64]) -> Unit {
   let (here, _) = here_of(plane)
   let held = PLUGIN_CONNECTS_PAUSED.lock()
   let paused = held.keys()
   PLUGIN_CONNECTS_PAUSED.unlock()
   let want : Map[String, (String, String)] = Map::new()
+  let looked : Array[String] = []
   if here != "" {
     for p in host_plugins::full_workspaces(w, data) {
       let (ws, policy) = p
@@ -102,19 +109,27 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
           continue
         }
         if paused.contains(plugin_connect_key(ws, id, "")) { continue }
-        match host_upkeep::plugin_connect_claim(w, data, here, ws, id) {
-          Ok((held, made)) => {
+        looked.push(plugin_connect_key(ws, id, ""))
+        match settle_plugin_claim(data, here, ws, id, plane_claim_ways(w, s, data, plane, moves, box, here, ws, id), clock_now_ms(w), deferred) {
+          Ok(PluginClaimed::Held(made)) => {
             match made {
               Some(c) => tell_claims(plane, here, [c])
               None => ()
             }
-            if held {
-              want.set(plugin_connect_key(ws, id, sha), (ws, id))
-            }
+            want.set(plugin_connect_key(ws, id, sha), (ws, id))
           }
+          Ok(PluginClaimed::Elsewhere) => ()
+          // (looked at again once its time is past, if nothing else told this thread to before)
+          Ok(PluginClaimed::Deferred(until, fresh)) => if fresh { spawn(s, fn() -> Unit { plugin_claim_due(w, until) }) }
           Err(e) => io_eprintln(w, "plugins: the connect of " + id + " not claimed: " + e)
         }
       }
+    }
+  }
+  // (one no longer looked at here is left to nobody)
+  for k in deferred.keys() {
+    if !looked.contains(k) {
+      let _ = deferred.remove(k)
     }
   }
   let running = PLUGIN_CONNECTS.lock()
@@ -274,6 +289,7 @@ fn resume_plugin_connect(ws : String, id : String) -> Unit {
 /// again: each told to stop at once, its STOP run and its sockets closed; one not done by then is ended.
 pub fn drain_plugin_connects(w : World) -> Unit {
   host_runtime::cancel(PLUGIN_CONNECTS_STOP)
+  PLUGIN_CLAIM_DUE_STOP.close()
   let running = PLUGIN_CONNECTS.lock()
   let all : Array[PluginConnectRun] = []
   for k in running.keys() {
@@ -317,5 +333,153 @@ fn plugin_connect_post(ws : String, connect_id : String, channel : String, text 
         _ => Err("the plugin " + id + "'s connect did not answer in time")
       }
     }
+  }
+}
+
+// A connect plugin's first claim: what a station asks the workspace's other full stations before it claims a connect
+// no station claimed yet, and again before it starts one it just claimed (on the mesh, each bounded; tests answer in
+// memory).
+struct PluginClaimWays {
+  // `connect.holds` of the connect asked of each other full station at once: the answers that came in time
+  probe : () -> Array[(String, base_codec::Json)]
+  // the directory exchanged both ways with each other full station, each exchange begun after this was asked: the
+  // stations it went through with
+  exchange : () -> Array[String]
+}
+
+enum PluginClaimed {
+  // held here: started (the claim made here just now, to be told the workspace's stations)
+  Held(Option[base_codec::Json])
+  // another station holds it, or its claim is on its way here
+  Elsewhere
+  // left to the leader, which has not claimed it yet: looked at again by `until` at the latest (`fresh`: just left)
+  Deferred(Int64, Bool)
+}
+
+// How long a connect is left to the leader of the stations that could run it before this station claims it all the
+// same: the leader claims it as it first looks, within its own ask and fence (`PROBE_MS` and twice `FENCE_MS`), and
+// one that has not by then (it stopped, or can no longer run it) never holds the connect back for good.
+let PLUGIN_CLAIM_DEFER_MS : Int64 = 15000L
+
+// Closed as the connects are drained: every wait for a deferred connect's time ends at once.
+let PLUGIN_CLAIM_DUE_STOP : Channel[Bool] = Channel::new(1)
+
+// Wakes the connects' thread once `until` is past, unless the station stops first (a deadline, never a poll: one a
+// connect left to another station).
+fn plugin_claim_due(w : World, until : Int64) -> Unit {
+  let left = until - clock_now_ms(w)
+  match PLUGIN_CLAIM_DUE_STOP.recv_timeout(if left > 0L { left } else { 0L }) {
+    Ok(None) => ()
+    _ => host_plugins::connects_changed()
+  }
+}
+
+/// Whether this station runs plugin `id`'s connect of `ws` now. A claim in the directory decides it as it says. With
+/// none, the other full stations are asked whether they hold it or could run it: one that holds it is had the
+/// directory of first, and only the leader of those that could run it (this one among them) claims it
+/// (`host_upkeep::plugin_connect_claim`); the others leave it to that one until `PLUGIN_CLAIM_DEFER_MS` passed with no
+/// claim heard, then claim it as if alone. A claim made here is exchanged with every other full station before it is
+/// started, and started only if still this station's: two that both claimed (each seeing only itself) start it once
+/// between them, whichever exchanges first. One no other station answers is started as its own (cut off, both may run
+/// it until they exchange, and the one whose claim loses lets go then).
+fn settle_plugin_claim(data : String, here : String, ws : String, id : String, ways : PluginClaimWays, now : Int64, deferred : Map[String, Int64]) -> Result[PluginClaimed, String] {
+  let key = plugin_connect_key(ws, id, "")
+  let as_said = fn() -> PluginClaimed {
+    let _ = deferred.remove(key)
+    if host_upkeep::plugin_connect_holder(data, ws, id) == here { PluginClaimed::Held(None) } else { PluginClaimed::Elsewhere }
+  }
+  if host_upkeep::plugin_connect_known(data, ws, id) { return Ok(as_said()) }
+  // (left to the leader and not past its time: nobody asked again until a claim comes or the time is past)
+  let alone = match deferred.get(key) {
+    Some(until) if now < until => return Ok(PluginClaimed::Deferred(until, false))
+    Some(_) => true
+    None => false
+  }
+  let online : Array[String] = [here]
+  if !alone {
+    let mut holder_seen = false
+    for x in (ways.probe)() {
+      let (p, a) = x
+      if prop(a, "holds") is Bool(true) { holder_seen = true }
+      if prop(a, "runs") is Bool(true) && !online.contains(p) { online.push(p) }
+    }
+    // (one holds it whose claim this station has not heard yet: had from it, never claimed beside it)
+    if holder_seen {
+      let _ = (ways.exchange)()
+      return Ok(if host_upkeep::plugin_connect_known(data, ws, id) { as_said() } else { PluginClaimed::Elsewhere })
+    }
+  }
+  let (held, made) = host_upkeep::plugin_connect_claim(data, here, ws, id, online_full=online)?
+  match made {
+    Some(c) => {
+      let _ = deferred.remove(key)
+      let _ = (ways.exchange)()
+      Ok(if host_upkeep::plugin_connect_holder(data, ws, id) == here { PluginClaimed::Held(Some(c)) } else { PluginClaimed::Elsewhere })
+    }
+    None if held || host_upkeep::plugin_connect_known(data, ws, id) => Ok(as_said())
+    None => {
+      let until = now + PLUGIN_CLAIM_DEFER_MS
+      deferred.set(key, until)
+      Ok(PluginClaimed::Deferred(until, true))
+    }
+  }
+}
+
+// What a first claim of plugin `id`'s connect of `ws` asks on the mesh: of each other full station of `ws` at once,
+// `connect.holds` within `PROBE_MS`, and the directory exchanged both ways within `FENCE_MS` twice at most (one
+// exchange already under way with it carries the directory as it was before the claim, so a second one follows it).
+// What crosses threads is text.
+fn plane_claim_ways(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, moves : Option[MoveHandle], box : host_runtime::Mailbox[Request], here : String, ws : String, id : String) -> PluginClaimWays {
+  let peers = fn() -> Array[String] {
+    let out : Array[String] = []
+    for p in full_stations_in(plane, ws) { if p != here && !out.contains(p) { out.push(p) } }
+    out
+  }
+  PluginClaimWays::{
+    probe: fn() {
+      let asked = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("connect.holds")), ("workspace", base_codec::json_str(ws)), ("connect", plugin_known(id))]))
+      let ps = peers()
+      let answers : Channel[(String, String)] = Channel::new(ps.length() + 1)
+      for p in ps {
+        spawn(s, fn() -> Unit {
+          let request = match base_codec::json_parse(asked) { Ok(j) => j; Err(_) => base_codec::json_null() }
+          let text = match ask_within(plane, ws, p, request, PROBE_MS) { Some(a) => base_codec::json_stringify(a); None => "" }
+          let _ = answers.send((p, text))
+        })
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      let until = clock_now_ms(w) + PROBE_MS + 500L
+      for _ in ps {
+        let left = until - clock_now_ms(w)
+        match answers.recv_timeout(if left > 0L { left } else { 0L }) {
+          Ok(Some((p, text))) => match base_codec::json_parse(text) { Ok(a) if text != "" => out.push((p, a)); _ => () }
+          _ => break
+        }
+      }
+      out
+    },
+    exchange: fn() {
+      let m = match moves { Some(m) => m; None => return [] }
+      m.dir_changed()
+      let ps = peers()
+      let done : Channel[(String, Bool)] = Channel::new(ps.length() + 1)
+      for p in ps {
+        spawn(s, fn() -> Unit {
+          let whole = m.exchange_directory(w, data, plane, box, p, FENCE_MS) && m.exchange_directory(w, data, plane, box, p, FENCE_MS)
+          let _ = done.send((p, whole))
+        })
+      }
+      let out : Array[String] = []
+      let until = clock_now_ms(w) + 2L * FENCE_MS + 500L
+      for _ in ps {
+        let left = until - clock_now_ms(w)
+        match done.recv_timeout(if left > 0L { left } else { 0L }) {
+          Ok(Some((p, true))) => out.push(p)
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+      out
+    },
   }
 }

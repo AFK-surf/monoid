@@ -25,7 +25,10 @@
   alone: every other runtime is refused, never started with a shell. Connect plugins run
   from `plugin_connects.pion` once the connect directory was fenced, never config.json's `connects`, held by the
   station whose claim the directory keeps; one let go is drained before another starts, and all before a hand-over's
-  turns are settled.
+  turns are settled. One no station claimed yet is claimed only by the leader of the full stations that answered they
+  could run it (`plugin_connect_leader`), and started only once that claim went through an exchange begun after it with
+  every one that answers and is still this station's: never two dialing out while they see each other. One left to a
+  leader that does not claim it is claimed after `PLUGIN_CLAIM_DEFER_MS`, a deadline once, never a look on a timer.
 - The one external user who is a member is one a member claimed as themselves through a plugin granted to
   (`identityMode: "claimed"`, station_store `plugin_identity.pion`): judged anew at every message and every thing given a
   session, by the one `external_plugin_session` the vault asks too, and external whenever any of it is missing. Only a
