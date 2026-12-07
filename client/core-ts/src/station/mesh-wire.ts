@@ -21,7 +21,7 @@ import { route } from "../route.ts";
 import { utf8 } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import type { StationAddr } from "./addr.ts";
-import { BATCH_LINES, BULK, BULK_LANE, EVENT_STREAM, HUB_FALLBACK_CODE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, WAKE, wireHeaders } from "./requests.ts";
+import { BATCH_LINES, BULK, BULK_LANE, EVENT_STREAM, HUB_FALLBACK_CODE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, wireHeaders, wireOnly } from "./requests.ts";
 import { HubStationWire } from "./hub-wire.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 import { RECHECKING } from "./words.ts";
@@ -212,9 +212,7 @@ export class MeshWire implements StationWire {
       // (why the Hub handed it here, said on the dial's span: `stillfail.hub_fallback_code`)
       const fallback = head.headers.find(([k]) => k.toLowerCase() === HUB_FALLBACK_CODE)?.[1];
       const said = fallback !== undefined ? { hub_fallback_code: fallback } : undefined;
-      const sent: RequestHead = noHedge || bulk || laneHeader !== undefined || fallback !== undefined || head.headers.some(([key]) => key.toLowerCase() === WAKE)
-        ? { ...head, headers: wireHeaders(head.headers) }
-        : head;
+      const sent: RequestHead = wireOnly(head.headers) ? { ...head, headers: wireHeaders(head.headers) } : head;
       const pickLink = (attempt = 0) =>
         bulk && lane !== null && typeof mesh.bulkLinkAt === "function"
           ? mesh.bulkLinkAt(key, lane + attempt, credentials, theirs, off, asker, said)

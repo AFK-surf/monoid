@@ -368,6 +368,7 @@ fn ClientCore::bind_person(self : ClientCore, ws : String) -> Unit {
   let done = [false]
   for i in 0..<st_ids.length() {
     let sid = st_ids[i]
+    // (work no one waits on: only on a P2P link already up, `lock.ts` `bindPerson`)
     self.lock_station_ask_k(ws, sid, "GET", "/lock?after=999999999", Bytes::new(0), fn(said : StationSaid) -> Unit {
       if done[0] {
         return
@@ -409,7 +410,7 @@ fn ClientCore::bind_person(self : ClientCore, ws : String) -> Unit {
         }
         do_append()
       }
-    })
+    }, dial=false)
   }
 }
 

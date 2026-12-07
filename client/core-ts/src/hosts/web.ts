@@ -576,7 +576,11 @@ export type WebCore = { connect(): number; disconnect(client: number): void; rec
 export function startWeb(emit: (client: ClientId, message: unknown) => void, testChannel: boolean, loadIroh: () => Promise<IrohModule>, onFatal: (reason: string, error: unknown) => void, loadSqlite: () => Promise<WasmSqlite>, onReport?: (error: Error) => void, build = "", builtAt = 0): Promise<WebCore> {
   service.name = "stillfail-web";
   service.os = "browser";
-  if (build !== "") setOwnBuild(build);
+  if (build !== "") {
+    setOwnBuild(build);
+    // (its traces' `service.version` from the first: the browser's app says no `client.device`)
+    service.version = build;
+  }
   if (builtAt > 0) setOwnBuiltAt(builtAt);
   const host = new WebHost(emit, testChannel, loadSqlite, onReport);
   return Core.create(host, { iroh: webIroh(loadIroh) }).then((core) => {
