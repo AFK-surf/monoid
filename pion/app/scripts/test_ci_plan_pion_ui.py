@@ -259,6 +259,20 @@ class PlanPionUiTest(unittest.TestCase):
         res_test = plan_paths(["pion/app/scripts/test_check_android_java.py"])
         self.assertEqual(res_test, {k: (k == "ui_check") for k in ALL_KEYS})
 
+    def test_git_pruner_and_motion_weights_scoping(self) -> None:
+        for p in (
+            "pion/app/scripts/prune_pion_git_cache.py",
+            "pion/app/scripts/test_prune_pion_git_cache.py",
+        ):
+            self.assertEqual(plan_paths([p]), {k: (k == "ui_check") for k in ALL_KEYS}, msg=p)
+
+        for p in (
+            "pion/app/scripts/ui-motion-weights.json",
+            "pion/app/scripts/pages-motion-weights.json",
+            "pion/app/scripts/replay-motion-weights.json",
+        ):
+            self.assertEqual(plan_paths([p]), {k: (k in ("ui_check", "ui_suites")) for k in ALL_KEYS}, msg=p)
+
     def test_win_warm_and_ps1(self) -> None:
         res_ps1 = plan_paths(["bin/stillfail.ps1"])
         self.assertEqual(res_ps1, {k: (k == "ui_check") for k in ALL_KEYS})
