@@ -2,8 +2,8 @@ import "collections"
 import "utf16"
 
 // find_words against the search it replaced (each match's rest of the text copied and searched again), on texts and
-// words made of ASCII, three-byte CJK, four-byte emoji (two code units each), upper case and line breaks: the same
-// (from, to) pairs, in UTF-16 code units, for every one.
+// words made of ASCII, three-byte CJK, four-byte emoji (two code units each), upper case, line breaks, U+FFFD and bytes
+// out of whole characters (in the text): the same (from, to) pairs, in UTF-16 code units, for every one.
 
 ///|
 fn found_words_before(text : String, words : Array[String]) -> Array[(Int, Int)] {
@@ -34,7 +34,13 @@ fn found_words_before(text : String, words : Array[String]) -> Array[(Int, Int)]
 
 ///|
 fn found_pieces() -> Array[String] {
-  ["a", "b", "A", "B", "aa", "的", "中", "é", "😀", "👩‍💻", "\n", " ", "the", "The"]
+  ["a", "b", "A", "B", "aa", "的", "中", "é", "😀", "👩‍💻", "\n", " ", "the", "The", "�"]
+}
+
+///|
+/// Bytes out of a whole UTF-8 character: a four-byte one's first, a two-byte one's last, a three-byte one's first two.
+fn found_broken() -> Array[String] {
+  ["😀".slice(0, 1), "é".slice(1, 2), "的".slice(0, 2)]
 }
 
 ///|
@@ -45,8 +51,13 @@ fn found_next(seed : Array[Int], n : Int) -> Int {
 }
 
 ///|
-fn found_made(seed : Array[Int], pieces : Int) -> String {
+fn found_made(seed : Array[Int], pieces : Int, broken? : Bool) -> String {
   let all = found_pieces()
+  if broken == Some(true) {
+    for b in found_broken() {
+      all.push(b)
+    }
+  }
   let sb = StringBuilder()
   for _ in 0..<pieces {
     sb.write_string(all[found_next(seed, all.length())])
@@ -79,11 +90,22 @@ test "find_words finds what the copying search found, every match in UTF-16 unit
   if find_words("😀The的 the", ["the"]) != [(2, 5), (7, 10)] {
     panic("find_words: offsets after a pair")
   }
+  // (a word or text with bytes out of a whole character: as the copying search had them)
+  if find_words("é", ["é".slice(1, 2)]) != [(0, 1)] {
+    panic("find_words: a word of a character's last byte")
+  }
+  // (a word whole UTF-8 in a text that is not: found by its bytes as the copying search found it; a word that is not
+  // whole is looked for by that search itself, which can stop on one)
+  for b in found_broken() {
+    found_same("a" + b + "the" + b + "😀" + b, ["the", "😀", "a", "�"])
+    found_same(b + b + "x" + b, ["x", "x" + b])
+  }
   let seed = [7]
   // short (under 64 bytes), mid (the index cache's sizes) and long (past 4 KiB) texts
-  for round in 0..<600 {
+  for round in 0..<800 {
     let pieces = if round % 50 == 0 { 1500 } else if round % 3 == 0 { 120 } else { found_next(seed, 30) }
-    let text = found_made(seed, pieces)
+    // (a quarter of them with bytes out of whole characters in the text)
+    let text = found_made(seed, pieces, broken=round % 4 == 3)
     let words : Array[String] = []
     for _ in 0..<(1 + found_next(seed, 3)) {
       words.push(found_made(seed, 1 + found_next(seed, 3)))

@@ -108,7 +108,10 @@ fn md_find(text : String, probe : String, from : Int, to : Int) -> Option[Int] {
   guard n > 0 else { return Option::None }
   let lo = md_max(0, from)
   let hi = md_min(to, utf16::len(text))
-  guard lo + n <= hi else { return Option::None }
+  guard lo <= hi && n <= hi - lo else { return Option::None }
+  // (a probe with U+FFFD in it, or bytes out of a whole character read as one, can be where the text has bytes read
+  // as one: compared code unit by code unit)
+  guard md_plain_utf8(probe) else { return md_find_units(text, probe, lo, hi) }
   // (`lo` between the two halves of a pair: nothing starts there, so from the character after it)
   let mut b = utf16::to_utf8_off(text, lo)
   let mut u = lo
@@ -134,6 +137,42 @@ fn md_find(text : String, probe : String, from : Int, to : Int) -> Option[Int] {
     }
   }
   Option::None
+}
+
+///|
+/// Where `probe` (`n` code units) is in `text` from `lo` up to `hi`, code unit by code unit.
+fn md_find_units(text : String, probe : String, lo : Int, hi : Int) -> Option[Int] {
+  let n = utf16::len(probe)
+  let mut i = lo
+  while i <= hi - n {
+    let mut j = 0
+    while j < n && utf16::code_unit_at(text, i + j) == utf16::code_unit_at(probe, j) {
+      j += 1
+    }
+    if j == n {
+      return Some(i)
+    }
+    i += 1
+  }
+  Option::None
+}
+
+///|
+/// Whether `s` is whole UTF-8 characters with no U+FFFD among them.
+fn md_plain_utf8(s : String) -> Bool {
+  let mut i = 0
+  while i < s.length() {
+    if s.code_unit_at(i) < 0x80 {
+      i += 1
+    } else {
+      let (c, next) = utf16::cursor_step(s, i)
+      if next - i == 1 || c.to_int() == 0xFFFD {
+        return false
+      }
+      i = next
+    }
+  }
+  true
 }
 
 ///|
