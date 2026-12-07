@@ -1166,7 +1166,11 @@ fn Mesh::apply_ways(self : Mesh, place : Place, theirs : Option[Array[String]], 
         match self.current(place.peer, link_scope=place.link_scope) {
           Some(now) =>
           if now.uid == c.uid {
-            let _ = self.dial(place, c.credentials, false, asker="again")
+            // (on demand with nothing on it, none left to go on: let go of into standby, dialled again by the next
+            // to ask; `idle_on_demand`)
+            if !(self.idle_on_demand(place) && self.release(place.peer, link_scope=place.link_scope)) {
+              let _ = self.dial(place, c.credentials, false, asker="again")
+            }
           }
           None => ()
         }

@@ -509,6 +509,7 @@ pub fn Mesh::link_k(
   off : Option[Array[String]] = None,
   asker : String = "",
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
+  said : Array[(String, String)] = [],
 ) -> Unit {
   let place = Place::{ link_scope: link_scope, peer: peer }
   if theirs.is_some() || off.is_some() {
@@ -534,7 +535,7 @@ pub fn Mesh::link_k(
               if !unanswered || self.sh.rt.now() - asked >= connect_timeout_ms.to_int64() {
                 k(effect::Exit::Failed(e))
               } else {
-                self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent)
+                self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
               }
             }
           }
@@ -594,12 +595,12 @@ pub fn Mesh::link_k(
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         effect::Exit::Succeeded(_) =>
-        self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent)
+        self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
       }
     })
     return
   }
-  self.dial(place, credentials, fresh, asker=asker, traceparent=traceparent).done.wait_k(k)
+  self.dial(place, credentials, fresh, asker=asker, traceparent=traceparent, said=said).done.wait_k(k)
 }
 
 fn Mesh::hold_k(self : Mesh, place : Option[Place], k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -640,6 +641,7 @@ fn Mesh::dial(
   fresh : Bool,
   asker : String = "",
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
+  said : Array[(String, String)] = [],
 ) -> Opening {
   let pk = place.map_key()
   let rebound = self.rebound_for.contains(pk)
@@ -660,6 +662,10 @@ fn Mesh::dial(
   let own = sp.own_fn
   if asker != "" {
     own("asker", SpanValue::Str(asker))
+  }
+  // (what else its asker says of why it is dialled, a fallback's reason: `mesh.ts` `link`'s `said`)
+  for pair in said {
+    own(pair.0, SpanValue::Str(pair.1))
   }
   if rebound {
     own("rebound", SpanValue::Flag(true))
@@ -1081,10 +1087,15 @@ fn Mesh::steer_k(self : Mesh, place : Place, opening : Opening, link : Link, k :
                   }
                   None => ()
                 }
-                link.close()
                 if link.pin.is_none() && self.main_on(place) {
                   self.ways_at(place).lost_main = true
                 }
+                // (on demand with nothing on it: let go of into standby, dialled again by the next to ask)
+                if self.idle_on_demand(place) && self.release(place.peer, link_scope=place.link_scope) {
+                  k(effect::Exit::Succeeded(()))
+                  return
+                }
+                link.close()
                 let _ = self.dial(place, link.credentials, false, asker="again")
                 k(effect::Exit::Succeeded(()))
                 return

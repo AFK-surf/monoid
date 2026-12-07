@@ -23,7 +23,7 @@ import { claimBy, lockClaim } from "../src/lock.ts";
 import { TRACES } from "../src/route.ts";
 import { keptFirst } from "../src/station/calls.ts";
 import { ALPN, BULK_CRAWL_MS, BULK_STALL_MS, LockUnconfirmed, MeshWire, STATION_MESH, meshEnv, presented, refusedForLock } from "../src/station/mesh-wire.ts";
-import { BATCH_LINES, BULK, BULK_LANE, NDJSON, NO_HEDGE, READS, WAKE } from "../src/station/requests.ts";
+import { BATCH_LINES, BULK, BULK_LANE, HUB_FALLBACK_CODE, NDJSON, NO_HEDGE, READS, WAKE } from "../src/station/requests.ts";
 import { Runner } from "../src/runtime.ts";
 import { StationAddr } from "../src/station/addr.ts";
 import { readAll, type RequestHead } from "../src/station/wire.ts";
@@ -546,6 +546,32 @@ sim("a_dial_tells_the_station_its_trace", async (s) => {
   // And where its time went.
   for (const k of ["stillfail.onto_ms", "stillfail.dialled_ms", "stillfail.credential_ms", "stillfail.paths"]) assert.ok(said.has(k), k);
   assert.equal(said.get("stillfail.asker"), "GET /admin/api/threads/:id/messages");
+  await close(s, st, mesh);
+});
+
+/// A request the Hub handed to the P2P link says why (hub-wire.ts, `HUB_FALLBACK_CODE`, the wire's alone): its dial's
+/// span owns it as `stillfail.hub_fallback_code`, and the station is never sent it.
+sim("a_dial_for_a_request_the_hub_fell_back_on_says_why", async (s) => {
+  const st = await s.station();
+  const e = env(s);
+  const said = new Map<string, unknown>();
+  e.tracer.setExport((body) =>
+    Effect.sync(() => {
+      for (const r of JSON.parse(Buffer.from(body).toString()).resourceSpans)
+        for (const sc of r.scopeSpans)
+          for (const sp of sc.spans)
+            if (sp.name === "mesh.connect") for (const a of sp.attributes as { key: string; value: Record<string, unknown> }[]) said.set(a.key, Object.values(a.value)[0]);
+    }),
+  );
+  const mesh = await s.run(Mesh.make(e, []));
+  mesh.addAddr(st.addr());
+  const get: RequestHead = { method: "GET", path: "/admin/api/overview", headers: [[HUB_FALLBACK_CODE, "hub_down"]] };
+  await s.run(Effect.scoped(Effect.flatMap(wireOf(s, mesh).request(new StationAddr("w", st.id()), get, new Uint8Array()), (r) => readAll(r.body))));
+  await s.until(() => (e.tracer.flush(), said.size > 0));
+  assert.equal(said.get("stillfail.hub_fallback_code"), "hub_down");
+  assert.equal(said.get("stillfail.asker"), "GET /admin/api/overview");
+  assert.equal(st.served.length, 1);
+  assert.ok(st.served.every((r: J) => !JSON.stringify(r).includes(HUB_FALLBACK_CODE)), "never sent to the station");
   await close(s, st, mesh);
 });
 
@@ -1461,6 +1487,79 @@ for (const relays of [1, 2]) sim(`a_link_whose_station_stops_answering_on_it_is_
   assert.equal((await request(s, next, head("/admin/api/overview"))).status, 200);
   await close(s, station, mesh);
 });
+
+/// A station reached another way meanwhile (on demand: the Hub carries it), nothing holding it and no stream open on it:
+/// its link lost (its pings unanswered, the way it went turned off) is let go of into standby, never dialled again for
+/// no one (`again`); the next to ask dials it. Held, or off demand, it is dialled again at once as before.
+for (const mode of ["idle on demand", "held on demand", "off demand"] as const) {
+  sim(`a_lost_link_${mode.replaceAll(" ", "_")}_${mode === "idle on demand" ? "stands_by_undialled" : "is_dialled_again"}`, async (s) => {
+    const a = s.relay("https://a.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+    const station = await s.stationOn(a, []);
+    const mesh = await s.run(Mesh.make({ ...env(s), onDemandIdleFgMs: 60 * 60_000 }, [a]));
+    const id = station.id();
+    const scope = s.runner.child();
+    try {
+      if (mode !== "off demand") mesh.setOnDemand(id, true);
+      if (mode === "held on demand") s.runner.fork(Effect.scoped(Effect.andThen(mesh.hold(id, "detail-view"), Effect.never)), scope);
+      const old = await s.run(mesh.link(id, grants("ok", { n: 0 })));
+      await s.run(readAll((await request(s, old, head("/admin/api/overview"))).body));
+      await s.time.pass(2 * TICK_MS);
+      if (mode !== "held on demand") assert.equal(mesh.busy(id), false, "nothing on it");
+      const tries = s.net.tries.length;
+      station.deadBelow = Number.MAX_SAFE_INTEGER;
+      await s.time.pass(6 * TICK_MS);
+      if (mode === "idle on demand") {
+        assert.equal(s.net.tries.length, tries, "nothing dialled for no one");
+        assert.equal(mesh.isStandby(id), true, "let go of into standby");
+        assert.equal(old.usable(), false);
+        // The next to ask dials it.
+        station.deadBelow = 0;
+        const next = await s.run(mesh.link(id, grants("ok", { n: 0 })));
+        assert.notEqual(next, old);
+        assert.equal((await request(s, next, head("/admin/api/overview"))).status, 200);
+      } else {
+        assert.ok(s.net.tries.length > tries, "dialled again at once");
+        assert.equal(mesh.isStandby(id), false);
+      }
+    } finally {
+      s.runner.close(scope);
+      await close(s, station, mesh);
+    }
+  });
+
+  sim(`the_way_turned_off_under_a_link_${mode.replaceAll(" ", "_")}_${mode === "idle on demand" ? "stands_it_by_undialled" : "dials_it_again"}`, async (s) => {
+    const ours = s.relay("https://a.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+    const own = s.relay("https://own.relay.test/", { device: { ms: 30 }, station: { ms: 30 } });
+    const station = await s.stationOn(ours, [own]);
+    const mesh = await s.run(Mesh.make({ ...env(s), onDemandIdleFgMs: 60 * 60_000 }, [ours]));
+    const id = `w/${station.id()}`;
+    const scope = s.runner.child();
+    try {
+      if (mode !== "off demand") mesh.setOnDemand(id, true);
+      if (mode === "held on demand") s.runner.fork(Effect.scoped(Effect.andThen(mesh.hold(id, "detail-view"), Effect.never)), scope);
+      const first = await s.run(mesh.link(id, grants("ok", { n: 0 }), [], []));
+      assert.ok(sameRelay(first.via(), ours), `${first.via()}`);
+      await s.time.pass(TICK_MS);
+      const tries = s.net.tries.length;
+      mesh.setWays(id, [own], ["ours"]);
+      assert.equal(first.usable(), false, "the way turned off is closed");
+      if (mode === "idle on demand") {
+        await s.time.pass(CONNECT_TIMEOUT_MS);
+        assert.equal(s.net.tries.length, tries, "nothing dialled for no one");
+        assert.equal(mesh.isStandby(id), true, "let go of into standby");
+        const next = await s.run(mesh.link(id, grants("ok", { n: 0 }), [own], ["ours"]));
+        assert.ok(sameRelay(next.pinned, own) || next.pinned === fencedOf([own]), `${next.pinned}`);
+        assert.equal((await request(s, next, head("/admin/api/overview"))).status, 200);
+      } else {
+        await s.until(() => mesh.current(id)?.usable() === true, CONNECT_TIMEOUT_MS);
+        assert.ok(s.net.tries.length > tries, "dialled again without a request");
+      }
+    } finally {
+      s.runner.close(scope);
+      await close(s, station, mesh);
+    }
+  });
+}
 
 /// The core closed while a link is dialled beside one gone quiet: the link that opens after it is let go, not left
 /// open (the dial is the core's fiber, not the race's, so it goes on past the race; mesh.ts `#race`).
