@@ -380,7 +380,7 @@
     },
     {
       "ts_file": "station/test/managed-mcp.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/managed-mcp.test.ts",
@@ -389,13 +389,15 @@
         {
           "file": "pion/station-host/host_upkeep/src/managed_mcp_test.pion",
           "test": "config.json's servers are read defensively and shown masked, a station running none showing them stopped"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-managed-mcp.test.ts",
+          "test": "blackbox HTTP: /mcp-servers validates names/transports, preserves masked secrets on patch, deletes null & reloads"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/managed-mcp.test.ts:44-900 (legacy type:'sse' MCP server tool call returning 'from-sse'; existing Pion E2E currently refuses legacy SSE)"
-      ],
-      "notes": "Streamable HTTP managed MCP server lifecycle is covered in Pion E2E; legacy SSE transport parity remains open."
+      "missing_assertions": [],
+      "notes": "Covered end-to-end on real stillfail-station-pion binary: validation, secret masking, null delete, reload, live stdio/Streamable HTTP/legacy SSE ('from-sse') tool calls, tool name normalization, isError, hanging HTTP DELETE on server close with Mcp-Session-Id timeout cancellation, and cross-station mesh sharing (e2e/managed-mcp.test.ts)."
     },
     {
       "ts_file": "station/test/manual-archive-mention.test.ts",

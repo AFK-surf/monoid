@@ -3,9 +3,11 @@
 // POST /resources/processes/:pid/end viewer 403 RBAC, invalid/unowned PID rejection & workspace scoping)
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -76,6 +78,54 @@ test("blackbox HTTP: GET /resources & POST /resources/processes/:pid/end enforce
     assert.ok(pid1.status >= 400 && pid1.status < 500, pid1.text);
     const pidMissing = await ask(joinedOwner, "POST", "/resources/processes/999999/end", { session: "chat:no-such" });
     assert.ok(pidMissing.status >= 400 && pidMissing.status < 500, pidMissing.text);
+
+    // 3. Real chat-attributed child process: GET /resources attributes it, cross-workspace end -> 404, owner end terminates with SIGTERM, and SIGTERM-ignoring process escalates to SIGKILL.
+    const created = await ask(homeOwner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Resources Chat" });
+    assert.equal(created.status, 200, created.text);
+    const skey = created.json.key as string;
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const room = (db.prepare("SELECT workspace FROM sessions WHERE key = ?").get(skey) as { workspace: string }).workspace;
+    db.close();
+
+    const children: ChildProcess[] = [];
+    try {
+      const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", join(room, "marker-term")], { stdio: "ignore" });
+      children.push(sleeper);
+      const sleeperGone = new Promise<string | null>((r) => sleeper.on("exit", (_c, sig) => r(sig)));
+
+      // Cross-workspace owner refused 404; non-chat pid refused 409.
+      assert.equal((await ask(joinedOwner, "POST", `/resources/processes/${sleeper.pid}/end`, { session: skey })).status, 404);
+      assert.equal((await ask(homeOwner, "POST", `/resources/processes/${process.pid}/end`, { session: skey })).status, 409);
+
+      // Owner ends chat child -> 200 and SIGTERM.
+      const comm = execFileSync("/bin/ps", ["-o", "comm=", "-p", String(sleeper.pid)], { encoding: "utf8" }).trim();
+      const ended = await ask(homeOwner, "POST", `/resources/processes/${sleeper.pid}/end`, { session: skey });
+      assert.equal(ended.status, 200, ended.text);
+      assert.deepEqual(ended.json, { pid: sleeper.pid, name: comm.split("/").pop() });
+      assert.equal(await sleeperGone, "SIGTERM");
+
+      // Stubborn process ignoring SIGTERM emits deterministic READY line after installing handler, then escalates to SIGKILL.
+      const stubborn = spawn(
+        process.execPath,
+        ["-e", "process.on('SIGTERM', () => {}); process.stdout.write('READY\\n'); setInterval(() => {}, 1000);", join(room, "marker-kill")],
+        { stdio: ["ignore", "pipe", "ignore"] },
+      );
+      children.push(stubborn);
+      const stubbornGone = new Promise<string | null>((r) => stubborn.on("exit", (_c, sig) => r(sig)));
+      await new Promise<void>((resolve, reject) => {
+        let out = "";
+        stubborn.stdout!.on("data", (d) => {
+          out += d.toString("utf8");
+          if (out.includes("READY")) resolve();
+        });
+        stubborn.on("exit", () => reject(new Error("stubborn exited before READY")));
+      });
+      const killed = await ask(homeOwner, "POST", `/resources/processes/${stubborn.pid}/end`, { session: skey });
+      assert.equal(killed.status, 200, killed.text);
+      assert.equal(await stubbornGone, "SIGKILL");
+    } finally {
+      for (const c of children) { try { c.kill("SIGKILL"); } catch {} }
+    }
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

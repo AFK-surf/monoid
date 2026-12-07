@@ -5,7 +5,7 @@
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -26,7 +26,16 @@ test("blackbox HTTP: GET /host & GET /usage/workload return live machine telemet
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
 
-  const env = { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
+  const fakeBin = fresh("fake-smi-bin");
+  const fakeSmi = join(fakeBin, "nvidia-smi");
+  const modeFile = join(fakeBin, "mode");
+  writeFileSync(modeFile, "ok");
+  writeFileSync(
+    fakeSmi,
+    `#!/bin/sh\nMODE=$(cat "${modeFile}" 2>/dev/null || echo ok)\nif [ "$MODE" = "fail" ]; then echo "nvidia-smi failed" >&2; exit 1; fi\necho "NVIDIA RTX 4090, 24576, 1024, 42"\n`,
+  );
+  chmodSync(fakeSmi, 0o755);
+  const env = { PATH: `${fakeBin}:${binOf("a-reply")}`, FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
 
@@ -48,16 +57,24 @@ test("blackbox HTTP: GET /host & GET /usage/workload return live machine telemet
       return { status: r.status, text, json };
     };
 
-    // 1. Live GET /host returns numeric cpus, memTotalBytes / memory.totalBytes, checkedAt, and optional gpus array/null.
+    // 1. Live GET /host returns numeric cpus, memTotalBytes / memory.totalBytes, checkedAt, cpuBusy in [0,1], and parsed nvidia-smi gpus.
     const h1 = await ask(owner, "GET", "/host");
     assert.equal(h1.status, 200, h1.text);
     assert.ok(typeof h1.json?.cpus === "number" && h1.json.cpus >= 1, h1.text);
     assert.ok(typeof h1.json?.memTotalBytes === "number" && h1.json.memTotalBytes > 0, h1.text);
     assert.equal(h1.json?.memory?.totalBytes, h1.json?.memTotalBytes, h1.text);
     assert.ok(typeof h1.json?.checkedAt === "number" && h1.json.checkedAt > 0, h1.text);
-    assert.ok(h1.json.gpus === undefined || h1.json.gpus === null || Array.isArray(h1.json.gpus), h1.text);
+    assert.equal(typeof h1.json?.cpuBusy, "number", h1.text);
+    assert.ok(h1.json.cpuBusy >= 0 && h1.json.cpuBusy <= 1, h1.text);
+    if (process.platform === "linux") {
+      assert.ok(Array.isArray(h1.json?.gpus) && h1.json.gpus.length >= 1, `expected parsed fake nvidia-smi GPU: ${h1.text}`);
+      const gpu0 = h1.json.gpus[0];
+      assert.equal(gpu0.name, "NVIDIA RTX 4090", h1.text);
+      assert.equal(gpu0.busy, 0.42, h1.text);
+    }
 
-    // 2. Rapid second GET /host from viewer succeeds and returns consistent host sample.
+    // 2. Failing nvidia-smi does not fail GET /host; rapid second GET /host from viewer succeeds.
+    writeFileSync(modeFile, "fail");
     const h2 = await ask(viewer, "GET", "/host");
     assert.equal(h2.status, 200, h2.text);
     assert.equal(h2.json?.cpus, h1.json?.cpus);

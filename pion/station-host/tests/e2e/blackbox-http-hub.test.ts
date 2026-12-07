@@ -79,10 +79,20 @@ test("blackbox HTTP: /threads CRUD, /threads/:id/{entries,letters,messages,title
     const renamed = await ask(homeOwner, "PUT", `/threads/${tid}/title`, { title: "Renamed Hub Thread" });
     assert.equal(renamed.status, 200, renamed.text);
 
-    // 4. POST /threads/:id/messages: viewer 403, empty/bad body 400.
+    // 4. POST /threads/:id/messages: viewer 403, empty/bad body 400, valid message dispatches live agent turn & records reply in entries.
     assert.equal((await ask(homeViewer, "POST", `/threads/${tid}/messages`, { text: "hi" })).status, 403);
     assert.equal((await ask(homeOwner, "POST", `/threads/${tid}/messages`, "{bad")).status, 400);
     assert.equal((await ask(homeOwner, "POST", `/threads/${tid}/messages`, {})).status, 400);
+    const posted = await ask(homeOwner, "POST", `/threads/${tid}/messages`, { text: "hello live hub turn" });
+    assert.equal(posted.status, 200, posted.text);
+    await given("live agent turn records user message and agent reply in entries", async () => {
+      const e = await ask(homeOwner, "GET", `/threads/${tid}/entries`);
+      const list = e.json?.entries ?? [];
+      return e.status === 200 && e.text.includes("hello live hub turn") && list.some((x: any) => x.author_kind === "agent" || x.authorKind === "agent");
+    }, station.err);
+    const detailAfter = await ask(homeOwner, "GET", `/threads/${tid}`);
+    assert.equal(detailAfter.status, 200, detailAfter.text);
+    assert.equal(detailAfter.json?.thread?.title ?? detailAfter.json?.title, "Renamed Hub Thread", detailAfter.text);
 
     // 5. Cross-workspace isolation: w2 owner gets 404 on w1 thread reads & mutations.
     assert.equal((await ask(joinedOwner, "GET", `/threads/${tid}`)).status, 404);
