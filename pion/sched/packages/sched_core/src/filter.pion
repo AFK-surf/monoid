@@ -378,10 +378,16 @@ pub fn Ctx::constraints_blocker(self : Ctx, t : Target, a : Option[Account], cs 
   pass()
 }
 
-///| Hardware and placement filters of a compute task: a station or rig, awake (or sleeping where the tier wakes),
-///| taints tolerated, and what `require` asks of its OS and architecture (by `canon_os` and `canon_arch`, whichever
-///| word each side says), GPU, memory, disk, cores (its CPUs and its slots both), screen and labels.
+///| Hardware and placement filters of a compute task: a station, rig or sandbox, awake (or sleeping where the tier
+///| wakes), taints tolerated, and what `require` asks of its OS and architecture (by `canon_os` and `canon_arch`,
+///| whichever word each side says), GPU, memory, disk, cores (its CPUs and its slots both), screen and labels.
+///| A sandbox takes only a task that asks for one (`sandbox_asked`); one it was not asked for is no place the task may
+///| run at all, said in the trace (`note`) and never counted in the spillover reason.
 pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Toleration], cs : Array[(String, Program)]) -> Bool {
+  if t.kind == "sandbox" && !self.sandbox_asked(t, tier) {
+    self.note(t.id, "", tier.name, "TARGET_KIND", t.id + " is a sandbox: no GPU, label, pool or name asks for it")
+    return false
+  }
   let (code, detail) = self.task_hardware_blocker(t, tier, tols, cs)
   if code != "" {
     self.refuse(t.id, "", tier.name, code, detail)
@@ -390,8 +396,19 @@ pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, tols : Array[T
   true
 }
 
+///| Whether a task asks for a sandbox `t` may be (a Colab VM woken for it costs its accounts' quota, another holds
+///| none of the station's checkouts): it names it, requires a GPU or labels, or its tier keeps to a pool.
+fn Ctx::sandbox_asked(self : Ctx, t : Target, tier : Tier) -> Bool {
+  let labels = match jget(self.req.require, "labels") {
+    Some(form::Json::Obj(e)) => e.length() > 0
+    _ => false
+  }
+  t.id == self.req.explicit_station || jbool(self.req.require, "gpu", false) || labels || tier.pool != "" ||
+  tier.split.length() > 0
+}
+
 fn Ctx::task_hardware_blocker(self : Ctx, t : Target, tier : Tier, tols : Array[Toleration], cs : Array[(String, Program)]) -> (String, String) {
-  if t.kind != "station" && t.kind != "rig" {
+  if t.kind != "station" && t.kind != "rig" && t.kind != "sandbox" {
     return ("TARGET_KIND", t.id + " is a " + t.kind)
   }
   if t.wake == "offline" {
@@ -456,7 +473,8 @@ fn Ctx::task_hardware_blocker(self : Ctx, t : Target, tier : Tier, tols : Array[
 ///| Why a task that fits a target's hardware cannot start there now: "person" or "screen" (its screen is held),
 ///| "memory" (critical pressure), "cpu_slots" (fewer free slots than it needs), "queue_head" (the slots are free but
 ///| promised to tasks queued before it: `queuedTasks`, or free less `reservedCpuSlots` short of it), or "" (it can
-///| start now). A sleeping target's slots are all free.
+///| start now). A sleeping target's slots are all free, and a sandbox that says none keeps its own (a Colab account's
+///| leases, a VM's own queue).
 pub fn Ctx::task_blocker(self : Ctx, t : Target) -> String {
   if jbool(self.req.require, "screen", false) && t.screen_held_by != "" {
     return if t.screen_held_by == "person" { "person" } else { "screen" }
@@ -464,7 +482,7 @@ pub fn Ctx::task_blocker(self : Ctx, t : Target) -> String {
   if t.mem_pressure == "critical" {
     return "memory"
   }
-  if t.wake == "sleeping" {
+  if t.wake == "sleeping" || (t.kind == "sandbox" && !t.has_cpu_slots && t.cpu_slots <= 0.0) {
     return ""
   }
   if t.free_cpu_slots < self.req.cpus {

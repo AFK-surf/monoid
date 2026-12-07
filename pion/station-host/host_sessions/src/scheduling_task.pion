@@ -89,10 +89,16 @@ fn sched_task_policy(db : sql_db::Db, ws : String) -> Result[(base_codec::Json,S
 }
 
 // What a task's world is projected of: the stations' rows as they say they are now (this station's own as the plane
-// keeps its description, host_mesh `host_scheduling_in`), with what this station holds on each (`held_rows`), and no
-// account, which a task runs on none of: nothing read from disk and no account counted on the actor.
+// keeps its description, host_mesh `host_scheduling_in`), with what this station holds on each (`held_rows`), its
+// sandboxes among them (`includeSandboxes`: pion/sched wakes one only for a task that asks for one), and no account,
+// which a task runs on none of: nothing read from disk and no account counted on the actor.
 fn sched_task_live_input(rows : Array[base_codec::Json]) -> base_codec::Json {
-  base_codec::json_obj([("stations",base_codec::json_arr(rows)),("accounts",base_codec::json_arr([])),("fullAccountStations",base_codec::json_arr([])),("allowLegacyFallback",base_codec::json_bool(false))])
+  base_codec::json_obj([("stations",base_codec::json_arr(rows)),("accounts",base_codec::json_arr([])),("fullAccountStations",base_codec::json_arr([])),("allowLegacyFallback",base_codec::json_bool(false)),("includeSandboxes",base_codec::json_bool(true))])
+}
+
+// A task's world input of the directory's `rows` (`sched_task_world_rows`), with what this station holds on each.
+fn SchedSync::task_input(self : SchedSync, rows : Array[base_codec::Json], now_ms : Int64, small : Bool) -> base_codec::Json {
+  sched_task_live_input(self.held_rows(sched_task_world_rows(rows),now_ms,small))
 }
 
 // The stations a task is placed among: a task-only one is its owner's, lent chat by chat (`station_use`), so it runs
@@ -100,6 +106,18 @@ fn sched_task_live_input(rows : Array[base_codec::Json]) -> base_codec::Json {
 fn sched_task_rows(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for row in rows { if field(row,"mode") != "tasks" && prop(row,"rig") is Null { out.push(row) } }
+  out
+}
+
+// Those stations' rows with the Colab sandboxes each says it has (`listed_colab_sandboxes`: `sandbox:<host>:<name>`,
+// this station's `sandbox:<name>`), each id once: the directory lists this station's other sandboxes itself.
+fn sched_task_world_rows(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out = sched_task_rows(rows)
+  let seen : Map[String,Bool] = Map::new()
+  for row in out { seen.set(field(row,"id"),true) }
+  for box in listed_colab_sandboxes(out,true) {
+    if seen.get(field(box,"id")) is None { seen.set(field(box,"id"),true); out.push(box) }
+  }
   out
 }
 
@@ -167,12 +185,13 @@ pub struct TaskPlaced {
   local : Bool
 }
 
-// Of the projection's input: the slots `station` said held, and whether it is this station.
+// Of the projection's input: the slots `station` said held, and whether it is this station (or a sandbox of its own,
+// `sandbox:<name>`, whose task this station's queue says at once).
 fn sched_task_said(input : base_codec::Json, station : String) -> (Double,Bool) {
   for row in values(prop(input,"stations")) {
     if station != "" && field(row,"id") == station {
       let busy = match prop(prop(row,"scheduling"),"busyCpuSlots") { Num(n,_) => n; _ => 0.0 }
-      return (busy,prop(row,"here") is Bool(true))
+      return (busy,prop(row,"here") is Bool(true) || (station.starts_with("sandbox:") && remote_colab_id(station) is None))
     }
   }
   (0.0,false)
@@ -233,7 +252,7 @@ fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : Wai
         if !pool.has_room() { answer(rid,Err("the station is busy; ask again shortly"),done); return }
         // (the stations as they say they are, with what this station holds on them; projected and decided on the pool)
         let now_ms = owner.wall_ms(w)
-        let input = sched_task_live_input(self.sched.held_rows(sched_task_rows(rs),now_ms,sched_task_small(args)))
+        let input = self.sched.task_input(rs,now_ms,sched_task_small(args))
         let (shadow_policy,shadow_mark) = match shadow { Some(p) => (p.text,p.mark()); None => ("","") }
         let job = SchedTaskJob::{box:self.box,plugins:self.plugins,ws:ws,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:now_ms,done:done,shadow_policy:shadow_policy,shadow_mark:shadow_mark,shadow:self.sched.shadow}
         if !pool.submit(SchedTask(job)) { answer(rid,Err("the station is busy; ask again shortly"),done) }

@@ -1,10 +1,10 @@
 ///| `project_world_json`: the one projection of what stations say of themselves into the world `decide_json` takes.
 ///|
-///| Input `{stations, accounts?, fullAccountStations?, requestRuntime?, allowLegacyFallback?}`. Each station is one row
-///| as the Pion station's directory, Monoid Hub (its `describe` with `online` and `inflight`) or the client core (a
-///| `host` event's load) holds it: `{id, here?, online?, offline?, unanswered?, wakeState?, mode?, rig?,
-///| acceptAutoChats?, os?, arch?, pressure?, inflight?, inflightNewSessions?, load?, scheduling?}`, `load` and
-///| `scheduling` as `describe` says them. The output `{targets, accounts}` is the same bytes
+///| Input `{stations, accounts?, fullAccountStations?, requestRuntime?, allowLegacyFallback?, includeSandboxes?}`.
+///| Each station is one row as the Pion station's directory, Monoid Hub (its `describe` with `online` and
+///| `inflight`) or the client core (a `host` event's load) holds it: `{id, here?, online?, offline?, unanswered?,
+///| wakeState?, mode?, rig?, acceptAutoChats?, os?, arch?, pressure?, inflight?, inflightNewSessions?, load?,
+///| scheduling?}`, `load` and `scheduling` as `describe` says them. The output `{targets, accounts}` is the same bytes
 ///| whoever projects, so a station, the Hub and an app explaining a placement decide over the same world:
 ///|
 ///| - `os`, `arch` and the pressure word are the row's, else its load's; `os` and `arch` in one word each, whichever
@@ -431,9 +431,68 @@ pub fn project_legacy_account(station : String, runtime : String) -> form::Json 
   form::Json::Obj(fields)
 }
 
-///| The world `{targets, accounts}` of the stations' rows (a row with no id, or a sandbox's, is left out).
+///| A sandbox's row (`sandbox:<name>` here, `sandbox:<host>:<name>` on another station) as a task's target: no account
+///| and no screen. A Colab one is a VM started as a task asks for it: "offline" with no account to start it on
+///| (`accounts` 0 or less) or `online: false`, else "hot" or "warm" where its row says so, else "sleeping"; another
+///| runs where it is: "hot" unless its row says otherwise. `gpu` where it names its card (also `labels.gpu`) or says
+///| `true`; `labels` its own (`scheduling.labels`, else the row's), then `sandboxKind`, `gpu` and `hostId` where they say none.
+pub fn project_sandbox(row : form::Json) -> form::Json {
+  let said = jstr(row, "wakeState", "")
+  let online = jfield(row, "online")
+  let colab = jstr(row, "sandboxKind", "") == "colab"
+  let wake = if !(jfield(row, "offline") is form::Json::Null) || !(jfield(row, "unanswered") is form::Json::Null) {
+    "offline"
+  } else if colab {
+    let none = match num_of(jfield(row, "accounts")) {
+      Some(n) => n <= 0.0
+      None => false
+    }
+    if none || online is form::Json::Bool(false) {
+      "offline"
+    } else if said == "hot" || said == "warm" {
+      said
+    } else {
+      "sleeping"
+    }
+  } else if online is form::Json::Bool(false) {
+    if said == "sleeping" { "sleeping" } else { "offline" }
+  } else if said == "warm" || said == "sleeping" || said == "offline" {
+    said
+  } else {
+    "hot"
+  }
+  let card = jstr(row, "gpu", "")
+  let fields : Array[(String, form::Json)] = [
+    ("kind", form::Json::Str("sandbox")),
+    ("wakeState", form::Json::Str(wake)),
+    ("screen", form::Json::Bool(false)),
+  ]
+  if card != "" || jfield(row, "gpu") is form::Json::Bool(true) {
+    fields.push(("gpu", form::Json::Bool(true)))
+  }
+  let labels : Array[(String, form::Json)] = match (jget(jfield(row, "scheduling"), "labels"), jget(row, "labels")) {
+    (Some(form::Json::Obj(e)), _) | (_, Some(form::Json::Obj(e))) => e.copy()
+    _ => []
+  }
+  let more = [("sandboxKind", jstr(row, "sandboxKind", "")), ("gpu", card), ("hostId", jstr(row, "hostId", ""))]
+  let mut i = 0
+  while i < more.length() {
+    if more[i].1 != "" && jget(form::Json::Obj(labels), more[i].0) is None {
+      labels.push((more[i].0, form::Json::Str(more[i].1)))
+    }
+    i = i + 1
+  }
+  if labels.length() > 0 {
+    fields.push(("labels", form::Json::Obj(labels)))
+  }
+  with_fields(project_target(row), fields)
+}
+
+///| The world `{targets, accounts}` of the stations' rows (a row with no id is left out, a sandbox's too unless the
+///| input says `includeSandboxes`: then `project_sandbox`'s, never a chat's place nor an account's host).
 pub fn project_world_json(input : form::Json) -> form::Json {
   let rows = jarr(input, "stations")
+  let sandboxes = jbool(input, "includeSandboxes", false)
   let given = jarr(input, "accounts")
   let full = jstrs(input, "fullAccountStations")
   let runtime = jstr(input, "requestRuntime", "")
@@ -456,7 +515,13 @@ pub fn project_world_json(input : form::Json) -> form::Json {
     let row = rows[i]
     let id = jstr(row, "id", "")
     i = i + 1
-    if id == "" || id.starts_with("sandbox:") {
+    if id == "" {
+      continue
+    }
+    if id.starts_with("sandbox:") || (sandboxes && jstr(row, "kind", "") == "sandbox") {
+      if sandboxes {
+        targets.push(project_sandbox(row))
+      }
       continue
     }
     targets.push(project_target(row))
