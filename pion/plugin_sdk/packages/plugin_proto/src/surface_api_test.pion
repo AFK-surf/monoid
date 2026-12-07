@@ -27,6 +27,13 @@ fn sa_codes(xs : Array[Issue]) -> String {
   sb.to_string()
 }
 
+fn sa_text(v : Option[SurfaceApiVersion]) -> String {
+  match v {
+    Some(x) => api_version_text(x)
+    None => "none"
+  }
+}
+
 fn compat_text(c : ApiCompat) -> String {
   match c {
     ApiCompat::Compatible(v) => "ok " + api_version_text(v)
@@ -39,15 +46,16 @@ fn compat_text(c : ApiCompat) -> String {
 
 test "surface api: the nine points and what this build speaks, frozen" {
   let golden = [
-    ("sched", "v2.0"), ("tools", "v1.0"), ("hooks", "v1.0"), ("views.sidebar_applet", "v1alpha1"),
-    ("views.message_card", "v1alpha1"), ("views.settings_panel", "v1alpha1"), ("connect", "v1alpha1"),
-    ("provider.credentials", "v1alpha1"), ("provider.signal", "v1alpha1"),
+    ("sched", "v2.0", "v1.0"), ("tools", "v1.0", "v1.0"), ("hooks", "v1.0", "v1.0"), ("views.sidebar_applet", "v1alpha1", "v1alpha1"),
+    ("views.message_card", "", "v1alpha1"), ("views.settings_panel", "", "v1alpha1"), ("connect", "v1alpha1", "v1alpha1"),
+    ("provider.credentials", "", "v1alpha1"), ("provider.signal", "", "v1alpha1"),
   ]
   ck(api_points().length() == golden.length(), "nine points")
   for i, g in golden {
     ck(api_points()[i] == g.0, "point " + g.0)
     ck(is_api_point_name(g.0), g.0 + " is a name")
     ck(api_supports_text(api_supports_of(g.0)) == g.1, g.0 + " speaks " + api_supports_text(api_supports_of(g.0)))
+    ck(api_version_text(api_default_of(g.0)) == g.2, g.0 + " named none is " + api_version_text(api_default_of(g.0)))
   }
   ck(api_supports_text(api_supports_of("sched")) == "v" + SCHED_PROTOCOL.to_string() + ".0", "sched is SCHED_PROTOCOL")
   ck(api_supports_of("views.board").length() == 0 && api_supports_of("nope").length() == 0, "unknown points speak nothing")
@@ -95,10 +103,11 @@ test "surface api: an alpha or beta is taken exactly, and only with experiments 
   ck(compat_text(check_point_api(m, "views.sidebar_applet", false)) == "alpha_disabled views.sidebar_applet v1alpha1", "experiments off")
   ck(compat_text(check_point_api(m, "connect", true)) == "ok v1alpha1", "connect default")
   ck(compat_text(check_point_api(m, "tools", false)) == "ok v1.0", "Ga needs no experiments")
-  let a2 = sa_m(with_api(full_manifest(), "{\"views.sidebar_applet\":\"v1alpha2\",\"connect\":\"v1beta1\",\"views.message_card\":\"v1.0\"}"))
+  let a2 = sa_m(with_api(full_manifest(), "{\"views.sidebar_applet\":\"v1alpha2\",\"connect\":\"v1beta1\",\"views.message_card\":\"v1.0\",\"hooks\":\"v2.0\"}"))
   ck(compat_text(check_point_api(a2, "views.sidebar_applet", true)) == "host_too_old views.sidebar_applet v1alpha2 [v1alpha1]", "a newer alpha")
   ck(compat_text(check_point_api(a2, "connect", true)) == "host_too_old connect v1beta1 [v1alpha1]", "a beta")
-  ck(compat_text(check_point_api(a2, "views.message_card", true)) == "host_too_old views.message_card v1.0 [v1alpha1]", "Ga past the alpha")
+  ck(compat_text(check_point_api(a2, "views.message_card", true)) == "unsupported views.message_card", "a point no host of this build runs")
+  ck(compat_text(check_surface_api(a2, "views.message_card", [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 1L }], true)) == "host_too_old views.message_card v1.0 [v1alpha1]", "Ga past the alpha")
   let host = [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Beta, pre: 2L }]
   ck(compat_text(check_surface_api(a2, "views.sidebar_applet", host, true)) == "plugin_too_old views.sidebar_applet v1alpha2 [v1beta2]", "an alpha after the beta")
   ck(compat_text(check_surface_api(a2, "connect", host, true)) == "plugin_too_old connect v1beta1 [v1beta2]", "an older beta")
@@ -111,7 +120,7 @@ test "surface api: a registry reads what it cannot run, and each host refuses on
   ck(sa_codes(plugin_api_issues(m, station_api_points(), true)) == "apiVersions.tools#api_host_too_old ", "station: tools alone")
   ck(sa_codes(plugin_api_issues(m, ["views.sidebar_applet"], true)) == "apiVersions.views.sidebar_applet#api_host_too_old ", "app: the applet alone")
   ck(sa_codes(plugin_api_issues(sa_m(full_manifest()), api_points(), false)) ==
-    "apiVersions.views.sidebar_applet#api_alpha_disabled apiVersions.views.message_card#api_alpha_disabled apiVersions.connect#api_alpha_disabled ", "experiments off")
+    "apiVersions.views.sidebar_applet#api_alpha_disabled apiVersions.views.message_card#api_unsupported_point apiVersions.connect#api_alpha_disabled ", "experiments off")
   match api_compat_issue(check_point_api(m, "tools", true)) {
     Some(i) => ck(i.code == "api_host_too_old" && i.message.contains("update the station or app"), "said: " + i.message)
     None => panic("tools runs")
@@ -158,4 +167,51 @@ test "surface api: apiVersions.sched and contributes.sched.protocol are one valu
   }
   let old = sa_m(plain.replace(",\"protocol\":2", ""))
   ck(compat_text(check_point_api(old, "sched", true)) == "plugin_too_old sched v1.0 [v2.0]", "none said is v1.0")
+}
+
+test "surface api: a manifest that names none keeps its first version when a host moves on" {
+  let m = sa_m(full_manifest())
+  let v2 = [SurfaceApiSupport::{ major: 2L, max_minor: 0L, stage: ApiStage::Ga, pre: 0L }]
+  ck(compat_text(check_surface_api(m, "tools", v2, true)) == "plugin_too_old tools v1.0 [v2.0]", "tools named none on a v2 host")
+  let a2 = [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 2L }]
+  ck(compat_text(check_surface_api(m, "views.sidebar_applet", a2, true)) == "plugin_too_old views.sidebar_applet v1alpha1 [v1alpha2]", "the applet named none on a v1alpha2 host")
+}
+
+test "surface api: the host's version a plugin is told is the newest of its major" {
+  let window = [
+    SurfaceApiSupport::{ major: 1L, max_minor: 3L, stage: ApiStage::Ga, pre: 0L }, SurfaceApiSupport::{ major: 2L, max_minor: 1L, stage: ApiStage::Ga, pre: 0L },
+  ]
+  ck(sa_text(api_host_version(window, Some(sa_v("v1.0")))) == "v1.3", "v1.0 told v1.3")
+  ck(sa_text(api_host_version(window, Some(sa_v("v2.0")))) == "v2.1", "v2.0 told v2.1")
+  ck(sa_text(api_host_version(window, Some(sa_v("v3.0")))) == "none", "no v3 here")
+  ck(sa_text(api_host_version(window, None)) == "v2.1", "the newest of all")
+  ck(sa_text(api_host_version(api_supports_of("views.sidebar_applet"), Some(sa_v("v1alpha1")))) == "v1alpha1", "an alpha is itself")
+  ck(sa_text(api_host_version([], None)) == "none", "none spoken")
+}
+
+test "surface api: within a spoken major a newer minor is the host's to catch up with; experiments off count no alpha" {
+  let m = sa_m(with_api(full_manifest(), "{\"tools\":\"v1.5\",\"hooks\":\"v2.0\"}"))
+  let window = [SurfaceApiSupport::{ major: 1L, max_minor: 2L, stage: ApiStage::Ga, pre: 0L }, SurfaceApiSupport::{ major: 2L, max_minor: 0L, stage: ApiStage::Ga, pre: 0L }]
+  ck(compat_text(check_surface_api(m, "tools", window, false)) == "host_too_old tools v1.5 [v1.0..v1.2, v2.0]", "v1.5 on v1.0..v1.2, v2.0")
+  let mixed = [SurfaceApiSupport::{ major: 1L, max_minor: 3L, stage: ApiStage::Ga, pre: 0L }, SurfaceApiSupport::{ major: 3L, max_minor: 0L, stage: ApiStage::Alpha, pre: 1L }]
+  ck(compat_text(check_surface_api(m, "hooks", mixed, true)) == "plugin_too_old hooks v2.0 [v1.0..v1.3, v3alpha1]", "experiments on: v3alpha1 is newer")
+  ck(compat_text(check_surface_api(m, "hooks", mixed, false)) == "host_too_old hooks v2.0 [v1.0..v1.3, v3alpha1]", "experiments off: v1.3 is the newest it runs")
+}
+
+test "surface api: a unit is never read by its low byte" {
+  for s in ["v\u{131}.0", "v1.\u{131}", "\u{176}1.0", "v1alpha\u{131}", "v\u{131}\u{130}.0"] {
+    ck(parse_api_version(s).is_none(), "not a version: " + s)
+  }
+  ck(!is_api_point_name("tool\u{173}") && !is_api_point_name("\u{174}ools"), "nor a point")
+}
+
+test "surface api: a schedule API the host does not speak is said as the version it is" {
+  match sched_protocol_refusal(sa_m(sched_manifest(",\"apiVersions\":{\"sched\":\"v2.1\"}"))) {
+    Some(i) => ck(i.message.starts_with("schedule API v2.1 is not this host's (v2.0:"), i.message)
+    None => panic("v2.1 runs")
+  }
+  match sched_protocol_refusal(sa_m(sched_manifest(",\"apiVersions\":{\"sched\":\"v2alpha1\"}"))) {
+    Some(i) => ck(i.message.starts_with("schedule API v2alpha1 is not"), i.message)
+    None => panic("v2alpha1 runs")
+  }
 }

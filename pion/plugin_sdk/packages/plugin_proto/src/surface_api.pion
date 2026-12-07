@@ -13,7 +13,9 @@
 // `parse_manifest` reads `apiVersions` for its shape alone (a point's name, a version's spelling), never against a
 // host: a registry listing a plugin built for a newer host, or naming a point this build does not know, still reads it
 // and the plugins beside it. Only the host that would run a surface refuses it, for that surface alone. A point the
-// manifest names no version for is its first (`api_default_of`); `sched` is `contributes.sched.protocol` as `v<n>.0`.
+// manifest names no version for is the version it had before `apiVersions` was said (`api_default_of`, frozen: a host
+// that stops speaking it refuses such a manifest, never takes it for a newer one); `sched` is
+// `contributes.sched.protocol` as `v<n>.0`. A point this build does not run yet speaks nothing (`UnsupportedPoint`).
 
 /// A version's stage: an alpha, a beta, generally available.
 #derive(Eq)
@@ -81,33 +83,56 @@ fn alpha(major : Int64, pre : Int64) -> SurfaceApiSupport {
   SurfaceApiSupport::{ major, max_minor: 0L, stage: ApiStage::Alpha, pre }
 }
 
-/// What a host of this build speaks at `point` (empty: no such point). `sched` is `SCHED_PROTOCOL`.
+/// What a host of this build speaks at `point` (empty: no such point, or one no host of this build runs yet:
+/// `views.message_card`, `views.settings_panel`, `provider.*`). `sched` is `SCHED_PROTOCOL`.
 pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
   match point {
     "sched" => [ga(SCHED_PROTOCOL, 0L)]
     "tools" | "hooks" => [ga(1L, 0L)]
-    "views.sidebar_applet" | "views.message_card" | "views.settings_panel" | "connect" | "provider.credentials" |
-    "provider.signal" => [alpha(1L, 1L)]
+    "views.sidebar_applet" | "connect" => [alpha(1L, 1L)]
     _ => []
   }
 }
 
-/// The version a manifest that names none is at `point` (`sched` is its protocol: `api_version_of`).
+/// The version a manifest that names none is at `point`: what each point was before `apiVersions` was said, frozen
+/// whatever a host speaks now (`sched`'s is its protocol: `api_version_of`).
 pub fn api_default_of(point : String) -> SurfaceApiVersion {
-  let all = api_supports_of(point)
-  if all.length() == 0 {
-    return SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Ga, pre: 0L }
+  if point.starts_with("views.") || point == "connect" || point.starts_with("provider.") {
+    SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Alpha, pre: 1L }
+  } else {
+    SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Ga, pre: 0L }
   }
-  SurfaceApiVersion::{ major: all[0].major, minor: 0L, stage: all[0].stage, pre: all[0].pre }
 }
 
+/// The newest version `supported` holds of `v`'s major and stage (its highest minor), else the newest of all; None
+/// where it holds none.
+pub fn api_host_version(supported : Array[SurfaceApiSupport], v : Option[SurfaceApiVersion]) -> Option[SurfaceApiVersion] {
+  let mut best : Option[SurfaceApiVersion] = None
+  for s in supported {
+    let high = SurfaceApiVersion::{ major: s.major, minor: s.max_minor, stage: s.stage, pre: s.pre }
+    match v {
+      Some(x) if x.major == s.major && x.stage == s.stage && (x.stage == ApiStage::Ga || x.pre == s.pre) => return Some(high)
+      _ => ()
+    }
+    best = match best {
+      Some(b) if api_version_cmp(b, high) >= 0 => Some(b)
+      _ => Some(high)
+    }
+  }
+  match v {
+    Some(_) => None
+    None => best
+  }
+}
+
+// (each unit compared whole: a unit masked to its low byte would read U+0131 as `1`)
 fn digits(s : String) -> Option[Int64] {
-  if s.length() == 0 || s.length() > 6 || (s.length() > 1 && (s.code_unit_at(0) & 0xFF) == 48) {
+  if s.length() == 0 || s.length() > 6 || (s.length() > 1 && s.code_unit_at(0) == 48) {
     return None
   }
   let mut n = 0L
   for i in 0..<s.length() {
-    let c = s.code_unit_at(i) & 0xFF
+    let c = s.code_unit_at(i)
     if c < 48 || c > 57 {
       return None
     }
@@ -119,7 +144,7 @@ fn digits(s : String) -> Option[Int64] {
 /// `s` read as a version (`v1.0`, `v2alpha1`, `v1beta3`); None where it is not one. A major is 1 or more, a pre 1 or
 /// more, each at most six digits with no leading zero.
 pub fn parse_api_version(s : String) -> Option[SurfaceApiVersion] {
-  if s.length() < 3 || s.length() > 32 || (s.code_unit_at(0) & 0xFF) != 118 {
+  if s.length() < 3 || s.length() > 32 || s.code_unit_at(0) != 118 {
     return None
   }
   let rest = s.slice(1, s.length())
@@ -187,7 +212,7 @@ pub fn is_api_point_name(s : String) -> Bool {
       return false
     }
     for i in 0..<w.length() {
-      let c = w.code_unit_at(i) & 0xFF
+      let c = w.code_unit_at(i)
       let ok = (c >= 97 && c <= 122) || (i > 0 && ((c >= 48 && c <= 57) || c == 95))
       if !ok {
         return false
@@ -262,31 +287,39 @@ pub fn api_supports_text(supported : Array[SurfaceApiSupport]) -> String {
   sb.to_string()
 }
 
-/// What a host speaking `supported` at `point` makes of `m`, experiments allowed or not.
+/// What a host speaking `supported` at `point` makes of `m`, experiments allowed or not. Within a major the host
+/// speaks, a newer minor is the host's to catch up with; across majors, the newest the host would run (an alpha or
+/// beta only with experiments allowed) says which side is behind.
 pub fn check_surface_api(m : Manifest, point : String, supported : Array[SurfaceApiSupport], allow_alpha : Bool) -> ApiCompat {
   if supported.length() == 0 {
     return ApiCompat::UnsupportedPoint(point)
   }
   let v = api_version_of(m, point)
-  let mut top = v
-  let mut first = true
+  let said = api_supports_text(supported)
+  let mut top : Option[SurfaceApiVersion] = None
   for s in supported {
     if s.major == v.major && s.stage == v.stage {
-      if v.stage == ApiStage::Ga && v.minor <= s.max_minor {
-        return ApiCompat::Compatible(v)
+      if v.stage == ApiStage::Ga {
+        return if v.minor <= s.max_minor { ApiCompat::Compatible(v) } else { ApiCompat::HostTooOld(point, v, said) }
       }
-      if v.stage != ApiStage::Ga && v.pre == s.pre {
+      if v.pre == s.pre {
         return if allow_alpha { ApiCompat::Compatible(v) } else { ApiCompat::AlphaDisabled(point, v) }
       }
     }
-    let high = SurfaceApiVersion::{ major: s.major, minor: s.max_minor, stage: s.stage, pre: s.pre }
-    if first || api_version_cmp(high, top) > 0 {
-      top = high
-      first = false
+    if s.stage == ApiStage::Ga || allow_alpha {
+      let high = SurfaceApiVersion::{ major: s.major, minor: s.max_minor, stage: s.stage, pre: s.pre }
+      top = match top {
+        Some(t) if api_version_cmp(t, high) >= 0 => Some(t)
+        _ => Some(high)
+      }
     }
   }
-  let said = api_supports_text(supported)
-  if api_version_cmp(v, top) > 0 {
+  let newer = match top {
+    Some(t) => api_version_cmp(v, t) > 0
+    // (experiments off and the host speaks nothing else: it is still the host that would run one)
+    None => true
+  }
+  if newer {
     ApiCompat::HostTooOld(point, v, said)
   } else {
     ApiCompat::PluginTooOld(point, v, said)

@@ -87,6 +87,8 @@ pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
 /// where it is another than the one running (or none runs), and loads it as it comes, if it is still the one named.
 pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : String, read : TopicState) -> Unit {
   let stop = fn(why : String) {
+    // (stopped for something else: a module refused for its API is judged again as it may next run)
+    v.api_refused = ""
     if !(v.state.untracked() == PluginViewState::Stopped(why)) {
       plugin_view_stop(v, why)
     }
@@ -106,9 +108,11 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
   if sha == "" {
     return stop("invalid")
   }
-  if sha == v.sha || sha == v.asked {
+  // (refused for its API: the same module is not asked for again, nor its words said otherwise)
+  if sha == v.sha || sha == v.asked || sha == v.api_refused {
     return
   }
+  v.api_refused = ""
   // (another module named: the one running stops before the next is asked)
   if v.sha != "" {
     plugin_view_stop(v, "")

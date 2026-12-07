@@ -73,15 +73,16 @@ pub struct SchedContrib {
 /// registry still reads an old entry. It is `check_surface_api` at `sched` (`surface_api.pion`), said as it always was.
 pub fn sched_protocol_refusal(m : Manifest) -> Option[Issue] {
   match m.contributes.sched {
-    Some(s) =>
+    Some(_) =>
     match check_point_api(m, "sched", true) {
       ApiCompat::Compatible(_) => None
       _ =>
       Some(Issue::{
         path: "contributes.sched.protocol",
         code: "unsupported",
-        message: "schedule protocol " + s.protocol.to_string() + " is not this host's (" + SCHED_PROTOCOL.to_string() +
-        ": a batch a call; a manifest that names none is 1); rebuild the plugin with the current plugin_sdk and say `\"protocol\": " +
+        message: "schedule API " + api_version_text(api_version_of(m, "sched")) + " is not this host's (" +
+        api_supports_text(api_supports_of("sched")) +
+        ": a batch a call; a manifest that names none is v1.0); rebuild the plugin with the current plugin_sdk and say `\"protocol\": " +
         SCHED_PROTOCOL.to_string() + "`",
       })
     }

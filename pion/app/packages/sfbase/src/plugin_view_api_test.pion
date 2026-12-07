@@ -6,6 +6,7 @@
 import "codec"
 import "plugin_proto" as proto
 import "sf"
+import "ui"
 import "sfplugin_fixture" as fx
 
 fn pva_manifest(api : String) -> String {
@@ -91,15 +92,18 @@ test "mbui contract: views.sidebar_applet v1alpha1's node types and their keys, 
   let golden = [
     "show: cond gap", "col|column|widget|stack|vstack: align gap", "row|controls|hstack: align gap justify wrap",
     "grid: cols gap", "card: badge badge_tone subtitle title tone",
-    "stat|metric|kpi: delta label note spark title tone unit value", "text|p|h1|h2|h3|label: label text value",
+    "stat|metric|kpi: delta label note spark title tone unit value",
+    "text|p|h1|h2|h3|label: bold color label mono muted size small text tone value weight",
     "badge|pill: color label text tone", "dot|status: color label text tone", "callout|alert|banner: body text title tone",
-    "code|pre: code text", "kv|descriptions: items", "table: columns headers rows", "flow|steps|pipeline: nodes",
+    "code|pre: code text", "kv|descriptions: items items[].badge items[].key items[].label items[].mono items[].tone items[].value",
+    "table: columns headers rows rows[][].badge rows[][].kind rows[][].label rows[][].spark rows[][].text rows[][].tone rows[][].type rows[][].value",
+    "flow|steps|pipeline: nodes nodes[].badge nodes[].body nodes[].label nodes[].note nodes[].sub nodes[].subtitle nodes[].title nodes[].tone",
     "progress: label max title tone value value_text",
-    "tabs: active bind height id items key min_height options state_key",
+    "tabs: active bind height id items items[].id items[].label items[].title key min_height options state_key",
     "details|collapse|accordion: bind id key label note open state_key subtitle title",
     "switch|toggle|check|checkbox: bind checked key label note state_key subtitle title value",
-    "button|action|btn: action icon id label text tone variant",
-    "chart: center center_value chart color grid height items label labels legend reference_label series stacked subtitle title tone unit values",
+    "button|action|btn: action args bind by call event followUp follow_up icon id inc into key label prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
+    "chart: center center_value chart color grid height items items[].color items[].label items[].name items[].note items[].text items[].tone items[].value label labels legend max min reference reference_label series series[].color series[].label series[].name series[].points series[].tone series[].values stacked subtitle title tone unit values",
     "spark|sparkline: color height tone values width", "svg: height svg viewBox width xml", "divider|sep|hr: ",
   ]
   let said = viz_mbui_vocabulary()
@@ -111,13 +115,117 @@ test "mbui contract: views.sidebar_applet v1alpha1's node types and their keys, 
   pvt_must(viz_mbui_common_keys().join(" ") == "type kind when if children body items options minApi requires fallback", "common keys")
   pvt_must(plugin_view_capabilities().join(" ") == "ui.tree ui.patch_state", "capabilities")
   pvt_must(proto::api_version_text(viz_mbui_api()) == "v1alpha1", "the renderer's API")
-  // (every type is drawn as its own: a fallback beside one is never taken)
   for t in said {
-    for name in t.0.split("|") {
-      pvt_must(pva_drawn("{\"type\":\"" + name + "\",\"fallback\":\"drop\"}") != "none", name + " is known")
-      pvt_must(viz_mbui_known_type(name), name)
+    let names = t.0.split("|")
+    for name in names {
+      pvt_must(viz_mbui_canonical(name) == names[0] && viz_mbui_known_type(name), name)
     }
   }
+  pvt_must(viz_mbui_canonical("sparkle") == "sparkle" && !viz_mbui_known_type("sparkle"), "an unknown type is itself")
+}
+
+/// What drawing `node` alone shows: each thing drawn, its words, place, size and ground.
+fn pva_render(node : codec::Json) -> String {
+  plugin_views_clear()
+  let v = plugin_view_of("ws-render", "st1", "monoid.example.view-counter", "counter")
+  let tt = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=480.0, h=640.0, platform=0, loc="src/sfbase/plugin_view_api_test.pion:1@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) { viz_render_node(b, v.store, viz_plugin_hears(), node, "probe", 0) }, loc="src/sfbase/plugin_view_api_test.pion:2@stillfail") |> ignore
+  })
+  tt.draw()
+  let out : Array[String] = []
+  for d in tt.drawn() {
+    out.push(d.words + "@" + d.x.to_int().to_string() + "," + d.y.to_int().to_string() + "," + d.w.to_int().to_string() + "x" + d.h.to_int().to_string() + "/" + d.ground.to_string())
+  }
+  plugin_views_clear()
+  out.join(";")
+}
+
+/// A node of type `kind` with `rest` (its other keys' JSON, `"…":…,` each).
+fn pva_typed(kind : String, rest : String) -> codec::Json {
+  pva_node("{" + rest + "\"type\":\"" + kind + "\"}")
+}
+
+test "mbui contract: every type of the vocabulary, by each of its names, is drawn by an arm of its own" {
+  let samples : Map[String, String] = Map([])
+  samples.set("show", "\"cond\":false,\"children\":[\"a\",\"b\"],")
+  samples.set("col", "\"gap\":30,\"children\":[\"a\",\"b\"],")
+  samples.set("row", "\"children\":[\"a\",\"b\"],")
+  samples.set("grid", "\"cols\":2,\"children\":[\"a\",\"b\"],")
+  samples.set("card", "\"title\":\"T\",\"children\":[\"a\"],")
+  samples.set("stat", "\"label\":\"L\",\"value\":\"1\",")
+  samples.set("text", "\"text\":\"hello\",")
+  samples.set("badge", "\"text\":\"b\",")
+  samples.set("dot", "\"label\":\"d\",")
+  samples.set("callout", "\"title\":\"c\",\"text\":\"t\",")
+  samples.set("code", "\"code\":\"x = 1\",")
+  samples.set("kv", "\"items\":[{\"label\":\"k\",\"value\":\"v\"}],")
+  samples.set("table", "\"columns\":[\"a\"],\"rows\":[[\"1\"]],")
+  samples.set("flow", "\"nodes\":[{\"label\":\"n\"}],")
+  samples.set("progress", "\"label\":\"p\",\"value\":5,\"max\":10,")
+  samples.set("tabs", "\"items\":[{\"id\":\"one\",\"label\":\"t1\"}],")
+  samples.set("details", "\"title\":\"d\",\"children\":[\"a\"],")
+  samples.set("switch", "\"label\":\"s\",")
+  samples.set("button", "\"label\":\"go\",")
+  samples.set("chart", "\"chart\":\"bar\",\"title\":\"c\",\"items\":[{\"label\":\"a\",\"value\":1}],")
+  samples.set("spark", "\"values\":[1,2,3],")
+  samples.set("svg", "\"svg\":\"<svg viewBox='0 0 10 10'><rect width='10' height='10'/></svg>\",\"width\":10,\"height\":10,")
+  samples.set("divider", "")
+  for t in viz_mbui_vocabulary() {
+    let names = t.0.split("|")
+    let rest = match samples.get(names[0]) {
+      Some(r) => r
+      None => panic("no sample of " + names[0])
+    }
+    let unknown = pva_render(pva_typed("zz_unknown", rest))
+    // (no arm of its own: drawn as an unknown type, its children or nothing)
+    for name in names {
+      let own = pva_render(pva_typed(name, rest))
+      pvt_must(own != unknown, name + " is drawn as an unknown type: " + own)
+    }
+  }
+}
+
+test "mbui contract: a fallback is drawn only where its node's when holds, and a dropped one keeps no room in a row or grid" {
+  pvt_must(!pva_render(pva_node("{\"when\":false,\"type\":\"zz\",\"fallback\":{\"type\":\"text\",\"text\":\"FB\"}}")).contains("FB@"), "when false: not its fallback")
+  pvt_must(pva_render(pva_node("{\"when\":true,\"type\":\"zz\",\"fallback\":{\"type\":\"text\",\"text\":\"FB\"}}")).contains("FB@"), "when true: its fallback")
+  for kind in ["row", "grid"] {
+    let with_drop = pva_render(pva_node("{\"type\":\"" + kind + "\",\"children\":[\"a\",{\"type\":\"zz\",\"fallback\":\"drop\"},\"b\"]}"))
+    let without = pva_render(pva_node("{\"type\":\"" + kind + "\",\"children\":[\"a\",\"b\"]}"))
+    pvt_must(with_drop == without, kind + ": the dropped child keeps no room: " + with_drop + " vs " + without)
+  }
+}
+
+test "mbui contract: minApi is held to the renderer's own API, the newest it speaks" {
+  let v1_0 = proto::SurfaceApiVersion::{ major: 1L, minor: 0L, stage: proto::ApiStage::Ga, pre: 0L }
+  let v1_1 = proto::SurfaceApiVersion::{ major: 1L, minor: 1L, stage: proto::ApiStage::Ga, pre: 0L }
+  let node = pva_node("{\"type\":\"text\",\"text\":\"new\",\"minApi\":\"v1.1\",\"fallback\":{\"type\":\"text\",\"text\":\"old\"}}")
+  match viz_node_admitted_at(node, v1_1) {
+    Some(j) => pvt_must(j.stringify().contains("\"new\""), "drawn on v1.1")
+    None => panic("dropped on v1.1")
+  }
+  match viz_node_admitted_at(node, v1_0) {
+    Some(j) => pvt_must(j.stringify() == "{\"type\":\"text\",\"text\":\"old\"}", "its fallback on v1.0")
+    None => panic("dropped on v1.0")
+  }
+}
+
+test "plugin view api: a view is told the newest API of its major this app speaks" {
+  let m = match proto::parse_manifest(pva_manifest("v1.0")) {
+    Ok(m) => m
+    Err(_) => panic("manifest")
+  }
+  let host = [proto::SurfaceApiSupport::{ major: 1L, max_minor: 3L, stage: proto::ApiStage::Ga, pre: 0L }]
+  pvt_must(plugin_view_api_with(m, host, false) == Ok("v1.3"), "v1.0 on v1.0..v1.3 is told v1.3")
+  pvt_must(plugin_view_api_with(m, [proto::SurfaceApiSupport::{ major: 2L, max_minor: 0L, stage: proto::ApiStage::Ga, pre: 0L }], true) == Err("api_plugin_too_old"), "too old for v2.0")
+}
+
+test "plugin view api: a module refused for its API is kept by its hash, its title untouched" {
+  plugin_views_clear()
+  let (v, r) = pva_load("ws-api-kept", pva_manifest("v1.0"))
+  pvt_must(r == Err("api_host_too_old") && v.api_refused == pvt_sha() && v.title.untracked() == "", "kept, untitled: " + v.title.untracked())
+  plugin_views_clear()
 }
 
 test "mbui contract: a node asking nothing new is drawn as it is, an unknown key ignored" {

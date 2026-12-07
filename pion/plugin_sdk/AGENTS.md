@@ -33,9 +33,10 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   `v<major>.<minor>` (a minor only adds), `v<major>alpha<n>`/`beta<n>` taken exactly and only with experiments allowed.
   `parse_manifest` reads `apiVersions` for its shape alone, never against a host (a newer version or point never stops a
   registry syncing the plugins beside it); whatever runs or verifies a surface refuses it through `check_surface_api`
-  (schedule hooks through `sched_protocol_refusal`), for that surface alone, never a check of its own. Changing a point's
-  wire changes its version and `surface_api_test.pion`'s frozen table in the same change; a host speaks an old major
-  beside a new one until no plugin needs it.
+  (schedule hooks through `sched_protocol_refusal`), for that surface alone, never a check of its own. A manifest naming
+  no version is its point's first (`api_default_of`, frozen apart from what hosts speak). Changing a point's wire
+  changes its version and `surface_api_test.pion`'s frozen table in the same change; a host speaks an old major beside
+  a new one until no plugin needs it. A point no host of this build runs speaks nothing (`UnsupportedPoint`).
 - `surface_api.pion` sorts after `json.pion` on purpose: a guest's string literals are laid out by file, so code added
   in a file before it moves every example module's hash.
 - A change to what a host enforces lands in `plugin_proto` (`net_policy`, `effect_policy`, `wasm_audit`) with

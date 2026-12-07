@@ -137,7 +137,7 @@ pub fn install_modules(
     let s = reg::serve_call(theirs, rq, body, policy, source)?
     Ok((reg::answer_text(s.answer), s.answer.body))
   }
-  match commit_from(data, ws, theirs, policy_now, admitted_now, cache, ask) {
+  match commit_from(data, ws, theirs, policy_now, admitted_now, cache, ask, strict=true) {
     Ok(Some(r)) => Ok(r)
     Ok(None) => Err((409, "a copy as good as this one is here already: read the plugins again"))
     Err(e) => Err((commit_status(e), e))

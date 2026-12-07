@@ -26,16 +26,27 @@ pub fn plugin_view_capabilities() -> Array[String] {
 }
 
 ///|
-/// The API version this app's renderer is (`views.sidebar_applet`'s, what a node's `minApi` is held to).
+/// The API version this app's renderer is: the newest of `views.sidebar_applet` it speaks, what a node's `minApi` is
+/// held to.
 pub fn viz_mbui_api() -> proto::SurfaceApiVersion {
-  proto::api_default_of("views.sidebar_applet")
+  match proto::api_host_version(proto::api_supports_of("views.sidebar_applet"), Option::None) {
+    Some(v) => v
+    Option::None => proto::api_default_of("views.sidebar_applet")
+  }
 }
 
 ///|
-/// The vocabulary `views.sidebar_applet` v1alpha1 is promised: each node type (with its other names) and the keys it
-/// reads, beside the ones every node reads (viz_mbui_common_keys). viz_render_node's `match kind` names exactly these
-/// types: a type added there is added here, and one is never taken away while its API version is spoken.
+/// The vocabulary `views.sidebar_applet` v1alpha1 is promised: each node type (its name, then its other names) and the
+/// keys it reads (`a[].b`: key `b` of each item of `a`), beside the ones every node reads (viz_mbui_common_keys). It
+/// is what viz_render_node dispatches by (viz_mbui_canonical: each arm is a type's name): a type added there is added
+/// here, and one is never taken away while its API version is spoken. A button's keys are those of an action
+/// (viz_run_action_map).
 pub fn viz_mbui_vocabulary() -> Array[(String, Array[String])] {
+  let text = ["bold", "color", "label", "mono", "muted", "size", "small", "text", "tone", "value", "weight"]
+  let action = [
+    "action", "args", "bind", "by", "call", "event", "followUp", "follow_up", "icon", "id", "inc", "into", "key", "label",
+    "prompt", "result_key", "set", "state_key", "text", "toggle", "tone", "value", "variant", "wasmCall", "wasm_call",
+  ]
   [
     ("show", ["cond", "gap"]),
     ("col|column|widget|stack|vstack", ["align", "gap"]),
@@ -43,24 +54,38 @@ pub fn viz_mbui_vocabulary() -> Array[(String, Array[String])] {
     ("grid", ["cols", "gap"]),
     ("card", ["badge", "badge_tone", "subtitle", "title", "tone"]),
     ("stat|metric|kpi", ["delta", "label", "note", "spark", "title", "tone", "unit", "value"]),
-    ("text|p|h1|h2|h3|label", ["label", "text", "value"]),
+    ("text|p|h1|h2|h3|label", text),
     ("badge|pill", ["color", "label", "text", "tone"]),
     ("dot|status", ["color", "label", "text", "tone"]),
     ("callout|alert|banner", ["body", "text", "title", "tone"]),
     ("code|pre", ["code", "text"]),
-    ("kv|descriptions", ["items"]),
-    ("table", ["columns", "headers", "rows"]),
-    ("flow|steps|pipeline", ["nodes"]),
+    ("kv|descriptions", ["items", "items[].badge", "items[].key", "items[].label", "items[].mono", "items[].tone", "items[].value"]),
+    (
+      "table",
+      [
+        "columns", "headers", "rows", "rows[][].badge", "rows[][].kind", "rows[][].label", "rows[][].spark", "rows[][].text",
+        "rows[][].tone", "rows[][].type", "rows[][].value",
+      ],
+    ),
+    (
+      "flow|steps|pipeline",
+      ["nodes", "nodes[].badge", "nodes[].body", "nodes[].label", "nodes[].note", "nodes[].sub", "nodes[].subtitle", "nodes[].title", "nodes[].tone"],
+    ),
     ("progress", ["label", "max", "title", "tone", "value", "value_text"]),
-    ("tabs", ["active", "bind", "height", "id", "items", "key", "min_height", "options", "state_key"]),
+    (
+      "tabs",
+      ["active", "bind", "height", "id", "items", "items[].id", "items[].label", "items[].title", "key", "min_height", "options", "state_key"],
+    ),
     ("details|collapse|accordion", ["bind", "id", "key", "label", "note", "open", "state_key", "subtitle", "title"]),
     ("switch|toggle|check|checkbox", ["bind", "checked", "key", "label", "note", "state_key", "subtitle", "title", "value"]),
-    ("button|action|btn", ["action", "icon", "id", "label", "text", "tone", "variant"]),
+    ("button|action|btn", action),
     (
       "chart",
       [
-        "center", "center_value", "chart", "color", "grid", "height", "items", "label", "labels", "legend",
-        "reference_label", "series", "stacked", "subtitle", "title", "tone", "unit", "values",
+        "center", "center_value", "chart", "color", "grid", "height", "items", "items[].color", "items[].label", "items[].name",
+        "items[].note", "items[].text", "items[].tone", "items[].value", "label", "labels", "legend", "max", "min", "reference",
+        "reference_label", "series", "series[].color", "series[].label", "series[].name", "series[].points", "series[].tone",
+        "series[].values", "stacked", "subtitle", "title", "tone", "unit", "values",
       ],
     ),
     ("spark|sparkline", ["color", "height", "tone", "values", "width"]),
@@ -70,19 +95,44 @@ pub fn viz_mbui_vocabulary() -> Array[(String, Array[String])] {
 }
 
 ///|
+/// The name viz_render_node draws `kind` (lower case) as: its type's first name, else `kind` as it is (no type of
+/// this app's: its children drawn, else nothing).
+pub fn viz_mbui_canonical(kind : String) -> String {
+  for t in viz_mbui_vocabulary() {
+    let names = t.0.split("|")
+    if names.contains(kind) {
+      return names[0]
+    }
+  }
+  kind
+}
+
+///|
 /// The keys every node reads, whatever its type.
 pub fn viz_mbui_common_keys() -> Array[String] {
   ["type", "kind", "when", "if", "children", "body", "items", "options", "minApi", "requires", "fallback"]
 }
 
 ///|
+/// `children` as they are drawn: each its own or its fallback, one dropped left out (so a row or a grid keeps no room
+/// for it).
+pub fn viz_admitted_children(children : Array[codec::Json]) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for c in children {
+    match viz_node_admitted(c) {
+      Some(x) => out.push(x)
+      Option::None => ()
+    }
+  }
+  out
+}
+
+///|
 /// Whether this app draws a node of type `kind` (lower case) as its own.
 pub fn viz_mbui_known_type(kind : String) -> Bool {
   for t in viz_mbui_vocabulary() {
-    for name in t.0.split("|") {
-      if name == kind {
-        return true
-      }
+    if t.0.split("|").contains(kind) {
+      return true
     }
   }
   false
@@ -91,12 +141,12 @@ pub fn viz_mbui_known_type(kind : String) -> Bool {
 ///|
 /// Whether this app can draw node `o` as it asks: its `minApi` at most viz_mbui_api, each of its `requires` one of
 /// plugin_view_capabilities, and its `type` (where it names one) a known one. Also whether only its type is unknown.
-fn viz_node_met(o : collections::OrderedMap[String, codec::Json]) -> (Bool, Bool) {
+fn viz_node_met(o : collections::OrderedMap[String, codec::Json], api : proto::SurfaceApiVersion) -> (Bool, Bool) {
   let api_ok = match collections::ordered_map_get_mapkey(o, "minApi") {
     Option::None => true
     Some(codec::Json::String(s)) =>
     match proto::parse_api_version(s) {
-      Some(v) => proto::api_version_cmp(v, viz_mbui_api()) <= 0
+      Some(v) => proto::api_version_cmp(v, api) <= 0
       Option::None => false
     }
     Some(_) => false
@@ -125,6 +175,12 @@ fn viz_node_met(o : collections::OrderedMap[String, codec::Json]) -> (Bool, Bool
 ///|
 /// What is drawn for `node`: itself, its fallback (a node of its own, judged again), or nothing (None).
 pub fn viz_node_admitted(node : codec::Json) -> Option[codec::Json] {
+  viz_node_admitted_at(node, viz_mbui_api())
+}
+
+///|
+/// viz_node_admitted for a renderer of API `api`.
+pub fn viz_node_admitted_at(node : codec::Json, api : proto::SurfaceApiVersion) -> Option[codec::Json] {
   let mut at = node
   for _ in 0..=viz_fallback_most {
     let o = match at {
@@ -136,7 +192,7 @@ pub fn viz_node_admitted(node : codec::Json) -> Option[codec::Json] {
     if fallback is Option::None && !collections::ordered_map_contains_mapkey(o, "minApi") && !collections::ordered_map_contains_mapkey(o, "requires") {
       return Some(at)
     }
-    let (met, needs_met) = viz_node_met(o)
+    let (met, needs_met) = viz_node_met(o, api)
     if met {
       return Some(at)
     }

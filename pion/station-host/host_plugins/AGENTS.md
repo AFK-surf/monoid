@@ -72,9 +72,11 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   order across events is kept: a plugin orders them by `atMs`. `chat.created` is a manifest's to name but is not fed
   yet, nor Comma's silent close of a card by a reply, nor what a restart's take-up (`adopt_turn`) or a failover's
   recheck writes to the store directly.
-- A tool, hook or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of the
-  effective manifest before a module is read): one of another is refused for that surface alone, never a trap, and
-  `GET /plugins` says why (`apiIssues`); an agent's package none of whose surfaces runs here is not asked.
+- A tool, hook, connect or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of
+  the effective manifest before a module is read): one of another is refused for that surface alone, never a trap (a
+  connect of another is not listed to run, so this station never claims it from one that runs it), and `GET /plugins`
+  says why (`apiIssues`); an agent's package none of whose surfaces runs here is not asked, before its module is
+  audited.
 - A hook is dispatched as a tool is called (one reckoning, `load_entry`, its own instance, `Run` of class `Hook`),
   within one deadline for the whole dispatch (past it no further module is read or started), and is given no secret:
   no session's lease stands behind an event. It is told the least that names what happened, never a message or an
