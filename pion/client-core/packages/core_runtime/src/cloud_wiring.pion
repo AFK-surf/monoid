@@ -118,6 +118,8 @@ fn wire_live_cloud_sync(
         }
         _ => ()
       }
+      // (heard this run whether or not it changed: a page waiting on every account's answer goes on, `mes.has`)
+      slots_changed(sess)
     }),
     on_me_not_beta=Some(fn(sub : String, seq : Int64) -> Unit { runtime_not_beta(sess, sub, seq) }),
     on_me_fetched=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
@@ -137,6 +139,7 @@ fn wire_live_cloud_sync(
         }
         _ => ()
       }
+      slots_changed(sess)
     }),
     on_workspace_fetched_with_epoch=Some(fn(ws : sync::CloudWorkspace, req_seq : Int64, cap_ep : Int64) -> Unit {
       if sess.core.membership.is_session_invalidated() {

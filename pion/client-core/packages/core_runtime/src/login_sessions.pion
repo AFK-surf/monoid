@@ -376,8 +376,10 @@ fn login_sessions_topic(sess : RuntimeSession, id : Int64, topic : protocol::Top
 /// database could not be opened or read (busy, unreadable), never taken as none.
 fn account_me_kept(sess : RuntimeSession, sub : String) -> Result[Option[base_codec::Json], String] {
   let sid = session_now(sess, sub).unwrap_or("")
-  if sess.core.prior_account_login(sub, sid) { return Ok(None) }
-  match sess.core.pending_account_me(sub, sid) {
+  // (what its own core holds of it, in its slot where it runs in one: `account_slots.pion`)
+  let core = slot_core_of(sess, sub)
+  if core.prior_account_login(sub, sid) { return Ok(None) }
+  match core.pending_account_me(sub, sid) {
     Some(base_codec::Json::Null) => return Ok(None)
     Some(raw) => return Ok(Some(raw))
     None => ()

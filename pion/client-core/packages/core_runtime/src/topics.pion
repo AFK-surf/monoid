@@ -37,6 +37,8 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
   if changes.account {
     emit_refresh_for(sess, sync::RefreshCause::AccountRecordChanged)
   }
+  // (another account's workspaces moved: their owners decided again, `recomputeOwners`)
+  slots_changed(sess)
   if changes.workspaces.length() == 0 { return }
   for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
     emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
@@ -115,6 +117,11 @@ fn emit_topic_refresh(
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
   deferred_only : Bool = false,
 ) -> Unit {
+  // (every account's entries are the primary's to say: `merge_workspaces`)
+  if (topic_name == "workspaces" || topic_name == "accounts") && !is_primary_slot(sess) {
+    emit_topic_refresh(slot_dev(sess), topic_name)
+    return
+  }
   let include = fn(topic : protocol::Topic) -> Bool {
     if !only(topic) {
       return false

@@ -62,7 +62,7 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   if !autodial_enabled(sess) {
     return 0
   }
-  let targets = sess.core.autodial_targets()
+  let targets = slot_owned_targets(sess, sess.core.autodial_targets())
   // (whose each workspace is, kept for a later start whose earlier account is not read yet: `recomputeOwners`)
   keep_runtime_workspace_owners(sess)
   // (the endpoint new devices are approved through, bound as the account's stations are known: pair_mesh.pion)
@@ -144,6 +144,35 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
     let _ = drain_and_emit(sess)
   }
   dialled
+}
+
+/// The stations of the workspaces `sess`'s account owns among those signed in here (`cloud.ts`: only a workspace's
+/// owner reads it and links its stations, `#account`'s `o === sub`); all of them where it runs alone.
+fn slot_owned_targets(sess : RuntimeSession, targets : Array[sync::AutodialTarget]) -> Array[sync::AutodialTarget] {
+  if !slots_multi(sess) {
+    return targets
+  }
+  let owned = slot_owned_workspaces(sess)
+  let out : Array[sync::AutodialTarget] = []
+  for t in targets {
+    if owned.contains(t.workspace) {
+      out.push(t)
+    }
+  }
+  out
+}
+
+/// The workspaces `sess`'s account owns among the accounts signed in here (`compute_runtime_workspace_owners`).
+fn slot_owned_workspaces(sess : RuntimeSession) -> Map[String, Bool] {
+  let (owners, _) = compute_runtime_workspace_owners(slot_dev(sess))
+  let me = slot_sub(sess)
+  let out : Map[String, Bool] = Map::new()
+  for ws in owners.keys() {
+    if owners.get(ws) == Some(me) {
+      out.set(ws, true)
+    }
+  }
+  out
 }
 
 /// Whether two of what stations are dialled with name the same link (its endpoint), only the mesh's relays (which the
