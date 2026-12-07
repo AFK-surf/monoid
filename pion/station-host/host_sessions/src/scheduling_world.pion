@@ -169,5 +169,5 @@ fn sched_live_input(w : World, db : sql_db::Db, owner : TurnOwner, ws : String, 
   let (here,_) = sched_here(owner.data)
   let cfg = base_codec::json_obj(read_config_obj(w,owner.data))
   let home = home_workspace(w,owner.data)
-  sched_world_input(rows,cfg,here,ws,home,usable=Some(usable_accounts(db,owner,cfg,home,ws,active_by_account(owner),clock_now_ms(w))))
+  sched_world_input(rows,cfg,here,ws,home,usable=Some(usable_accounts(db,owner,cfg,home,ws,active_by_account(owner),owner.wall_ms(w))))
 }

@@ -491,3 +491,20 @@ test "config.json's scheduling may cap the station's sessions" {
   }
   sched_must(validate_station_scheduling(sched_j("{\"maxSessions\":null}")) is Ok(_), "null says none")
 }
+
+test "usable_accounts resolves Codex auth.json account_key for spent check without check_json.account" {
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"cx2\",\"runtime\":\"codex\",\"home\":\"homes/cx2\",\"access\":{\"kind\":\"subscription\"}}]}")
+  let (db, owner) = summary_station("summary-spent-codex", cfg)
+  let now : Int64 = 1700000000000L
+  // auth.json gives canonical identity ["acct-codex-1","user-1"] while check_json intentionally omits "account".
+  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx") && station_sys::write_file_atomic(owner.data + "/homes/cx/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-1\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEifQ.sig\"}}".to_bytes(), 384), "write cx auth.json")
+  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx2") && station_sys::write_file_atomic(owner.data + "/homes/cx2/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-2\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTIifQ.sig\"}}".to_bytes(), 384), "write cx2 auth.json")
+  let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('cx', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
+  let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('cx2', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
+  let codex_acc = "[\"acct-codex-1\",\"user-1\"]"
+  owner.failover.mark_spent(codex_acc, false, now)
+  let usable = usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), now)
+  sched_must(usable.length() == 1 && usable[0].prof.id == "cx2", "spent Codex account excluded via resolved auth.json account_key")
+  sched_must(owner.failover.spent_at.get(codex_acc) == Some(now), "spent_at preserved at caller's wall clock")
+  db.close()
+}
