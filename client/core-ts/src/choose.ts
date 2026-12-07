@@ -46,7 +46,7 @@ const AUTO_STATION = "__auto__";
 
 /// Where `newChat.place` put a new chat (choose-place.ts): the station's address, whether the workspace's scheduler
 /// chose it, and what was picked for it on the station the page showed.
-export type Placement = { station: string; policy: boolean; carry?: J };
+export type Placement = { station: string; policy: boolean; gen: number; carry?: J };
 /// Relative glyph advance widths for printable ASCII (32..126) measured in SF Pro 11pt, scaled to CJK = 100.
 const ASCII_WIDTHS = [
   29, 32, 49, 64, 64, 94, 72, 30, 39, 39, 48, 64, 30, 48, 30, 31,
@@ -169,6 +169,9 @@ const MODEL_OVERVIEW_FIELDS = [
   "sessionRuntimeChange",
   "connectRuntimeChange",
   "updates",
+  // (the workspace's scheduling policy in force: where automatic assignment's new chat is asked with none on the
+  // allowlist, choose-place.ts)
+  "schedulingEnforced",
 ] as const;
 
 const overviewConnects = (v: Value | undefined): J =>
@@ -904,7 +907,9 @@ export class Choose implements Owner {
     view.autoStation = autoMode;
     let station: J;
     if (autoMode) {
-      station = this.#pickBest(allowlisted, scope, binds?.model ?? null);
+      // (none on the allowlist, but the workspace's scheduling policy in force: a station up that says so is where it is
+      // asked, the page sendable, the chat going where the policy puts it: choose-place.ts)
+      station = this.#pickBest(allowlisted, scope, binds?.model ?? null) ?? (allowlisted.length === 0 ? this.#enforcedIn(online) : undefined);
       view.down = false;
       view.stations = online;
     } else {
@@ -1466,6 +1471,12 @@ export class Choose implements Owner {
     }
   }
 
+  /// The first station up in `online` (never a task-only one) that says its workspace's scheduling policy is in force
+  /// (its overview's `schedulingEnforced`).
+  #enforcedIn(online: J[]): J | undefined {
+    return online.find((s) => s.mode !== "tasks" && typeof s.station === "string" && get(this.#modelOverview(s.station), "schedulingEnforced") === true);
+  }
+
   /// Whether `scope`'s new chats are placed by automatic assignment now (choose-place.ts asks its scheduler then).
   autoMode(scope: string): boolean {
     const found = this.#online(scope);
@@ -1505,12 +1516,13 @@ export class Choose implements Owner {
     this.#placements.set(key, placement);
   }
 
-  /// Where `newChat.place` put the new chat of key `key`, taken, where that is `station` (undefined: never placed there).
-  placedTaken(key: string, station: string): Placement | undefined {
+  /// Where `newChat.place` put the new chat of key `key`, taken, where that is `station` under the workspace's
+  /// permissions it was placed under (`gen`; undefined: never placed there, or placed under others).
+  placedTaken(key: string, station: string, gen: number): Placement | undefined {
     const p = this.#placements.get(key);
     if (p === undefined) return undefined;
     this.#placements.delete(key);
-    return p.station === station ? p : undefined;
+    return p.station === station && p.gen === gen ? p : undefined;
   }
 
   /// `newChat.create`: what a new chat on `station` is asked to be made with, as picked there: in the new chat's own
@@ -1528,7 +1540,8 @@ export class Choose implements Owner {
   }
 
   /// What `create` asks for, changing nothing. `carry`: what was picked on the station the page showed, made here
-  /// where the scheduler put the chat (runtime, model, effort, fast, context; an account only where this station has it).
+  /// where the scheduler put the chat, there or on another (runtime, model, effort, fast, speed, context; the policy's
+  /// account only where this station has it, else none, this station picking by the same policy).
   #askOn(station: string, oName = "new", carry?: J): J {
     if (oName !== "new" && of(oName).kind !== "board") throw CoreError.invalid(t("core-logic.choose.error.no_such", { of: oName }));
     const scope = ofAddress(station);
@@ -1569,6 +1582,7 @@ export class Choose implements Owner {
       effort = text(get(carry, "effort"));
       fast = typeof get(carry, "fast") === "boolean" ? Boolean(carry.fast) : null;
       context = typeof get(carry, "context") === "number" ? Number(carry.context) : null;
+      if (get(carry, "speed") !== undefined) speed = modelSpeed(get(carry, "speed")) ?? undefined;
       profile = text(get(carry, "profile"));
       profiles = null;
     }

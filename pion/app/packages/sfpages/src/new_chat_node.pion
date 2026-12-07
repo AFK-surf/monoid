@@ -963,15 +963,35 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     return
   }
   let v = signals::untracked(on.view)
+  // (its chat made already, its words not gone: they go again to the station it was made on, whichever the page shows)
+  let made = signals::untracked(fn() { fresh.made.get() })
+  if made != "" && new_chat_state.made_key == made && new_chat_state.made_at != "" {
+    new_send_at(on, new_chat_state.made_at, if new_chat_state.made_name == "" { name } else { new_chat_state.made_name }, d)
+    return
+  }
   // (by automatic assignment, a chat not made yet: where the workspace's scheduler puts it asked first, before anything
   // of it goes anywhere, so its files, the chat and its first words all go to the one station it answers
-  // (`newChat.place`); refused, nothing went and the words stay where they are)
+  // (`newChat.place`); its composer held meanwhile; refused, nothing went and the words stay where they are; answered
+  // after the page was let go of, nothing)
   let key = settings::text(v, "next")
-  if settings::flag(v, "autoStation") && signals::untracked(fn() { fresh.made.get() }) == "" && key != "" {
+  if settings::flag(v, "autoStation") && made == "" && key != "" {
     new_chat_state.placing = true
+    new_chat_state.place_seq += 1
+    let seq = new_chat_state.place_seq
+    fresh.starting.set(true)
+    sfbase::writing_starting(src, d, true)
+    let let_go = fn() {
+      fresh.starting.set(false)
+      sfbase::writing_starting(src, d, false)
+    }
     let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(on.w.id)), ("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
     (src.call)("newChat.place", codec::Json::Object(asked), fn(res) {
+      if new_chat_state.place_seq != seq || !on.page.alive() {
+        let_go()
+        return
+      }
       new_chat_state.placing = false
+      let_go()
       match res {
         Ok(at) => {
           let there = settings::text(Some(at), "station")

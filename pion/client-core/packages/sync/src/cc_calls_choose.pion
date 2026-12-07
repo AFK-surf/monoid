@@ -585,8 +585,9 @@ fn ClientCore::choose_create(self : ClientCore, station : String, of_name : Stri
 }
 
 /// `#askOn`: what `create` asks for, changing nothing. `carry`: what was picked on the station the page showed, made
-/// here where the scheduler put the chat (runtime, model, effort, fast, context; an account only where this station has
-/// it: cc_choose_place.pion).
+/// here where the scheduler put the chat, there or on another (runtime, model, effort, fast, speed, context; the
+/// policy's account only where this station has it, else none, this station picking by the same policy:
+/// cc_choose_place.pion).
 fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : String, carry : Option[base_codec::Json]) -> Result[base_codec::Json, protocol::CoreError] {
   let lang = self.lang
   if of_name != "new" {
@@ -653,6 +654,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       effort = present::cj_text(c, "effort")
       fast = present::cj_bool(c, "fast")
       context = present::cj_num(c, "context")
+      match present::cj_get(c, "speed") { Some(_) => speed = present::model_speed_of(present::cj_get(c, "speed")); None => () }
       profile = present::cj_text(c, "profile")
       profiles = None
     }

@@ -468,6 +468,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
   }
 }
 
+// Whether a job would be taken now (`submit` still decides): what costs the actor something to make is not made for
+// a pool that is full or stopping.
+fn WaitPool::has_room(self : WaitPool) -> Bool { self.stopped.load() == 0 && self.held.load() < self.most }
+
 // Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping.
 fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
   if self.stopped.load() != 0 { return false }

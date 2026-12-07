@@ -103,3 +103,16 @@ test "place over the stations' real projection: each its own accounts, the main 
   let none = sched_place_live(kept, [office, main_with(8, 1), full_standby], request)
   sched_must(field(prop(none, "decision"), "action") == "reject" && target(none) == "", "both full: refused: " + base_codec::json_stringify(prop(none, "decision")))
 }
+
+test "a workspace's policy in force is said to members' overviews; off, shadowed, none or unreadable, not" {
+  let db = sched_db()
+  sched_must(!sched_in_force(db, "w1"), "none kept")
+  sched_must(sched_policy_merge(db, "w1", sched_kept(SCHED_T_SHADOW)) is Ok(_), "shadow kept")
+  sched_must(!sched_in_force(db, "w1"), "shadowed")
+  sched_must(sched_policy_merge(db, "w1", SchedPolicy::{ ..sched_kept(SCHED_T_POLICY), epoch: 2L }) is Ok(_), "enforce kept")
+  sched_must(sched_in_force(db, "w1") && !sched_in_force(db, "w2"), "in force in its workspace alone")
+  db.close()
+  let broken = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  sched_must(!sched_in_force(broken, "w1"), "unreadable: not said")
+  broken.close()
+}

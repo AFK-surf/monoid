@@ -411,7 +411,12 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   let mut station : Option[base_codec::Json] = None
   let mut stations_shown : Array[base_codec::Json] = []
   if auto_mode {
-    station = self.choose_pick_best(allowlisted, scope_ws, binds_model)
+    // (none on the allowlist, but the workspace's scheduling policy in force: a station up that says so is where it is
+    // asked, the page sendable, the chat going where the policy puts it: cc_choose_place.pion)
+    station = match self.choose_pick_best(allowlisted, scope_ws, binds_model) {
+      Some(s) => Some(s)
+      None => if allowlisted.length() == 0 { self.choose_enforced_in(online) } else { None }
+    }
     set("down", base_codec::json_bool(false))
     stations_shown = online
   } else {

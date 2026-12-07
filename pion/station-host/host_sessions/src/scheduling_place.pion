@@ -20,6 +20,13 @@ let SCHED_PLACE_BODY_MOST : Int = 65536
 // for it (tolerations, a station or account named or left out) nor who asked (the viewer, `requester`).
 let SCHED_PLACE_FIELDS : Array[String] = ["key","source","connectId","presetId","project","channel","runtime","model"]
 
+// Whether workspace `ws` keeps a scheduling policy in force (members' overviews say it: `schedulingEnforced`, so a
+// new chat by automatic assignment is asked of a station though none took itself on the allowlist). One that cannot be
+// read says nothing: the page then waits on the allowlist as before, and a placement asked refuses it (500).
+fn sched_in_force(db : sql_db::Db, ws : String) -> Bool {
+  match sched_policy_read(db,ws) { Ok(p) => p.enforced() is Some(_); Err(_) => false }
+}
+
 // What the asking turned into: answered now, or to be decided over the workspace's stations under `kept`.
 enum SchedPlaceAsked {
   PlaceNow(host_http::Reply)
@@ -89,6 +96,7 @@ fn Remoting::sched_place(self : Remoting, w : World, owner : TurnOwner, pool : W
     match rows {
       Err(e) => { let r = sched_reply(503,[("ok",base_codec::json_bool(false)),("error",base_codec::json_str("the workspace's stations could not be listed: " + e))]); ask.answer(r.status,"application/json",r.body) }
       Ok(rs) => {
+        if !pool.has_room() { ask.answer(503,"application/json",said(503,"the station is busy; try again shortly").body); return }
         // (what the world is projected of, as /scheduling/explain's: the stations' rows and this station's accounts with
         // their sessions now, read on the actor that keeps them; projected and decided on the pool, as text)
         let input = sched_live_input(w,self.db,owner,ws,rs)

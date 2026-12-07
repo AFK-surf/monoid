@@ -25,7 +25,7 @@ const text = (v: J): string | null => (typeof v === "string" && v !== "" ? v : n
 /// What a station from before `/scheduling/place` answers it.
 const BEFORE = [404, 405, 501];
 /// What was picked on the station shown that the chat takes where the scheduler puts it.
-const CARRIED = ["runtime", "model", "effort", "fast", "context"];
+const CARRIED = ["runtime", "model", "effort", "fast", "speed", "context"];
 
 /// Where a new chat of scope `scope` by key `key` goes, shown on `station` ("": no station up was shown): the station it
 /// is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.
@@ -87,7 +87,7 @@ function decide(inner: Inner, choose: Choose, scope: string, station: string, ke
         if (inner.store.authGen.workspaceAuthGen(scope) !== gen) return Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
         // (where it was to be made, the allowlist checked there as before: choose.ts `assertCreateStation`)
         const before: Effect.Effect<Placement, CoreError> = station !== ""
-          ? Effect.succeed({ station, policy: false })
+          ? Effect.succeed({ station, policy: false, gen })
           : Effect.fail(CoreError.invalid(t("core-logic.choose.error.auto_empty")));
         if ("e" in got) return got.e.status !== undefined && BEFORE.includes(got.e.status) ? before : Effect.fail(failed(got.e.message));
         const answer = got.answer;
@@ -106,14 +106,13 @@ function decide(inner: Inner, choose: Choose, scope: string, station: string, ke
         const up = choose.upIn(scope, target);
         if (up === undefined) return Effect.fail(CoreError.invalid(t("core-logic.choose.error.place_unavailable", { name: target })));
         const there: string = up.station;
-        // (where the page showed: as picked there, the person's account too)
-        if (there === station) return Effect.succeed({ station, policy: true });
+        // (as picked when it was asked, wherever it goes: what is picked meanwhile changes nothing of this chat)
         const carry: J = {};
         for (const f of CARRIED) if (get(preview, f) !== undefined && get(preview, f) !== null) carry[f] = preview[f];
         // (the account the policy chose, where it is the station's own; else the station picks by the same policy)
         const account = text(get(selected, "accountId"));
         if (account !== null && choose.hasProfile(there, account)) carry.profile = account;
-        return Effect.succeed({ station: there, policy: true, carry });
+        return Effect.succeed({ station: there, policy: true, gen, carry });
       },
     );
   });

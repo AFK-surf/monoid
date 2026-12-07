@@ -44,6 +44,10 @@ fn cp_create(rt : effect::Runtime, core : ClientCore, st : ChStation, id : Int, 
   cp_asked(rt, core, st, id, "newChat.create", "{\"station\":\"" + ch_st(station) + "\"}", status, body)
 }
 
+fn cp_gen(core : ClientCore) -> Int {
+  core.auth.workspace_auth_gen(CH_WS)
+}
+
 fn cp_enforce(decision : String) -> String {
   "{\"ok\":true,\"mode\":\"enforce\",\"epoch\":3,\"policyHash\":\"h\",\"decision\":" + decision + "}"
 }
@@ -94,13 +98,13 @@ test "enforce elsewhere: placed on the policy's station in one go, made there as
   ch_must(ch_s(made, "station") == ch_st("st1") && ch_s(made, "model") == "claude-opus-5-5" && st1.count("POST", "/scheduling/place") == 0, "made on Maple: " + base_codec::json_stringify(made))
   // (the policy's account, where the station has it)
   let _ = cp_place(rt, core, oak, 3, "st3", "new:k3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"p3\"}}"))
-  match core.choose_placed_taken("new:k3", ch_st("st1")) {
+  match core.choose_placed_taken("new:k3", ch_st("st1"), cp_gen(core)) {
     Some(p) => ch_must(ch_text(p.carry.unwrap_or(base_codec::Json::Null), ["profile"]) == "p3", "the policy's account")
     None => ch_must(false, "placed")
   }
   // (a placement is the key's alone, on that station alone)
   let _ = cp_place(rt, core, oak, 4, "st3", "new:k4", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
-  ch_must(core.choose_placed_taken("new:k4", ch_st("st2")).is_none() && core.choose_placed_taken("new:k4", ch_st("st1")).is_none(), "taken once, there alone")
+  ch_must(core.choose_placed_taken("new:k4", ch_st("st2"), cp_gen(core)).is_none() && core.choose_placed_taken("new:k4", ch_st("st1"), cp_gen(core)).is_none(), "taken once, there alone")
 }
 
 test "anything but a policy's station up places nothing" {
@@ -124,7 +128,7 @@ test "anything but a policy's station up places nothing" {
     let (name, status, body, said) = c
     let (_, words) = cp_refused(cp_place(rt, core, oak, id, "st3", "new:" + name, status, body))
     ch_must(words == said, name + ": " + words)
-    ch_must(core.choose_placed_taken("new:" + name, ch_st("st3")).is_none(), name + ": nothing placed")
+    ch_must(core.choose_placed_taken("new:" + name, ch_st("st3"), cp_gen(core)).is_none(), name + ": nothing placed")
     id += 1
   }
   ch_must(oak.count("POST", "/sessions") == 0, "nothing made")
@@ -140,7 +144,7 @@ test "the workspace's permissions changed while it was asked: the answer dropped
   let _ = rt.run_ready()
   let (code, _) = cp_refused(ch_later(core, 1))
   ch_must(code == "auth_stale", "dropped: " + code)
-  ch_must(core.choose_placed_taken("new:k1", ch_st("st1")).is_none(), "nothing placed")
+  ch_must(core.choose_placed_taken("new:k1", ch_st("st1"), cp_gen(core)).is_none(), "nothing placed")
 }
 
 test "no station on the allowlist: the policy is still asked, of a station up" {
@@ -170,4 +174,50 @@ test "a station picked by hand: placed where it is, nothing asked; newChat.creat
   let made = ch_ok(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\"}")
   ch_must(ch_s(made, "station") == ch_st("st2"), "made on Elm")
   ch_must(elm.count("POST", "/scheduling/place") + st1.count("POST", "/scheduling/place") == 0 && oak.count("POST", "/scheduling/place") == 1, "not asked by hand")
+}
+
+test "what is picked as it is asked is what the chat is made with, wherever it goes: the policy's account, its speed" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]},{\"id\":\"q3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]}]}")
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-opus-5-5\",\"profile\":\"q2\"}")
+  // (on the station shown, the policy naming its other account: that one, never the one picked)
+  let at = cp_place(rt, core, oak, 2, "st3", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q3\"}}"))
+  ch_must(cp_at(at) == ch_st("st3"), "Oak")
+  // (Sonnet picked while it was asked: the chat is made with Opus, as it was asked)
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-sonnet-5-5\"}")
+  match core.choose_placed_taken("new:k1", ch_st("st3"), cp_gen(core)) {
+    Some(p) => match core.choose_create(ch_st("st3"), "new", p.carry) {
+      Ok(ask) => ch_must(ch_s(ask, "model") == "claude-opus-5-5" && ch_s(ask, "profile") == "q3", "as asked, the policy's account: " + base_codec::json_stringify(ask))
+      Err(e) => ch_must(false, e.message)
+    }
+    None => ch_must(false, "placed")
+  }
+  // (a speed carried is the chat's on the station it goes to, never that station's own beside it)
+  match core.choose_create(ch_st("st1"), "new", Some(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")), ("speed", base_codec::json_str("fast")), ("fast", base_codec::json_bool(true))]))) {
+    Ok(ask) => ch_must(ch_s(ask, "speed") == "fast" && ch_s(ask, "fast") == "true", "fast: " + base_codec::json_stringify(ask))
+    Err(e) => ch_must(false, e.message)
+  }
+}
+
+test "a placement made under other permissions is never taken" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  let _ = cp_place(rt, core, oak, 1, "st3", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  let _ = core.auth.bump_workspace(CH_WS)
+  ch_must(core.choose_placed_taken("new:k1", ch_st("st1"), cp_gen(core)).is_none(), "not taken")
+}
+
+test "none on the allowlist, the workspace's policy in force: a station up that says so is shown and asked; with none in force, nothing to send as before" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  ch_must(ch_s(ch_new_chat(core, 2), "blocked") == "auto_empty", "none in force: as before")
+  let ov = ch_ov1()
+  ch_overview(core, "st1", ov.slice(0, ov.length() - 1) + ",\"schedulingEnforced\":true}")
+  let v = ch_new_chat(core, 3)
+  ch_must(ch_text(v, ["station", "id"]) == "st1" && ch_s(v, "blocked") != "auto_empty", "Maple shown: " + base_codec::json_stringify(v))
+  let placed = cp_place(rt, core, st1, 4, "st1", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  ch_must(cp_at(placed) == ch_st("st1"), "placed on Maple")
 }

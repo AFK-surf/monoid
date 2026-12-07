@@ -18,11 +18,13 @@ import "present"
 struct ChoosePlacement {
   station : String
   policy : Bool
+  /// The workspace's permissions it was placed under (`workspace_auth_gen`): taken under these alone.
+  gen : Int
   carry : Option[base_codec::Json]
 }
 
 /// What was picked on the station shown that the chat takes where the scheduler puts it.
-let CHOOSE_CARRIED : Array[String] = ["runtime", "model", "effort", "fast", "context"]
+let CHOOSE_CARRIED : Array[String] = ["runtime", "model", "effort", "fast", "speed", "context"]
 
 /// `autoMode`: whether `scope_ws`'s new chats are placed by automatic assignment now.
 fn ClientCore::choose_auto_mode(self : ClientCore, scope_ws : String) -> Bool {
@@ -65,14 +67,28 @@ fn ClientCore::choose_has_profile(self : ClientCore, station : String, id : Stri
   }
 }
 
-/// `placedTaken`: where `newChat.place` put the new chat of key `key`, taken, where that is `station`.
-fn ClientCore::choose_placed_taken(self : ClientCore, key : String, station : String) -> Option[ChoosePlacement] {
+/// `placedTaken`: where `newChat.place` put the new chat of key `key`, taken, where that is `station` under the
+/// workspace's permissions it was placed under (`gen`).
+fn ClientCore::choose_placed_taken(self : ClientCore, key : String, station : String, gen : Int) -> Option[ChoosePlacement] {
   let p = match self.choose.placements.get(key) {
     Some(x) => x
     None => return None
   }
   self.choose.placements.remove(key)
-  if p.station == station { Some(p) } else { None }
+  if p.station == station && p.gen == gen { Some(p) } else { None }
+}
+
+/// `#enforcedIn`: the first station up in `online` (never a task-only one) that says its workspace's scheduling policy
+/// is in force (its overview's `schedulingEnforced`).
+fn ClientCore::choose_enforced_in(self : ClientCore, online : Array[base_codec::Json]) -> Option[base_codec::Json] {
+  for i in 0..<online.length() {
+    let s = online[i]
+    match cj_string(s, "station") {
+      Some(at) => if cj_string(s, "mode") != Some("tasks") && present::cj_true(self.choose_model_overview_or_null(at), "schedulingEnforced") { return Some(s) }
+      None => ()
+    }
+  }
+  None
 }
 
 fn ClientCore::choose_place_name(self : ClientCore, scope_ws : String, station : String) -> Option[String] {
@@ -154,12 +170,13 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   }
   match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
   match self.choose.auto_recent.get(scope_ws) { Some(s) => fields.push(("stickyStation", base_codec::json_str(s))); None => () }
+  let gen = self.auth.workspace_auth_gen(scope_ws)
   let failed = fn(error : String) -> protocol::CoreError { invalid_params(i18n::tr(lang, "core-logic.choose.error.place_failed", [("error", error)])) }
   let unread = fn() -> protocol::CoreError { failed(i18n::tr(lang, "core-logic.choose.error.place_unread")) }
   // (where it was to be made, the allowlist checked there as before: `choose_assert_create_station`)
   let before = fn() -> Result[ChoosePlacement, protocol::CoreError] {
     if station.length() > 0 {
-      Ok(ChoosePlacement::{ station: station, policy: false, carry: None })
+      Ok(ChoosePlacement::{ station: station, policy: false, gen: gen, carry: None })
     } else {
       Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty")))
     }
@@ -173,7 +190,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       } else if status < 200 || status >= 300 {
         k(Err(failed(match present::cj_text(said, "error") { Some(e) => e; None => status.to_string() })))
       } else {
-        k(self.choose_placed(scope_ws, station, said, preview, before, unread))
+        k(self.choose_placed(scope_ws, station, said, preview, before, unread, gen))
       }
     }
   }, on_drop=fn() -> Unit {
@@ -193,6 +210,7 @@ fn ClientCore::choose_placed(
   preview : base_codec::Json,
   before : () -> Result[ChoosePlacement, protocol::CoreError],
   unread : () -> protocol::CoreError,
+  gen : Int,
 ) -> Result[ChoosePlacement, protocol::CoreError] {
   let mode = match present::cj_get(answer, "mode") { Some(base_codec::Json::Str(m)) => m; _ => "" }
   if !present::cj_is_obj(answer) || !present::cj_true(answer, "ok") || (mode != "off" && mode != "shadow" && mode != "enforce") {
@@ -216,10 +234,7 @@ fn ClientCore::choose_placed(
     Some(s) => match cj_string(s, "station") { Some(x) => x; None => "" }
     None => return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_unavailable", [("name", target_id)])))
   }
-  // (where the page showed: as picked there, the person's account too)
-  if there == station {
-    return Ok(ChoosePlacement::{ station: station, policy: true, carry: None })
-  }
+  // (as picked when it was asked, wherever it goes: what is picked meanwhile changes nothing of this chat)
   let carry : Array[(String, base_codec::Json)] = []
   for f in CHOOSE_CARRIED {
     match present::cj_get(preview, f) { Some(base_codec::Json::Null) | None => (); Some(v) => carry.push((f, v)) }
@@ -229,5 +244,5 @@ fn ClientCore::choose_placed(
     Some(a) => if self.choose_has_profile(there, a) { carry.push(("profile", base_codec::json_str(a))) }
     None => ()
   }
-  Ok(ChoosePlacement::{ station: there, policy: true, carry: Some(base_codec::json_obj(carry)) })
+  Ok(ChoosePlacement::{ station: there, policy: true, gen: gen, carry: Some(base_codec::json_obj(carry)) })
 }

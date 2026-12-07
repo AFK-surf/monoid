@@ -12,6 +12,7 @@ import { asCoreError } from "./error.ts";
 import { carryAll, whoIn } from "./views/presets.ts";
 import { stationsGuard } from "./views/lock.ts";
 import { arr as arrU, get as getU } from "./util.ts";
+import { ofAddress } from "./workspace.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -87,7 +88,7 @@ export function installChoose(inner: Inner): Choose {
             // (by the key the page named it by as its first words were sent: the topic's `next`)
             const key = field("key");
             // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: choose-place.ts)
-            const placed = of === "new" && key !== "" ? choose.placedTaken(key, station) : undefined;
+            const placed = of === "new" && key !== "" ? choose.placedTaken(key, station, inner.store.authGen.workspaceAuthGen(ofAddress(station))) : undefined;
             yield* attempt(() => choose.assertCreateStation(station, of, placed));
             if (placed === undefined) yield* placeHere(inner, choose, station, key, of);
             const ask = yield* attempt(() => choose.create(station, of, placed?.carry));

@@ -35,7 +35,9 @@ type Asked = { station: string; path: string; body: J };
 
 /// Workspace ws1 over `stations`, a station answering `POST /scheduling/place` as `answers` says, and a choose made by
 /// `make` (the core's own, installed with its calls, where a test asks them).
-function rig(stations: J[] = ALL, make?: (inner: J) => Choose) {
+type Extra = { profiles?: Record<string, J[]>; overview?: Record<string, J> };
+
+function rig(stations: J[] = ALL, make?: (inner: J) => Choose, extra: Extra = {}) {
   const host = new FakeHost();
   const runner = new Runner(host.time.clock);
   const data = new Data(host, runner, { owner: () => "s1" });
@@ -55,10 +57,10 @@ function rig(stations: J[] = ALL, make?: (inner: J) => Choose) {
   store.watch({ topic: "stations", scope: "ws1" }, () => {});
   store.set({ topic: "stations", scope: "ws1" }, { ok: stations });
   for (const s of stations) {
-    const profiles = s.id === "office" ? OFFICE : PROFILE;
+    const profiles = extra.profiles?.[s.id] ?? (s.id === "office" ? OFFICE : PROFILE);
     const ov = { topic: "overview" as const, station: s.station };
     store.watch(ov, () => {});
-    store.set(ov, { ok: { profiles } });
+    store.set(ov, { ok: { profiles, ...(extra.overview?.[s.id] ?? {}) } });
     const part = { topic: "stationPart" as const, scope: "ws1", station: s.station, part: "profiles" };
     store.watch(part, () => {});
     store.set(part, { ok: profiles });
@@ -70,6 +72,7 @@ function rig(stations: J[] = ALL, make?: (inner: J) => Choose) {
   };
   return {
     choose, inner, asked, view, store,
+    gen: () => store.authGen.workspaceAuthGen("ws1"),
     answers: (a: () => Effect.Effect<unknown, CoreError>) => { answer = a; },
     meanwhile: (f: () => void) => { during = f; },
     place: (station: string, key = "new:k1", of = "new") => Effect.runSyncExit(placeNew(inner, choose, "ws1", station, key, of)),
@@ -119,7 +122,7 @@ test("enforce elsewhere: placed on the policy's station in one go, made there as
   assert.equal((exit as J).value.name, "Office");
   // (made there under the same key: not asked again, though off the allowlist; Opus as picked on MM1, never the
   // office's own Sonnet, nor MM1's account, which the office does not have)
-  const ticket = r.choose.placedTaken("new:k1", "ws1/office");
+  const ticket = r.choose.placedTaken("new:k1", "ws1/office", r.gen());
   assert.ok(ticket !== undefined && ticket.policy);
   r.choose.assertCreateStation("ws1/office", "new", ticket);
   const ask = r.choose.create("ws1/office", "new", ticket.carry);
@@ -127,11 +130,11 @@ test("enforce elsewhere: placed on the policy's station in one go, made there as
   // (the policy's account, where the station has it)
   r.answers(enforce({ action: "admit_now", selected: { targetId: "office", accountId: "o1" } }));
   r.place("ws1/mm1", "new:k3");
-  assert.equal(r.choose.placedTaken("new:k3", "ws1/office")?.carry?.profile, "o1");
+  assert.equal(r.choose.placedTaken("new:k3", "ws1/office", r.gen())?.carry?.profile, "o1");
   // (a placement is the key's alone, on that station alone)
   r.place("ws1/mm1", "new:k4");
-  assert.equal(r.choose.placedTaken("new:k4", "ws1/mm2"), undefined);
-  assert.equal(r.choose.placedTaken("new:k4", "ws1/office"), undefined, "taken once");
+  assert.equal(r.choose.placedTaken("new:k4", "ws1/mm2", r.gen()), undefined);
+  assert.equal(r.choose.placedTaken("new:k4", "ws1/office", r.gen()), undefined, "taken once");
 });
 
 test("anything but a policy's station up places nothing", () => {
@@ -154,7 +157,7 @@ test("anything but a policy's station up places nothing", () => {
   for (const [name, answer, said] of cases) {
     r.answers(answer);
     assert.match(refused(r.place("ws1/mm1", `new:${name}`)).message, said, name);
-    assert.equal(r.choose.placedTaken(`new:${name}`, "ws1/mm1"), undefined, `${name}: nothing placed`);
+    assert.equal(r.choose.placedTaken(`new:${name}`, "ws1/mm1", r.gen()), undefined, `${name}: nothing placed`);
   }
 });
 
@@ -164,7 +167,7 @@ test("the workspace's permissions changed while it was asked: the answer dropped
   r.answers(enforce({ action: "admit_now", selected: { targetId: "office" } }));
   r.meanwhile(() => r.store.authGen.bumpWorkspace("ws1"));
   assert.equal(refused(r.place("ws1/mm1")).code, "auth_stale");
-  assert.equal(r.choose.placedTaken("new:k1", "ws1/office"), undefined);
+  assert.equal(r.choose.placedTaken("new:k1", "ws1/office", r.gen()), undefined);
 });
 
 test("no station on the allowlist: the policy is still asked, of a station up", () => {
@@ -218,4 +221,46 @@ test("newChat.place then newChat.create: one send made on the policy's station; 
   } finally {
     handlers.chatCreate = was;
   }
+});
+
+test("what is picked as it is asked is what the chat is made with, wherever it goes: the policy's account, its speed", () => {
+  const two = [{ id: "p1", runtimes: ["claude"], enabled: true, models: [OPUS, SONNET] }, { id: "p2", runtimes: ["claude"], enabled: true, models: [OPUS, SONNET] }];
+  const r = rig(ALL, undefined, { profiles: { mm1: two }, overview: { office: { modelSpeeds: true } } });
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.choose.pickNew("ws1", { model: OPUS, profile: "p1" });
+  // (on the station shown, the policy naming its other account: that one, never the one picked)
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1", accountId: "p2" } }));
+  assert.equal(placed(r.place("ws1/mm1")), "ws1/mm1");
+  // (Sonnet picked while it was asked: the chat is made with Opus, as it was asked)
+  r.choose.pickNew("ws1", { model: SONNET });
+  const ticket = r.choose.placedTaken("new:k1", "ws1/mm1", r.gen());
+  assert.ok(ticket !== undefined);
+  const ask = r.choose.create("ws1/mm1", "new", ticket.carry);
+  assert.deepEqual([ask.model, ask.profile], [OPUS, "p2"]);
+  // (a speed carried is the chat's on the station it goes to, never that station's own beside it)
+  const fast = r.choose.create("ws1/office", "new", { runtime: "claude", model: OPUS, speed: "fast", fast: true });
+  assert.deepEqual([fast.speed, fast.fast], ["fast", true]);
+});
+
+test("a placement made under other permissions is never taken", () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "office" } }));
+  assert.equal(placed(r.place("ws1/mm1")), "ws1/office");
+  r.store.authGen.bumpWorkspace("ws1");
+  assert.equal(r.choose.placedTaken("new:k1", "ws1/office", r.gen()), undefined);
+});
+
+test("none on the allowlist, the workspace's policy in force: a station up that says so is shown and asked; with none in force, nothing to send as before", () => {
+  const off = rig([ALL[0], ALL[1]]);
+  off.choose.pickNew("ws1", { autoStation: true });
+  assert.equal(off.view().blocked, "auto_empty");
+  const on = rig([ALL[0], ALL[1]], undefined, { overview: { office: { schedulingEnforced: true } } });
+  on.choose.pickNew("ws1", { autoStation: true });
+  const v = on.view();
+  assert.equal(v.station?.id, "office", JSON.stringify(v));
+  assert.notEqual(v.blocked, "auto_empty");
+  on.answers(enforce({ action: "admit_now", selected: { targetId: "office" } }));
+  assert.equal(placed(on.place("ws1/office")), "ws1/office");
+  assert.equal(on.asked[0].station, "ws1/office");
 });
