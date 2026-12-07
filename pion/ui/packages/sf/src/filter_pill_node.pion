@@ -28,7 +28,7 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
   parent.box(made_for=loc, fn(pill) {
     let picked_w = motion::NodeWay::new(if signals::untracked(picked) { 1.0 } else { 0.0 })
     pill.reacts(picked, at_start=false, fn(on) { picked_w.go_ms(pill, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.pion@ui") })
-    style_node(pill, fn() { filter_pill }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+    style_node(pill, fn() { filter_pill() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
     pill.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
     pill.ground(.By(fn() {
       let p = picked_w.shown(pill)
@@ -46,7 +46,7 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
     headless::button(pill, words, fn(_) { open(pill) }, fn(btn, b) {
       btn_lit.v = fn() { b.hovered() || b.pressed() || b.focus_shown() }
       btn_focused.v = fn() { b.focus_shown() }
-      style_node(btn, fn() { if clears() { filter_pill_button_cleared } else { filter_pill_button } }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+      style_node(btn, fn() { if clears() { filter_pill_button_cleared() } else { filter_pill_button() } }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
       btn.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
       motion::press_feel(btn, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
       match lead {
@@ -98,7 +98,7 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
     match clear {
       Some(f) =>
       pill.show(along_row=true, clears, fn(c) {
-        style_node(c, fn() { filter_pill_clear_room }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+        style_node(c, fn() { filter_pill_clear_room() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
         c.shrink(.Is(0.0), loc="src/controls/filter_pill_node.pion@ui") |> ignore
         icon_button_node(c, "close", clear_label, f, size=filter_pill_clear, icon_size=filter_pill_clear_icon, loc="src/controls/filter_pill_node.pion@ui") |> ignore
       }, loc="src/controls/filter_pill_node.pion@ui")
@@ -160,7 +160,7 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
     chip.reacts(is_chosen, at_start=false, fn(on) { chosen_w.go_ms(chip, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.pion@ui") })
     match look {
       ChipLook::Fill => {
-        style_node(chip, fn() { count_chip_fill }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+        style_node(chip, fn() { count_chip_fill() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
         chip
         .padding(view::Live::Is((12.0, 7.0, 12.0, 7.0)), loc="src/controls/filter_pill_node.pion@ui")
         .basis(view::Live::Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui")
@@ -182,9 +182,9 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
         }), loc="src/controls/filter_pill_node.pion@ui")
         |> ignore
       }
-      ChipLook::Small => style_node(chip, fn() { count_chip_small }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+      ChipLook::Small => style_node(chip, fn() { count_chip_small() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
       ChipLook::Row => {
-        style_node(chip, fn() { count_chip_row }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+        style_node(chip, fn() { count_chip_row() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
         chip.shrink(view::Live::Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
       }
     }
@@ -365,7 +365,7 @@ pub fn radio_rows_node(parent : view::View, label : () -> String, choices : () -
   let gap = match gap { Some(x) => x, None => 0.0 }
 
   headless::radio_group(made_for=loc, parent, label, now, pick, axis=.Vertical, fn(g, rg) {
-    style_node(g, fn() { radio_rows_list }, loc="src/controls/filter_pill_node.pion@ui")
+    style_node(g, fn() { radio_rows_list() }, loc="src/controls/filter_pill_node.pion@ui")
     g.gap(.Is(gap), loc="src/controls/filter_pill_node.pion@ui") |> ignore
     let by_value = g.keyed_by(choices, fn(c) { c.0 })
     g.each(fn() { by_value.keys() }, fn(v) { v }, fn(slot, v) {

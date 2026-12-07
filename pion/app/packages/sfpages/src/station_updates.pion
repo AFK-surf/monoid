@@ -159,7 +159,7 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
     // (its rows straight under the title, no card of their own: nothing in them stands in a corner to be concentric with)
     let marks = fn() { sfbase::station_marks(src, ws) }
     v.box(fn(g) {
-      sf::style_node(g, fn() { station_updates_block }, loc="src/sfpages/station_updates.pion@stillfail")
+      sf::style_node(g, fn() { station_updates_block() }, loc="src/sfpages/station_updates.pion@stillfail")
       // (the app's own newer build first, where one is offered too: one dialog for both)
       g.show(fn() { sfbase::update_as_row() is Some(_) }, fn(r) { app_update_row_node(r, src) }, loc="src/sfpages/station_updates.pion@stillfail")
       g.each(listed, fn(it) { settings::text(Some(it), "station") }, fn(row, it) {
@@ -225,7 +225,7 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> O
         match state {
           "updating" =>
           sf::first_line_node(act, .Ui, leading=.L6, fn(e) {
-            sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.pion@stillfail")
+            sf::style_node(e, fn() { sw_rest() }, loc="src/sfpages/station_updates.pion@stillfail")
             e.show(fn() { settings::field(it(), "percent") is Some(codec::Json::Number(_, _)) }, fn(bar) {
               bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
               sf::progress_node(bar, fn() { Some(settings::number(it(), "percent") / 100.0) }, fn() { ui::tree_theme().line }, fn() {
@@ -293,7 +293,7 @@ fn app_update_row_node(row : view::View, src : sfbase::Source) -> Unit {
           |> ignore
         } else {
           sf::first_line_node(act, .Ui, leading=.L6, fn(e) {
-            sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.pion@stillfail")
+            sf::style_node(e, fn() { sw_rest() }, loc="src/sfpages/station_updates.pion@stillfail")
             e.show(fn() { now().1 is Some(_) }, fn(bar) {
               bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
               sf::progress_node(bar, fn() { now().1.unwrap_or(None) }, fn() { ui::tree_theme().line }, fn() {
@@ -313,7 +313,7 @@ fn app_update_row_node(row : view::View, src : sfbase::Source) -> Unit {
 /// Align a trailing action button vertically to the row's first line (`Ui` / `L6`) without fixing a shorter box height
 /// around it (which would trip `fixed_outgrown` against its label on narrow screens).
 fn su_end_button_box(act : view::View) -> Unit {
-  sf::style_node(act, fn() { sw_rest }, loc="src/sfpages/station_updates.pion@stillfail")
+  sf::style_node(act, fn() { sw_rest() }, loc="src/sfpages/station_updates.pion@stillfail")
   act
   .shrink(.Is(0.0), loc="src/sfpages/station_updates.pion@stillfail")
   .margin(.By(fn() {

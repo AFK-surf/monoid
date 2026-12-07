@@ -531,19 +531,19 @@ fn memory_diff_below_node(parent : view::View, diff : () -> Array[MemoryDiffLine
 /// their lines in place without tearing down and rebuilding boxes.
 fn memory_diff_node(v : view::View, diff : () -> Array[MemoryDiffLine]) -> Unit {
   let mark_w = sf::diff_line_in.px() - sf::diff_mark_in.px()
-  steps_box_node(v, memory_diff_box, fn(d) {
+  steps_box_node(v, memory_diff_box(), fn(d) {
     d.each(diff, fn(x) { x.index }, fn(l, entry) {
       l.margin(.Is((-8.0, 0.0, -8.0, 0.0)), loc="src/sfpages/memory.pion@stillfail") |> ignore
       sf::style_node(l, fn() {
         let e = entry.get()
         let base = match e.mark {
-          "-" => memory_diff_out
-          "+" => memory_diff_line.then(ui::style(bg=ui::Color::Data(sf::theme().p.green_bg)))
-          "@" => memory_diff_head
-          _ => memory_diff_line
+          "-" => memory_diff_out()
+          "+" => memory_diff_line().then(ui::style(bg=ui::Color::Data(sf::theme().p.green_bg)))
+          "@" => memory_diff_head()
+          _ => memory_diff_line()
         }
-        let with_top = if e.is_first { base.then(tool_diff_row_top) } else { base }
-        if e.is_last { with_top.then(tool_diff_row_bot) } else { with_top }
+        let with_top = if e.is_first { base.then(tool_diff_row_top()) } else { base }
+        if e.is_last { with_top.then(tool_diff_row_bot()) } else { with_top }
       }, loc="src/sfpages/memory.pion@stillfail")
       l.box(fn(m) {
         m

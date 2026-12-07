@@ -353,7 +353,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
             let item = rg.item(slot, fn() { key }, fn() { (spec.names)(key).0 }, on_close=fn() { close_tab(key) }, fn(v, s) {
               item_ref.v = Some(v)
               item_said.v = Some(s)
-              style_node(v, fn() { if show_x() { tab_strip_body_style } else { tab_strip_body_no_x } }, in_row=true, loc="src/controls/tab_strip_node.pion@ui")
+              style_node(v, fn() { if show_x() { tab_strip_body_style() } else { tab_strip_body_no_x() } }, in_row=true, loc="src/controls/tab_strip_node.pion@ui")
               v.grow(view::Live::Is(1.0), loc="src/controls/tab_strip_node.pion@ui").shrink(view::Live::Is(1.0), loc="src/controls/tab_strip_node.pion@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/tab_strip_node.pion@ui") |> ignore
               (spec.mark)(v, key, fn() { is_front() || lit() })
               words_node(v, fn() { (spec.names)(key).0 }, fn() {
@@ -444,9 +444,9 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
 
             style_node_ring(slot, fn() {
               if !is_front() && lit() {
-                tab_strip_capsule_lit
+                tab_strip_capsule_lit()
               } else {
-                tab_strip_capsule
+                tab_strip_capsule()
               }
             }, fn() { if item.focus_shown() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }, in_row=true, loc="src/controls/tab_strip_node.pion@ui")
 

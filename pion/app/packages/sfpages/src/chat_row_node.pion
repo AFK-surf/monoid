@@ -240,7 +240,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       let tone = fn() { sfbase::row_tone(item()) }
       // (the show's own box its slot: a box a part, no box round one)
       h.show(fn() { tone() != "" && !renaming() }, along_row=true, fn(m) {
-        sf::style_node(m, fn() { mark_slot }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+        sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
         chat_mark_node(m, tone)
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
       h.pick(renaming, fn(n, on) {
@@ -386,7 +386,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
             if has {
               p.box(fn(b) {
                 state_at.v = Some(b)
-                sf::style_node(b, fn() { state_box }, loc="src/sfpages/chat_row_node.pion@stillfail")
+                sf::style_node(b, fn() { state_box() }, loc="src/sfpages/chat_row_node.pion@stillfail")
                 state_line_node(b, tips, fn() { state().unwrap_or("") }, fn() { sfbase::row_lead(item()) }, fn() { item().state_lead_text }, fn() { item().state_rest }, fn() { item().unsent })
               }, loc="src/sfpages/chat_row_node.pion@stillfail")
               |> ignore
@@ -795,7 +795,7 @@ fn Tray::undo_in(self : Tray, n : view::View, w : Double) -> Double {
 /// How wide a chat row's mark's column is (mark_slot), and the room after it before its title (the theme's first line's
 /// gap): where a marked row's title starts past the row's own inset.
 fn row_mark_w() -> Double {
-  match mark_slot.base.w {
+  match mark_slot().base.w {
     Some(l) => l.points().unwrap_or(0.0)
     Option::None => 0.0
   }

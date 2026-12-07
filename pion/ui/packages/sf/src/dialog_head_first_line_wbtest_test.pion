@@ -151,7 +151,7 @@ test "a sheet's step's back key stays concentric and unclipped in capped/full-bl
     })
     panel_go_nodes("申请钥匙", fn(v, _) {
       v.box(fn(b) {
-        style_node(b, fn() { sheet_words_at }, loc="src/controls/dialog_head_first_line_wbtest.mbt:155:9-155:47@ui")
+        style_node(b, fn() { sheet_words_at() }, loc="src/controls/dialog_head_first_line_wbtest.mbt:155:9-155:47@ui")
         words_node(b, fn() { "下一步的内容" }, fn() { dialog_lead }, loc="src/controls/dialog_head_first_line_wbtest.mbt:156:9-156:63@ui") |> ignore
       }, loc="src/controls/dialog_head_first_line_wbtest.mbt:154:7-157:9@ui")
       |> ignore
@@ -186,7 +186,7 @@ test "a sheet's step's back key stays concentric and unclipped in capped/full-bl
       })
       panel_go_nodes("申请钥匙", fn(v, _) {
         v.box(fn(b) {
-          style_node(b, fn() { sheet_words_at }, loc="src/controls/dialog_head_first_line_wbtest.mbt:197:9-197:47@ui")
+          style_node(b, fn() { sheet_words_at() }, loc="src/controls/dialog_head_first_line_wbtest.mbt:197:9-197:47@ui")
           words_node(b, fn() { "下一步的内容" }, fn() { dialog_lead }, loc="src/controls/dialog_head_first_line_wbtest.mbt:198:9-198:63@ui") |> ignore
         }, loc="src/controls/dialog_head_first_line_wbtest.mbt:196:7-199:9@ui")
         |> ignore
@@ -219,7 +219,7 @@ test "a sheet's step's back key stays concentric and unclipped in capped/full-bl
         })
         panel_go_nodes("申请钥匙", fn(v, _) {
           v.box(fn(b) {
-            style_node(b, fn() { sheet_words_at }, loc="src/controls/dialog_head_first_line_wbtest.mbt:237:9-237:47@ui")
+            style_node(b, fn() { sheet_words_at() }, loc="src/controls/dialog_head_first_line_wbtest.mbt:237:9-237:47@ui")
             words_node(b, fn() { "下一步的内容" }, fn() { dialog_lead }, loc="src/controls/dialog_head_first_line_wbtest.mbt:238:9-238:63@ui") |> ignore
           }, loc="src/controls/dialog_head_first_line_wbtest.mbt:236:7-239:9@ui")
           |> ignore
@@ -471,8 +471,8 @@ test "small sheet grabber and modal titles match real iOS 27 geometry and contra
     ()
   }
 
-  if !(sheet_grabber_style(false, true).base.bg == sheet_grabber_more.base.bg) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:550: expected true") }
-  if !(sheet_grabber_style(true, true).base.bg == sheet_grabber_dark_more.base.bg) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:551: expected true") }
+  if !(sheet_grabber_style(false, true).base.bg == sheet_grabber_more().base.bg) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:550: expected true") }
+  if !(sheet_grabber_style(true, true).base.bg == sheet_grabber_dark_more().base.bg) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:551: expected true") }
   let close_lbl = t("common.close")
   let back_lbl = t("common.back")
   for dark in [false, true] {

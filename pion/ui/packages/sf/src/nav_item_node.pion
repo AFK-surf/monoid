@@ -43,9 +43,9 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
     // (rows that keep room for lines under the title stand as cards: 6 apart, so two lit at once never read as one)
     style_node(o, fn() {
       if !more() {
-        nav_item_last
+        nav_item_last()
       } else if keep_lines > 0 || roomy() {
-        nav_item_card_more
+        nav_item_card_more()
       } else {
         list_more(at)
       }
@@ -65,7 +65,7 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
           }
           _ =>
           if roomy() {
-            l.item.then(nav_item_roomy_pad)
+            l.item.then(nav_item_roomy_pad())
           } else {
             l.item
           }
@@ -80,17 +80,17 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         style_node(t, fn() { theme().chat_list.text }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
         t.min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui") |> ignore
         t.box(fn(m) {
-          style_node(m, fn() { list_row_marked }, loc="src/controls/nav_item_node.pion@ui")
+          style_node(m, fn() { list_row_marked() }, loc="src/controls/nav_item_node.pion@ui")
           m.min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui") |> ignore
           m.box(fn(k) {
-            style_node(k, fn() { list_row_mark }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
+            style_node(k, fn() { list_row_mark() }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
             // (as high as its first line: list_looks)
             k.height(.By(fn() { Some(list_looks(k).head_h) }), loc="src/controls/nav_item_node.pion@ui") |> ignore
             mark(k)
           }, loc="src/controls/nav_item_node.pion@ui")
           |> ignore
           m.box(fn(u) {
-            style_node(u, fn() { list_row_under }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
+            style_node(u, fn() { list_row_under() }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
             u.min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui") |> ignore
             u.box(fn(h) {
               style_node(h, fn() { list_looks(h).head }, loc="src/controls/nav_item_node.pion@ui")
@@ -99,7 +99,7 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
               match end {
                 Some(e) =>
                 h.box(fn(x) {
-                  style_node(x, fn() { nav_item_end_node }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
+                  style_node(x, fn() { nav_item_end_node() }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
                   e(x)
                 }, loc="src/controls/nav_item_node.pion@ui")
                 |> ignore
@@ -139,7 +139,7 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
           style_node(t, fn() { theme().chat_list.text }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
           t.min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui") |> ignore
           t.box(fn(tr) {
-            style_node(tr, fn() { nav_item_top }, loc="src/controls/nav_item_node.pion@ui")
+            style_node(tr, fn() { nav_item_top() }, loc="src/controls/nav_item_node.pion@ui")
             tr.box(top, loc="src/controls/nav_item_node.pion@ui") |> ignore
           }, loc="src/controls/nav_item_node.pion@ui")
           |> ignore

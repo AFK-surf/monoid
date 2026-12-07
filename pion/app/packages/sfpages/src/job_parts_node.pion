@@ -46,12 +46,12 @@ pub fn job_notices_node(body : view::View, job : () -> Option[codec::Json], most
       return
     }
     p.box(fn(list) {
-      sf::style_node(list, fn() { job_notices_list }, loc="src/sfpages/job_parts_node.pion@stillfail")
+      sf::style_node(list, fn() { job_notices_list() }, loc="src/sfpages/job_parts_node.pion@stillfail")
       list.each(fn() { collections::arr_makei(notices().length(), fn(i) { i }) }, fn(i) { i }, fn(n, at) {
         let i = at.untracked()
         let nv = fn() { collections::arr_get(notices(), i) }
         n.box(fn(line) {
-          sf::style_node(line, fn() { job_notice_row }, loc="src/sfpages/job_parts_node.pion@stillfail")
+          sf::style_node(line, fn() { job_notice_row() }, loc="src/sfpages/job_parts_node.pion@stillfail")
           job_notice_node(line, fn() { settings::text(nv(), "ago") }, fn() { settings::text(nv(), "text") }, false)
         }, loc="src/sfpages/job_parts_node.pion@stillfail")
         |> ignore
@@ -81,7 +81,7 @@ pub fn job_notices_list_node(v : view::View, job : () -> Option[codec::Json]) ->
       return
     }
     let nv = fn() { collections::arr_get(notices(), i()) }
-    sf::style_node(row, fn() { if i() > 0 { job_notice_after } else { job_notice_row } }, loc="src/sfpages/job_parts_node.pion@stillfail")
+    sf::style_node(row, fn() { if i() > 0 { job_notice_after() } else { job_notice_row() } }, loc="src/sfpages/job_parts_node.pion@stillfail")
     job_notice_node(row, fn() { settings::text(nv(), "clock") }, fn() { settings::text(nv(), "text") }, true)
   }, est=job_notice_est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
   |> ignore
@@ -105,7 +105,7 @@ fn job_notices_none_node(w : view::View) -> Unit {
 fn job_notice_node(line : view::View, time : () -> String, words : () -> String, clock : Bool) -> Unit {
   line.box(fn(a) {
     if clock {
-      sf::style_node(a, fn() { job_notice_clock_col }, in_row=true, loc="src/sfpages/job_parts_node.pion@stillfail")
+      sf::style_node(a, fn() { job_notice_clock_col() }, in_row=true, loc="src/sfpages/job_parts_node.pion@stillfail")
     } else {
       a.width(.Is(Option::None), loc="src/sfpages/job_parts_node.pion@stillfail").min_width(.Is(Some(job_notice_ago_w)), loc="src/sfpages/job_parts_node.pion@stillfail") |> ignore
     }

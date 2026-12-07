@@ -120,7 +120,7 @@ fn ask_in_place_node[T](v : view::View, decided : () -> Bool, now : () -> T, roo
   // (decided while it shows, by a press here or the core's answer: a live cause, ends_on_way)
   ends_on_way(v, decided)
   v.pick(decided, leave=leave, fn(p, ended) {
-    sf::style_node(p, fn() { under_post_room }, loc="src/sfpages/message_cards_node.pion@stillfail")
+    sf::style_node(p, fn() { under_post_room() }, loc="src/sfpages/message_cards_node.pion@stillfail")
     if ended {
       line(p)
       return
@@ -148,7 +148,7 @@ fn ask_in_place_node[T](v : view::View, decided : () -> Bool, now : () -> T, roo
 ///|
 /// A request's card's room under its post's head: as wide as what it says (ask_card_room's).
 fn ask_room_under(_ : () -> sfbase::Message) -> ui::Style {
-  sf::ask_card_room.then(ask_card_under_head)
+  sf::ask_card_room.then(ask_card_under_head())
 }
 
 ///|
@@ -351,7 +351,7 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
     } else {
       sf::ask_card_room_compact
     }
-    room.then(ask_card_under_head)
+    room.then(ask_card_under_head())
   }, fn(r, open_m) {
     let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let ask = fn() { open_asking.get() }
@@ -404,7 +404,7 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
   }
   let asking = signals::computed(fn(_) { ask_of(m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let ask = fn() { asking.get() }
-  ask_in_place_node(v, fn() { ask().status != "" }, m, fn(_open_m) { sf::ask_card_room_compact.then(ask_card_under_head) }, fn(r, open_m) {
+  ask_in_place_node(v, fn() { ask().status != "" }, m, fn(_open_m) { sf::ask_card_room_compact.then(ask_card_under_head()) }, fn(r, open_m) {
     let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let ask = fn() { open_asking.get() }
     match core {

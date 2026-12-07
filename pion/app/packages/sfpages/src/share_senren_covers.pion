@@ -55,7 +55,7 @@ fn sr_gahou(c : Pen, look : String, fleet : () -> Option[codec::Json], flat : Bo
   let ink = ui::text_style(color=.Data(g.ink))
   let name = fn() { gh_t(g.who + ".name", []) }
   sr_box(c, flat, g.sky, fn(c) {
-    c.box(style=gh_frame, fn(c) {
+    c.box(style=gh_frame(), fn(c) {
       c.box(top=g.drop, left=0.0, fn(c) { sr_art(c, g.art, w, gh_h, at=0.0) |> ignore }) |> ignore
       if g.drop > 0.0 {
         gh_shade(c, "sky", g.sky, w, gh_sky_h, g.drop, 0.0, fn(_, y) { 1.0 - y })
@@ -79,32 +79,32 @@ fn sr_gahou(c : Pen, look : String, fleet : () -> Option[codec::Json], flat : Bo
         gh_side_most * (1.0 - x) * fade
       })
       // the masthead
-      c.box(style=gh_mast, top=gh_mast_top, left=gh_edge, right=gh_edge, fn(c) {
+      c.box(style=gh_mast(), top=gh_mast_top, left=gh_edge, right=gh_edge, fn(c) {
         let small = gh_en.then(ui::text_style(color=.Data(gh_dim(g.ink))))
-        c.box(style=gh_row, fn(c) {
+        c.box(style=gh_row(), fn(c) {
           sr_words(c, fn() { gh_spaced(gh_t("gahou.en", [])) }, small)
-          c.box(style=gh_grow, fn(_) { }) |> ignore
+          c.box(style=gh_grow(), fn(_) { }) |> ignore
           sr_words(c, fn() { gh_spaced(gh_t("gahou.en2", [])) }, small)
         })
         |> ignore
         // (as tall as its size, as the mockup's line: its face reaches past that, which a browser shares out above
         // and below and mbui leaves below, so it is lifted by half of it)
-        c.box(style=gh_title_box, ty=-gh_title_lift, fn(c) { sr_words(c, fn() { gh_t("gahou.title", []) }, gh_title.then(ink)) })
+        c.box(style=gh_title_box(), ty=-gh_title_lift, fn(c) { sr_words(c, fn() { gh_t("gahou.title", []) }, gh_title.then(ink)) })
         |> ignore
-        c.box(style=gh_issue_row, fn(c) {
+        c.box(style=gh_issue_row(), fn(c) {
           c.show_rich(fn() { sr_arg(args(), "month") != "" }, fn() { [text::span(gh_t("gahou.month", args()))] }, style=gh_issue, face=sfbase::share_face_given())
           sr_rich(c, fn() { gh_said("gahou.issue", args(), g.ink) }, gh_issue)
-          c.box(style=gh_grow, fn(_) { }) |> ignore
+          c.box(style=gh_grow(), fn(_) { }) |> ignore
           sr_words(c, fn() { gh_t(g.own + ".note", []) }, gh_issue)
         })
         |> ignore
       })
       |> ignore
       // the cover lines
-      c.box(style=gh_lines, top=g.lines_top, left=gh_edge, fn(c) {
+      c.box(style=gh_lines(), top=g.lines_top, left=gh_edge, fn(c) {
         let lines = ({ let pos = []; pos.push(("gahou.feature", "gahou.featureLine")); for e in g.lines { pos.push(e) }; pos.push(("gahou.live", "gahou.liveLine")); pos })
         for line in lines {
-          c.box(style=gh_line, fn(c) {
+          c.box(style=gh_line(), fn(c) {
             sr_words(c, fn() { gh_t(line.0, []) }, gh_what.then(ink))
             sr_rich(c, fn() { gh_said(line.1, args(), g.ink, hi_scale=gh_said_scale) }, gh_says)
           })
@@ -113,21 +113,21 @@ fn sr_gahou(c : Pen, look : String, fleet : () -> Option[codec::Json], flat : Bo
       })
       |> ignore
       // her name, her title, her line
-      c.box(style=gh_hero, bottom=gh_hero_bottom, left=gh_edge, right=gh_edge, fn(c) {
+      c.box(style=gh_hero(), bottom=gh_hero_bottom, left=gh_edge, right=gh_edge, fn(c) {
         sr_rich(c, fn() { [text::span(name() + " ", weight=600, scale=gh_name_scale), text::span(gh_t(g.who + ".title", []), color=g.ink, scale=gh_title_scale)] }, gh_name)
         sr_rich(c, fn() { gh_said(g.own + ".sub", args(), g.ink, scale=gh_sub_scale, hi_scale=gh_sub_hi) }, gh_sub)
       })
       |> ignore
       // the barcode, still.fail, the price
-      c.box(style=gh_foot, bottom=gh_foot_bottom, left=gh_edge, right=gh_edge, fn(c) {
+      c.box(style=gh_foot(), bottom=gh_foot_bottom, left=gh_edge, right=gh_edge, fn(c) {
         gh_barcode(c, fn() { sr_arg(args(), "at") + sr_arg(args(), "weekCost") + name() }, fn() { gh_figures(sr_arg(args(), "at")) })
-        c.box(style=gh_meta, fn(c) {
+        c.box(style=gh_meta(), fn(c) {
           sr_brand(c, gh_brand)
           sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, gh_small)
         })
         |> ignore
-        c.box(style=gh_grow, fn(_) { }) |> ignore
-        c.box(style=gh_price, fn(c) {
+        c.box(style=gh_grow(), fn(_) { }) |> ignore
+        c.box(style=gh_price(), fn(c) {
           sr_words(c, fn() { gh_t("gahou.price", []) }, gh_small)
           sr_words(c, fn() { sr_arg(args(), "weekCost") }, gh_price_figure.then(ink))
         })
@@ -271,8 +271,8 @@ fn gh_figures(words : String) -> String {
 /// or 2 from the next as its code says (the mockup's), `figures` under it; each bar kept by its place, as wide as its
 /// character there now.
 fn gh_barcode(c : Pen, words : () -> String, figures : () -> String) -> Unit {
-  c.box(style=gh_code, fn(c) {
-    c.box(style=gh_bars, fn(c) {
+  c.box(style=gh_code(), fn(c) {
+    c.box(style=gh_bars(), fn(c) {
       let codes = fn() {
         let out : Array[(Int, Int)] = []
         { let s = words(); let n = s.length(); let mut at = 0; while at < n { let (chr, next) = utf16::cursor_step(s, at); at = next; let ch = chr;
@@ -288,7 +288,7 @@ fn gh_barcode(c : Pen, words : () -> String, figures : () -> String) -> Unit {
         let w = (k % 3 + 1).to_double()
         // (as far from the next as its code says: a point or two)
         let gap : ui::Space = if (k >> 2) % 2 == 0 { .SPx } else { .S0_5 }
-        gh_bar.then(ui::style(w=.Fixed(w), mr=gap))
+        gh_bar().then(ui::style(w=.Fixed(w), mr=gap))
       }, fn(_, _) { })
     })
     |> ignore
@@ -599,23 +599,23 @@ fn sr_map(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gh_args(fleet()) }
   let w = sf::share_w_most
   sr_box(c, flat, map_ground, fn(c) {
-    c.box(style=map_frame, fn(c) {
+    c.box(style=map_frame(), fn(c) {
       sr_art(c, "d3-hoori-map", w, map_h) |> ignore
       // the leaders, under the cards
       c.box(left=0.0, top=0.0, fn(c) { c.shapes(map_leaders(), w, map_h) |> ignore }) |> ignore
       // the title: a little hanging scroll, a rod at either end
-      c.box(style=map_cart, right=map_cart_side, top=map_cart_side, fn(c) {
-        c.box(style=map_cart_inner, fn(c) {
+      c.box(style=map_cart(), right=map_cart_side, top=map_cart_side, fn(c) {
+        c.box(style=map_cart_inner(), fn(c) {
           sr_rich(c, fn() { [text::span(gh_t("map.town", []) + " ", scale=map_title_k), text::span(gh_t("map.guide", []), color=map_red, scale=map_title_k)] }, map_cart_title)
           sr_words(c, fn() { gh_t("map.sub", []) }, map_cart_sub)
         })
         |> ignore
-        c.box(style=map_rod, left=map_rod_out, top=map_rod_over, bottom=map_rod_over, fn(c) {
-          c.box(style=map_rod_shine, fn(_) { }) |> ignore
+        c.box(style=map_rod(), left=map_rod_out, top=map_rod_over, bottom=map_rod_over, fn(c) {
+          c.box(style=map_rod_shine(), fn(_) { }) |> ignore
         })
         |> ignore
-        c.box(style=map_rod, right=map_rod_out, top=map_rod_over, bottom=map_rod_over, fn(c) {
-          c.box(style=map_rod_shine, fn(_) { }) |> ignore
+        c.box(style=map_rod(), right=map_rod_out, top=map_rod_over, bottom=map_rod_over, fn(c) {
+          c.box(style=map_rod_shine(), fn(_) { }) |> ignore
         })
         |> ignore
       })
@@ -624,11 +624,11 @@ fn sr_map(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       for p in map_places {
         let card = fn(c : Pen) { map_card(c, p, args) }
         if p.right {
-          c.box(style=map_card_shadow, right=p.side - map_card_drop, top=p.top + map_card_drop, card) |> ignore
+          c.box(style=map_card_shadow(), right=p.side - map_card_drop, top=p.top + map_card_drop, card) |> ignore
         } else {
-          c.box(style=map_card_shadow, left=p.side + map_card_drop, top=p.top + map_card_drop, card) |> ignore
+          c.box(style=map_card_shadow(), left=p.side + map_card_drop, top=p.top + map_card_drop, card) |> ignore
         }
-        c.box(style=map_dot, left=p.x - map_dot_r, top=p.y - map_dot_r, fn(_) { }) |> ignore
+        c.box(style=map_dot(), left=p.x - map_dot_r, top=p.y - map_dot_r, fn(_) { }) |> ignore
       }
       // the compass
       c.box(left=map_compass_left, top=map_compass_top, fn(c) {
@@ -639,24 +639,24 @@ fn sr_map(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     })
     |> ignore
     // the legend: the week's visitors as bars, still.fail and when
-    c.box(style=map_rule, fn(_) { }) |> ignore
-    c.box(style=map_legend, fn(c) {
+    c.box(style=map_rule(), fn(_) { }) |> ignore
+    c.box(style=map_legend(), fn(c) {
       // (the label wraps where the room beside still.fail runs out: in English it is long)
-      c.box(style=map_flow, fn(c) {
+      c.box(style=map_flow(), fn(c) {
         sr_rich(c, fn() { [text::span(gh_t("map.flow", args()), scale=map_small_k)] }, map_small_wrap)
-        c.box(style=map_bars, fn(c) {
+        c.box(style=map_bars(), fn(c) {
           // (a bar a day, kept by its place in the week, as tall as its share)
           c.each(fn() { placed(sr_days(fleet())) }, fn(d) { d.0 }, style_of=fn(d) {
             let (_, a) = d; let (_, _, _, share, today) = a
             let h = if share * map_bars_h > map_bar_least { share * map_bars_h } else { map_bar_least }
-            (if today { map_bar_today } else { map_bar }).then(ui::style(h=.Fixed(h)))
+            (if today { map_bar_today() } else { map_bar() }).then(ui::style(h=.Fixed(h)))
           }, fn(_, _) { })
         })
         |> ignore
       })
       |> ignore
       // (as wide as its widest line, each a line of its own: nothing of it cut short in either language)
-      c.box(style=map_info, fn(c) {
+      c.box(style=map_info(), fn(c) {
         sr_brand(c, map_brand)
         sr_rich(c, fn() { [text::span(sr_arg(args(), "at"), scale=map_small_k)] }, map_small)
         sr_rich(c, fn() { [text::span(sf::t("web-main.stations.shareTagline"), scale=map_small_k)] }, map_small)
@@ -671,8 +671,8 @@ fn sr_map(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 /// A place's label card, moved up and left by its shadow's offset (it is laid in its shadow): its symbol and name in
 /// red over its lines, their figures bolder and larger.
 fn map_card(c : Pen, p : MapPlace, args : () -> Array[(String, String)]) -> Unit {
-  c.box(style=map_card_box, tx=-map_card_drop, ty=-map_card_drop, fn(c) {
-    c.box(style=map_card_head, fn(c) {
+  c.box(style=map_card_box(), tx=-map_card_drop, ty=-map_card_drop, fn(c) {
+    c.box(style=map_card_head(), fn(c) {
       c.shapes(map_shapes(p.icon), map_icon, map_icon) |> ignore
       sr_rich(c, fn() { [text::span(gh_t(p.name, []), scale=map_k)] }, map_card_name)
     })

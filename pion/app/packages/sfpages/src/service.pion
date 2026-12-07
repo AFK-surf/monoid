@@ -243,7 +243,7 @@ fn page_sizes(v : view::View, key : String, close : () -> Unit) -> Unit {
     close()
   }
   v.box(fn(room) {
-    sf::style_node(room, fn() { sizes_room }, loc="src/sfpages/service.pion@stillfail")
+    sf::style_node(room, fn() { sizes_room() }, loc="src/sfpages/service.pion@stillfail")
     let option = fn(checked : () -> Bool, name : () -> String, note : () -> String, size : Option[sfbase::Viewport]) {
       size_option_node(room, checked, name, note, fn() {
         leave(fn() {
@@ -264,7 +264,7 @@ fn page_sizes(v : view::View, key : String, close : () -> Unit) -> Unit {
     for pr in sfbase::svc_presets {
       option(fn() { preset_of(current()) == Some(pr.0) }, fn() { sfbase::svc("android-chat.preview.preset." + pr.0) }, fn() { dims(pr.1, Some(pr.2)) }, Some(sfbase::Viewport::{ width: pr.1, height: Some(pr.2) }))
     }
-    room.box(fn(g) { sf::style_node(g, fn() { custom_gap }, loc="src/sfpages/service.pion@stillfail") }, loc="src/sfpages/service.pion@stillfail") |> ignore
+    room.box(fn(g) { sf::style_node(g, fn() { custom_gap() }, loc="src/sfpages/service.pion@stillfail") }, loc="src/sfpages/service.pion@stillfail") |> ignore
     match p {
       Some(x) => {
         custom_size(room, x, key)
@@ -276,7 +276,7 @@ fn page_sizes(v : view::View, key : String, close : () -> Unit) -> Unit {
           }
         }
         room.show(tools_shown, fn(tools) {
-          sf::style_node(tools, fn() { sizes_tools }, loc="src/sfpages/service.pion@stillfail")
+          sf::style_node(tools, fn() { sizes_tools() }, loc="src/sfpages/service.pion@stillfail")
           sf::panel_switch_row_node(tools, fn() { sfbase::svc("android-chat.preview.move") }, fn() { x.moving.get() }, fn(on) {
             // (on: what it changes is the page under the panel, so the panel goes)
             if on {
@@ -293,7 +293,7 @@ fn page_sizes(v : view::View, key : String, close : () -> Unit) -> Unit {
           }
           tools.show(fit_shown, fn(b) {
             // (in by a row's padding: the switch over it lays out its own, panel_switch_row_node)
-            sf::style_node(b, fn() { sizes_fit }, loc="src/sfpages/service.pion@stillfail")
+            sf::style_node(b, fn() { sizes_fit() }, loc="src/sfpages/service.pion@stillfail")
             sf::button_node(b, fn() { sfbase::svc("android-chat.preview.fitView") }, fn() {
               leave(fn() {
                 x.view.fit_now(at=b.cause_at())
@@ -318,7 +318,7 @@ fn page_sizes(v : view::View, key : String, close : () -> Unit) -> Unit {
 fn size_option_node(parent : view::View, checked : () -> Bool, name : () -> String, note : () -> String, press : () -> Unit) -> Unit {
   parent.box(fn(o) {
     sf::style_node(o, fn() {
-      size_option.then(sf::panel_row_in_node(o)).then(ui::style(min_h=.Fixed(sf::theme().items.least)))
+      size_option().then(sf::panel_row_in_node(o)).then(ui::style(min_h=.Fixed(sf::theme().items.least)))
     }, loc="src/sfpages/service.pion@stillfail")
     sf::hover_ground_node(o)
     // (read out by its name and its size, as the old row was)
@@ -330,7 +330,7 @@ fn size_option_node(parent : view::View, checked : () -> Bool, name : () -> Stri
     }, loc="src/sfpages/service.pion@stillfail")
     |> ignore
     o.box(fn(n) {
-      sf::style_node(n, fn() { custom_name }, in_row=true, loc="src/sfpages/service.pion@stillfail")
+      sf::style_node(n, fn() { custom_name() }, in_row=true, loc="src/sfpages/service.pion@stillfail")
       sf::words_node(n, name, fn() { sf::theme().rows.title.then(if checked() { size_name_on } else { size_name }) }, loc="src/sfpages/service.pion@stillfail") |> ignore
     }, loc="src/sfpages/service.pion@stillfail")
     |> ignore
@@ -440,17 +440,17 @@ fn custom_size(v : view::View, p : sfbase::ServicePage, key : String) -> Unit {
     }
   }
   v.box(fn(row) {
-    sf::style_node(row, fn() { custom_row.then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, loc="src/sfpages/service.pion@stillfail")
+    sf::style_node(row, fn() { custom_row().then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, loc="src/sfpages/service.pion@stillfail")
     // (its name where the sizes' names are: past a column as wide as their check)
     row.box(fn(g) { g.width(.By(fn() { Some(r().check) }), loc="src/sfpages/service.pion@stillfail") |> ignore }, loc="src/sfpages/service.pion@stillfail") |> ignore
     row.box(fn(n) {
-      sf::style_node(n, fn() { custom_name }, in_row=true, loc="src/sfpages/service.pion@stillfail")
+      sf::style_node(n, fn() { custom_name() }, in_row=true, loc="src/sfpages/service.pion@stillfail")
       sf::words_node(n, fn() { sfbase::svc("android-chat.preview.custom") }, fn() { r().title }, loc="src/sfpages/service.pion@stillfail") |> ignore
     }, loc="src/sfpages/service.pion@stillfail")
     |> ignore
     let field = fn(parent : view::View, f : ui::Field, hint : String) {
       parent.box(fn(b) {
-        sf::style_node(b, fn() { custom_field.then(ui::style(w=r().field_w, h=r().field_h)) }, loc="src/sfpages/service.pion@stillfail")
+        sf::style_node(b, fn() { custom_field().then(ui::style(w=r().field_w, h=r().field_h)) }, loc="src/sfpages/service.pion@stillfail")
         // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
         ui::field_backdrop(b, f)
         fields.push(ui::field(b, f, placeholder_by=fn() { sfbase::svc(hint) }, max_lines=1, enter_sends=true, ime_action=hostapi::ime_action_number, size_by=fn() { sf::theme().t.ui }, colors_by=fn() {
@@ -469,7 +469,7 @@ fn custom_size(v : view::View, p : sfbase::ServicePage, key : String) -> Unit {
       |> ignore
     }
     row.box(fn(fs) {
-      sf::style_node(fs, fn() { custom_fields }, in_row=true, loc="src/sfpages/service.pion@stillfail")
+      sf::style_node(fs, fn() { custom_fields() }, in_row=true, loc="src/sfpages/service.pion@stillfail")
       field(fs, p.custom_w, "android-chat.preview.width")
       sf::words_node(fs, fn() { "×" }, fn() { custom_by }, loc="src/sfpages/service.pion@stillfail") |> ignore
       field(fs, p.custom_h, "android-chat.preview.auto")
@@ -527,7 +527,7 @@ fn custom_turn_node(parent : view::View, p : sfbase::ServicePage, key : String) 
     }
   }
   sf::action_box_node(parent, label, turn, disabled=fn() { !turnable() }, fn(k) {
-    sf::style_node(k, fn() { custom_turn }, loc="src/sfpages/service.pion@stillfail")
+    sf::style_node(k, fn() { custom_turn() }, loc="src/sfpages/service.pion@stillfail")
     k.alpha(.By(fn() { if turnable() { 1.0 } else { ui::Opacity::O35.value() } }), loc="src/sfpages/service.pion@stillfail") |> ignore
     sf::icon_node(k, "landscape", custom_turn_icon, .By(fn() { sf::theme().p.text }), loc="src/sfpages/service.pion@stillfail") |> ignore
     sf::panel_tip_node(k, label)

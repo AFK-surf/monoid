@@ -67,14 +67,14 @@ pub fn step_circle_button_node(parent : view::View, n : () -> String, label : ()
 fn step_circle_look(c : view::View, n : () -> String, look : StepLook, loc~ : String = "") -> Unit {
   match look {
     StepLook::Step => {
-      style_node(c, fn() { step_circle }, loc="src/controls/step_circle_node.pion@ui")
+      style_node(c, fn() { step_circle() }, loc="src/controls/step_circle_node.pion@ui")
       mark_words_node(c, n, fn() { step_circle_words }, loc="src/controls/step_circle_node.pion@ui") |> ignore
     }
     .Pin => {
-      style_node(c, fn() { step_pin }, loc="src/controls/step_circle_node.pion@ui")
+      style_node(c, fn() { step_pin() }, loc="src/controls/step_circle_node.pion@ui")
       c.shadow(.Is((pin_raised.sigma, pin_raised.dy, pin_raised.color)), loc="src/controls/step_circle_node.pion@ui") |> ignore
       c.box(made_for=loc, fn(i) {
-        style_node(i, fn() { step_pin_in }, loc="src/controls/step_circle_node.pion@ui")
+        style_node(i, fn() { step_pin_in() }, loc="src/controls/step_circle_node.pion@ui")
         mark_words_node(i, n, fn() { step_pin_words }, loc="src/controls/step_circle_node.pion@ui") |> ignore
       }, loc="src/controls/step_circle_node.pion@ui")
       |> ignore

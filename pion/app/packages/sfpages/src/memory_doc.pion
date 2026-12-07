@@ -156,9 +156,9 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
     }
     let shown_at = fn() { doc_shown_at(key, at, pages().length()) }
     p.box(fn(l) {
-      sf::style_node(l, fn() { md_doc }, loc="src/sfpages/memory_doc.pion@stillfail")
+      sf::style_node(l, fn() { md_doc() }, loc="src/sfpages/memory_doc.pion@stillfail")
       l.box(fn(h) {
-        sf::style_node(h, fn() { md_under_head }, loc="src/sfpages/memory_doc.pion@stillfail")
+        sf::style_node(h, fn() { md_under_head() }, loc="src/sfpages/memory_doc.pion@stillfail")
         if skill == "" {
           let global = fn() { settings::field(m(), "global") }
           sf::words_node(h, fn() {
@@ -173,10 +173,10 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
       }, loc="src/sfpages/memory_doc.pion@stillfail")
       |> ignore
       l.box(fn(d) {
-        sf::style_node(d, fn() { md_doc }, loc="src/sfpages/memory_doc.pion@stillfail")
+        sf::style_node(d, fn() { md_doc() }, loc="src/sfpages/memory_doc.pion@stillfail")
         // the pages to pick between: pills as wide as their words, going on in lines, the one in view in the ink
         d.show(fn() { pages().length() > 1 }, fn(chips) {
-          sf::style_node(chips, fn() { md_chips }, loc="src/sfpages/memory_doc.pion@stillfail")
+          sf::style_node(chips, fn() { md_chips() }, loc="src/sfpages/memory_doc.pion@stillfail")
           // (one tab list: Tab stops at the page in view, ← → choosing along them)
           let page_of = fn(k : String) { collections::arr_get(pages(), md_page_at(k)) }
           sf::tab_bar_node(chips, fn() { if skill == "" { sf::t("web-main.memory.global") } else { skill } }, fn() { collections::arr_makei(pages().length(), fn(n) { n.to_string() }) }, fn() { shown_at().to_string() }, fn(k) { doc_at.put(key, md_page_at(k)) }, fn(k) { collections::opt_map(page_of(k), fn(x) { x.0 }).unwrap_or("") }, fn(chip, k, shown) {
@@ -227,7 +227,7 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
 /// A skill's card (memory_doc's head): what kind it is and when it is read, as `kv` says it now.
 fn doc_skill_card_node(k : view::View, kv : () -> Option[codec::Json]) -> Unit {
   k.box(fn(w) {
-    sf::style_node(w, fn() { md_when_box }, loc="src/sfpages/memory_doc.pion@stillfail")
+    sf::style_node(w, fn() { md_when_box() }, loc="src/sfpages/memory_doc.pion@stillfail")
     sf::words_node(w, fn() { settings::text(kv(), "kindText") + " · " + sf::t("web-main.memory.when") }, fn() { md_when_head }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
     sf::words_node(w, fn() { settings::text(kv(), "whenText") }, fn() { md_when }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
   }, loc="src/sfpages/memory_doc.pion@stillfail")

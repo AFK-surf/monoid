@@ -192,16 +192,16 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
                 h.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.pion@ui") |> ignore
               }
               h.box(fn(b) {
-                style_node(b, fn() { panel_head_box }, loc="src/controls/panel_node.pion@ui")
+                style_node(b, fn() { panel_head_box() }, loc="src/controls/panel_node.pion@ui")
                 if !stepped {
                   words_node(b, title, fn() { panel_title }, loc="src/controls/panel_node.pion@ui") |> ignore
                   return
                 }
                 // (its back key before its title, back to the panel it came from, concentric in its corner)
                 b.box(fn(line) {
-                  style_node(line, fn() { panel_step_line }, loc="src/controls/panel_node.pion@ui")
+                  style_node(line, fn() { panel_step_line() }, loc="src/controls/panel_node.pion@ui")
                   line.box(fn(k) {
-                    style_node(k, fn() { step_back_out }, in_row=true, loc="src/controls/panel_node.pion@ui")
+                    style_node(k, fn() { step_back_out() }, in_row=true, loc="src/controls/panel_node.pion@ui")
                     icon_button_node(k, "chevron-left", fn() { t("common.back") }, fn() { back_under(keyed) |> ignore }, size=step_back_side, loc="src/controls/panel_node.pion@ui")
                     |> ignore
                   }, loc="src/controls/panel_node.pion@ui")
@@ -244,7 +244,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
                   style_node(col, fn() { panel_part_in(over(), under) }, loc="src/controls/panel_node.pion@ui")
                   col.shrink(.Is(1.0), loc="src/controls/panel_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
                 } else {
-                  style_node(col, fn() { panel_grows.then(panel_part_in(over(), under)) }, loc="src/controls/panel_node.pion@ui")
+                  style_node(col, fn() { panel_grows().then(panel_part_in(over(), under)) }, loc="src/controls/panel_node.pion@ui")
                   col.grow(.Is(1.0), loc="src/controls/panel_node.pion@ui") |> ignore
                 }
                 if own_alpha {
@@ -311,11 +311,11 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
                 fv.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.pion@ui") |> ignore
               }
               if x.ruled {
-                fv.box(fn(r) { style_node(r, fn() { foot_rule.then(ui::style(mx=room(-panel_pad))) }, loc="src/controls/panel_node.pion@ui") }, loc="src/controls/panel_node.pion@ui") |> ignore
+                fv.box(fn(r) { style_node(r, fn() { foot_rule().then(ui::style(mx=room(-panel_pad))) }, loc="src/controls/panel_node.pion@ui") }, loc="src/controls/panel_node.pion@ui") |> ignore
               }
               fv.box(fn(row) {
                 let at = if x.ruled { panel_corner_foot().then(ui::style(pt=room(paint::capsule_in(r_menu, button_height())))) } else { panel_corner_foot() }
-                style_node(row, fn() { panel_foot_at.then(at) }, in_row=false, loc="src/controls/panel_node.pion@ui")
+                style_node(row, fn() { panel_foot_at().then(at) }, in_row=false, loc="src/controls/panel_node.pion@ui")
                 row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_node.pion@ui") |> ignore
                 f(row, close)
               }, loc="src/controls/panel_node.pion@ui")

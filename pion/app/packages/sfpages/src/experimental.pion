@@ -102,7 +102,7 @@ fn agy_file_input_panel(core : settings::Core, from : sf::Anchor) -> Unit {
       }
     }
     v.box(fn(body) {
-      sf::style_node(body, fn() { ws_way_body }, loc="src/sfpages/experimental.pion@stillfail")
+      sf::style_node(body, fn() { ws_way_body() }, loc="src/sfpages/experimental.pion@stillfail")
       ws_way_row_node(body, fn() { sf::t("web-pages.agyFileInput.all") }, all_note, fn(e) {
         sf::switch_node(e, all_on, fn(next) {
           for w in signals::untracked(manageable) {

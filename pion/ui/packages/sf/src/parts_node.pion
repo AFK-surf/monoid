@@ -58,7 +58,7 @@ pub fn keyed_rows_node[T : Eq, K : collections::Hash + Eq + collections::MapKey]
 pub fn apart_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> view::View {
   let narrow = look_node(parent) is .Narrow
   parent.box(made_for=loc, fn(a) {
-    style_node(a, fn() { if narrow { wide_block } else { wide_apart } }, loc="src/controls/parts_node.pion@ui")
+    style_node(a, fn() { if narrow { wide_block() } else { wide_apart() } }, loc="src/controls/parts_node.pion@ui")
     body(a)
   }, loc="src/controls/parts_node.pion@ui")
 }
@@ -69,17 +69,17 @@ pub fn apart_node(parent : view::View, body : (view::View) -> Unit, loc~ : Strin
 
 pub fn steps_node(parent : view::View, steps : Array[(view::View) -> Unit], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { steps_box }, loc="src/controls/parts_node.pion@ui")
+    style_node(b, fn() { steps_box() }, loc="src/controls/parts_node.pion@ui")
     for i, step in steps {
       b.box(fn(r) {
-        style_node(r, fn() { step_row }, loc="src/controls/parts_node.pion@ui")
+        style_node(r, fn() { step_row() }, loc="src/controls/parts_node.pion@ui")
         r.box(fn(n) {
-          style_node(n, fn() { step_number }, in_row=true, loc="src/controls/parts_node.pion@ui")
+          style_node(n, fn() { step_number() }, in_row=true, loc="src/controls/parts_node.pion@ui")
           words_node(n, fn() { (i + 1).to_string() + "." }, fn() { step_number_words }, loc="src/controls/parts_node.pion@ui") |> ignore
         }, loc="src/controls/parts_node.pion@ui")
         |> ignore
         r.box(fn(s) {
-          style_node(s, fn() { step_body }, in_row=true, loc="src/controls/parts_node.pion@ui")
+          style_node(s, fn() { step_body() }, in_row=true, loc="src/controls/parts_node.pion@ui")
           s.wraps(.Is(Some(0.0)), loc="src/controls/parts_node.pion@ui") |> ignore
           step(s)
         }, loc="src/controls/parts_node.pion@ui")
@@ -97,7 +97,7 @@ pub fn steps_node(parent : view::View, steps : Array[(view::View) -> Unit], loc~
 
 pub fn verify_ok_node(parent : view::View, words : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { verify_line }, loc="src/controls/parts_node.pion@ui")
+    style_node(b, fn() { verify_line() }, loc="src/controls/parts_node.pion@ui")
     icon_node(b, "check-circle", verify_icon, .By(fn() { theme().p.green_ink }), loc="src/controls/parts_node.pion@ui") |> ignore
     words_node(b, words, fn() { verify_words }, loc="src/controls/parts_node.pion@ui") |> ignore
   }, loc="src/controls/parts_node.pion@ui")

@@ -153,16 +153,16 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
         let scale = b.words_scale()
         let h = capsule_h_at(scale)
         if !has_words() {
-          video_capsule_box
+          video_capsule_box()
         } else if h == video_capsule_h {
-          box_at(video_capsule_kept, video_capsule_box, video_capsule_h, video_capsule_words, scale)
+          box_at(video_capsule_kept, video_capsule_box(), video_capsule_h, video_capsule_words, scale)
         } else {
           let (pl, _) = media_badge_pad_for(h)
-          video_capsule_box.then(ui::style(h=.Fixed(h), px=pl))
+          video_capsule_box().then(ui::style(h=.Fixed(h), px=pl))
         }
       }, loc="src/controls/icons.pion@ui")
       b.box(fn(row) {
-        style_node(row, fn() { video_capsule_row }, loc="src/controls/icons.pion@ui")
+        style_node(row, fn() { video_capsule_row() }, loc="src/controls/icons.pion@ui")
         match coming {
           // (told nothing of its coming, a tile's: its mark and its length, nothing made to choose)
           // (told nothing of its coming, a tile's: its mark and its length, nothing made to choose)
@@ -170,7 +170,7 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
             icon_node(row, "play-mark", video_capsule_mark, .Is(white), loc="src/controls/icons.pion@ui") |> ignore
             if length != "" {
               row.box(fn(w) {
-                style_node(w, fn() { video_capsule_words_slot }, loc="src/controls/icons.pion@ui")
+                style_node(w, fn() { video_capsule_words_slot() }, loc="src/controls/icons.pion@ui")
                 words_node(w, fn() { length }, fn() { video_capsule_words }, loc="src/controls/icons.pion@ui") |> ignore
               }, loc="src/controls/icons.pion@ui")
               |> ignore
@@ -201,7 +201,7 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
               if on {
                 m.box(fn(w) {
                   style_node(w, fn() {
-                    video_capsule_words_slot.then(ui::style(min_w=.Fixed(media_badge_percent_min_w(w) + ui::Space::S1.px() + media_badge_optical_pr.px()), align=.AEnd))
+                    video_capsule_words_slot().then(ui::style(min_w=.Fixed(media_badge_percent_min_w(w) + ui::Space::S1.px() + media_badge_optical_pr.px()), align=.AEnd))
                   }, loc="src/controls/icons.pion@ui")
                   words_node(w, fn() { "\{(dmin(1.0, dmax(0.0, part())) * 100.0).floor().to_int()}%" }, fn() { video_capsule_words }, loc="src/controls/icons.pion@ui")
                   |> ignore
@@ -209,7 +209,7 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
                 |> ignore
               } else if length != "" {
                 m.box(fn(w) {
-                  style_node(w, fn() { video_capsule_words_slot }, loc="src/controls/icons.pion@ui")
+                  style_node(w, fn() { video_capsule_words_slot() }, loc="src/controls/icons.pion@ui")
                   words_node(w, fn() { length }, fn() { video_capsule_words }, loc="src/controls/icons.pion@ui") |> ignore
                 }, loc="src/controls/icons.pion@ui")
                 |> ignore
@@ -230,11 +230,11 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
 /// file's, or a quote's picture's): concentric with it (video_capsule_foot where it is as high as said).
 fn video_capsule_foot_at(corner : Double, h : Double) -> ui::Style {
   if corner == message_file_corner && h == video_capsule_h {
-    video_capsule_foot
+    video_capsule_foot()
   } else if corner == message_file_corner {
-    video_capsule_foot.then(ui::style(p=room_of(paint::capsule_in(message_file_corner, h))))
+    video_capsule_foot().then(ui::style(p=room_of(paint::capsule_in(message_file_corner, h))))
   } else {
-    video_capsule_foot.then(ui::style(p=room_of(capsule_fit(corner, h, video_capsule_alone_in))))
+    video_capsule_foot().then(ui::style(p=room_of(capsule_fit(corner, h, video_capsule_alone_in))))
   }
 }
 

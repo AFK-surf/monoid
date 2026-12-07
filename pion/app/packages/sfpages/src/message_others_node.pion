@@ -43,7 +43,7 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
   let share = if sf::more_held() { None } else { share }
   let menu_on : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
   let node = v.box(fn(row) {
-    sf::style_node(row, fn() { if share is Some(_) { msg_row_share } else { msg_row } }, loc="src/sfpages/message_others_node.pion@stillfail")
+    sf::style_node(row, fn() { if share is Some(_) { msg_row_share() } else { msg_row() } }, loc="src/sfpages/message_others_node.pion@stillfail")
     match share {
       // (pointed at over all of it, its ⋯ shown then, nothing pressed for it: an old view's box with an id, hovered;
       // what is pressed in it, its name, time, links, as ever; a ground, no control: the arrow over it, said by nothing)
@@ -57,9 +57,9 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
       Option::None => ()
     }
     row.box(fn(col) {
-      sf::style_node(col, fn() { if share is Some(_) { msg_main_share } else { msg_main } }, loc="src/sfpages/message_others_node.pion@stillfail")
+      sf::style_node(col, fn() { if share is Some(_) { msg_main_share() } else { msg_main() } }, loc="src/sfpages/message_others_node.pion@stillfail")
       col.box(fn(head) {
-        sf::style_node(head, fn() { if message_inline(here) { msg_head_inline } else { msg_head } }, loc="src/sfpages/message_others_node.pion@stillfail")
+        sf::style_node(head, fn() { if message_inline(here) { msg_head_inline() } else { msg_head() } }, loc="src/sfpages/message_others_node.pion@stillfail")
         // (in past its picture as much as it is drawn over its start: message_inline_way)
         message_inline_way(head, here, msg_space(sf::message_head_in))
         name(head)
@@ -76,7 +76,7 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
           Some(s) => {
             head.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_others_node.pion@stillfail") |> ignore
             head.box(fn(room) {
-              sf::style_node(room, fn() { msg_share_room }, loc="src/sfpages/message_others_node.pion@stillfail")
+              sf::style_node(room, fn() { msg_share_room() }, loc="src/sfpages/message_others_node.pion@stillfail")
               // (its menu beside its room, which is there whether the ⋯ shows or not: open while it is)
               let open = fn() { sf::presented_from(.Node(room)) }
               menu_on.v = open
@@ -114,7 +114,7 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
         Some(r) =>
         // (at once, as over the head: an arrangement by the list's width, not a coming or a going)
         col.show(fn() { message_inline(here) }, at_once=true, fn(l) {
-          sf::style_node(l, fn() { msg_route_line }, loc="src/sfpages/message_others_node.pion@stillfail")
+          sf::style_node(l, fn() { msg_route_line() }, loc="src/sfpages/message_others_node.pion@stillfail")
           // (as far under the head as keeps the time's room and the place's whole, one over the other)
           l.margin(view::Live::Is((0.0, route_line_down(), 0.0, 0.0)), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore
           r(l)
@@ -135,8 +135,8 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
         // (out in the margin, held under the pane's top as a long one scrolls past, pushed up by its foot: c.stick's;
         // set with its look, in the one binding)
         Some(at) =>
-        sf::style_node_and(av, fn() { if message_inline(here) { msg_avatar_inline } else { msg_avatar_room } }, fn() { if message_inline(here) { None } else { Some(at()) } }, fn(held) { av.sticky(view::Live::Is(held), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_others_node.pion@stillfail")
-        Option::None => sf::style_node(av, fn() { if message_inline(here) { msg_avatar_inline } else { msg_avatar_room } }, loc="src/sfpages/message_others_node.pion@stillfail")
+        sf::style_node_and(av, fn() { if message_inline(here) { msg_avatar_inline() } else { msg_avatar_room() } }, fn() { if message_inline(here) { None } else { Some(at()) } }, fn(held) { av.sticky(view::Live::Is(held), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_others_node.pion@stillfail")
+        Option::None => sf::style_node(av, fn() { if message_inline(here) { msg_avatar_inline() } else { msg_avatar_room() } }, loc="src/sfpages/message_others_node.pion@stillfail")
       }
       // (out in the margin as much as it is drawn so: message_inline_way)
       message_inline_way(av, here, sf::message_avatar_reach)
@@ -238,7 +238,7 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
     av.pick(fn() { s().received }, fn(a, received) {
       if received {
         a.box(fn(p) {
-          sf::style_node(p, fn() { person_avatar_room }, loc="src/sfpages/message_others_node.pion@stillfail")
+          sf::style_node(p, fn() { person_avatar_room() }, loc="src/sfpages/message_others_node.pion@stillfail")
           person_avatar_node(p, src, here, fn() { s().by.name }, fn() { s().by.name }, fn() { s().by.picture })
           place_corner_node(p, surface)
         }, loc="src/sfpages/message_others_node.pion@stillfail")

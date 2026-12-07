@@ -96,7 +96,7 @@ pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> St
       "" => sf::words_node(p, text, words, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
       "decision" =>
       p.box(fn(r) {
-        sf::style_node(r, fn() { state_row }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+        sf::style_node(r, fn() { state_row() }, loc="src/sfpages/chat_mark_node.pion@stillfail")
         sf::words_node(r, lead_text, fn() { words().then(sf::theme().chat_list.state_lead) }, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
         sf::words_node(r, fn() { utf16::clamped_view(text(), start=utf16::len(lead_text())) }, fn() {
           words().then(state_rest_cut)
@@ -130,7 +130,7 @@ pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> St
           // (read out whole)
           line.says(.By(fn() { Some(view::said(view::Role::Text, label=text())) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
           line.box(fn(slot) {
-            sf::style_node(slot, fn() { state_slot }, in_row=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
+            sf::style_node(slot, fn() { state_slot() }, in_row=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
             slot.says(.By(fn() { Some(view::said(.Image, label=label())) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
             if icon == "static" {
               lead_icon_static_node(slot, icon_kind, ink)
@@ -242,12 +242,12 @@ pub fn row_agents_node(parent : view::View, tips : sf::TipLayer, agents : () -> 
   let groups = fn() { sfbase::agent_groups(agents()) }
   let said = fn() { collections::arr_filter(collections::arr_map(agents(), fn(a) { a.text }), fn(s) { s != "" }).join(sf::t("web-main.list.separator")) }
   parent.show(fn() { groups().length() > 0 }, fn(g) {
-    sf::style_node(g, fn() { aside_agents }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+    sf::style_node(g, fn() { aside_agents() }, loc="src/sfpages/chat_mark_node.pion@stillfail")
     g.says(.By(fn() { Some(view::said(.Image, label=said())) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
     // (slot-indexed 0..<aside_most so recycled chat rows reuse agent-mark nodes in place across makers)
     let shown = fn() { collections::arr_mapi(collections::arr_iter(groups()).take(aside_most).collect(), fn(i, x) { (i, x) }) }
     g.each(shown, fn(e) { e.0 }, fn(slot, entry) {
-      sf::style_node(slot, fn() { aside_agent }, in_row=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
+      sf::style_node(slot, fn() { aside_agent() }, in_row=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
       sf::maker_mark_node_now(slot, fn() { entry.get().1.maker }, fn() { entry.get().1.runtime }, sf::theme().chat_list.agent_mark, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/chat_mark_node.pion@stillfail")
     g.show(fn() { groups().length() > aside_most }, fn(n) {
@@ -269,7 +269,7 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
   let faces = fn(a : view::View) {
     a.show(with_people, fn(g) {
       let l = sf::theme().chat_list
-      sf::style_node(g, fn() { aside_faces }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+      sf::style_node(g, fn() { aside_faces() }, loc="src/sfpages/chat_mark_node.pion@stillfail")
       g.says(.By(fn() { Some(view::said(.Image, label=item().people_text)) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
       let shown_count = fn() {
         let len = item().people.length()
@@ -372,8 +372,8 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
   // (`reach`: how far its end reaches out past the end of the box it is given, row_aside's)
   sf::style_node(row, fn() {
     match reach {
-      Some(r) => aside_row.then(sf::outset_end(r()))
-      Option::None => aside_row
+      Some(r) => aside_row().then(sf::outset_end(r()))
+      Option::None => aside_row()
     }
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
   if lead == "people" {
