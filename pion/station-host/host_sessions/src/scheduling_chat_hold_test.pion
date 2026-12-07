@@ -1,0 +1,149 @@
+import "base_codec"
+import "host_mesh"
+
+// POST /scheduling/place holding the chats it places under a policy in force (scheduling_observe.pion `ChatHolds`), so
+// chats asked one after another before any station says them each find a session, over made-up stations.
+
+let CH_POLICY : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"any\"]}]}"
+
+let CH_NOW : Int64 = 1796600000000L
+
+// A station as `describe` rows say it: up, with `scheduling` as given.
+fn ch_row(id : String, scheduling : String) -> String {
+  "{\"id\":\"" + id + "\",\"os\":\"linux\",\"arch\":\"x64\",\"load\":{\"cpus\":8,\"loadAvg\":[0,0,0],\"memory\":{\"totalBytes\":17179869184},\"disk\":{\"freeBytes\":1073741824},\"running\":{\"turns\":1}},\"scheduling\":" + scheduling + "}"
+}
+
+fn ch_bucket(active : Int, more : String = "") -> String {
+  "{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":" + active.to_string() + more + "}"
+}
+
+// The projection's input: the main station with `main` said, the standby with a free account, this station (office,
+// of neither pool) with `accounts` of its own in full.
+fn ch_input(main : String, accounts : String = "[]", full : String = "station-office") -> base_codec::Json {
+  sched_j("{\"stations\":[" + ch_row("station-office", "{\"labels\":{\"role\":\"office\"}}") + "," + ch_row("station-main", main) + "," + ch_row("station-standby", "{\"labels\":{\"role\":\"standby\"},\"accountSummary\":[" + ch_bucket(0) + "]}") + "],\"accounts\":" + accounts + ",\"fullAccountStations\":[\"" + full + "\"],\"allowLegacyFallback\":true}")
+}
+
+// One placement asked by a member of `ws` (`key` "": none), run as the wait pool runs it: its status and station.
+fn ch_place(book : SchedShadow, kept : SchedPolicy, input : base_codec::Json, key : String, now : Int64 = CH_NOW, ws : String = "w1") -> (Int, String) {
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(viewer_of(ws, true, "member"), "POST", "/scheduling/place", "{}", "{}", 1L, inbox)
+  let request = "{\"kind\":\"chat_placement\",\"runtime\":\"claude\"" + (if key == "" { "" } else { ",\"key\":\"" + key + "\"" }) + "}"
+  let job = SchedPlaceJob::{ ask: ask, plugins: None, ws: ws, kept: kept, input: base_codec::json_stringify(input), request: request, now_ms: now, shadow: book, here: "station-office" }
+  job.run_with(sched_j(request), None)
+  match inbox.input.try_recv() {
+    Ok(Some(Told(_, status, _, body))) => (status, field(prop(prop(sched_j(body), "decision"), "selected"), "targetId"))
+    _ => panic("no answer")
+  }
+}
+
+fn ch_held(book : SchedShadow) -> Array[ChatHold] {
+  let chats = book.chats.lock()
+  let out = chats.holds.copy()
+  book.chats.unlock()
+  out
+}
+
+fn ch_main(n : Int) -> String { "{\"labels\":{\"role\":\"main\"},\"maxSessions\":8,\"activeSessions\":" + n.to_string() + "}" }
+
+fn ch_summary(n : Int) -> String { "{\"labels\":{\"role\":\"main\"},\"accountSummary\":[" + ch_bucket(n) + "]}" }
+
+// (an account of another station's first, never the main station's to be held on)
+fn ch_local(n : Int) -> String {
+  "[{\"id\":\"office-claude\",\"profileId\":\"office-claude\",\"runtime\":\"claude\",\"billing\":\"prepaid\",\"hostStationId\":\"station-office\",\"shareScope\":\"host\",\"health\":{\"globalActiveSessions\":7,\"maxConcurrentSessions\":8}},{\"id\":\"main-claude\",\"profileId\":\"main-claude\",\"runtime\":\"claude\",\"billing\":\"prepaid\",\"hostStationId\":\"station-main\",\"shareScope\":\"host\",\"health\":{\"globalActiveSessions\":" + n.to_string() + ",\"maxConcurrentSessions\":8}}]"
+}
+
+test "chat holds: 7 of 8 taken, the next chat takes the last session and the one after it spills to the standby, by the station's cap or its account's, here or elsewhere" {
+  let kept = sched_kept(CH_POLICY)
+  let cases = [("station cap", ch_input(ch_main(7))), ("another station's account", ch_input(ch_summary(7))), ("this station's account", ch_input("{\"labels\":{\"role\":\"main\"}}", accounts=ch_local(7), full="station-main"))]
+  for c in cases {
+    let book = SchedShadow::new()
+    let before = base_codec::json_stringify(c.1)
+    let first = ch_place(book, kept, c.1, "")
+    sched_must(first == (200, "station-main"), c.0 + ": the first on the main station: " + first.1)
+    let second = ch_place(book, kept, c.1, "")
+    sched_must(second == (200, "station-standby"), c.0 + ": the next spills: " + second.1)
+    let held = ch_held(book)
+    sched_must(held.length() == 2 && held[0].station == "station-main" && held[1].station == "station-standby" && held[0].runtime == "claude" && held[0].until_ms == CH_NOW + CHAT_HOLD_MS, c.0 + ": both held")
+    // (the input it was given is left as it was)
+    sched_must(base_codec::json_stringify(c.1) == before, c.0 + ": the input it was given untouched")
+  }
+}
+
+test "chat holds: what the station's word has counted since is never taken twice" {
+  let kept = sched_kept(CH_POLICY)
+  for c in [("station cap", ch_main(6), ch_main(7)), ("another station's account", ch_summary(6), ch_summary(7))] {
+    let book = SchedShadow::new()
+    sched_must(ch_place(book, kept, ch_input(c.1), "").1 == "station-main", c.0 + ": 6 of 8")
+    // (the station now says the chat: 7 of 8 and nothing held on top of it)
+    let now_said = ch_input(c.2)
+    let chats = book.chats.lock()
+    let seen = chats.held_input("w1", "", now_said, CH_NOW)
+    book.chats.unlock()
+    sched_must(base_codec::json_stringify(seen) == base_codec::json_stringify(now_said), c.0 + ": counted once: " + base_codec::json_stringify(seen))
+    sched_must(ch_place(book, kept, now_said, "").1 == "station-main", c.0 + ": 7 of 8, not 8")
+    sched_must(ch_place(book, kept, now_said, "").1 == "station-standby", c.0 + ": then full")
+  }
+  // (this station's account: the same)
+  let book = SchedShadow::new()
+  let local = fn(n : Int) -> base_codec::Json { ch_input("{\"labels\":{\"role\":\"main\"}}", accounts=ch_local(n), full="station-main") }
+  sched_must(ch_place(book, kept, local(6), "").1 == "station-main", "local: 6 of 8")
+  sched_must(ch_place(book, kept, local(7), "").1 == "station-main" && ch_place(book, kept, local(7), "").1 == "station-standby", "local: 7 of 8, then full")
+}
+
+test "chat holds: a chat asked again is held once, chats asked with no key each on their own" {
+  let kept = sched_kept(CH_POLICY)
+  let last = ch_input(ch_main(7))
+  let book = SchedShadow::new()
+  for _ in 0..<3 { sched_must(ch_place(book, kept, last, "new:k1").1 == "station-main", "k1 again: placed as if not held") }
+  sched_must(ch_held(book).length() == 1, "held once")
+  sched_must(ch_place(book, kept, last, "new:k2").1 == "station-standby" && ch_place(book, kept, last, "new:k3").1 == "station-standby", "k2 and k3 spill")
+  sched_must(ch_held(book).length() == 3, "three chats")
+  sched_must(ch_place(book, kept, last, "new:k1", ws="w2").1 == "station-main" && ch_held(book).length() == 4, "w2's k1 is not w1's")
+  let input = ch_input(ch_main(6))
+  let none = SchedShadow::new()
+  sched_must(ch_place(none, kept, input, "").1 == "station-main" && ch_place(none, kept, input, "").1 == "station-main" && ch_place(none, kept, input, "").1 == "station-standby", "no key: each its own")
+  let held = ch_held(none)
+  sched_must(held.length() == 3 && held[0].key != held[1].key, "three holds")
+  // (a key is the workspace's own)
+  sched_must(ch_place(none, kept, input, "new:k1", ws="w2").1 == "station-main" && ch_place(none, kept, input, "new:k1", ws="w2").1 == "station-main", "w2's own")
+}
+
+test "chat holds: let go of past their time, of their workspace alone, and only a chat placed now or woken in force is held" {
+  let input = ch_input(ch_main(7))
+  let kept = sched_kept(CH_POLICY)
+  let book = SchedShadow::new()
+  sched_must(ch_place(book, kept, input, "").1 == "station-main", "held")
+  sched_must(ch_place(book, kept, input, "", now=CH_NOW + CHAT_HOLD_MS - 1L).1 == "station-standby", "still held")
+  sched_must(ch_place(book, kept, input, "", now=CH_NOW + CHAT_HOLD_MS).1 == "station-main", "let go at its time")
+  sched_must(ch_place(book, kept, input, "", ws="w2", now=CH_NOW + CHAT_HOLD_MS).1 == "station-main", "another workspace's holds are not its own")
+  // (shadow: decided, never held; a refusal and a policy pion/sched refuses hold nothing)
+  let shadowed = SchedShadow::new()
+  let shadow = sched_kept(CH_POLICY.replace("\"mode\":\"enforce\"", "\"mode\":\"shadow\""))
+  sched_must(ch_place(shadowed, shadow, input, "").1 == "station-main" && ch_place(shadowed, shadow, input, "").1 == "station-main", "shadow")
+  let refused = ch_place(shadowed, sched_kept(CH_POLICY.replace("\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}", "\"role\":\"nowhere\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"nowhere\"}")), input, "")
+  sched_must(refused == (200, ""), "refused: " + refused.1)
+  let wrong = ch_place(shadowed, SchedPolicy::{ epoch: 1L, hash: "x", text: "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"pool\":\"nowhere\"}]}]}" }, input, "")
+  sched_must(wrong.0 == 400, "pion/sched refuses the policy")
+  sched_must(ch_held(shadowed).length() == 0, "nothing held")
+}
+
+test "chat holds: on another station's accounts, only its capped ones of the chat's runtime whose circuit is not open, each up to its cap" {
+  let buckets = "[" + ch_bucket(0, more=",\"circuit\":\"open\"") + ",{\"runtime\":\"claude\",\"billing\":\"metered\",\"usableCount\":1}," + ch_bucket(7).replace("claude", "codex") + "," + ch_bucket(7) + "," + ch_bucket(5) + "," + ch_bucket(0).replace("\"usableCount\":1", "\"usableCount\":0") + "]"
+  let input = sched_j("{\"stations\":[" + ch_row("station-main", "{\"accountSummary\":" + buckets + "}") + "],\"accounts\":[],\"fullAccountStations\":[\"station-office\"]}")
+  let holds = ChatHolds::{ holds: [], next_seq: 0L }
+  for _ in 0..<5 { holds.hold("w1", "", "station-main", "claude", input, CH_NOW) }
+  sched_must(holds.holds[0].base_bucket_active == 12 && holds.holds[0].base_active == 0, "said: the two open capped claude buckets: " + holds.holds[0].base_bucket_active.to_string())
+  let seen = holds.held_input("w1", "", input, CH_NOW)
+  let said = values(prop(prop(values(prop(seen, "stations"))[0], "scheduling"), "accountSummary"))
+  let active = fn(i : Int) -> String { base_codec::json_stringify(prop(said[i], "activeSessions")) }
+  sched_must(active(0) == "0" && prop(said[1], "activeSessions") is Null && active(2) == "7" && active(3) == "8" && active(4) == "8" && active(5) == "0", "1 on the first, 3 on the next, the rest nowhere: " + base_codec::json_stringify(base_codec::json_arr(said)))
+  sched_must(prop(values(prop(seen, "stations"))[0], "inflightNewSessions") is Null, "a station with no cap of sessions: none said of it")
+  // (beside what the row said in flight already, on a station with a cap of sessions)
+  let capped = sched_j("{\"stations\":[" + ch_row("station-main", "{\"maxSessions\":8,\"activeSessions\":0}").replace("\"scheduling\"", "\"inflightNewSessions\":2,\"scheduling\"") + "]}")
+  let flying = holds.held_input("w1", "", capped, CH_NOW)
+  sched_must(base_codec::json_stringify(prop(values(prop(flying, "stations"))[0], "inflightNewSessions")) == "7", "2 and 5: " + base_codec::json_stringify(flying))
+  // (none past `CHAT_HOLDS_MOST`, the oldest let go of)
+  let many = ChatHolds::{ holds: [], next_seq: 0L }
+  for i in 0..<(CHAT_HOLDS_MOST + 8) { many.hold("w1", "k" + i.to_string(), "station-main", "claude", input, CH_NOW) }
+  sched_must(many.holds.length() == CHAT_HOLDS_MOST && many.holds[0].key == "k8", "the last 512")
+}
