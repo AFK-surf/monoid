@@ -179,10 +179,7 @@ fn order_key_of(id : String, lang : String) -> OrderKey {
   OrderKey::{ rank: rank, family: match f { Some(s) => s; None => "" }, version: version, key: key }
 }
 
-/// `model.ts` `compareOrder`: Claude's families first, then by series, the bigger version first.
-pub fn compare_model_order(a : String, b : String, lang : String) -> Int {
-  let ka = order_key_of(a, lang)
-  let kb = order_key_of(b, lang)
+fn compare_order_keys(ka : OrderKey, kb : OrderKey) -> Int {
   if ka.rank != kb.rank {
     return ka.rank - kb.rank
   }
@@ -210,6 +207,64 @@ pub fn compare_model_order(a : String, b : String, lang : String) -> Int {
   } else {
     0
   }
+}
+
+/// Stable O(N log N) index sort over precomputed `OrderKey`s (keeps equal items in original order).
+fn sort_order_key_indices(order_keys : Array[OrderKey]) -> Array[Int] {
+  let n = order_keys.length()
+  let idx : Array[Int] = []
+  for i in 0..<n {
+    idx.push(i)
+  }
+  if n <= 1 {
+    return idx
+  }
+  let buf : Array[Int] = []
+  for i in 0..<n {
+    buf.push(i)
+  }
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      let mut k = left
+      while i < mid && j < right {
+        if compare_order_keys(order_keys[idx[i]], order_keys[idx[j]]) <= 0 {
+          buf[k] = idx[i]
+          i += 1
+        } else {
+          buf[k] = idx[j]
+          j += 1
+        }
+        k += 1
+      }
+      while i < mid {
+        buf[k] = idx[i]
+        i += 1
+        k += 1
+      }
+      while j < right {
+        buf[k] = idx[j]
+        j += 1
+        k += 1
+      }
+      left += width * 2
+    }
+    for t in 0..<n {
+      idx[t] = buf[t]
+    }
+    width *= 2
+  }
+  idx
+}
+
+/// `model.ts` `compareOrder`: Claude's families first, then by series, the bigger version first.
+pub fn compare_model_order(a : String, b : String, lang : String) -> Int {
+  compare_order_keys(order_key_of(a, lang), order_key_of(b, lang))
 }
 
 /// `present.ts` `maker` of a model id: `{ id, name }` of its maker, or null.
@@ -305,21 +360,12 @@ pub fn build_fusion(raw : base_codec::Json, lang : String) -> Option[base_codec:
       ("maker", model_maker_json(side_ids[i], lang)),
     ]))
   }
-  // the leads in model order (a stable insertion sort: `Array.prototype.sort` is stable)
-  let order : Array[Int] = []
+  // the leads in model order (stable O(N log N) over precomputed OrderKeys)
+  let lead_keys : Array[OrderKey] = []
   for i in 0..<lead_ids.length() {
-    let mut pos = order.length()
-    while pos > 0 && compare_model_order(lead_ids[order[pos - 1]], lead_ids[i], lang) > 0 {
-      pos -= 1
-    }
-    order.push(i)
-    let mut q = order.length() - 1
-    while q > pos {
-      order[q] = order[q - 1]
-      q -= 1
-    }
-    order[pos] = i
+    lead_keys.push(order_key_of(lead_ids[i], lang))
   }
+  let order = sort_order_key_indices(lead_keys)
   let leads : Array[base_codec::Json] = []
   for oi in 0..<order.length() {
     let i = order[oi]

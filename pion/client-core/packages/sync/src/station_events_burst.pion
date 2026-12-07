@@ -502,16 +502,18 @@ fn put_thread_in_burst(
     Some(v) => v.to_int()
     None => return sql::SqlResult::Ok(())
   }
-  let existing_listed = match b.all("SELECT listed FROM thread WHERE station = ? AND id = ?", params=[
-    base_codec::json_str(station),
-    base_codec::json_int(id),
-  ]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_int(rows[0], 0)) } else { None }
-  }
   let is_listed = match listed_override {
     Some(l) => l
-    None => match existing_listed { Some(l) => l; None => 0 }
+    None => {
+      let existing_listed = match b.all("SELECT listed FROM thread WHERE station = ? AND id = ?", params=[
+        base_codec::json_str(station),
+        base_codec::json_int(id),
+      ]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_int(rows[0], 0)) } else { None }
+      }
+      match existing_listed { Some(l) => l; None => 0 }
+    }
   }
   let last_col = j_opt_u64(view, "last")
   let read_col = j_opt_u64(view, "read")
