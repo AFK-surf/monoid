@@ -2307,6 +2307,8 @@ export class Accounts {
         log.warn("accounts", "could not list Copilot models", { profile: id, error: (e as Error).message });
       }
     }
+    // (an allowance the agy check below read on its way, kept once the check is: `checkStale`)
+    let probedQuota: ProfileQuota | null = null;
     if (profile.runtime === "agy" && (check.state === "ok" || check.state === "unknown") && this.deps.agy?.()) {
       try {
         const agy = this.deps.agy()!;
@@ -2330,11 +2332,7 @@ export class Accounts {
         const verify = kind === "subscription" ? agyVerify(error) : null;
         if (verify !== null) {
           const detail = verify !== "" ? tr(lang, "station.quota.agyVerifyAt", { url: verify }) : tr(lang, "station.quota.agyVerify");
-          if (!borrowed(profile)) {
-            const read: ProfileQuota = { state: "blocked", windows: [], detail, checkedAt: this.background.now() };
-            this.quotas.set(id, read);
-            this.#keepQuota(id, read);
-          }
+          if (!borrowed(profile)) probedQuota = { state: "blocked", windows: [], detail, checkedAt: this.background.now() };
           check.state = "failed";
           check.detail = detail;
         } else if (kind === "subscription" && agyClassifyFailure(error) === "auth") {
@@ -2346,16 +2344,12 @@ export class Accounts {
           if ((this.loginGeneration.get(id) ?? 0) !== generation) throw new Refusal(409, tr(lang, "station.profile.changedRecheck"));
           if (probed?.signedOut === true) {
             const { signedOut: _, unanswered: __, recheck: ___, ...asked } = probed;
-            const read = { ...asked, checkedAt: this.background.now() };
-            this.quotas.set(id, read);
-            this.#keepQuota(id, read);
+            probedQuota = { ...asked, checkedAt: this.background.now() };
             check.state = "login";
             check.detail = tr(lang, "station.profile.signedOut");
           } else if (probed?.state === "blocked") {
             const { signedOut: _, unanswered: __, recheck: ___, ...asked } = probed;
-            const read = { ...asked, checkedAt: this.background.now() };
-            this.quotas.set(id, read);
-            this.#keepQuota(id, read);
+            probedQuota = { ...asked, checkedAt: this.background.now() };
             check.state = "failed";
             check.detail = probed.detail || tr(lang, "station.profile.agyFailed", { error });
           } else {
@@ -2428,6 +2422,12 @@ export class Accounts {
     if (this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
     this.keepCheck(id, check, false, !stands);
+    // The allowance the agy check read on its way (a verification asked, a login refused), kept with the check it came
+    // with: never one a newer check replaced.
+    if (probedQuota !== null) {
+      this.quotas.set(id, probedQuota);
+      this.#keepQuota(id, probedQuota);
+    }
     // Checks for Kiro, Devin and Agy note `<home>/<runtime>/account.json`: refresh the cached home email now
     // (and upgrade an untouched default placeholder name to that email) instead of waiting for HOMES_EVERY_MS.
     if (kind === "subscription" && !borrowed(profile) && (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy")) {

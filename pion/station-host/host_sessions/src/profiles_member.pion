@@ -257,6 +257,19 @@ fn keep_check(w : World, db : sql_db::Db, id : String, check : base_codec::Json)
   let _ = db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(check)),sql_db::int64_to_json(clock_now_ms(w))])
 }
 
+// A check kept as it answers (`Checked`), with the allowance it read on its way (`quota_text`, "" for none): a signed-out
+// or blocked agy login's, kept at once as `Accounts.check` keeps it, never a borrowed profile's (its host's is kept).
+fn keep_checked_at(db : sql_db::Db, id : String, check : base_codec::Json, quota_text : String, borrowed : Bool, now_ms : Int64) -> Unit {
+  let _ = db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(check)),sql_db::int64_to_json(now_ms)])
+  if quota_text == "" || borrowed { return }
+  match base_codec::json_parse(quota_text) {
+    Ok(Obj(fs)) => {
+      let _ = db.run("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(fs))),sql_db::int64_to_json(now_ms)])
+    }
+    _ => ()
+  }
+}
+
 fn keep_quota(w : World, db : sql_db::Db, id : String, quota : base_codec::Json) -> Unit {
   let _ = db.run("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(quota)),sql_db::int64_to_json(clock_now_ms(w))])
 }
@@ -834,7 +847,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       self.after_sign_in(w,id)
       true
     }
-    Checked(token,id,text,then,ticket,generation) => {
+    Checked(token,id,text,then,ticket,generation,quota_text) => {
       let ask = self.asker(token)
       // (a check asked before another, or of the login before the one kept now, is older news: what stands answers)
       let home = match config_profile(w,self.data,id) { Some(p) => home_of_profile(self.data,p); None => "" }
@@ -845,7 +858,8 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       }
       let (prev_check,prev_quota) = status_of(db,id)
       let check = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
-      keep_check(w,db,id,check)
+      let borrowed = match config_profile(w,self.data,id) { Some(p) => is_borrowed(p); None => false }
+      keep_checked_at(db,id,check,quota_text,borrowed,clock_now_ms(w))
       let prev_state = match prev_check { Some(c) => field(c,"state"); None => "" }
       let next_state = field(check,"state")
       let prof_opt = config_profile(w,self.data,id)

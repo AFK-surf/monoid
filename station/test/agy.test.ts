@@ -4029,6 +4029,7 @@ test("Accounts maps Antigravity signedOut quota and AgyNoCatalog auth/blocked pr
   const store = Store.open(":memory:", null);
   let catalogCalls = 0;
   let catalogMode: "ok" | "no-catalog" | "verify" = "ok";
+  let gated: (() => Promise<never>) | null = null;
   let quotaResult: any = { state: "ok", windows: [{ label: "5 小时 · Gemini", usedPercent: 10, resetsAt: null }], detail: null, checkedAt: 0 };
   const lost: string[] = [];
   const accounts = new Accounts({
@@ -4044,6 +4045,7 @@ test("Accounts maps Antigravity signedOut quota and AgyNoCatalog auth/blocked pr
     agy: () => ({
       catalog: async () => {
         catalogCalls++;
+        if (gated !== null) return gated();
         if (catalogMode === "ok") return { models: ["gemini-4-neon"], efforts: { "gemini-4-neon": ["low", "high"] }, defaults: { "gemini-4-neon": "high" } };
         if (catalogMode === "verify") throw new Error("Eligibility check failed: Verify your account to continue: https://accounts.google.com/v3/signin/continue?plt=xyz");
         throw new AgyNoCatalog();
@@ -4100,6 +4102,31 @@ test("Accounts maps Antigravity signedOut quota and AgyNoCatalog auth/blocked pr
     const netFailed = await accounts.check("ag-sub", "en");
     assert.equal(netFailed.state, "failed");
     assert.match(netFailed.detail, /connection failed/);
+
+    // 6. A check answering after a newer one was kept is older news (`checkStale`): the verification block it read is
+    //    not kept over the newer check's allowance either.
+    catalogMode = "ok";
+    quotaResult = { state: "ok", windows: [{ label: "5 小时 · Gemini", usedPercent: 20, resetsAt: null }], detail: null, checkedAt: 0 };
+    await accounts.refreshQuota("ag-sub");
+    assert.equal(accounts.health("ag-sub").quota?.state, "ok");
+    let reached!: () => void;
+    const atCatalog = new Promise<void>((resolve) => (reached = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    gated = async () => {
+      reached();
+      await gate;
+      throw new Error("Eligibility check failed: Verify your account to continue: https://accounts.google.com/v3/signin/continue?plt=old");
+    };
+    const older = accounts.check("ag-sub", "en");
+    await atCatalog;
+    gated = null;
+    const newer = await accounts.check("ag-sub", "en");
+    assert.equal(newer.state, "ok");
+    release();
+    await older;
+    assert.equal(accounts.health("ag-sub").check?.state, "ok", "the newer check stands");
+    assert.equal(accounts.health("ag-sub").quota?.state, "ok", "a stale check's verification block is not kept");
   } finally {
     await accounts.close();
     store.close();
