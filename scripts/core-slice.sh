@@ -1,10 +1,11 @@
 #!/bin/sh
 # The client core's test files of one slice, I/N (scripts/check.sh's core-tests, CI's check-core), dealt by what each
-# costs a runner's cores: the long files at their seconds below, the longest first, then every other file at two, each
+# costs a runner's cores: the long files at their seconds below, the longest first, then every other file at one, each
 # onto the slice with the least so far (the lowest among equals). Run in client/core-ts/.
 # Calibrated from live CI `[timing]` across all 3 check-core shards on ubuntu-24.04 (2026-12-07, main run 47846978870,
 # 325 files): topic-work grew to 153 s while weighted at 125 s, pushing slice 0/3 to sum=374 s (184 s test / 214 s job,
-# max 278 s) vs 279 s on 1/3 (149 s) and 264 s on 2/3 (139 s). Every file >= 3 s is weighted at its CI seconds, the rest at 1.
+# max 278 s) vs 279 s on 1/3 (149 s) and 264 s on 2/3 (139 s). Files >= 3 s in that run are weighted at their CI
+# seconds (`lock-calls-answer.test.ts` and `core.test.ts` keep baseline 3), the rest at 1.
 s=${1:-0/1}
 case "$s" in
   *[!/0-9]*|*/*/*|/*|*/) echo "core-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
