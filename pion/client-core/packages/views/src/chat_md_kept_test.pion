@@ -95,4 +95,15 @@ test "chat-md: a current tree is drawn again without the store after it let it g
   let third = shown(entries)
   if mk_md_of(third, 1) != base_codec::json_stringify(parse_md_ast(provisional)) { panic("the refreshed tree drawn: " + mk_md_of(third, 1)) }
   if mk_md_of(third, 0) != current_tree { panic("the current tree still stands") }
+  // Its tree now read as words are read now, the store letting go of it again asks the store of neither message.
+  md.clear()
+  let after_refresh = fake.ran.length()
+  let fourth = shown(entries)
+  if mk_md_of(fourth, 1) != base_codec::json_stringify(parse_md_ast(provisional)) { panic("the refreshed tree stands") }
+  if mk_md_reads(fake, after_refresh) != 0 || md.pending() { panic("the refreshed message is no longer provisional: " + mk_md_reads(fake, after_refresh).to_string()) }
+  // Other words are read anew, never drawn with the tree of the words before.
+  let edited = "*Edited* message"
+  let fifth = shown([mk_message(1, edited), entries[1]])
+  if mk_md_of(fifth, 0) != base_codec::json_stringify(parse_md_ast(edited)) { panic("the edited words drawn: " + mk_md_of(fifth, 0)) }
+  if mk_md_of(fifth, 0) == current_tree { panic("not the tree of the words before") }
 }

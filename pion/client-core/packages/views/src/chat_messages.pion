@@ -13,10 +13,9 @@ struct ShownMessage {
   waiting : Bool
   outgoing : Option[String]
   agent : Option[(String, String, Option[String])]
-  md_key : String
-  // its tree as kept when made, which stands while its words do (`markdown.ts`: read as words are read now, it never
-  // changes); none where it was drawn of an older reading (`isProvisionalMarkdown`), asked for again till its own is
-  markdown : Option[String]
+  // whether its tree was drawn of an older reading (`markdown.ts` `isProvisionalMarkdown`), asked for again till its
+  // own is read anew; one read as words are read now stands while its words do (it never changes)
+  md_provisional : Bool
   value : base_codec::Json
 }
 

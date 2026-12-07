@@ -434,13 +434,13 @@ pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : In
   md_of_kept(md_store, text, thread, now_ms).0
 }
 
-/// `md_of`, and the tree as kept where it is read as words are read now (none: a tree of an older reading, taken till
-/// its own is read anew in the background: `markdown.ts` `isProvisionalMarkdown`).
-fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> (base_codec::Json, Option[String]) {
+/// `md_of`, and whether the tree is of an older reading, taken till its own is read anew in the background
+/// (`markdown.ts` `isProvisionalMarkdown`).
+fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> (base_codec::Json, Bool) {
   let md_k = store::md_key(text)
   match md_store.get(md_k, now_ms) {
     Some(cached_json) => match base_codec::json_parse(cached_json) {
-      base_codec::JsonParseResult::Ok(j) => return (j, Some(cached_json))
+      base_codec::JsonParseResult::Ok(j) => return (j, false)
       base_codec::JsonParseResult::Err(_) => ()
     }
     None => ()
@@ -454,7 +454,7 @@ fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : I
         match base_codec::json_parse(raw) {
           base_codec::JsonParseResult::Ok(tree) => {
             refresh(md_store.station, thread, text, md_k, old)
-            return (tree, None)
+            return (tree, true)
           }
           _ => ()
         }
@@ -465,9 +465,8 @@ fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : I
     None => ()
   }
   let parsed_md = parse_md_ast(text)
-  let json = base_codec::json_stringify(parsed_md)
-  md_store.put_prepared(md_k, json, "t:" + thread.to_string(), now_ms)
-  (parsed_md, Some(json))
+  md_store.put_prepared(md_k, base_codec::json_stringify(parsed_md), "t:" + thread.to_string(), now_ms)
+  (parsed_md, false)
 }
 
 /// Project a chat's detail view (`ChatView`) from SQLite with **zero SQL writes** on cold open.
@@ -954,7 +953,7 @@ pub fn project_chat(
           old.text == text && old.legacy_sender == legacy_sender && old.lang == lang && old.offset == utc_offset_min && old.ago == ago && old.mine == mine &&
           old.waiting == waiting && old.outgoing == outgoing_ck && old.agent == message_agent &&
           base_codec::json_eq(base_codec::json_get(old.value, "by").unwrap_or(base_codec::Json::Null), by) &&
-          (old.md_key.length() == 0 || old.markdown.is_some()) => {
+          !old.md_provisional => {
             kept.set(n, old)
             messages.push(old.value)
             continue
@@ -994,30 +993,23 @@ pub fn project_chat(
       ("waiting", base_codec::json_bool(waiting)),
     ]
     // The edit timestamp stays with the core entry. The page receives its current text.
-    // (its tree as kept where it is read as words are read now: `ShownMessage.markdown`)
-    let mut md_kept : Option[String] = None
+    // (whether its tree is of an older reading: `ShownMessage.md_provisional`)
+    let mut md_provisional = false
     if author_kind == "agent" && text.length() > 0 {
       let old = match message_memo { Some(m) => m.items.get(n); None => None }
       // Rewording a timestamp or applying a reaction makes a new message. Its tree read as the words are read now is
       // theirs for good, whether or not the store still keeps it (`views.ts` `drawn`: never asked of the store again,
-      // which would read `md_kept` once more after it let it go); only a tree of an older reading (`markdown` none: its
-      // own was not kept yet) is asked for again, to take the one read anew in the background.
+      // which would read `md_kept` once more after it let it go); only a tree of an older reading (`md_provisional`) is
+      // asked for again, to take the one read anew in the background.
       let tree = match old {
-        Some(was) if was.text == text && was.markdown.is_some() =>
-        match base_codec::json_get(was.value, "md") {
-          Some(j) => {
-            md_kept = was.markdown
-            Some(j)
-          }
-          None => None
-        }
+        Some(was) if was.text == text && !was.md_provisional => base_codec::json_get(was.value, "md")
         _ => None
       }
       mf.push(("md", match tree {
         Some(j) => j
         None => {
-          let (j, kept_json) = md_of_kept(md_store, text, thread, now_ms)
-          md_kept = kept_json
+          let (j, provisional) = md_of_kept(md_store, text, thread, now_ms)
+          md_provisional = provisional
           j
         }
       }))
@@ -1080,9 +1072,8 @@ pub fn project_chat(
       Some(m) => {
         m.made += 1
         if cacheable {
-          let key = if author_kind == "agent" && text.length() > 0 { store::md_key(text) } else { "" }
           kept.set(n, ShownMessage::{ source: raw, text, legacy_sender, lang, offset: utc_offset_min, ago, mine, waiting, outgoing: outgoing_ck, agent: message_agent,
-            md_key: key, markdown: md_kept, value })
+            md_provisional, value })
         }
       }
       None => ()
