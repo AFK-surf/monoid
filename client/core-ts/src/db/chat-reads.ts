@@ -695,6 +695,62 @@ export const CHAT_READS = {
     // (whether it is counted, read apart, and on which day)
     by: (c) => (c.archivedMark ? [c.thread, c.session, c.archivedAt] : null),
   } satisfies ChatRead<StationArchivedCount>,
+  /// Per-station archived search prefiltered in SQL by up to 3 longest LIKE-safe words (walking `chat_station_archive`
+  /// in archive order with zero temp B-tree): updating one station's archive leaves every other station cached, and
+  /// `json_extract` runs only on candidate rows rather than every archived chat across the workspace.
+  stationArchivedSearch: {
+    name: "$chat-station-archived-search", bound: "first", records: false,
+    sql: `SELECT c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
+        CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
+        CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord
+      FROM chat AS c INDEXED BY chat_station_archive
+      WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1
+        AND (?2 = '' OR c.thread IS NULL OR instr(?2, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?3 = '' OR c.session IS NULL OR instr(?3, char(1) || c.station || char(2) || c.session || char(1)) = 0)
+        AND (?4 = '' OR c.title LIKE ?4 ESCAPE '\\' OR c.json LIKE ?4 ESCAPE '\\')
+        AND (?5 = '' OR c.title LIKE ?5 ESCAPE '\\' OR c.json LIKE ?5 ESCAPE '\\')
+        AND (?6 = '' OR c.title LIKE ?6 ESCAPE '\\' OR c.json LIKE ?6 ESCAPE '\\')
+      ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?7`,
+    params: (p: StationArchivedSearch) => [p.station, keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.p1, p.p2, p.p3, p.limit],
+    keys: (p: StationArchivedSearch): ReadKey[] => [[p.station]],
+    of: station(true),
+    by: (c) => (c.archivedMark ? [c.ord, c.record] : null),
+  } satisfies ChatRead<StationArchivedSearch>,
+  /// Per-station archived rows matched remotely by `stationSearch` message hits, fetched by primary key `(station, archived, id)`.
+  stationArchivedByIds: {
+    name: "$chat-station-archived-by-ids", bound: "one", records: false,
+    sql: `SELECT c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
+        CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
+        CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord
+      FROM json_each(?2) AS k
+      CROSS JOIN chat AS c
+      WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1
+        AND (?3 = '' OR c.thread IS NULL OR instr(?3, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?4 = '' OR c.session IS NULL OR instr(?4, char(1) || c.station || char(2) || c.session || char(1)) = 0)`,
+    params: (p: StationArchivedByIds) => [p.station, JSON.stringify(p.ids), keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
+    keys: (p: StationArchivedByIds): ReadKey[] => p.ids.map((id) => [p.station, id] as ReadKey),
+    of: (c: ChatKeys): ReadKey[] => (c.archived ? [[c.station, c.id]] : []),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true] : null),
+  } satisfies ChatRead<StationArchivedByIds>,
+  /// Per-station archived rows matched remotely by `stationSearch` thread hits, fetched via `chat_thread`.
+  stationArchivedByThreads: {
+    name: "$chat-station-archived-by-threads", bound: "one", records: false,
+    sql: `SELECT c.station, c.archived, c.id, coalesce(c.archived_at, 0) AS at, c.session, c.thread, c.title,
+        CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END,
+        CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END,
+        json_type(c.json, '$.archived.alone') IS 'true', c.ord
+      FROM json_each(?2) AS k
+      CROSS JOIN chat AS c
+      WHERE c.station = ?1 AND c.thread = k.value AND +c.archived = 1 AND c.archived_mark = 1
+        AND (?3 = '' OR c.thread IS NULL OR instr(?3, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?4 = '' OR c.session IS NULL OR instr(?4, char(1) || c.station || char(2) || c.session || char(1)) = 0)`,
+    params: (p: StationArchivedByThreads) => [p.station, JSON.stringify(p.threadIds), keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
+    keys: (p: StationArchivedByThreads): ReadKey[] => p.threadIds.map((th) => [p.station, th] as ReadKey),
+    of: (c: ChatKeys): ReadKey[] => (c.archived && c.thread !== null ? [[c.station, c.thread]] : []),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true] : null),
+  } satisfies ChatRead<StationArchivedByThreads>,
 } as const;
 
 export type ListWindow = Stations & {
@@ -723,3 +779,6 @@ export type Overlaid = Stations & Apart & { archived: boolean };
 export type NamedMany = Stations & { pairs: readonly (readonly [station: string, id: string])[] };
 export type Archived = Stations & Apart & { limit: number };
 export type StationArchivedCount = { station: string; from: number; offset: number; day: number } & Apart;
+export type StationArchivedSearch = { station: string; p1: string; p2: string; p3: string; limit: number } & Apart;
+export type StationArchivedByIds = { station: string; ids: readonly string[] } & Apart;
+export type StationArchivedByThreads = { station: string; threadIds: readonly number[] } & Apart;

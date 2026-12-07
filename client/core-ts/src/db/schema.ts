@@ -662,7 +662,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   const archiveSql = snap.indexes.get("chat_archive");
   const unmadeSql = snap.indexes.get("chat_unmade");
   const sessionSql = snap.indexes.get("chat_session");
-  const requiredIndexes = ["chat_named_id", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_marks", "chat_client", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
+  const requiredIndexes = ["chat_named_id", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   if (
@@ -755,6 +755,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE ${unmade};
       CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1;
+      CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
       DROP INDEX IF EXISTS chat_marked;
