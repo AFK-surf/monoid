@@ -50,7 +50,7 @@ fn saved_paths_put(key : String, at : String) -> Unit {
 /// Clear a stale saved path from the global run map and from every open viewer holding `at`.
 fn forget_saved(key : String, at : String) -> Unit {
   if key != "" {
-    saved_paths.remove(key, loc="src/sfbase/downloads.mbt:44:5-44:28@stillfail")
+    saved_paths.remove(key, loc="src/sfbase/downloads.pion@stillfail")
     saved_paths_raw.remove(key)
   }
   if at != "" {
@@ -61,7 +61,7 @@ fn forget_saved(key : String, at : String) -> Unit {
       }
     }, None => break } } }
     for k in gone {
-      saved_paths.remove(k, loc="src/sfbase/downloads.mbt:55:7-55:28@stillfail")
+      saved_paths.remove(k, loc="src/sfbase/downloads.pion@stillfail")
       saved_paths_raw.remove(k)
     }
     viewer_saved_forget(at)
@@ -91,7 +91,7 @@ fn saved_key_drive(station : String, root : String, path : String, mtime : Doubl
 pub fn downloads_reset() -> Unit {
   downloads.saving.clear()
   downloads.unread = 0
-  saved_paths.clear(loc="src/sfbase/downloads.mbt:85:3-85:22@stillfail")
+  saved_paths.clear(loc="src/sfbase/downloads.pion@stillfail")
   saved_paths_raw.clear()
   opens_after.clear()
   viewer_saved_reset()
@@ -495,7 +495,7 @@ fn save_download_next(done : (String) -> Unit, failed_ : () -> Unit, failed_said
                 }
               }
             },
-          }, loc="src/sfbase/downloads.mbt:361:13-382:15@stillfail")
+          }, loc="src/sfbase/downloads.pion@stillfail")
         } else {
           save_download_next(done, failed_, failed_said, id, keep_, name_, saved_, saved_key, size, src, way_, to)
         }

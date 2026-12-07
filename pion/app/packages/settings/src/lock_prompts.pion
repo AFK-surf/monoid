@@ -86,16 +86,16 @@ fn pair_sheet(core : Core, r : codec::Json) -> Unit {
     sf::button_node(v, fn() { tr("web-pages.security.pairDeny") }, fn() {
       finish(true)
       close()
-    }, loc="src/sfapp/settings/lock_prompts.mbt:76:5-79:7@stillfail")
+    }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
     |> ignore
     sf::foot_place_node(v, fn() { !accepted.get() }, fn(actions) {
       sf::button_node(actions, fn() { tr("web-pages.security.pairAccept") }, fn() {
         if live() {
           accepted.set(true)
         }
-      }, tone=.Primary, disabled=fn() { !live() }, loc="src/sfapp/settings/lock_prompts.mbt:82:7-92:8@stillfail")
+      }, tone=.Primary, disabled=fn() { !live() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       |> ignore
-    }, loc="src/sfapp/settings/lock_prompts.mbt:81:5-94:7@stillfail")
+    }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
   }
   sf::panel_nodes(tr("web-pages.security.pairTitle"), from=.Unanchored, gone=fn() { finish(!accepted.get()) }, foot=foot, fn(v, close) {
     // done or turned away on another device: gone here too, as the core says so; asked in one more workspace
@@ -130,70 +130,70 @@ fn pair_sheet(core : Core, r : codec::Json) -> Unit {
       }
     }
     v.box(fn(col) {
-      sf::style_node(col, fn() { pair_column }, loc="src/sfapp/settings/lock_prompts.mbt:129:7-129:48@stillfail")
+      sf::style_node(col, fn() { pair_column }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       // Prominent requester + device + verification code block at top of body so variable-length identity details
       // stay scannable and never stretch the dialog/sheet title.
       col.show(has_meta, fn(m) {
-        sf::style_node(m, fn() { pair_meta_box.then(sf::panel_card_out_node(m)) }, loc="src/sfapp/settings/lock_prompts.mbt:133:9-133:83@stillfail")
-        m.radius(.Is(sf::quiet_card_corner), loc="src/sfapp/settings/lock_prompts.mbt:134:9-134:44@stillfail") |> ignore
+        sf::style_node(m, fn() { pair_meta_box.then(sf::panel_card_out_node(m)) }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+        m.radius(.Is(sf::quiet_card_corner), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         m.show(fn() { text(shown(), "deviceText") != "" }, fn(dev) {
-          sf::words_node(dev, fn() { text(shown(), "deviceText") }, fn() { pair_device_hero }, loc="src/sfapp/settings/lock_prompts.mbt:136:11-136:95@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.mbt:135:9-137:11@stillfail")
+          sf::words_node(dev, fn() { text(shown(), "deviceText") }, fn() { pair_device_hero }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         m.show(fn() { person_text() != "" }, fn(line) {
-          sf::style_node(line, fn() { pair_meta_kv }, loc="src/sfapp/settings/lock_prompts.mbt:139:11-139:54@stillfail")
-          line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.mbt:140:11-140:36@stillfail") |> ignore
-          sf::words_node(line, fn() { tr("web-pages.security.pairRequester") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.mbt:141:11-141:104@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.mbt:141:11-141:120@stillfail") |> ignore
-          sf::words_node(line, person_text, fn() { pair_meta_val }, loc="src/sfapp/settings/lock_prompts.mbt:142:11-142:68@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.mbt:142:11-142:84@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.mbt:142:11-142:109@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.mbt:138:9-143:11@stillfail")
+          sf::style_node(line, fn() { pair_meta_kv }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+          line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+          sf::words_node(line, fn() { tr("web-pages.security.pairRequester") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+          sf::words_node(line, person_text, fn() { pair_meta_val }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         m.show(fn() { text(shown(), "deviceCode") != "" }, fn(line) {
-          sf::style_node(line, fn() { pair_meta_kv }, loc="src/sfapp/settings/lock_prompts.mbt:145:11-145:54@stillfail")
-          line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.mbt:146:11-146:36@stillfail") |> ignore
-          sf::words_node(line, fn() { tr("web-pages.security.pairDeviceCode") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.mbt:147:11-147:105@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.mbt:147:11-147:121@stillfail") |> ignore
+          sf::style_node(line, fn() { pair_meta_kv }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+          line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+          sf::words_node(line, fn() { tr("web-pages.security.pairDeviceCode") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
           line.box(fn(code_box) {
             code_box
-            .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.mbt:149:13-150:29@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.mbt:149:13-151:38@stillfail")
-            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(pair_code_val), loc="src/sfapp/settings/lock_prompts.mbt:149:13-155:14@stillfail")
+            .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(pair_code_val), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             |> ignore
-          }, loc="src/sfapp/settings/lock_prompts.mbt:148:11-157:13@stillfail")
+          }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.mbt:144:9-159:11@stillfail")
+        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         m.show(fn() { text(shown(), "build") != "" }, fn(line) {
-          sf::words_node(line, fn() { fill("web-pages.security.pairBuild", [("build", text(shown(), "build"))]) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.mbt:161:11-161:135@stillfail")
+          sf::words_node(line, fn() { fill("web-pages.security.pairBuild", [("build", text(shown(), "build"))]) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.mbt:160:9-163:11@stillfail")
-      }, loc="src/sfapp/settings/lock_prompts.mbt:132:7-164:9@stillfail")
-      sf::words_node(col, fn() { tr(if accepted.get() { "web-pages.security.pairCodeShown" } else { "web-pages.security.pairBody" }) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.mbt:165:7-169:8@stillfail")
+        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+      sf::words_node(col, fn() { tr(if accepted.get() { "web-pages.security.pairCodeShown" } else { "web-pages.security.pairBody" }) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       |> ignore
       // (asked into the person's own lock, no workspace's: said so)
       col.show(fn() { places().is_empty() }, fn(p) {
-        sf::words_node(p, fn() { tr("web-pages.security.pairPersonal") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.mbt:173:9-173:101@stillfail") |> ignore
-      }, loc="src/sfapp/settings/lock_prompts.mbt:172:7-174:9@stillfail")
+        sf::words_node(p, fn() { tr("web-pages.security.pairPersonal") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       col.show(fn() { !places().is_empty() }, fn(p) {
-        sf::style_node(p, fn() { pair_places }, loc="src/sfapp/settings/lock_prompts.mbt:176:9-176:48@stillfail")
-        sf::words_node(p, fn() { tr("web-pages.security.promptFor") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.mbt:177:9-177:98@stillfail") |> ignore
+        sf::style_node(p, fn() { pair_places }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+        sf::words_node(p, fn() { tr("web-pages.security.promptFor") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         p.each(places, fn(w) { text(Some(w), "id") }, fn(line, w) {
           let wv = fn() { Some(w.get()) }
           // its mark before its name, its letter where it has none
-          sf::style_node(line, fn() { pair_place_line }, loc="src/sfapp/settings/lock_prompts.mbt:181:11-181:57@stillfail")
-          sf::workspace_badge_node(line, fn() { text(wv(), "name") }, fn() { text(wv(), "emoji") }, fn() { text(wv(), "icon") }, pair_place_mark, loc="src/sfapp/settings/lock_prompts.mbt:182:11-182:146@stillfail")
-          sf::words_node(line, fn() { text(wv(), "name") }, fn() { pair_place }, loc="src/sfapp/settings/lock_prompts.mbt:183:11-183:81@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.mbt:178:9-184:11@stillfail")
+          sf::style_node(line, fn() { pair_place_line }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+          sf::workspace_badge_node(line, fn() { text(wv(), "name") }, fn() { text(wv(), "emoji") }, fn() { text(wv(), "icon") }, pair_place_mark, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+          sf::words_node(line, fn() { text(wv(), "name") }, fn() { pair_place }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         // (someone's first device in an upgraded workspace: the role approving lets them in as, the core's `roleText`,
         // from where 申请访问 and the workspaces' marks start)
         p.show(fn() { text(shown(), "roleText") != "" }, fn(r) {
-          sf::words_node(r, fn() { text(shown(), "roleText") }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.mbt:188:11-188:84@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.mbt:187:9-189:11@stillfail")
-      }, loc="src/sfapp/settings/lock_prompts.mbt:175:7-190:9@stillfail")
+          sf::words_node(r, fn() { text(shown(), "roleText") }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       // explicit grant scope: signing capability and vaults whose keys will be handed over automatically
       col.show(has_grants, fn(g) {
-        sf::style_node(g, fn() { pair_places }, loc="src/sfapp/settings/lock_prompts.mbt:193:9-193:48@stillfail")
-        sf::words_node(g, fn() { tr("web-pages.security.pairGrantHead") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.mbt:194:9-194:102@stillfail") |> ignore
+        sf::style_node(g, fn() { pair_places }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+        sf::words_node(g, fn() { tr("web-pages.security.pairGrantHead") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         g.show(fn() { flag(shown(), "willSign") }, fn(s) {
           sf::words_node(s, fn() {
             if flag(shown(), "ownRequest") { tr("web-pages.security.pairGrantSignOwn") } else { tr("web-pages.security.pairGrantSign") }
-          }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.mbt:196:11-198:39@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.mbt:195:9-199:11@stillfail")
+          }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         g.each(handover, fn(v) { text(Some(v), "id") }, fn(row, v) {
           let vv = fn() { Some(v.get()) }
           sf::words_node(row, fn() {
@@ -208,19 +208,19 @@ fn pair_sheet(core : Core, r : codec::Json) -> Unit {
               (false, true) => fill("web-pages.security.pairGrantVaultPersonalIn", [("name", name), ("workspace", ws_name), ("n", n)])
               (false, false) => fill("web-pages.security.pairGrantVaultPersonal", [("name", name), ("n", n)])
             }
-          }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.mbt:202:11-218:12@stillfail")
+          }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.mbt:200:9-220:11@stillfail")
-      }, loc="src/sfapp/settings/lock_prompts.mbt:192:7-221:9@stillfail")
+        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
       col.show(fn() { code() != "" }, fn(revealed) {
-        sf::style_node(revealed, fn() { pair_column }, loc="src/sfapp/settings/lock_prompts.mbt:223:9-223:55@stillfail")
-        sf::code_display_node(revealed, code, loc="src/sfapp/settings/lock_prompts.mbt:224:9-224:46@stillfail") |> ignore
+        sf::style_node(revealed, fn() { pair_column }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+        sf::code_display_node(revealed, code, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
         revealed.show(fn() { text(shown(), "untilText") != "" }, fn(u) {
-          sf::words_node(u, fn() { text(shown(), "untilText") }, fn() { pair_until }, loc="src/sfapp/settings/lock_prompts.mbt:226:11-226:86@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.mbt:225:9-227:11@stillfail")
-        sf::words_node(revealed, fn() { tr("web-pages.security.pairNote") }, fn() { sf::note.then(sf::full_words) }, loc="src/sfapp/settings/lock_prompts.mbt:228:9-228:117@stillfail") |> ignore
-      }, loc="src/sfapp/settings/lock_prompts.mbt:222:7-229:9@stillfail")
-    }, loc="src/sfapp/settings/lock_prompts.mbt:128:5-230:7@stillfail")
+          sf::words_node(u, fn() { text(shown(), "untilText") }, fn() { pair_until }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+        sf::words_node(revealed, fn() { tr("web-pages.security.pairNote") }, fn() { sf::note.then(sf::full_words) }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+    }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
     |> ignore
   })
 }

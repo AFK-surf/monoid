@@ -177,7 +177,7 @@ pub fn drive_reader_node(parent : view::View, src : Source, at : DriveAt, back :
   // (its folder, as listed, held while it is read: the folder's page under it at rest, its listing not let go of, as
   // what is gone back to shows)
   parent.reacts(fn() { dv_entries(src, at.station, at.root.unwrap_or(""), dv_parent(at.path)) is Some(_) }, fn(_) { }) |> ignore
-  sf::reader_node(parent, reader_key(at), file, markdown=sf::reads_as_markdown(file.name), back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, loc="src/sfbase/drive_viewer.mbt:211:3-218:4@stillfail")
+  sf::reader_node(parent, reader_key(at), file, markdown=sf::reads_as_markdown(file.name), back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, loc="src/sfbase/drive_viewer.pion@stillfail")
   |> ignore
 }
 
@@ -206,12 +206,12 @@ pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back :
   drive_player_native(parent, at, file, m, fn() { sf::playlist_for(file, siblings()).length() > 1 }, width, back)
   // (its stage's ground under all of it, the column's room too)
   let picture = !(file.kind == "audio" || file.mime.starts_with("audio/"))
-  parent.box(fn(g) { g.over(.Is(true), loc="src/sfbase/drive_viewer.mbt:243:22-243:38@stillfail").ground(.By(fn() { sf::media_ink(picture).stage }), loc="src/sfbase/drive_viewer.mbt:243:22-243:88@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.mbt:243:3-243:101@stillfail") |> ignore
+  parent.box(fn(g) { g.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").ground(.By(fn() { sf::media_ink(picture).stage }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore
   let room = parent.box(fn(r) {
-    r.over(.Is(true), loc="src/sfbase/drive_viewer.mbt:245:5-245:21@stillfail").row(.Is(true), loc="src/sfbase/drive_viewer.mbt:245:5-245:35@stillfail").padding(.By(fn() { (0.0, 0.0, parent.window_w() - width(), 0.0) }), loc="src/sfbase/drive_viewer.mbt:245:5-245:102@stillfail") |> ignore
-  }, loc="src/sfbase/drive_viewer.mbt:244:14-246:5@stillfail")
-  let stage = room.box(fn(s) { s.grow(.Is(1.0), loc="src/sfbase/drive_viewer.mbt:247:32-247:47@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.mbt:247:15-247:60@stillfail")
-  sf::player_node(stage, m, file, fn() { (width(), parent.window_h()) }, back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { sf::playlist_for(file, siblings()) }, on_go=fn(other) { go(DriveAt::{ station: at.station, root: at.root, path: dv_join(dir, other) }) }, loc="src/sfbase/drive_viewer.mbt:248:3-261:4@stillfail")
+    r.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").row(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").padding(.By(fn() { (0.0, 0.0, parent.window_w() - width(), 0.0) }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore
+  }, loc="src/sfbase/drive_viewer.pion@stillfail")
+  let stage = room.box(fn(s) { s.grow(.Is(1.0), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.pion@stillfail")
+  sf::player_node(stage, m, file, fn() { (width(), parent.window_h()) }, back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { sf::playlist_for(file, siblings()) }, on_go=fn(other) { go(DriveAt::{ station: at.station, root: at.root, path: dv_join(dir, other) }) }, loc="src/sfbase/drive_viewer.pion@stillfail")
   |> ignore
 }
 

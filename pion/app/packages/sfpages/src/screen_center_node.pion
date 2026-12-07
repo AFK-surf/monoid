@@ -154,9 +154,9 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
             })
           }
         })
-      }, loc="src/sfpages/screen_center_node.mbt:72:7-154:9@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:71:5-155:7@stillfail")
-  }, loc="src/sfpages/screen_center_node.mbt:70:3-156:5@stillfail")
+      }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
   sf::panel_group_node(v, fn() { sf::t("web-pages.screen.picture") }, fn(g) {
     let quality_now = fn() {
       let quality = screen_quality(src)
@@ -201,8 +201,8 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
       let low = utf16::to_lower(screen_os(src, s.station))
       low == "" || low.starts_with("mac") || low.starts_with("darwin")
     }, fn(c) {
-      sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_set(s, "screenChroma444", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.mbt:224:9-230:10@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:215:5-232:6@stillfail")
+      sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_set(s, "screenChroma444", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     // 受控端显示: remote system display resolution & scale grouped in a sub-panel so stream resolution isn't confused with changing host display
     let has_host_display = fn() {
       state() |> ignore
@@ -215,9 +215,9 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
       }, note=fn() {
         state() |> ignore
         host_display_summary(s)
-      }, end="chevron-right", loc="src/sfpages/screen_center_node.mbt:239:7-251:8@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:238:5-252:7@stillfail")
-  }, loc="src/sfpages/screen_center_node.mbt:157:3-253:5@stillfail")
+      }, end="chevron-right", loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
   sf::panel_group_node(v, fn() { "" }, fn(g) {
     // 只看: off the viewer's bar (the user, 2026-11-13), the view drives it unless this is on; while someone else drives
     // it, 接管 on the bar instead
@@ -225,22 +225,22 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
       sf::panel_switch_row_node(m, fn() { sf::t("android-misc.screen.look") }, fn() {
         state() |> ignore
         !s.controlling()
-      }, fn(on) { control_chosen(s, u, !on) }, loc="src/sfpages/screen_center_node.mbt:258:7-261:47@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:257:5-262:7@stillfail")
+      }, fn(on) { control_chosen(s, u, !on) }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     // 跨系统快捷键映射: shown when driving across Apple ↔ Windows/Linux/Android with a hardware keyboard (default on)
     g.show(fn() { state() |> ignore; !sf::soft_keyboard() && s.driving() && screen_cross_os(s) }, fn(m) {
       sf::panel_switch_row_node(m, fn() { sf::t("web-pages.screen.keyMap") }, fn() { screen_key_map_on(src) }, fn(on) { prefs_chosen(s, "screenKeyMap", if on { "" } else { "off" }) }, note=fn() {
         sf::t(if screen_local_apple() == Some(true) { "web-pages.screen.keyMapNoteMac" } else { "web-pages.screen.keyMapNote" })
-      }, loc="src/sfpages/screen_center_node.mbt:265:7-273:8@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:264:5-274:7@stillfail")
+      }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     // ⌃ 保留为 Ctrl: shown on Mac/iPad driving Windows/Linux/Android while cross-OS shortcuts are on (default on so
     // terminal ⌃C/⌃D stay Ctrl instead of triggering Win; off maps ⌃ → Win)
     g.show(fn() {
       state() |> ignore
       !sf::soft_keyboard() && s.driving() && screen_swaps_ctrl_meta(s) && screen_local_apple() == Some(true)
     }, fn(m) {
-      sf::panel_switch_row_node(m, fn() { sf::t("web-pages.screen.keepCtrl") }, fn() { screen_keep_ctrl_on(src) }, fn(on) { prefs_chosen(s, "screenKeepCtrl", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.screen.keepCtrlNote") }, loc="src/sfpages/screen_center_node.mbt:283:9-289:10@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:277:5-291:6@stillfail")
+      sf::panel_switch_row_node(m, fn() { sf::t("web-pages.screen.keepCtrl") }, fn() { screen_keep_ctrl_on(src) }, fn(on) { prefs_chosen(s, "screenKeepCtrl", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.screen.keepCtrlNote") }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     // 手柄: virtual controller driver status & opt-in mouse emulation (shown while driving a station that reports gamepad state)
     g.show(fn() { state() |> ignore; s.gamepad() is Some(_) }, fn(gp) {
       sf::panel_row_node(gp, fn() { sf::t("web-pages.screen.gamepad") }, fn() {
@@ -252,8 +252,8 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
           Some((native, driver, _)) => gamepad_status_words(native, driver, gamepad_mouse_now(s, src))
           Option::None => ""
         }
-      }, end="chevron-right", loc="src/sfpages/screen_center_node.mbt:294:7-310:8@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:293:5-311:7@stillfail")
+      }, end="chevron-right", loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     // how the view goes: live, its round trip and how long it has been seen; pressed, its figures a step further in;
     // who else is on it, as the core says it, its note
     g.show(fn() { state() |> ignore; s.phase() == "live" }, fn(l) {
@@ -264,12 +264,12 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
         state() |> ignore
         let rtt = settings::text(settings::field(screen_net(s), "rtt"), "text")
         if rtt == "" { seen_for(u) } else { rtt + " · " + seen_for(u) }
-      }, end="chevron-right", loc="src/sfpages/screen_center_node.mbt:315:7-329:8@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:314:5-330:7@stillfail")
+      }, end="chevron-right", loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     g.show(fn() { settings::items(state(), "others").length() > 0 && settings::text(state(), "line") != "" }, fn(p) {
-      sf::panel_note_node(p, fn() { settings::text(state(), "line") }, loc="src/sfpages/screen_center_node.mbt:332:7-332:61@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:331:5-333:7@stillfail")
-  }, loc="src/sfpages/screen_center_node.mbt:254:3-334:5@stillfail")
+      sf::panel_note_node(p, fn() { settings::text(state(), "line") }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
   sf::panel_group_node(v, fn() { "" }, fn(g) {
     // its other views, this person's on other devices and others' alike
     let others = fn() { settings::items(state(), "otherViews") }
@@ -284,16 +284,16 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
           (src.call)("screen.endView", codec::Json::Object(params), sfbase::answer_unread)
         }
         done()
-      }, icon=fn() { "eye-off" }, loc="src/sfpages/screen_center_node.mbt:339:7-349:34@stillfail")
-    }, loc="src/sfpages/screen_center_node.mbt:338:5-350:7@stillfail")
+      }, icon=fn() { "eye-off" }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     // (断开 a group of its own, the last, a line over it)
-    sf::panel_rule_node(g, loc="src/sfpages/screen_center_node.mbt:352:5-352:27@stillfail")
+    sf::panel_rule_node(g, loc="src/sfpages/screen_center_node.pion@stillfail")
     // (the panel's last: at its foot)
     sf::panel_row_node(g, fn() { sf::t("web-pages.screen.leave") }, fn() {
       done()
       close()
-    }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/screen_center_node.mbt:353:5-356:43@stillfail")
-  }, loc="src/sfpages/screen_center_node.mbt:335:3-357:5@stillfail")
+    }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/screen_center_node.pion@stillfail")
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
 }
 
 ///|
@@ -316,7 +316,7 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     }, loc="src/sfpages/screen_center_node.pion:auto-fit-group")
   }, loc="src/sfpages/screen_center_node.pion:auto-fit-show")
   sf::panel_group_node(v, fn() { "" }, fn(g) {
-    sf::panel_note_node(g, fn() { sf::t("web-pages.screen.hostDisplayNote") }, loc="src/sfpages/screen_center_node.mbt:370:5-370:79@stillfail")
+    sf::panel_note_node(g, fn() { sf::t("web-pages.screen.hostDisplayNote") }, loc="src/sfpages/screen_center_node.pion@stillfail")
     let resolution = fn() {
       state() |> ignore
       match s.resolution() {
@@ -373,7 +373,7 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
           None => ()
         }
       })
-    }, loc="src/sfpages/screen_center_node.mbt:381:5-426:7@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     g.show(fn() { scale() is Some(_) }, fn(sc) {
       // (the panel's last: at its foot)
       center_choice_node(sc, last=fn() { true }, "web-pages.screen.scale", fn() {
@@ -404,8 +404,8 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
           Option::None => ()
         }
       })
-    }, loc="src/sfpages/screen_center_node.mbt:431:5-467:7@stillfail")
-  }, loc="src/sfpages/screen_center_node.mbt:369:3-468:5@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
 }
 
 ///|
@@ -424,7 +424,7 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
         Option::None => ""
       }
       gamepad_driver_note(driver, screen_os(src, s.station))
-    }, loc="src/sfpages/screen_center_node.mbt:480:5-487:7@stillfail")
+    }, loc="src/sfpages/screen_center_node.pion@stillfail")
     sf::panel_switch_row_node(g, fn() { sf::t("web-pages.screen.gamepadMouse") }, fn() {
       state() |> ignore
       gamepad_mouse_now(s, src)
@@ -432,8 +432,8 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
       s.gamepad_mouse_set.set(Some(on))
       prefs_set(s, "screenGamepadMouse", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null })
       s.input(src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepadMode")), ("mouse", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) })))
-    }, note=fn() { sf::t("web-pages.screen.gamepadMouseNote") }, loc="src/sfpages/screen_center_node.mbt:488:5-501:6@stillfail")
-  }, loc="src/sfpages/screen_center_node.mbt:479:3-502:5@stillfail")
+    }, note=fn() { sf::t("web-pages.screen.gamepadMouseNote") }, loc="src/sfpages/screen_center_node.pion@stillfail")
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
 }
 
 ///|
@@ -449,7 +449,7 @@ fn center_choice_node(parent : view::View, name : String, value : () -> String, 
       .Unanchored => return
     }
     sf::pick(sf::t(name), signals::untracked(choices), signals::untracked(chosen), choose, from=beside, search=false)
-  }, note=value, made=fn(row) { sf::menu_drag_button(row, count=fn() { choices().length() }) |> ignore }, last?=last, loc="src/sfpages/screen_center_node.mbt:518:3-525:106@stillfail")
+  }, note=value, made=fn(row) { sf::menu_drag_button(row, count=fn() { choices().length() }) |> ignore }, last?=last, loc="src/sfpages/screen_center_node.pion@stillfail")
 }
 
 ///|
@@ -460,12 +460,12 @@ fn quick_tile_node(row : view::View, label : () -> String, icon : () -> String, 
     sf::style_node(t, fn() {
       let look = if lit() { tile_box.then(tile_lit) } else { tile_box }
       if t.press_shown() { look.then(tile_pressed) } else { look }
-    }, in_row=true, loc="src/sfpages/screen_center_node.mbt:539:5-542:20@stillfail")
+    }, in_row=true, loc="src/sfpages/screen_center_node.pion@stillfail")
     let ink = fn() { ui::tree_theme().color(if lit() { .Bg } else { .Fg }) }
-    sf::icon_node(t, "", round_icon, .By(ink), name_now=icon, loc="src/sfpages/screen_center_node.mbt:544:5-544:61@stillfail") |> ignore
+    sf::icon_node(t, "", round_icon, .By(ink), name_now=icon, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
     // (cut short where a tile has not the room for its name, at the system's larger words)
-    sf::words_node(t, label, fn() { if lit() { tile_lit_words } else { tile_words } }, loc="src/sfpages/screen_center_node.mbt:546:5-546:87@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/screen_center_node.mbt:546:5-546:112@stillfail") |> ignore
-  }, loc="src/sfpages/screen_center_node.mbt:538:3-547:5@stillfail")
+    sf::words_node(t, label, fn() { if lit() { tile_lit_words } else { tile_words } }, loc="src/sfpages/screen_center_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
   |> ignore
 }
 
@@ -475,12 +475,12 @@ fn quick_tile_node(row : view::View, label : () -> String, icon : () -> String, 
 /// the panel's (with keyboard and mouse: the keyboard has the rest).
 fn keys_node(v : view::View, s : ScreenSess, u : ScreenUi, combos_only : Bool) -> Unit {
   sf::panel_group_node(v, fn() { if combos_only { "" } else { sf::t("web-pages.screen.combos") } }, fn(g) {
-    g.pick(fn() { screen_os(s.src, s.station) }, fn(b, os) { combo_tiles_node(b, s, u, combos_for(os)) }, loc="src/sfpages/screen_center_node.mbt:557:5-557:106@stillfail")
-  }, loc="src/sfpages/screen_center_node.mbt:556:3-558:5@stillfail")
+    g.pick(fn() { screen_os(s.src, s.station) }, fn(b, os) { combo_tiles_node(b, s, u, combos_for(os)) }, loc="src/sfpages/screen_center_node.pion@stillfail")
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
   if !combos_only {
-    sf::panel_group_node(v, fn() { sf::t("web-pages.screen.commonKeys") }, fn(g) { key_tiles_node(g, s, u) }, loc="src/sfpages/screen_center_node.mbt:560:5-560:110@stillfail")
+    sf::panel_group_node(v, fn() { sf::t("web-pages.screen.commonKeys") }, fn(g) { key_tiles_node(g, s, u) }, loc="src/sfpages/screen_center_node.pion@stillfail")
   }
-  v.box(fn(f) { sf::style_node(f, fn() { keys_foot }, loc="src/sfpages/screen_center_node.mbt:562:17-562:54@stillfail") }, loc="src/sfpages/screen_center_node.mbt:562:3-562:57@stillfail") |> ignore
+  v.box(fn(f) { sf::style_node(f, fn() { keys_foot }, loc="src/sfpages/screen_center_node.pion@stillfail") }, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
 }
 
 ///|
@@ -492,8 +492,8 @@ fn combo_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi, combos : 
     center_tile_node(row, tile_box, k.name, fn() {
       stroke(fn(j) { s.input(s.src, j) }, k.key, k.code, k.mods | u.held.take())
     }, fn(t) {
-      sf::icon_node(t, k.icon, round_icon, .By(fn() { ui::tree_theme().color(.Fg) }), loc="src/sfpages/screen_center_node.mbt:574:7-574:84@stillfail") |> ignore
-      sf::words_node(t, fn() { k.name }, fn() { tile_words }, loc="src/sfpages/screen_center_node.mbt:575:7-575:62@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/screen_center_node.mbt:575:7-575:87@stillfail") |> ignore
+      sf::icon_node(t, k.icon, round_icon, .By(fn() { ui::tree_theme().color(.Fg) }), loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
+      sf::words_node(t, fn() { k.name }, fn() { tile_words }, loc="src/sfpages/screen_center_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
     })
   })
 }
@@ -509,7 +509,7 @@ fn key_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
       let mods = u.held.take()
       stroke(fn(j) { s.input(s.src, j) }, key, key, mods)
     }, fn(t) {
-      sf::words_node(t, fn() { label }, fn() { key_tile_words }, loc="src/sfpages/screen_center_node.mbt:591:7-591:65@stillfail") |> ignore
+      sf::words_node(t, fn() { label }, fn() { key_tile_words }, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
     })
   })
 }
@@ -520,21 +520,21 @@ fn key_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 fn tiles_node(parent : view::View, count : Int, per : Int, gap : ui::Style, tile : (view::View, Int) -> Unit) -> Unit {
   parent.box(fn(b) {
     // (on the panel's words' line, as its rows' and switches' words are; a row's padding in outside a panel)
-    sf::style_node(b, fn() { tiles_box.then(sf::panel_words_in_or_node(b, sf::text_in)) }, loc="src/sfpages/screen_center_node.mbt:601:5-601:42@stillfail")
+    sf::style_node(b, fn() { tiles_box.then(sf::panel_words_in_or_node(b, sf::text_in)) }, loc="src/sfpages/screen_center_node.pion@stillfail")
     for r in 0..<((count + per - 1) / per) {
       b.box(fn(row) {
-        sf::style_node(row, fn() { tiles_row }, loc="src/sfpages/screen_center_node.mbt:604:9-604:48@stillfail")
+        sf::style_node(row, fn() { tiles_row }, loc="src/sfpages/screen_center_node.pion@stillfail")
         for i in (r * per)..<(r * per + per) {
           if i >= count {
-            row.box(fn(g) { sf::style_node(g, fn() { gap }, in_row=true, loc="src/sfpages/screen_center_node.mbt:607:29-607:73@stillfail") }, loc="src/sfpages/screen_center_node.mbt:607:13-607:76@stillfail") |> ignore
+            row.box(fn(g) { sf::style_node(g, fn() { gap }, in_row=true, loc="src/sfpages/screen_center_node.pion@stillfail") }, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
           } else {
             tile(row, i)
           }
         }
-      }, loc="src/sfpages/screen_center_node.mbt:603:7-612:9@stillfail")
+      }, loc="src/sfpages/screen_center_node.pion@stillfail")
       |> ignore
     }
-  }, loc="src/sfpages/screen_center_node.mbt:600:3-615:5@stillfail")
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
   |> ignore
 }
 
@@ -543,8 +543,8 @@ fn tiles_node(parent : view::View, count : Int, per : Int, gap : ui::Style, tile
 /// `label`, `press` as it is pressed; what is on it made by `face`.
 fn center_tile_node(row : view::View, look : ui::Style, label : String, press : () -> Unit, face : (view::View) -> Unit) -> Unit {
   sf::action_box_node(row, fn() { label }, fn(_) { press() }, fn(t) {
-    sf::style_node(t, fn() { if t.press_shown() { look.then(tile_pressed) } else { look } }, in_row=true, loc="src/sfpages/screen_center_node.mbt:624:5-624:106@stillfail")
+    sf::style_node(t, fn() { if t.press_shown() { look.then(tile_pressed) } else { look } }, in_row=true, loc="src/sfpages/screen_center_node.pion@stillfail")
     face(t)
-  }, loc="src/sfpages/screen_center_node.mbt:623:3-626:5@stillfail")
+  }, loc="src/sfpages/screen_center_node.pion@stillfail")
   |> ignore
 }

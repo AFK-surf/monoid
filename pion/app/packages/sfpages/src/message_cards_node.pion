@@ -59,7 +59,7 @@ fn message_card_node(v : view::View, here : MessageNodeHere, core : Option[setti
       .Password => password_ask_node(p, here, core, m)
       InPlace::Words => ()
     }
-  }, loc="src/sfpages/message_cards_node.mbt:47:3-56:5@stillfail")
+  }, loc="src/sfpages/message_cards_node.pion@stillfail")
 }
 
 ///|
@@ -97,9 +97,9 @@ fn card_history_from(from : sf::Anchor, padded? : Bool, body : (view::View) -> U
   sf::panel_nodes(sf::t("web-main.history.details"), fn(p, _) {
     if padded {
       p.box(fn(b) {
-        sf::style_node(b, fn() { sf::panel_words_in_node(b) }, loc="src/sfpages/message_cards_node.mbt:94:11-94:65@stillfail")
+        sf::style_node(b, fn() { sf::panel_words_in_node(b) }, loc="src/sfpages/message_cards_node.pion@stillfail")
         body(b)
-      }, loc="src/sfpages/message_cards_node.mbt:93:9-96:11@stillfail")
+      }, loc="src/sfpages/message_cards_node.pion@stillfail")
       |> ignore
     } else {
       body(p)
@@ -120,7 +120,7 @@ fn ask_in_place_node[T](v : view::View, decided : () -> Bool, now : () -> T, roo
   // (decided while it shows, by a press here or the core's answer: a live cause, ends_on_way)
   ends_on_way(v, decided)
   v.pick(decided, leave=leave, fn(p, ended) {
-    sf::style_node(p, fn() { under_post_room }, loc="src/sfpages/message_cards_node.mbt:126:5-126:48@stillfail")
+    sf::style_node(p, fn() { under_post_room }, loc="src/sfpages/message_cards_node.pion@stillfail")
     if ended {
       line(p)
       return
@@ -136,13 +136,13 @@ fn ask_in_place_node[T](v : view::View, decided : () -> Bool, now : () -> T, roo
         }
       }
     }
-    p.lines_up(.Is(Some(.Start)), loc="src/sfpages/message_cards_node.mbt:142:5-142:32@stillfail") |> ignore
+    p.lines_up(.Is(Some(.Start)), loc="src/sfpages/message_cards_node.pion@stillfail") |> ignore
     p.box(fn(r) {
-      sf::style_node(r, fn() { room(open) }, loc="src/sfpages/message_cards_node.mbt:144:7-144:45@stillfail")
+      sf::style_node(r, fn() { room(open) }, loc="src/sfpages/message_cards_node.pion@stillfail")
       card(r, open)
-    }, loc="src/sfpages/message_cards_node.mbt:143:5-146:7@stillfail")
+    }, loc="src/sfpages/message_cards_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/message_cards_node.mbt:125:3-148:5@stillfail")
+  }, loc="src/sfpages/message_cards_node.pion@stillfail")
 }
 
 ///|
@@ -189,7 +189,7 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
           Option::None
         },
       }
-    }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.mbt:196:18-222:35@stillfail")
+    }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
     settings::rig_card_node(r, core, here.station, fn() { card.get() }, lock=fn() {
       // (in safe mode its approval is 设置 › 安全's, to people the one safe mode there is, FB-45; else 共享调试's)
       let locked = match core {
@@ -202,7 +202,7 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
   }, fn(p) {
     settings::rig_outcome_node(p, fn() { ask().status }, fn() { ask().why }, fn() { ask().delivered }, fn() { (ask().granted_kind, ask().granted_seconds) }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
       card_history_node(from, fn(b) {
-        sf::ask_words_node(b, fn() { sf::t("web-pages.rigs.ask.title", args=[("name", ask().name)]) }, fn() { ask().reason }, loc="src/sfpages/message_cards_node.mbt:242:13-246:14@stillfail")
+        sf::ask_words_node(b, fn() { sf::t("web-pages.rigs.ask.title", args=[("name", ask().name)]) }, fn() { ask().reason }, loc="src/sfpages/message_cards_node.pion@stillfail")
         |> ignore
       })
     }))
@@ -244,7 +244,7 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
         who: who(),
         ended: if a.status != "" { Some((a.status, a.scope_, a.why)) } else { Option::None },
       }
-    }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.mbt:280:18-290:35@stillfail")
+    }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
     settings::phone_card_node(r, core, here.station, fn() { card.get() }, how=fn() {
       sfbase::open_page(.Setting(settings::Route::AdbShare(here.station)))
     })
@@ -259,7 +259,7 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
     }
     settings::phone_outcome_node(p, fn() { ask().status }, fn() { ask().scope_ }, fn() { ask().why }, fn() { settings::phone_link(core, here.station, ask().link) }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
       card_history_node(from, fn(b) {
-        sf::ask_words_node(b, fn() { sf::t("android-misc.adb.ask.chat.title") }, fn() { ask().reason }, loc="src/sfpages/message_cards_node.mbt:312:13-312:108@stillfail") |> ignore
+        sf::ask_words_node(b, fn() { sf::t("android-misc.adb.ask.chat.title") }, fn() { ask().reason }, loc="src/sfpages/message_cards_node.pion@stillfail") |> ignore
       })
     }), step_here=fn() { step() is Some(_) })
     p.show(mine_granted, fn(s) {
@@ -271,9 +271,9 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
             (Some(core), Some(a)) if a.act != "" => Some(fn() { settings::adb_do(core, a.act, station=here.station) })
             _ => Option::None
           }
-        }, loc="src/sfpages/message_cards_node.mbt:321:11-331:12@stillfail")
-      }, loc="src/sfpages/message_cards_node.mbt:320:9-332:11@stillfail")
-    }, loc="src/sfpages/message_cards_node.mbt:317:7-333:9@stillfail")
+        }, loc="src/sfpages/message_cards_node.pion@stillfail")
+      }, loc="src/sfpages/message_cards_node.pion@stillfail")
+    }, loc="src/sfpages/message_cards_node.pion@stillfail")
   })
 }
 
@@ -338,9 +338,9 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
   }
   // (what it asks, and that as its card says it, worked out once as the message changes: what the card makes of it
   // reads them over and over, each reading a field)
-  let asking = signals::computed(fn(_) { ask_of(m()) }, loc="src/sfpages/message_cards_node.mbt:432:16-432:56@stillfail")
+  let asking = signals::computed(fn(_) { ask_of(m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let ask = fn() { asking.get() }
-  let asked_now = signals::computed(fn(_) { vault_asked_of(ask()) }, loc="src/sfpages/message_cards_node.mbt:434:19-434:69@stillfail")
+  let asked_now = signals::computed(fn(_) { vault_asked_of(ask()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let asked = fn() { asked_now.get() }
   ask_in_place_node(v, fn() { ask().status != "" }, m, fn(open_m) {
     let a = ask_of(open_m())
@@ -353,9 +353,9 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
     }
     room.then(ask_card_under_head)
   }, fn(r, open_m) {
-    let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, loc="src/sfpages/message_cards_node.mbt:452:25-452:70@stillfail")
+    let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let ask = fn() { open_asking.get() }
-    let open_asked = signals::computed(fn(_) { vault_asked_of(ask()) }, loc="src/sfpages/message_cards_node.mbt:454:24-454:74@stillfail")
+    let open_asked = signals::computed(fn(_) { vault_asked_of(ask()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let asked = fn() { open_asked.get() }
     let card = fn() { open_m().card }
     match core {
@@ -402,10 +402,10 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
       _ => password_ask_none()
     }
   }
-  let asking = signals::computed(fn(_) { ask_of(m()) }, loc="src/sfpages/message_cards_node.mbt:521:16-521:56@stillfail")
+  let asking = signals::computed(fn(_) { ask_of(m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let ask = fn() { asking.get() }
   ask_in_place_node(v, fn() { ask().status != "" }, m, fn(_open_m) { sf::ask_card_room_compact.then(ask_card_under_head) }, fn(r, open_m) {
-    let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, loc="src/sfpages/message_cards_node.mbt:529:25-529:70@stillfail")
+    let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let ask = fn() { open_asking.get() }
     match core {
       Some(core) =>

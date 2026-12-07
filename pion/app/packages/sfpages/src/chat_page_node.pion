@@ -127,7 +127,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       (None, None) => true
       _ => false
     }
-  }, loc="src/sfpages/chat_page_node.mbt:89:61-139:4@stillfail")
+  }, loc="src/sfpages/chat_page_node.pion@stillfail")
   // (what it read let go of where nothing follows it as the page is put by at rest, as it is let go, and after its chat is
   // told left (chat_read_left reads it once more): read untracked, it held the chat; worked out anew as it is read
   // again, from what it last was)
@@ -210,7 +210,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   })
   // (its rows by the width it is given, never one worked out of the shell's state)
   v.by_room(fn(b, given) {
-    b.grow(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:206:5-206:20@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:206:5-206:36@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:206:5-206:57@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:206:5-206:83@stillfail") |> ignore
+    b.grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail") |> ignore
     let width = fn() { given.width() }
     // (the composer at the foot of the room before the view is read, in the list's foot once it is: one pick, so that
     // the one before the view is let go of before the one in the list's foot is made, never both at once; the cursor
@@ -236,14 +236,14 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         let joined = signals::untracked(fn() { sfbase::workspace_joined(src, ws) })
         // (not in its workspace: why and what to do in the middle of the room, nothing waited for, nothing to write)
         if !joined {
-          o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:221:11-221:26@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:221:11-221:42@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:221:11-221:63@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:221:11-221:89@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/chat_page_node.mbt:221:11-221:112@stillfail") |> ignore
+          o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/chat_page_node.pion@stillfail") |> ignore
           sf::empty_state_node(o, "user-plus", fn() { sf::t("android-chat.chat.notJoined") }, note=fn() {
             sf::t("android-chat.chat.notJoined.note")
-          }, loc="src/sfpages/chat_page_node.mbt:222:11-224:13@stillfail")
+          }, loc="src/sfpages/chat_page_node.pion@stillfail")
           |> ignore
           return
         }
-        o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:228:9-228:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:228:9-228:40@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:228:9-228:61@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:228:9-228:87@stillfail").lies_along(.Is(.End), loc="src/sfpages/chat_page_node.mbt:228:9-228:107@stillfail") |> ignore
+        o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/chat_page_node.pion@stillfail") |> ignore
         let error_text = fn() {
           match src.topic("chat", sfbase::chat_params(r)).get().error {
             Some(e) => {
@@ -267,19 +267,19 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         let waited = sf::waited_past_node(o, fn() { since }, sf::later_ms, going=fn() { visible() && !from_fresh() && error_text() == "" })
         o.show(at_once=true, fn() { error_text() != "" || (!from_fresh() && waited()) }, fn(s) {
           s
-          .grow(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:256:11-257:25@stillfail")
-          .shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:256:11-258:27@stillfail")
-          .basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:256:11-259:32@stillfail")
-          .min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:256:11-260:37@stillfail")
-          .clip(loc="src/sfpages/chat_page_node.mbt:256:11-261:18@stillfail")
-          .padding(.By(fn() { (0.0, cover(), 0.0, 0.0) }), loc="src/sfpages/chat_page_node.mbt:256:11-262:58@stillfail")
+          .grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail")
+          .min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail")
+          .clip(loc="src/sfpages/chat_page_node.pion@stillfail")
+          .padding(.By(fn() { (0.0, cover(), 0.0, 0.0) }), loc="src/sfpages/chat_page_node.pion@stillfail")
           |> ignore
           match opening {
             Some(op) => op.bones = true
             Option::None => ()
           }
-          sf::waiting_node(s, fn(bones) { chat_messages_sample_node(bones, width, tips, stint, top=room) }, error=error_text, fill=true, loc="src/sfpages/chat_page_node.mbt:264:11-269:12@stillfail")
-        }, loc="src/sfpages/chat_page_node.mbt:255:9-270:11@stillfail")
+          sf::waiting_node(s, fn(bones) { chat_messages_sample_node(bones, width, tips, stint, top=room) }, error=error_text, fill=true, loc="src/sfpages/chat_page_node.pion@stillfail")
+        }, loc="src/sfpages/chat_page_node.pion@stillfail")
         match composer {
           Some(build) => {
             // (whether its field had the cursor, as it last said: what its field's going tells first is not the person's)
@@ -312,7 +312,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         }
         Option::None => ()
       }
-      o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:289:7-289:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:289:7-289:38@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:289:7-289:59@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:289:7-289:85@stillfail") |> ignore
+      o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail") |> ignore
       let first = signals::untracked(fn() { collections::opt_unwrap(read.get()) })
       let view = fn() {
         match read.get() {
@@ -380,12 +380,12 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         }
       })
       |> ignore
-    }, loc="src/sfpages/chat_page_node.mbt:217:5-381:7@stillfail")
-  }, loc="src/sfpages/chat_page_node.mbt:205:3-382:5@stillfail")
-  .grow(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:205:3-383:17@stillfail")
-  .shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:205:3-384:19@stillfail")
-  .basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:205:3-385:24@stillfail")
-  .min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:205:3-386:29@stillfail")
+    }, loc="src/sfpages/chat_page_node.pion@stillfail")
+  }, loc="src/sfpages/chat_page_node.pion@stillfail")
+  .grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail")
   |> ignore
 }
 
@@ -415,13 +415,13 @@ fn chat_messages_sample_node(v : view::View, width : () -> Double, tips : sf::Ti
     picture: Option::None,
   }
   v
-  .fills_across(.Is(true), loc="src/sfpages/chat_page_node.mbt:428:3-429:26@stillfail")
-  .shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:428:3-430:19@stillfail")
-  .basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:428:3-431:24@stillfail")
-  .min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:428:3-432:29@stillfail")
-  .clip(loc="src/sfpages/chat_page_node.mbt:428:3-433:10@stillfail")
+  .fills_across(.Is(true), loc="src/sfpages/chat_page_node.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail")
+  .clip(loc="src/sfpages/chat_page_node.pion@stillfail")
   |> ignore
-  v.box(fn(t) { t.height(.Is(Some(top)), loc="src/sfpages/chat_page_node.mbt:435:17-435:40@stillfail") |> ignore }, loc="src/sfpages/chat_page_node.mbt:435:3-435:53@stillfail") |> ignore
+  v.box(fn(t) { t.height(.Is(Some(top)), loc="src/sfpages/chat_page_node.pion@stillfail") |> ignore }, loc="src/sfpages/chat_page_node.pion@stillfail") |> ignore
   for i, m in sample_messages {
     let (mine, lines) = m
     let words = collections::arr_map(lines, sf::sample_words)

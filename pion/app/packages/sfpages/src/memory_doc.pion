@@ -31,7 +31,7 @@ import "view"
 
 ///|
 fn memory_doc_reset() -> Unit {
-  doc_at.clear(loc="src/sfpages/memory_doc.mbt:25:3-25:17@stillfail")
+  doc_at.clear(loc="src/sfpages/memory_doc.pion@stillfail")
   memory_edit_on_open.v = Option::None
   doc_edits.clear()
 }
@@ -79,7 +79,7 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     true
   })
   // (and the stack's own back and its edge's swipe while it holds it, the system's: asked here first)
-  v.show(holding, fn(b) { b.takes_back(fn() { leave(on_back) }) |> ignore }, loc="src/sfpages/memory_doc.mbt:91:3-91:77@stillfail")
+  v.show(holding, fn(b) { b.takes_back(fn() { leave(on_back) }) |> ignore }, loc="src/sfpages/memory_doc.pion@stillfail")
   let editable = fn() { !edit.editing.get() && read().value is Some(_) && target() is Some(_) && writable() }
   let start = fn() {
     match signals::untracked(target) {
@@ -95,7 +95,7 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     }
   })
   let actions = fn(a : view::View) {
-    a.show(editable, fn(s) { sf::head_actions_node(s, [("edit", fn() { sf::t("common.edit") }, start)], loc="src/sfpages/memory_doc.mbt:107:30-107:104@stillfail") }, loc="src/sfpages/memory_doc.mbt:107:5-107:107@stillfail")
+    a.show(editable, fn(s) { sf::head_actions_node(s, [("edit", fn() { sf::t("common.edit") }, start)], loc="src/sfpages/memory_doc.pion@stillfail") }, loc="src/sfpages/memory_doc.pion@stillfail")
   }
   // (where the frame's bar names the page, 编辑 is in the bar: the tape's)
   match bar_actions {
@@ -116,11 +116,11 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
           } else {
             sf::t("web-main.memory.failed", args=[("error", e)])
           }
-        }, loc="src/sfpages/memory_doc.mbt:130:11-141:12@stillfail")
+        }, loc="src/sfpages/memory_doc.pion@stillfail")
       } else {
         doc_body_node(p, address, skill, at, fn() { read().value })
       }
-    }, loc="src/sfpages/memory_doc.mbt:128:7-145:9@stillfail")
+    }, loc="src/sfpages/memory_doc.pion@stillfail")
   })
 }
 
@@ -143,7 +143,7 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
   }
   v.pick(fn() { skill != "" && kv() is Option::None }, fn(p, gone) {
     if gone {
-      sf::words_node(p, fn() { sf::t("web-main.memory.gone") }, fn() { sf::card_muted }, loc="src/sfpages/memory_doc.mbt:175:7-175:89@stillfail") |> ignore
+      sf::words_node(p, fn() { sf::t("web-main.memory.gone") }, fn() { sf::card_muted }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
       return
     }
     // its pages: the global memory's parts, or the skill's (its SKILL.md, then each other file)
@@ -156,27 +156,27 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
     }
     let shown_at = fn() { doc_shown_at(key, at, pages().length()) }
     p.box(fn(l) {
-      sf::style_node(l, fn() { md_doc }, loc="src/sfpages/memory_doc.mbt:188:7-188:41@stillfail")
+      sf::style_node(l, fn() { md_doc }, loc="src/sfpages/memory_doc.pion@stillfail")
       l.box(fn(h) {
-        sf::style_node(h, fn() { md_under_head }, loc="src/sfpages/memory_doc.mbt:190:9-190:50@stillfail")
+        sf::style_node(h, fn() { md_under_head }, loc="src/sfpages/memory_doc.pion@stillfail")
         if skill == "" {
           let global = fn() { settings::field(m(), "global") }
           sf::words_node(h, fn() {
             settings::join([sf::t("web-main.memory.global.when"), settings::text(global(), "size"), settings::text(global(), "whenChanged")], " · ")
-          }, fn() { md_when }, loc="src/sfpages/memory_doc.mbt:193:11-206:12@stillfail")
+          }, fn() { md_when }, loc="src/sfpages/memory_doc.pion@stillfail")
           |> ignore
         } else {
           // what kind it is and when it is read: a card, alone where it is one of the layers (narrow), as the page's
           // cards are where it is wide
-          sf::page_card_node(h, layered_narrow=true, fn(k) { doc_skill_card_node(k, kv) }, loc="src/sfpages/memory_doc.mbt:211:11-211:91@stillfail")
+          sf::page_card_node(h, layered_narrow=true, fn(k) { doc_skill_card_node(k, kv) }, loc="src/sfpages/memory_doc.pion@stillfail")
         }
-      }, loc="src/sfpages/memory_doc.mbt:189:7-213:9@stillfail")
+      }, loc="src/sfpages/memory_doc.pion@stillfail")
       |> ignore
       l.box(fn(d) {
-        sf::style_node(d, fn() { md_doc }, loc="src/sfpages/memory_doc.mbt:216:9-216:43@stillfail")
+        sf::style_node(d, fn() { md_doc }, loc="src/sfpages/memory_doc.pion@stillfail")
         // the pages to pick between: pills as wide as their words, going on in lines, the one in view in the ink
         d.show(fn() { pages().length() > 1 }, fn(chips) {
-          sf::style_node(chips, fn() { md_chips }, loc="src/sfpages/memory_doc.mbt:219:11-219:51@stillfail")
+          sf::style_node(chips, fn() { md_chips }, loc="src/sfpages/memory_doc.pion@stillfail")
           // (one tab list: Tab stops at the page in view, ← → choosing along them)
           let page_of = fn(k : String) { collections::arr_get(pages(), md_page_at(k)) }
           sf::tab_bar_node(chips, fn() { if skill == "" { sf::t("web-main.memory.global") } else { skill } }, fn() { collections::arr_makei(pages().length(), fn(n) { n.to_string() }) }, fn() { shown_at().to_string() }, fn(k) { doc_at.put(key, md_page_at(k)) }, fn(k) { collections::opt_map(page_of(k), fn(x) { x.0 }).unwrap_or("") }, fn(chip, k, shown) {
@@ -186,7 +186,7 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
               } else {
                 md_chip_words
               }
-            }, loc="src/sfpages/memory_doc.mbt:230:15-236:17@stillfail")
+            }, loc="src/sfpages/memory_doc.pion@stillfail")
             |> ignore
             chip.show(fn() { collections::opt_map(page_of(k), fn(x) { x.1 }).unwrap_or("") != "" }, fn(o) {
               sf::words_node(o, fn() { collections::opt_map(page_of(k), fn(x) { x.1 }).unwrap_or("") }, fn() {
@@ -195,13 +195,13 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
                 } else {
                   md_chip_note
                 }
-              }, loc="src/sfpages/memory_doc.mbt:239:17-245:19@stillfail")
+              }, loc="src/sfpages/memory_doc.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/memory_doc.mbt:238:15-247:17@stillfail")
-          }, look=.Chip, loc="src/sfpages/memory_doc.mbt:222:11-250:12@stillfail")
-          .grow(.Is(1.0), loc="src/sfpages/memory_doc.mbt:222:11-251:25@stillfail")
+            }, loc="src/sfpages/memory_doc.pion@stillfail")
+          }, look=.Chip, loc="src/sfpages/memory_doc.pion@stillfail")
+          .grow(.Is(1.0), loc="src/sfpages/memory_doc.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/memory_doc.mbt:218:9-253:11@stillfail")
+        }, loc="src/sfpages/memory_doc.pion@stillfail")
         // its text: on a card on a narrow page (the narrow app's), on the page itself on a wide one (the web's)
         let words = fn() {
           let all = pages()
@@ -213,24 +213,24 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
           }
         }
         let text_in = fn(t : view::View) {
-          sf::markdown_node(t, words, size=fn() { sf::text_scale.base.0 }, loc="src/sfpages/memory_doc.mbt:265:11-265:75@stillfail") |> ignore
+          sf::markdown_node(t, words, size=fn() { sf::text_scale.base.0 }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
         }
-        sf::page_narrow_card_node(d, text_in, loc="src/sfpages/memory_doc.mbt:267:9-267:46@stillfail")
-      }, loc="src/sfpages/memory_doc.mbt:215:7-268:9@stillfail")
+        sf::page_narrow_card_node(d, text_in, loc="src/sfpages/memory_doc.pion@stillfail")
+      }, loc="src/sfpages/memory_doc.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/memory_doc.mbt:187:5-270:7@stillfail")
+    }, loc="src/sfpages/memory_doc.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/memory_doc.mbt:173:3-272:5@stillfail")
+  }, loc="src/sfpages/memory_doc.pion@stillfail")
 }
 
 ///|
 /// A skill's card (memory_doc's head): what kind it is and when it is read, as `kv` says it now.
 fn doc_skill_card_node(k : view::View, kv : () -> Option[codec::Json]) -> Unit {
   k.box(fn(w) {
-    sf::style_node(w, fn() { md_when_box }, loc="src/sfpages/memory_doc.mbt:282:5-282:44@stillfail")
-    sf::words_node(w, fn() { settings::text(kv(), "kindText") + " · " + sf::t("web-main.memory.when") }, fn() { md_when_head }, loc="src/sfpages/memory_doc.mbt:283:5-283:118@stillfail") |> ignore
-    sf::words_node(w, fn() { settings::text(kv(), "whenText") }, fn() { md_when }, loc="src/sfpages/memory_doc.mbt:284:5-284:73@stillfail") |> ignore
-  }, loc="src/sfpages/memory_doc.mbt:281:3-285:5@stillfail")
+    sf::style_node(w, fn() { md_when_box }, loc="src/sfpages/memory_doc.pion@stillfail")
+    sf::words_node(w, fn() { settings::text(kv(), "kindText") + " · " + sf::t("web-main.memory.when") }, fn() { md_when_head }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+    sf::words_node(w, fn() { settings::text(kv(), "whenText") }, fn() { md_when }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+  }, loc="src/sfpages/memory_doc.pion@stillfail")
   |> ignore
 }
 

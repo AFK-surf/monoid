@@ -62,14 +62,14 @@ pub fn station_choice_node(parent : view::View, stations : () -> Array[StationCh
       } else {
         station_choice_box
       }
-    }, in_row=true, loc="src/sfbase/station_choice_node.mbt:65:7-77:8@stillfail")
+    }, in_row=true, loc="src/sfbase/station_choice_node.pion@stillfail")
     if chooser {
       // (as wide as what it holds: the model's control beside it leaves out its parts first; a finger reaches it from
       // round it, as that one, press_reach)
-      b.shrink(.Is(0.0), loc="src/sfbase/station_choice_node.mbt:81:9-81:26@stillfail") |> ignore
+      b.shrink(.Is(0.0), loc="src/sfbase/station_choice_node.pion@stillfail") |> ignore
     } else {
       // (shrinking to its words' least where the line is short: its name cut short, its mark and chevron whole)
-      b.shrink(.Is(1.0), loc="src/sfbase/station_choice_node.mbt:84:9-84:26@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/station_choice_node.mbt:84:9-84:51@stillfail").min_height(.By(fn() { Some(if round { sf::button_height() } else { sf::theme().items.least }) }), loc="src/sfbase/station_choice_node.mbt:84:9-84:148@stillfail") |> ignore
+      b.shrink(.Is(1.0), loc="src/sfbase/station_choice_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/station_choice_node.pion@stillfail").min_height(.By(fn() { Some(if round { sf::button_height() } else { sf::theme().items.least }) }), loc="src/sfbase/station_choice_node.pion@stillfail") |> ignore
     }
     if pressed {
       sf::menu_drag_button(b, count=fn() { stations().length() }, can=several) |> ignore
@@ -77,20 +77,20 @@ pub fn station_choice_node(parent : view::View, stations : () -> Array[StationCh
     }
     let ink = fn() { if chooser { sf::theme().p.text } else { sf::theme().p.muted } }
     // (its mark a small label's, as its pick's rows have it: station_mark_at_node)
-    station_mark_at_node(b, fn() { now().station }, fn() { now().emoji }, fn() { now().icon }, StationMarkAt::Chip, words=ink, loc="src/sfbase/station_choice_node.mbt:92:7-92:114@stillfail")
+    station_mark_at_node(b, fn() { now().station }, fn() { now().emoji }, fn() { now().icon }, StationMarkAt::Chip, words=ink, loc="src/sfbase/station_choice_node.pion@stillfail")
     let name = sf::words_node(b, fn() { now().name }, fn() {
       if chooser {
         station_choice_chooser_words
       } else {
         station_choice_words
       }
-    }, loc="src/sfbase/station_choice_node.mbt:93:18-99:9@stillfail")
-    name.shrink(.Is(1.0), loc="src/sfbase/station_choice_node.mbt:100:7-100:27@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/station_choice_node.mbt:100:7-100:52@stillfail") |> ignore
+    }, loc="src/sfbase/station_choice_node.pion@stillfail")
+    name.shrink(.Is(1.0), loc="src/sfbase/station_choice_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/station_choice_node.pion@stillfail") |> ignore
     if chooser {
-      sf::style_node(name, fn() { station_choice_name_most }, loc="src/sfbase/station_choice_node.mbt:102:9-102:64@stillfail")
+      sf::style_node(name, fn() { station_choice_name_most }, loc="src/sfbase/station_choice_node.pion@stillfail")
     }
     if pressed {
-      sf::icon_node(b, "chevron-down", station_choice_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/station_choice_node.mbt:105:9-105:99@stillfail") |> ignore
+      sf::icon_node(b, "chevron-down", station_choice_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/station_choice_node.pion@stillfail") |> ignore
     }
   }, loc=loc)
 }

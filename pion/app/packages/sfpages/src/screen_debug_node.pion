@@ -18,10 +18,10 @@ import "view"
 fn debug_logs_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let d = u.logs
   v.box(fn(b) {
-    sf::style_node(b, fn() { debug_body }, loc="src/sfpages/screen_debug_node.mbt:12:5-12:43@stillfail")
-    b.box(fn(k) { sf::segmented_node(k, debug_tab_labels, fn() { d.tab.get() }, fn(i) { d.tab.set(i) }, loc="src/sfpages/screen_debug_node.mbt:13:19-13:104@stillfail") }, loc="src/sfpages/screen_debug_node.mbt:13:5-13:107@stillfail") |> ignore
+    sf::style_node(b, fn() { debug_body }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    b.box(fn(k) { sf::segmented_node(k, debug_tab_labels, fn() { d.tab.get() }, fn(i) { d.tab.set(i) }, loc="src/sfpages/screen_debug_node.pion@stillfail") }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
     b.pick(fn() { d.tab.get() }, fn(t, tab) {
-      sf::style_node(t, fn() { debug_tab_box }, loc="src/sfpages/screen_debug_node.mbt:15:7-15:48@stillfail")
+      sf::style_node(t, fn() { debug_tab_box }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       if tab == debug_tab_logs {
         debug_lines_node(t, s, d)
       } else {
@@ -32,8 +32,8 @@ fn debug_logs_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
         }
         debug_said_node(t, d)
       }
-    }, loc="src/sfpages/screen_debug_node.mbt:14:5-26:7@stillfail")
-  }, loc="src/sfpages/screen_debug_node.mbt:11:3-27:5@stillfail")
+    }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   |> ignore
 }
 
@@ -49,13 +49,13 @@ fn debug_lines_node(t : view::View, s : ScreenSess, d : DebugLogs, copy? : Bool)
   if d.asks == 0 {
     debug_lines_node_ask(d, s, t)
   } else {
-    t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:48:5-48:90@stillfail") |> ignore
+    t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
   }
   if copy {
-    t.show(fn() { !d.lines.get().is_empty() }, fn(k) { debug_logs_copy_node(k, d) }, loc="src/sfpages/screen_debug_node.mbt:51:5-51:85@stillfail")
+    t.show(fn() { !d.lines.get().is_empty() }, fn(k) { debug_logs_copy_node(k, d) }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   }
-  t.show(fn() { d.failed.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.failed.get() }, loc="src/sfpages/screen_debug_node.mbt:53:49-53:96@stillfail") }, loc="src/sfpages/screen_debug_node.mbt:53:3-53:99@stillfail")
-  t.show(fn() { d.lines.get().is_empty() }, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-pages.screen.debug.logsNone") }, loc="src/sfpages/screen_debug_node.mbt:54:53-54:126@stillfail") }, loc="src/sfpages/screen_debug_node.mbt:54:3-54:129@stillfail")
+  t.show(fn() { d.failed.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.failed.get() }, loc="src/sfpages/screen_debug_node.pion@stillfail") }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  t.show(fn() { d.lines.get().is_empty() }, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-pages.screen.debug.logsNone") }, loc="src/sfpages/screen_debug_node.pion@stillfail") }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   t.each(fn() {
     let lines = d.lines.get()
     let n = lines.length()
@@ -70,7 +70,7 @@ fn debug_lines_node(t : view::View, s : ScreenSess, d : DebugLogs, copy? : Bool)
         0L
       }
     })
-  }, loc="src/sfpages/screen_debug_node.mbt:55:3-73:4@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
 }
 
 ///|
@@ -81,7 +81,7 @@ fn debug_logs_copy_node(k : view::View, d : DebugLogs) -> Unit {
   sf::panel_button_node(k, fn() { sf::t(if copied() { "web-pages.screen.stat.copied" } else { "web-pages.screen.debug.logsCopy" }) }, fn() {
     ui::clipboard_set(d.copied_text(), label=sf::product())
     copied_now()
-  }, tone=sf::PanelTone::Quiet, loc="src/sfpages/screen_debug_node.mbt:81:3-89:4@stillfail")
+  }, tone=sf::PanelTone::Quiet, loc="src/sfpages/screen_debug_node.pion@stillfail")
   |> ignore
 }
 
@@ -94,8 +94,8 @@ fn debug_said_none(d : DebugLogs) -> Bool {
 }
 
 fn debug_said_node(t : view::View, d : DebugLogs) -> Unit {
-  t.show(fn() { d.failed.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.failed.get() }, loc="src/sfpages/screen_debug_node.mbt:96:49-96:96@stillfail") }, loc="src/sfpages/screen_debug_node.mbt:96:3-96:99@stillfail")
-  t.show(fn() { d.acted.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.acted.get() }, loc="src/sfpages/screen_debug_node.mbt:97:48-97:94@stillfail") }, loc="src/sfpages/screen_debug_node.mbt:97:3-97:97@stillfail")
+  t.show(fn() { d.failed.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.failed.get() }, loc="src/sfpages/screen_debug_node.pion@stillfail") }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  t.show(fn() { d.acted.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.acted.get() }, loc="src/sfpages/screen_debug_node.pion@stillfail") }, loc="src/sfpages/screen_debug_node.pion@stillfail")
 }
 
 ///|
@@ -106,8 +106,8 @@ fn debug_choice_node(g : view::View, labels : () -> Array[String], chosen : () -
       if i != signals::untracked(chosen) && i >= 0 {
         choose(i)
       }
-    }, loc="src/sfpages/screen_debug_node.mbt:104:5-108:7@stillfail")
-  }, loc="src/sfpages/screen_debug_node.mbt:103:3-109:5@stillfail")
+    }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   |> ignore
 }
 
@@ -120,7 +120,7 @@ fn debug_setting_node(t : view::View, s : ScreenSess, d : DebugLogs, label : Str
       let now = settings::text(d.settings.get(), name)
       collections::arr_search_by(options, fn(o) { o.0 == now }).unwrap_or(-1)
     }, fn(i) { debug_setting_chosen(s, d, name, options[i].0) })
-  }, loc="src/sfpages/screen_debug_node.mbt:117:3-122:5@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
 }
 
 ///|
@@ -153,47 +153,47 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
     }
     // (apart from the row under it: their lit grounds never touching)
     g.box(fn(f) {
-      f.padding(.Is((0.0, 0.0, 0.0, debug_field_under)), loc="src/sfpages/screen_debug_node.mbt:155:7-155:56@stillfail") |> ignore
+      f.padding(.Is((0.0, 0.0, 0.0, debug_field_under)), loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
       sf::input_node(f, at, placeholder=sf::t("web-pages.screen.debug.locationHint"), small=true, submitted=set) |> ignore
-    }, loc="src/sfpages/screen_debug_node.mbt:154:5-157:7@stillfail")
+    }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     |> ignore
-    sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.locationSet") }, fn() { set(at.text()) }, icon=fn() { "move" }, loc="src/sfpages/screen_debug_node.mbt:159:5-159:127@stillfail")
+    sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.locationSet") }, fn() { set(at.text()) }, icon=fn() { "move" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.locationClear") }, fn() {
       debug_act(s, d, "screen.location", collections::ordered_map_new(), done())
-    }, icon=fn() { "close" }, loc="src/sfpages/screen_debug_node.mbt:160:5-162:30@stillfail")
-  }, loc="src/sfpages/screen_debug_node.mbt:146:3-163:5@stillfail")
+    }, icon=fn() { "close" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   sf::panel_group_node(t, fn() { sf::t("web-pages.screen.debug.statusBar") }, fn(g) {
     debug_choice_node(g, debug_status_labels, fn() { if d.tidy_bar.get() { 1 } else { 0 } }, fn(i) { debug_tidy_chosen(s, d, i == 1) })
-  }, loc="src/sfpages/screen_debug_node.mbt:164:3-166:5@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   sf::panel_group_node(t, fn() { sf::t("web-pages.screen.debug.biometrics") }, fn(g) {
     debug_choice_node(g, debug_enrolled_labels, fn() { if debug_enrolled(d) { 1 } else { 0 } }, fn(i) {
       debug_enrolled_chosen(s, d, i == 1)
     })
     // (a face or a finger matched, or not, once one is enrolled)
     g.show(fn() { debug_enrolled(d) }, fn(m) {
-      sf::style_node(m, fn() { debug_rows_box }, loc="src/sfpages/screen_debug_node.mbt:173:7-173:49@stillfail")
+      sf::style_node(m, fn() { debug_rows_box }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       sf::panel_row_node(m, fn() { sf::t("web-pages.screen.debug.bioMatch") }, fn() {
         debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String("match"))]; collections::ordered_map_from_array(pairs) }), done())
-      }, icon=fn() { "check" }, loc="src/sfpages/screen_debug_node.mbt:174:7-176:32@stillfail")
+      }, icon=fn() { "check" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       sf::panel_row_node(m, fn() { sf::t("web-pages.screen.debug.bioNoMatch") }, fn() {
         debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String("nomatch"))]; collections::ordered_map_from_array(pairs) }), done())
-      }, icon=fn() { "close" }, loc="src/sfpages/screen_debug_node.mbt:177:7-179:32@stillfail")
-    }, loc="src/sfpages/screen_debug_node.mbt:172:5-180:7@stillfail")
-  }, loc="src/sfpages/screen_debug_node.mbt:167:3-181:5@stillfail")
+      }, icon=fn() { "close" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   sf::panel_group_node(t, fn() { "" }, fn(g) {
     if !beside {
       sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.volumeUp") }, fn() { debug_device_input(s, "volume_up") }, icon=fn() {
         "volume-up"
-      }, loc="src/sfpages/screen_debug_node.mbt:184:7-186:9@stillfail")
+      }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.volumeDown") }, fn() { debug_device_input(s, "volume_down") }, icon=fn() {
         "volume-down"
-      }, loc="src/sfpages/screen_debug_node.mbt:187:7-189:9@stillfail")
+      }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     }
     sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.memoryWarning") }, fn() {
       debug_device_input(s, "memory_warning")
       d.acted.set(done())
-    }, icon=fn() { "info" }, last=fn() { !beside && debug_said_none(d) }, loc="src/sfpages/screen_debug_node.mbt:191:5-194:29@stillfail")
-  }, loc="src/sfpages/screen_debug_node.mbt:182:3-195:5@stillfail")
+    }, icon=fn() { "info" }, last=fn() { !beside && debug_said_none(d) }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
 }
 
 ///|
@@ -214,29 +214,29 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) 
   })
   sf::panel_group_node(t, fn() { "" }, fn(g) {
     g.pick(fn() { d.last_app.get() }, fn(k, last) {
-      sf::style_node(k, fn() { debug_rows_box }, loc="src/sfpages/screen_debug_node.mbt:216:7-216:49@stillfail")
+      sf::style_node(k, fn() { debug_rows_box }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       match last {
         Some((id, name)) => {
           sf::panel_row_node(k, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn() { debug_relaunch(s, d, id, name) }, icon=fn() {
             "refresh"
-          }, note=fn() { name }, loc="src/sfpages/screen_debug_node.mbt:219:11-221:33@stillfail")
+          }, note=fn() { name }, loc="src/sfpages/screen_debug_node.pion@stillfail")
           sf::panel_row_opens_node(k, fn() { sf::t("web-pages.screen.debug.relaunchOther", args=[("name", name)]) }, fn(from) {
             debug_apps_open(s, u, from)
-          }, icon=fn() { "refresh" }, loc="src/sfpages/screen_debug_node.mbt:222:11-224:38@stillfail")
+          }, icon=fn() { "refresh" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
         }
-        None => sf::panel_row_opens_node(k, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(from) { debug_apps_open(s, u, from) }, icon=fn() { "refresh" }, loc="src/sfpages/screen_debug_node.mbt:226:17-226:162@stillfail")
+        None => sf::panel_row_opens_node(k, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(from) { debug_apps_open(s, u, from) }, icon=fn() { "refresh" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       }
-    }, loc="src/sfpages/screen_debug_node.mbt:215:5-228:7@stillfail")
+    }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     g.show(fn() { s.said.get() |> ignore; settings::text(s.state, "install") != "" }, fn(i) {
       sf::panel_row_node(i, fn() { sf::t("web-pages.screen.debug.install") }, fn() { install_asked(s) }, icon=fn() { "upload" }, note=fn() {
         sf::t("web-pages.screen.debug.installKinds")
-      }, loc="src/sfpages/screen_debug_node.mbt:230:7-232:9@stillfail")
-    }, loc="src/sfpages/screen_debug_node.mbt:229:5-233:7@stillfail")
+      }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     // 录屏 (beside the device it is by the device)
     if !beside {
-      sf::panel_row_node(g, fn() { sf::t(if debug_going(d) { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn() { debug_record_pressed(s, d, signals::untracked(fn() { debug_going(d) })) }, icon=fn() { if debug_going(d) { "stop" } else { "play" } }, note=fn() { if debug_going(d) { sf::t("web-pages.screen.debug.recordNote") } else { "" } }, loc="src/sfpages/screen_debug_node.mbt:236:7-242:8@stillfail")
+      sf::panel_row_node(g, fn() { sf::t(if debug_going(d) { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn() { debug_record_pressed(s, d, signals::untracked(fn() { debug_going(d) })) }, icon=fn() { if debug_going(d) { "stop" } else { "play" } }, note=fn() { if debug_going(d) { sf::t("web-pages.screen.debug.recordNote") } else { "" } }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     }
-  }, loc="src/sfpages/screen_debug_node.mbt:214:3-244:5@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   let done = fn() { sf::t("web-pages.screen.debug.done") }
   sf::panel_group_node(t, fn() { sf::t("web-pages.screen.debug.openUrl") }, fn(g) {
     let url = ui::Field::new()
@@ -247,36 +247,36 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) 
     }
     // (apart from the row under it: their lit grounds never touching)
     g.box(fn(f) {
-      f.padding(.Is((0.0, 0.0, 0.0, debug_field_under)), loc="src/sfpages/screen_debug_node.mbt:255:7-255:56@stillfail") |> ignore
+      f.padding(.Is((0.0, 0.0, 0.0, debug_field_under)), loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
       sf::input_node(f, url, placeholder="https://", small=true, submitted=open) |> ignore
-    }, loc="src/sfpages/screen_debug_node.mbt:254:5-257:7@stillfail")
+    }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     |> ignore
-    sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.openUrlGo") }, fn() { open(url.text()) }, icon=fn() { "external" }, loc="src/sfpages/screen_debug_node.mbt:259:5-259:131@stillfail")
-  }, loc="src/sfpages/screen_debug_node.mbt:246:3-260:5@stillfail")
+    sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.openUrlGo") }, fn() { open(url.text()) }, icon=fn() { "external" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   sf::panel_group_node(t, fn() { sf::t("web-pages.screen.debug.push") }, fn(g) {
     let said = ui::Field::new()
     // (apart from the row under it: their lit grounds never touching)
     g.box(fn(f) {
-      f.padding(.Is((0.0, 0.0, 0.0, debug_field_under)), loc="src/sfpages/screen_debug_node.mbt:265:7-265:56@stillfail") |> ignore
+      f.padding(.Is((0.0, 0.0, 0.0, debug_field_under)), loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
       sf::input_node(f, said, placeholder=sf::t("web-pages.screen.debug.pushHint"), small=true) |> ignore
-    }, loc="src/sfpages/screen_debug_node.mbt:264:5-267:7@stillfail")
+    }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     |> ignore
     sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.pushGo") }, fn(from) {
       if said.text() != "" {
         debug_apps_open(s, u, from, push=said.text())
       }
-    }, icon=fn() { "bell" }, loc="src/sfpages/screen_debug_node.mbt:269:5-273:29@stillfail")
-  }, loc="src/sfpages/screen_debug_node.mbt:261:3-274:5@stillfail")
+    }, icon=fn() { "bell" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   sf::panel_group_node(t, fn() { "" }, fn(g) {
-    sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.uninstall") }, fn(from) { debug_apps_open(s, u, from, uninstall=true) }, icon=fn() { "trash" }, last=fn() { !beside && debug_said_none(d) }, loc="src/sfpages/screen_debug_node.mbt:276:5-276:165@stillfail")
-  }, loc="src/sfpages/screen_debug_node.mbt:275:3-277:5@stillfail")
+    sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.uninstall") }, fn(from) { debug_apps_open(s, u, from, uninstall=true) }, icon=fn() { "trash" }, last=fn() { !beside && debug_said_none(d) }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+  }, loc="src/sfpages/screen_debug_node.pion@stillfail")
 }
 fn debug_lines_node_ask(d : DebugLogs, s : ScreenSess, t : view::View) -> Unit {
   let ask = fn() -> Unit { debug_lines_node_ask(d, s, t) };
   // (asked already, by the pane beside the device: looked at again then)
   if d.asking {
-    t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:39:7-39:92@stillfail") |> ignore
+    t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
     return
   }
-  debug_logs_ask(s, d, fn() { t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:42:33-42:118@stillfail") |> ignore })
+  debug_logs_ask(s, d, fn() { t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore })
 }

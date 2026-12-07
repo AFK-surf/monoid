@@ -244,7 +244,7 @@ test "switch: the sidebar's filter 全部 → 我参与的 → 全部: the lists
       for line in still_after(t, fn() { still_act(t, fn() { sfpages::set_filter(src, ws, f) }) }) {
         // (the rail's place for the list in view, where the rail holds none of its own, comes and goes with it: the
         // press's own, sfdesk's rail_shown)
-        if !line.contains("sfdesk/rail_node.mbt") {
+        if !line.contains("sfdesk/rail_node.pion") {
           out.push("\{f}: \{line}")
         }
       }

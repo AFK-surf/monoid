@@ -88,21 +88,21 @@ fn agent_work_node(v : view::View, src : sfbase::Source, params : collections::O
   let tasks = fn() { settings::items(card(), "tasks") }
   let plan = fn() { settings::items(card(), "plan") }
   v.show(fn() { work_has(card()) }, fn(b) {
-    sf::style_node(b, fn() { work_box }, loc="src/sfpages/agent_work.mbt:82:5-82:41@stillfail")
+    sf::style_node(b, fn() { work_box }, loc="src/sfpages/agent_work.pion@stillfail")
     b.show(fn() { tasks().length() > 0 }, fn(g) {
-      sf::panel_group_node(g, fn() { tasks().length().to_string() }, fn(rows) { rows.each(tasks, fn(t) { settings::text(Some(t), "id") }, fn(row, task) { work_task_node(row, src, task) }, loc="src/sfpages/agent_work.mbt:87:20-87:117@stillfail") }, lead=fn(l) { sf::words_node(l, fn() { sf::t("web-main.chat.agentCard.background") }, fn() { work_head_words }, loc="src/sfpages/agent_work.mbt:88:22-88:119@stillfail") |> ignore }, loc="src/sfpages/agent_work.mbt:84:7-89:8@stillfail")
-    }, loc="src/sfpages/agent_work.mbt:83:5-90:7@stillfail")
-    b.show(fn() { tasks().length() > 0 && plan().length() > 0 }, fn(r) { sf::panel_rule_node(r, loc="src/sfpages/agent_work.mbt:91:74-91:96@stillfail") }, loc="src/sfpages/agent_work.mbt:91:5-91:99@stillfail")
+      sf::panel_group_node(g, fn() { tasks().length().to_string() }, fn(rows) { rows.each(tasks, fn(t) { settings::text(Some(t), "id") }, fn(row, task) { work_task_node(row, src, task) }, loc="src/sfpages/agent_work.pion@stillfail") }, lead=fn(l) { sf::words_node(l, fn() { sf::t("web-main.chat.agentCard.background") }, fn() { work_head_words }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore }, loc="src/sfpages/agent_work.pion@stillfail")
+    }, loc="src/sfpages/agent_work.pion@stillfail")
+    b.show(fn() { tasks().length() > 0 && plan().length() > 0 }, fn(r) { sf::panel_rule_node(r, loc="src/sfpages/agent_work.pion@stillfail") }, loc="src/sfpages/agent_work.pion@stillfail")
     b.show(fn() { plan().length() > 0 }, fn(g) {
       sf::panel_group_node(g, fn() { settings::text(card(), "planText") }, fn(p) {
         p.box(fn(l) {
-          sf::style_node(l, fn() { sf::panel_words_in_node(l).then(work_plan) }, loc="src/sfpages/agent_work.mbt:98:13-98:83@stillfail")
+          sf::style_node(l, fn() { sf::panel_words_in_node(l).then(work_plan) }, loc="src/sfpages/agent_work.pion@stillfail")
           plan_node(l, plan)
-        }, loc="src/sfpages/agent_work.mbt:97:11-100:13@stillfail")
+        }, loc="src/sfpages/agent_work.pion@stillfail")
         |> ignore
-      }, lead=fn(l) { sf::words_node(l, fn() { sf::t("web-main.chat.agentCard.plan") }, fn() { work_head_words }, loc="src/sfpages/agent_work.mbt:103:22-103:113@stillfail") |> ignore }, loc="src/sfpages/agent_work.mbt:93:7-104:8@stillfail")
-    }, loc="src/sfpages/agent_work.mbt:92:5-105:7@stillfail")
-  }, loc="src/sfpages/agent_work.mbt:81:3-106:5@stillfail")
+      }, lead=fn(l) { sf::words_node(l, fn() { sf::t("web-main.chat.agentCard.plan") }, fn() { work_head_words }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore }, loc="src/sfpages/agent_work.pion@stillfail")
+    }, loc="src/sfpages/agent_work.pion@stillfail")
+  }, loc="src/sfpages/agent_work.pion@stillfail")
 }
 
 ///|
@@ -111,30 +111,30 @@ fn agent_work_node(v : view::View, src : sfbase::Source, params : collections::O
 fn work_task_node(row : view::View, src : sfbase::Source, task : signals::Signal[codec::Json]) -> Unit {
   let tv = fn() { Some(task.get()) }
   row.box(fn(r) {
-    sf::style_node(r, fn() { sf::panel_words_in_node(r).then(work_task) }, loc="src/sfpages/agent_work.mbt:115:5-115:75@stillfail")
+    sf::style_node(r, fn() { sf::panel_words_in_node(r).then(work_task) }, loc="src/sfpages/agent_work.pion@stillfail")
     let tick = steps_seconds(r, src, signals::untracked(fn() { settings::number(tv(), "since") }), minute_past_hour=true)
     r.box(fn(k) {
-      sf::style_node(k, fn() { work_kind_column }, in_row=true, loc="src/sfpages/agent_work.mbt:118:7-118:64@stillfail")
-      k.shrink(.Is(0.0), loc="src/sfpages/agent_work.mbt:119:7-119:24@stillfail") |> ignore
+      sf::style_node(k, fn() { work_kind_column }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
+      k.shrink(.Is(0.0), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       k.box(fn(chip) {
-        sf::style_node(chip, fn() { work_kind_chip }, in_row=true, loc="src/sfpages/agent_work.mbt:121:9-121:67@stillfail")
-        sf::words_node(chip, fn() { settings::text(tv(), "kindText") }, fn() { work_kind }, loc="src/sfpages/agent_work.mbt:122:9-122:82@stillfail") |> ignore
-      }, loc="src/sfpages/agent_work.mbt:120:7-123:9@stillfail")
+        sf::style_node(chip, fn() { work_kind_chip }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
+        sf::words_node(chip, fn() { settings::text(tv(), "kindText") }, fn() { work_kind }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
+      }, loc="src/sfpages/agent_work.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/agent_work.mbt:117:5-125:7@stillfail")
+    }, loc="src/sfpages/agent_work.pion@stillfail")
     |> ignore
-    sf::words_node(r, fn() { settings::text(tv(), "text") }, fn() { work_task_words }, loc="src/sfpages/agent_work.mbt:127:5-127:77@stillfail")
-    .grow(.Is(1.0), loc="src/sfpages/agent_work.mbt:127:5-128:19@stillfail")
-    .shrink(.Is(1.0), loc="src/sfpages/agent_work.mbt:127:5-129:21@stillfail")
-    .min_width(.Is(Some(0.0)), loc="src/sfpages/agent_work.mbt:127:5-130:30@stillfail")
+    sf::words_node(r, fn() { settings::text(tv(), "text") }, fn() { work_task_words }, loc="src/sfpages/agent_work.pion@stillfail")
+    .grow(.Is(1.0), loc="src/sfpages/agent_work.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/agent_work.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/agent_work.pion@stillfail")
     |> ignore
     sf::words_node(r, fn() {
       tick() |> ignore
       sfbase::elapsed((src.now)() - settings::number(tv(), "since"))
-    }, fn() { work_elapsed }, loc="src/sfpages/agent_work.mbt:132:5-135:30@stillfail")
-    .shrink(.Is(0.0), loc="src/sfpages/agent_work.mbt:132:5-136:21@stillfail")
+    }, fn() { work_elapsed }, loc="src/sfpages/agent_work.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/agent_work.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/agent_work.mbt:114:3-138:5@stillfail")
+  }, loc="src/sfpages/agent_work.pion@stillfail")
   |> ignore
 }
 
@@ -222,27 +222,27 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
     }
   }
   let spokes = fn(x : view::View) {
-    x.show(running, fn(s) { sf::spokes_node(s, 10.0, sf::mark_yellow, box=12.0, loc="src/sfpages/agent_work.mbt:233:29-233:80@stillfail") |> ignore }, loc="src/sfpages/agent_work.mbt:233:5-233:93@stillfail")
+    x.show(running, fn(s) { sf::spokes_node(s, 10.0, sf::mark_yellow, box=12.0, loc="src/sfpages/agent_work.pion@stillfail") |> ignore }, loc="src/sfpages/agent_work.pion@stillfail")
   }
   // (each form its separator and what is pressed, left out of the row whole: the separator goes with it)
   let form = fn(r : view::View, drop : Int, shown : () -> Bool, body : (view::View) -> Unit) {
     r.show(shown, fn(f) {
-      sf::style_node(f, fn() { work_mark_form }, in_row=true, loc="src/sfpages/agent_work.mbt:238:7-238:62@stillfail")
-      f.drops(.Is(drop), loc="src/sfpages/agent_work.mbt:239:7-239:24@stillfail").shrink(.Is(0.0), loc="src/sfpages/agent_work.mbt:239:7-239:40@stillfail") |> ignore
+      sf::style_node(f, fn() { work_mark_form }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
+      f.drops(.Is(drop), loc="src/sfpages/agent_work.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       if lead != "" {
-        sf::words_node(f, fn() { lead }, fn() { words }, loc="src/sfpages/agent_work.mbt:241:9-241:57@stillfail") |> ignore
+        sf::words_node(f, fn() { lead }, fn() { words }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       }
       sf::action_box_node(f, label, fn(p) { open_work(src, params, .Node(p)) }, fn(p) {
-        sf::style_node(p, fn() { work_mark_press }, in_row=true, loc="src/sfpages/agent_work.mbt:244:9-244:65@stillfail")
+        sf::style_node(p, fn() { work_mark_press }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
         body(p)
-      }, loc="src/sfpages/agent_work.mbt:243:7-246:9@stillfail")
+      }, loc="src/sfpages/agent_work.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/agent_work.mbt:237:5-248:7@stillfail")
+    }, loc="src/sfpages/agent_work.pion@stillfail")
   }
   parent.show(fn() { mark() != "" }, fn(o) {
     // (its forms a row of their own that leaves them out as it would its own parts: work_mark's; the first in its
     // row to give way)
-    o.row(.Is(true), loc="src/sfpages/agent_work.mbt:253:5-253:20@stillfail").fits(.Is(true), loc="src/sfpages/agent_work.mbt:253:5-253:35@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_work.mbt:253:5-253:62@stillfail").shrink(.Is(work_mark_gives), loc="src/sfpages/agent_work.mbt:253:5-253:90@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/agent_work.mbt:253:5-253:115@stillfail") |> ignore
+    o.row(.Is(true), loc="src/sfpages/agent_work.pion@stillfail").fits(.Is(true), loc="src/sfpages/agent_work.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_work.pion@stillfail").shrink(.Is(work_mark_gives), loc="src/sfpages/agent_work.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
     if smallest {
       let rest = link.unwrap_or(words)
       form(o, 0, fn() { count() != "" }, fn(p) {
@@ -250,12 +250,12 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
           if at_work {
             spokes(i)
           } else {
-            sf::icon_node(i, "wait", 12.0, .By(fn() { if sf::lit_node(p) { sf::theme().p.accent } else if link is Some(_) { sf::theme().p.blue } else { sf::theme().p.muted } }), loc="src/sfpages/agent_work.mbt:261:13-261:177@stillfail") |> ignore
+            sf::icon_node(i, "wait", 12.0, .By(fn() { if sf::lit_node(p) { sf::theme().p.accent } else if link is Some(_) { sf::theme().p.blue } else { sf::theme().p.muted } }), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
           }
-        }, loc="src/sfpages/agent_work.mbt:257:9-263:11@stillfail")
-        sf::words_node(p, count, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.mbt:264:9-264:84@stillfail") |> ignore
+        }, loc="src/sfpages/agent_work.pion@stillfail")
+        sf::words_node(p, count, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       })
-      o.show(fn() { count() == "" }, fn(w) { work_mark_whole(w, form, spokes, mark, card, words, hot, link) }, loc="src/sfpages/agent_work.mbt:266:7-266:111@stillfail")
+      o.show(fn() { count() == "" }, fn(w) { work_mark_whole(w, form, spokes, mark, card, words, hot, link) }, loc="src/sfpages/agent_work.pion@stillfail")
       return
     }
     let rest = link.unwrap_or(words)
@@ -265,12 +265,12 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
         if at_work {
           spokes(i)
         } else {
-          sf::icon_node(i, "wait", 12.0, .By(fn() { if sf::lit_node(p) { sf::theme().p.accent } else if link is Some(_) { sf::theme().p.blue } else { sf::theme().p.muted } }), loc="src/sfpages/agent_work.mbt:276:11-276:175@stillfail") |> ignore
+          sf::icon_node(i, "wait", 12.0, .By(fn() { if sf::lit_node(p) { sf::theme().p.accent } else if link is Some(_) { sf::theme().p.blue } else { sf::theme().p.muted } }), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
         }
-      }, loc="src/sfpages/agent_work.mbt:272:7-278:9@stillfail")
-      sf::words_node(p, count, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.mbt:279:7-279:82@stillfail") |> ignore
+      }, loc="src/sfpages/agent_work.pion@stillfail")
+      sf::words_node(p, count, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
     })
-  }, loc="src/sfpages/agent_work.mbt:250:3-281:5@stillfail")
+  }, loc="src/sfpages/agent_work.pion@stillfail")
 }
 
 ///|
@@ -283,7 +283,7 @@ fn work_mark_whole(o : view::View, form : (view::View, Int, () -> Bool, (view::V
   let rest = link.unwrap_or(words)
   form(o, work_mark_drop, fn() { true }, fn(p) {
     spokes(p)
-    sf::words_node(p, mark, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.mbt:303:5-303:79@stillfail")
+    sf::words_node(p, mark, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.pion@stillfail")
     .shorter(.By(fn() {
       let counts = settings::text(card(), "workMarkShort")
       if counts != "" && counts != mark() {
@@ -291,7 +291,7 @@ fn work_mark_whole(o : view::View, form : (view::View, Int, () -> Bool, (view::V
       } else {
         []
       }
-    }), loc="src/sfpages/agent_work.mbt:303:5-311:8@stillfail")
+    }), loc="src/sfpages/agent_work.pion@stillfail")
     |> ignore
   })
 }

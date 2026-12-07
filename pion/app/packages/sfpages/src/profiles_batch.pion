@@ -25,7 +25,7 @@ pub fn ProfilesBatch::new() -> ProfilesBatch {
 ///|
 /// Clears all selected rows.
 pub fn ProfilesBatch::clear(self : ProfilesBatch) -> Unit {
-  self.chosen.clear(loc="src/sfpages/profiles_batch.mbt:20:3-20:22@stillfail")
+  self.chosen.clear(loc="src/sfpages/profiles_batch.pion@stillfail")
 }
 
 ///|
@@ -195,7 +195,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
         }
       }
     })
-    batch.chosen.clear(loc="src/sfpages/profiles_batch.mbt:207:5-207:25@stillfail")
+    batch.chosen.clear(loc="src/sfpages/profiles_batch.pion@stillfail")
     for k in failed {
       if collections::ordered_map_contains_mapkey(valid, k) {
         batch.chosen.set(k, true)
@@ -215,19 +215,19 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       } else {
         pick_stations_many(core, sh, signals::untracked(stations), batch.busy, finished, skipped=all_p.length() - sh.length(), still_here=still_here)
       }
-    }, tone=.Plain, busy=fn() { batch.busy.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.mbt:215:5-242:6@stillfail")
+    }, tone=.Plain, busy=fn() { batch.busy.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.manage.moveTo") }, fn() {
       move_profiles_many(core, signals::untracked(picked), signals::untracked(stations), batch.busy, finished, still_here=still_here)
-    }, tone=.Plain, disabled=fn() { batch.busy.get() || !has_move_target() }, loc="src/sfpages/profiles_batch.mbt:244:5-252:6@stillfail")
+    }, tone=.Plain, disabled=fn() { batch.busy.get() || !has_move_target() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.refresh") }, fn() {
       refresh_profiles_many(core, signals::untracked(picked), batch.busy, finished, still_here=still_here)
-    }, tone=.Plain, disabled=fn() { batch.busy.get() || picked().is_empty() }, loc="src/sfpages/profiles_batch.mbt:254:5-262:6@stillfail")
+    }, tone=.Plain, disabled=fn() { batch.busy.get() || picked().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.manage.delete") }, fn() {
       delete_profiles_many(core, signals::untracked(picked), signals::untracked(stations), batch.busy, finished, still_here=still_here)
-    }, tone=.Danger, disabled=fn() { batch.busy.get() || !collections::arr_iter(picked()).any(fn(r) { !settings::flag(Some(r), "machine") }) }, loc="src/sfpages/profiles_batch.mbt:264:5-272:6@stillfail")
+    }, tone=.Danger, disabled=fn() { batch.busy.get() || !collections::arr_iter(picked()).any(fn(r) { !settings::flag(Some(r), "machine") }) }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::action_box_node(acts, fn() { sf::t("web-pages.profiles.manage.more") }, fn(at) {
       let now = signals::untracked(picked)
@@ -236,50 +236,50 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.batch.stop"), fn() { stop_sharing_many(core, now, batch.busy, finished, still_here=still_here) }, icon="share", disabled=!any_shared),), Some(sf::menu_item_of(sf::t("web-pages.profiles.maxConcurrentSessions"), fn() { set_max_sessions_many(core, now, batch.busy, finished, still_here=still_here) }, icon="settings", disabled=!any_cap, further=true),)], from=sf::Beside::Node(at), side=view::Side::Top)
     }, fn(btn) {
       let bh = sf::button_height()
-      sf::style_node(btn, fn() { pb_more_btn.then(ui::style(min_w=.Fixed(bh), min_h=.Fixed(bh))) }, in_row=true, loc="src/sfpages/profiles_batch.mbt:307:9-307:113@stillfail")
+      sf::style_node(btn, fn() { pb_more_btn.then(ui::style(min_w=.Fixed(bh), min_h=.Fixed(bh))) }, in_row=true, loc="src/sfpages/profiles_batch.pion@stillfail")
       sf::hover_ground_node(btn)
-      sf::icon_node(btn, "more", 18.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/profiles_batch.mbt:309:9-309:74@stillfail") |> ignore
-    }, disabled=fn() { batch.busy.get() || picked().is_empty() }, loc="src/sfpages/profiles_batch.mbt:274:5-312:6@stillfail")
+      sf::icon_node(btn, "more", 18.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/profiles_batch.pion@stillfail") |> ignore
+    }, disabled=fn() { batch.busy.get() || picked().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
   }
   let wide = fn() { sf::width_is_wide(width) }
   f.box(fn(root) {
     root
-    .row(.By(wide), loc="src/sfpages/profiles_batch.mbt:317:5-318:19@stillfail")
-    .lines_up(.By(fn() { if wide() { Some(.Middle) } else { Option::None } }), loc="src/sfpages/profiles_batch.mbt:317:5-319:69@stillfail")
-    .gap(.Is(pb_gap), loc="src/sfpages/profiles_batch.mbt:317:5-320:21@stillfail")
+    .row(.By(wide), loc="src/sfpages/profiles_batch.pion@stillfail")
+    .lines_up(.By(fn() { if wide() { Some(.Middle) } else { Option::None } }), loc="src/sfpages/profiles_batch.pion@stillfail")
+    .gap(.Is(pb_gap), loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     root.box(fn(head) {
       head
-      .row(.Is(true), loc="src/sfpages/profiles_batch.mbt:323:7-324:21@stillfail")
-      .lies_along(.By(fn() { if wide() { .Start } else { .Between } }), loc="src/sfpages/profiles_batch.mbt:323:7-325:69@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_batch.mbt:323:7-326:34@stillfail")
-      .gap(.Is(pb_gap), loc="src/sfpages/profiles_batch.mbt:323:7-327:23@stillfail")
-      .shrink(.Is(0.0), loc="src/sfpages/profiles_batch.mbt:323:7-328:23@stillfail")
+      .row(.Is(true), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .lies_along(.By(fn() { if wide() { .Start } else { .Between } }), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .gap(.Is(pb_gap), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/profiles_batch.pion@stillfail")
       |> ignore
       head.box(fn(cnt) {
-        sf::style_node(cnt, fn() { pb_count_box }, in_row=true, loc="src/sfpages/profiles_batch.mbt:331:9-331:64@stillfail")
-        sf::words_node(cnt, fn() { sf::t("web-pages.profiles.batch.selected", args=[("n", picked().length().to_string())]) }, fn() { pb_count_words }, loc="src/sfpages/profiles_batch.mbt:332:9-336:10@stillfail")
+        sf::style_node(cnt, fn() { pb_count_box }, in_row=true, loc="src/sfpages/profiles_batch.pion@stillfail")
+        sf::words_node(cnt, fn() { sf::t("web-pages.profiles.batch.selected", args=[("n", picked().length().to_string())]) }, fn() { pb_count_words }, loc="src/sfpages/profiles_batch.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/profiles_batch.mbt:330:7-338:9@stillfail")
+      }, loc="src/sfpages/profiles_batch.pion@stillfail")
       |> ignore
-      sf::button_node(head, fn() { sf::t("web-pages.profiles.sharing.clear") }, fn() { batch.clear() }, tone=.Ghost, disabled=fn() { batch.busy.get() }, loc="src/sfpages/profiles_batch.mbt:340:7-346:8@stillfail")
+      sf::button_node(head, fn() { sf::t("web-pages.profiles.sharing.clear") }, fn() { batch.clear() }, tone=.Ghost, disabled=fn() { batch.busy.get() }, loc="src/sfpages/profiles_batch.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/profiles_batch.mbt:322:5-348:7@stillfail")
+    }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     root.box(fn(acts) {
       acts
-      .row(.Is(true), loc="src/sfpages/profiles_batch.mbt:351:7-352:21@stillfail")
-      .wraps(.Is(Some(pb_gap)), loc="src/sfpages/profiles_batch.mbt:351:7-353:31@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_batch.mbt:351:7-354:34@stillfail")
-      .gap(.Is(pb_gap), loc="src/sfpages/profiles_batch.mbt:351:7-355:23@stillfail")
-      .shrink(.Is(1.0), loc="src/sfpages/profiles_batch.mbt:351:7-356:23@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_batch.mbt:351:7-357:32@stillfail")
+      .row(.Is(true), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .wraps(.Is(Some(pb_gap)), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .gap(.Is(pb_gap), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_batch.pion@stillfail")
       |> ignore
       build_actions(acts)
-    }, loc="src/sfpages/profiles_batch.mbt:350:5-360:7@stillfail")
+    }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/profiles_batch.mbt:316:3-362:5@stillfail")
+  }, loc="src/sfpages/profiles_batch.pion@stillfail")
   |> ignore
 }
 
@@ -300,21 +300,21 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let wide = fn() { sf::width_is_wide(width) }
-  parent.row(.Is(true), loc="src/sfpages/profiles_batch.mbt:388:3-388:23@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/profiles_batch.mbt:388:3-388:46@stillfail") |> ignore
+  parent.row(.Is(true), loc="src/sfpages/profiles_batch.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/profiles_batch.pion@stillfail") |> ignore
   parent.box(fn(dock) {
     let bh = sf::button_height()
     let pad = sf::card_foot_in(bh)
     dock
-    .grow(.By(fn() { if wide() { 0.0 } else { 1.0 } }), loc="src/sfpages/profiles_batch.mbt:392:5-393:55@stillfail")
-    .shrink(.Is(1.0), loc="src/sfpages/profiles_batch.mbt:392:5-394:21@stillfail")
-    .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_batch.mbt:392:5-395:30@stillfail")
-    .padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/profiles_batch.mbt:392:5-396:39@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/sfpages/profiles_batch.mbt:392:5-397:55@stillfail")
+    .grow(.By(fn() { if wide() { 0.0 } else { 1.0 } }), loc="src/sfpages/profiles_batch.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/profiles_batch.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_batch.pion@stillfail")
+    .padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/profiles_batch.pion@stillfail")
+    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::panel_surface_decorate(dock, solid=sf::panel_ground, clips=false) |> ignore
     sf::floating_host_lend(dock)
     profiles_batch_bar_node(dock, core, batch, rows, stations, on_edit_one=on_edit_one, width?=width, still_here=still_here)
-  }, loc="src/sfpages/profiles_batch.mbt:389:3-402:5@stillfail")
+  }, loc="src/sfpages/profiles_batch.pion@stillfail")
   |> ignore
 }
 
@@ -327,12 +327,12 @@ pub fn profiles_batch_foot_node(v : view::View, core : settings::Core, batch : P
 
   let shown = fn() { batch.rows(rows(), stations=stations()).length() > 0 }
   v.show(shown, fn(w) {
-    w.padding(.By(fn() { (0.0, pb_gap, 0.0, pb_gap + foot()) }), loc="src/sfpages/profiles_batch.mbt:422:5-422:64@stillfail") |> ignore
-    w.over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/profiles_batch.mbt:423:5-423:68@stillfail") |> ignore
+    w.padding(.By(fn() { (0.0, pb_gap, 0.0, pb_gap + foot()) }), loc="src/sfpages/profiles_batch.pion@stillfail") |> ignore
+    w.over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/profiles_batch.pion@stillfail") |> ignore
     sf::page_lane_node(w, width, fn(c) {
       profiles_batch_dock_box_node(c, core, batch, rows, stations, on_edit_one=on_edit_one, width?=width, still_here=still_here)
-    }, loc="src/sfpages/profiles_batch.mbt:424:5-426:7@stillfail")
-  }, loc="src/sfpages/profiles_batch.mbt:421:3-427:5@stillfail")
+    }, loc="src/sfpages/profiles_batch.pion@stillfail")
+  }, loc="src/sfpages/profiles_batch.pion@stillfail")
 }
 
 ///|

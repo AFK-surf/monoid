@@ -226,7 +226,7 @@ test "words sent from a chat left before they are looked for leave no timer and 
   let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
   let (t, held) = rk_open("t1", sent=Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("mesh")), ("message", codec::Json::String("waiting station"))]))))
   let tree = collections::opt_unwrap(ui::view_tree())
-  let looking = fn() { collections::arr_iter(tree.subtree_timeline_bys(tree.root())).any(fn(by) { by.contains("chat_body_node.mbt") }) }
+  let looking = fn() { collections::arr_iter(tree.subtree_timeline_bys(tree.root())).any(fn(by) { by.contains("chat_body_node.pion") }) }
   rv_send(t)
   t.run_for(rk_core_echo_ms)
   rk_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("outbox")])), ("set", codec::Json::Array([rv_out_held("out-offline-1")]))]))])

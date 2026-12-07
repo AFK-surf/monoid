@@ -201,7 +201,7 @@ fn activity_steady_node_step(came : () -> Option[Double], said : () -> ActivityS
   (st.due)()
   st.due = fn() { }
   match steady_step(st, signals::untracked(said), signals::untracked(came), now, ui::reduced_motion()) {
-    Some(at) => st.due = v.at_moment(at, fn() { activity_steady_node_step(came, said, st, v, at) }, loc="src/sfpages/activity_steady_node.mbt:92:28-92:62@stillfail")
+    Some(at) => st.due = v.at_moment(at, fn() { activity_steady_node_step(came, said, st, v, at) }, loc="src/sfpages/activity_steady_node.pion@stillfail")
     Option::None => ()
   }
 }

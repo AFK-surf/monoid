@@ -62,20 +62,20 @@ fn file_card_node(parent : view::View, src : sfbase::Source, station : String, s
     }
   }
   parent.pick(shows, fn(b, s) {
-    sf::style_node(b, fn() { sfbase::peek_card_part }, loc="src/sfpages/peeks_file_node.mbt:63:5-63:55@stillfail")
+    sf::style_node(b, fn() { sfbase::peek_card_part }, loc="src/sfpages/peeks_file_node.pion@stillfail")
     match s {
       FileShows::Shown => file_shown_node(b, fn() { sfbase::picture_drawn(picture_key()) }, value)
       // (while it is read: a made-up file's, in its bones)
       // (while it is read: a made-up file's, in its bones)
-      .Bones => sf::waiting_node(b, fn(bones) { file_shown_node(bones, fn() { "" }, fn() { file_sample(path) }) }, loc="src/sfpages/peeks_file_node.mbt:67:16-67:114@stillfail")
+      .Bones => sf::waiting_node(b, fn(bones) { file_shown_node(bones, fn() { "" }, fn() { file_sample(path) }) }, loc="src/sfpages/peeks_file_node.pion@stillfail")
       FileShows::Refused =>
       sfbase::peek_rich_node(b, fn(rich) {
         file_head_node(rich, fn() { base_of(path) }, fn() { is_dir_path(path) }, fn() { path }, fn() { "" })
-        sfbase::peek_note_node(rich, fn() { settings::text(read.get().error, "message") }, loc="src/sfpages/peeks_file_node.mbt:71:11-71:83@stillfail")
+        sfbase::peek_note_node(rich, fn() { settings::text(read.get().error, "message") }, loc="src/sfpages/peeks_file_node.pion@stillfail")
         file_foot_node(rich, fn() { path }, fn() { "" })
-      }, loc="src/sfpages/peeks_file_node.mbt:69:9-73:11@stillfail")
+      }, loc="src/sfpages/peeks_file_node.pion@stillfail")
     }
-  }, loc="src/sfpages/peeks_file_node.mbt:62:3-75:5@stillfail")
+  }, loc="src/sfpages/peeks_file_node.pion@stillfail")
 }
 
 ///|
@@ -127,8 +127,8 @@ fn file_shown_node(parent : view::View, picture : () -> String, v : () -> Option
           3 => file_entries_node(b, fn() { settings::items(v(), "entries") })
           _ => ()
         }
-      }, loc="src/sfpages/peeks_file_node.mbt:128:7-137:9@stillfail")
-    }, loc="src/sfpages/peeks_file_node.mbt:127:5-138:7@stillfail")
+      }, loc="src/sfpages/peeks_file_node.pion@stillfail")
+    }, loc="src/sfpages/peeks_file_node.pion@stillfail")
     let what = fn() {
       if dir() {
         sf::t("web-main.preview.items", args=[("count", sfbase::count(v(), "count").to_string())])
@@ -145,14 +145,14 @@ fn file_shown_node(parent : view::View, picture : () -> String, v : () -> Option
       }
     }
     file_foot_node(rich, fn() { settings::text(v(), "path") }, what)
-  }, loc="src/sfpages/peeks_file_node.mbt:103:3-157:5@stillfail")
+  }, loc="src/sfpages/peeks_file_node.pion@stillfail")
 }
 
 ///|
 /// Its head (file_head's, @sfbase.peek_file_head_node) in `parent`: its mark (a folder's where `dir`), its name and when it
 /// was written; its whole path under them, a home directory as `~` (shown_path).
 fn file_head_node(parent : view::View, name : () -> String, dir : () -> Bool, path : () -> String, ago : () -> String) -> Unit {
-  sfbase::peek_file_head_node(parent, name, dir, fn() { shown_path(path()) }, ago, loc="src/sfpages/peeks_file_node.mbt:170:3-170:83@stillfail")
+  sfbase::peek_file_head_node(parent, name, dir, fn() { shown_path(path()) }, ago, loc="src/sfpages/peeks_file_node.pion@stillfail")
 }
 
 ///|
@@ -185,7 +185,7 @@ fn file_lines_node(parent : view::View, lines : () -> Option[codec::Json], at : 
       }
     }
   }
-  sfbase::peek_file_lines_node(parent, fn() { sfbase::count(lines(), "start") }, words, at, colored, loc="src/sfpages/peeks_file_node.mbt:203:3-203:93@stillfail")
+  sfbase::peek_file_lines_node(parent, fn() { sfbase::count(lines(), "start") }, words, at, colored, loc="src/sfpages/peeks_file_node.pion@stillfail")
 }
 
 ///|
@@ -198,14 +198,14 @@ fn file_entries_node(parent : view::View, entries : () -> Array[codec::Json]) ->
         _ => ""
       }
     })
-  }, loc="src/sfpages/peeks_file_node.mbt:209:3-216:5@stillfail")
+  }, loc="src/sfpages/peeks_file_node.pion@stillfail")
 }
 
 ///|
 /// Its foot (file_foot's, @sfbase.peek_file_foot_node) in `parent`: what it is in words (`what`), and its path to copy
 /// (复制路径, saying 已复制 copied_ms from the moment it was pressed) in the card's bottom end corner.
 fn file_foot_node(parent : view::View, path : () -> String, what : () -> String) -> Unit {
-  sfbase::peek_file_foot_node(parent, what, fn(f) { sfbase::peek_copy_node(f, path, "web-main.preview.copyPath", path_copied_at) }, loc="src/sfpages/peeks_file_node.mbt:223:3-223:132@stillfail")
+  sfbase::peek_file_foot_node(parent, what, fn(f) { sfbase::peek_copy_node(f, path, "web-main.preview.copyPath", path_copied_at) }, loc="src/sfpages/peeks_file_node.pion@stillfail")
 }
 
 ///|

@@ -11,7 +11,7 @@ pub fn press_late(v : view::View) -> (() -> Bool, () -> Unit, () -> Unit) {
   let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let down = fn() {
     (due.v)()
-    due.v = v.at_moment(v.cause_at() + ui::tap_indication_ms, fn() { lit.set(true) }, loc="src/controls/press_late.mbt:10:15-10:88@ui")
+    due.v = v.at_moment(v.cause_at() + ui::tap_indication_ms, fn() { lit.set(true) }, loc="src/controls/press_late.pion@ui")
   }
   let up = fn() {
     (due.v)()

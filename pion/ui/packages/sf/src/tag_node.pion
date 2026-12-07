@@ -33,25 +33,25 @@ fn static_tag_in(b : view::View, kind : TagKind, words : () -> String, ink : () 
 
   style_node(b, fn() { box_at(kind.kept, kind.box, kind.h, kind.words, b.words_scale()) }, in_row=in_row, loc=loc)
   match ground {
-    Some(g) => b.ground(.By(g), loc="src/controls/tag_node.mbt:38:16-38:31@ui").bone_whole(.Is(true), loc="src/controls/tag_node.mbt:38:16-38:52@ui") |> ignore
+    Some(g) => b.ground(.By(g), loc="src/controls/tag_node.pion@ui").bone_whole(.Is(true), loc="src/controls/tag_node.pion@ui") |> ignore
     Option::None => ()
   }
   if cuts {
-    b.shrink(.Is(1.0), loc="src/controls/tag_node.mbt:42:5-42:22@ui").min_width(.Is(Some(0.0)), loc="src/controls/tag_node.mbt:42:5-42:47@ui") |> ignore
+    b.shrink(.Is(1.0), loc="src/controls/tag_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/tag_node.pion@ui") |> ignore
   } else {
-    b.shrink(.Is(0.0), loc="src/controls/tag_node.mbt:44:5-44:22@ui") |> ignore
+    b.shrink(.Is(0.0), loc="src/controls/tag_node.pion@ui") |> ignore
   }
   match lead {
     Some(f) => f(b)
     Option::None => ()
   }
   b.box(fn(w) {
-    let said = if read { w.words_runs(.By(fn() { [text::span(words())] }), loc="src/controls/tag_node.mbt:51:26-51:74@ui") } else { w.words(.By(words), loc="src/controls/tag_node.mbt:51:84-51:102@ui") }
-    said.words_look(.By(fn() { ui::style_words(kind.words) }), loc="src/controls/tag_node.mbt:52:5-52:62@ui").ink(.By(ink), loc="src/controls/tag_node.mbt:52:5-52:75@ui") |> ignore
+    let said = if read { w.words_runs(.By(fn() { [text::span(words())] }), loc="src/controls/tag_node.pion@ui") } else { w.words(.By(words), loc="src/controls/tag_node.pion@ui") }
+    said.words_look(.By(fn() { ui::style_words(kind.words) }), loc="src/controls/tag_node.pion@ui").ink(.By(ink), loc="src/controls/tag_node.pion@ui") |> ignore
     if cuts {
-      w.cuts(.Is(true), loc="src/controls/tag_node.mbt:54:7-54:23@ui").min_width(.Is(Some(0.0)), loc="src/controls/tag_node.mbt:54:7-54:48@ui").allow_ellipsis(.Is(true), loc="src/controls/tag_node.mbt:54:7-54:73@ui") |> ignore
+      w.cuts(.Is(true), loc="src/controls/tag_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/tag_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/tag_node.pion@ui") |> ignore
     }
-  }, loc="src/controls/tag_node.mbt:50:3-56:5@ui")
+  }, loc="src/controls/tag_node.pion@ui")
   |> ignore
 }
 
