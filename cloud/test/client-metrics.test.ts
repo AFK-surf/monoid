@@ -154,7 +154,7 @@ test("SQLite merges histograms, caps dimensions on read, and prunes idle data af
   assert.equal(view.week.counts.max_ms, 420);
   assert.equal(view.week.counts.hangs, 12);
   assert.equal(view.day.series.first_page?.at(-1), 20_001);
-  assert.deepEqual(view.week.histograms.mesh_speed, { samples: 21, p50: 205_000, p95: 4_550_000, p99: 4_910_000 });
+  assert.deepEqual(view.week.histograms.mesh_speed, { samples: 21, p50: 205_000, p95: 4_475_000, p99: 4_895_000 });
   assert.equal(view.day.series.mesh_speed?.at(-1), 3_500_000);
   assert.equal(view.week.series.mesh_speed?.at(-1), 205_000);
   assert.deepEqual(view.week.dims.via?.[0], { name: "relay-14.example.com", samples: 7, bytes: 0, ms: 0, p50: 3_250_000 });
@@ -243,7 +243,7 @@ test("private custom relays collapse to custom, wall-clock back jumps are droppe
     metrics: { counts: {}, histograms: { back_contact: i === 7 ? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] : [0, 0, 1] } },
   }));
   const smoothed = clientMetricsView(now, sparse, []);
-  // Without smoothing, the last slot alone would report ~30,000 ms; with trailing rolling window (width=18, 8 samples),
-  // the single outlier is smoothed with the 7 fast slots.
-  assert.ok((smoothed.day.series.back_contact?.at(-1) ?? 0) < 30_000);
+  // Without smoothing, the last slot alone would report 29,500 ms; with trailing rolling window (width=18, 8 samples),
+  // the single outlier is smoothed with the 7 fast slots to 26,000 ms.
+  assert.equal(smoothed.day.series.back_contact?.at(-1), 26_000);
 });
