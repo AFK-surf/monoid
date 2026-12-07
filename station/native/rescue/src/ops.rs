@@ -23,6 +23,7 @@ use crate::identity::write_atomic_private;
 use crate::lifecycle;
 use crate::mesh::ShutdownMode;
 use crate::proto::{MAX_REQ_BODY_BYTES, MAX_RESP_BODY_BYTES, RequestHead, ResponseHead};
+use crate::spawn_gate;
 
 pub const MAX_CONCURRENT_EXEC: usize = 4;
 const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 60;
@@ -415,7 +416,7 @@ async fn handle_exec(ctx: &OpsContext, args: &Value) -> OpOutcome {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn_gate::spawn(|| cmd.spawn()) {
         Ok(c) => c,
         Err(e) => return OpOutcome::err(format!("spawn failed: {e}"), summary),
     };
@@ -811,10 +812,12 @@ fn read_pid_identity(pid: i32) -> Result<(Option<String>, Vec<String>), String> 
     } else {
         None
     };
-    let out = std::process::Command::new("ps")
-        .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
-        .output()
-        .map_err(|e| format!("ps failed for pid {pid}: {e}"))?;
+    let out = spawn_gate::spawn(|| {
+        std::process::Command::new("ps")
+            .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
+            .output()
+    })
+    .map_err(|e| format!("ps failed for pid {pid}: {e}"))?;
     if !out.status.success() {
         return Err(format!("ps could not inspect pid {pid}"));
     }
@@ -1542,19 +1545,29 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
     #[cfg(target_os = "linux")]
     {
         // Prefer systemd user service if available; fall back to signaling station PID in containers.
-        let check = Command::new("systemctl")
-            .args(["--user", "show-environment"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+        let check = match spawn_gate::spawn(|| {
+            Command::new("systemctl")
+                .args(["--user", "show-environment"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        }) {
+            Ok(mut child) => child.wait().await,
+            Err(e) => Err(e),
+        };
         if check.map(|s| s.success()).unwrap_or(false) {
             let unit = resolve_linux_station_unit(&ctx.data_dir);
-            let out = Command::new("systemctl")
-                .args(["--user", action, &unit])
-                .output()
-                .await
-                .map_err(|e| format!("systemctl failed: {e}"))?;
+            let out = spawn_gate::spawn(|| {
+                Command::new("systemctl")
+                    .args(["--user", action, &unit])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+            })
+            .map_err(|e| format!("systemctl failed: {e}"))?
+            .wait_with_output()
+            .await
+            .map_err(|e| format!("systemctl failed: {e}"))?;
             return Ok(json!({
                 "backend": "systemd-user",
                 "unit": unit,
@@ -1577,11 +1590,17 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
             "start" => vec!["kickstart".into(), label.clone()],
             _ => unreachable!(),
         };
-        let out = Command::new("launchctl")
-            .args(&cmd_args)
-            .output()
-            .await
-            .map_err(|e| format!("launchctl failed: {e}"))?;
+        let out = spawn_gate::spawn(|| {
+            Command::new("launchctl")
+                .args(&cmd_args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        })
+        .map_err(|e| format!("launchctl failed: {e}"))?
+        .wait_with_output()
+        .await
+        .map_err(|e| format!("launchctl failed: {e}"))?;
         return Ok(json!({
             "backend": "launchd",
             "label": svc_label,
@@ -2030,7 +2049,7 @@ mod tests {
     #[tokio::test]
     async fn kill_front_refuses_unrelated_pid() {
         let (dir, ctx) = temp_ctx("killrefuse");
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = spawn_gate::spawn(|| Command::new("sleep").arg("30").spawn()).unwrap();
         let cpid = child.id().unwrap() as i32;
         fs::write(dir.join("run/front.pid"), format!("{cpid}\n")).unwrap();
 
