@@ -115,11 +115,13 @@ test("blackbox HTTP: hub routes (/sessions, /threads/:id/sessions, stop/clear/ev
       return e.status === 200 && e.text.includes("hello from hub-routes blackbox") && (e.json?.entries ?? []).some((x: any) => x.kind === "text" || x.author_kind === "agent" || x.authorKind === "agent");
     }, station.err);
 
-    // Wait for turn to settle (idle), then POST /sessions/:key/clear succeeds 200 (vs 409 before any conversation).
+    // Wait for turn to settle (idle via GET /status — GET /sessions/:key has no running/status field),
+    // confirming at least one turn was recorded and is no longer working before POST /sessions/:key/clear.
     await given("session idle after turn", async () => {
-      const s = await ask(homeOwner, "GET", `/sessions/${ek}`);
-      const st = s.json?.session?.status ?? s.json?.status;
-      return s.status === 200 && st !== "running";
+      const s = await ask(homeOwner, "GET", "/status");
+      const tasks = Array.isArray(s.json?.tasks) ? s.json.tasks : [];
+      const kicked = Number(s.json?.edge?.sessionsHost?.kickedCounts?.[key] ?? 0);
+      return s.status === 200 && kicked >= 1 && !tasks.some((t: any) => t?.session === key && t?.state === "working");
     }, station.err);
     const cleared = await ask(homeOwner, "POST", `/sessions/${ek}/clear`, {});
     assert.equal(cleared.status, 200, cleared.text);
