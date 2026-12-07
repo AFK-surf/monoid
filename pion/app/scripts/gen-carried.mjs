@@ -7,12 +7,14 @@
 //     of one after `\u{1f}` where its language has one (each key written once for all five, unpacked only as its
 //     language is first said: sfbase's and settings' `lazy_words_table`). Each key's words are what
 //     client/i18n/catalog/<lang> says (a count's: its `other`, then its `one`). A word is added by adding its key to
-//     `words_keys` (this writes its words in the five), and changed in the catalog alone.
+//     `words_keys` (this writes its words in the five), and changed in the catalog alone. A key of the catalog that the
+//     app's or pion/ui's sources name as a string and neither package's `words_keys` has fails it (the app would show
+//     the key itself); a key put together as it runs is not seen here.
 //   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
 //
-//   node pion/app/scripts/gen-carried.mjs          writes what differs (a key a catalog has no words for: fails, nothing written)
+//   node pion/app/scripts/gen-carried.mjs          writes what differs (a key a catalog or the tables lack: fails, nothing written)
 //   node pion/app/scripts/gen-carried.mjs --check  fails, saying what differs (scripts/check.sh)
 import fs from "node:fs";
 import path from "node:path";
@@ -119,6 +121,7 @@ const lines = (rel) => {
   return files.get(rel);
 };
 
+const carried = new Set();
 for (const pkg of PACKAGES) {
   const rel = `${pkg}/src/00_init_order.pion`;
   const ls = lines(rel);
@@ -131,6 +134,7 @@ for (const pkg of PACKAGES) {
   for (const k of keys) {
     if (k === "" || /[\u{1e}\u{1f}]/u.test(k) || seen.has(k)) fatal.push(`${rel}: words_keys says ${JSON.stringify(k)} (each key once, not empty)`);
     seen.add(k);
+    carried.add(k);
   }
   for (const [ident, dir] of LANGS) {
     const [at, have] = stringAt(ls, `${ident}_packed`);
@@ -155,6 +159,26 @@ for (const pkg of PACKAGES) {
       ls[at] = line;
     }
   }
+}
+
+// the sources' strings that are a catalog's key, each in the tables (sf::t looks in sfbase's, then settings')
+if (carried.size) {
+  const named = new Map();
+  for (const packages of ["pion/app/packages", "pion/ui/packages"]) {
+    for (const pkg of fs.readdirSync(path.join(ROOT, packages)).sort()) {
+      const src = `${packages}/${pkg}/src`;
+      if (!fs.existsSync(path.join(ROOT, src))) continue;
+      for (const f of fs.readdirSync(path.join(ROOT, src)).filter((n) => n.endsWith(".pion") && !n.endsWith("_test.pion")).sort()) {
+        fs.readFileSync(path.join(ROOT, src, f), "utf8").split("\n").forEach((l, i) => {
+          if (/^\s*(\/\/|#\|)/.test(l)) return;
+          for (const [, k] of l.matchAll(/"([\w.-]+)"/g)) {
+            if (!carried.has(k) && !named.has(k) && LANGS.some(([, dir]) => cats.get(dir).has(k))) named.set(k, `${src}/${f}:${i + 1}`);
+          }
+        });
+      }
+    }
+  }
+  for (const [k, at] of named) fatal.push(`${at} says ${k}, which no words_keys has: add it to packages/sfbase/src/00_init_order.pion's`);
 }
 
 {
