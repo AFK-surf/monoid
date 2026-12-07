@@ -193,6 +193,9 @@ enum Job {
   LocalFeishuWorking(LocalFeishuWorkingJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
+  JobLogRead(String,Int,String,host_http::Pending)
+  AdminJobStat(AdminJobStatJob)
+  ClearEndedUnlink(ClearEndedUnlinkJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -470,6 +473,20 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(FeishuQuotedFetch(job)) => job.run(w)
           Some(LocalFeishuWorking(job)) => job.run(w)
           Some(ConnectRefused(job)) => job.run(w)
+          Some(JobLogRead(log_path, lines, rid, done)) => {
+            let res = read_job_log_tail_ro(log_path, lines)
+            if rid != "" {
+              answer(rid, res, done)
+            } else {
+              let rep = match res {
+                Ok(text) => reply(200, base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(text))])))
+                Err(e) => reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+              }
+              let _ = done.send(rep)
+            }
+          }
+          Some(AdminJobStat(job)) => job.run(w)
+          Some(ClearEndedUnlink(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -586,6 +603,15 @@ fn refuse_wait_job(job : Job) -> Unit {
     FeishuQuotedFetch(_) => ()
     LocalFeishuWorking(_) => ()
     ConnectRefused(_) => ()
+    JobLogRead(_, _, rid, done) => {
+      if rid != "" {
+        answer(rid, Err("station stopping"), done)
+      } else {
+        let _ = done.send(reply(503, "{\"error\":\"station is stopping\"}"))
+      }
+    }
+    AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
+    ClearEndedUnlink(j) => j.refuse()
   }
 }
 

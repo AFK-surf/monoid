@@ -115,6 +115,9 @@ function decide(inner: Inner, choose: Choose, scope: string, station: string, ke
         // (the account the policy chose, where it is the station's own; else the station picks by the same policy)
         const account = text(get(selected, "accountId"));
         if (account !== null && choose.hasProfile(there, account)) carry.profile = account;
+        // (the tier it went on to, which that station, seeing no other's accounts, cannot judge itself)
+        const tier = text(get(selected, "tier"));
+        if (tier !== null) carry.placedTier = tier;
         return Effect.succeed({ station: there, policy: true, gen, carry });
       },
     );

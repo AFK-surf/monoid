@@ -87,6 +87,7 @@ import * as lockCalls from "./views/lock.ts";
 import * as pairing from "./views/pair.ts";
 import * as vaultCalls from "./views/vault.ts";
 import * as passwordCalls from "./views/passwords.ts";
+import * as pluginCalls from "./views/plugins.ts";
 import * as waysCalls from "./views/ways-stations.ts";
 import * as stationMarkCalls from "./views/station-marks.ts";
 import * as presetCalls from "./views/presets.ts";
@@ -541,6 +542,7 @@ export class Core {
       pairing.install(inner);
       vaultCalls.install(inner);
       passwordCalls.install(inner);
+      pluginCalls.install(inner);
       waysCalls.install(inner);
       stationMarkCalls.install(inner);
       inner.presets = presetCalls.install(inner);
@@ -1452,6 +1454,9 @@ function callAuthTarget(
         ...(v !== undefined ? { vault: v } : {}),
       };
     }
+    case "plugin":
+      // (every `plugin.*` call writes, held to the workspace it names: views/plugins.ts)
+      return { protectedWrite: true, workspace: call.call.workspace };
     case "lock": {
       const action = call.name;
       const readOnly = action === "state" || action === "prompts";

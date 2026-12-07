@@ -511,6 +511,16 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "vaultItems" {
     return Some([("workspace", req_s.0, req_s.1), ("vault", req_s.0, req_s.1)])
   }
+  if name == "plugins" {
+    return Some([
+      ("workspace", ParamKind::PStr, ParamHow::HReq),
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("page", ParamKind::PU32, ParamHow::HSkip),
+    ])
+  }
+  if name == "plugin" {
+    return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
+  }
   if name == "driveBrowse" {
     return Some([
       ("owner", ParamKind::PStr, ParamHow::HReq),
@@ -666,6 +676,8 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "lockPrompts" ||
   n == "vaults" ||
   n == "passwords" ||
+  n == "plugins" ||
+  n == "plugin" ||
   n == "vaultItems" ||
   n == "vaultUses" {
     return true
