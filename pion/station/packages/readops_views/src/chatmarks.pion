@@ -303,6 +303,7 @@ pub fn chat_marks(
   }
   let thread_ids = readops_chats::unique_ids([scoped_threads, sess_threads])
   let ids : Array[base_codec::Json] = []
+  let hide_ids : Array[base_codec::Json] = []
   let own : Array[(Map[String, base_codec::Json], Array[Map[String, base_codec::Json]])] = []
   for i in 0..<thread_ids.length() {
     let id = thread_ids[i]
@@ -315,6 +316,9 @@ pub fn chat_marks(
     let not_hidden = match readops_core::field(t, "hidden_at") {
       base_codec::Json::Null => true
       _ => false
+    }
+    if not_hidden {
+      hide_ids.push(readops_core::field(t, "id"))
     }
     if is_chat && not_hidden {
       ids.push(readops_core::field(t, "id"))
@@ -474,14 +478,6 @@ pub fn chat_marks(
         }
       }
     }
-    let h_rows = match db.all(
-      "SELECT t.id AS thread FROM threads t WHERE t.id IN (SELECT value FROM json_each(?2)) AND (EXISTS (SELECT 1 FROM hidden_chats h WHERE h.viewer = ?1 AND h.thread = t.id) OR (t.default_hidden = 1 AND NOT EXISTS (SELECT 1 FROM shown_chats s WHERE s.viewer = ?1 AND s.thread = t.id)))",
-      [base_codec::json_str(email), ids_j],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(readops_core::ReadError::Sql(e))
-    }
-    add_unique_threads(h_rows, hidden)
     let m_rows = match db.all(
       "SELECT thread FROM muted_chats WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))",
       [base_codec::json_str(jscase::lower(email)), ids_j],
@@ -490,6 +486,25 @@ pub fn chat_marks(
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
     add_unique_threads(m_rows, muted)
+  }
+  if hide_ids.length() > 0 {
+    let hide_ids_j = readops_core::ids_json(hide_ids)
+    let h_rows = match db.all(
+      "SELECT t.id AS thread FROM threads t WHERE t.id IN (SELECT value FROM json_each(?2)) AND (EXISTS (SELECT 1 FROM hidden_chats h WHERE h.viewer = ?1 AND h.thread = t.id) OR (t.default_hidden = 1 AND NOT EXISTS (SELECT 1 FROM shown_chats s WHERE s.viewer = ?1 AND s.thread = t.id)))",
+      [base_codec::json_str(email), hide_ids_j],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    let seen : Map[String, Bool] = Map::new()
+    for j in 0..<h_rows.length() {
+      let r = h_rows[j]
+      let k = readops_core::js_text(readops_core::field(r, "thread"))
+      if !seen.contains(k) {
+        seen.set(k, true)
+        hidden.push(readops_core::field(r, "thread"))
+      }
+    }
   }
   if own_only {
     return Ok(

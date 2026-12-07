@@ -86,6 +86,7 @@ pub struct ChatItem {
   pub connect : Bool
   pub origin_text : String
   pub origin_kind : String
+  pub origin_thread : Option[Double]
   pub people_text : String
   pub pending : Bool
   pub settled : Bool
@@ -403,6 +404,10 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     connect: settings::field(s, "connect") is Some(codec::Json::String(_)),
     origin_text: settings::text(s, "originText"),
     origin_kind: settings::text(s, "originKind"),
+    origin_thread: match settings::field(s, "originThread") {
+      Some(codec::Json::Number(n, _)) => Some(n)
+      _ => Option::None
+    },
     people_text: settings::text(s, "peopleText"),
     pending: settings::flag(s, "pending"),
     settled: settings::flag(s, "settled"),

@@ -200,3 +200,61 @@ test "parity(conversation-extra): relay_chat selects first joined member over an
   }
   db.close()
 }
+
+test "external connect chat exposes origin.thread, reflects hidden marks, and carries visibility into home chat" {
+  let db = conv_db()
+  let wx = conv_mk_thread(db, "weixin:bot1", "u1@im.wechat", "t1", Some("微信会话"), None, 100L)
+  mk_sess(db, "wx:u1:t1", "bot1", 100L, title=Some("微信会话"))
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'wx:u1:t1','bot1',100)", [sql_db::int64_to_json(wx)]).is_ok(), "join wx")
+  debug_assert(db.run("UPDATE threads SET default_hidden = 1 WHERE id = ?1", [sql_db::int64_to_json(wx)]).is_ok(), "default_hidden")
+  debug_assert(db.run("INSERT INTO hidden_chats(viewer,thread) VALUES('ada@x.com',?1)", [sql_db::int64_to_json(wx)]).is_ok(), "hide ada")
+  debug_assert(db.run("INSERT INTO shown_chats(viewer,thread) VALUES('bo@x.com',?1)", [sql_db::int64_to_json(wx)]).is_ok(), "show bo")
+
+  let ada = base_codec::json_obj([("email", base_codec::json_str("ada@x.com")), ("workspace", base_codec::json_null())])
+  let bo = base_codec::json_obj([("email", base_codec::json_str("bo@x.com")), ("workspace", base_codec::json_null())])
+  let words = base_codec::json_obj([("untitled", base_codec::json_str("Untitled")), ("directMessage", base_codec::json_str("DM"))])
+
+  // Before home chat exists: origin.thread == wx, hidden == true for ada, false for bo.
+  let ada_rows = match conv_read(db, "chats", [("viewer", ada), ("words", words), ("archived", base_codec::json_bool(false))]) {
+    Arr(xs) => xs
+    v => panic("expected array: " + base_codec::json_stringify(v))
+  }
+  debug_assert(ada_rows.length() == 1, "one row")
+  let origin = prop(ada_rows[0], "origin")
+  debug_assert(field(origin, "thread") == wx.to_string(), "origin.thread must equal wx thread id")
+  debug_assert(field(ada_rows[0], "hidden") == "true", "ada sees hidden=true before home chat")
+
+  let bo_rows = match conv_read(db, "chats", [("viewer", bo), ("words", words), ("archived", base_codec::json_bool(false))]) {
+    Arr(xs) => xs
+    v => panic("expected array: " + base_codec::json_stringify(v))
+  }
+  debug_assert(field(bo_rows[0], "hidden") == "false", "bo sees hidden=false via shown_chats")
+
+  let ada_marks = conv_read(db, "chatMarks", [("viewer", ada), ("ownOnly", base_codec::json_bool(true))])
+  let hidden_ids = values(prop(ada_marks, "hidden"))
+  debug_assert(hidden_ids.length() == 1 && base_codec::json_stringify(hidden_ids[0]) == wx.to_string(), "chatMarks.hidden includes external origin thread")
+
+  // Opening home chat carries default_hidden, hidden_chats, and shown_chats onto the new chat thread.
+  let (home_id, fresh) = match ensure_conversation_chat_in_db(db, "wx:u1:t1", "ada@x.com", "", 200L) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(fresh && home_id != wx, "created distinct home thread")
+  let ada_after = match conv_read(db, "chats", [("viewer", ada), ("words", words), ("archived", base_codec::json_bool(false))]) {
+    Arr(xs) => xs
+    v => panic("expected array: " + base_codec::json_stringify(v))
+  }
+  let bo_after = match conv_read(db, "chats", [("viewer", bo), ("words", words), ("archived", base_codec::json_bool(false))]) {
+    Arr(xs) => xs
+    v => panic("expected array: " + base_codec::json_stringify(v))
+  }
+  let third = base_codec::json_obj([("email", base_codec::json_str("cy@x.com")), ("workspace", base_codec::json_null())])
+  let cy_after = match conv_read(db, "chats", [("viewer", third), ("words", words), ("archived", base_codec::json_bool(false))]) {
+    Arr(xs) => xs
+    v => panic("expected array: " + base_codec::json_stringify(v))
+  }
+  debug_assert(field(ada_after[0], "hidden") == "true", "ada stays hidden after home chat")
+  debug_assert(field(bo_after[0], "hidden") == "false", "bo stays shown after home chat")
+  debug_assert(field(cy_after[0], "hidden") == "true", "third viewer inherits default_hidden after home chat")
+  db.close()
+}

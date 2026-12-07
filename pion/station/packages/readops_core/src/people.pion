@@ -715,6 +715,7 @@ pub fn Known::origin(
     Err(e) => return Err(e)
   }
   let out : Array[(String, base_codec::Json)] = [
+    ("thread", field(thread, "id")),
     ("teamName", team_name),
     ("channel", field(thread, "channel")),
     ("channelName", ch_name),

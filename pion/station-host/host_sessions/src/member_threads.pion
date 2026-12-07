@@ -34,6 +34,19 @@ fn ensure_conversation_chat_in_db(db : sql_db::Db, key : String, email : String,
       None => return Err(reject("could not open the chat"))
     }
     let id = row_id(row,"id")?
+    match t.first("SELECT t.id, t.default_hidden FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND t.surface != 'chat' ORDER BY ts.joined_at ASC, t.id ASC LIMIT 1",[base_codec::json_str(anchor)])? {
+      Some(origin) => {
+        let origin_id = row_id(origin,"id")?
+        let id_j = sql_db::int64_to_json(id)
+        let origin_j = sql_db::int64_to_json(origin_id)
+        if row_id(origin,"default_hidden").unwrap_or(0L) != 0L {
+          let _ = t.run("UPDATE threads SET default_hidden = 1 WHERE id = ?1",[id_j])?
+        }
+        let _ = t.run("INSERT OR IGNORE INTO hidden_chats (viewer, thread) SELECT viewer, ?1 FROM hidden_chats WHERE thread = ?2",[id_j,origin_j])?
+        let _ = t.run("INSERT OR IGNORE INTO shown_chats (viewer, thread) SELECT viewer, ?1 FROM shown_chats WHERE thread = ?2",[id_j,origin_j])?
+      }
+      None => ()
+    }
     let active = station_store::active_conversation_members(t,anchor,key)?
     let ordered : Array[String] = []
     if active.contains(anchor) { ordered.push(anchor) }

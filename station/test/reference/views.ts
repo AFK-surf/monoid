@@ -150,7 +150,7 @@ function isMine(api: Api, viewer: Viewer): (person: Json | null) => boolean {
 function origin(t: Pick<ThreadSummary, "thread" | "sessions">): Json {
   const connect = slackConnectOf(t);
   const s = currentStore!;
-  return { teamName: connect === null ? null : teamName(s, connect), channel: t.thread.channel, channelName: knownChannel(s, connect, t.thread.channel), threadTs: t.thread.threadTs, surface: t.thread.surface };
+  return { thread: t.thread.id, teamName: connect === null ? null : teamName(s, connect), channel: t.thread.channel, channelName: knownChannel(s, connect, t.thread.channel), threadTs: t.thread.threadTs, surface: t.thread.surface };
 }
 
 // ---- messages ----
@@ -463,9 +463,12 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const threadIds = [...new Set([...(scope?.threads ?? []).filter(seesThread), ...store.threadsOfSessions(s, keys)])];
   // The chats themselves and who is in them, by their keys alone: their summaries (latest message, unread, people) are
   // the device's already, and read with them, this read took up to 73 s on a station short of memory (2026-11-03).
+  const hideIds: number[] = [];
   const own = threadIds.flatMap((id) => {
     const thread = store.getThread(s, id);
-    return thread !== null && thread.surface === STILLFAIL_SURFACE && thread.hiddenAt === null ? [{ thread, sessions: ownOnly ? [] : store.threadSessions(s, id) }] : [];
+    if (thread === null || thread.hiddenAt !== null) return [];
+    hideIds.push(thread.id);
+    return thread.surface === STILLFAIL_SURFACE ? [{ thread, sessions: ownOnly ? [] : store.threadSessions(s, id) }] : [];
   });
   stage("found");
   const ids = own.map((t) => t.thread.id);
@@ -492,7 +495,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const selves = store.slackIdentities(s, viewer.email);
   // What is the viewer's own of the chat list (client/core-ts/src/chat-row.ts): the cards they let go, where they read.
   const reads = Object.fromEntries(store.readsOf(s, viewer.email, ids));
-  const hidden = [...store.hiddenChats(s, viewer.email, ids)];
+  const hidden = [...store.hiddenChats(s, viewer.email, hideIds)];
   const muted = [...store.mutedChats(s, viewer.email, ids)];
   if (ownOnly) {
     return { kept, hidden, muted, pins, selves, dismissed: [...dismissed], reads };
@@ -588,13 +591,18 @@ export function chats(station: Store, viewer: Viewer, archived: boolean, scope: 
   const api = apiOf(station);
   const s = api.store;
   const threads = rows.flatMap((row) => (typeof row.thread === "number" ? [row.thread as number] : []));
+  const hideThreads = rows.flatMap((row) => {
+    if (typeof row.thread === "number") return [row.thread as number];
+    const origin = row.origin as Record<string, unknown> | null | undefined;
+    return typeof origin?.thread === "number" ? [origin.thread as number] : [];
+  });
   const keys = rows.flatMap((row) => (typeof row.id === "string" ? [row.id as string] : []));
   const own: chatRow.Own = {
     mine: isMine(api, viewer),
     reads: store.readsOf(s, viewer.email, threads),
     dismissed: store.dismissed(s, viewer.email, scope?.threads ?? null),
     kept: store.keptChats(s, viewer.email, scope?.threads ?? null),
-    hidden: store.hiddenChats(s, viewer.email, threads),
+    hidden: store.hiddenChats(s, viewer.email, hideThreads),
     muted: store.mutedChats(s, viewer.email, threads),
     // When the viewer pinned each to the top of their list.
     pins: (() => {

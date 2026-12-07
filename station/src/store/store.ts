@@ -4700,6 +4700,23 @@ export class Store {
     });
   }
 
+  /// Copies default_hidden, hidden_chats and shown_chats from a conversation's origin thread onto its new home chat thread.
+  carryHiddenFromOrigin(targetThread: number, anchor: string): void {
+    const origin = this.#one(
+      "SELECT t.id, t.default_hidden FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ? AND t.surface != ? ORDER BY ts.joined_at ASC, t.id ASC LIMIT 1",
+      anchor,
+      STILLFAIL_SURFACE,
+    ) as { id: number; default_hidden: number } | undefined;
+    if (!origin) return;
+    this.#with(() => {
+      if (origin.default_hidden !== 0) {
+        this.#run("UPDATE threads SET default_hidden = 1 WHERE id = ?", targetThread);
+      }
+      this.#run("INSERT OR IGNORE INTO hidden_chats (viewer, thread) SELECT viewer, ? FROM hidden_chats WHERE thread = ?", targetThread, origin.id);
+      this.#run("INSERT OR IGNORE INTO shown_chats (viewer, thread) SELECT viewer, ? FROM shown_chats WHERE thread = ?", targetThread, origin.id);
+    });
+  }
+
   /// Whether a chat is out of `viewer`'s list: hidden by them, or hidden by its connect and not shown by them.
   chatHiddenFor(viewer: string, thread: number): boolean {
     return (

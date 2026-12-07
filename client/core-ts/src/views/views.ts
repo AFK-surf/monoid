@@ -485,7 +485,7 @@ function windowShown(w: J, c: present.Clock): J {
 /// Where a row's chat came from, for one from a connect (`connect`): its mark's kind and its words (Slack · team ·
 /// #channel; 飞书 · tenant · group; Comma · Group). Null for one that came from none. (Both makers of a row: #chatRow,
 /// #listRow.)
-function originOf(connect: J, origin: J): { originKind: string; originText: string } | null {
+function originOf(connect: J, origin: J): { originKind: string; originText: string; originThread?: number } | null {
   if (connect === undefined || connect === null) return null;
   const o = origin ?? null;
   const text = (k: string) => (typeof get(o, k) === "string" && o[k] !== "" ? (o[k] as string) : null);
@@ -499,10 +499,13 @@ function originOf(connect: J, origin: J): { originKind: string; originText: stri
   // A group connect's: its conversation by name (a group's, a private chat's other member's), no #.
   const group = text("surface")?.startsWith("group:") === true;
   const place = comma || (text("channel") === null && channelName === null) ? null : format.placeName(text("surface") ?? "slack", text("channel") ?? "", channelName ?? "");
-  return {
+  const out: { originKind: string; originText: string; originThread?: number } = {
     originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : weixin ? "weixin" : "slack",
     originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : weixin ? t("core-views.weixin") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
   };
+  const originThread = get(o, "thread");
+  if (typeof originThread === "number") out.originThread = originThread;
+  return out;
 }
 
 /// What a row says of being archived, of `stood` (its record with its card and mark as decisions.presentRow says them):

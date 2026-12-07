@@ -131,6 +131,7 @@ export function ensureConversationChat(hub: Hub, session: string, createdBy: str
   const anchorRow = hub.store.getSession(anchor) ?? row;
   const name = title ?? anchorRow.title;
   const thread = hub.store.openThreadOf(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, anchor);
+  hub.store.carryHiddenFromOrigin(thread.id, anchor);
   const active = hub.store.activeConversationMembers(anchor, session);
   const ordered = active.includes(anchor) ? [anchor, ...active.filter((m) => m !== anchor)] : active;
   for (const member of ordered) {

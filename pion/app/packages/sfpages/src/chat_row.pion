@@ -347,7 +347,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }),))
     _ => ()
   }
-  match (item.thread, item.hidden) {
+  match (hide_thread_of(item), item.hidden) {
     (Some(_), Some(hidden)) =>
     items.push(Some(sf::menu_item_of(sf::t(if hidden { "web-main.chat.unhide" } else { "web-main.chat.hide" }), icon=if hidden { "eye" } else { "eye-off" }, fn() {
       hide_row(src, item, !hidden)
@@ -423,9 +423,17 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   items
 }
 
+/// Thread id used for personal hide/unhide: the still.fail chat thread if present, else the external connect's origin thread.
+fn hide_thread_of(item : sfbase::ChatItem) -> Option[Double] {
+  match item.thread {
+    Some(th) => Some(th)
+    None => item.origin_thread
+  }
+}
+
 /// Hide only from this person's lists, or put the chat back; undo uses the same personal mark.
 fn hide_row(src : sfbase::Source, item : sfbase::ChatItem, hidden : Bool) -> Unit {
-  guard item.thread is Some(thread) else { return }
+  guard hide_thread_of(item) is Some(thread) else { return }
   let words = sf::t(if hidden { "web-main.chat.hide" } else { "web-main.chat.unhide" })
   sfbase::act(src, words, "", "chat.hide", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("hidden", (if hidden { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if hidden { "web-main.chat.hiddenNotice" } else { "web-main.chat.unhiddenNotice" }), done_action=if hidden { sf::t("android-chat.archived.undo") } else { "" }, done_run=fn() { hide_row(src, item, false) }, at_once=true)
 }

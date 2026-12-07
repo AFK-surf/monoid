@@ -200,7 +200,18 @@ fn project_shared_marks(
   let mut out = j_set_field(row, "pinned", pin)
   let thread = match j_opt_int64(row, "thread") {
     Some(th) => th.to_string()
-    None => return j_set_field(out, "unread", base_codec::json_bool(false))
+    None => {
+      match j_opt_int64(shared_field(row, "origin"), "thread") {
+        Some(th) => {
+          let hidden = mark("hidden", th.to_string()) == Some("1")
+          if hidden_known || hidden {
+            out = j_set_field(out, "hidden", base_codec::json_bool(hidden))
+          }
+        }
+        None => ()
+      }
+      return j_set_field(out, "unread", base_codec::json_bool(false))
+    }
   }
   let read = base_codec::parse_int64_str(mark("read", thread).unwrap_or("")).unwrap_or(0L)
   let author = j_str(said, "author")
@@ -351,7 +362,10 @@ fn scoped_shared_mark_keys(rows : Array[base_codec::Json]) -> Array[base_codec::
           }
         }
       }
-      None => ()
+      None => match j_opt_int64(shared_field(row, "origin"), "thread") {
+        Some(thread) => add("hidden", thread.to_string())
+        None => ()
+      }
     }
   }
   keys
@@ -443,7 +457,9 @@ fn StationEvents::reproject_shared_marks_in_burst(
       cols + " FROM chat c" + sidecar + kept +
       " WHERE c.station = ?1 AND c.archived = 0 AND c.id IN (SELECT value FROM json_each(?2))" +
       " UNION ALL " + cols + " FROM chat c INDEXED BY chat_thread" + sidecar + kept +
-      " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))",
+      " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))" +
+      " UNION ALL " + cols + " FROM chat c" + sidecar + kept +
+      " WHERE c.station = ?1 AND c.archived = 0 AND c.thread IS NULL AND json_extract(c.json, '$.origin.thread') IN (SELECT value FROM json_each(?3)) AND c.id NOT IN (SELECT value FROM json_each(?2))",
       params=[address, base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ts)))],
     )
   }

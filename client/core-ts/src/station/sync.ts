@@ -3606,7 +3606,8 @@ export class StationsSync {
 
   /// A row of the list its station makes, as read or told (undefined: gone), and which row its thread's.
   #sharedPut(link: Link, id: string, row: Record<string, any> | undefined): void {
-    const was = u64(link.sharedRows!.get(id)?.thread);
+    const prev = link.sharedRows!.get(id);
+    const was = u64(prev?.thread) ?? u64(get(prev?.origin, "thread"));
     if (was !== null && link.sharedThreads.get(was) === id) link.sharedThreads.delete(was);
     if (row === undefined) {
       link.sharedRows!.delete(id);
@@ -3623,7 +3624,7 @@ export class StationsSync {
         link.sharedDelta.changed.add(id);
       }
     }
-    const thread = u64(row?.thread);
+    const thread = u64(row?.thread) ?? u64(get(row?.origin, "thread"));
     if (thread !== null) link.sharedThreads.set(thread, id);
   }
 
@@ -3659,7 +3660,7 @@ export class StationsSync {
     for (const thread of wantedThreads) {
       let id = link.sharedThreads.get(thread);
       if (id === undefined && hasSidecarOnly) {
-        const existing = data.chatOfThread(address, thread);
+        const existing = data.chatOfThread(address, thread) ?? data.chatOfOriginThread(address, thread);
         const found = str(get(existing, "id"));
         if (found !== null) id = found;
       }

@@ -966,7 +966,14 @@ export class Local {
   static #matchesRow(c: Change, station: string, row: J): boolean {
     if (c.station !== station) return false;
     const thread = typeof get(row, "thread") === "number" ? (row.thread as number) : null;
-    if (c.thread !== null) return thread === c.thread;
+    if (c.thread !== null) {
+      if (thread === c.thread) return true;
+      if (thread === null) {
+        const origin = get(row, "origin");
+        return typeof get(origin, "thread") === "number" && (get(origin, "thread") as number) === c.thread;
+      }
+      return false;
+    }
     return get(row, "session") === c.session || get(row, "id") === c.session;
   }
 
