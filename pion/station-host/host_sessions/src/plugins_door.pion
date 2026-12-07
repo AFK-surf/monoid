@@ -1,18 +1,66 @@
 import "base_codec"
 import "host_mesh"
+import "host_plugins"
+import "plugin_proto"
 import "plugin_registry" as reg
 
 // A workspace's installed plugins as its members reach them over the mesh (host_plugins): what is installed and its
 // state here (GET /plugins, every member), a registry a device made installed (POST /plugins/install) and this
 // station's quarantine of one lifted (POST /plugins/clear-quarantine), both for the workspace's owners and admins.
-// Each is handed to the syncing thread holding the workspace and answered there, never on this actor; refused (503)
-// where the box is full, the station stops or has no plugins' thread. What waits keeps the ask without its body.
+// An agent's pending asks to install (host_plugins `asks.pion`) are read by every member (GET /plugins/asks, GET
+// /plugins/asks/<id>/manifest, and GET /plugins/module?ask=<id>|sha256=<hex>&offset=<n> a piece at a time, which also
+// serves an installed module), installed with `{registry, ask, expectedEpoch}` in place of `blobs`, and rejected
+// (POST /plugins/asks/<id>/reject) by owners and admins. Each is handed to the syncing thread holding the workspace
+// and answered there, never on this actor; refused (503) where the box is full, the station stops or has no plugins'
+// thread. What waits keeps the ask without its body.
 
 let PLUGINS_BODY_MOST : Int = 8388608
 
+/// What a member asks of the workspace's pending asks, as the `Local` its syncing thread takes (None: no route of
+/// theirs), or the status and why it is refused. Every member reads; owners and admins install and reject.
+fn plugin_ask_local(ask : host_mesh::MemberAsk, path : String) -> Result[Option[host_plugins::Local], (Int, String)] {
+  let bits = path.split("/")
+  let of_ask = bits.length() == 5 && bits[1] == "plugins" && bits[2] == "asks" && host_plugins::is_ask_id(bits[3])
+  let bare = ask.bare()
+  let local = match (ask.method, path) {
+    ("GET", "/plugins/asks") => host_plugins::Local::Asks(bare)
+    ("GET", "/plugins/module") => {
+      let offset = match parse_strict_nonneg_i64(query_param(ask.path, "offset").unwrap_or("0")) {
+        Some(n) if n <= 67108864L => n.to_int()
+        _ => return Err((400, "offset is a number of bytes"))
+      }
+      match (query_param(ask.path, "ask"), query_param(ask.path, "sha256")) {
+        (Some(id), None) if host_plugins::is_ask_id(id) => host_plugins::Local::Module(true, id, offset, bare)
+        (None, Some(sha)) if plugin_proto::is_sha256_hex(sha) => host_plugins::Local::Module(false, sha, offset, bare)
+        _ => return Err((400, "expected ask=<a pending request's id> or sha256=<an installed module's>"))
+      }
+    }
+    ("GET", _) if of_ask && bits[4] == "manifest" => host_plugins::Local::AskManifest(bits[3], bare)
+    ("POST", _) if of_ask && bits[4] == "reject" => host_plugins::Local::Reject(bits[3], bare)
+    ("POST", "/plugins/install") => {
+      if ask.body.to_bytes().length() > PLUGINS_BODY_MOST { return Ok(None) }
+      let body = match base_codec::json_parse(ask.body) { Ok(Obj(f)) => base_codec::json_obj(f); _ => return Ok(None) }
+      match (prop(body, "ask"), prop(body, "registry"), prop(body, "expectedEpoch"), prop(body, "blobs")) {
+        (Null, _, _, _) => return Ok(None)
+        (Str(id), Str(text), Num(n, _), Null) if host_plugins::is_ask_id(id) && n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => {
+          if text.length() > reg::MAX_REGISTRY_BYTES { return Err((413, "the registry is larger than 2 MiB")) }
+          host_plugins::Local::InstallAsk(text, id, n.to_int64(), bare)
+        }
+        _ => return Err((400, "expected {registry, ask, expectedEpoch} for a pending request: its id, the registry's canonical text, the epoch read, and no blobs"))
+      }
+    }
+    _ => return Ok(None)
+  }
+  if ask.method == "POST" && !ask.viewer.manages() {
+    return Err((403, "only workspace owners and admins can change its plugins"))
+  }
+  Ok(Some(local))
+}
+
 fn Remoting::plugins_route(self : Remoting, ask : host_mesh::MemberAsk, path : String) -> SettingsRouted {
   let route = (ask.method, path)
-  if route != ("GET", "/plugins") && route != ("POST", "/plugins/install") && route != ("POST", "/plugins/clear-quarantine") {
+  let asked = plugin_ask_local(ask, path)
+  if asked is Ok(None) && route != ("GET", "/plugins") && route != ("POST", "/plugins/install") && route != ("POST", "/plugins/clear-quarantine") {
     return SettingsNot
   }
   let v = ask.viewer
@@ -21,25 +69,30 @@ fn Remoting::plugins_route(self : Remoting, ask : host_mesh::MemberAsk, path : S
   let plugins = match self.plugins { Some(p) => p; None => return SettingsAnswered(said(503, "plugins are not available on this station yet; try again shortly")) }
   if ask.body.to_bytes().length() > PLUGINS_BODY_MOST { return SettingsAnswered(said(413, "request too large")) }
   let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(f)) => base_codec::json_obj(f); _ => return SettingsAnswered(said(400, "invalid JSON")) }
-  let kept = if path == "/plugins" {
-    plugins.read(v.workspace, ask.bare())
-  } else if path == "/plugins/install" {
-    let expected = match prop(body, "expectedEpoch") {
-      Num(n, _) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => n.to_int64()
-      _ => return SettingsAnswered(said(400, "expected {registry, blobs, expectedEpoch}: expectedEpoch is the epoch read"))
-    }
-    let (text, blobs) = match (prop(body, "registry"), prop(body, "blobs")) {
-      (Str(t), Obj(b)) => (t, base_codec::json_stringify(base_codec::json_obj(b)))
-      (Str(t), Null) => (t, "{}")
-      _ => return SettingsAnswered(said(400, "expected {registry, blobs, expectedEpoch}: registry is its canonical text"))
-    }
-    if text.length() > reg::MAX_REGISTRY_BYTES { return SettingsAnswered(said(413, "the registry is larger than 2 MiB")) }
-    plugins.install(v.workspace, text, blobs, expected, ask.bare())
-  } else {
-    match (prop(body, "workspace"), prop(body, "id")) {
-      (Str(ws), Str(id)) if ws == v.workspace && id != "" => plugins.clear_quarantine(ws, id, ask.bare())
-      (Str(_), Str(_)) => return SettingsAnswered(said(403, "a quarantine is lifted only in your own workspace"))
-      _ => return SettingsAnswered(said(400, "expected {workspace, id}"))
+  let kept = match asked {
+    Err((status, why)) => return SettingsAnswered(said(status, why))
+    Ok(Some(local)) => plugins.ask_local(v.workspace, local)
+    Ok(None) =>
+    if path == "/plugins" {
+      plugins.read(v.workspace, ask.bare())
+    } else if path == "/plugins/install" {
+      let expected = match prop(body, "expectedEpoch") {
+        Num(n, _) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => n.to_int64()
+        _ => return SettingsAnswered(said(400, "expected {registry, blobs, expectedEpoch}: expectedEpoch is the epoch read"))
+      }
+      let (text, blobs) = match (prop(body, "registry"), prop(body, "blobs")) {
+        (Str(t), Obj(b)) => (t, base_codec::json_stringify(base_codec::json_obj(b)))
+        (Str(t), Null) => (t, "{}")
+        _ => return SettingsAnswered(said(400, "expected {registry, blobs, expectedEpoch}: registry is its canonical text"))
+      }
+      if text.length() > reg::MAX_REGISTRY_BYTES { return SettingsAnswered(said(413, "the registry is larger than 2 MiB")) }
+      plugins.install(v.workspace, text, blobs, expected, ask.bare())
+    } else {
+      match (prop(body, "workspace"), prop(body, "id")) {
+        (Str(ws), Str(id)) if ws == v.workspace && id != "" => plugins.clear_quarantine(ws, id, ask.bare())
+        (Str(_), Str(_)) => return SettingsAnswered(said(403, "a quarantine is lifted only in your own workspace"))
+        _ => return SettingsAnswered(said(400, "expected {workspace, id}"))
+      }
     }
   }
   if kept { SettingsLater } else { SettingsAnswered(said(503, "the station is busy with plugins; try again shortly")) }

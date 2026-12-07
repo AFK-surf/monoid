@@ -5,11 +5,16 @@
 // again (409). A module changed by a byte on B's disk is left out and the explain answers as without it (fail-open);
 // its traps quarantine it on B alone, and `POST /plugins/clear-quarantine` lifts that with no epoch spent. Safe mode's
 // signatures (403 with nothing kept, an owner's head signed again at the same epoch) are host_plugins' install_test.
+// Then an agent's asks (host_plugins `asks.pion`): a chat's `plugin_install` posts its card and stages the package, any
+// member reads the ask, its manifest and its module a piece at a time, an owner installs it by the ask alone (no
+// module sent again) and it reaches B; an ask is answered once (410 after), a member decides nothing (403), a reject
+// closes its card and removes what it staged, and B serves the installed module by its hash.
 // Under scripts/native.ts run (mesh runner), as plugins-hub-sync.test.ts.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { binOf, fresh, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
@@ -46,7 +51,8 @@ function explainBody() {
 
 test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs it; refusals, fail-open and quarantine", { skip, timeout: 120_000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const [a, b] = [stationDir({ language: "en" }), stationDir({ language: "en" })];
+  const profile = { id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] };
+  const [a, b] = [stationDir({ language: "en", profiles: [profile], connects: [] }), stationDir({ language: "en" })];
   const [pa, pb] = [{ id: a.id, name: "a", ips: [] as string[] }, { id: b.id, name: "b", ips: [] as string[] }];
   const hub = await hubPlane(WS, (id, hubUrl) => ({
     workspace: WS, workspace_name: "Team", name: id.slice(0, 4), relay_url: "", relay_urls: [], revocations: [],
@@ -75,7 +81,7 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
         const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
         const r = await adminRaw(c.conn, method, path, { "content-type": "application/json", ...(bytes ? { "content-length": String(bytes.length) } : {}) }, bytes);
         const text = r.body.toString("utf8");
-        return { status: r.status, text, json: JSON.parse(text || "null") };
+        return { status: r.status, text, json: r.headers["content-type"] === "application/octet-stream" ? null : JSON.parse(text || "null"), bytes: r.body, headers: r.headers };
       };
     };
     const ownerA = await member(a.id, ports[0]!, "owner", "u-owner");
@@ -138,6 +144,93 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.equal(after.json.plugins[0].state, "ready", after.text);
     assert.equal(after.json.registry, registryText(1));
     assert.ok((await ownerB("POST", "/scheduling/explain", explainBody())).text.includes(`"plugin:${ID}/vn-connect-affinity":80`));
+
+    // ---- an agent asks, a person answers ----
+    const made = await ownerA("POST", "/sessions", { runtime: "claude", profile: "p", title: "Build a plugin" });
+    assert.equal(made.status, 200, made.text);
+    const rows = <T>(sql: string, ...args: string[]) => {
+      const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+      try { return db.prepare(sql).all(...args).map((r) => ({ ...r })) as T[]; } finally { db.close(); }
+    };
+    const token = rows<{ token: string }>("SELECT token FROM sessions WHERE key = ?", made.json.key)[0]!.token;
+    const mcpPort = await given("A's agents' door", () => readJson(join(a.data, "run", "mcp.json"))?.port ?? readJson(join(a.data, "run", "ports.json"))?.mcp ?? null, detail);
+    const mcp = async (method: string, params: unknown) => {
+      const r = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+      return (await r.json()) as any;
+    };
+    const listed = await mcp("tools/list", {});
+    assert.ok(listed.result.tools.some((t: any) => t.name === "plugin_install"), JSON.stringify(listed).slice(0, 400));
+    const built = join(fresh("built"), "plugin.wasm");
+    writeFileSync(built, wasm);
+    const install_tool = async (args: object) => {
+      const r = await mcp("tools/call", { name: "plugin_install", arguments: args });
+      return { error: r.result?.isError === true, text: String(r.result?.content?.[0]?.text ?? JSON.stringify(r)) };
+    };
+    const staged = () => { try { return readdirSync(join(a.data, "workspaces", WS, "plugin-asks")); } catch { return []; } };
+    // a package that fails the station's checks: no card, nothing staged
+    const junk = await install_tool({ manifest, wasmBase64: Buffer.from("no module").toString("base64"), reason: "try" });
+    assert.ok(junk.error && junk.text.includes("refused"), junk.text);
+    assert.deepEqual(staged(), []);
+    const asked = await install_tool({ manifest, wasmPath: built, reason: "keep Vietnamese chats on Vietnamese stations" });
+    assert.ok(!asked.error, asked.text);
+    const ask = JSON.parse(asked.text).request as string;
+    assert.deepEqual(staged(), [ask]);
+    const card = rows<{ card: string }>("SELECT card FROM entries WHERE card LIKE '%' || ? || '%'", ask);
+    assert.equal(card.length, 1);
+    assert.ok(card[0]!.card.length < 1024 && JSON.parse(card[0]!.card).plugin.status === "pending", card[0]!.card);
+    // every member reads it: the row, the manifest, the module piece by piece; no permission is said
+    const asks = await plainA("GET", "/plugins/asks");
+    assert.equal(asks.status, 200, asks.text);
+    assert.deepEqual(asks.json.asks.map((x: any) => [x.id, x.kind, x.pluginId, x.manifestSha256, x.wasmSha256, x.wasmSize, x.expectedEpoch, x.status]), [[ask, "install", ID, sha(manifest), sha(wasm), wasm.length, 1, "pending"]], asks.text);
+    assert.ok(!asks.text.includes("permission") && !asks.text.includes("tier"), asks.text);
+    assert.equal((await plainA("GET", `/plugins/asks/${ask}/manifest`)).text, manifest);
+    const pull = async (who: typeof plainA, key: string) => {
+      const parts: Buffer[] = [];
+      for (let at = 0, total = 1; at < total; ) {
+        const r = await who("GET", `/plugins/module?${key}&offset=${at}`);
+        assert.equal(r.status, 200, r.text.slice(0, 200));
+        total = Number(r.headers["stillfail-total"]);
+        assert.ok(r.bytes.length === 262144 || at + r.bytes.length === total, `piece of ${r.bytes.length} at ${at} of ${total}`);
+        parts.push(r.bytes);
+        at += r.bytes.length;
+      }
+      return Buffer.concat(parts);
+    };
+    assert.equal(sha(await pull(plainA, `ask=${ask}`)), sha(wasm));
+    assert.equal((await plainA("GET", `/plugins/module?ask=${ask}&offset=5`)).status, 400);
+    // a member decides nothing; an owner installs it by the ask alone, once
+    const byAsk = { registry: registryText(2), ask, expectedEpoch: 1 };
+    assert.equal((await plainA("POST", "/plugins/install", byAsk)).status, 403);
+    assert.equal((await plainA("POST", `/plugins/asks/${ask}/reject`)).status, 403);
+    assert.equal((await ownerA("POST", "/plugins/install", { ...byAsk, expectedEpoch: 0 })).status, 409);
+    const approved = await ownerA("POST", "/plugins/install", byAsk);
+    assert.equal(approved.status, 200, approved.text);
+    assert.equal(approved.json.epoch, 2);
+    assert.deepEqual(staged(), []);
+    assert.deepEqual(rows("SELECT status, decided_by FROM plugin_asks WHERE id = ?", ask), [{ status: "approved", decided_by: "u-owner" }]);
+    assert.equal(rows<{ n: number }>("SELECT COUNT(*) AS n FROM closed_cards c JOIN plugin_asks p ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", ask)[0]!.n, 1);
+    assert.equal(JSON.parse(rows<{ card: string }>("SELECT card FROM entries WHERE card LIKE '%' || ? || '%'", ask)[0]!.card).plugin.status, "approved");
+    for (const again of [await ownerA("POST", "/plugins/install", byAsk), await ownerA("POST", `/plugins/asks/${ask}/reject`), await plainA("GET", `/plugins/asks/${ask}/manifest`)]) {
+      assert.equal(again.status, 410, again.text);
+      assert.equal(again.json.code, "plugin_ask_gone");
+    }
+    assert.deepEqual((await plainA("GET", "/plugins/asks")).json.asks, []);
+    await given("the ask's install on B", () => { try { return readFileSync(join(b.data, "workspaces", WS, "plugins", "registry.json"), "utf8") === registryText(2); } catch { return false; } }, detail, 40_000);
+    // B serves the installed module by its hash to any member; an unknown one is not served
+    const plainB = await member(b.id, ports[1]!, "member", "u-member");
+    assert.equal(sha(await pull(plainB, `sha256=${sha(wasm)}`)), sha(wasm));
+    const unknown = await plainB("GET", `/plugins/module?sha256=${"0".repeat(64)}&offset=0`);
+    assert.equal(unknown.status, 404, unknown.text);
+    assert.equal(unknown.json.code, "plugin_module_unavailable");
+    // a second ask rejected: its card closed, nothing left staged, answered once
+    const second = JSON.parse((await install_tool({ manifest, wasmBase64: wasm.toString("base64"), reason: "again" })).text).request as string;
+    assert.ok(existsSync(join(a.data, "workspaces", WS, "plugin-asks", second, "plugin.wasm")));
+    const rejected = await ownerA("POST", `/plugins/asks/${second}/reject`);
+    assert.equal(rejected.status, 200, rejected.text);
+    assert.deepEqual(staged(), []);
+    assert.deepEqual(rows("SELECT status FROM plugin_asks WHERE id = ?", second), [{ status: "rejected" }]);
+    assert.equal((await ownerA("POST", `/plugins/asks/${second}/reject`)).status, 410);
+    assert.equal((await ownerA("GET", "/plugins")).json.epoch, 2, "a reject spends no epoch");
   } finally {
     await sa.stop();
     await sb.stop();

@@ -72,3 +72,15 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   the traps `local-state.json` keeps now, never a secret's value or a KV key or value. It runs on the syncing thread,
   so a KV store is `lstat`ed and read only when small, within a budget for the answer; one that cannot be read is said
   for that plugin, never failing the whole answer.
+- An agent's ask to install (`asks.pion`, `plugin_asks` in the station's database) is no install: only a registry a
+  member's device made commits one, the ask naming the module it keeps here in place of `blobs`. What an ask stages
+  lives in `<data>/workspaces/<ws>/plugin-asks/<ask id>`, never under `plugins/` (`prune_blobs` removes every module no
+  registry names, and that directory has one writer): staged before its row is written, removed only after the row
+  left `pending`, and swept as the station starts, before anything can stage. A package is checked whole
+  (`build_approval_request`) before anything is staged or a card posted.
+- An ask leaves `pending` once, in one transaction with its card's close (the row changed counted as exactly one);
+  past `ASK_TTL_SECS` it is read as expired, never by a timer, and an archived chat's are withdrawn. A member is told
+  an ask's row and its bytes alone (hashed against the row each time they are served or installed), never a
+  permission, tier or grant worked out here: a device in safe mode works those out from the bytes it read.
+- `GET /plugins/module` serves a pending ask's module to its workspace's members, and an installed one by its hash
+  only while a plugin naming it is `Reckoning::usable`, each piece cut from bytes hashed whole for that answer.

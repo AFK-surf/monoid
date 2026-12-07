@@ -208,10 +208,10 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           if target == "" { return Some(failure(id, -32602, "station_tool requires name")) }
           // (a third-party server's tool, this station's or another's: reached as the station's own)
           match (owner.mcp, base_codec::json_get(call_args, "arguments")) {
-            (Some(m), Some(Obj(fs))) if !no_plugins && find_tool_decl(target).is_none() && host_plugins::is_tool_name(target) && m.plugins.is_some() =>
-            return m.plugin_call(w, grants, vault, token, workspace, owner.data, target, Some(base_codec::json_obj(fs)), id, done)
-            (Some(m), None) | (Some(m), Some(Null)) if !no_plugins && find_tool_decl(target).is_none() && host_plugins::is_tool_name(target) && m.plugins.is_some() =>
-            return m.plugin_call(w, grants, vault, token, workspace, owner.data, target, None, id, done)
+            (Some(m), Some(Obj(fs))) if !no_plugins && find_tool_decl(target).is_none() && is_plugin_tool(target) && m.plugins.is_some() =>
+            return m.plugin_call(w, grants, vault, token, session, workspace, owner.data, target, Some(base_codec::json_obj(fs)), id, done)
+            (Some(m), None) | (Some(m), Some(Null)) if !no_plugins && find_tool_decl(target).is_none() && is_plugin_tool(target) && m.plugins.is_some() =>
+            return m.plugin_call(w, grants, vault, token, session, workspace, owner.data, target, None, id, done)
             (Some(m), Some(Obj(fs))) if find_tool_decl(target).is_none() && target.contains("__") => {
               if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
@@ -238,8 +238,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         let decl = match find_tool_decl(call_name) {
           Some(d) => d
           None => match owner.mcp {
-            Some(m) if !no_plugins && host_plugins::is_tool_name(call_name) && m.plugins.is_some() =>
-            return m.plugin_call(w, grants, vault, token, workspace, owner.data, call_name, Some(call_args), id, done)
+            Some(m) if !no_plugins && is_plugin_tool(call_name) && m.plugins.is_some() =>
+            return m.plugin_call(w, grants, vault, token, session, workspace, owner.data, call_name, Some(call_args), id, done)
             Some(m) if call_name.contains("__") => {
               if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))

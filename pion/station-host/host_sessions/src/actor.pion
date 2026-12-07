@@ -65,6 +65,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.xshare = xshare
   remoting.plugins = plugins
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
+  match host_plugins::ensure_asks_schema(db) { Ok(_) => (); Err(e) => io_eprintln(w,"plugins: " + e) }
   remoting.sched_stands_all()
   remoting.events.status_sink = status_events
   remoting.events.status_procs = status_procs

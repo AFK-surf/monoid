@@ -21,7 +21,7 @@ pub let MAX_PENDING_BYTES : Int = 8388608
 pub let WORKERS : Int = 3
 /// Member writes and traps waiting a workspace.
 pub let MAX_LOCALS : Int = 64
-/// Members' reads (`GET /plugins`) waiting a workspace, apart from its writes: reads never crowd an install out.
+/// Members' reads (`GET /plugins`, the pending asks and a module's pieces) waiting a workspace, apart from its writes: reads never crowd an install out.
 pub let MAX_READS : Int = 16
 /// What a waiting `Local` is counted beside its text.
 let LOCAL_OVERHEAD : Int = 256
@@ -62,13 +62,32 @@ pub enum Local {
   Install(String, String, Int64, host_mesh::MemberAsk)
   /// `POST /plugins/clear-quarantine`: the plugin's id.
   Clear(String, host_mesh::MemberAsk)
+  /// `GET /plugins/asks`.
+  Asks(host_mesh::MemberAsk)
+  /// `GET /plugins/asks/<id>/manifest`: the ask's id.
+  AskManifest(String, host_mesh::MemberAsk)
+  /// `GET /plugins/module`: whether by a pending ask's id (else an installed module's SHA-256), that key, the offset.
+  Module(Bool, String, Int, host_mesh::MemberAsk)
+  /// `POST /plugins/install` for a pending ask: the registry's canonical text, the ask's id, the epoch read.
+  InstallAsk(String, String, Int64, host_mesh::MemberAsk)
+  /// `POST /plugins/asks/<id>/reject`: the ask's id.
+  Reject(String, host_mesh::MemberAsk)
+}
+
+/// Whether `l` only reads (bounded apart from the writes).
+fn is_read(l : Local) -> Bool {
+  match l {
+    Local::Read(_) | Local::Asks(_) | Local::AskManifest(_, _) | Local::Module(_, _, _, _) => true
+    _ => false
+  }
 }
 
 fn local_bytes(l : Local) -> Int {
   LOCAL_OVERHEAD + match l {
     Local::Install(text, blobs, _, _) => text.length() + blobs.length()
-    Local::Clear(id, _) => id.length()
-    Local::Read(_) => 0
+    Local::InstallAsk(text, id, _, _) => text.length() + id.length()
+    Local::Clear(id, _) | Local::AskManifest(id, _) | Local::Module(_, id, _, _) | Local::Reject(id, _) => id.length()
+    Local::Read(_) | Local::Asks(_) => 0
   }
 }
 
@@ -244,13 +263,13 @@ pub fn SyncBox::local(self : SyncBox, ws : String, l : Local) -> Bool {
   let waiting = locals_of(st, ws, false)
   let mut reads = 0
   for x in waiting {
-    if x is Local::Read(_) {
+    if is_read(x) {
       reads = reads + 1
     }
   }
-  let have = if l is Local::Read(_) { reads } else { waiting.length() - reads }
+  let have = if is_read(l) { reads } else { waiting.length() - reads }
   let room = waiting.length() > 0 || local_workspaces(st).length() < MAX_PENDING_WORKSPACES
-  let most = if l is Local::Read(_) { MAX_READS } else { MAX_LOCALS }
+  let most = if is_read(l) { MAX_READS } else { MAX_LOCALS }
   let kept = self.closed.load() == 0 && room && have < most && bytes_of(st) + local_bytes(l) <= MAX_PENDING_BYTES
   if kept {
     st.set("l:" + ws + "\n" + (1000000000 + self.seq.fetch_add(1) % 1000000000).to_string(), Item::Waiting(l))

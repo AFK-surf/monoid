@@ -20,7 +20,8 @@
 //
 // Members' requests (`GET /plugins`, `POST /plugins/install`, `POST /plugins/clear-quarantine`) and this station's
 // traps go into the box as `Local`s and are taken by the syncing thread holding the workspace (`install.pion`), so
-// the directory keeps its one writer; an install committed there is offered on to the workspace's stations.
+// the directory keeps its one writer; an install committed there is offered on to the workspace's stations. An
+// agent's asks to install wait apart from that directory (`asks.pion`).
 
 import "base_codec"
 import "host_mesh"
@@ -78,6 +79,8 @@ fn peer_ids(store : station_cloud::CloudStore, ws : String) -> Array[String] {
 }
 
 pub fn PluginsHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> PluginsHandle {
+  // (before any thread of this station can stage an ask)
+  sweep_asks(data, host_shim::wall_ms())
   let box = SyncBox::new()
   let h = PluginsHandle::{ tools: PluginTools::new(data, box), peers: host_mesh::PeerQueue::new(), box, latch: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new() }
   spawn(s, fn() -> Unit {
