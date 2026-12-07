@@ -261,8 +261,18 @@ fn ClientCore::personal_outside_err(self : ClientCore) -> protocol::CoreError {
   personal_err("personal_outside", i18n::tr(self.lang, "core-misc.personal.outside"))
 }
 
+/// Why this device has no device key to sign with (`personal-lock.ts` `noKeyText`): a web page keeps none (use an
+/// app); an app whose secure storage did not give its key back is told that and how to be approved again.
+fn ClientCore::personal_no_key_text(self : ClientCore) -> String {
+  if self.device_kind == "app" && self.device_app != "web" {
+    i18n::tr(self.lang, "core-misc.personal.keyLost")
+  } else {
+    i18n::tr(self.lang, "core-misc.personal.noKey")
+  }
+}
+
 fn ClientCore::personal_no_key_err(self : ClientCore) -> protocol::CoreError {
-  personal_err("personal_no_key", i18n::tr(self.lang, "core-misc.personal.noKey"))
+  personal_err("personal_no_key", self.personal_no_key_text())
 }
 
 /// The host's refusal to read or make the key in the person's words (`CoreError.refused(e, "personal_no_key")`).

@@ -397,11 +397,19 @@ struct VaultRecovering {
 fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let start = match self.vault.call_start { Some(s) => s; None => self.auth.capture() }
   let epoch = self.account_epoch
-  let entropy = match vault_core::from_words(words) {
-    Ok(e) => e
-    Err(e) => {
-      let at = e.index_of(": ")
-      k(Err(if at > 0 { vault_err(e.slice(0, at), e.slice(at + 2, e.length())) } else { vault_err("vault_words", e) }))
+  // (what was typed, read as a person writes it down; why it is no recovery code said in their language)
+  let entropy = match vault_core::read_words(words) {
+    vault_core::WordsRead::Entropy(e) => e
+    vault_core::WordsRead::Count(n) => {
+      k(Err(vault_err("vault_words", i18n::tr(self.lang, "core-misc.vault.words.count", [("n", n.to_string())]))))
+      return
+    }
+    vault_core::WordsRead::Stranger(w) => {
+      k(Err(vault_err("vault_words", i18n::tr(self.lang, "core-misc.vault.words.unknown", [("word", w)]))))
+      return
+    }
+    vault_core::WordsRead::Sum => {
+      k(Err(vault_err("vault_words", i18n::tr(self.lang, "core-misc.vault.words.sum"))))
       return
     }
   }
@@ -413,7 +421,7 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
       match p { Ok(x) => vault_core::zero_bytes(x.1); Err(_) => () }
       match q { Ok(x) => vault_core::zero_bytes(x.1); Err(_) => () }
       vault_core::zero_bytes(entropy)
-      k(Err(vault_err("vault_words", "the recovery words do not add up: one is wrong or out of place")))
+      k(Err(vault_err("vault_words", i18n::tr(self.lang, "core-misc.vault.words.sum"))))
       return
     }
   }

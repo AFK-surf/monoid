@@ -42,6 +42,13 @@ pub fn bitwarden_save_available(core : Core, ws : String) -> Bool {
 }
 
 ///|
+/// Whether the person's Bitwarden is unlocked here (the core's `passwords` `unlocked`): only then can anything be
+/// written to it; locked, what would save there says so and leads to where it is unlocked, as the save dialog does.
+pub fn bitwarden_unlocked(core : Core, ws : String) -> Bool {
+  flag((core.topic)("passwords", collections::ordered_map_from_array([("workspace", str(ws))])).get().value, "unlocked")
+}
+
+///|
 /// Modal dialog to save a built-in vault item or pending `secret_save` request directly into the
 /// user's unlocked personal Bitwarden vault via `password.saveFromVault`.
 pub fn bitwarden_save_dialog(

@@ -59,6 +59,10 @@ fn ClientCore::pill_link_shown_of(self : ClientCore, st : String) -> Option[base
           Some(c) => fs.push(("cause", base_codec::json_str(c)))
           None => ()
         }
+        match seen.old {
+          Some(o) => fs.push(("old", base_codec::json_str(o)))
+          None => ()
+        }
         base_codec::json_obj(fs)
       }
       None => return None

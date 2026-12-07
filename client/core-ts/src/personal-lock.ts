@@ -319,6 +319,13 @@ export type Standing = "none" | "member" | "outside" | "replaced";
 /// the databases' opening: each read waits its turn on the host's disk, and the vaults' pages and cards wait on these;
 /// core.start `own_lock_ms`). Each is taken by the first read of its key (this device's key's id, every person's alike,
 /// by each person's), and let go of by any write of it first.
+/// Why this device has no device key to sign with, in the person's words: a web page keeps none (`!host.appKeys`: use
+/// an app), an app whose secure storage did not give its key back (a keychain cleared, a backup restored on another
+/// machine) is told that and how to be approved again, never to use an app (it is one).
+export function noKeyText(host: { appKeys?: boolean }): string {
+  return t(host.appKeys === true ? "core-misc.personal.keyLost" : "core-misc.personal.noKey");
+}
+
 export class EarlyReads {
   readonly #reads = new Map<string, Effect.Effect<Uint8Array | null>>();
 
@@ -1955,7 +1962,7 @@ export class PersonalLock {
       }
       if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
       const signKey = this.#mySignKey();
-      if (signKey === null) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+      if (signKey === null) return yield* Effect.fail(new CoreError("personal_no_key", noKeyText(this.#env.host)));
       // (said meanwhile, as the person was asked, or as what lost its place was signed again)
       if (mine.said?.sign_key === signKey) {
         yield* this.#addBinds(sub, seed, within);
@@ -2139,7 +2146,7 @@ export class PersonalLock {
         }
         return { id: this.#myKey, seed: null };
       }
-      if (!host.appKeys || !host.secureSet) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+      if (!host.appKeys || !host.secureSet) return yield* Effect.fail(new CoreError("personal_no_key", noKeyText(host)));
       if (reason !== null && host.secureAsk) yield* Effect.mapError(host.secureAsk(reason), (e) => CoreError.refused(e, "personal_no_key"));
       const seed = new Uint8Array(32);
       host.randomBytes(seed);
@@ -2158,9 +2165,9 @@ export class PersonalLock {
   #unsealKey(storageKey: string, reason: string): Effect.Effect<Uint8Array, CoreError> {
     const { host } = this.#env;
     return Effect.gen(function* () {
-      if (!host.secureGet) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+      if (!host.secureGet) return yield* Effect.fail(new CoreError("personal_no_key", noKeyText(host)));
       const seed = yield* Effect.mapError(host.secureGet(storageKey, { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key"));
-      if (seed === null || seed.length !== 32) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+      if (seed === null || seed.length !== 32) return yield* Effect.fail(new CoreError("personal_no_key", noKeyText(host)));
       return seed;
     });
   }
@@ -2178,7 +2185,7 @@ export class PersonalLock {
       if (host.secureGetMany) {
         const values = yield* Effect.mapError(host.secureGetMany([storageKey, ...extraKeys], { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key"));
         const seed = values[0] ?? null;
-        if (seed === null || seed.length !== 32) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+        if (seed === null || seed.length !== 32) return yield* Effect.fail(new CoreError("personal_no_key", noKeyText(this.#env.host)));
         return { seed, extra: values.slice(1) };
       }
       const seed = yield* this.#unsealKey(storageKey, reason);
@@ -4145,7 +4152,7 @@ export class PersonalLock {
           }
           const slot = this.#prereg.get(sub);
           if (slot === undefined || slot.claimed === true) {
-            return yield* Effect.fail(new CoreError("tofu_no_slot", t("core-misc.personal.noKey"), 409));
+            return yield* Effect.fail(new CoreError("tofu_no_slot", noKeyText(this.#env.host), 409));
           }
           if (this.#rejectedTofu.get(sub)?.has(opts.genesis)) {
             return yield* Effect.fail(new CoreError("tofu_no_candidate", t("core-misc.personal.outside"), 409));
@@ -4190,7 +4197,7 @@ export class PersonalLock {
         const derivedKey = `ed25519:${hex(ed25519.getPublicKey(unsealed.seed))}`;
         if (derivedKey !== slot.key) {
           zeroExtra();
-          return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+          return yield* Effect.fail(new CoreError("personal_no_key", noKeyText(this.#env.host)));
         }
         // Mark claimed on disk WITH the exact user-confirmed genesis/head/lockCodeDigest/chain BEFORE pinning;
         // `#heard` & `refresh` merge `claimedChain` with station reads via `personRules` so a stale station can never
@@ -4766,7 +4773,7 @@ export class PersonalLock {
           const base = yield* this.#env.device();
           if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
           const signKey = this.#mySignKey();
-          if (signKey === null) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
+          if (signKey === null) return yield* Effect.fail(new CoreError("personal_no_key", noKeyText(this.#env.host)));
           const baseSig = this.#env.signBase !== undefined
             ? yield* this.#env.signBase(tofuGenesisBaseBytes({ sub, base, key, sign_key: signKey }))
             : null;

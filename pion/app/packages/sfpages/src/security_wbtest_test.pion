@@ -1016,6 +1016,15 @@ test "安全, at each width and with either hand: none of its person's devices a
       scrolled_to(t, w, label)
       t.click(.Button, label=label)
       t.run_for(ui::move_most_ms)
+      // (我的其它设备都不在了 never at one press: what it costs asked first, nothing done till 确认重置)
+      if call == "lock.restartOwn" {
+        if !(asked == []) { panic("lock.restartOwn asked before it was confirmed: " + at) }
+        if !(t.find(sf::t("android-misc.personal.restart.confirmTitle")) is Some(_) && t.find(sf::t("android-misc.personal.restart.confirmRetry")) is Some(_)) { panic("what it costs asked first: " + at) }
+        let dialog_faults = t.audit()
+        if !(dialog_faults.is_empty()) { panic("the restart's dialog: " + at + ": " + dialog_faults.join(" | ")) }
+        t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
+        t.run_for(ui::move_most_ms)
+      }
       if !(asked == [call]) { panic("assert_eq failed at security_wbtest.mbt:1050: " + at) }
       if drawn_whole(t, label) { panic("assertion failed at security_wbtest.mbt:1051: " + at) }
       let shown = collections::arr_map(collections::arr_filter(t.words(), fn(x) { x.5 > 0.5 }), fn(x) { x.0 }).join("")
@@ -1279,7 +1288,7 @@ fn own_off_tester(mode : String, w : Double, platform : Int, asked : Array[(Stri
 }
 
 ///|
-test "安全 with safe mode off, this device off its person's own lock and none of theirs to ask: 发送批准请求 and 我的其它设备都不在了 over the off card, at each width and with either hand (FB-99)" {
+test "安全 with safe mode off, this device off its person's own lock and none of theirs to ask: 发送批准请求 over the off card, 我的其它设备都不在了 only once that was asked, at each width and with either hand (FB-99)" {
   for pair in page_cases { let (w, platform) = pair;
     let asked : Array[(String, codec::Json)] = []
     let read : Array[String] = []
@@ -1290,7 +1299,8 @@ test "安全 with safe mode off, this device off its person's own lock and none 
     if !(drawn_whole(t, "此设备尚未获批")) { panic("assertion failed at security_wbtest.mbt:1377: " + at) }
     if !(lock_said_from(t, "在你的受信任设备上批准这台设备后")) { panic("assertion failed at security_wbtest.mbt:1378: " + at) }
     if !(t.find("发送批准请求") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1379: " + at) }
-    if !(t.find("我的其它设备都不在了") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1380: " + at) }
+    // (what nothing undoes is never the page's first sight: there once an approval was asked for)
+    if !(t.find("我的其它设备都不在了") is Option::None) { panic("assertion failed at security_wbtest.mbt:1380: " + at) }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1382: " + at + ": " + faults.join(" | ")) }
     scrolled_to(t, w, "发送批准请求")
@@ -1300,6 +1310,11 @@ test "安全 with safe mode off, this device off its person's own lock and none 
     if !(asked[0].1 == codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s"))]))) { panic("assert_eq failed at security_wbtest.mbt:1387: " + at) }
     scrolled_to(t, w, "我的其它设备都不在了")
     (match tap_words(t, "我的其它设备都不在了") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    // (never at one press: what it costs asked first, nothing done till 确认重置)
+    if !(collections::arr_map(asked, fn(a) { a.0 }) == ["adb.personalJoin"]) { panic("adb.personalRestart asked before it was confirmed: " + at) }
+    if !(t.find(sf::t("android-misc.personal.restart.confirmTitle")) is Some(_)) { panic("what it costs asked first: " + at) }
+    t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
     t.run_for(ui::move_most_ms)
     if !(collections::arr_map(asked, fn(a) { a.0 }) == ["adb.personalJoin", "adb.personalRestart"]) { panic("assert_eq failed at security_wbtest.mbt:1391: " + at) }
   }

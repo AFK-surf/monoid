@@ -204,7 +204,7 @@ fn ClientCore::tofu_ready(self : ClientCore, genesis : String, head : String, di
   }
   let slot = match self.tofu_slot() {
     Some(s) => s
-    None => return Err(tofu_err("tofu_no_slot", i18n::tr(self.lang, "core-misc.personal.noKey")))
+    None => return Err(tofu_err("tofu_no_slot", self.personal_no_key_text()))
   }
   if self.lock_writes.personal.read.rejected.contains(genesis) {
     return Err(tofu_err("tofu_no_candidate", outside))

@@ -392,3 +392,50 @@ test "分享给其他 workspace: each workspace a row, its box, its mark and its
     }
   }
 }
+
+///|
+/// The chat's `xshare` shared as well with a workspace the viewer is not in (named by its `to`, none of its `places`).
+fn xshare_elsewhere(v : Option[codec::Json]) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Object(m)) =>
+    match collections::ordered_map_get_mapkey(m, "xshare") {
+      Some(codec::Json::Object(x)) => {
+        let share = x.copy()
+        // (a list of its own: the fixture's is read again at every read of the chat)
+        let to = collections::arr_concat(settings::items(Some(codec::Json::Object(x)), "to"), [codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-theirs")), ("name", codec::Json::String("别人的 workspace"))]))])
+        share.set("to", codec::Json::Array(to))
+        let o = m.copy()
+        o.set("xshare", codec::Json::Object(share))
+        Some(codec::Json::Object(o))
+      }
+      _ => v
+    }
+    _ => v
+  }
+}
+
+///|
+test "分享给其他 workspace, shared as well with a workspace the viewer is not in: said, how many; 可发送消息 theirs too, so never off while it is" {
+  for screen in [(2, false), (0, true)] {
+    let about = "platform \{screen.0}, wide \{screen.1}"
+    let calls : Array[sfapptest::Made] = []
+    // (what the audit says of the panel without them: only what their note adds is this test's)
+    let before = collections::arr_filter(xshare_up([], platform=screen.0, wide=screen.1).audit(), fn(f) { f.contains("sfpages/xshare") })
+    let t = xshare_up(calls, platform=screen.0, wide=screen.1, over=xshare_elsewhere)
+    let all = collections::arr_map(t.words(), fn(w) { w.0 })
+    let note = collections::array_slice_clamp(all, all.length() - 14, all.length()).join("|")
+    // (its lines joined with the spaces a line's end took: read without them)
+    if !(collections::arr_map(t.words(), fn(w) { w.0 }).join("").replace(" ", "").contains("1个你不在的workspace")) { panic("the workspaces not the viewer's said: " + about + ": " + note) }
+    if !(t.find("别人的 workspace") is Option::None) { panic("none of them a row to tick: " + about) }
+    t.tap_text("开源")
+    t.frame()
+    // (none of the viewer's ticked: still shared with theirs, the switch theirs to turn)
+    if !(t.get(.Switch, label="可发送消息").disabled == false) { panic("可发送消息 not off while it is shared with a workspace not the viewer's: " + about) }
+    let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("sfpages/xshare") && !before.contains(f) && !f.contains("controls/mark_node") })
+    if !(faults.is_empty()) { panic(about + ": " + faults.join(" | ")) }
+  }
+  // (with none such, nothing said of them)
+  let calls : Array[sfapptest::Made] = []
+  let plain = xshare_up(calls)
+  if !(!collections::arr_map(plain.words(), fn(w) { w.0 }).join("").replace(" ", "").contains("你不在的workspace")) { panic("nothing said where it is shared with none of them") }
+}

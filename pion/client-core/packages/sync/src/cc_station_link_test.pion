@@ -104,7 +104,7 @@ test "link: coming back, refused for a lock with its words, then up: the chat, t
   let held = lt_chat(core, 5)
   let words = "此设备尚未在 workspace 的安全模式中获批：设备未获批"
   lt_must(held.contains("\"offline\":true") && held.contains("\"offlineNote\":\"安全模式未放行「Tokyo」：" + words + "\""), "the lock's words over the composer: " + held)
-  lt_must(held.contains("\"connection\":{\"tone\":\"trouble\",\"text\":\"无法连接「Tokyo」\",\"detail\":\"" + words + "\"}"), "its link down, why: " + held)
+  lt_must(held.contains("\"connection\":{\"tone\":\"trouble\",\"text\":\"安全模式未放行此设备访问「Tokyo」\",\"detail\":\"" + words + "\"}"), "its link held by the lock, said as that and why: " + held)
   let held_list = lt_chats(core, 6)
   lt_must(held_list.contains("\"offline\":\"安全模式未放行 Tokyo\""), "its rows: " + held_list)
   lt_must(held_list.contains("\"trouble\":{\"text\":\"安全模式未放行 Tokyo\",\"state\":\"offline\""), "the list's trouble: " + held_list)
