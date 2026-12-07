@@ -312,6 +312,9 @@ pub struct JobManager {
   /// How this machine's jobs are fenced in memory-capped cgroup scopes (job_fence.pion, what the host's probe found);
   /// none: they run unfenced.
   pub mut fence : Option[JobFence]
+  /// Optional lazy resolver called once on the first local job spawn when `fence_resolved` is false.
+  pub mut resolve_fence : Option[() -> Option[JobFence]]
+  pub mut fence_resolved : Bool
   /// What each queued task asked of the machine (`job_asks`), kept from its `node.newJob` until it ends: a task's
   /// asks are not in the store, so one queued over a restart of the station runs as it would have asked nothing.
   pub asks : Map[String, JobResourceLimits]
@@ -358,6 +361,8 @@ pub fn JobManager::new(
     on_job_changed: fn(_j : JobRecord) -> Unit {},
     env_for: fn(_s : String, env : Array[String]) -> Array[String] { env },
     fence: None,
+    resolve_fence: None,
+    fence_resolved: false,
     asks: Map::new(),
     jobs: Map::new(),
     job_ids: [],
@@ -478,6 +483,17 @@ pub fn lasting_job_args(command : String, exit_path : String, log_path : String)
   ["-c", "exec >>\"$3\" 2>&1; " + JOB_WRAPPER, JOB_COMMAND_NAME, command, exit_path, log_path]
 }
 
+pub fn JobManager::ensure_fence(self : JobManager) -> Option[JobFence] {
+  if !self.fence_resolved {
+    self.fence_resolved = true
+    match self.resolve_fence {
+      Some(f) => self.fence = f()
+      None => ()
+    }
+  }
+  self.fence
+}
+
 pub fn JobManager::prepare_job_files(self : JobManager, job : JobRecord) -> String {
   let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, job.log_path))
   if !(self.fs.exists)(job.log_path) {
@@ -507,7 +523,7 @@ fn JobManager::spawn_job_record(
   let args = if pipe_stdio {
     ["-c", job.command]
   } else {
-    lasting_job_args_under(self.fence, job.command, exit_p, job.log_path)
+    lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path)
   }
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",

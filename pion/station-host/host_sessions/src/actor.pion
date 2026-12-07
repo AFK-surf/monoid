@@ -59,9 +59,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
   let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L,hooks:Some(engine.hooks)}
   let notices = InboxNotices::new()
-  let jobs = open_jobs(w,data,port,db,schedule,notices,fence=probed_job_fence(w,stop))
+  let fence_probe = JobFenceProbeTask::new()
+  let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
   let comma_bridge = host_connects::CommaBridge::new()
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
+  remoting.fence_pending = !jobs.fence_resolved
   remoting.xshare = xshare
   remoting.plugins = plugins
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
@@ -114,6 +116,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
     }
     let _ = ready.send(true)
+    if remoting.fence_pending {
+      spawn(outer, fn() -> Unit {
+        let _ = fence_probe.resolve(w, stop)
+        if box.send(Request::JobFenceReady) { wake() }
+      })
+    }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
@@ -666,6 +674,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
               Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
               Some(ConnectsFenced) => start_connects()
+              Some(JobFenceReady) => remoting.set_job_fence(fence_probe.resolve(w, stop))
               Some(ConnectsResumeOne(id)) => { let _ = connects_reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
               Some(LocalEventsOpen(query, last_id, out, ch)) => {
                 let token = remoting.events.open_local(query, last_id, out)

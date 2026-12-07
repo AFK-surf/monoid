@@ -598,6 +598,26 @@ fn resolve_job_spawn_command(
   }
 }
 
+fn Remoting::set_job_fence(self : Remoting, fence : Option[station_jobs::JobFence]) -> Unit {
+  self.jobs.fence = fence
+  self.jobs.fence_resolved = true
+  self.fence_pending = false
+  let queued = self.pending_job_spawns
+  self.pending_job_spawns = []
+  for q in queued {
+    self.spawn_job(q.id, q.restarted, q.extra, q.reply)
+  }
+}
+
+fn Remoting::cancel_pending_job_spawns(self : Remoting) -> Unit {
+  self.fence_pending = false
+  let queued = self.pending_job_spawns
+  self.pending_job_spawns = []
+  for q in queued {
+    (q.reply)(Err(rpc_err("station stopping")))
+  }
+}
+
 // `node.spawn(id, restarted, extra)`: the job's command under its shell, which appends to its log and writes
 // its exit file; its process group's id. On this machine (not a sandbox's), fenced in a memory-capped cgroup scope
 // where the station can (job_fence_probe.pion), as jobs.ts `spawn` does.
@@ -607,9 +627,14 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
     Ok(p) => p
     Err(e) => { reply(Err(rpc_err(e))); return }
   }
-  let exit = self.jobs.prepare_job_files(j)
   let sb = sandbox_place.unwrap_or(base_codec::json_null())
   let use_colab = colab_name(self.colab_boxes(field(sb,"workspace")),field(sb,"sandbox")).is_some()
+  let is_remote_sandbox = sandbox_place.is_some() || use_colab
+  if !is_remote_sandbox && self.fence_pending && !self.jobs.fence_resolved {
+    self.pending_job_spawns.push(PendingJobSpawn::{ id: id, restarted: restarted, extra: extra, reply: reply })
+    return
+  }
+  let exit = self.jobs.prepare_job_files(j)
   let command = if use_colab {
     colab_command(self.data,self.assets,sb,j.command,j.cwd,if self.door > 0 { [self.door] } else { [] },exit+".lost")
   } else {
@@ -623,7 +648,8 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   match extra { Obj(items) => { for kv in items { let (k,v) = kv; match v { Str(s) => env.push(k+"="+s); _ => () } } }; _ => () }
   self.next_proc += 1L
   let event = PROC_BASE+self.next_proc
-  let fence = job_fence_of(self.jobs.fence,self.jobs.asks,id,sandbox_place.is_some() || use_colab)
+  let base_fence = if is_remote_sandbox { None } else { self.jobs.ensure_fence() }
+  let fence = job_fence_of(base_fence,self.jobs.asks,id,is_remote_sandbox)
   let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
   match station_sys::proc_spawn(event,opts) {
     Err(e) => reply(Err(rpc_err("spawn job failed: "+e)))

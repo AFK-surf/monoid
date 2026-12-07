@@ -179,3 +179,88 @@ test "parity(linux-cgroup): fenced jobs keep their leader process group and stop
     jf_clean(dir)
   }
 }
+
+test "job_fence_probe: JobFenceProbeTask is lazy, single-flight, and caches result" {
+  let calls = AtomicInt::new(0)
+  let limits = station_jobs::JobMemoryLimits::{ max: 1073741824L, high: None }
+  let want = station_jobs::JobFence::{ argv: ["/usr/bin/systemd-run"], limits: limits, total: Some(2147483648L), cpu_most: 200 }
+  let task = JobFenceProbeTask::new()
+  let probe = fn() -> Option[station_jobs::JobFence] {
+    let _ = calls.fetch_add(1)
+    Some(want)
+  }
+  jl_must(calls.load() == 0, "constructing JobFenceProbeTask must not probe eagerly")
+  let r1 = task.resolve_with(probe)
+  let r2 = task.resolve_with(probe)
+  jl_must(calls.load() == 1, "repeat resolves must invoke probe once, got " + calls.load().to_string())
+  match (r1, r2) {
+    (Some(f1), Some(f2)) => {
+      jl_must(f1.limits.max == 1073741824L && f2.limits.max == 1073741824L, "all callers receive the probed fence")
+    }
+    _ => panic("expected Some(JobFence) from resolves")
+  }
+  // Single-flight waiter path: if a peer thread already set `started=true` and later closes `ready` after populating
+  // `fence`, a concurrent waiter reads the published fence without invoking `probe` a second time.
+  let calls2 = AtomicInt::new(0)
+  let task2 = JobFenceProbeTask::new()
+  task2.state.with_lock(fn(xs : Array[JobFenceProbeState]) -> Unit {
+    xs[0] = encode_job_fence_state(Some(want), true, false)
+  })
+  task2.ready.close()
+  match task2.resolve_with(fn() -> Option[station_jobs::JobFence] { let _ = calls2.fetch_add(1); None }) {
+    Some(f) => jl_must(f.limits.max == 1073741824L && calls2.load() == 0, "waiter receives published fence with 0 extra probes")
+    None => panic("expected published fence on single-flight waiter path")
+  }
+}
+
+test "job_fence_probe: drain_rig_requests delivers Request::JobFenceReady to on_fence" {
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match opened {
+    Ok(b) => b
+    Err(e) => panic("mailbox: " + e)
+  }
+  jl_must(box.try_send(Request::JobFenceReady), "enqueue JobFenceReady")
+  let mut fired = 0
+  drain_rig_requests(
+    box,
+    fn(_a : String, _t : String, _d : host_http::Pending) -> Unit {},
+    fn(_id : Int64, _r : Result[String, String]) -> Unit {},
+    on_fence=fn() -> Unit { fired += 1 },
+  )
+  jl_must(fired == 1, "on_fence fired once on JobFenceReady, got " + fired.to_string())
+  box.stop()
+}
+
+test "job_fence_probe: JobManager::relaunch does not invoke resolve_fence when no dead job needs relaunch" {
+  let dir = jl_temp_dir("jf-lazy-relaunch")
+  let calls = AtomicInt::new(0)
+  let limits = station_jobs::JobMemoryLimits::{ max: 536870912L, high: None }
+  let want = station_jobs::JobFence::{ argv: ["/usr/bin/systemd-run"], limits: limits, total: None, cpu_most: 0 }
+  let jm = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:1/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  jm.resolve_fence = Some(fn() -> Option[station_jobs::JobFence] {
+    let _ = calls.fetch_add(1)
+    Some(want)
+  })
+  let report = jm.relaunch(host_shim::now_ms())
+  jl_must(report.relaunched.length() == 0, "no relaunched jobs in fresh dir")
+  jl_must(calls.load() == 0 && !jm.fence_resolved, "relaunch with no dead jobs must not invoke resolve_fence")
+  let first = jm.ensure_fence()
+  let second = jm.ensure_fence()
+  jl_must(calls.load() == 1 && jm.fence_resolved, "ensure_fence probes once and caches")
+  match (first, second) {
+    (Some(a), Some(b)) => jl_must(a.limits.max == 536870912L && b.limits.max == 536870912L, "cached fence returned")
+    _ => panic("expected Some(JobFence) from ensure_fence")
+  }
+  let _ = station_sys::unlink(dir + "/jobs/bin/stillfail-job")
+  for sub in ["jobs/bin", "jobs/logs", "jobs/exit", "jobs/state", "jobs"] {
+    let _ = station_sys::rmdir(dir + "/" + sub)
+  }
+  let _ = station_sys::rmdir(dir)
+}
