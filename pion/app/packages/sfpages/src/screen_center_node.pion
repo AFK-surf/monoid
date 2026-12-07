@@ -16,10 +16,10 @@ import "view"
 // 按键's, an entry of their own by the keyboard (pengxiao, 2026-11-12: 「常用键就不应该放控制中心，应该是个单独入口」).
 
 ///|
-/// What 控制中心 holds in `v`: 快捷操作, tiles each there only where it applies (全屏, 粘贴, 发送文件, 静音, 麦克风, 触控板, 手势说明, 在新窗口打开),
-/// a toggle lit while on; 画面, a row each for 画质, 帧率 and (where the station changes them) 缩放 and 分辨率, its choice at
-/// its end, pressed its choices beside it; then 连接 (a step further in: the view's figures), who else is on it, 结束其他查看
-/// and 断开. `from` what opened it; `done` closes it.
+/// What 控制中心 holds in `v`: 快捷操作, tiles each there only where it applies (全屏, 粘贴, 发送文件, 静音, 麦克风, 触控板, 手势说明,
+/// 在新窗口打开), a toggle lit while on; 画面, a row each for 画质, 帧率 and (where the station changes them) 缩放 and 分辨率, its
+/// choice at its end, pressed its choices beside it; then 连接 (a step further in: the view's figures), who else is on
+/// it, 结束其他查看 and 断开. `from` what opened it; `done` closes it.
 fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, close : () -> Unit, done : () -> Unit, on_window? : Option[() -> Unit]) -> Unit {
   let on_window = match on_window { Some(x) => x, None => Option::None }
 
@@ -470,16 +470,11 @@ fn quick_tile_node(row : view::View, label : () -> String, icon : () -> String, 
 }
 
 ///|
-/// What 按键 holds in `v`: 组合键 (the screen's system's) as tiles, then F1–F12 and the keys the keys row has not; it
-/// stays open as each is pressed (F5, Page Down… are pressed again and again). `combos_only`: 组合键 alone, its title
-/// the panel's (with keyboard and mouse: the keyboard has the rest).
-fn keys_node(v : view::View, s : ScreenSess, u : ScreenUi, combos_only : Bool) -> Unit {
-  sf::panel_group_node(v, fn() { if combos_only { "" } else { sf::t("web-pages.screen.combos") } }, fn(g) {
+/// What 组合键 holds in `v` (with keyboard and mouse): the system's combos as tiles; it stays open as each is pressed.
+fn keys_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
+  sf::panel_group_node(v, fn() { "" }, fn(g) {
     g.pick(fn() { screen_os(s.src, s.station) }, fn(b, os) { combo_tiles_node(b, s, u, combos_for(os)) }, loc="src/sfpages/screen_center_node.pion@stillfail")
   }, loc="src/sfpages/screen_center_node.pion@stillfail")
-  if !combos_only {
-    sf::panel_group_node(v, fn() { sf::t("web-pages.screen.commonKeys") }, fn(g) { key_tiles_node(g, s, u) }, loc="src/sfpages/screen_center_node.pion@stillfail")
-  }
   v.box(fn(f) { sf::style_node(f, fn() { keys_foot() }, loc="src/sfpages/screen_center_node.pion@stillfail") }, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
 }
 
@@ -490,26 +485,10 @@ fn combo_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi, combos : 
   tiles_node(parent, combos.length(), 3, tile_gap(), fn(row, i) {
     let k = combos[i]
     center_tile_node(row, tile_box, k.name, fn() {
-      stroke(fn(j) { s.input(s.src, j) }, k.key, k.code, k.mods | u.held.take())
+      stroke(fn(j) { s.input(s.src, j) }, k.key, k.code, k.mods | u.held.consume_once())
     }, fn(t) {
       sf::icon_node(t, k.icon, round_icon, .By(fn() { ui::tree_theme().color(.Fg) }), loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
       sf::words_node(t, fn() { k.name }, fn() { tile_words }, loc="src/sfpages/screen_center_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
-    })
-  })
-}
-
-///|
-/// The keys of `screen_panel_keys` as small tiles in `parent`, six to a row, a tap sending the key down and up with the
-/// modifiers the keys row holds.
-fn key_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
-  let keys = screen_panel_keys
-  tiles_node(parent, keys.length(), 6, key_tile_gap(), fn(row, i) {
-    let (label, key) = keys[i]
-    center_tile_node(row, key_tile_box(), label, fn() {
-      let mods = u.held.take()
-      stroke(fn(j) { s.input(s.src, j) }, key, key, mods)
-    }, fn(t) {
-      sf::words_node(t, fn() { label }, fn() { key_tile_words }, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
     })
   })
 }

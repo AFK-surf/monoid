@@ -166,7 +166,8 @@ pub fn open_screen_fixture(mode : String) -> Unit {
       u.pad.x = 0.66
       u.pad.placed = true
       if m == "screen-trackpad-command" {
-        u.held.mods = mod_meta
+        u.held.clear()
+        u.held.press(mod_meta)
       }
     }
     "screen-full" => u.full.set(true)

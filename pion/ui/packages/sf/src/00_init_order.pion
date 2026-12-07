@@ -1654,6 +1654,18 @@ let key_pill_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L4_75, we
 // origin: key_cap_node.mbt:294:1:41:41
 let key_pill_on_words : ui::TextStyle = key_pill_words.then(ui::text_style(color=.Bg))
 
+// origin: key_cap_node.pion
+let key_pill_locked_words : ui::TextStyle = key_pill_words.then(ui::text_style(color=.OnPrimary))
+
+// origin: key_cap_node.pion
+let key_lock_w : Double = 10.0
+
+// origin: key_cap_node.pion
+let key_lock_h : Double = 2.0
+
+// origin: key_cap_node.pion
+let key_lock_up : Double = 3.0
+
 // origin: key_cap_node.mbt:298:1:32:32
 let tool_round_mark : Double = 20.0
 

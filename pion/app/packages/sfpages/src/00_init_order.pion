@@ -7807,7 +7807,7 @@ let diag_said_ms : Double = 1500.0
 let keys_panel_w : Double = 380.0
 
 // origin: screen_panel.mbt:649:1:51:51
-let screen_panel_keys : Array[(String, String)] = [("F1", "F1"), ("F2", "F2"), ("F3", "F3"), ("F4", "F4"), ("F5", "F5"), ("F6", "F6"), ("F7", "F7"), ("F8", "F8"), ("F9", "F9"), ("F10", "F10"), ("F11", "F11"), ("F12", "F12"), ("Del", "Delete"), ("Home", "Home"), ("End", "End"), ("PgUp", "PageUp"), ("PgDn", "PageDown")]
+let screen_panel_keys : Array[(String, String)] = [("F1", "F1"), ("F2", "F2"), ("F3", "F3"), ("F4", "F4"), ("F5", "F5"), ("F6", "F6"), ("F7", "F7"), ("F8", "F8"), ("F9", "F9"), ("F10", "F10"), ("F11", "F11"), ("F12", "F12"), ("Del", "Delete"), ("Home", "Home"), ("End", "End"), ("PgUp", "PageUp"), ("PgDn", "PageDown"), ("Ins", "Insert")]
 
 // origin: screen_passkey.mbt:155:1:32:32
 let passkey_look_ms : Double = 250.0
@@ -7887,6 +7887,12 @@ let gesture_note_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted
 
 ///|
 /// How long an arrow of the keys row is held before it goes on by itself (a keyboard's delay), then how often.
+let screen_arrow_press_after : Double = 90.0
+
+// origin: screen_bars_node.pion
+let keys_row_h : Double = 44.0
+
+// origin: screen_bars_node.pion
 let screen_arrow_repeat_after : Double = 380.0
 
 ///|
@@ -7894,6 +7900,15 @@ let screen_arrow_repeat_every : Double = 55.0
 
 // origin: screen_stage.mbt:25:1:37:37
 let screen_double_tap_ms : Double = 340.0
+
+// origin: screen_stage.pion
+let screen_direct_double_tap_slop : Double = 28.0
+
+// origin: screen_stage.pion
+let screen_edge_pan_zone : Double = 44.0
+
+// origin: screen_stage.pion
+let screen_edge_pan_speed : Double = 0.36
 
 // origin: screen_stage.mbt:29:1:35:35
 let screen_keep_margin : Double = 40.0
@@ -8010,6 +8025,15 @@ let screen_title_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, w
 let screen_line_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4, color=.Muted, wrap=false, w=.Cut)
 
 // origin: screen_styles.mbt:142:1:34:34
+let screen_full_tools_fade_after : Double = 3500.0
+
+// origin: screen_bars_node.pion
+let screen_full_tools_fade_ms : Double = 300.0
+
+// origin: screen_bars_node.pion
+let screen_full_tools_faded : Double = 0.7
+
+// origin: screen_bars_node.pion
 fn full_tools_box() -> ui::Style {
   css_kept(758, "p=S1 gap=S1 align=ACenter radius=Xl4")
 }
@@ -8047,30 +8071,42 @@ let rail_say_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, col
 
 // origin: screen_styles.mbt:193:1:31:31
 fn screen_foot() -> ui::Style {
-  css_kept(764, "row w=Full h=S14 px=S2 gap=S1_5 align=ACenter")
+  css_kept(764, "row w=Full px=S2 pt=S1 pb=S2 gap=S2 align=ACenter justify=JBetween")
 }
 
 // origin: screen_styles.mbt:198:1:39:39
-fn screen_foot_actions() -> ui::Style {
-  css_kept(765, "row w=Full px=S2 py=S1 gap=S1 align=ACenter")
+fn screen_foot_middle() -> ui::Style {
+  css_kept(765, "row w=Full px=S2 pt=S1 pb=S2 align=ACenter justify=JCenter")
 }
 
 // origin: screen_styles.mbt:203:1:35:35
-fn foot_action_box() -> ui::Style {
-  style_kept(766, fn() { ui::style(w=sf::grow).then(ui::css("min_h=S14 gap=S0_5 radius=Xl align=ACenter justify=JCenter pressed{bg=Hover} selected{bg=A(Fg,O10)}")) })
+fn foot_capsule() -> ui::Style {
+  css_kept(766, "row p=S1 gap=S1 radius=Full align=ACenter")
 }
 
 // origin: screen_styles.mbt:209:1:41:41
-let foot_action_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4, color=.Fg, wrap=false, w=.Cut)
+fn foot_capsule_wide() -> ui::Style {
+  css_kept(1583, "row w=Full p=S1 radius=Full align=ACenter")
+}
+
+// origin: screen_bars_node.pion
+fn foot_mouse_round() -> ui::Style {
+  style_kept(1584, fn() { ui::style(w=.Fixed(52.0)).then(ui::css("h=S11 radius=Full align=ACenter justify=JCenter")) })
+}
 
 // origin: screen_styles.mbt:213:1:32:32
 fn keys_row_box() -> ui::Style {
-  css_kept(767, "row gap=S1 align=ACenter")
+  css_kept(767, "row h=S11 gap=S1 align=ACenter")
 }
 
 // origin: screen_styles.mbt:218:1:36:36
+fn keys_capsule_line() -> ui::Style {
+  css_kept(1594, "row w=Full justify=JCenter")
+}
+
+// origin: screen_bars_node.pion
 fn keys_capsule_box() -> ui::Style {
-  css_kept(768, "p=S1 radius=Full")
+  css_kept(768, "px=S1 radius=Full")
 }
 
 ///|
@@ -8578,7 +8614,7 @@ let tile_lit_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Bg, wr
 
 // origin: screen_styles.mbt:776:1:28:28
 fn tile_gap() -> ui::Style {
-  style_kept(840, fn() { ui::style(w=sf::grow).then(ui::css("h=S16")) })
+  style_kept(840, fn() { ui::style(w=sf::grow).then(ui::css("h=S16 px=S1")) })
 }
 
 // origin: screen_styles.mbt:781:1:32:32
@@ -8592,6 +8628,75 @@ fn key_tile_gap() -> ui::Style {
 }
 
 // origin: screen_styles.mbt:791:1:38:38
+let keys_tray_groups : Array[String] = ["web-pages.screen.combos.edit", "web-pages.screen.combos.window", "web-pages.screen.combos.system", "web-pages.screen.commonKeys"]
+
+// origin: screen_keys_tray_node.pion
+let keys_tray_h : Double = 100.0
+
+// origin: screen_keys_tray_node.pion
+let keys_tray_icon : Double = 16.0
+
+// origin: screen_keys_tray_node.pion
+fn keys_tray_box() -> ui::Style {
+  style_kept(1585, fn() { ui::style(w=ui::Len::Full, max_w=.Fixed(720.0), h=.Fixed(keys_tray_h), pt=.S1, pb=.S2, radius=.Xl3) })
+}
+
+// origin: screen_keys_tray_node.pion
+fn keys_tray_head_box() -> ui::Style {
+  css_kept(1586, "row w=Full h=S11 pl=S2_5 pr=S1 gap=S0_5 align=ACenter")
+}
+
+// origin: screen_keys_tray_node.pion
+fn keys_tray_tabs() -> ui::Style {
+  css_kept(1587, "row h=S11 gap=S1 align=ACenter")
+}
+
+// origin: screen_keys_tray_node.pion
+fn keys_tray_reach() -> ui::Style {
+  css_kept(1588, "row h=S11 min_w=S11 align=ACenter justify=JCenter")
+}
+
+// origin: screen_keys_tray_node.pion
+fn keys_tray_tab() -> ui::Style {
+  css_kept(1589, "row h=S8 min_w=S11 px=S2_5 radius=Full align=ACenter justify=JCenter")
+}
+
+// origin: screen_keys_tray_node.pion
+let keys_tray_tab_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, weight=ui::Weight::Medium, wrap=false)
+
+// origin: screen_keys_tray_node.pion
+let keys_tray_tab_on_words : ui::TextStyle = keys_tray_tab_words.then(ui::text_style(color=.Bg))
+
+// origin: screen_keys_tray_node.pion
+fn keys_tray_close() -> ui::Style {
+  css_kept(1590, "w=S8 h=S8 radius=Full bg=Tint align=ACenter justify=JCenter")
+}
+
+// origin: screen_keys_tray_node.pion
+fn keys_tray_keys() -> ui::Style {
+  css_kept(1591, "row h=S11 px=S2 gap=S1_5 align=ACenter")
+}
+
+// origin: screen_keys_tray_node.pion
+fn keys_tray_combo() -> ui::Style {
+  css_kept(1592, "row h=S11 px=S2_5 gap=S1_5 radius=Xl2 bg=Tint align=ACenter justify=JCenter")
+}
+
+// origin: screen_keys_tray_node.pion
+fn keys_tray_key() -> ui::Style {
+  css_kept(1593, "row h=S11 min_w=S11 px=S2_5 radius=Xl2 bg=Tint align=ACenter justify=JCenter")
+}
+
+// origin: screen_keys_tray_node.pion
+let keys_tray_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
+
+// origin: screen_keys_tray_node.pion
+let keys_tray_keys_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false)
+
+// origin: screen_keys_tray_node.pion
+let keys_tray_key_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, weight=.Semibold, wrap=false)
+
+// origin: screen_styles.mbt
 let key_tile_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, weight=.Semibold, wrap=false)
 
 // origin: screen_styles.mbt:795:1:34:34
