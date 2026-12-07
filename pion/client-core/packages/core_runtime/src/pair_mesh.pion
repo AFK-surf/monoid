@@ -83,19 +83,21 @@ fn keep_pair_mesh(sess : RuntimeSession) -> Unit {
     return
   }
   let gen = sess.session_gen
-  sm.identity_k(fn(ex : effect::Exit[sync::StationIdentity]) -> Unit {
-    if sess.stopped || sess.session_gen != gen {
-      return
-    }
-    match ex {
-      effect::Exit::Succeeded(id) => publish_mesh_device_id(sess, id.device_id)
-      _ => ()
-    }
-    if !sess.core.may_approve_devices() {
-      return
-    }
-    retune_station_mesh(sess)
-    sm.warm()
+  // (asked from the host's turn too, outside any task: wait on `identity_k` in a task of its own)
+  let _ = sess.core.rt.fork_quiet_named("pair-mesh identity", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sm.identity_k(fn(ex : effect::Exit[sync::StationIdentity]) -> Unit {
+      if !sess.stopped && sess.session_gen == gen {
+        match ex {
+          effect::Exit::Succeeded(id) => publish_mesh_device_id(sess, id.device_id)
+          _ => ()
+        }
+        if sess.core.may_approve_devices() {
+          retune_station_mesh(sess)
+          sm.warm()
+        }
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
   })
 }
 

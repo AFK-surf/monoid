@@ -204,7 +204,36 @@ test "history opening, jump, failures and tool payloads use transcript entries" 
   }
   history.handle(press(101), 24) |> ignore
   let grid = scene_roundtrip(Surface::Timeline(history), 80, 24)
-  require(grid.contains("errors") && !grid.contains("Inspecting the release manifest"), "error filter leaked successful steps")
+  require(grid.contains("仅错误") && !grid.contains("Inspecting the release manifest"), "error filter leaked successful steps")
+
+  // Embedded RemoteTerminal chrome uses panel ground while full-screen uses page background.
+  let term = terminal_scene()
+  let rect = cellbuf::Rect::new(0, 0, 50, 12)
+  let buf_full = cellbuf::ScreenBuf::new(50, 12)
+  Surface::Terminal(term).render(buf_full, rect, light=false, embedded=false)
+  let buf_side = cellbuf::ScreenBuf::new(50, 12)
+  Surface::Terminal(term).render(buf_side, rect, light=false, embedded=true)
+  require(buf_full.cell(49, 0).2.bg == dark_theme.background && buf_side.cell(49, 0).2.bg == dark_theme.panel,
+    "embedded terminal chrome should use panel ground while full-screen uses background")
+
+  // Stacked narrow-screen CoreForm QR keeps page background immediately past its quiet zone (n + 8 cols).
+  let form = CoreForm::new("Pair")
+  form.note = "Scan QR"
+  form.qr = ["10101", "01010", "10101", "01010", "10101"]
+  let qr_buf = cellbuf::ScreenBuf::new(40, 24)
+  qr_buf.fill(cellbuf::Rect::new(0, 0, 40, 24), surface_style(cellbuf::Style::plain(), false))
+  form.render(qr_buf, cellbuf::Rect::new(0, 0, 40, 24), light=false)
+  let qr_y = 2 + max(4, 21 - (form.qr.length() + 9) / 2)
+  require(qr_buf.cell(0, qr_y).2.bg == 0xffffff && qr_buf.cell(form.qr.length() + 8, qr_y).2.bg == dark_theme.background,
+    "QR quiet zone must not smear white across the rest of the row")
+
+  // Embedded ListDetail fills the full inner width on short selected labels.
+  let sub = Inspector::new("example/station-a", "agent", 1L, InspectorTab::Subchats)
+  sub.list.replace([DetailRow::{ id: "s1", label: "Short", note: "", lines: [], open: None }])
+  let sub_buf = cellbuf::ScreenBuf::new(28, 12)
+  Surface::Side(sub).render(sub_buf, cellbuf::Rect::new(0, 0, 28, 12), light=false, embedded=true)
+  require(sub_buf.cell(27, 2).2.bg == dark_theme.selection_bg,
+    "embedded ListDetail selected short label must fill the rightmost cell")
 }
 
 test "Drive actions stay on the chosen station and respect editor versions" {
