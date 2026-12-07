@@ -125,6 +125,19 @@ pub fn chat_row_side(w : Double) -> Double {
 }
 
 ///|
+/// Right-side bleed available to wide tables in a chat pane `w` wide: matches `row_side(w)` except when the outline
+/// rail (`chat_rail_node`) occupies the right margin (`asks_outline && rail_fits(w)`), reserving `rail_press_w +
+/// scroll_bar_room` so wide tables and their copy button never collide with the rail.
+fn chat_table_bleed_end(src : sfbase::Source, w : Double) -> Double {
+  let side = row_side(w)
+  if (src.asks_outline)() && rail_fits(w) {
+    sf::dmax(0.0, side - (rail_press_w + ui::scroll_bar_room))
+  } else {
+    side
+  }
+}
+
+///|
 /// (its pictures out in that room, 29 before the words, about as far from the card's edge as the chat's title: the
 /// user, 2026-10-28, 头像都贴边了)
 // moved to 00_init_order.pion: dense_row_side

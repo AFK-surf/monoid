@@ -138,3 +138,83 @@ test "a table's cell with no link, its words told anew with one: tapped on its l
   tt.run_for(ui::move_most_ms)
   if !((before, led) == ([], ["https://still.fail"])) { panic("assert_eq failed at table_node_widths_wbtest.mbt:145") }
 }
+
+///|
+test "table_node with asymmetric bleed_end reserves trailing clearance for an overlay rail while keeping left flush" {
+  let (text, tree) = tw_table(
+    ["列一", "列二", "列三", "列四", "列五", "列六", "列七", "列八"],
+    [[
+      "较长单元格内容A1", "较长单元格内容B1", "较长单元格内容C1", "较长单元格内容D1",
+      "较长单元格内容E1", "较长单元格内容F1", "较长单元格内容G1", "较长单元格内容H1",
+    ]],
+  )
+  let pane_w = 1020.0
+  let side = 130.0
+  let rail_reserve = 54.0
+  let be = side - rail_reserve
+  let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=pane_w, h=400.0, platform=0, loc="table_node_widths_wbtest_test.pion@ui")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.fills_across(.Is(true)).padding(.Is((side, 0.0, side, 0.0))) |> ignore
+      table_node(col, fn() { text }, bleed=side, bleed_end=be, tree=fn() { Some(tree) }, copy=true, loc="table_node_widths_wbtest_test.pion@ui")
+    }) |> ignore
+  })
+  tt.draw()
+  let tr = collections::opt_unwrap(ui::view_tree())
+  let mut outer_found = false
+  let mut outer_x = -1.0
+  let mut outer_w = -1.0
+  for d in tr.drawn() {
+    if d.clips && d.w > 760.0 && d.x <= 1.0 {
+      outer_found = true
+      outer_x = d.x
+      outer_w = d.w
+      break
+    }
+  }
+  if !outer_found {
+    panic("expected clipping horizontal scroll outer box for wide table")
+  }
+  if (outer_x - 0.0).abs() > 0.5 {
+    panic("expected outer left edge flush with pane (0.0), got \{outer_x}")
+  }
+  if (outer_w - (pane_w - rail_reserve)).abs() > 0.5 {
+    panic("expected outer right edge to stop at pane_w - rail_reserve (\{pane_w - rail_reserve}), got \{outer_w}")
+  }
+  let mut first_x = -1.0
+  for d in tr.drawn() {
+    if d.words == "列一" {
+      first_x = d.x
+      break
+    }
+  }
+  if first_x < side - 0.5 || first_x > side + 20.0 {
+    panic("expected first column aligned with message column start (\{side}), got \{first_x}")
+  }
+
+  // When bleed_end < table_key_room (e.g. tightest rail pane w=916, side=78, be=24), outer still clears the rail band
+  let pane_tight = 916.0
+  let side_tight = 78.0
+  let be_tight = side_tight - rail_reserve
+  let tt2 = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=pane_tight, h=400.0, platform=0, loc="table_node_widths_wbtest_test.pion@ui")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.fills_across(.Is(true)).padding(.Is((side_tight, 0.0, side_tight, 0.0))) |> ignore
+      table_node(col, fn() { text }, bleed=side_tight, bleed_end=be_tight, tree=fn() { Some(tree) }, copy=true, loc="table_node_widths_wbtest_test.pion@ui")
+    }) |> ignore
+  })
+  tt2.draw()
+  let tr2 = collections::opt_unwrap(ui::view_tree())
+  let mut tight_w = -1.0
+  for d in tr2.drawn() {
+    if d.clips && d.w > 760.0 && d.x <= 1.0 {
+      tight_w = d.w
+      break
+    }
+  }
+  if (tight_w - (pane_tight - rail_reserve)).abs() > 0.5 {
+    panic("expected tight outer width \{pane_tight - rail_reserve}, got \{tight_w}")
+  }
+}
