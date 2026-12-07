@@ -51,7 +51,7 @@ fn ScreenCapture::desktop_control(self : ScreenCapture, driving : Bool) -> Unit 
   }
 }
 
-fn desktop_screen_capture(pipe : DesktopFrames, title : String) -> ScreenCapture {
+pub fn desktop_screen_capture(pipe : DesktopFrames, title : String) -> ScreenCapture {
   ScreenCapture::{
     next:fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] { pipe.video(first,force) },
     input:fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] { pipe.input(mac,linux,portal) },
