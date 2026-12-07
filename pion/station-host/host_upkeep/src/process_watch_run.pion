@@ -975,6 +975,8 @@ pub fn parse_linux_proc_starttime(stat : String) -> Option[String] {
 }
 
 fn proc_start_id(w : World, token : host_runtime::CancelToken, pid : Int) -> Option[String] {
+  // (Windows has no ps: no start identity, so no SIGKILL after the grace, as before)
+  if station_sys::os_name() == "win32" { return None }
   if station_sys::os_name() == "linux" {
     match fs_read(w, "/proc/" + pid.to_string() + "/stat") {
       Ok(text) => return parse_linux_proc_starttime(text)
