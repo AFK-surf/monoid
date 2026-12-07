@@ -119,6 +119,8 @@ export class FreshWatch {
   #coldDone = false;
   #links = new Map<string, LinkSnapshot>();
   #active: ActiveLook | null = null;
+  // Web/native hosts can emit `client.wake` just before `client.focus(shown=true)`.
+  #pendingWake: { awayMs: number; network: boolean; monoMs: number; wallMs: number } | null = null;
   // Stations that were presumed offline when a look began still get tracked independently so
   // Cloud stale-offline lag is quantified without stalling app.fresh.
   #offTracks = new Map<string, TrackedStation>();
@@ -131,30 +133,54 @@ export class FreshWatch {
     return this.#active !== null;
   }
 
+  isVerifying(): boolean {
+    return this.#active?.verifying === true;
+  }
+
+  /** True when every in-scope, non-presumed-off station is currently online and caught up (decoupled from look/verifying state). */
+  areActiveStationsFresh(): boolean {
+    let any = false;
+    for (const snap of this.#links.values()) {
+      if (!snap.inScope || snap.presumedOff) continue;
+      any = true;
+      if (linkFreshness(snap.state, snap.catching) !== "fresh") return false;
+    }
+    return any;
+  }
+
   isStationFresh(station: string): boolean {
     const snap = this.#links.get(station);
     if (!snap) return false;
-    if (linkFreshness(snap.state, snap.catching) !== "fresh") return false;
-    if (this.#active?.verifying) {
-      const tr = this.#active.stations.get(station);
-      if (tr && !tr.verified) return false;
-    }
-    return true;
+    return linkFreshness(snap.state, snap.catching) === "fresh";
   }
 
   onShown(shown: boolean, monoMs: number, wallMs: number): void {
     const was = this.#shown;
     this.#shown = shown;
     if (shown && !was) {
+      const pending = this.#pendingWake;
+      this.#pendingWake = null;
+      if (pending && monoMs - pending.monoMs <= 2_000) {
+        this.#coldDone = true;
+        const trigger: FreshTrigger = pending.network ? "network" : "foreground";
+        this.#startLook(trigger, pending.monoMs, pending.wallMs, pending.awayMs > 0 ? pending.awayMs : undefined);
+        return;
+      }
       this.#maybeStartCold(monoMs, wallMs);
     } else if (!shown && was) {
+      this.#pendingWake = null;
       if (this.#active) this.#finishLook("left", monoMs, wallMs, false);
       this.#finishOffTracks("left", monoMs, wallMs, false);
     }
   }
 
   onWake(awayMs: number, network: boolean, retry: boolean, monoMs: number, wallMs: number): void {
-    if (!this.#shown) return;
+    if (!this.#shown) {
+      if (!retry && (network || awayMs >= FRESH_AWAY_MS)) {
+        this.#pendingWake = { awayMs, network, monoMs, wallMs };
+      }
+      return;
+    }
     if (this.#active) {
       // Unhidden sleep (lid close / OS freeze) followed by a wake with away >= 3s: backfill the
       // prior look as left at pre-sleep time (marked frozen) before opening the new wake look.
@@ -180,7 +206,9 @@ export class FreshWatch {
 
   onWorkspaceFocus(monoMs: number, wallMs: number): void {
     if (!this.#shown) return;
-    if (this.#active) return;
+    if (this.#active) {
+      this.#finishLook("left", monoMs, wallMs, false);
+    }
     if (!this.#coldDone) {
       this.#maybeStartCold(monoMs, wallMs);
       return;
@@ -230,6 +258,32 @@ export class FreshWatch {
         added.wasNonFresh = true;
         look.stations.set(station, added);
         look.verifying = false;
+      }
+      return;
+    }
+
+    // Station left active scope or was determined presumed-offline mid-look: stop stalling app.fresh.
+    if (!snap.inScope) {
+      look.stations.delete(station);
+      if (tr.wasNonFresh && !tr.emitted) this.#emitStation(tr, "gone", monoMs, wallMs, false);
+      if (look.stations.size === 0) {
+        this.#active = null;
+        this.#sink.cancelDeadline();
+      } else {
+        this.#checkLookProgress(monoMs, wallMs);
+      }
+      return;
+    }
+    if (snap.presumedOff) {
+      look.stations.delete(station);
+      look.stationsOff++;
+      tr.presumedOff = true;
+      if (!this.#offTracks.has(station)) this.#offTracks.set(station, tr);
+      if (look.stations.size === 0) {
+        this.#active = null;
+        this.#sink.cancelDeadline();
+      } else {
+        this.#checkLookProgress(monoMs, wallMs);
       }
       return;
     }

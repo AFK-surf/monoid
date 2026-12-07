@@ -935,6 +935,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let headers : Array[(String, String)] = [("accept", "text/event-stream")]
   let opening = match self.woke.reports {
     Some(r) if r.enabled => {
+      r.fresh.on_try(self.station)
       let t = r.begin_station_trace(self.station, self.stream_no() > 0)
       headers.push(t.header())
       Some((r, t))
@@ -1075,6 +1076,15 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       self.heard_at = rt.now()
       self.back_heard(self.heard_at)
+      match self.woke.reports {
+        Some(r) if r.fresh.is_verifying() => {
+          r.fresh.on_heard(self.station, self.heard_at, r.trace_now())
+          for ev in r.fresh.take_emitted() {
+            r.record(ev.name, ev.attrs)
+          }
+        }
+        _ => ()
+      }
       self.heard_wall_at = self.wall(rt)
       let contact = self.on_contact
       contact()

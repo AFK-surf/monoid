@@ -368,6 +368,7 @@ export type Told = {
   freshTry?(address: string): void;
   freshBackoff?(address: string, waitMs: number, seldom: boolean): void;
   freshHeard?(address: string): void;
+  freshOpening?(address: string): void;
   freshOpened?(address: string, resumed: boolean, via: string | null): void;
 };
 
@@ -1040,6 +1041,7 @@ export class Links {
             // Live events are not in the event log. Even a resumed stream gives a new snapshot of running sessions.
             self.#told.ratesOpened(address, replyHeader(opened.success, LIVE_RATES) === "1");
             self.#setDiag(link, { misses: 0, slowBackoff: false, retryAt: null, retryWaitMs: null, downAt: null, cloudDown: core.status.cloudDown() }, false);
+            self.#told.freshOpening?.(address);
             self.setLink(address, { state: "online" });
             // Told what came after the last event heard (RESUMED): nothing is read again. Otherwise (the first stream,
             // one that could not be resumed, a station from before) what the station holds is read now, in the trace of
@@ -1051,7 +1053,6 @@ export class Links {
             const head = resumed ? (replyHeader(opened.success, HEAD) ?? null) : null;
             span.set("stillfail.resumed", resumed);
             link.back?.opened(resumed, opened.success.via, opened.success.relay);
-            self.#told.freshOpened?.(address, resumed, opened.success.via ?? null);
             if (link.cursor.restored) span.set("stillfail.restored", true);
             span.end();
             link.stream = ++streamsOpened;
@@ -1060,6 +1061,7 @@ export class Links {
             if (snapshotted) self.#told.afresh(address, span.context);
             // Told what changed while it was away, or handed over from a stream still heard (nothing was away).
             else self.#told.goesOn(address, { away: !handing, restored: link.cursor.restored });
+            self.#told.freshOpened?.(address, resumed, opened.success.via ?? null);
             link.cursor.restored = false;
             handing = false;
             // Its way's pings say how the link is while the stream is quiet: every way missing DEAD_PINGS in a row shows
@@ -1289,8 +1291,8 @@ export class Links {
         const pinged = change ? Effect.flatMap(change(link.addr, true), () => change(link.addr, false)) : Effect.never;
         const back = costly > 1 ? Effect.never : Effect.raceFirst(Deferred.await(self.#backOf(address)), Effect.asVoid(pinged));
         const waitFrom = core.host.nowMs();
+        const waitFromMono = core.host.monotonicMs();
         self.#setDiag(link, { misses, slowBackoff: offline, retryAt: waitFrom + wait, retryWaitMs: wait, downAt: link.down, cloudDown: core.status.cloudDown() }, true);
-        self.#told.freshBackoff?.(address, wait, offline);
         record(core.host, "link wait", () => `${stationTag(address)} ${Math.round(wait / 1000)}s (${offline ? (misses >= LONG_MISSES ? "tried seldom: LONG_MISSES" : "tried seldom: the cloud says offline") : answered ? "answered" : held > backoff(misses) ? "brief streams" : "backoff"}) misses=${misses} why=${said(previous?.why ?? "")}`);
         const woken = yield* Effect.raceFirst(
           Effect.sleep(wait).pipe(Effect.as(null)),
@@ -1299,6 +1301,7 @@ export class Links {
             back.pipe(Effect.as("back" as const)),
           ),
         );
+        self.#told.freshBackoff?.(address, Math.max(0, core.host.monotonicMs() - waitFromMono), offline);
         const byWake = woken !== null && woken !== "back";
         if (byWake) self.#noteWake(link, woken.wake);
         record(core.host, "link woke", () => `${stationTag(address)} by ${woken === null ? "its time" : byWake ? "a wake (UI back, network, retry)" : "the cloud or its pings (back)"} after ${Math.round((core.host.nowMs() - waitFrom) / 1000)}s`);

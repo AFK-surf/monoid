@@ -59,11 +59,19 @@ pub struct FreshEmitted {
   pub attrs : Array[(String, base_codec::Json)]
 }
 
+struct FreshPendingWake {
+  away_ms : Int64
+  network : Bool
+  mono_ms : Int64
+  wall_ms : Int64
+}
+
 pub struct FreshWatch {
   mut shown : Bool
   mut cold_done : Bool
   links : Map[String, FreshLinkSnap]
   mut active : Option[FreshActiveLook]
+  mut pending_wake : Option[FreshPendingWake]
   off_tracks : Map[String, FreshTracked]
   mut deadline : Option[effect::Fiber[Unit]]
   out : Array[FreshEmitted]
@@ -75,6 +83,7 @@ pub fn FreshWatch::new() -> FreshWatch {
     cold_done: false,
     links: Map::new(),
     active: None,
+    pending_wake: None,
     off_tracks: Map::new(),
     deadline: None,
     out: [],
@@ -397,8 +406,19 @@ pub fn FreshWatch::on_shown(self : FreshWatch, shown : Bool, mono_ms : Int64, wa
   let was = self.shown
   self.shown = shown
   if shown && !was {
+    match self.pending_wake {
+      Some(pw) if mono_ms - pw.mono_ms <= 2000L => {
+        self.pending_wake = None
+        self.cold_done = true
+        let trigger = if pw.network { "network" } else { "foreground" }
+        let away_opt = if pw.away_ms > 0L { Some(pw.away_ms) } else { None }
+        return self.start_look(trigger, pw.mono_ms, pw.wall_ms, away_opt)
+      }
+      _ => self.pending_wake = None
+    }
     return self.maybe_start_cold(mono_ms, wall_ms)
   } else if !shown && was {
+    self.pending_wake = None
     if self.active.is_some() { self.finish_look("left", mono_ms, wall_ms, false) }
     self.finish_off_tracks("left", mono_ms, wall_ms, false)
   }
@@ -407,6 +427,9 @@ pub fn FreshWatch::on_shown(self : FreshWatch, shown : Bool, mono_ms : Int64, wa
 
 pub fn FreshWatch::on_wake(self : FreshWatch, away_ms : Int64, network : Bool, retry : Bool, mono_ms : Int64, wall_ms : Int64) -> Bool {
   if !self.shown {
+    if !retry && (network || away_ms >= FRESH_AWAY_MS) {
+      self.pending_wake = Some(FreshPendingWake::{ away_ms, network, mono_ms, wall_ms })
+    }
     return false
   }
   match self.active {
@@ -486,6 +509,39 @@ pub fn FreshWatch::on_link(self : FreshWatch, station : String, snap : FreshLink
           return false
         }
         Some(tr) => {
+          if !snap.in_scope {
+            look.stations.remove(station)
+            if tr.was_non_fresh && !tr.emitted {
+              self.emit_station(tr, "gone", mono_ms, wall_ms, false)
+            }
+            if look.stations.length() == 0 {
+              self.active = None
+              self.cancel_deadline()
+            } else {
+              self.check_look_progress(mono_ms, wall_ms)
+            }
+            return false
+          }
+          if snap.presumed_off {
+            look.stations.remove(station)
+            look.stations_off += 1
+            if self.off_tracks.get(station).is_none() {
+              self.off_tracks.set(station, FreshTracked::{
+                station: tr.station, trigger: tr.trigger, t0_mono: tr.t0_mono, t0_wall: tr.t0_wall,
+                presumed_off: true, was_non_fresh: tr.was_non_fresh, verified: tr.verified,
+                online_ms: tr.online_ms, tallied_ms: tr.tallied_ms, fresh_ms: tr.fresh_ms,
+                tries: tr.tries, backoff_ms: tr.backoff_ms, seldom: tr.seldom,
+                resumed: tr.resumed, behind: tr.behind, via: tr.via, cause: tr.cause, emitted: tr.emitted,
+              })
+            }
+            if look.stations.length() == 0 {
+              self.active = None
+              self.cancel_deadline()
+            } else {
+              self.check_look_progress(mono_ms, wall_ms)
+            }
+            return false
+          }
           let was_online = tr.online_ms.is_some()
           if next_fresh != "fresh" {
             if look.verifying { look.verifying = false }
@@ -571,6 +627,37 @@ pub fn FreshWatch::take_emitted(self : FreshWatch) -> Array[FreshEmitted] {
 
 pub fn FreshWatch::is_active(self : FreshWatch) -> Bool {
   self.active.is_some()
+}
+
+pub fn FreshWatch::is_verifying(self : FreshWatch) -> Bool {
+  match self.active { Some(l) => l.verifying; None => false }
+}
+
+pub fn FreshWatch::are_active_stations_fresh(self : FreshWatch) -> Bool {
+  let mut any = false
+  for st in self.links.keys() {
+    match self.links.get(st) {
+      Some(s) if s.in_scope && !s.presumed_off => {
+        any = true
+        if fresh_link_state(s.state, s.catching) != "fresh" { return false }
+      }
+      _ => ()
+    }
+  }
+  any
+}
+
+pub fn FreshWatch::on_workspace_focus(self : FreshWatch, mono_ms : Int64, wall_ms : Int64) -> Bool {
+  if !self.shown { return false }
+  if self.active.is_some() { self.finish_look("left", mono_ms, wall_ms, false) }
+  if !self.cold_done { return self.maybe_start_cold(mono_ms, wall_ms) }
+  if self.any_scope_non_fresh() { return self.start_look("workspace", mono_ms, wall_ms, None) }
+  false
+}
+
+pub fn ClientCore::fresh_focus(self : ClientCore) -> Unit {
+  let armed = self.client_reports.fresh.on_workspace_focus(self.rt.now(), self.fresh_wall_now())
+  self.fresh_flush_emitted(armed)
 }
 
 fn ClientCore::fresh_wall_now(self : ClientCore) -> Int64 {

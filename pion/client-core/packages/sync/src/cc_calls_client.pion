@@ -180,7 +180,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
     // page's, what it shows come after it was let in, a chat opened: `execute.ts` `clientMetric`)
     let attrs_now = with_attrs([("stillfail.duration_ms", rounded)])
     if kind == "chat_open" {
-      attrs_now.push(("stillfail.fresh_at_open", base_codec::json_bool(!self.client_reports.fresh.is_active())))
+      attrs_now.push(("stillfail.fresh_at_open", base_codec::json_bool(self.client_reports.fresh.are_active_stations_fresh())))
     }
     attrs_now.push(("stillfail.since_core_ms", base_codec::json_int64(self.rt.now() - self.client_reports.started_at)))
     let name = if kind == "first_page" { "app.first_page" } else if kind == "first_page_ready" { "app.first_page_ready" } else { "ui.chat_open" }

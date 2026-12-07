@@ -359,6 +359,8 @@ export class StationsSync {
   #fresh!: FreshWatch;
   #freshDeadline: Fiber.Fiber<void, never> | null = null;
   readonly #freshMeta = new Map<string, { resumed?: boolean; via?: FreshVia }>();
+  // Bridges `setLink("online")` and `afresh`/`goesOn` so `FreshWatch` never finishes on the transient `online && catching==null` window.
+  readonly #freshOpening = new Set<string>();
 
   #freshViaOf(via: string | null | undefined): FreshVia | undefined {
     if (!via) return undefined;
@@ -370,9 +372,15 @@ export class StationsSync {
     const link = this.#links.get(address);
     if (!link) return;
     const state = typeof link.state.state === "string" ? link.state.state : "connecting";
+    if (state !== "online") {
+      this.#freshMeta.delete(address);
+      this.#freshOpening.delete(address);
+    }
     const cause = typeof link.state.cause === "string" ? link.state.cause : undefined;
     const presumedOff = cause === "lock" || link.state.old !== undefined || cause === "station";
-    const catching = link.catching === null ? "none" : link.catching.tallied ? "behind" : "checking";
+    const catching = link.catching !== null
+      ? (link.catching.tallied ? "behind" : "checking")
+      : (state === "online" && this.#freshOpening.has(address) ? "checking" : "none");
     const behind = link.catching?.tallied ? link.catching.behind.size : 0;
     const meta = this.#freshMeta.get(address);
     const snap: LinkSnapshot = {
@@ -443,11 +451,13 @@ export class StationsSync {
   }
 
   onWake(wake: Wake): void {
+    // Ignore targeted background wakes (e.g. iOS push fetch for one station) so they do not clobber a global look.
+    if (wake.target !== null) return;
     this.#fresh.onWake(wake.away, wake.network, wake.retry, this.#core.host.monotonicMs(), this.#core.host.nowMs());
   }
 
-  isFreshWatching(): boolean {
-    return this.#fresh.isActive();
+  areActiveStationsFresh(): boolean {
+    return this.#fresh.areActiveStationsFresh();
   }
 
   /// Those waiting for a station's link to change (`#linkChange`).
@@ -515,8 +525,14 @@ export class StationsSync {
       inViewFirst: () => this.#inViewFirst(),
       freshTry: (address) => this.#fresh.onTry(address),
       freshBackoff: (address, waitMs, seldom) => this.#fresh.onBackoff(address, waitMs, seldom),
-      freshHeard: (address) => this.#fresh.onHeard(address, core.host.monotonicMs(), core.host.nowMs()),
+      freshHeard: (address) => {
+        if (this.#fresh.isVerifying()) this.#fresh.onHeard(address, core.host.monotonicMs(), core.host.nowMs());
+      },
+      freshOpening: (address) => {
+        this.#freshOpening.add(address);
+      },
       freshOpened: (address, resumed, via) => {
+        this.#freshOpening.delete(address);
         this.#freshMeta.set(address, { resumed, via: this.#freshViaOf(via) });
         this.#pushFreshLink(address);
       },
@@ -736,6 +752,7 @@ export class StationsSync {
     if (key === this.#linkedFor) return;
     this.#linkedFor = key;
     this.reconcile();
+    for (const link of this.#links.values()) this.#pushFreshLink(link.address);
     this.#fresh.onWorkspaceFocus(this.#core.host.monotonicMs(), this.#core.host.nowMs());
   }
 

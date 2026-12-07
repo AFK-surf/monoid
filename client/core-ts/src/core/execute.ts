@@ -170,7 +170,7 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
           const name = call.metricKind === "first_page" ? "app.first_page" : call.metricKind === "first_page_ready" ? "app.first_page_ready" : "ui.chat_open";
           const span = inner.tracer.always(name, Kind.Internal);
           span.set("stillfail.duration_ms", Math.round(call.durationMs));
-          if (call.metricKind === "chat_open") span.set("stillfail.fresh_at_open", !inner.stations.isFreshWatching());
+          if (call.metricKind === "chat_open") span.set("stillfail.fresh_at_open", inner.stations.areActiveStationsFresh());
           for (const [k, v] of Object.entries(call.attrs)) span.set(`stillfail.${k}`, v);
           // (from the core's own first step to now, the page shown just before, this told behind whatever the core was
           // doing then: duration_ms less it is about the splash's time before the core, below 0 where the core began

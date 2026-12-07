@@ -136,3 +136,30 @@ test "fresh parity: sleep wake without hide backfills left and frozen" {
   fw_must(evs[0].name == "app.fresh" && fw_attr_str(evs[0], "stillfail.fresh.outcome") == Some("left") && fw_attr_bool(evs[0], "stillfail.fresh.frozen") == Some(true) && fw_attr_int(evs[0], "stillfail.fresh.stale_ms") == Some(5000L), "backfilled left")
   fw_must(evs[3].name == "app.fresh" && fw_attr_str(evs[3], "stillfail.fresh.outcome") == Some("fresh") && fw_attr_int(evs[3], "stillfail.fresh.fresh_ms") == Some(500L), "new wake fresh")
 }
+
+test "fresh parity: wake before shown, mid-look presumed_off, and decoupled are_active_stations_fresh" {
+  let w = FreshWatch::new()
+  let _ = w.on_link("s1", fw_snap("online"), 0L, 1000000L)
+  let _ = w.on_shown(true, 10L, 1000010L)
+  let _ = w.on_shown(false, 100L, 1000100L)
+  let _ = w.on_wake(10000L, false, false, 10100L, 1010100L)
+  let _ = w.on_shown(true, 10120L, 1010120L)
+  fw_must(w.is_verifying(), "wake before shown must start verifying")
+  fw_must(w.are_active_stations_fresh(), "healthy idle stream stays fresh_at_open=true")
+  w.on_heard("s1", 10300L, 1010300L)
+  let evs1 = w.take_emitted()
+  fw_must(evs1.length() == 1 && fw_attr_str(evs1[0], "stillfail.fresh.outcome") == Some("held"), "held")
+
+  let _ = w.on_link("s1", fw_snap("reconnecting"), 20000L, 1020000L)
+  let _ = w.on_link("s2", fw_snap("connecting"), 20000L, 1020000L)
+  fw_must(!w.are_active_stations_fresh(), "reconnecting is not fresh")
+  let _ = w.on_link("s1", fw_snap("online"), 20500L, 1020500L)
+  let _ = w.on_link("s2", fw_snap("offline", presumed_off=true, cause=Some("station")), 24000L, 1024000L)
+  let evs2 = w.take_emitted()
+  fw_must(evs2.length() == 2 && fw_attr_str(evs2[1], "stillfail.fresh.outcome") == Some("fresh") && fw_attr_int(evs2[1], "stillfail.fresh.stations_off") == Some(1L), "mid-look presumed_off does not stall")
+
+  let _ = w.on_link("s1", fw_snap("reconnecting"), 30000L, 1030000L)
+  w.on_deadline(150000L, 1150000L)
+  let _ = w.take_emitted()
+  fw_must(!w.is_active() && !w.are_active_stations_fresh(), "post-timeout offline stays not fresh")
+}

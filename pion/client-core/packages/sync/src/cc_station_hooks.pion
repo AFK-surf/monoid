@@ -63,7 +63,10 @@ fn ClientCore::wire_station_hooks(
   events.on_state_changed = fn(next : ConnectionState) -> Unit {
     match next {
       ConnectionState::Disconnected("stopped") => ()
-      _ => if self.live { self.note_station_link(station, next) }
+      _ => if self.live {
+        self.note_station_link(station, next)
+        self.fresh_link(station)
+      }
     }
   }
   events.woke.on_live_entries = Some(fn(th : Int, seqs : Array[Int]) -> Unit {
