@@ -112,6 +112,8 @@ struct TurnOwner {
   connect_bots : Map[String, (String, String)]
   // Per-session delivered `<workspace-projects>` state (projects_header.pion).
   projects_told : Map[String, ProjectsToldState]
+  // In-turn failover state: 402 credit strike debounce, spent cooldowns, model_unsupported negative cache.
+  failover : FailoverState
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -120,16 +122,6 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
     Ok(None) => Err("sessions store unavailable")
     Err(e) => Err(e.message)
   }
-}
-
-fn first_line_trimmed(s : String) -> String {
-  let t = s.trim()
-  let mut nl = -1
-  for i in 0..<t.length() {
-    let c = t.code_unit_at(i)
-    if c == 10 || c == 13 { nl = i; break }
-  }
-  if nl >= 0 { t.slice(0, nl).trim() } else { t }
 }
 
 fn failed_turn_notice_payload(msg : String) -> (String, station_store::EntryNotice) {
@@ -150,8 +142,14 @@ fn failed_turn_notice_payload(msg : String) -> (String, station_store::EntryNoti
     let code = station_ops::notice_code("station.notice.auth", failed=true)
     return (text, station_store::EntryNotice::coded(code))
   }
-  if trimmed.starts_with("API Error") || trimmed.starts_with("model:") || trimmed == "model_unsupported" || cls == "model_unsupported" || trimmed.contains("model is not supported") {
-    let clean_why = if trimmed.starts_with("model:") { first_line_trimmed(trimmed.slice(6, trimmed.length())) } else { why }
+  if trimmed.starts_with("API Error") || trimmed.starts_with("model:") || trimmed == "model_unsupported" || trimmed.starts_with("model_unsupported:") || cls == "model_unsupported" || trimmed.contains("model is not supported") {
+    let clean_why = if trimmed.starts_with("model_unsupported:") {
+      first_line_trimmed(trimmed.slice(18, trimmed.length()))
+    } else if trimmed.starts_with("model:") {
+      first_line_trimmed(trimmed.slice(6, trimmed.length()))
+    } else {
+      why
+    }
     let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ The model failed: " + clean_why }
     let code = station_ops::notice_code("station.notice.modelWhy", args=[("why", base_codec::json_str(clean_why))], failed=true)
     return (text, station_store::EntryNotice::coded(code))
@@ -183,15 +181,14 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
   Ok(Some(row))
 }
 
-// `keep_running`: a nudge turn follows at once (nudge.pion), so the session does not show stopped between them.
-fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None) -> Result[Unit,String] {
-  let row = match finish_turn_core(e, db, key, turn, error, clock_now_ms(w), keep_running=keep_running)? {
+fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None) -> Result[Unit,String] {
+  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running)? {
     Some(r) => r
     None => return Ok(())
   }
   let turn_tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-  match group_bridge {
-    Some(gb) if data != "" => group_notify_live(gb, db, home_workspace(w, data).unwrap_or(""), key, turn_tid, "", data=data, remote_live=remote_live)
+  match (w_opt, group_bridge) {
+    (Some(w), Some(gb)) if data != "" => group_notify_live(gb, db, home_workspace(w, data).unwrap_or(""), key, turn_tid, "", data=data, remote_live=remote_live)
     _ => ()
   }
   let decl = text_column(row,"declared")
@@ -204,11 +201,16 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
     Num(d, _) if d > 0.0 => Some(d.to_int64())
     _ => None
   }
-  match comma_bridge {
-    Some(cb) if data != "" => comma_stands_at(w, s_opt, cb, data, db, key, about_tid, decl, text_column(row, "need"))
+  match (w_opt, comma_bridge) {
+    (Some(w), Some(cb)) if data != "" => comma_stands_at(w, s_opt, cb, data, db, key, about_tid, decl, text_column(row, "need"))
     _ => ()
   }
   Ok(())
+}
+
+// `keep_running`: a nudge turn follows at once (nudge.pion), so the session does not show stopped between them.
+fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None) -> Result[Unit,String] {
+  finish_with(Some(w), e, db, key, turn, error, clock_now_ms(w), comma_bridge=comma_bridge, group_bridge=group_bridge, data=data, s_opt=s_opt, keep_running=keep_running, opener=opener, remote_live=remote_live)
 }
 
 // Resolve whether this turn starts a fresh runtime conversation (actor.ts:545-556):

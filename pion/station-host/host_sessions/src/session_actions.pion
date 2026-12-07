@@ -264,16 +264,22 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   if text_column(last,"outcome") != "failed" || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq || !text_column(last,"detail").starts_with("limit:") { return Ok(()) }
   let pinned = match sql_db::row_val(srow,"profile_pinned") { Num(n,_) => n != 0.0; _ => false }
+  let old_rt = text_column(srow,"runtime")
   let moved = if pinned { None } else {
-    let listed = match sql_db::row_val(srow,"profiles") { Str(t) => match base_codec::json_parse(t) { Ok(Arr(items)) => string_items(base_codec::json_arr(items)); _ => [] }; _ => [] }
-    match select_profile(w,db,owner,text_column(srow,"runtime"),optional(text_column(srow,"model")),optional(text_column(srow,"ws")),listed,[text_column(srow,"profile")],true) {
-      Ok(p) => Some(p.id)
+    let listed = parse_session_profiles(srow)
+    match select_profile_across(w,db,owner,old_rt,optional(text_column(srow,"model")),optional(text_column(srow,"ws")),listed,[text_column(srow,"profile")],true) {
+      Ok((rt, p)) => Some((rt, p.id))
       Err(_) => None
     }
   }
   match moved {
-    Some(id) => {
-      match db.run("UPDATE sessions SET profile=?1 WHERE key=?2",[base_codec::json_str(id),k]) { Err(err) => return Err((500,err.message)); Ok(_) => () }
+    Some((next_rt, id)) => {
+      let upd = if next_rt != old_rt {
+        db.run("UPDATE sessions SET runtime=?1, profile=?2, runtime_session_id=NULL WHERE key=?3",[base_codec::json_str(next_rt),base_codec::json_str(id),k])
+      } else {
+        db.run("UPDATE sessions SET profile=?1 WHERE key=?2",[base_codec::json_str(id),k])
+      }
+      match upd { Err(err) => return Err((500,err.message)); Ok(_) => () }
       // (its process ran on the account left: the next starts on the one taken)
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       cancel_waiting(owner,key)
