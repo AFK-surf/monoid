@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "headless"
 import "paint"
 import "settings"
 import "sf"
@@ -167,12 +168,20 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
     let menu_at : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
     let drag_start : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
     let drag_delta : signals::Signal[Option[(Double, Double)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+    // (the corner a drag or the menu just chose, kept until prefs say it: no jump back to the old corner meanwhile)
+    let corner_asked : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
     let samples : signals::Signal[Array[Double]] = signals::signal([])
 
     let prefs = fn() { src.topic("prefs", collections::ordered_map_new()).get().value }
     let pref = fn() { ro_parse_pref(settings::text(prefs(), "rateOverlay")) }
     let size_pref = fn() { pref().0 }
     let corner_pref = fn() { pref().1 }
+    let corner_now = fn() {
+      match corner_asked.get() {
+        Some(c) => c
+        None => corner_pref()
+      }
+    }
 
     let ws_id = fn() {
       match ws_now() {
@@ -252,10 +261,19 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
     }
 
     let set_corner = fn(next_corner : String) {
+      corner_asked.set(Some(next_corner))
       ro_save_pref(src, signals::untracked(size_pref), next_corner)
     }
+    // (prefs said the corner asked for: theirs from now on)
+    layer.reacts(fn() { corner_pref() }, fn(c) {
+      if corner_asked.untracked() == Some(c) {
+        corner_asked.set(Option::None)
+      }
+    })
 
     let is_expanded = fn() { size_pref() == "expanded" || temp_expanded.get() }
+    let is_pinned = fn() { size_pref() == "expanded" }
+    let is_temp = fn() { temp_expanded.get() && size_pref() != "expanded" }
     let is_compact = fn() { !is_expanded() && size_pref() == "compact" }
     let is_mini = fn() { !is_expanded() && size_pref() == "mini" }
 
@@ -278,7 +296,6 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
             drag_delta.set(Some((d.wx - sx, d.wy - sy)))
           }
           view::DragIs::Up => {
-            drag_delta.set(Option::None)
             let (ww, wh) = layer.window()
             let left = d.wx < ww / 2.0
             let top = d.wy < wh / 2.0
@@ -288,7 +305,9 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
               (false, true) => "bl"
               (false, false) => "br"
             }
+            // (the corner first, then the offset let go: drawn in the new corner at once, never back in the old)
             set_corner(snapped)
+            drag_delta.set(Option::None)
           }
           view::DragIs::Off => drag_delta.set(Option::None)
         }
@@ -304,11 +323,11 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
     .height(.By(fn() { Some(layer.window_h()) }), loc=ro_loc)
     .padding(.Is((ro_margin_x, ro_margin_top, ro_margin_x, ro_margin_bottom)), loc=ro_loc)
     .lies_along(.By(fn() {
-      let c = corner_pref()
+      let c = corner_now()
       if c == "tl" || c == "tr" { .Start } else { .End }
     }), loc=ro_loc)
     .lines_up(.By(fn() {
-      let c = corner_pref()
+      let c = corner_now()
       Some(if c == "tl" || c == "bl" { .Start } else { .End })
     }), loc=ro_loc)
     |> ignore
@@ -418,8 +437,8 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
         attach_drag(pill)
       }, loc=ro_loc)
 
-      // 3. Expanded card (L, or temporary popover when clicking Mini/Compact).
-      host.show(at_once=true, is_expanded, fn(slot) {
+      // 3. Expanded card: pinned (L), or opened over Mini/Compact by a click, closed by Escape or a press outside it.
+      let card_node = fn(slot : view::View) {
         slot.box(fn(card) {
           card
           .width(.Is(Some(ro_panel_w)), loc=ro_loc)
@@ -427,15 +446,17 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
           .gap(.Is(8.0), loc=ro_loc)
           .radius(.Is(18.0), loc=ro_loc)
           |> ignore
-          sf::floating_capsule_decorate(card, sharing=false, with_edge=true, with_shadow=true, clips=true) |> ignore
+          sf::panel_surface_decorate(card, radius=18.0, clips=true) |> ignore
           card.on_menu(fn(m) { open_context_menu(m.wx, m.wy) }) |> ignore
 
-          // Header: status + summary on left (draggable & clickable to collapse temp popover), S/M/L switcher on right.
+          // Header: status + summary on left (draggable & clickable to collapse temp popover), S/M/L switcher on right;
+          // its dot in line with the rows' and the foot's words, the switcher's corner following the card's.
           card.box(fn(head) {
             head
             .row(.Is(true), loc=ro_loc)
             .lines_up(.Is(Some(.Middle)), loc=ro_loc)
             .gap(.Is(8.0), loc=ro_loc)
+            .padding(.Is((6.0, 0.0, 0.0, 0.0)), loc=ro_loc)
             |> ignore
             let lead = sf::action_box_node(head, fn() { sf::t("web-pages.rateOverlay.title") }, fn(_) {
               if temp_expanded.untracked() {
@@ -511,15 +532,16 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
                   sfbase::open_chat(sfbase::ChatRef::{ station: st, session: ch, title: ti, station_name: "" })
                 }
               }, disabled=fn() { !can_open() }, fn(r) {
+                // (the dot and the rate on the title's line, whatever is under it)
                 r
                 .row(.Is(true), loc=ro_loc)
-                .lines_up(.Is(Some(.Middle)), loc=ro_loc)
+                .lines_up(.Is(Some(.Start)), loc=ro_loc)
                 .gap(.Is(8.0), loc=ro_loc)
                 .padding(.Is((6.0, 5.0, 6.0, 5.0)), loc=ro_loc)
                 .radius(.Is(10.0), loc=ro_loc)
                 |> ignore
                 sf::hover_ground_node(r, on=can_open)
-                ro_dot_node(r, fn() { sf::theme().p.online })
+                sf::first_line_node(r, .Meta, fn(l) { ro_dot_node(l, fn() { sf::theme().p.online }) }, loc=ro_loc) |> ignore
                 r.box(fn(meta) {
                   meta
                   .grow(.Is(1.0), loc=ro_loc)
@@ -539,8 +561,11 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
                   }, loc=ro_loc)
                 }, loc=ro_loc)
                 |> ignore
-                sf::words_node(r, rate_txt, fn() {
-                  ui::text_style(size=.Caption, weight=.Semibold, color=.Data(sf::theme().p.green_ink), wrap=false, tabular=true)
+                sf::first_line_node(r, .Meta, fn(l) {
+                  sf::words_node(l, rate_txt, fn() {
+                    ui::text_style(size=.Caption, weight=.Semibold, color=.Data(sf::theme().p.green_ink), wrap=false, tabular=true)
+                  }, loc=ro_loc)
+                  |> ignore
                 }, loc=ro_loc)
                 |> ignore
               }, loc=ro_loc)
@@ -565,12 +590,18 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
             .row(.Is(true), loc=ro_loc)
             .lines_up(.Is(Some(.Middle)), loc=ro_loc)
             .gap(.Is(8.0), loc=ro_loc)
-            .padding(.Is((2.0, 4.0, 2.0, 0.0)), loc=ro_loc)
+            .padding(.Is((6.0, 4.0, 6.0, 0.0)), loc=ro_loc)
             |> ignore
             sf::words_node(foot, fn() {
-              let more = settings::text(rates(), "more")
-              if more != "" {
-                more
+              // (the sessions writing that the card has no row for: of all of them, not of the core's 20 rows)
+              let shown = rate_rows().length()
+              let shown = if shown < ro_max_rows { shown } else { ro_max_rows }
+              let active = match settings::field(rates(), "activeCount") {
+                Some(codec::Json::Number(n, _)) => n.to_int()
+                _ => rate_rows().length()
+              }
+              if active > shown {
+                sf::t("web-pages.rateOverlay.more", args=[("n", (active - shown).to_string())])
               } else {
                 sf::t("web-pages.rateOverlay.running", args=[("n", running_count().to_string())])
               }
@@ -587,6 +618,12 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
           |> ignore
         }, loc=ro_loc)
         |> ignore
+      }
+      host.show(at_once=true, is_pinned, fn(slot) { card_node(slot) }, loc=ro_loc)
+      host.show(at_once=true, is_temp, fn(slot) {
+        headless::overlay(slot, fn(_) { temp_expanded.set(false) }, fn(_, _) { }, modal=false, dismiss_on_escape=true, dismiss_on_outside=true, auto_focus=true, return_focus=false, in_node=true, loc=ro_loc)
+        |> ignore
+        card_node(slot)
       }, loc=ro_loc)
     }, loc=ro_loc)
     |> ignore
@@ -597,7 +634,7 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
       let (ax, ay) = menu_at.v
       let items = fn() -> Array[Option[sf::MenuItem]] {
         let cur_s = size_pref()
-        let cur_c = corner_pref()
+        let cur_c = corner_now()
         [
           Some(sf::menu_item_of(sf::t("web-pages.rateOverlay.mini"), fn() { set_size("mini") }, checked=cur_s == "mini")),
           Some(sf::menu_item_of(sf::t("web-pages.rateOverlay.compact"), fn() { set_size("compact") }, checked=cur_s == "compact")),

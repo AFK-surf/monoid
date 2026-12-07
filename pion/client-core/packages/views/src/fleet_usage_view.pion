@@ -763,6 +763,7 @@ pub fn project_agent_rates(
   fields.push(("status", base_codec::json_str(status)))
   fields.push(("basis", base_codec::json_str(i18n::tr(lang, "core-views.rates.basis"))))
   fields.push(("rows", base_codec::json_arr(rows_out)))
+  fields.push(("activeCount", base_codec::json_num(rows_all.length().to_double())))
   fields.push(("more", base_codec::json_str(more)))
   fields.push(("notes", base_codec::json_arr(notes)))
   sql::SqlResult::Ok(base_codec::json_obj(fields))

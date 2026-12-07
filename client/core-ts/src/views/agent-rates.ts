@@ -45,6 +45,7 @@ export function agentRates(sources: Source[]) {
       all.length > 0 ? t("core-views.rates.active", { n: all.length }) : t("core-views.rates.empty"),
     basis: t("core-views.rates.basis"),
     rows,
+    activeCount: all.length,
     more: all.length > RATE_ROWS ? t("core-views.rates.more", { n: all.length - RATE_ROWS }) : "",
     notes: [
       ...(offline > 0 ? [t("core-views.rates.offline", { n: offline })] : []),

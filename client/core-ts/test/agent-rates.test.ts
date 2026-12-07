@@ -20,6 +20,7 @@ test("the total covers every connected supported station and every active sessio
   ]);
   assert.equal(view.total, "≈ 285 token/s");
   assert.equal(view.totalRate, 285);
+  assert.equal(view.activeCount, RATE_ROWS + 4);
   assert.equal(view.rows.length, RATE_ROWS);
   assert.equal(view.rows[0]?.title, "a22");
   assert.equal(view.more, "另有 4 个会话计入合计");

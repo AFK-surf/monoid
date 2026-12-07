@@ -1684,7 +1684,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // (one chat's row on demand, active or archived, for a link's hover card: peeks_chat_node.mbt)
     "chatPeek" => fixture_chat_row(f, params)
     "fleet" => Some(fixture_fleet(f))
-    "agentRates" => Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("实时输出速度")), ("total", codec::Json::String("≈ 154 token/s")), ("totalRate", codec::Json::Number(154.0, Option::None)), ("status", codec::Json::String("3 个会话正在输出")), ("basis", codec::Json::String("按模型输出估算；每个会话包含并行的子 agent。")), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("1")), ("title", codec::Json::String("准备发布说明")), ("sub", codec::Json::String("Studio · GPT-6")), ("rate", codec::Json::String("≈ 72 token/s")), ("station", codec::Json::String("studio")), ("chat", codec::Json::String("1"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("2")), ("title", codec::Json::String("排查构建失败")), ("sub", codec::Json::String("Studio · Claude")), ("rate", codec::Json::String("≈ 49 token/s")), ("station", codec::Json::String("studio")), ("chat", codec::Json::String("2"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("3")), ("title", codec::Json::String("改进工作区搜索")), ("sub", codec::Json::String("Laptop · GPT-6")), ("rate", codec::Json::String("≈ 33 token/s")), ("station", codec::Json::String("laptop")), ("chat", codec::Json::String("3"))]))])), ("more", codec::Json::String("")), ("notes", codec::Json::Array([]))])))
+    "agentRates" => Some(fixture_agent_rates())
     // (the Profile overview's pools, as the core makes them of the made-up accounts: the settings' fixture_overview)
     // (the Profile overview's pools, as the core makes them of the made-up accounts: the settings' fixture_overview)
     "profilesOverview" => Some(settings::fixture_overview())
@@ -3446,4 +3446,31 @@ fn rail_unbelled(v : codec::Json) -> codec::Json {
     }
     _ => v
   }
+}
+
+///|
+/// The made-up `agentRates` (views/agent-rates.ts): three rows of their own, or `rate_sessions` of them as a test asks,
+/// at most 20 rows with the rest counted in `more`, as the core says it.
+fn fixture_agent_rates() -> codec::Json {
+  let n = rate_sessions.v
+  let row = fn(key : String, title : String, sub : String, rate : String, station : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("title", codec::Json::String(title)), ("sub", codec::Json::String(sub)), ("rate", codec::Json::String(rate)), ("station", codec::Json::String(station)), ("chat", codec::Json::String(key))]))
+  }
+  let rows : Array[codec::Json] = if n == 3 {
+    [row("1", "准备发布说明", "Studio · GPT-6", "≈ 72 token/s", "studio"), row("2", "排查构建失败", "Studio · Claude", "≈ 49 token/s", "studio"), row("3", "改进工作区搜索", "Laptop · GPT-6", "≈ 33 token/s", "laptop")]
+  } else {
+    let out : Array[codec::Json] = []
+    for i in 0..<(if n < 20 { n } else { 20 }) {
+      out.push(row((i + 1).to_string(), "会话 " + (i + 1).to_string(), "Studio · GPT-6", "≈ " + (40 - i).to_string() + " token/s", "studio"))
+    }
+    out
+  }
+  let mut total = 154.0
+  if n != 3 {
+    total = 0.0
+    for i in 0..<n {
+      total = total + (if 40 - i > 1 { 40 - i } else { 1 }).to_double()
+    }
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("实时输出速度")), ("total", codec::Json::String("≈ " + total.to_int().to_string() + " token/s")), ("totalRate", codec::Json::Number(total, Option::None)), ("status", codec::Json::String(n.to_string() + " 个会话正在输出")), ("basis", codec::Json::String("按模型输出估算；每个会话包含并行的子 agent。")), ("rows", codec::Json::Array(rows)), ("activeCount", codec::Json::Number(n.to_double(), Option::None)), ("more", codec::Json::String(if n > 20 { "另有 " + (n - 20).to_string() + " 个会话计入合计" } else { "" })), ("notes", codec::Json::Array([]))]))
 }
