@@ -20,6 +20,8 @@ import "host_upkeep"
 // A connect running here: what its driver is told through, and the tokens that end it (`stop` drains it, `hard` ends
 // whatever socket step it is in).
 struct PluginConnectRun {
+  // (which run this is: one ending takes only itself out of `PLUGIN_CONNECTS`)
+  serial : Int
   inbox : host_plugins::ConnectInbox
   stop : host_runtime::CancelToken
   hard : host_runtime::CancelToken
@@ -30,6 +32,8 @@ struct PluginConnectRun {
 let PLUGIN_CONNECTS : Mutex[Map[String, PluginConnectRun]] = Mutex::new(Map::new())
 
 let PLUGIN_CONNECTS_STOP : host_runtime::CancelToken = host_runtime::CancelToken::new()
+
+let PLUGIN_CONNECT_SERIAL : AtomicInt = AtomicInt::new(0)
 
 fn plugin_connect_key(ws : String, id : String, sha : String) -> String {
   ws + "\n" + id + "\n" + sha
@@ -90,29 +94,58 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
       let _ = running.remove(k)
     }
   }
-  let start : Array[(String, String, PluginConnectRun)] = []
+  let start : Array[(String, String, String, PluginConnectRun)] = []
   for k in want.keys() {
     if running.contains(k) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
       continue
     }
     let (ws, id) = want[k]
-    let r = PluginConnectRun::{ inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), drained: Channel::new(1) }
+    let r = PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), drained: Channel::new(1) }
     running.set(k, r)
-    start.push((ws, id, r))
+    start.push((k, ws, id, r))
   }
   PLUGIN_CONNECTS.unlock()
-  for r in gone {
-    host_runtime::cancel(r.stop)
-    r.inbox.nudge()
-  }
+  // (one let go is drained before any is started, so a plugin upgraded or yielded never runs twice at once)
+  drained_within(w, gone)
   for x in start {
-    let (ws, id, r) = x
-    spawn(s, fn() -> Unit { run_plugin_connect(w, tools, ws, id, r, inbound) })
+    let (k, ws, id, r) = x
+    spawn(s, fn() -> Unit { run_plugin_connect(w, tools, k, ws, id, r, inbound) })
   }
 }
 
+// Runs `runs` told to stop and waited for, `STOP_BUDGET_MS` for all; one not done by then is ended.
+fn drained_within(w : World, runs : Array[PluginConnectRun]) -> Unit {
+  for r in runs {
+    host_runtime::cancel(r.stop)
+    r.inbox.nudge()
+  }
+  let until = clock_now_ms(w) + host_plugins::STOP_BUDGET_MS
+  for r in runs {
+    let left = until - clock_now_ms(w)
+    match r.drained.recv_timeout(if left > 0L { left } else { 0L }) {
+      Ok(Some(_)) => ()
+      _ => io_eprintln(w, "plugins: a connect not drained in time: ended")
+    }
+    host_runtime::cancel(r.hard)
+  }
+}
+
+// Run `r` (under `key`) has ended: what still waits on it is answered, and it is taken out (so a change asks for it
+// again), never another started under the same key since.
+fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
+  r.inbox.close()
+  let running = PLUGIN_CONNECTS.lock()
+  match running.get(key) {
+    Some(x) if x.serial == r.serial => {
+      let _ = running.remove(key)
+    }
+    _ => ()
+  }
+  PLUGIN_CONNECTS.unlock()
+}
+
 // One connect's driver, on this thread until drained; each of its sockets read on a thread of its own.
-fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
+fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
   let loaded = match tools.policy(w, ws) {
     Some(policy) => tools.connect_module(ws, policy, id)
     None => Err("this is no full station of the workspace now")
@@ -121,6 +154,7 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, ws : String,
     Ok(x) => x
     Err(e) => {
       io_eprintln(w, "plugins: the connect of " + id + " does not run here: " + e)
+      plugin_connect_ended(key, r)
       let _ = r.drained.send(id)
       return
     }
@@ -131,12 +165,21 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, ws : String,
     let wire = host_plugins::station_wire(wake, host_plugins::connect_secret, host_plugins::wall_clock, fn(conn : Int64, h : Int64, first : String) -> Unit {
       spawn(ls, fn() -> Unit { host_plugins::read_link(inbox, conn, h, wake, first) })
     })
-    let net = host_plugins::Net::{ resolve: fn(_h, _ms) { Err("a connect's requests go through its sockets") }, dial: fn(_i, _p, _n, _c, _ms) { Err("a connect's requests go through its sockets") } }
+    // (its HTTP requests as a tool's are made: the station's network, ended by the same wake)
+    let net = match host_plugins::system_net(wake) {
+      Ok(n) => n
+      Err(e) => host_plugins::Net::{ resolve: fn(_h, _ms) { Err(e) }, dial: fn(_i, _p, _n, _c, _ms) { Err(e) } }
+    }
     let env = host_plugins::CallEnv::{ secret: fn(_p, k, h) { host_plugins::connect_secret(k, h) }, net, stop: r.hard, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }
     let d = host_plugins::ConnectDriver::new(tools, ws, id, m, sha, wasm, wire, env, fn(msg) {
       let _ = inbound.send(plugin_inbound_event(msg))
     })
-    d.run(r.inbox, r.stop, r.drained)
+    d.said = fn(words) { io_eprintln(w, "plugins: " + words) }
+    // (the inbox closed and the run taken out as it ends, whatever ended it; drained said after)
+    let ended : Channel[String] = Channel::new(1)
+    d.run(r.inbox, r.stop, ended)
+    plugin_connect_ended(key, r)
+    let _ = r.drained.send(id)
     // (a socket step still under way, and every reader, ended)
     host_runtime::cancel(r.hard)
   })
@@ -159,19 +202,7 @@ pub fn drain_plugin_connects(w : World) -> Unit {
   }
   running.clear()
   PLUGIN_CONNECTS.unlock()
-  for r in all {
-    host_runtime::cancel(r.stop)
-    r.inbox.nudge()
-  }
-  let until = clock_now_ms(w) + host_plugins::STOP_BUDGET_MS
-  for r in all {
-    let left = until - clock_now_ms(w)
-    match r.drained.recv_timeout(if left > 0L { left } else { 0L }) {
-      Ok(Some(_)) => ()
-      _ => io_eprintln(w, "plugins: a connect not drained in time: ended")
-    }
-    host_runtime::cancel(r.hard)
-  }
+  drained_within(w, all)
   host_plugins::connects_changed()
 }
 

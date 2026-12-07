@@ -222,8 +222,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         None => ()
       }
       connects_door.start_registrar(w,s)
-      // (the workspaces' connect plugins: plugin_connects.pion)
-      match (plugins, plane) { (Some(t), Some(p)) => spawn(s, fn() -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound) }); _ => () }
       if traces.enabled {
         spawn(s, fn() -> Unit {
           while true {
@@ -369,8 +367,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (a station with none fences all the same, off the actor: its directory brought in line and had from the others,
       // so what it shows of the workspace's connects is theirs from the start)
       let fenced_first = host_upkeep::has_connects(w, data)
+      // (the workspaces' connect plugins, plugin_connects.pion, on that thread once fenced: no claim is made before the
+      // directory was had from the others, so a station starting never claims one held elsewhere)
       match (moves, plane) {
-        (Some(m), Some(p)) => spawn(s, fn() -> Unit { m.fence(w, s, data, p, box); if fenced_first && box.send(Request::ConnectsFenced) { wake() } })
+        (Some(m), Some(p)) => spawn(s, fn() -> Unit {
+          m.fence(w, s, data, p, box)
+          if fenced_first && box.send(Request::ConnectsFenced) { wake() }
+          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound); None => () }
+        })
+        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound) }); None => () }
         _ => ()
       }
       if !fenced_first || moves is None || plane is None { start_connects() }

@@ -50,7 +50,9 @@ pub fn ws_target(m : proto::Manifest, url : String, secret_ref : String, resolve
     let plan = proto::plan_secret(m, secret_ref, u)?
     let s = secret(plan.secret_key, u.host)?
     proto::check_secret_value(s.value)?
-    given.push(s.value)
+    if !given.contains(s.value) {
+      given.push(s.value)
+    }
     headers.push(proto::Header::{ name: plan.header, value: plan.prefix + s.value })
   }
   Ok(WsTarget::{ url: u, ips, headers })
@@ -83,6 +85,9 @@ pub fn upgrade_answered(got : String, key : String) -> Result[Option[Int], Strin
   if end < 0 {
     return if got.length() > WS_HEAD_MOST { Err("the server's answer head is too long") } else { Ok(None) }
   }
+  if end + 4 > WS_HEAD_MOST {
+    return Err("the server's answer head is too long")
+  }
   match websocket::verify_server_handshake(got.slice(0, end + 4), key, []) {
     Ok(_) => Ok(Some(end + 4))
     Err(e) => Err(websocket::ws_error_string(e))
@@ -97,16 +102,22 @@ pub fn new_key() -> String {
   }
 }
 
-fn mask() -> UInt {
+// A frame's mask, from the system's randomness (none: no frame is sent, a fixed mask being no mask).
+fn mask() -> Result[UInt, String] {
   match station_sys::random_bytes(4) {
-    Ok(b) => ((b[0].to_int() << 24) | (b[1].to_int() << 16) | (b[2].to_int() << 8) | b[3].to_int()).to_uint()
-    Err(_) => 0x5A17C3E9U
+    Ok(b) if b.length() == 4 => Ok(((b[0].to_int() << 24) | (b[1].to_int() << 16) | (b[2].to_int() << 8) | b[3].to_int()).to_uint())
+    _ => Err("no randomness for a frame's mask")
   }
 }
 
+/// A message as the host sends it (masked).
+pub fn client_frame(msg : websocket::Message) -> Result[Bytes, String] {
+  Ok(websocket::encode_message(msg, Some(mask()?)))
+}
+
 /// A text message as the host sends it (masked).
-pub fn text_frame(s : String) -> Bytes {
-  websocket::encode_message(websocket::Message::Text(s), Some(mask()))
+pub fn text_frame(s : String) -> Result[Bytes, String] {
+  client_frame(websocket::Message::Text(s))
 }
 
 /// What a socket's bytes came to.
@@ -143,7 +154,15 @@ pub fn LinkReader::feed(self : LinkReader, chunk : Bytes) -> Array[LinkEvent] {
     match self.dec.next_message() {
       Ok(None) => break
       Ok(Some(websocket::Message::Text(s))) => out.push(LinkEvent::Text(s))
-      Ok(Some(websocket::Message::Ping(b))) => out.push(LinkEvent::Pong(websocket::encode_message(websocket::Message::Pong(b), Some(mask()))))
+      Ok(Some(websocket::Message::Ping(b))) =>
+      match client_frame(websocket::Message::Pong(b)) {
+        Ok(f) => out.push(LinkEvent::Pong(f))
+        Err(e) => {
+          self.ended = true
+          out.push(LinkEvent::Ended(e))
+          break
+        }
+      }
       Ok(Some(websocket::Message::Close(_))) => {
         self.ended = true
         out.push(LinkEvent::Ended("the server closed the connection"))
@@ -190,13 +209,17 @@ pub fn system_wire(wake : Int, resolve : (String, Int) -> Result[Array[String], 
         Ok(r) => r
         Err(e) => return Err(proto::policy_err("ws_handshake", e))
       }
-      let left = fn() -> Int {
+      let left = fn() -> Result[Int, String] {
         let ms = deadline - clock()
-        if ms <= 0L { 1 } else { ms.to_int() }
+        if ms <= 0L { Err("the socket took too long to open") } else { Ok(ms.to_int()) }
       }
       let mut why = "cannot connect to " + t.url.host
       for ip in t.ips {
-        let h = match dial(ip, t.url.port, t.url.host, left()) {
+        let ms = match left() {
+          Ok(ms) => ms
+          Err(e) => return Err(proto::policy_err("timeout", e))
+        }
+        let h = match dial(ip, t.url.port, t.url.host, ms) {
           Ok(h) => h
           Err(e) => {
             why = e
@@ -220,14 +243,19 @@ pub fn system_wire(wake : Int, resolve : (String, Int) -> Result[Array[String], 
     },
     send: fn(conn, text) {
       match handles.get(conn) {
-        Some(h) => host_native::sock_write(h, text_frame(text), wake, WS_OPEN_MS.to_int())
+        Some(h) => host_native::sock_write(h, text_frame(text)?, wake, WS_OPEN_MS.to_int())
         None => Err("no such connection")
       }
     },
     close: fn(conn) {
       match handles.get(conn) {
         Some(h) => {
-          let _ = host_native::sock_write(h, websocket::encode_message(websocket::Message::Close(None), Some(mask())), wake, 1000)
+          match client_frame(websocket::Message::Close(None)) {
+            Ok(f) => {
+              let _ = host_native::sock_write(h, f, wake, 1000)
+            }
+            Err(_) => ()
+          }
           host_native::sock_close(h)
           let _ = handles.remove(conn)
         }
@@ -238,11 +266,11 @@ pub fn system_wire(wake : Int, resolve : (String, Int) -> Result[Array[String], 
 }
 
 // The upgrade on handle `h`: what came after the answer's head, as the first frames' bytes.
-fn open_on(h : Int64, wake : Int, req : String, key : String, left : () -> Int) -> Result[String, String] {
-  host_native::sock_write(h, req.to_bytes(), wake, left())?
+fn open_on(h : Int64, wake : Int, req : String, key : String, left : () -> Result[Int, String]) -> Result[String, String] {
+  host_native::sock_write(h, req.to_bytes(), wake, left()?)?
   let sb = StringBuilder::new()
   while true {
-    let piece = host_native::sock_read(h, wake, left())?
+    let piece = host_native::sock_read(h, wake, left()?)?
     if piece.length() == 0 {
       return Err("the server ended the connection before upgrading it")
     }

@@ -33,6 +33,13 @@ pub let BACKOFF_FIRST_MS : Int64 = 500L
 pub let BACKOFF_MOST_MS : Int64 = 60000L
 pub let CONNECT_OP_MS : Int64 = 30000L
 pub let STOP_BUDGET_MS : Int64 = 2000L
+/// The shortest timer a plugin is given: one asked for sooner is set this far ahead, so none spins.
+pub let MIN_TIMER_MS : Int64 = 100L
+/// Messages one external user may post through a connect within `EMIT_WINDOW_MS`; past it, refused (`rate_limited`).
+pub let MAX_EMITS_PER_USER : Int = 20
+pub let EMIT_WINDOW_MS : Int64 = 60000L
+// Users whose recent messages are kept count at most this many (the oldest let go).
+let EMIT_USERS_MOST : Int = 1024
 let INBOX_MOST : Int = 256
 
 /// A message an external user wrote, as the host names it.
@@ -166,11 +173,15 @@ pub struct ConnectDriver {
   // (the frame an op runs on, and how many messages it posted: its messages' ids)
   mut frame : String
   mut emitted : Int
+  // (when each external user's recent messages were posted, by author)
+  recent : Map[String, Array[Int64]]
+  /// What the driver says for the log (a connect that cannot dial, a user over their rate).
+  pub mut said : (String) -> Unit
 }
 
 /// A driver for plugin `id` of workspace `ws` (`m` its effective manifest, `wasm` its module hashing to `sha`).
 pub fn ConnectDriver::new(tools : PluginTools, ws : String, id : String, m : proto::Manifest, sha : String, wasm : Bytes, wire : Wire, env : CallEnv, emit : (ConnectMessage) -> Unit) -> ConnectDriver {
-  ConnectDriver::{ tools, ws, id, m, sha, wasm, wire, env, emit, given: [], conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, traps: 0, quarantined: false, frame: "", emitted: 0 }
+  ConnectDriver::{ tools, ws, id, m, sha, wasm, wire, env, emit, given: [], conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, traps: 0, quarantined: false, frame: "", emitted: 0, recent: Map::new(), said: fn(_s) { () } }
 }
 
 fn ConnectDriver::now(self : ConnectDriver) -> Int64 {
@@ -248,7 +259,14 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
           self.conns.push(conn)
           proto::AsyncResult::WsOpened(id, conn)
         }
-        Err(pe) => failed(id, pe.code, pe.message)
+        Err(pe) => {
+          // (a secret no vault item backs here comes no sooner for asking again: dialed again at the longest backoff)
+          if pe.code == "secret_unavailable" || pe.code == "secret_unset" {
+            self.backoff = BACKOFF_MOST_MS
+            (self.said)("the connect of " + self.id + " asks for a secret this station has none of (" + pe.message + "): tried again in " + (BACKOFF_MOST_MS / 1000L).to_string() + " s")
+          }
+          failed(id, pe.code, pe.message)
+        }
       }
     }
     proto::Effect::WsSend(id, conn, payload) =>
@@ -273,11 +291,15 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       failed(id, "timer_limit", "a connect keeps at most " + MAX_TIMERS.to_string() + " timers")
     } else {
       self.seq = self.seq + 1L
-      self.timers.push(ConnTimer::{ id, due: self.now() + delay, seq: self.seq })
+      self.timers.push(ConnTimer::{ id, due: self.now() + (if delay < MIN_TIMER_MS { MIN_TIMER_MS } else { delay }), seq: self.seq })
       proto::AsyncResult::Ack(id)
     }
     proto::Effect::EmitConnectMessage(id, uid, thread, text) =>
     match (proto::connect_author(self.m.id, uid), proto::connect_thread(self.m.id, thread)) {
+      (Ok(author), Ok(_)) if !self.within_rate(author) => {
+        (self.said)("a connect user posted more than " + MAX_EMITS_PER_USER.to_string() + " messages a minute: refused")
+        failed(id, "rate_limited", "at most " + MAX_EMITS_PER_USER.to_string() + " messages a minute from one user")
+      }
       (Ok(author), Ok(_)) => {
         self.emitted = self.emitted + 1
         let ts = if self.frame != "" {
@@ -293,6 +315,39 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
     }
     _ => failed(proto::effect_id(e), "effect_forbidden", "not a connect's effect")
   }
+}
+
+// Whether `author` may post one more now (`MAX_EMITS_PER_USER` within `EMIT_WINDOW_MS` by the driver's clock), kept
+// as taken where so.
+fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
+  let now = self.now()
+  let kept : Array[Int64] = []
+  for at in self.recent.get(author).unwrap_or([]) {
+    if at > now - EMIT_WINDOW_MS {
+      kept.push(at)
+    }
+  }
+  if kept.length() >= MAX_EMITS_PER_USER {
+    self.recent.set(author, kept)
+    return false
+  }
+  if !self.recent.contains(author) && self.recent.length() >= EMIT_USERS_MOST {
+    // (those quiet longest let go first: any whose messages are all past the window, else the first kept)
+    let mut gone = ""
+    for k in self.recent.keys() {
+      let last = self.recent.get(k).unwrap_or([])
+      if gone == "" || last.length() == 0 || last[last.length() - 1] <= now - EMIT_WINDOW_MS {
+        gone = k
+        if last.length() == 0 || last[last.length() - 1] <= now - EMIT_WINDOW_MS {
+          break
+        }
+      }
+    }
+    let _ = self.recent.remove(gone)
+  }
+  kept.push(now)
+  self.recent.set(author, kept)
+  true
 }
 
 fn ConnectDriver::forget(self : ConnectDriver, conn : Int64) -> Unit {
@@ -336,12 +391,15 @@ pub fn ConnectDriver::frame(self : ConnectDriver, conn : Int64, text : String) -
   if !self.started || !self.conns.contains(conn) {
     return Err("the connect is stopped")
   }
-  self.backoff = BACKOFF_FIRST_MS
   self.frame = text
   let out = self.op(proto::OP_CONNECT_WS_FRAME, proto::obj([("conn", proto::ji(conn)), ("frame", proto::js(text))]), CONNECT_OP_MS)
   self.frame = ""
   match out {
-    Ok(_) => Ok(())
+    Ok(_) => {
+      // (a socket that brought a message the plugin took resets the backoff)
+      self.backoff = BACKOFF_FIRST_MS
+      Ok(())
+    }
     Err(e) => Err(e)
   }
 }
@@ -358,13 +416,15 @@ pub fn ConnectDriver::dropped(self : ConnectDriver, conn : Int64) -> Unit {
   }
 }
 
-/// Fires what is due by the clock: each timer in due order (`OP_CONNECT_TIMER`), then a restart.
+/// Fires what is due by the clock: each timer due as it was called, in due order (`OP_CONNECT_TIMER`; one a timer
+/// sets is for a later call), then a restart.
 pub fn ConnectDriver::fire_due(self : ConnectDriver) -> Unit {
+  let set_before = self.seq
   while self.started {
     let now = self.now()
     let mut best = -1
     for i, t in self.timers {
-      if t.due <= now && (best < 0 || t.due < self.timers[best].due || (t.due == self.timers[best].due && t.seq < self.timers[best].seq)) {
+      if t.due <= now && t.seq <= set_before && (best < 0 || t.due < self.timers[best].due || (t.due == self.timers[best].due && t.seq < self.timers[best].seq)) {
         best = i
       }
     }
@@ -470,7 +530,20 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
       break
     }
     for it in inbox.take() {
+      // (nothing more taken once stopped: a post left is answered as not taken as the inbox closes)
+      if host_runtime::cancelled(stop) {
+        match it {
+          InboxItem::Post(_, _, _, reply) => {
+            let _ = reply.send(Err("the plugin's connect stopped"))
+          }
+          _ => ()
+        }
+        continue
+      }
       self.take(it)
+    }
+    if host_runtime::cancelled(stop) {
+      break
     }
     self.fire_due()
   }

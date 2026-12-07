@@ -1,21 +1,21 @@
 // A chat a connect plugin's external user began or writes in is no member's: its starter is `plugin:<id>:<uid>`, a
 // name no member, station or other plugin can hold (plugin_proto `connect_author`), whatever the uid looks like
-// (`plugin:acme.echo:alice@example.com` is no person called alice). Such a session is told nobody's person memory or
-// people skill, has no Git identity of a member, and is shown and allowed none of the tools that reach a member's
-// secrets, passwords, devices, sign-ins, this machine's screen and permissions, or the station itself
-// (`plugin_external_refused`): refused where the tools are listed and called (mcp.pion, through `station_tool` too)
-// and again where each is served (the vault's `authenticate`, `password_command`, the devices' and connects' tools,
-// `skill_read`), so neither layer stands alone.
+// (`plugin:acme.echo:alice@example.com` is no person called alice). Such a session is told nobody's person memory,
+// the workspace's memory or skills, has no Git identity of a member, and is shown and allowed only the tools of its own
+// threads (`PLUGIN_EXTERNAL_TOOLS`: post, state, history and leave there): never another chat's, a job, a search, a
+// member's secrets, passwords, devices, sign-ins or stations. The MCP door refuses the rest where tools are listed and
+// called (through `station_tool` too), and each is refused again where it is served (the vault's `authenticate`, chats
+// and letters made, `chat_configure`, `password_command`, the devices' and connects' tools, `skill_read`, a job's Git
+// identity), so neither layer stands alone.
 
 import "base_codec"
-import "station_common"
 import "sql_db"
 
 /// Whether `session` is an external user's: begun by one (`created_by` `plugin:…`), or in a connect plugin's thread
 /// (whoever wrote last: a member writing there too gives the chat nothing of theirs). An unreadable store is one.
 pub fn is_external_plugin_session(db : sql_db::Db, session : String) -> Bool {
   match db.first(
-    "SELECT 1 FROM sessions s WHERE s.key=?1 AND (COALESCE(s.created_by,'') LIKE 'plugin:%' OR EXISTS (SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=s.key AND t.surface LIKE 'plugin:%')) LIMIT 1",
+    "SELECT 1 FROM sessions s WHERE s.key=?1 AND (LOWER(TRIM(COALESCE(s.created_by,''))) LIKE 'plugin:%' OR EXISTS (SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=s.key AND LOWER(TRIM(COALESCE(t.surface,''))) LIKE 'plugin:%')) LIMIT 1",
     [base_codec::json_str(session)],
   ) {
     Ok(Some(_)) => true
@@ -24,21 +24,27 @@ pub fn is_external_plugin_session(db : sql_db::Db, session : String) -> Bool {
   }
 }
 
-/// The tools an external user's session is never shown nor let call.
+/// The only tools an external user's session is shown and let call, each kept to its own threads.
+pub let PLUGIN_EXTERNAL_TOOLS : Array[String] = ["chat_post", "chat_state", "chat_history", "chat_leave"]
+
+/// Whether tool `name` is refused an external user's session.
 pub fn plugin_external_refused(name : String) -> Bool {
-  name.starts_with("secret_") || name.starts_with("password_") || name.starts_with("device_") || name.starts_with("station_") ||
-  [
-    "phone_send", "phone_use", "adb_devices", "sign_in", "login", "browser", "computer", "screen", "permissions", "slack_api",
-    "feishu_api", "mcp_servers", "plugin_install", "peer_forward", "relays", "git_identity",
-  ].contains(name)
+  !PLUGIN_EXTERNAL_TOOLS.contains(name)
 }
 
-pub let PLUGIN_EXTERNAL_REFUSAL : String = "this chat was begun by someone outside the workspace through a plugin's connect: it reaches no member's secrets, passwords, devices, sign-ins or stations"
-
-/// Whether a `skill_read` asks for what no external user's chat reads: the people skill (members' own memory).
-pub fn skill_refused_external(args : base_codec::Json) -> Bool {
-  match base_codec::json_get(args, "name") {
-    Some(Str(n)) => station_common::ascii_lower(n.trim()) == "people"
+/// Whether thread `to` (`channel/thread_ts`) is one `session` is in now: the only kind an external user's session may
+/// post in or read. None named is none.
+pub fn plugin_external_thread(db : sql_db::Db, session : String, to : String) -> Bool {
+  if to.trim() == "" {
+    return false
+  }
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.channel||'/'||t.thread_ts=?2 LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(to.trim())],
+  ) {
+    Ok(Some(_)) => true
     _ => false
   }
 }
+
+pub let PLUGIN_EXTERNAL_REFUSAL : String = "this chat was begun by someone outside the workspace through a plugin's connect: it posts and reads in its own threads alone"

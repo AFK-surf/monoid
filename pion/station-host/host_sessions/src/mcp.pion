@@ -236,7 +236,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           }
         }
         if mcp_tool_hidden_for_session(isolated, call_name, external=external) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
-        if external && call_name == "skill_read" && skill_refused_external(call_args) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(PLUGIN_EXTERNAL_REFUSAL,true)}.to_json())) }
+        // (an external user's chat posts and reads in its own threads alone: plugin_external.pion)
+        if external && (call_name == "chat_post" || call_name == "chat_history") && !plugin_external_thread(db,session,field(call_args,"to")) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(PLUGIN_EXTERNAL_REFUSAL,true)}.to_json())) }
         if owner.cmft.has_tool(session,call_name) && !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
         match cmft_call(db, owner, session, base_codec::json_stringify(id), call_name, call_args, done) { Some(Some(r)) => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:r}.to_json())); Some(None) => return None; None => () }
         let decl = match find_tool_decl(call_name) {
