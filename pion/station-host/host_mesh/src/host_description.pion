@@ -56,6 +56,43 @@ pub fn PlaneInbox::host_scheduling(self : PlaneInbox) -> base_codec::Json {
   base_codec::json_get(self.host_snapshot(),"scheduling").unwrap_or(base_codec::json_null())
 }
 
+// What the station's accounts come to in each workspace, and the sessions it runs where it says a cap of them
+// (`{"summaries": {<workspace>: [bucket…]}, "activeSessions"?}` as JSON text, host_sessions account_summary.pion): said
+// by the sessions actor as a turn starts or ends and as an account's standing changes. The same bytes again change
+// nothing and tell nobody (true: they changed); other bytes are said to peers and the hub at once, as a change of the
+// station's scheduling is.
+pub fn PlaneInbox::set_host_account_summary(self : PlaneInbox, said : String) -> Bool {
+  let was = self.account_summary.lock()
+  let changed = was != said
+  if changed { self.account_summary.set(said) }
+  self.account_summary.unlock()
+  if changed { let _ = self.description_generation.fetch_add(1) }
+  changed
+}
+
+// `scheduling` as `describe` says it in `workspace`: config.json's (labels, taints, the egress group, slots and caps)
+// with, once the sessions actor said them, that workspace's `accountSummary` alone (`[]` where it has no usable
+// account there: never another workspace's) and the station's `activeSessions`. Null where neither is said: a station
+// that sets no scheduling and has not counted its accounts yet describes itself as one from before.
+pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> base_codec::Json {
+  let fields : Array[(String,base_codec::Json)] = []
+  let mut any = false
+  match self.host_scheduling() {
+    Obj(sched) => { any = true; for kv in sched { if kv.0 != "accountSummary" && kv.0 != "activeSessions" { fields.push(kv) } } }
+    _ => ()
+  }
+  let raw = self.account_summary.lock()
+  self.account_summary.unlock()
+  if raw != "" {
+    let said = decoded(raw)
+    any = true
+    let buckets = match base_codec::json_get(base_codec::json_get(said,"summaries").unwrap_or(base_codec::json_null()),workspace) { Some(Arr(bs)) => base_codec::json_arr(bs); _ => base_codec::json_arr([]) }
+    fields.push(("accountSummary",buckets))
+    match base_codec::json_get(said,"activeSessions") { Some(n) => match n { Num(_,_) => fields.push(("activeSessions",n)); _ => () }; None => () }
+  }
+  if any { base_codec::json_obj(fields) } else { base_codec::json_null() }
+}
+
 fn Plane::hub_described(self : Plane, workspace : String) -> base_codec::Json {
   let value = self.described(workspace)
   if self.hub.machine.connectors {
@@ -123,9 +160,10 @@ fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,ba
     Some(Str(p)) if p != "unknown" => base_codec::json_obj_set(fields,"pressure",base_codec::json_str(p))
     _ => ()
   }
-  // (said only where config.json sets it: a station without one describes itself as before)
-  match base_codec::json_get(snapshot,"scheduling") {
-    Some(Obj(sched)) => base_codec::json_obj_set(fields,"scheduling",base_codec::json_obj(sched))
+  // (said only where config.json sets it or the station counted its accounts: one that did neither describes itself
+  // as before)
+  match self.host_scheduling_in(workspace) {
+    Obj(sched) => base_codec::json_obj_set(fields,"scheduling",base_codec::json_obj(sched))
     _ => ()
   }
 }

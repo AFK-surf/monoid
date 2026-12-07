@@ -145,6 +145,7 @@ pub enum Route {
   About
   Shortcuts
   LocalStation
+  General
   Network
   Notifications
   Permissions
@@ -617,7 +618,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Memories | .McpServers | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Memories | .McpServers | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|
@@ -658,6 +659,7 @@ pub fn route_of(name : String) -> Option[Route] {
     "changelog" => Some(.Changelog)
     "about" => Some(.About)
     "shortcuts" => Some(.Shortcuts)
+    "general" => Some(.General)
     "network" => Some(Route::Network)
     // (版本, a page of the desktop's once: this build and a newer one are 关于's on every screen)
     // (版本, a page of the desktop's once: this build and a newer one are 关于's on every screen)

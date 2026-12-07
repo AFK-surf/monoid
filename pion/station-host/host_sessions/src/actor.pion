@@ -63,6 +63,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let comma_bridge = host_connects::CommaBridge::new()
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
   remoting.xshare = xshare
+  remoting.plugins = plugins
+  match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
+  remoting.sched_stands_all()
   remoting.events.status_sink = status_events
   remoting.events.status_procs = status_procs
   let store_watch = StoreWatch::new(db)
@@ -153,8 +156,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
     let machine = MachineDoor::new()
     let screens = ScreenUpdates::new(connects)
-    let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
-    wire_failover_profile_hooks(db, owner, profiles)
+    let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
+    wire_failover_profile_hooks(db, owner, profiles, w_opt=Some(w), now_fn=fn() -> Int64 { owner.wall_ms(w) })
     register_session_counts_sink(data + "/stillfail.db", box)
     register_workspace_activity_sink(data + "/stillfail.db", box)
     let awaiting_workspace_activity : Map[String, Bool] = Map::new()
@@ -456,6 +459,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.reconcile_rig_revocations(w)
         }
         screens.publish(data,remoting.events,connect_pool)
+        remoting.account_summary_tick(w,owner)
         let warm = trim_warm(w,owner)
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
@@ -589,7 +593,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let ask = match owner.once.take(ask, path_of(ask), project=Some(once_compat_project)) { Some(a) => a; None => continue }
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               run_member_fg_guarded(data + "/stillfail.db", ask.method, fn() -> Unit {
-                if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { return }
+                if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { if owner.inbox_changed { owner.inbox_changed = false; let _ = deliver_pending(w,s,engine,db,owner) }; return }
                 if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish,profiles.pending_overviews)) { return }
                 if answered_now(ask,connects_door.route(w,db,owner,ask,profiles.pending_overviews)) { return }
                 if answered_now(ask,machine.route(w,owner,waits,ask)) { return }
@@ -734,7 +738,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PostProgress(key, is_prog)) => {
                 match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
               }
-              Some(PublishOverview) => if serving { publish(); owner.comma_bridge.push_metadata_all() }
+              Some(PublishOverview) => {
+                // (config.json's profiles may have changed)
+                account_summary_due()
+                if serving { publish(); owner.comma_bridge.push_metadata_all() }
+              }
               Some(CatalogRepriced(keys_raw)) => {
                 let rows : Array[base_codec::Json] = []
                 for k in keys_raw.split("\n") {
@@ -976,7 +984,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(Some((id,moved))) => { if moved { profiles.status_moved(id) }; publish() }
                 Ok(None) => ()
               }
-              Some(Profiled(done)) => { if profiles.done(w,db,owner,done,overview_for) { publish() } }
+              Some(Profiled(done)) => { let ok = profiles.done(w,db,owner,done,overview_for); settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,ok); if ok { publish() } }
               Some(Decisions(done)) => { if apply_decisions_done(w,db,data,done,overview_for,profiles.pending_overviews) { publish() } }
               Some(SiteSigninFilled(result)) => site_signin_filled(w,db,owner,result)
               Some(SiteSigninFound(value)) => site_signin_found(w,db,owner,value,stop,connect_pool,plane)
@@ -1168,23 +1176,6 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
     deliver()
   }
   req
-}
-
-fn wire_failover_profile_hooks(db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor) -> Unit {
-  owner.failover.on_refresh_models = Some(fn(id : String) -> Unit {
-    let (ticket, before) = profiles.tokens.begin_check(id)
-    if !profiles.submit(CheckAny(id, "", false, ticket, ""), None) {
-      profiles.tokens.undo_check(id, before)
-    }
-  })
-  owner.failover.on_recheck_profile = Some(fn(id : String, force : Bool, _reason : String) -> String {
-    let (ticket, before) = profiles.tokens.begin_check(id)
-    if !profiles.submit(CheckAny(id, "", force, ticket, ""), None) {
-      profiles.tokens.undo_check(id, before)
-    }
-    let h = candidate_health_at(db, id, Some(owner), 0L)
-    match h.check { Some(c) => c.state; None => "ok" }
-  })
 }
 
 fn actor_handle_ended_with(
