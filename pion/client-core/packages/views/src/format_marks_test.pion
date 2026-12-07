@@ -538,3 +538,48 @@ test "a 257-row chat list reads each row's historical time-zone offset once" {
     assert_opt_eq(calls.get(at), Some(1))
   }
 }
+
+test "merge_workspace_marks: every account's marks put together, what the others have waiting said again of all of them" {
+  let mark = fn(alert : Int, wait : Int, unread : Int, badge : Int, others : Bool) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("alert", base_codec::json_int(alert)),
+      ("unread", base_codec::json_int(unread)),
+      ("badge", base_codec::json_int(badge)),
+      ("workspaceName", base_codec::json_str("W")),
+      ("items", base_codec::json_arr([])),
+    ]
+    if wait > 0 {
+      fs.push(("wait", base_codec::json_int(wait)))
+    }
+    // (what one account's own marks said of its own others alone: said again here)
+    if others {
+      fs.push(("others", base_codec::json_str("stale")))
+      fs.push(("othersLabel", base_codec::json_str("stale")))
+    }
+    fs.push(("chat", base_codec::json_obj([("station", base_codec::json_str("w1/s")), ("key", base_codec::json_str("k"))])))
+    base_codec::json_obj(fs)
+  }
+  let kinds = base_codec::json_obj([("on", base_codec::json_bool(true))])
+  let v = merge_workspace_marks([("w1", mark(0, 0, 0, 0, true)), ("w2", mark(1, 2, 3, 6, false))], kinds, lang="en")
+  let text = fn(j : Option[base_codec::Json]) -> String {
+    match j {
+      Some(x) => base_codec::json_stringify(x)
+      None => "none"
+    }
+  }
+  assert_eq(text(base_codec::json_get(v, "badge")), "6")
+  assert_eq(text(base_codec::json_get(v, "badgeKinds")), base_codec::json_stringify(kinds))
+  let ws = base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null)
+  let w1 = base_codec::json_get(ws, "w1").unwrap_or(base_codec::Json::Null)
+  let w2 = base_codec::json_get(ws, "w2").unwrap_or(base_codec::Json::Null)
+  // (w1's others are w2's: an alert the most urgent; w2's others none, its own stale words gone)
+  assert_eq(text(base_codec::json_get(w1, "others")), "\"alert\"")
+  if base_codec::json_get(w2, "others").is_some() || base_codec::json_get(w2, "othersLabel").is_some() {
+    panic("w2's stale words of the others kept")
+  }
+  // (the chat it was last on kept, after what the others have waiting, as one account's marks put it)
+  match w1 {
+    base_codec::Json::Obj(fs) => assert_eq(fs[fs.length() - 1].0, "chat")
+    _ => panic("w1 not an object")
+  }
+}

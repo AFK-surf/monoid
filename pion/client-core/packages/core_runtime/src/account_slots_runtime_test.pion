@@ -554,6 +554,7 @@ test "multi-account R3: a slot signed out while its devices' withdrawal is on it
   entry.pending = 0
   close_sign_out_routes(bs, epoch)
   sl_must(!bs.sign_out_routes.contains(epoch), "closed as its last answer came")
+  sl_must(sess.slots.leaving.length() == 0, "no longer held among the slots leaving once its last routes closed")
   match sess.slots.station_mesh {
     Some(m) => sl_must(!m.is_closed(), "a's mesh untouched")
     None => ()

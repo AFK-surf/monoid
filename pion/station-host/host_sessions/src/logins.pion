@@ -81,6 +81,11 @@ struct Logins {
   mut next_event : Int64
   // What to tell agents, said by the actor once it may (`take_tells`).
   mut tells : Array[LoginTell]
+  // What is still to be told other stations' agents, and when each station was last asked of the cards here waiting
+  // on its logins (logins_cards.pion).
+  owed : Map[String,LoginOwed]
+  asked_at : Map[String,Int64]
+  mut told_seq : Int64
 }
 
 fn open_logins(data : String, connects : Option[host_connects::ConnectsHandle] = None) -> Logins {
@@ -92,7 +97,7 @@ fn open_logins(data : String, connects : Option[host_connects::ConnectsHandle] =
     }
     Err(_) => ()
   }
-  Logins::{data:data,connects,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),next_event:LOGIN_EVENTS,tells:[]}
+  Logins::{data:data,connects,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),next_event:LOGIN_EVENTS,tells:[],owed:Map::new(),asked_at:Map::new(),told_seq:0L}
 }
 
 fn login_now() -> Int64 { host_shim::wall_ms() }

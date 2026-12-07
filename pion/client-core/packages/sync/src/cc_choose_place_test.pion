@@ -118,7 +118,7 @@ test "enforce elsewhere: placed on the policy's station in one go, made there as
   // (the policy's account, where the station has it)
   let _ = cp_place(rt, core, oak, 3, "st3", "new:k3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\",\"accountId\":\"p3\"}}"))
   match core.choose_placed_taken("new:k3", ch_st("st1"), cp_gen(core)) {
-    Some(p) => ch_must(ch_text(p.carry.unwrap_or(base_codec::Json::Null), ["profile"]) == "p3", "the policy's account")
+    Some(p) => ch_must(ch_text(p.carry.unwrap_or(base_codec::Json::Null), ["profile"]) == "p3" && ch_text(p.carry.unwrap_or(base_codec::Json::Null), ["placedTier"]) == "absent", "the policy's account, no tier said")
     None => ch_must(false, "placed")
   }
   // (a placement is the key's alone, on that station alone)
@@ -201,13 +201,13 @@ test "what is picked as it is asked is what the chat is made with, wherever it g
   ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]},{\"id\":\"q3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]}]}")
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-opus-5-5\",\"profile\":\"q2\"}")
   // (on the station shown, the policy naming its other account: that one, never the one picked)
-  let at = cp_place(rt, core, oak, 2, "st3", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q3\"}}"))
+  let at = cp_place(rt, core, oak, 2, "st3", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q3\",\"tier\":\"any\"}}"))
   ch_must(cp_at(at) == ch_st("st3"), "Oak")
   // (Sonnet picked while it was asked: the chat is made with Opus, as it was asked)
   let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-sonnet-5-5\"}")
   match core.choose_placed_taken("new:k1", ch_st("st3"), cp_gen(core)) {
     Some(p) => match core.choose_create(ch_st("st3"), "new", p.carry) {
-      Ok(ask) => ch_must(ch_s(ask, "model") == "claude-opus-5-5" && ch_s(ask, "profile") == "q3", "as asked, the policy's account: " + base_codec::json_stringify(ask))
+      Ok(ask) => ch_must(ch_s(ask, "model") == "claude-opus-5-5" && ch_s(ask, "profile") == "q3" && ch_s(ask, "placedTier") == "any", "as asked, the policy's account and tier: " + base_codec::json_stringify(ask))
       Err(e) => ch_must(false, e.message)
     }
     None => ch_must(false, "placed")

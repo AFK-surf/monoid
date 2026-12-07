@@ -2359,6 +2359,51 @@ export function signsAs(inner: Inner, ws: string): { locked: boolean; as: "lock"
   return { locked, as: mine !== undefined && mine.sub === sub && signer !== null && mine.sign_key === signer && mine.own !== false ? "lock" : null };
 }
 
+/// The owner this device signs for in workspace `ws`'s lock in force, as a station's plugins' safe mode takes a head
+/// signature from (pion/station-host host_plugins `owner_keys`: the rules' signer of its key, an owner, their own device)
+/// and it is this account's: their `sub` and the key; null where it signs for no owner there (no lock on, a web page,
+/// an admin, a device someone else put in under an owner's name, another person's). Never `person`: a key on the
+/// person's own lock approves no plugin.
+export function ownerSignerHere(inner: Inner, ws: string): { sub: string; key: string } | null {
+  const sub = inner.workspaces.owner(ws);
+  const key = signerOf(inner);
+  const h = held(inner, ws);
+  if (sub === null || key === null || !inner.host.appKeys || !h?.head) return null;
+  try {
+    const at = now(inner);
+    const force = inForceOf(inner, ws, h.entries);
+    if (force.f.disabled) return null;
+    const by = signerIn(force.checked ?? checkedChain(h.entries, at), key, at);
+    return by !== null && by.sub === sub && by.role === "owner" && by.own && !by.passkey ? { sub, key } : null;
+  } catch {
+    return null;
+  }
+}
+
+/// The owners' devices that approve in workspace `ws` by the lock in force here, each key with the member the lock
+/// says it is: as a station's plugins' safe mode takes them (pion/station-host host_plugins `owner_keys`: every
+/// device's signing key the rules' signer says is an owner's own, never a passkey). None where no lock is on.
+export function ownerKeysHere(inner: Inner, ws: string): { key_id: string; sub: string }[] {
+  const h = held(inner, ws);
+  if (!h?.head) return [];
+  try {
+    const at = now(inner);
+    const force = inForceOf(inner, ws, h.entries);
+    if (force.f.disabled) return [];
+    const checked = force.checked ?? checkedChain(h.entries, at);
+    const out: { key_id: string; sub: string }[] = [];
+    for (const d of allFoldedDevices(force.f)) {
+      const key = d?.sign_key;
+      if (typeof key !== "string" || !/^ed25519:[0-9a-f]{64}$/.test(key) || out.some((o) => o.key_id === key)) continue;
+      const by = signerIn(checked, key, at);
+      if (by !== null && by.role === "owner" && by.own && !by.passkey) out.push({ key_id: key, sub: by.sub });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /// The entry of workspace `ws`'s lock a rig that pins none yet is to pin, as `enrolled` names one to a new station: its
 /// head as held here, where it is on (or moved: the chain is pinned all the same); null where none is (rigs.ts
 /// `#vouch`, FB-45: a rig that joined before safe mode was turned on takes no lock the control plane alone brings).
@@ -3441,8 +3486,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       if (asked.length === 0) return [];
       if (!usesHub(sub) && !asked.some((at) => hubCarried(inner, at))) return null;
       const shown = new Set(inner.store.liveTopics().flatMap((topic) =>
-        (topic.topic === "lock" || topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses") &&
-        typeof topic.workspace === "string" && inner.store.inUse(topic) ? [topic.workspace] : []));
+        // (a decision shown, `lockLive`: never the `lock` or `vaults` every frame of the app shows)
+        topic.topic === "lockLive" && typeof topic.workspace === "string" && inner.store.inUse(topic) ? [topic.workspace] : []));
       const decisions = asked.map((at) => {
         // Keep deferred workspaces behind their existing station-sync lane.
         const later = only === undefined && inner.stations.dialsLaterIn?.(at.workspace) === true;
@@ -3736,10 +3781,34 @@ const NONE = { available: false, locked: false, notice: false, role: "member", m
 const NO_PROMPTS = { waiting: [], prompt: null };
 const NO_DRAFT = { available: false, loading: false, canSign: false, owner: false, ready: false, members: [], devices: [], stations: [] };
 
+/// Shown: the lock read again now, what is held showing meanwhile; then what its stations keep (`readStations`), the
+/// devices that came to them (`readSeen`) and, behind a Hub, the person's own lock.
+function readShown(inner: Inner, ws: string): void {
+  inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => {
+    const sub = inner.workspaces.owner(ws);
+    if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
+    inner.runner.fork(readStations(inner, ws));
+    // (and the devices that came to them, each one's last use shown there: `readSeen`)
+    inner.runner.fork(readSeen(inner, ws));
+  })));
+}
+
+/// Whether the `lock` topic subscribed reads nothing of `ws`: a workspace behind a Hub where nothing says there is a
+/// lock (none held and the cloud's view saying none or not come yet, or the one held turned off and nothing saying it
+/// moved on: `offSettled`). Every frame of the app shows it, so a read there dialed every station of the workspace as
+/// the app started (`lock` behind a Hub is read only for a hint at odds with what is held, or a decision: `lockLive`,
+/// views/AGENTS.md). A cloud's view saying a lock comes as `readSaid`; one turned on reaches no Hub (`hubConfigured`).
+export function lockQuiet(inner: Inner, ws: string): boolean {
+  if (inner.stations?.wire?.hubConfigured?.(ws) !== true) return false;
+  if (held(inner, ws)?.head) return offSettled(inner, ws);
+  const says = cloudSays(view(inner, ws));
+  return says === undefined || says === "";
+}
+
 /// The topics.
 function owner(inner: Inner): Owner {
   return {
-    owns: (t: Topic) => t.topic === "lock" || t.topic === "lockDraft" || t.topic === "lockPrompts",
+    owns: (t: Topic) => t.topic === "lock" || t.topic === "lockLive" || t.topic === "lockDraft" || t.topic === "lockPrompts",
     start: (t: Topic) => {
       if (inner.provider.kind !== "stillfail") return;
       const ws = t.workspace as string;
@@ -3757,16 +3826,15 @@ function owner(inner: Inner): Owner {
       // The prompts are of what each workspace's lock holds, read as their workspaces change.
       if (t.topic === "lockPrompts") return;
       if (t.topic === "lockDraft") inner.scheduler.enqueue("cloud", `lock/${ws}/draft`, Priority.shown, draft(inner, ws));
-      // Shown: read again now, what is held showing meanwhile; then what its stations keep.
-      else inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => {
-        const sub = inner.workspaces.owner(ws);
-        if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
-        inner.runner.fork(readStations(inner, ws));
-        // (and the devices that came to them, each one's last use shown there: `readSeen`)
-        inner.runner.fork(readSeen(inner, ws));
-      })));
+      // A page deciding of the lock shown (设置 › 安全, the vault, waiting to be let in): read of its stations always.
+      else if (t.topic === "lockLive") readShown(inner, ws);
+      // The lock as every frame of the app shows it (its bars, the settings' list): of a workspace behind a Hub with
+      // nothing to say there is a lock, nothing is read, not a station dialed (`lockQuiet`).
+      else if (!lockQuiet(inner, ws)) readShown(inner, ws);
     },
     compute: (t: Topic) => {
+      // (`lockLive` says only that it is shown)
+      if (t.topic === "lockLive") return { ok: true };
       const ws = typeof t.workspace === "string" ? t.workspace : "";
       const seen = lockSeen(inner);
       seen.read("self");

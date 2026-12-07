@@ -139,6 +139,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     match persist_job_state(db, schedule, j) { Some(e) => io_eprintln(w, e); None => () }
   }
   jobs.fence = fence
+  match hydrate_job_asks(db,jobs.asks) { Err(e) => io_eprintln(w,"jobs: what queued tasks asked of the machine not read: "+e); Ok(_) => () }
   let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
   for id in report.adopted { schedule.adopted.set(id,true) }
   // (jobs the station before this one started, Node's at a handover, kept only in the store: followed as they run)
@@ -167,6 +168,84 @@ fn probe_port_ready(w : World, port : Int) -> Bool {
   } else {
     false
   }
+}
+
+// `station/src/read/jobs.ts` `rustLines`: split at `\n` (stripping `\r` before `\n`), dropping at most one trailing empty line.
+fn rust_lines(text : String) -> Array[String] {
+  if text == "" { return [] }
+  let parts = text.split("\n")
+  let ended = parts.length() > 0 && parts[parts.length() - 1] == ""
+  let count = if ended { parts.length() - 1 } else { parts.length() }
+  let out : Array[String] = []
+  for i in 0..<count {
+    let l = parts[i]
+    if (i < count - 1 || ended) && l.ends_with("\r") {
+      out.push(l.slice(0, l.length() - 1))
+    } else {
+      out.push(l)
+    }
+  }
+  out
+}
+
+// Advance past leading UTF-8 continuation bytes (`10xxxxxx`) when a tail slice starts mid-character
+// so 64 KiB truncation never emits orphaned continuation bytes (e.g. `0xB8`).
+fn decode_utf8_tail_bytes(chunk : Bytes, sliced : Bool) -> String {
+  if !sliced || chunk.length() == 0 { return chunk.to_string() }
+  let mut start = 0
+  while start < chunk.length() && (chunk[start].to_int() & 0xC0) == 0x80 {
+    start += 1
+  }
+  if start == 0 { return chunk.to_string() }
+  if start >= chunk.length() { return "" }
+  chunk.slice(start, chunk.length()).to_string()
+}
+
+// Pure read-only tail reader for off-actor `WaitPool` log reads (never constructs `JobManager`
+// or touches `jobs/bin/stillfail-job`, matching `station/src/read/jobs.ts` `tail`).
+fn read_single_log_tail_ro_with(fs : station_jobs::FsPort, path : String, lines : Int) -> Result[Array[String], String] {
+  if lines <= 0 { return Ok([]) }
+  let lst = match (fs.lstat)(path) {
+    Some(s) => s
+    None => return Ok([])
+  }
+  if lst.is_symlink() || !lst.is_file() {
+    return Err("refusing non-regular log file")
+  }
+  if lst.size <= 0L { return Ok([]) }
+  // Match `station/src/read/jobs.ts` `LOG_BYTES = 64 * 1024`: read at most the last 65536 bytes.
+  let cap = 65536L
+  let clamped = if lst.size > cap { cap } else { lst.size }
+  let off = lst.size - clamped
+  let chunk = match (fs.read_range)(path, off, clamped) {
+    Some(b) => b
+    None => return Ok([])
+  }
+  let all = rust_lines(decode_utf8_tail_bytes(chunk, off > 0L))
+  let start = if all.length() > lines { all.length() - lines } else { 0 }
+  let out : Array[String] = []
+  for i in start..<all.length() { out.push(all[i]) }
+  Ok(out)
+}
+
+fn read_job_log_tail_ro_with(fs : station_jobs::FsPort, log_path : String, lines : Int) -> Result[String, String] {
+  if lines <= 0 { return Ok("") }
+  let current = read_single_log_tail_ro_with(fs, log_path, lines)?
+  if current.length() >= lines { return Ok(current.join("\n")) }
+  let need = lines - current.length()
+  let rotated = match read_single_log_tail_ro_with(fs, log_path + ".1", need) {
+    Ok(xs) => xs
+    Err(_) => []
+  }
+  if rotated.length() == 0 { return Ok(current.join("\n")) }
+  let combined : Array[String] = []
+  for l in rotated { combined.push(l) }
+  for l in current { combined.push(l) }
+  Ok(combined.join("\n"))
+}
+
+fn read_job_log_tail_ro(log_path : String, lines : Int) -> Result[String, String] {
+  read_job_log_tail_ro_with(station_jobs::sys_fs(), log_path, lines)
 }
 
 fn job_named(job : station_jobs::JobRecord) -> String {
@@ -206,7 +285,7 @@ fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRe
   job_view_with(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, data, job)
 }
 
-fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
+fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None) -> Option[base_codec::Json] {
   if tool == "job_list" {
     let items = jobs.list(Some(session))
     if items.length() == 0 { return Some(text_result("No jobs.", false)) }
@@ -273,7 +352,15 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
   if tool == "job_log" {
     let lines = query.lines.unwrap_or(50)
     if lines<1 || lines>1000 { return Some(text_result("invalid log length",true)) }
-    match jobs.log(job.id,lines) { Ok(log) => Some(text_result(log,false)); Err(e) => Some(text_result(e,true)) }
+    match waits {
+      Some(wp) => {
+        if wp.submit(Job::JobLogRead(job.log_path, lines, base_codec::json_stringify(rpc_id), done)) {
+          return None
+        }
+        return Some(text_result("the station is busy; ask again shortly", true))
+      }
+      None => match read_job_log_tail_ro(job.log_path, lines) { Ok(log) => Some(text_result(log,false)); Err(e) => Some(text_result(e,true)) }
+    }
   } else {
     match jobs.stop(job.id,now,true) {
       Ok(j) => match j.state {

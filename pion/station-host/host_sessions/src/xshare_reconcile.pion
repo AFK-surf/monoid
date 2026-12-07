@@ -7,12 +7,17 @@ import "station_store"
 
 fn XShares::reconcile(self : XShares) -> Unit {
   prepare_chat_share_index(self.data)
-  if self.round { self.again = true; return }
   if self.home() == "" || self.world.station == "" { return }
+  // Re-enter even while an earlier round still has slow/unresponsive peers in flight: each per-target helper skips
+  // already-in-flight asks (and sets `again = true` so those targets are re-checked once their ask settles), preventing
+  // one unresponsive peer's 30 s RPC timeout from head-of-line blocking other stations or workspaces.
+  let first = !self.round
   self.round = true
-  self.again = false
-  self.pending = false
-  self.outstanding = 1
+  if first {
+    self.again = false
+    self.pending = false
+  }
+  self.outstanding += 1
   self.authorized.clear()
   self.tell_hosted()
   self.ask_hosts()
@@ -50,7 +55,10 @@ fn XShares::flush_stale(self : XShares, chat : String, hosted : Hosted) -> Unit 
     for key in hosted.stale_from.get(old).unwrap_or([]) {
       let (ws, station) = self.state.told_target(key)
       match ws {
-        Some(w) => self.ask(station, w, outside_request(xs_changed(chat, old), w, old), XTell(chat, key, None, old))
+        Some(w) => {
+          if self.has_inflight_tell(chat, key, old) { self.again = true; continue }
+          self.ask(station, w, outside_request(xs_changed(chat, old), w, old), XTell(chat, key, None, old))
+        }
         None => {
           let left : Array[String] = []
           for k in hosted.stale_from.get(old).unwrap_or([]) { if k != key { left.push(k) } }
@@ -133,6 +141,7 @@ fn XShares::tell_hosted(self : XShares) -> Unit {
     for a in audience {
       let (key, ws, station) = a
       if hosted.told.get(key) == Some(hosted.version) { continue }
+      if self.has_inflight_tell(chat, key, "") { self.again = true; continue }
       let said = base_codec::json_obj([
         ("method", base_codec::json_str("xshare.changed")), ("chat", base_codec::json_str(chat)), ("version", sql_db::int64_to_json(hosted.version)),
         ("title", base_codec::json_str(title)), ("link", base_codec::json_str(link)), ("write", base_codec::json_bool(share.write)),
@@ -170,7 +179,10 @@ fn XShares::tell_hosted(self : XShares) -> Unit {
 fn XShares::tell_gone(self : XShares, chat : String, key : String, from : String, hosted : Hosted) -> Unit {
   let (ws, station) = self.state.told_target(key)
   match ws {
-    Some(w) => self.ask(station, w, outside_request(xs_changed(chat, from), w, from), XTell(chat, key, None, ""))
+    Some(w) => {
+      if self.has_inflight_tell(chat, key, "") { self.again = true; return }
+      self.ask(station, w, outside_request(xs_changed(chat, from), w, from), XTell(chat, key, None, ""))
+    }
     None => hosted.told.remove(key)
   }
 }
@@ -200,6 +212,7 @@ fn XShares::ask_hosts(self : XShares) -> Unit {
     }
     // (a `borrowed`-only row kept from before is asked of nobody till a member said to, or another station vouched)
     if self.state.host_of(host, as_ws, Some(workspace), self.home()).is_none() {
+      if self.has_inflight_host(key) { self.again = true; continue }
       self.outstanding += 1
       self.ask_trust(host, as_ws, workspace, XListAfter(key, as_ws, host, workspace))
       continue
@@ -211,6 +224,7 @@ fn XShares::ask_hosts(self : XShares) -> Unit {
 // A host's list asked (once a run), then its roster told.
 fn XShares::list_host(self : XShares, key : String, as_ws : String, host : String, workspace : String) -> Unit {
   self.authorized.set(key, true)
+  if self.has_inflight_host(key) { self.again = true; return }
   if !self.listed.get(key).unwrap_or(false) {
     self.ask(host, workspace, outside_request(base_codec::json_obj([("method", base_codec::json_str("xshare.list"))]), workspace, as_ws), XList(key, self.heard.get(key).unwrap_or(0)))
   } else {
@@ -235,6 +249,7 @@ fn XShares::roster_host(self : XShares, key : String) -> Unit {
   let mut theirs = false
   for k in self.state.borrowed.keys { match self.state.borrowed.get(k) { Some(b) if b.station == host && b.workspace == workspace && as_of(b.as_ws, self.home()) == as_ws => theirs = true; _ => () } }
   if !theirs || self.state.roster.get(key) == Some(hash) { return }
+  if self.has_inflight_host(key) { self.again = true; return }
   let listed : Array[base_codec::Json] = []
   for s in stations { let (id, name) = s; listed.push(base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(name))])) }
   let request = base_codec::json_obj([("method", base_codec::json_str("xshare.roster")), ("stations", base_codec::json_arr(listed))])
@@ -278,5 +293,5 @@ fn XShares::round_done(self : XShares) -> Unit {
     self.retry_at = self.now() + self.retry_ms
     self.retry_ms = if self.retry_ms * 2L > XSHARE_RETRY_MAX_MS { XSHARE_RETRY_MAX_MS } else { self.retry_ms * 2L }
   }
-  if self.again { self.reconcile() }
+  if self.again && !self.has_any_inflight_round_ask() { self.reconcile() }
 }

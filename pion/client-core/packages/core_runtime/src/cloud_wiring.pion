@@ -347,6 +347,8 @@ fn runtime_make_refresh_host(
         persist_accounts_doc(sess.db, sess.core)
         emit_account_switch_refresh(sess)
       } else if invalidated {
+        // (what this phone's adb kept of it let go of: `adb_account_left`)
+        slot_dev(sess).core.adb_account_left(inv_sub)
         persist_accounts_doc(sess.db, sess.core)
         emit_topic_refresh(sess, "accounts")
         // (its sign-ins' page told it is signed out, `routing.ts`)

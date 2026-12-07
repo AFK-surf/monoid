@@ -690,6 +690,12 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
   })
 }
 
+/// Whether the socket is under suspicion (`hub-wire.ts` `suspect`): a probe went unanswered a whole keepalive wake
+/// (`heartbeat_k`), the next one's grace running.
+fn SharedHubLink::is_suspect(self : SharedHubLink) -> Bool {
+  self.suspect
+}
+
 /// A probe `ping` sent (its id kept for the round trip `pong` answers); none while the last one is still being sent.
 fn SharedHubLink::send_probe(self : SharedHubLink, now : Int64) -> Unit {
   if self.ping.is_some() {

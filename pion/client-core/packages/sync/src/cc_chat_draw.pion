@@ -141,6 +141,7 @@ fn ClientCore::take_pending_drawn_pages(self : ClientCore, st : String) -> Map[S
 
 fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Array[String]) -> Map[String, Bool] {
   self.rows_memo.archive_counts.remove(st)
+  self.rows_memo.archive_search.remove(st)
   let prefix = st + "\u{1}"
   if ids.length() == 0 {
     return self.forget_drawn_named_pages(prefix)

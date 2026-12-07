@@ -243,6 +243,10 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
 // Resolve whether this turn starts a fresh runtime conversation (actor.ts:545-556):
 // when cleared or when the runtime/profile changed (`starts_afresh_for`), clear `resume`
 // and strip `runtime_session_id` from the row passed to `plan(...)` so the driver opens a new session.
+fn is_steerable_runtime(rt : station_drivers::RuntimeKind, runtime_str : String, compact : Bool) -> Bool {
+  !compact && (rt is Claude || rt is Agy || rt is Devin || rt is Grok || is_bridge_wire_runtime(runtime_str))
+}
+
 fn turn_afresh_plan(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], key : String, compact : Bool) -> (Option[String], String, Map[String, base_codec::Json]) {
   let profile_id = text_column(row, "profile")
   let rsid = text_column(row, "runtime_session_id")
@@ -309,7 +313,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   prior.push(profile_id)
-  let steerable = !compact && (spec.runtime is Claude || is_bridge_wire_runtime(text_column(row,"runtime")))
+  let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
   let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   match owner.hooks {
@@ -535,7 +539,7 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 
 // A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
 // launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
-fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None) -> Result[Unit, (Int, String)] {
+fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None) -> Result[Unit, (Int, String)] {
   let cmft_prep = match cmft_prepared {
     Some(_) => cmft_prepared
     None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { 500 }, err)); Ok(p) => p }
@@ -546,13 +550,13 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   // Preflight launch plan before writing SQLite so fail-before-spawn never fabricates a turn row.
   let lent = match owner.borrow.take(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws")) {
     Ok(v) => v
-    Err(err) => { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
+    Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
   }
   let (_, _, plan_row) = turn_afresh_plan(db, owner, srow, key, false)
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
   let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc) {
     Ok(p) => p
-    Err(err) => { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
+    Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
   }
   // Persist the `resume` turn in SQLite STRICTLY BEFORE launching the runner/prompt so a DB write failure
   // returns 500 without ever executing the prompt a second time.
@@ -570,11 +574,13 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
         Ok(())
       })
       let _ = e.store("setRunning", [target, base_codec::json_bool(false)])
+      if fail_on_plan_err { return Err((500, err)) }
       post_retry_failure_notice(w, db, thread, err)
       Ok(())
     }
     Ok(_) => {
       owner.active[key].thread_id = thread
+      if pending.is_some() { owner.active[key].pending = pending }
       Ok(())
     }
   }

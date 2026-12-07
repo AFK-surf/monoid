@@ -41,8 +41,15 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/ci_plan_pion_ui.py",
 })
 
-SCHED_INPUTS = (
-    "pion/sched/",
+SCHED_INPUTS = ("pion/sched/",)
+
+# (the plugins' registry and protocol: the client core's sync links them, so the app, its hosts and the core's tests
+# do too, as pion/sched's sched_plugin does)
+CLIENT_CORE_PREFIXES = (
+    "pion/client-core/",
+    "pion/base/",
+    "pion/rules/",
+    "pion/plugin_registry/packages/plugin_registry/",
     "pion/plugin_sdk/packages/plugin_proto/",
 )
 
@@ -50,12 +57,19 @@ CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
     "client/core-ts/src/station/",
+    # (the TypeScript core's own database layer, which writes and reads the account databases the cross-core test
+    # opens: `pion/client-core/test/ts-account-db.mjs`)
+    "client/core-ts/src/db/",
 )
 
 CONTRACT_EXACT = frozenset({
     "station/src/agents/runtime.ts",
     "station/src/read/runtime-view.ts",
     "pion/station-host/host_sessions/src/runtime_compat.pion",
+    "client/core-ts/src/titles.ts",
+    "client/core-ts/src/util.ts",
+    "client/core-ts/src/whitespace.ts",
+    "client/core-ts/src/work.ts",
 })
 
 
@@ -97,7 +111,7 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             if p.startswith("pion/wasm_vm/"):
                 # (pion/sched's sched_plugin links it too)
                 out["client_core_test"] = True
-        elif p.startswith(("pion/client-core/", "pion/base/", "pion/rules/")):
+        elif p.startswith(CLIENT_CORE_PREFIXES):
             out["ui_check"] = True
             out["host"] = True
             out["host_win"] = True

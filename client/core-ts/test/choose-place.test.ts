@@ -116,21 +116,23 @@ test("newChat.place asks the station shown once with the draft's key; a station 
 test("enforce elsewhere: placed on the policy's station in one go, made there as picked on the one shown, never its first account", () => {
   const r = rig();
   r.choose.pickNew("ws1", { autoStation: true });
-  r.answers(enforce({ action: "admit_now", selected: { targetId: "office", accountId: "p1" } }));
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "office", accountId: "p1", tier: "any" } }));
   const exit = r.place("ws1/mm1");
   assert.equal(placed(exit), "ws1/office");
   assert.equal((exit as J).value.name, "Office");
   // (made there under the same key: not asked again, though off the allowlist; Opus as picked on MM1, never the
-  // office's own Sonnet, nor MM1's account, which the office does not have)
+  // office's own Sonnet, nor MM1's account, which the office does not have; the tier it went on to, for the office to
+  // judge its own accounts from)
   const ticket = r.choose.placedTaken("new:k1", "ws1/office", r.gen());
   assert.ok(ticket !== undefined && ticket.policy);
   r.choose.assertCreateStation("ws1/office", "new", ticket);
   const ask = r.choose.create("ws1/office", "new", ticket.carry);
-  assert.deepEqual([ask.runtime, ask.model, ask.profile], ["claude", OPUS, undefined]);
+  assert.deepEqual([ask.runtime, ask.model, ask.profile, ask.placedTier], ["claude", OPUS, undefined, "any"]);
   // (the policy's account, where the station has it)
   r.answers(enforce({ action: "admit_now", selected: { targetId: "office", accountId: "o1" } }));
   r.place("ws1/mm1", "new:k3");
-  assert.equal(r.choose.placedTaken("new:k3", "ws1/office", r.gen())?.carry?.profile, "o1");
+  const k3 = r.choose.placedTaken("new:k3", "ws1/office", r.gen());
+  assert.deepEqual([k3?.carry?.profile, k3?.carry?.placedTier], ["o1", undefined]);
   // (a placement is the key's alone, on that station alone)
   r.place("ws1/mm1", "new:k4");
   assert.equal(r.choose.placedTaken("new:k4", "ws1/mm2", r.gen()), undefined);

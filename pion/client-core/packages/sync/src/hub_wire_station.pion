@@ -138,6 +138,16 @@ fn HubWrappedStation::active_hub_link(self : HubWrappedStation) -> Option[Shared
   }
 }
 
+/// Whether the Hub carrying the station is heard now (`hub-wire.ts` `hubAlive`): welcomed, open, the station on its
+/// roster, and not under suspicion (`SharedHubLink::is_suspect`). A stream it carries asks `noping=1`, so this, not when
+/// the stream last spoke, says whether that stream is alive (`StationEvents::wants_moved`).
+pub fn HubWrappedStation::hub_alive(self : HubWrappedStation) -> Bool {
+  match self.active_hub_link() {
+    Some(link) => !link.is_suspect()
+    None => false
+  }
+}
+
 pub fn HubWrappedStation::way(self : HubWrappedStation) -> Option[(Option[String], Option[String])] {
   match self.active_hub_link() {
     Some(link) => Some((Some("hub"), if link.host != "" { Some(link.host) } else { None }))
