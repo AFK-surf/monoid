@@ -87,7 +87,7 @@ pub fn viz_base64_decode(s : String) -> Option[Bytes] {
   let out : Array[Byte] = []
   let mut acc = 0
   let mut bits = 0
-  { let __mbt_s_87 = s; let __mbt_sn_87 = __mbt_s_87.length(); let mut __mbt_sp_87 = 0; while __mbt_sp_87 < __mbt_sn_87 { let (__mbt_ch_87, __mbt_spn_87) = utf16::cursor_step(__mbt_s_87, __mbt_sp_87); __mbt_sp_87 = __mbt_spn_87; let ch = __mbt_ch_87;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     if ch == '=' || ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t' {
       continue
     }
@@ -122,7 +122,7 @@ fn viz_hex_val(ch : Char) -> Int {
 pub fn viz_hex_decode(s : String) -> Option[Bytes] {
   let out : Array[Byte] = []
   let mut hi = -1
-  { let __mbt_s_122 = s; let __mbt_sn_122 = __mbt_s_122.length(); let mut __mbt_sp_122 = 0; while __mbt_sp_122 < __mbt_sn_122 { let (__mbt_ch_122, __mbt_spn_122) = utf16::cursor_step(__mbt_s_122, __mbt_sp_122); __mbt_sp_122 = __mbt_spn_122; let ch = __mbt_ch_122;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     if ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t' || ch == '_' {
       continue
     }
@@ -690,7 +690,7 @@ fn decode_function_body(r : WasmReader, body_end : Int, type_idx : Int, types : 
 
 ///|
 pub fn viz_wasm_instantiate(bytes : Bytes, init_state : collections::OrderedMap[String, codec::Json], max_pages? : Int) -> Result[VizWasmInstance, String] {
-  let max_pages = match max_pages { Some(__mbt_v) => __mbt_v, None => viz_wasm_max_pages }
+  let max_pages = match max_pages { Some(x) => x, None => viz_wasm_max_pages }
 
   if !is_wasm_bytes(bytes) {
     return Err("invalid wasm magic or version header")
@@ -1097,7 +1097,7 @@ pub fn viz_wasm_instantiate(bytes : Bytes, init_state : collections::OrderedMap[
   }
 
   let state_copy : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let __mbt_mit_1099 = collections::ordered_map_iter_lazy(init_state); while true { match (__mbt_mit_1099.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(init_state); while true { match (it.next)() { Some((k, v)) => {
     state_copy.set(k, v)
   }, None => break } } }
   let inst : VizWasmInstance = VizWasmInstance::{
@@ -1375,11 +1375,11 @@ fn run_host_import(inst : VizWasmInstance, imp : WasmImportFunc, args : Array[In
         Ok(v) => v
         Err(e) => return Err(e)
       }
-      let parsed : codec::Json = match codec::parse_json(s) { Ok(__mbt_ok_25) => __mbt_ok_25, Err(_) => return Err("invalid json in mbui.set_state") }
+      let parsed : codec::Json = match codec::parse_json(s) { Ok(x) => x, Err(_) => return Err("invalid json in mbui.set_state") }
       inst.host.out_state = Some(parsed)
       match parsed {
         codec::Json::Object(m) =>
-        { { let __mbt_mit_1381 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_1381.next)() { Some((k, v)) => {
+        { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
           inst.host.state_map.set(k, v)
         }, None => break } } } }
         _ => ()
@@ -2415,7 +2415,7 @@ pub fn viz_wasm_call_index(inst : VizWasmInstance, func_idx : Int, args : Array[
 
 ///|
 pub fn viz_wasm_call(inst : VizWasmInstance, name : String, args : Array[Int64], gas_limit? : Int) -> Result[Array[Int64], String] {
-  let gas_limit = match gas_limit { Some(__mbt_v) => __mbt_v, None => viz_wasm_default_gas }
+  let gas_limit = match gas_limit { Some(v) => v, None => viz_wasm_default_gas }
 
   match collections::ordered_map_get_mapkey(inst.exports_func, name) {
     Some(idx) => viz_wasm_call_index(inst, idx, args, gas_limit)
@@ -2446,7 +2446,7 @@ pub fn viz_wasm_func_param_count(inst : VizWasmInstance, name : String) -> Int {
 
 ///|
 pub fn viz_wasm_pass_input(inst : VizWasmInstance, input : Bytes, gas_limit? : Int) -> Result[(Int, Int), String] {
-  let gas_limit = match gas_limit { Some(__mbt_v) => __mbt_v, None => viz_wasm_default_gas }
+  let gas_limit = match gas_limit { Some(v) => v, None => viz_wasm_default_gas }
 
   inst.host.input_bytes = input
   let len = input.length()

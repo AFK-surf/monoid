@@ -754,7 +754,7 @@ fn connect_reset() -> Unit {
 ///|
 /// The connect's call to the core with its station and id, said done by `done`.
 fn cd_act(core : settings::Core, station : String, id : String, what : String, name : String, more : Array[(String, codec::Json)], done? : String) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
+  let done = match done { Some(v) => v, None => "" }
 
   let p = [("station", settings::str(station)), ("id", settings::str(id))]
   p.extend(more)
@@ -765,7 +765,7 @@ fn cd_act(core : settings::Core, station : String, id : String, what : String, n
 ///|
 /// Saved (useSaveConnect: `connect.put` with what changed), said by `done`.
 fn cd_put(core : settings::Core, station : String, id : String, input : codec::Json, done? : String) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
+  let done = match done { Some(v) => v, None => "" }
 
   cd_act(core, station, id, sf::t("common.save"), "connect.put", [("input", input)], done=done)
 }
@@ -955,7 +955,7 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
             if cur.contains(addr) {
               picked.set(collections::arr_filter(cur, fn(x) { x != addr }))
             } else {
-              picked.set(({ let __mbt_sp_1 : Array[String] = []; let __mbt_sps_3 : Array[String] = cur; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(addr); __mbt_sp_1 }))
+              picked.set(({ let joined : Array[String] = []; let src : Array[String] = cur; for e in src { joined.push(e) }; joined.push(addr); joined }))
             }
           }, loc="src/sfpages/connect.mbt:1026:13-1040:14@stillfail")
         }, loc="src/sfpages/connect.mbt:1021:11-1041:13@stillfail")

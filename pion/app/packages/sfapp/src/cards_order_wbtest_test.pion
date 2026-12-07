@@ -58,7 +58,7 @@ test "words sent after a card's answer stay under it: from the press to rest no 
             seen.set(w.0, w.2)
           }
         }
-        { let __mbt_mit_52 = collections::ordered_map_iter_lazy(seen); while true { match (__mbt_mit_52.next)() { Some((k, y)) => {
+        { let it = collections::ordered_map_iter_lazy(seen); while true { match (it.next)() { Some((k, y)) => {
           match collections::ordered_map_get_mapkey(last, k) {
             Some(was) if (y - was).abs() > worst => {
               worst = (y - was).abs()
@@ -68,12 +68,12 @@ test "words sent after a card's answer stay under it: from the press to rest no 
           }
         }, None => break } } }
         last.clear()
-        { let __mbt_mit_62 = collections::ordered_map_iter_lazy(seen); while true { match (__mbt_mit_62.next)() { Some((k, y)) => {
+        { let it = collections::ordered_map_iter_lazy(seen); while true { match (it.next)() { Some((k, y)) => {
           last.set(k, y)
         }, None => break } } }
       }
       // (a frame's step of the list's own way is a few points: one row's whole height is 40 and more)
-      { let __mbt_aa_1 = worst < 40.0; let __mbt_aa_2 : String = "a word drawn went \{dmath::format_double_shortest(worst)} in one frame: \{worst_at}"; if !(__mbt_aa_1) { panic("assertion failed at cards_order_wbtest.mbt:66: " + __mbt_aa_2) } }
+      if !(worst < 40.0) { panic("assertion failed at cards_order_wbtest.mbt:66: a word drawn went \{dmath::format_double_shortest(worst)} in one frame: \{worst_at}") }
       // the words sent stand under the card's answer
       let at = fn(words : String) {
         let mut y = -1.0
@@ -84,8 +84,8 @@ test "words sent after a card's answer stay under it: from the press to rest no 
         }
         y
       }
-      { let __mbt_aa_3 = at(answer) >= 0.0 && at("看一下列表") > at(answer); let __mbt_aa_4 : String = "answer at \{dmath::format_double_shortest(at(answer))}, the words sent at \{dmath::format_double_shortest(at("看一下列表"))}"; if !(__mbt_aa_3) { panic("assertion failed at cards_order_wbtest.mbt:77: " + __mbt_aa_4) } }
+      if !(at(answer) >= 0.0 && at("看一下列表") > at(answer)) { panic("assertion failed at cards_order_wbtest.mbt:77: answer at \{dmath::format_double_shortest(at(answer))}, the words sent at \{dmath::format_double_shortest(at("看一下列表"))}") }
     }
-    _ => { halt::saying("no answer to the card: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}", loc="src/sfapp/cards_order_wbtest.mbt:21:42-21:118@stillfail") }
+    _ => { halt::saying("no answer to the card: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}", loc="src/sfapp/cards_order_wbtest.mbt:21:42-21:118@stillfail") }
   }
 }

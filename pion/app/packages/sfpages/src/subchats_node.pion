@@ -201,7 +201,7 @@ pub fn subchats_search_results(src : Option[sfbase::Source], chat : Option[sfbas
             match collections::arr_search_by(all, fn(o) { o.chat.station == h.opened.chat.station && o.chat.session == h.opened.chat.session }) {
               Some(i) => {
                 let o = all[i]
-                { let __mbt_su_b_1 : sfbase::SubchatHit = h; sfbase::SubchatHit::{ opened: { let __mbt_su_b_2 : sfbase::OpenedChat = h.opened; sfbase::OpenedChat::{ chat: sfbase::ChatRef::{ ..h.opened.chat, station_name: o.chat.station_name }, mark: __mbt_su_b_2.mark, state_lead: __mbt_su_b_2.state_lead, state_text: __mbt_su_b_2.state_text, archived: __mbt_su_b_2.archived, note: __mbt_su_b_2.note, led: __mbt_su_b_2.led, tone: __mbt_su_b_2.tone, state_lead_text: __mbt_su_b_2.state_lead_text, state_rest: __mbt_su_b_2.state_rest, last: __mbt_su_b_2.last, station_emoji: o.station_emoji, station_icon: o.station_icon, agents: __mbt_su_b_2.agents } }, found_text: __mbt_su_b_1.found_text, found_marks: __mbt_su_b_1.found_marks } }
+                sfbase::SubchatHit::{ ..h, opened: sfbase::OpenedChat::{ ..h.opened, chat: sfbase::ChatRef::{ ..h.opened.chat, station_name: o.chat.station_name }, station_emoji: o.station_emoji, station_icon: o.station_icon } }
               }
               None => h
             }
@@ -287,9 +287,9 @@ pub fn subchats_counts_node(parent : view::View, opened : () -> Array[sfbase::Op
 /// the right side-panel `subchats` tab (`in_panel`). When `scroll_most` is given (Medium/Large popover), the header and
 /// footer stay pinned while only the middle list scrolls within `scroll_most()`.
 pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedChat], src? : sfbase::Source, chat? : sfbase::ChatRef, close? : () -> Unit, in_panel? : () -> Unit, show_head? : Bool, scroll_most? : () -> Double, fills? : Bool, include_opened? : Bool) -> Unit {
-  let show_head = match show_head { Some(__mbt_v) => __mbt_v, None => true }
-  let fills = match fills { Some(__mbt_v) => __mbt_v, None => false }
-  let include_opened = match include_opened { Some(__mbt_v) => __mbt_v, None => false }
+  let show_head = match show_head { Some(x) => x, None => true }
+  let fills = match fills { Some(x) => x, None => false }
+  let include_opened = match include_opened { Some(x) => x, None => false }
 
   let led = fn() { led_subchats(opened()) }
   let other = fn() { if include_opened { collections::arr_filter(opened(), fn(o) { !o.led }) } else { [] } }
@@ -610,7 +610,7 @@ fn subchat_hit_row_node(row : view::View, hit : () -> Option[sfbase::SubchatHit]
 /// A single sub-chat row, pressed its chat (`close` first): a chat list's row (subchat_row_body_node) on a ground lit
 /// under the hand, its corners a side column's row's.
 fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], found? : () -> String, close? : () -> Unit) -> Unit {
-  let found = match found { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let found = match found { Some(v) => v, None => fn() { "" } }
 
   let title = fn() {
     match item() {
@@ -649,7 +649,7 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
 /// row unless it was archived as it was made (nothing under its title but what a search matched). Tips in the panel's
 /// tip layer, else the window's.
 pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::OpenedChat], at : sf::ListAt, found? : () -> String) -> Unit {
-  let found = match found { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let found = match found { Some(v) => v, None => fn() { "" } }
 
   let tips = sf::panel_tips_of(row).unwrap_or(sf::window_tips())
   let none : sfbase::OpenedChat = sfbase::OpenedChat::{

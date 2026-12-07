@@ -21,7 +21,7 @@ fn rsl_canned_chat(h : Harness, station : String) -> Unit {
   h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
     base_codec::json_arr([
       base_codec::json_int(42), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(1),
-      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\"}"),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\",\"sessions\":[{\"session\":\"k-1\"}]}"),
     ]),
   ])
   h.canned.set(store::sql_chat_by_thread(), [
@@ -191,7 +191,7 @@ test "runtime: 7E the chats' list says projects of the stations that are not rig
   sess.station_online.set(st1, false)
   pion_rt_test_emitted_clear()
   emit_topic_refresh(sess, "chats")
-  rsl_must(emitted("\"projects\":true") >= 1 && emitted("\"projectsWritable\"") == 0, "its only station offline: " + emitted_text())
+  rsl_must(emitted("\"projects\":true") >= 1 && emitted("\"projectsWritable\":true") == 0, "its only station offline: " + emitted_text())
 }
 
 test "runtime: 7E a viewer's chat: projects shown, never written; no terminal to type in" {
@@ -217,7 +217,7 @@ test "runtime: 7E a viewer's chat: projects shown, never written; no terminal to
   for id in [40L, 41L] {
     rsl_must(base_codec::json_get(emitted_view(id), "projects") is Some(base_codec::Json::Bool(true)), "projects shown in both the chat and list: " + viewer)
   }
-  rsl_must(!viewer.contains("\"projectsWritable\"") && !viewer.contains("\"canTerminal\""), "never written, no terminal: " + viewer)
+  rsl_must(!viewer.contains("\"projectsWritable\":true") && !viewer.contains("\"canTerminal\""), "never written, no terminal: " + viewer)
   rsl_must(viewer.contains("\"id\":41,\"value\""), "its list: " + viewer)
 }
 
@@ -348,7 +348,7 @@ test "runtime: chats shows restart-interrupted summaries from reachable stations
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":90,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
   let first = emitted_view(90L)
-  rsl_must(base_codec::json_get(first, "interrupted").is_none(), "initial list has no interrupted chats")
+  rsl_must(present::cj_none(present::cj_at(first, "interrupted")), "initial list has no interrupted chats")
 
   h.overviews.set(station, "{\"interrupted\":{\"count\":3,\"items\":[{\"key\":\"k1\",\"thread\":11,\"title\":\"Repair\"},{\"key\":\"k2\",\"title\":\"Check\"},{\"title\":\"Missing key\"}]}}")
   pion_rt_test_emitted_clear()
@@ -362,7 +362,7 @@ test "runtime: chats shows restart-interrupted summaries from reachable stations
   pion_rt_test_emitted_clear()
   sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(station, sync::ConnectionState::Disconnected("offline")))
   let _ = drain_and_emit(sess)
-  rsl_must(base_codec::json_get(emitted_view(90L, previous=shown), "interrupted").is_none(), "offline station omits its summary")
+  rsl_must(present::cj_none(present::cj_at(emitted_view(90L, previous=shown), "interrupted")), "offline station omits its summary")
 }
 
 test "runtime: chats projects need a reachable offering station with its rows read" {
@@ -389,14 +389,14 @@ test "runtime: chats projects need a reachable offering station with its rows re
   let _ = drain_and_emit(sess)
   let mixed = emitted_view(90L)
   rsl_must(base_codec::json_get(mixed, "projects") is Some(base_codec::Json::Bool(true)), "offline beta still offers projects: " + emitted_text())
-  rsl_must(base_codec::json_get(mixed, "projectsWritable").is_none(), "the only online station does not offer projects")
+  rsl_must(present::cj_none(present::cj_at(mixed, "projectsWritable")), "the only online station does not offer projects")
 
   sess.station_online.set(beta, true)
   send(h, sess, "{\"id\":91" + topic)
   let _ = drain_and_emit(sess)
   let unlisted = emitted_view(91L)
   rsl_must(base_codec::json_get(unlisted, "projects") is Some(base_codec::Json::Bool(true)), "unlisted beta still offers projects")
-  rsl_must(base_codec::json_get(unlisted, "projectsWritable").is_none(), "an online link still waiting on its chat list cannot write projects")
+  rsl_must(present::cj_none(present::cj_at(unlisted, "projectsWritable")), "an online link still waiting on its chat list cannot write projects")
 
   h.canned.set("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", [base_codec::json_arr([base_codec::json_int(1)])])
   send(h, sess, "{\"id\":92" + topic)

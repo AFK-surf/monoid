@@ -21,7 +21,7 @@ import "view"
 /// person's own lock nothing else here does anything: the page is the step alone while this device is to be approved,
 /// or the lock was set up again elsewhere; with no lock yet there is no step (allowing a request begins it).
 pub fn adb_node(v : view::View, core : Core, focus : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, sub? : () -> String) -> Unit {
-  let sub = match sub { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let sub = match sub { Some(x) => x, None => fn() { "" } }
 
   let view = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
   let phone = adb_phone_node(v)
@@ -283,8 +283,8 @@ fn adb_live_node(b : view::View, core : Core, view : () -> Option[codec::Json], 
 /// this device takes there: be approved (发送批准请求: a code a trusted device of theirs shows, typed in here), or say
 /// whether their trusted devices set up again elsewhere are theirs.
 pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::Json], outside_note? : () -> String, restart_note? : () -> String) -> Unit {
-  let outside_note = match outside_note { Some(__mbt_v) => __mbt_v, None => fn() { tr("android-misc.personal.outside.note") } }
-  let restart_note = match restart_note { Some(__mbt_v) => __mbt_v, None => fn() { tr("android-misc.personal.restart.note") } }
+  let outside_note = match outside_note { Some(v) => v, None => fn() { tr("android-misc.personal.outside.note") } }
+  let restart_note = match restart_note { Some(v) => v, None => fn() { tr("android-misc.personal.restart.note") } }
 
   let said = fn() { obj([("sub", str(text(p(), "sub")))]) }
   let doing = fn() { is_doing(core, ["adb.personalOpen", "adb.personalJoin", "adb.personalCode", "adb.personalForget", "adb.personalRestart"], []) }

@@ -30,7 +30,7 @@ fn ug_grow_words(parent : view::View, words : () -> String, style : ui::TextStyl
 /// A card of the page's (ug_card: its words 20 in and 20 apart, round as a card (Xl3), on the card's ground; `rows`:
 /// its last row's ground as far from its foot as from its sides, ug_card_rows), `body` on it.
 fn ug_card_node(parent : view::View, body : (view::View) -> Unit, rows? : Bool) -> Unit {
-  let rows = match rows { Some(__mbt_v) => __mbt_v, None => false }
+  let rows = match rows { Some(v) => v, None => false }
 
   parent.box(fn(k) {
     k
@@ -244,7 +244,7 @@ fn usage_rank_row_node(parent : view::View, core : settings::Core, rank_key : ()
 /// A line of a row (ug_line): what it holds side by side across it, 12 apart, across their middle; `first`: by their
 /// tops, where one of them is a block of several lines (what is beside it on its first line, never its middle).
 fn ug_line_node(parent : view::View, make : (view::View) -> Unit, first? : Bool) -> Unit {
-  let first = match first { Some(__mbt_v) => __mbt_v, None => false }
+  let first = match first { Some(v) => v, None => false }
 
   parent.box(fn(l) {
     l.row(.Is(true), loc="src/sfpages/usage_node.mbt:250:5-250:20@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.mbt:250:5-250:34@stillfail").lines_up(.Is(Some(if first { .Start } else { .Middle })), loc="src/sfpages/usage_node.mbt:250:5-250:89@stillfail") |> ignore
@@ -1741,15 +1741,15 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     if in_base_series {
       return base
     }
-    { let __mbt_scrut_1 = (read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=only)).value); match __mbt_scrut_1 {
-      Option::Some(_) => { let filtered_period = __mbt_scrut_1; filtered_period }
+    { let subject = (read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=only)).value); match subject {
+      Option::Some(_) => { let filtered_period = subject; filtered_period }
       None => base
     } }
   }
   // A separate live topic keeps fast rate updates from rebuilding the historical usage view.
   let rates = fn() {
     if (src.asks_agent_rates)() {
-      (core.topic)("agentRates", ({ let __mbt_pairs_1919_34 : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_1919_34) })).get().value
+      (core.topic)("agentRates", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value
     } else {
       None
     }
@@ -1765,8 +1765,8 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     let station = usage_pick.station.get()
     let key = (ws, days, day, station)
     let st = read_of(usage_workload_ask(here(), days, day=day, station=station))
-    { let __mbt_scrut_2 = (st.value); match __mbt_scrut_2 {
-      Option::Some(_) => { let cur = __mbt_scrut_2; {
+    { let subject = (st.value); match subject {
+      Option::Some(_) => { let cur = subject; {
         last_workload.v = (key, cur)
         cur
       } }
@@ -2037,7 +2037,7 @@ fn ug_centered_words(parent : view::View, words : () -> String, style : ui::Text
 /// its bones (no core asked for it); the core's `usage` view at `days` read as it changes. What it says of itself told
 /// `said`.
 pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> settings::Here, days : Int, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
-  let topic = fn() { (core.topic)("usage", ({ let __mbt_pairs_2202_44 : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace)), ("days", codec::Json::Number(days.to_double(), Option::None)), ("prices", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_2202_44) })).get() }
+  let topic = fn() { (core.topic)("usage", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace)), ("days", codec::Json::Number(days.to_double(), Option::None)), ("prices", codec::Json::True)]; collections::ordered_map_from_array(pairs) })).get() }
   let tables = fn() { settings::items(topic().value, "prices") }
   let merged_table = fn() -> Option[codec::Json] {
     let ts = tables()
@@ -2103,7 +2103,7 @@ pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> set
 /// A station's prices (`tv`) on a card of its own (price_card's): its name, what its prices are, and a table of its
 /// models and their rates, as a message's table is drawn; none of its models used, said.
 fn up_card_node(parent : view::View, tv : () -> Option[codec::Json], tree? : () -> Option[codec::Json]) -> Unit {
-  let tree = match tree { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let tree = match tree { Some(v) => v, None => fn() { Option::None } }
 
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() { settings::text(tv(), "station") }, fn() { up_station }, loc="src/sfpages/usage_node.mbt:2283:5-2283:75@stillfail") |> ignore
@@ -2185,7 +2185,7 @@ fn up_sample_tree() -> codec::Json {
 fn up_sample() -> codec::Json {
   let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
   let rows = collections::arr_map([6, 8, 5, 7], fn(n) {
-    codec::Json::Object(({ let __mbt_pairs_2358_18 : Array[(String, codec::Json)] = [("model", w(n)), ("rates", codec::Json::Array(collections::arr_map([0, 1, 2], fn(_) { codec::Json::Object(({ let __mbt_pairs_2358_91 : Array[(String, codec::Json)] = [("label", w(3)), ("value", w(4))]; collections::ordered_map_from_array(__mbt_pairs_2358_91) })) })))]; collections::ordered_map_from_array(__mbt_pairs_2358_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("model", w(n)), ("rates", codec::Json::Array(collections::arr_map([0, 1, 2], fn(_) { codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("label", w(3)), ("value", w(4))]; collections::ordered_map_from_array(entries) })) })))]; collections::ordered_map_from_array(pairs) }))
   })
   codec::Json::Object(collections::ordered_map_from_array([("station", w(4)), ("note", w(18)), ("rows", codec::Json::Array(rows))]))
 }

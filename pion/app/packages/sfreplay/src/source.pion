@@ -61,14 +61,14 @@ fn picture(url : String, stint : Int) -> String {
 
 ///|
 /// Asked again in every Tester (mbui's on_reset): the pictures it had are gone from its images.
-// moved to 00_init_order.pion: __mbt_init_source_mbt_1
+// moved to 00_init_order.pion: init_source
 
 ///|
 /// `name`: the image's as src/stillfail names it (its key), so a scripted run's `img:NAME` and the host's answers kept
 /// with the run's text (a picture's sizes, by its source) are the same here. `going`: how far it has come said as it
 /// comes (a chat's file's, as src/stillfail asks it).
 fn image(station : String, id : String, call : String, params : codec::Json, name : String, going? : Bool) -> String {
-  let going = match going { Some(__mbt_v) => __mbt_v, None => false }
+  let going = match going { Some(x) => x, None => false }
 
   images.get(station, id, name, fn(heard, done) {
     if going {
@@ -150,7 +150,7 @@ fn with_stations(name : String) -> Bool {
 /// The stations followed for topic `name` with `params` (of_stations, with_stations): `stations {scope}`.
 fn stations_params(params : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
   match collections::ordered_map_get_mapkey(params, "scope") {
-    Some(s) => ({ let __mbt_pairs_143_16 : Array[(String, codec::Json)] = [("scope", s)]; collections::ordered_map_from_array(__mbt_pairs_143_16) })
+    Some(s) => ({ let pairs : Array[(String, codec::Json)] = [("scope", s)]; collections::ordered_map_from_array(pairs) })
     Option::None => collections::ordered_map_new()
   }
 }
@@ -254,8 +254,8 @@ fn of_connects(name : String) -> Bool {
 /// mine:false}`.
 fn connects_params(params : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
   match collections::ordered_map_get_mapkey(params, "scope") {
-    Some(s) => ({ let __mbt_pairs_247_16 : Array[(String, codec::Json)] = [("scope", s), ("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_247_16) })
-    Option::None => ({ let __mbt_pairs_248_13 : Array[(String, codec::Json)] = [("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_248_13) })
+    Some(s) => ({ let pairs : Array[(String, codec::Json)] = [("scope", s), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })
+    Option::None => ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })
   }
 }
 
@@ -432,7 +432,7 @@ fn connects_made(name : String, params : collections::OrderedMap[String, codec::
 }
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_source_mbt_2
+// moved to 00_init_order.pion: init_source_2
 
 ///|
 /// The app's source over @core, as src/stillfail's (without its logs and its read-only runs).
@@ -693,7 +693,7 @@ pub fn source() -> sfbase::Source {
 // moved to 00_init_order.pion: started
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_source_mbt_3
+// moved to 00_init_order.pion: init_source_3
 
 ///|
 /// What the core's client tells it before a topic is asked (sfbase's chats_told_before, as src/stillfail's app tells

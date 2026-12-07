@@ -454,7 +454,11 @@ fn Plane::issue(self : Plane,call : mesh_door::ShellEnvelope) -> Int64 {
   let serial=self.serial
   match self.front {
     Some(_) if front_carries(call.op) => self.front_issue(serial,call)
-    _ => host_shim::shell_call(serial,call.op,base_codec::json_stringify(call.args),call.bytes)
+    _ => {
+      let args_json=base_codec::json_stringify(call.args)
+      match self.gate.shell_tap { Some(f) => f(call.op,args_json,call.bytes); None => () }
+      host_shim::shell_call(serial,call.op,args_json,call.bytes)
+    }
   }
   serial
 }

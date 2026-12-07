@@ -45,14 +45,14 @@ pub fn RemoteTab::page(self : RemoteTab) -> Page {
 ///|
 pub fn remote_tab_parse(raw : String) -> Option[RemoteTab] {
   if raw.starts_with("screen:") {
-    let v = match codec::parse_json(utf16::slice(raw, 7, utf16::len(raw))) { Ok(__mbt_ok_8) => __mbt_ok_8, Err(_) => return Option::None }
+    let v = match codec::parse_json(utf16::slice(raw, 7, utf16::len(raw))) { Ok(x) => x, Err(_) => return Option::None }
     guard v is codec::Json::Array(xs) && xs.length() >= 2 else { return Option::None }
     guard xs[0] is codec::Json::String(station) && station != "" && xs[1] is codec::Json::String(screen) && screen != "" else { return Option::None }
     let title = if xs.length() >= 3 && xs[2] is codec::Json::String(t) { t } else { "" }
     return Some(RemoteTab::Screen(ScreenAt::{ station: station, screen: screen, title: title, until_gone: false }))
   }
   if raw.starts_with("terminal:") {
-    let v = match codec::parse_json(utf16::slice(raw, 9, utf16::len(raw))) { Ok(__mbt_ok_9) => __mbt_ok_9, Err(_) => return Option::None }
+    let v = match codec::parse_json(utf16::slice(raw, 9, utf16::len(raw))) { Ok(x) => x, Err(_) => return Option::None }
     guard v is codec::Json::Array(xs) && xs.length() >= 2 else { return Option::None }
     guard xs[0] is codec::Json::String(station) && station != "" && xs[1] is codec::Json::String(terminal) && terminal != "" else { return Option::None }
     let cwd = if xs.length() >= 3 && xs[2] is codec::Json::String(c) { c } else { "" }
@@ -74,7 +74,7 @@ pub fn remote_tabs_reset() -> Unit {
 
 ///|
 fn remote_tabs_decode(raw : String) -> (Array[String], String) {
-  let v = match codec::parse_json(raw) { Ok(__mbt_ok_10) => __mbt_ok_10, Err(_) => return ([], "") }
+  let v = match codec::parse_json(raw) { Ok(v2) => v2, Err(_) => return ([], "") }
   guard v is codec::Json::Object(m) else { return ([], "") }
   let seen : Array[String] = []
   match collections::ordered_map_get_mapkey(m, "tabs") {
@@ -123,10 +123,10 @@ pub fn remote_tabs_of(src : Source, ws : String) -> (Array[(String, RemoteTab)],
 fn remote_tabs_save(src : Source, ws : String, tabs : Array[String], active : String) -> Unit {
   let act = if tabs.contains(active) { active } else { collections::arr_get(tabs, 0).unwrap_or("") }
   remote_tabs_local.set(ws, (tabs, act))
-  let payload = codec::Json::Object(({ let __mbt_pairs_119_30 : Array[(String, codec::Json)] = [("tabs", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))), ("active", codec::Json::String(act))]; collections::ordered_map_from_array(__mbt_pairs_119_30) })).stringify()
+  let payload = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("tabs", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))), ("active", codec::Json::String(act))]; collections::ordered_map_from_array(pairs) })).stringify()
   let by : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   by.set(ws, codec::Json::String(payload))
-  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_125_40 : Array[(String, codec::Json)] = [("remoteTabs", codec::Json::Object(by))]; collections::ordered_map_from_array(__mbt_pairs_125_40) })), answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("remoteTabs", codec::Json::Object(by))]; collections::ordered_map_from_array(pairs) })), answer_unread)
 }
 
 ///|
@@ -160,7 +160,7 @@ pub fn remote_tab_open(src : Source, ws : String, tab : RemoteTab) -> String {
         let mut n = 1
         while tabs.contains(key) {
           n += 1
-          key = RemoteTab::Terminal({ let __mbt_su_b_1 : TerminalAt = at; TerminalAt::{ station: __mbt_su_b_1.station, terminal: new_terminal_id(chat=terminal_open_chat(at.terminal), seq=n), watch: __mbt_su_b_1.watch, cwd: __mbt_su_b_1.cwd } }).key()
+          key = RemoteTab::Terminal(TerminalAt::{ ..at, terminal: new_terminal_id(chat=terminal_open_chat(at.terminal), seq=n) }).key()
         }
       }
       let next = tabs.copy()

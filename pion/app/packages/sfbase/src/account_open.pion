@@ -62,14 +62,14 @@ pub fn account_scope(ws : String, station : String) -> String {
 /// a row a round trip after it came in.
 pub fn profile_page_asks(ws : String, station : String, id : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   let scope_ = codec::Json::String(account_scope(ws, station))
-  [("station", ({ let __mbt_pairs_58_17 : Array[(String, codec::Json)] = [("scope", scope_), ("station", codec::Json::String(station))]; collections::ordered_map_from_array(__mbt_pairs_58_17) })), ("profile", ({ let __mbt_pairs_59_17 : Array[(String, codec::Json)] = [("scope", scope_), ("station", codec::Json::String(station)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_59_17) })), ("memberships", ({ let __mbt_pairs_60_21 : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(__mbt_pairs_60_21) }))]
+  [("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", scope_), ("station", codec::Json::String(station))]; collections::ordered_map_from_array(pairs) })), ("profile", ({ let pairs : Array[(String, codec::Json)] = [("scope", scope_), ("station", codec::Json::String(station)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })), ("memberships", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(pairs) }))]
 }
 
 ///|
 /// What an account's page of all its stations reads as it opens: the account by its key (settings'
 /// profile_by_key_read).
 pub fn account_page_asks(ws : String, key : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
-  [("profile", ({ let __mbt_pairs_68_16 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_68_16) }))]
+  [("profile", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))]
 }
 
 ///|
@@ -197,7 +197,7 @@ pub fn asked_now(src : Source, asks : Array[(String, collections::OrderedMap[Str
 /// (`let_go`: a draft the page was to show). Made in a press's handler, as press_wait is. What waits is returned: given
 /// up by the press's control where a press after it asks for another.
 pub fn open_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], open : () -> Unit, let_go? : () -> Unit, then? : (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])], most? : Double) -> PressWait {
-  let let_go = match let_go { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let let_go = match let_go { Some(v) => v, None => fn() { } }
 
   if asks.is_empty() || src.read_only {
     return press_wait(fn() { true }, open)
@@ -241,7 +241,7 @@ pub fn show_answered_wait(src : Source, asks : Array[(String, collections::Order
 /// choice is pressed, by the PressWait returned), what was asked is let go and `let_go` run (the choice put back to what
 /// is shown).
 pub fn switch_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], at : String, switch_to : () -> Unit, let_go? : () -> Unit, then? : (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])]) -> PressWait {
-  let let_go = match let_go { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let let_go = match let_go { Some(v) => v, None => fn() { } }
 
   // (told while a frame is drawn, after it brought the window's tree: at that frame's end, so the frame shows the page
   // wholly as it was, never its words read anew over what is laid out as it was; in a press or between frames, at the

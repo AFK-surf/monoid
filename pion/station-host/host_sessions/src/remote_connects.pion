@@ -226,12 +226,14 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
         kind, connect_id: local, workspace, surface, channel: field(m, "channel"),
         thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author: field(m, "user"),
         text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, explicit_runtime: explicit_rt, explicit_model: explicit_m, attachments: None, ack: None, files_json,
+        quoted: field(m, "quoted"),
       }))
     }
     "changed" => Ok(Some(host_connects::ConnectInboundEvent::{
       kind: "slack-edit", connect_id: local, workspace, surface, channel: field(event, "channel"),
       thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: "", text: field(event, "text"),
       is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
+      quoted: "",
     }))
     // (the connect's own notice, for its station's echo of a proposal: nothing for a chat here)
     "ownNotice" => Ok(None)
@@ -582,7 +584,24 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
   })
 }
 
-/// Non-blocking cross-station (Peer and Hub) `connect.call working` dispatch for routed turns.
+struct LocalFeishuWorkingJob {
+  data : String
+  local : String
+  workspace : String
+  stands : Option[Mutex[Map[String, String]]]
+  ch : String
+  tts : String
+  mts : Option[String]
+  status_text : String
+  page_url : String
+}
+
+fn LocalFeishuWorkingJob::run(self : LocalFeishuWorkingJob, w : World) -> Unit {
+  let home_str = home_workspace(w, self.data).unwrap_or("")
+  feishu_working_dispatch(w, self.data, self.local, self.workspace, home_str, self.stands, self.ch, self.tts, self.mts, self.status_text, self.page_url)
+}
+
+/// Non-blocking cross-station (Peer and Hub) and local Feishu `working` status-card dispatch.
 fn submit_remote_group_live(
   plane : Option[host_mesh::PlaneInbox],
   connect_pool : WaitPool,
@@ -596,50 +615,75 @@ fn submit_remote_group_live(
   status_text : String,
   trigger_ts : Option[String],
   page_url : Option[String] = None,
+  stands : Option[Mutex[Map[String, String]]] = None,
 ) -> Unit {
-  let p = match plane { Some(p) => p; None => return }
-  let (station, d) = match remote_connect_of(data, connect_id) { Some(r) => r; None => return }
-  let route_ws = field(d, "workspace")
-  if route_ws == "" || want_ws == "" || route_ws != want_ws { return }
-  let thread = base_codec::json_obj([("channel", base_codec::json_str(space)), ("threadTs", base_codec::json_str(thread_ts))])
-  let mts_j = match trigger_ts { Some(ts) if ts != "" => base_codec::json_str(ts); _ => base_codec::json_null() }
-  let page_j = match page_url { Some(u) if u != "" => base_codec::json_str(u); _ => base_codec::json_null() }
-  if station == station_mesh::HUB_PEER {
-    let mut has_working = false
-    match prop(d, "has") {
-      Arr(xs) => { for x in xs { if x is Str("working") { has_working = true; break } } }
-      _ => ()
+  match remote_connect_of(data, connect_id) {
+    None => {
+      // Local Feishu connect hosted on this station: drive `feishu_working_dispatch` off-actor.
+      match local_connect_entry(data, connect_id) {
+        Some(c) if c.kind == "feishu" => {
+          let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{
+            data: data,
+            local: connect_id,
+            workspace: want_ws,
+            stands: stands,
+            ch: space,
+            tts: thread_ts,
+            mts: trigger_ts,
+            status_text: status_text,
+            page_url: page_url.unwrap_or(""),
+          })
+          let _ = submit_routed_forward(connect_pool, waits, job)
+        }
+        _ => ()
+      }
+      return
     }
-    if !has_working { return }
-    let connect = remote_hub_wire_id(data, connect_id)
-    let req = base_codec::json_obj([
-      ("connectId", base_codec::json_str(connect)),
-      ("method", base_codec::json_str("working")),
-      ("params", base_codec::json_arr([thread, mts_j, base_codec::json_str(status_text), page_j])),
-    ])
-    let _ = submit_routed_forward(connect_pool, waits, Job::PeerConnectForward(PeerConnectForward::{
-      plane: p, stop, workspace: route_ws, target: station_mesh::HUB_PEER, request: req, on_done: None,
-    }))
-    return
+    Some((station, d)) => {
+      let p = match plane { Some(p) => p; None => return }
+      let route_ws = field(d, "workspace")
+      if route_ws == "" || want_ws == "" || route_ws != want_ws { return }
+      let thread = base_codec::json_obj([("channel", base_codec::json_str(space)), ("threadTs", base_codec::json_str(thread_ts))])
+      let mts_j = match trigger_ts { Some(ts) if ts != "" => base_codec::json_str(ts); _ => base_codec::json_null() }
+      let page_j = match page_url { Some(u) if u != "" => base_codec::json_str(u); _ => base_codec::json_null() }
+      if station == station_mesh::HUB_PEER {
+        let mut has_working = false
+        match prop(d, "has") {
+          Arr(xs) => { for x in xs { if x is Str("working") { has_working = true; break } } }
+          _ => ()
+        }
+        if !has_working { return }
+        let connect = remote_hub_wire_id(data, connect_id)
+        let req = base_codec::json_obj([
+          ("connectId", base_codec::json_str(connect)),
+          ("method", base_codec::json_str("working")),
+          ("params", base_codec::json_arr([thread, mts_j, base_codec::json_str(status_text), page_j])),
+        ])
+        let _ = submit_routed_forward(connect_pool, waits, Job::PeerConnectForward(PeerConnectForward::{
+          plane: p, stop, workspace: route_ws, target: station_mesh::HUB_PEER, request: req, on_done: None,
+        }))
+        return
+      }
+      let here = field(remote_connects_here(data), "station")
+      let (id, origin) = connect_known_of(connect_id, here)
+      let connect_ref = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
+      let request = base_codec::json_obj([
+        ("method", base_codec::json_str("connect.call")),
+        ("workspace", base_codec::json_str(route_ws)),
+        ("connect", connect_ref),
+        ("op", base_codec::json_str("working")),
+        ("args", base_codec::json_arr([thread, mts_j, base_codec::json_str(status_text), page_j])),
+      ])
+      let _ = submit_routed_forward(connect_pool, waits, Job::PeerConnectForward(PeerConnectForward::{
+        plane: p,
+        stop,
+        workspace: route_ws,
+        target: station,
+        request,
+        on_done: None,
+      }))
+    }
   }
-  let here = field(remote_connects_here(data), "station")
-  let (id, origin) = connect_known_of(connect_id, here)
-  let connect_ref = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
-  let request = base_codec::json_obj([
-    ("method", base_codec::json_str("connect.call")),
-    ("workspace", base_codec::json_str(route_ws)),
-    ("connect", connect_ref),
-    ("op", base_codec::json_str("working")),
-    ("args", base_codec::json_arr([thread, mts_j, base_codec::json_str(status_text), page_j])),
-  ])
-  let _ = submit_routed_forward(connect_pool, waits, Job::PeerConnectForward(PeerConnectForward::{
-    plane: p,
-    stop,
-    workspace: route_ws,
-    target: station,
-    request,
-    on_done: None,
-  }))
 }
 
 fn remote_connects_here(data : String) -> base_codec::Json {
@@ -700,7 +744,7 @@ fn feishu_thread_leave(wkey : String, gate : Mutex[Array[Int64]], my : Int64) ->
   FEISHU_THREAD_GATES.unlock()
 }
 
-fn feishu_work_parse(raw : String) -> (String, String, Int, Bool, Int64, String) {
+fn feishu_work_parse(raw : String) -> (String, String, Int, Bool, Int64, String, Int64) {
   let p = raw.split("\n")
   let cid = if p.length() > 0 { p[0] } else { "" }
   let mid = if p.length() > 1 { p[1] } else { "" }
@@ -708,11 +752,13 @@ fn feishu_work_parse(raw : String) -> (String, String, Int, Bool, Int64, String)
   let spoke = p.length() > 3 && p[3] == "1"
   let started = if p.length() > 4 { base_codec::parse_int64_str(p[4]).unwrap_or(0L) } else { 0L }
   let page = if p.length() > 5 { p[5] } else { "" }
-  (cid, mid, seq, spoke, started, page)
+  let last_ms = if p.length() > 6 { base_codec::parse_int64_str(p[6]).unwrap_or(started) } else { started }
+  (cid, mid, seq, spoke, started, page, last_ms)
 }
 
-fn feishu_work_fmt(cid : String, mid : String, seq : Int, spoke : Bool, started : Int64, page : String) -> String {
-  cid + "\n" + mid + "\n" + seq.to_string() + "\n" + (if spoke { "1" } else { "0" }) + "\n" + started.to_string() + "\n" + page
+fn feishu_work_fmt(cid : String, mid : String, seq : Int, spoke : Bool, started : Int64, page : String, last_ms : Int64 = 0L) -> String {
+  let eff_last = if last_ms > 0L { last_ms } else { started }
+  cid + "\n" + mid + "\n" + seq.to_string() + "\n" + (if spoke { "1" } else { "0" }) + "\n" + started.to_string() + "\n" + page + "\n" + eff_last.to_string()
 }
 
 fn feishu_mark_spoke(stands : Option[Mutex[Map[String, String]]], local : String, ch : String, tts : String) -> Unit {
@@ -722,8 +768,8 @@ fn feishu_mark_spoke(stands : Option[Mutex[Map[String, String]]], local : String
       let m = mu.lock()
       match m.get(wkey) {
         Some(cur) if cur != "" => {
-          let (cid, mid, seq, _, started, page) = feishu_work_parse(cur)
-          m.set(wkey, feishu_work_fmt(cid, mid, seq, true, started, page))
+          let (cid, mid, seq, _, started, page, last_ms) = feishu_work_parse(cur)
+          m.set(wkey, feishu_work_fmt(cid, mid, seq, true, started, page, last_ms=last_ms))
         }
         _ => ()
       }
@@ -754,6 +800,54 @@ fn feishu_done_texts(w : World, data : String, elapsed_ms : Int64, page_url : St
 /// Strictly FIFO per-thread serialized Feishu working card dispatch (never holds global `stands` during HTTP).
 /// Preserves intermediate progress updates, concurrent `post` spoke flags, elapsed duration + `page_url` on Done,
 /// and cleanly opens a second independent card for a subsequent turn on the same thread.
+let FEISHU_WORK_PENDING : Mutex[Map[String, (Int64, String, String)]] = Mutex::new(Map::new())
+let FEISHU_WORK_GEN : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+
+fn feishu_work_cancel_pending(wkey : String, drop_gen : Bool = false) -> Unit {
+  let gm = FEISHU_WORK_GEN.lock()
+  if drop_gen {
+    let _ = gm.remove(wkey)
+  } else {
+    let next = gm.get(wkey).unwrap_or(0L) + 1L
+    gm.set(wkey, next)
+  }
+  FEISHU_WORK_GEN.unlock()
+  let pm = FEISHU_WORK_PENDING.lock()
+  let _ = pm.remove(wkey)
+  FEISHU_WORK_PENDING.unlock()
+}
+
+fn feishu_work_stage_pending(wkey : String, status_text : String, page_url : String) -> (Bool, Int64) {
+  let gm = FEISHU_WORK_GEN.lock()
+  let cur_gen = gm.get(wkey).unwrap_or(0L)
+  let pm = FEISHU_WORK_PENDING.lock()
+  let already = pm.contains(wkey)
+  let gen = if already {
+    cur_gen
+  } else {
+    let ng = cur_gen + 1L
+    gm.set(wkey, ng)
+    ng
+  }
+  pm.set(wkey, (gen, status_text, page_url))
+  FEISHU_WORK_PENDING.unlock()
+  FEISHU_WORK_GEN.unlock()
+  (!already, gen)
+}
+
+fn feishu_work_take_pending(wkey : String, expected_gen : Int64) -> Option[(String, String)] {
+  let pm = FEISHU_WORK_PENDING.lock()
+  let out = match pm.get(wkey) {
+    Some((g, st, pu)) if g == expected_gen => {
+      let _ = pm.remove(wkey)
+      Some((st, pu))
+    }
+    _ => None
+  }
+  FEISHU_WORK_PENDING.unlock()
+  out
+}
+
 fn feishu_working_dispatch(
   w : World,
   data : String,
@@ -772,10 +866,11 @@ fn feishu_working_dispatch(
   let (gate, ticket) = feishu_thread_enter(w, wkey)
   let now_ms = clock_monotonic_us() / 1000L
   if status_text == "" {
+    feishu_work_cancel_pending(wkey, drop_gen=true)
     let cur = stands_get(stands, wkey)
     if cur != "" {
       stands_set(stands, wkey, "")
-      let (cid, mid, seq, spoke, started, saved_page) = feishu_work_parse(cur)
+      let (cid, mid, seq, spoke, started, saved_page, _) = feishu_work_parse(cur)
       let elapsed = if started > 0L && now_ms >= started { now_ms - started } else { 0L }
       let eff_page = if page_url != "" { page_url } else { saved_page }
       let (done_sum, done_body) = feishu_done_texts(w, data, elapsed, eff_page)
@@ -791,21 +886,53 @@ fn feishu_working_dispatch(
       feishu_thread_leave(wkey, gate, ticket)
       return
     }
-    stands_set(stands, wkey, feishu_work_fmt("", "", 0, false, now_ms, page_url))
+    feishu_work_cancel_pending(wkey)
+    stands_set(stands, wkey, feishu_work_fmt("", "", 0, false, now_ms, page_url, last_ms=now_ms))
     let (cid, mid) = host_connects::feishu_working_open(w, data, local, workspace, home_str, ch, tts, status_text)
     if cid != "" || mid != "" {
-      let (_, _, _, spoke, _, _) = feishu_work_parse(stands_get(stands, wkey))
-      stands_set(stands, wkey, feishu_work_fmt(cid, mid, 0, spoke, now_ms, page_url))
+      let (_, _, _, spoke, _, _, _) = feishu_work_parse(stands_get(stands, wkey))
+      stands_set(stands, wkey, feishu_work_fmt(cid, mid, 0, spoke, now_ms, page_url, last_ms=now_ms))
     } else {
       stands_set(stands, wkey, "")
     }
     feishu_thread_leave(wkey, gate, ticket)
     return
   }
-  let (cid, mid, seq, spoke, started, saved_page) = feishu_work_parse(cur)
+  let (cid, mid, seq, spoke, started, saved_page, last_ms) = feishu_work_parse(cur)
+  // Throttle CardKit status-card streaming updates to at most once per second with
+  // trailing-edge flush so updates arriving within 1s are never silently dropped (feishu.test.ts:703-728).
+  if last_ms > 0L && now_ms >= last_ms && now_ms - last_ms < 1000L {
+    let wait_ms = 1000L - (now_ms - last_ms)
+    let (should_wait, gen) = feishu_work_stage_pending(wkey, status_text, page_url)
+    feishu_thread_leave(wkey, gate, ticket)
+    if should_wait {
+      let delay = if wait_ms > 0L { wait_ms.to_int() } else { 1 }
+      sleep_ms(w, delay)
+      let (bg_gate, bg_ticket) = feishu_thread_enter(w, wkey)
+      match feishu_work_take_pending(wkey, gen) {
+        Some((p_status, p_page)) => {
+          let cur2 = stands_get(stands, wkey)
+          if cur2 != "" {
+            let (c2, m2, s2, sp2, st2, pg2, _) = feishu_work_parse(cur2)
+            if c2 != "" || m2 != "" {
+              let nseq2 = s2 + 1
+              let eff2 = if p_page != "" { p_page } else { pg2 }
+              let flush_ms = clock_monotonic_us() / 1000L
+              stands_set(stands, wkey, feishu_work_fmt(c2, m2, nseq2, sp2, st2, eff2, last_ms=flush_ms))
+              host_connects::feishu_working_update(w, data, local, workspace, home_str, c2, m2, nseq2, p_status)
+            }
+          }
+        }
+        None => ()
+      }
+      feishu_thread_leave(wkey, bg_gate, bg_ticket)
+    }
+    return
+  }
+  feishu_work_cancel_pending(wkey)
   let nseq = seq + 1
   let eff_page = if page_url != "" { page_url } else { saved_page }
-  stands_set(stands, wkey, feishu_work_fmt(cid, mid, nseq, spoke, started, eff_page))
+  stands_set(stands, wkey, feishu_work_fmt(cid, mid, nseq, spoke, started, eff_page, last_ms=now_ms))
   host_connects::feishu_working_update(w, data, local, workspace, home_str, cid, mid, nseq, status_text)
   feishu_thread_leave(wkey, gate, ticket)
 }

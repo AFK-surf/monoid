@@ -66,21 +66,21 @@ pub struct Fixture {
 pub fn fixture_chat_tabs(mode : String) -> collections::OrderedMap[String, codec::Json] {
   let kept = fn(tab : String) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String(tab)])), ("active", codec::Json::String(tab))])) }
   match mode {
-    "newchat-files" => ({ let __mbt_pairs_88_24 : Array[(String, codec::Json)] = [("new:ws1", kept("files"))]; collections::ordered_map_from_array(__mbt_pairs_88_24) })
-    "chat-screen-tab" | "chat-browser-tab" | "chat-browser-agent-driving" => ({ let __mbt_pairs_89_78 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("screen:[\"ws-1/st-1\",\"browser:tab-1\"]"))]; collections::ordered_map_from_array(__mbt_pairs_89_78) })
-    "chat-letters-side" => ({ let __mbt_pairs_90_28 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("letters"))]; collections::ordered_map_from_array(__mbt_pairs_90_28) })
-    "chat-things-side" => ({ let __mbt_pairs_91_27 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("things"))]; collections::ordered_map_from_array(__mbt_pairs_91_27) })
-    "chat-jobs-side" => ({ let __mbt_pairs_92_25 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("jobs"))]; collections::ordered_map_from_array(__mbt_pairs_92_25) })
-    "chat-subchats-panel" => ({ let __mbt_pairs_93_30 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("subchats"))]; collections::ordered_map_from_array(__mbt_pairs_93_30) })
-    "chat-files-side" => ({ let __mbt_pairs_94_26 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("files"))]; collections::ordered_map_from_array(__mbt_pairs_94_26) })
-    "chat-drive-side" => ({ let __mbt_pairs_95_26 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("drive:[\"ws1/st1\"]"))]; collections::ordered_map_from_array(__mbt_pairs_95_26) })
-    "chat-station-side" => ({ let __mbt_pairs_96_28 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("files"), codec::Json::String("station:[\"ws1/st1\"]")])), ("active", codec::Json::String("station:[\"ws1/st1\"]"))])))]; collections::ordered_map_from_array(__mbt_pairs_96_28) })
-    "chat-service-side" => ({ let __mbt_pairs_97_28 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("service:j-web"))]; collections::ordered_map_from_array(__mbt_pairs_97_28) })
-    "chat-history-side" | "chat-history-side-working" | "chat-model-pop" | "chat-model-accounts" => ({ let __mbt_pairs_98_101 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("s-c1"))]; collections::ordered_map_from_array(__mbt_pairs_98_101) })
-    "chat-tabs-side" => ({ let __mbt_pairs_99_25 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("s-c1"), codec::Json::String("jobs")])), ("active", codec::Json::String("jobs"))])))]; collections::ordered_map_from_array(__mbt_pairs_99_25) })
-    "chat-terminal-side" => ({ let __mbt_pairs_100_29 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"), codec::Json::String("s-c1")])), ("active", codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))])))]; collections::ordered_map_from_array(__mbt_pairs_100_29) })
+    "newchat-files" => ({ let pairs : Array[(String, codec::Json)] = [("new:ws1", kept("files"))]; collections::ordered_map_from_array(pairs) })
+    "chat-screen-tab" | "chat-browser-tab" | "chat-browser-agent-driving" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("screen:[\"ws-1/st-1\",\"browser:tab-1\"]"))]; collections::ordered_map_from_array(pairs) })
+    "chat-letters-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("letters"))]; collections::ordered_map_from_array(pairs) })
+    "chat-things-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("things"))]; collections::ordered_map_from_array(pairs) })
+    "chat-jobs-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("jobs"))]; collections::ordered_map_from_array(pairs) })
+    "chat-subchats-panel" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("subchats"))]; collections::ordered_map_from_array(pairs) })
+    "chat-files-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("files"))]; collections::ordered_map_from_array(pairs) })
+    "chat-drive-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("drive:[\"ws1/st1\"]"))]; collections::ordered_map_from_array(pairs) })
+    "chat-station-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("files"), codec::Json::String("station:[\"ws1/st1\"]")])), ("active", codec::Json::String("station:[\"ws1/st1\"]"))])))]; collections::ordered_map_from_array(pairs) })
+    "chat-service-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("service:j-web"))]; collections::ordered_map_from_array(pairs) })
+    "chat-history-side" | "chat-history-side-working" | "chat-model-pop" | "chat-model-accounts" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("s-c1"))]; collections::ordered_map_from_array(pairs) })
+    "chat-tabs-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("s-c1"), codec::Json::String("jobs")])), ("active", codec::Json::String("jobs"))])))]; collections::ordered_map_from_array(pairs) })
+    "chat-terminal-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"), codec::Json::String("s-c1")])), ("active", codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-mbui" | "chat-view-side-memory-mbui" =>
-    ({ let __mbt_pairs_102_7 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept(fixture_view_tab(mode)))]; collections::ordered_map_from_array(__mbt_pairs_102_7) })
+    ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept(fixture_view_tab(mode)))]; collections::ordered_map_from_array(pairs) })
     _ => collections::ordered_map_new()
   }
 }
@@ -114,12 +114,12 @@ pub fn fixture_view_tab(mode : String) -> String {
 /// panel's two tabs pointed at), as the core shows what is kept (chat-tabs.ts tabsOf).
 pub fn fixture_tabs_shown(mode : String) -> collections::OrderedMap[String, codec::Json] {
   match mode {
-    "chat-screen-tab" | "chat-browser-tab" | "chat-browser-agent-driving" => ({ let __mbt_pairs_136_78 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("screen:[\"ws-1/st-1\",\"browser:tab-1\"]")])), ("shown", codec::Json::String("screen:[\"ws-1/st-1\",\"browser:tab-1\"]"))])))]; collections::ordered_map_from_array(__mbt_pairs_136_78) })
-    "chat-tabs-side" => ({ let __mbt_pairs_137_25 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("s-c1"), codec::Json::String("jobs")])), ("shown", codec::Json::String("jobs"))])))]; collections::ordered_map_from_array(__mbt_pairs_137_25) })
-    "chat-terminal-side" => ({ let __mbt_pairs_138_29 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"), codec::Json::String("s-c1")])), ("shown", codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))])))]; collections::ordered_map_from_array(__mbt_pairs_138_29) })
+    "chat-screen-tab" | "chat-browser-tab" | "chat-browser-agent-driving" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("screen:[\"ws-1/st-1\",\"browser:tab-1\"]")])), ("shown", codec::Json::String("screen:[\"ws-1/st-1\",\"browser:tab-1\"]"))])))]; collections::ordered_map_from_array(pairs) })
+    "chat-tabs-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("s-c1"), codec::Json::String("jobs")])), ("shown", codec::Json::String("jobs"))])))]; collections::ordered_map_from_array(pairs) })
+    "chat-terminal-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"), codec::Json::String("s-c1")])), ("shown", codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-mbui" | "chat-view-side-memory-mbui" => {
       let tab = fixture_view_tab(mode)
-      ({ let __mbt_pairs_141_7 : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String(tab)])), ("shown", codec::Json::String(tab))])))]; collections::ordered_map_from_array(__mbt_pairs_141_7) })
+      ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String(tab)])), ("shown", codec::Json::String(tab))])))]; collections::ordered_map_from_array(pairs) })
     }
     _ => collections::ordered_map_new()
   }
@@ -134,8 +134,8 @@ pub fn fixture_tabs_ask(f : Fixture, key : String, chat : Option[codec::Json], c
     None => ("", "")
   }
   let agents = collections::arr_map(settings::items(chat, "agents"), fn(a) {
-    let jobs = collections::arr_map(settings::items(Some(a), "jobs"), fn(j) { codec::Json::Object(({ let __mbt_pairs_156_64 : Array[(String, codec::Json)] = [("id", codec::Json::String(settings::text(Some(j), "id")))]; collections::ordered_map_from_array(__mbt_pairs_156_64) })) })
-    codec::Json::Object(({ let __mbt_pairs_157_18 : Array[(String, codec::Json)] = [("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(settings::text(settings::field(Some(a), "session"), "key")))]))), ("jobs", codec::Json::Array(jobs))]; collections::ordered_map_from_array(__mbt_pairs_157_18) }))
+    let jobs = collections::arr_map(settings::items(Some(a), "jobs"), fn(j) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(settings::text(Some(j), "id")))]; collections::ordered_map_from_array(pairs) })) })
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(settings::text(settings::field(Some(a), "session"), "key")))]))), ("jobs", codec::Json::Array(jobs))]; collections::ordered_map_from_array(pairs) }))
   })
   let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kept", collections::ordered_map_get_mapkey(f.chat_tabs, key).unwrap_or(codec::Json::Null)), ("agents", codec::Json::Array(agents)), ("noChat", (if settings::flag(chat, "noChat") { codec::Json::True } else { codec::Json::False })), ("session", if station.contains("/") && chat is Some(_) { codec::Json::String(rest) } else { codec::Json::Null })])
   match change {
@@ -173,7 +173,7 @@ pub fn fixture_tabs_call(f : Fixture, name : String, params : codec::Json) -> Re
   let key = settings::text(Some(params), "chat")
   let chat = match utf16::find(key, ":") {
     Some(i) if utf16::exact_view(key, end=i).contains("/") =>
-    fixture_topic_inner(f, "chat", ({ let __mbt_pairs_203_38 : Array[(String, codec::Json)] = [("station", codec::Json::String(utf16::exact_view(key, end=i))), ("session", codec::Json::String(utf16::exact_view(key, start=i + 1)))]; collections::ordered_map_from_array(__mbt_pairs_203_38) }))
+    fixture_topic_inner(f, "chat", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(utf16::exact_view(key, end=i))), ("session", codec::Json::String(utf16::exact_view(key, start=i + 1)))]; collections::ordered_map_from_array(pairs) }))
     _ => Option::None
   }
   let act = utf16::exact_view(name, start=utf16::len("chat.tabs."))
@@ -279,7 +279,7 @@ pub fn row(id : String, title : String, station : String, ago : String, more : c
   } else {
     "glyph:laptop:teal"
   })), ("time", codec::Json::Object(collections::ordered_map_from_array([("lastActiveAt", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String(ago)), ("full", codec::Json::String("")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))])
-  { let __mbt_mit_274 = collections::ordered_map_iter_lazy(more); while true { match (__mbt_mit_274.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
     r.set(k, v)
   }, None => break } } }
   // The core lets any made chat on an online station be swiped to archive, regardless of its state.
@@ -374,7 +374,7 @@ pub fn webdemo_days() -> Array[codec::Json] {
       _ => r
     }
   }
-  [codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array([one("safari", "把那个弄一下", "1 分钟前", ({ let __mbt_pairs_448_60 : Array[(String, codec::Json)] = [("last", last("还是不行")), ("people", codec::Json::Array([lin, chen])), ("creator", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("lin@acme.dev")), ("name", codec::Json::String("林晓")), ("via", codec::Json::String("cloud"))])))]; collections::ordered_map_from_array(__mbt_pairs_448_60) })), one("csv", "订单导出支持 CSV", "26 分钟前", ({ let __mbt_pairs_453_62 : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("last", last("做好了：导出按当前筛选条件走流式写出，10 万行大约 2.3 秒，已合进 main（a3f9c21）。")), ("agents", codec::Json::Array([agent("openai", "codex")])), ("people", codec::Json::Array([zhou]))]; collections::ordered_map_from_array(__mbt_pairs_453_62) })), one("deps", "每周依赖升级", "58 分钟前", ({ let __mbt_pairs_460_59 : Array[(String, codec::Json)] = [("state", codec::Json::String("block")), ("tone", codec::Json::String("alert")), ("last", last("其余 23 个包都升好了，测试通过。只剩 React Router 8：它改了 loader 的写法，要动 14 个路由文件。这周要一起升吗？")), ("people", codec::Json::Array([chen]))]; collections::ordered_map_from_array(__mbt_pairs_460_59) })), one("p99", "排查 API p99 变慢", "20 小时前", ({ let __mbt_pairs_466_61 : Array[(String, codec::Json)] = [("last", last("罪魁是 orders 表少了 (user_id, created_at) 联合索引：上周的分页改动让查询走了全表扫描。")), ("people", codec::Json::Array([lin]))]; collections::ordered_map_from_array(__mbt_pairs_466_61) }))]))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("昨天")), ("items", codec::Json::Array([one("docs", "补一下部署文档", "26 小时前", ({ let __mbt_pairs_474_70 : Array[(String, codec::Json)] = [("last", last("谢谢，文档看过了")), ("people", codec::Json::Array([chen]))]; collections::ordered_map_from_array(__mbt_pairs_474_70) }))]))]))]
+  [codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array([one("safari", "把那个弄一下", "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("last", last("还是不行")), ("people", codec::Json::Array([lin, chen])), ("creator", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("lin@acme.dev")), ("name", codec::Json::String("林晓")), ("via", codec::Json::String("cloud"))])))]; collections::ordered_map_from_array(pairs) })), one("csv", "订单导出支持 CSV", "26 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("last", last("做好了：导出按当前筛选条件走流式写出，10 万行大约 2.3 秒，已合进 main（a3f9c21）。")), ("agents", codec::Json::Array([agent("openai", "codex")])), ("people", codec::Json::Array([zhou]))]; collections::ordered_map_from_array(pairs) })), one("deps", "每周依赖升级", "58 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::String("block")), ("tone", codec::Json::String("alert")), ("last", last("其余 23 个包都升好了，测试通过。只剩 React Router 8：它改了 loader 的写法，要动 14 个路由文件。这周要一起升吗？")), ("people", codec::Json::Array([chen]))]; collections::ordered_map_from_array(pairs) })), one("p99", "排查 API p99 变慢", "20 小时前", ({ let pairs : Array[(String, codec::Json)] = [("last", last("罪魁是 orders 表少了 (user_id, created_at) 联合索引：上周的分页改动让查询走了全表扫描。")), ("people", codec::Json::Array([lin]))]; collections::ordered_map_from_array(pairs) }))]))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("昨天")), ("items", codec::Json::Array([one("docs", "补一下部署文档", "26 小时前", ({ let pairs : Array[(String, codec::Json)] = [("last", last("谢谢，文档看过了")), ("people", codec::Json::Array([chen]))]; collections::ordered_map_from_array(pairs) }))]))]))]
 }
 
 ///|
@@ -762,7 +762,7 @@ fn long_number(f : Fixture, session : String) -> Option[Int] {
   let id = if session.starts_with("s-") { utf16::substr(session, start=2, end=utf16::len(session)) } else { session }
   guard id.starts_with("c") && utf16::len(id) > 1 && utf16::len(id) < 9 else { return Option::None }
   let mut n = 0
-  { let __mbt_s_762 = utf16::substr(id, start=1, end=utf16::len(id)); let __mbt_sn_762 = __mbt_s_762.length(); let mut __mbt_sp_762 = 0; while __mbt_sp_762 < __mbt_sn_762 { let (__mbt_ch_762, __mbt_spn_762) = utf16::cursor_step(__mbt_s_762, __mbt_sp_762); __mbt_sp_762 = __mbt_spn_762; let ch = __mbt_ch_762;
+  { let s = utf16::substr(id, start=1, end=utf16::len(id)); let count = s.length(); let mut at = 0; while at < count { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     let digit = ch.to_int() - 48
     guard digit >= 0 && digit <= 9 else { return Option::None }
     n = n * 10 + digit
@@ -780,13 +780,13 @@ fn fixture_days_head(f : Fixture) -> Array[codec::Json] {
     return board_days(f)
   }
   let today = [
-    row("c1", "整理发布清单", "ws1/st1", "2 分钟前", ({ let __mbt_pairs_1437_63 : Array[(String, codec::Json)] = [("state", codec::Json::String("run")), ("tone", codec::Json::String("busy")), ("last", last("正在核对第三项：安装包的签名")), ("agents", codec::Json::Array([agent("anthropic", "claude"), agent("openai", "codex")]))]; collections::ordered_map_from_array(__mbt_pairs_1437_63) })),
-    row("c2", "首页的列表改成按天分组", "ws1/st1", "8 分钟前", ({ let __mbt_pairs_1443_78 : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("wait")), ("decision", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("options", codec::Json::Array([])), ("text", codec::Json::String("待处理 · 分组的标题用相对日期还是具体日期？"))]))), (// (its line, and what leads it, as the core says them: client/core-ts present.ts rowStateLine)
-      "stateText", codec::Json::String("待处理 · 分组的标题用相对日期还是具体日期？")), ("stateLead", codec::Json::String("decision")), ("stateLeadText", codec::Json::String("待处理")), ("stateRest", codec::Json::String(" · 分组的标题用相对日期还是具体日期？")), ("people", codec::Json::Array([me, ana])), ("creator", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("via", codec::Json::String("cloud"))])))]; collections::ordered_map_from_array(__mbt_pairs_1443_78) })),
-    row("c3", "夜里的构建又失败了", "ws1/st2", "15 分钟前", ({ let __mbt_pairs_1455_73 : Array[(String, codec::Json)] = [(// (an agent asking for help: the core's tone for it is wait, the viewer's turn: decisions.ts tone)
-      "state", codec::Json::String("block")), ("tone", codec::Json::String("wait")), ("stateText", codec::Json::String("要你帮忙：测试机的磁盘满了，要不要清理旧的缓存？")), ("stateLead", codec::Json::String("need")), ("stateRest", codec::Json::String("测试机的磁盘满了，要不要清理旧的缓存？")), ("unread", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1455_73) })),
-    row("c4", "给设置页加一个深色模式开关", "ws1/st1", "40 分钟前", ({ let __mbt_pairs_1464_85 : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("stateText", codec::Json::String("做完了：开关和三处颜色都改好了")), ("stateLead", codec::Json::String("done")), ("stateRest", codec::Json::String("开关和三处颜色都改好了")), ("agents", codec::Json::Array([agent("deepseek", "dsh")]))]; collections::ordered_map_from_array(__mbt_pairs_1464_85) })),
-    row("c5", "盯着 CI，绿了告诉我", "ws1/st2", "1 小时前", ({ let __mbt_pairs_1472_72 : Array[(String, codec::Json)] = [("stateText", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateLead", codec::Json::String("watch")), ("stateRest", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateAbout", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("watch", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("监控中：主干构建")), ("ask", codec::Json::String("「主干构建」仍在监控。归档会停止监控。"))])))]; collections::ordered_map_from_array(__mbt_pairs_1472_72) })),
+    row("c1", "整理发布清单", "ws1/st1", "2 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::String("run")), ("tone", codec::Json::String("busy")), ("last", last("正在核对第三项：安装包的签名")), ("agents", codec::Json::Array([agent("anthropic", "claude"), agent("openai", "codex")]))]; collections::ordered_map_from_array(pairs) })),
+    row("c2", "首页的列表改成按天分组", "ws1/st1", "8 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("wait")), ("decision", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("options", codec::Json::Array([])), ("text", codec::Json::String("待处理 · 分组的标题用相对日期还是具体日期？"))]))), (// (its line, and what leads it, as the core says them: client/core-ts present.ts rowStateLine)
+      "stateText", codec::Json::String("待处理 · 分组的标题用相对日期还是具体日期？")), ("stateLead", codec::Json::String("decision")), ("stateLeadText", codec::Json::String("待处理")), ("stateRest", codec::Json::String(" · 分组的标题用相对日期还是具体日期？")), ("people", codec::Json::Array([me, ana])), ("creator", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("via", codec::Json::String("cloud"))])))]; collections::ordered_map_from_array(pairs) })),
+    row("c3", "夜里的构建又失败了", "ws1/st2", "15 分钟前", ({ let pairs : Array[(String, codec::Json)] = [(// (an agent asking for help: the core's tone for it is wait, the viewer's turn: decisions.ts tone)
+      "state", codec::Json::String("block")), ("tone", codec::Json::String("wait")), ("stateText", codec::Json::String("要你帮忙：测试机的磁盘满了，要不要清理旧的缓存？")), ("stateLead", codec::Json::String("need")), ("stateRest", codec::Json::String("测试机的磁盘满了，要不要清理旧的缓存？")), ("unread", codec::Json::True)]; collections::ordered_map_from_array(pairs) })),
+    row("c4", "给设置页加一个深色模式开关", "ws1/st1", "40 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("stateText", codec::Json::String("做完了：开关和三处颜色都改好了")), ("stateLead", codec::Json::String("done")), ("stateRest", codec::Json::String("开关和三处颜色都改好了")), ("agents", codec::Json::Array([agent("deepseek", "dsh")]))]; collections::ordered_map_from_array(pairs) })),
+    row("c5", "盯着 CI，绿了告诉我", "ws1/st2", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("stateText", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateLead", codec::Json::String("watch")), ("stateRest", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateAbout", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("watch", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("监控中：主干构建")), ("ask", codec::Json::String("「主干构建」仍在监控。归档会停止监控。"))])))]; collections::ordered_map_from_array(pairs) })),
   ]
   // home-pins: rows from a station that knows pins, for their menus' 固定 and 保留
   let today = if f.mode == "home-pins" || f.mode == "chat-actions" { collections::arr_map(today, fix_pins) } else { today }
@@ -821,26 +821,26 @@ fn fixture_days_head(f : Fixture) -> Array[codec::Json] {
     today
   }
   let yesterday = [
-    row("c6", "和 Ana 一起看新版的引导页", "ws1/st1", "昨天 21:14", ({ let __mbt_pairs_1513_81 : Array[(String, codec::Json)] = [("last", last("Ana：第二屏的插画可以再小一点")), ("people", codec::Json::Array([ana, me, zhou])), ("creator", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ana@example.com")), ("name", codec::Json::String("Ana")), ("via", codec::Json::String("cloud"))])))]; collections::ordered_map_from_array(__mbt_pairs_1513_81) })),
-    row("c7", "Slack 里问的报销流程", "ws1/st2", "昨天 18:02", ({ let __mbt_pairs_1518_73 : Array[(String, codec::Json)] = [("connect", codec::Json::String("slack-1")), ("originText", codec::Json::String("Slack · 星火 · #行政")), ("last", last("已经把三个步骤整理成一页文档"))]; collections::ordered_map_from_array(__mbt_pairs_1518_73) })),
-    row("c8", "把旧的截图都换成新的", "ws1/st1", "昨天 10:30", ({ let __mbt_pairs_1523_76 : Array[(String, codec::Json)] = [("settled", codec::Json::True), ("archivable", codec::Json::True), ("stateText", codec::Json::String("做完了")), ("stateLead", codec::Json::String("done")), ("stateRest", codec::Json::String(""))]; collections::ordered_map_from_array(__mbt_pairs_1523_76) })),
+    row("c6", "和 Ana 一起看新版的引导页", "ws1/st1", "昨天 21:14", ({ let pairs : Array[(String, codec::Json)] = [("last", last("Ana：第二屏的插画可以再小一点")), ("people", codec::Json::Array([ana, me, zhou])), ("creator", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ana@example.com")), ("name", codec::Json::String("Ana")), ("via", codec::Json::String("cloud"))])))]; collections::ordered_map_from_array(pairs) })),
+    row("c7", "Slack 里问的报销流程", "ws1/st2", "昨天 18:02", ({ let pairs : Array[(String, codec::Json)] = [("connect", codec::Json::String("slack-1")), ("originText", codec::Json::String("Slack · 星火 · #行政")), ("last", last("已经把三个步骤整理成一页文档"))]; collections::ordered_map_from_array(pairs) })),
+    row("c8", "把旧的截图都换成新的", "ws1/st1", "昨天 10:30", ({ let pairs : Array[(String, codec::Json)] = [("settled", codec::Json::True), ("archivable", codec::Json::True), ("stateText", codec::Json::String("做完了")), ("stateLead", codec::Json::String("done")), ("stateRest", codec::Json::String(""))]; collections::ordered_map_from_array(pairs) })),
   ]
   let earlier = [
-    row("c9", "迁移数据库的演练", "ws1/st2", "星期三", ({ let __mbt_pairs_1532_67 : Array[(String, codec::Json)] = [("offline", codec::Json::String("Maple 离线")), ("last", last("演练到第二步时 Maple 断开了")), ("agents", codec::Json::Array([agent("anthropic", "claude"), agent("openai", "codex"), agent("deepseek", "dsh"), agent("qwen", "dsh"), agent("kimi", "dsh")]))]; collections::ordered_map_from_array(__mbt_pairs_1532_67) })),
-    row("c10", "周报的模板", "ws1/st1", "星期三", ({ let __mbt_pairs_1537_59 : Array[(String, codec::Json)] = [(// (an agent that failed in a chat the viewer started: present.ts session, marks.ts rowTone; its line the last
+    row("c9", "迁移数据库的演练", "ws1/st2", "星期三", ({ let pairs : Array[(String, codec::Json)] = [("offline", codec::Json::String("Maple 离线")), ("last", last("演练到第二步时 Maple 断开了")), ("agents", codec::Json::Array([agent("anthropic", "claude"), agent("openai", "codex"), agent("deepseek", "dsh"), agent("qwen", "dsh"), agent("kimi", "dsh")]))]; collections::ordered_map_from_array(pairs) })),
+    row("c10", "周报的模板", "ws1/st1", "星期三", ({ let pairs : Array[(String, codec::Json)] = [(// (an agent that failed in a chat the viewer started: present.ts session, marks.ts rowTone; its line the last
       // message, not the core's 出错：…, whose words the recorded screens' text has not got)
-      "state", codec::Json::String("failed")), ("tone", codec::Json::String("alert")), ("last", last("模板放在共享文件夹的第一层")), ("agents", codec::Json::Array([agent("gemini", "dsh")]))]; collections::ordered_map_from_array(__mbt_pairs_1537_59) })),
+      "state", codec::Json::String("failed")), ("tone", codec::Json::String("alert")), ("last", last("模板放在共享文件夹的第一层")), ("agents", codec::Json::Array([agent("gemini", "dsh")]))]; collections::ordered_map_from_array(pairs) })),
   ]
   if f.mode == "home-motion" {
     // 1: news in 盯着 CI, which goes to the top; 2: a new chat comes; 3: one archived goes; 4: a mark comes
     if f.step >= 1 {
       let ci = collections::arr_remove(today, 4)
 
-      collections::arr_insert(today, 0, row("c5", "盯着 CI，绿了告诉我", "ws1/st2", "刚刚", ({ let __mbt_pairs_1552_71 : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("last", last("CI 绿了：主干 #812 的检查都过了"))]; collections::ordered_map_from_array(__mbt_pairs_1552_71) })))
+      collections::arr_insert(today, 0, row("c5", "盯着 CI，绿了告诉我", "ws1/st2", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("last", last("CI 绿了：主干 #812 的检查都过了"))]; collections::ordered_map_from_array(pairs) })))
       ignore(ci)
     }
     if f.step >= 2 {
-      collections::arr_insert(today, 0, row("c11", "看一下新的崩溃报告", "ws1/st1", "刚刚", ({ let __mbt_pairs_1563_72 : Array[(String, codec::Json)] = [("state", codec::Json::String("run")), ("tone", codec::Json::String("busy")), ("last", last("正在读第一份报告"))]; collections::ordered_map_from_array(__mbt_pairs_1563_72) })))
+      collections::arr_insert(today, 0, row("c11", "看一下新的崩溃报告", "ws1/st1", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::String("run")), ("tone", codec::Json::String("busy")), ("last", last("正在读第一份报告"))]; collections::ordered_map_from_array(pairs) })))
     }
     if f.step >= 3 {
       f.archived.set("c8", true)
@@ -854,7 +854,7 @@ fn fixture_days_head(f : Fixture) -> Array[codec::Json] {
         }
       }
       let i = idx
-      today[i] = row("c4", "给设置页加一个深色模式开关", "ws1/st1", "刚刚", ({ let __mbt_pairs_1582_92 : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("alert")), ("stateText", codec::Json::String("要你帮忙：深色模式下图标看不清，要不要换一套？")), ("stateLead", codec::Json::String("need")), ("stateRest", codec::Json::String("深色模式下图标看不清，要不要换一套？")), ("agents", codec::Json::Array([agent("deepseek", "dsh")]))]; collections::ordered_map_from_array(__mbt_pairs_1582_92) }))
+      today[i] = row("c4", "给设置页加一个深色模式开关", "ws1/st1", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("alert")), ("stateText", codec::Json::String("要你帮忙：深色模式下图标看不清，要不要换一套？")), ("stateLead", codec::Json::String("need")), ("stateRest", codec::Json::String("深色模式下图标看不清，要不要换一套？")), ("agents", codec::Json::Array([agent("deepseek", "dsh")]))]; collections::ordered_map_from_array(pairs) }))
     }
   }
   [codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("今天")), ("items", kept(f, today))])), codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("昨天")), ("items", kept(f, yesterday))])), codec::Json::Object(collections::ordered_map_from_array([("daysAgo", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("星期三")), ("items", kept(f, earlier))]))]
@@ -1176,7 +1176,7 @@ fn paged_row(r : codec::Json) -> codec::Json {
   match paged_rows.get(key) {
     Some(had) => had
     Option::None => {
-      let read = match codec::parse_json(r.stringify()) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => r }
+      let read = match codec::parse_json(r.stringify()) { Ok(v) => v, Err(_) => r }
       paged_rows.set(key, read)
       read
     }
@@ -1253,7 +1253,7 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
       _ if f.mode == "files-reading" => Option::None
       "stations" => fixture_stations_behind(f, fixture_stations_way(value))
       _ =>
-      fixture_stations_behind(f, fixture_stations_way(fixture_topic_inner(f, "stations", ({ let __mbt_pairs_2019_67 : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(__mbt_pairs_2019_67) }))))
+      fixture_stations_behind(f, fixture_stations_way(fixture_topic_inner(f, "stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) }))))
     }
   }
   let value = match name {
@@ -1282,7 +1282,7 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     "connects" => settings::connects_rows(settings::connects_of_stations(value, wholes()))
     "connect" | "connectCandidates" => {
       let p = Some(codec::Json::Object(params))
-      let all = fixture_topic_inner(f, "connects", ({ let __mbt_pairs_2047_52 : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(p, "scope"))), ("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_2047_52) }))
+      let all = fixture_topic_inner(f, "connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(p, "scope"))), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
       settings::connect_said(all, settings::text(p, "station"), settings::text(p, "id"), name == "connectCandidates")
     }
     // (the accounts a row each and `profile` one whole, of the accounts whole the made-up cores describe: the settings'
@@ -1291,7 +1291,7 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     // fixture_profiles.mbt)
     "profiles" => settings::profiles_rows(settings::profiles_of_stations(value, wholes()))
     "profile" =>
-    settings::profile_said(fixture_topic_inner(f, "profiles", ({ let __mbt_pairs_2054_65 : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(__mbt_pairs_2054_65) })), params)
+    settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) })), params)
     "chat" if f.mode == "chat-subchats-tall" && params.get("session") is Some(codec::Json::String("s-c1")) =>
     fixture_with_tabs(f, params, subchats_dressed(with_subchats_tall(value)))
     "chat" if f.mode == "chat-subchats-idle" && params.get("session") is Some(codec::Json::String("s-c1")) =>
@@ -1407,7 +1407,7 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
         None => address
       }
       let mut net = None
-      match fixture_topic_inner(f, "stations", ({ let __mbt_pairs_2174_48 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_2174_48) })) {
+      match fixture_topic_inner(f, "stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })) {
         Some(codec::Json::Array(list)) =>
         { for x in list {
           if settings::text(Some(x), "station") == address {
@@ -1427,7 +1427,7 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
         None => address
       }
       let mut diag = None
-      match fixture_topic_inner(f, "stations", ({ let __mbt_pairs_2194_48 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_2194_48) })) {
+      match fixture_topic_inner(f, "stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })) {
         Some(codec::Json::Array(list)) =>
         { for x in list {
           if settings::text(Some(x), "station") == address {
@@ -1615,7 +1615,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     }), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))]))
     "prefs" => {
       let lf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let __mbt_mit_1624 = collections::ordered_map_iter_lazy(f.filters); while true { match (__mbt_mit_1624.next)() { Some((k, v)) => {
+      { let it = collections::ordered_map_iter_lazy(f.filters); while true { match (it.next)() { Some((k, v)) => {
         lf.set(k, codec::Json::String(v))
       }, None => break } } }
       let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { codec::Json::Null } else { codec::Json::String(f.glass_frost) }), ("haptics", codec::Json::String(f.haptics)), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
@@ -1794,7 +1794,7 @@ pub fn fixture_stations_way(v : Option[codec::Json]) -> Option[codec::Json] {
       match x {
         codec::Json::Object(o) => {
           let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-          { let __mbt_mit_1801 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_1801.next)() { Some((k, val_)) => {
+          { let it = collections::ordered_map_iter_lazy(o); while true { match (it.next)() { Some((k, val_)) => {
             if k != "net" {
               m.set(k, val_)
             }
@@ -1826,7 +1826,7 @@ pub fn round_trip(base : sfbase::Source, ms : Double) -> sfbase::Source {
 /// it watches late (a chat opened once the first is shown: its view on its way while the test looks).
 pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source {
   let read : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) { (base.call)(name, params, fn(r) { fix_later(ms(), fn() { done(r) }) }) }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
+  sfbase::Source::{ ..base, call: fn(name, params, done) { (base.call)(name, params, fn(r) { fix_later(ms(), fn() { done(r) }) }) }, topic_read: fn(name, params) {
     settings::fixture_followed()
     let t = base.topic(name, params).get().snapshot()
     let k = name + codec::Json::Object(params).stringify()
@@ -1844,7 +1844,7 @@ pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source
         sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }
       }
     }
-  }; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, topic_read: __mbt_su_f_3 } }
+  } }
 }
 
 ///|
@@ -1889,7 +1889,7 @@ fn made_core_post(text : String, heard : (String) -> Unit, live : () -> Bool) ->
 /// where said, what changed of a topic's value as the core's keyed ops (by its name and params): a change after its
 /// first value sent as those (`{id, delta}`), as the core sends it, not its value whole again.
 pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) -> Unit, late? : (String, collections::OrderedMap[String, codec::Json]) -> Double, delta_of? : (String, collections::OrderedMap[String, codec::Json]) -> Option[Array[codec::Json]]) -> sfbase::Source {
-  let heard = match heard { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let heard = match heard { Some(v2) => v2, None => fn(_) { } }
 
   // (the topic and params a page read, by what the client puts on the wire for them: what to answer it with)
   let named : collections::OrderedMap[String, (String, collections::OrderedMap[String, codec::Json])] = collections::ordered_map_new()
@@ -1907,7 +1907,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
   let give = fn(text : String) {
     made_core_post(text, heard, fn() {
       if mine.v == 0 || core::served() != mine.v {
-        { let __mbt_mit_1915 = collections::ordered_map_iter_lazy(live); while true { match (__mbt_mit_1915.next)() { Some((_, stop)) => {
+        { let it = collections::ordered_map_iter_lazy(live); while true { match (it.next)() { Some((_, stop)) => {
           stop()
         }, None => break } } }
         live.clear()
@@ -1918,7 +1918,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
   }
   let send = fn(text : String) {
     heard("out " + text)
-    let j = match codec::parse_json(text) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => return }
+    let j = match codec::parse_json(text) { Ok(v2) => v2, Err(_) => return }
     guard j is codec::Json::Object(m) && m.get("id") is Some(codec::Json::Number(n, _)) else { return }
     let id = n.to_int()
     match (m.get("subscribe"), m.get("unsubscribe"), m.get("call")) {
@@ -1928,7 +1928,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
           _ => return
         }
         let wire : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-        { let __mbt_mit_1936 = collections::ordered_map_iter_lazy(t); while true { match (__mbt_mit_1936.next)() { Some((k, v)) => {
+        { let it = collections::ordered_map_iter_lazy(t); while true { match (it.next)() { Some((k, v)) => {
           if k != "topic" {
             wire.set(k, v)
           }
@@ -1970,7 +1970,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
                     gave_at.v = now.version
                     // (what it gave whole is no longer what it holds: nothing kept of it to answer `same` by)
                     gave.remove(id)
-                    let out = ({ let __mbt_asc_4 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("delta", codec::Json::Array(ops))])); __mbt_asc_4 }).stringify()
+                    let out = ({ let v2 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("delta", codec::Json::Array(ops))])); v2 }).stringify()
                     signals::after_flush(fn() { if on.v { give(out) } })
                     return
                   }
@@ -1998,7 +1998,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
                   gave.set(id, said)
                   // (asked with the version of a value kept that is its value still: `same`, no value)
                   let out = if first && have is Some(h) && h == said && said != "" {
-                    ({ let __mbt_asc_5 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("same", codec::Json::True)])); __mbt_asc_5 }).stringify()
+                    ({ let v2 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("same", codec::Json::True)])); v2 }).stringify()
                   } else {
                     text
                   }
@@ -2025,7 +2025,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
             Some(said) if said != "" => kept_texts.set(v, said)
             _ => ()
           }
-          give(({ let __mbt_asc_6 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("v", codec::Json::String(v))])); __mbt_asc_6 }).stringify())
+          give(({ let v2 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("v", codec::Json::String(v))])); v2 }).stringify())
         }
         gave.remove(id)
       }
@@ -2061,49 +2061,49 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
   }
 
   let wire = fn(name : String, params : collections::OrderedMap[String, codec::Json]) { sfbase::core_topic_params(name, params) }
-  { let __mbt_su_b_7 = base; let __mbt_su_f_8 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
+  sfbase::Source::{ ..base, call: fn(name, params, done) {
     serving()
     if sfbase::unread_answer(done) {
       core::call(name, params=params)
       return
     }
     core::call(name, params=params, on_done=done)
-  }; let __mbt_su_f_9 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
+  }, topic_read: fn(name, params) {
     serving()
     let w = wire(name, params)
     named.set(wire_key(name, w), (name, params))
     let s = core::follow_topic(name, params=w)
     sfbase::Topic::{ value: s.value, error: s.error, version: s.version }
-  }; let __mbt_su_f_10 : (String, collections::OrderedMap[String, codec::Json]) -> String = fn(name, params) { wire_key(name, wire(name, params)) }; let __mbt_su_f_11 : (String, collections::OrderedMap[String, codec::Json], String, Array[String]) -> Option[signals::KeyedList[String, codec::Json]] = fn(name, params, field, keys) {
+  }, topic_key: fn(name, params) { wire_key(name, wire(name, params)) }, topic_keyed: fn(name, params, field, keys) {
     serving()
     core::keyed_of(name, wire(name, params), field, keys)
-  }; let __mbt_su_f_12 : (String, collections::OrderedMap[String, codec::Json]) -> Bool = fn(name, params) {
+  }, waits: fn(name, params) {
     serving()
     core::follow_topic(name, params=wire(name, params)).waiting
-  }; let __mbt_su_f_13 : (String, collections::OrderedMap[String, codec::Json]) -> (Int, Bool) = fn(name, params) { core::client.topic_generation(name, params=wire(name, params)) }; let __mbt_su_f_14 : (String, collections::OrderedMap[String, codec::Json]) -> Unit = fn(name, params) { core::release_topic(name, params=wire(name, params)) }; let __mbt_su_f_15 : (String, collections::OrderedMap[String, codec::Json], sfbase::TopicLeave) -> Unit = fn(name, params, reason) {
+  }, generation: fn(name, params) { core::client.topic_generation(name, params=wire(name, params)) }, release: fn(name, params) { core::release_topic(name, params=wire(name, params)) }, leave: fn(name, params, reason) {
     if reason is sfbase::TopicLeave::Owned(stop) {
       stop()
       return
     }
     core::leave_topic(name, params=wire(name, params))
-  }; let __mbt_su_f_16 : (String, collections::OrderedMap[String, codec::Json]) -> Unit = fn(name, params) { core::refresh_topic(name, params=wire(name, params)) }; sfbase::Source::{ ..__mbt_su_b_7, call: __mbt_su_f_8, topic_read: __mbt_su_f_9, topic_key: __mbt_su_f_10, topic_keyed: __mbt_su_f_11, waits: __mbt_su_f_12, generation: __mbt_su_f_13, release: __mbt_su_f_14, leave: __mbt_su_f_15, refresh: __mbt_su_f_16 } }
+  }, refresh: fn(name, params) { core::refresh_topic(name, params=wire(name, params)) } }
 }
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_fixture_mbt_1
+// moved to 00_init_order.pion: init_fixture
 
 ///|
 /// `base` with the topics named in `held` never come (src/sffilm's MBUI_HOLD): what shows while they are read the
 /// first time, filmed.
 pub fn held_topics(base : sfbase::Source, held : Array[String]) -> sfbase::Source {
   let held = of_wholes(held)
-  { let __mbt_su_b_17 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if held.contains(name) {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_17.topic_key, topic_keyed: __mbt_su_b_17.topic_keyed, topic_scope: __mbt_su_b_17.topic_scope, topic_alive: __mbt_su_b_17.topic_alive, topic_lease_own: __mbt_su_b_17.topic_lease_own, waits: __mbt_su_b_17.waits, generation: __mbt_su_b_17.generation, call: __mbt_su_b_17.call, call_bytes: __mbt_su_b_17.call_bytes, read_bytes: __mbt_su_b_17.read_bytes, read_going: __mbt_su_b_17.read_going, stream: __mbt_su_b_17.stream, cancel: __mbt_su_b_17.cancel, sign_in: __mbt_su_b_17.sign_in, signing_in: __mbt_su_b_17.signing_in, sign_in_step: __mbt_su_b_17.sign_in_step, picture: __mbt_su_b_17.picture, picture_waits: __mbt_su_b_17.picture_waits, fatal: __mbt_su_b_17.fatal, file: __mbt_su_b_17.file, poster: __mbt_su_b_17.poster, draft_picture: __mbt_su_b_17.draft_picture, images: __mbt_su_b_17.images, now: __mbt_su_b_17.now, leave: __mbt_su_b_17.leave, release: __mbt_su_b_17.release, refresh: __mbt_su_b_17.refresh, read_only: __mbt_su_b_17.read_only, reads_ahead: __mbt_su_b_17.reads_ahead, asks_devices: __mbt_su_b_17.asks_devices, asks_outline: __mbt_su_b_17.asks_outline, switches_ahead: __mbt_su_b_17.switches_ahead, asks_station_updates: __mbt_su_b_17.asks_station_updates, asks_station_move: __mbt_su_b_17.asks_station_move, asks_station_workspaces: __mbt_su_b_17.asks_station_workspaces, asks_terminals: __mbt_su_b_17.asks_terminals, asks_agent_rates: __mbt_su_b_17.asks_agent_rates, swr_views: __mbt_su_b_17.swr_views, gates_opens: __mbt_su_b_17.gates_opens } }
+  } }
 }
 
 ///|
@@ -2115,7 +2115,7 @@ pub fn failed_topics(base : sfbase::Source, failed : Array[String], why : String
   let fail_sub_stale = failed.contains("drive:sub-stale")
   let fail_folders = failed.contains("drive.folders")
   let fail_read = failed.contains("drive.read")
-  { let __mbt_su_b_18 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if failed.contains(name) {
       sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))), version: 1 }
     } else if name == "drive" && (fail_sub || fail_sub_stale) {
@@ -2123,7 +2123,7 @@ pub fn failed_topics(base : sfbase::Source, failed : Array[String], why : String
       match params.get("path") {
         Some(codec::Json::String(p)) if p != "" =>
         if fail_sub_stale {
-          { let __mbt_su_b_19 : sfbase::Topic = t; sfbase::Topic::{ value: __mbt_su_b_19.value, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))), version: __mbt_su_b_19.version } }
+          sfbase::Topic::{ ..t, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))) }
         } else {
           sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))), version: 1 }
         }
@@ -2132,19 +2132,19 @@ pub fn failed_topics(base : sfbase::Source, failed : Array[String], why : String
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_18.topic_key, topic_keyed: __mbt_su_b_18.topic_keyed, topic_scope: __mbt_su_b_18.topic_scope, topic_alive: __mbt_su_b_18.topic_alive, topic_lease_own: __mbt_su_b_18.topic_lease_own, waits: __mbt_su_b_18.waits, generation: __mbt_su_b_18.generation, call: fn(name, params, done) {
+  }, call: fn(name, params, done) {
     if name == "drive.folders" && fail_folders {
       done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("permission")), ("message", codec::Json::String(why))]))))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_18.call_bytes, read_bytes: fn(name, params, done) {
+  }, read_bytes: fn(name, params, done) {
     if name == "drive.read" && fail_read {
       done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))))
     } else {
       (base.read_bytes)(name, params, done)
     }
-  }, read_going: __mbt_su_b_18.read_going, stream: __mbt_su_b_18.stream, cancel: __mbt_su_b_18.cancel, sign_in: __mbt_su_b_18.sign_in, signing_in: __mbt_su_b_18.signing_in, sign_in_step: __mbt_su_b_18.sign_in_step, picture: __mbt_su_b_18.picture, picture_waits: __mbt_su_b_18.picture_waits, fatal: __mbt_su_b_18.fatal, file: __mbt_su_b_18.file, poster: __mbt_su_b_18.poster, draft_picture: __mbt_su_b_18.draft_picture, images: __mbt_su_b_18.images, now: __mbt_su_b_18.now, leave: __mbt_su_b_18.leave, release: __mbt_su_b_18.release, refresh: __mbt_su_b_18.refresh, read_only: __mbt_su_b_18.read_only, reads_ahead: __mbt_su_b_18.reads_ahead, asks_devices: __mbt_su_b_18.asks_devices, asks_outline: __mbt_su_b_18.asks_outline, switches_ahead: __mbt_su_b_18.switches_ahead, asks_station_updates: __mbt_su_b_18.asks_station_updates, asks_station_move: __mbt_su_b_18.asks_station_move, asks_station_workspaces: __mbt_su_b_18.asks_station_workspaces, asks_terminals: __mbt_su_b_18.asks_terminals, asks_agent_rates: __mbt_su_b_18.asks_agent_rates, swr_views: __mbt_su_b_18.swr_views, gates_opens: __mbt_su_b_18.gates_opens } }
+  } }
 }
 
 ///|
@@ -2222,7 +2222,7 @@ fn fixture_experimental_items_json(test_channel : Bool, on : collections::Ordere
 /// board sees it).
 fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
-    ({ let __mbt_pairs_3219_5 : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(__mbt_pairs_3219_5) })
+    ({ let pairs : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(pairs) })
   } else {
     collections::ordered_map_new()
   }
@@ -2336,7 +2336,7 @@ fn made_fixture(mode : String) -> Fixture {
     hidden: collections::ordered_map_new(),
     muted: collections::ordered_map_new(),
     filters: collections::ordered_map_new(),
-    fonts: if mode == "settings-fonts-coming" { ({ let __mbt_pairs_3333_49 : Array[(String, String)] = [("ui", "noto-sans-sc")]; collections::ordered_map_from_array(__mbt_pairs_3333_49) }) } else { collections::ordered_map_new() },
+    fonts: if mode == "settings-fonts-coming" { ({ let pairs : Array[(String, String)] = [("ui", "noto-sans-sc")]; collections::ordered_map_from_array(pairs) }) } else { collections::ordered_map_new() },
     fonts_fetched: collections::ordered_map_new(),
     typography: collections::ordered_map_new(),
     keys: collections::ordered_map_new(),
@@ -2346,7 +2346,7 @@ fn made_fixture(mode : String) -> Fixture {
     chat_tabs: fixture_chat_tabs(mode),
     tabs_shown: fixture_tabs_shown(mode),
     sidebars: collections::ordered_map_new(),
-    windows: ({ let __mbt_pairs_3343_14 : Array[(String, Int)] = [(fixture_id_key, fixture_ids.next())]; collections::ordered_map_from_array(__mbt_pairs_3343_14) }),
+    windows: ({ let pairs : Array[(String, Int)] = [(fixture_id_key, fixture_ids.next())]; collections::ordered_map_from_array(pairs) }),
     hidden_workspaces: collections::ordered_map_new(),
     workspace_order: codec::Json::Array([]),
     rails: collections::ordered_map_new(),
@@ -2425,7 +2425,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
     let at = {
       let w = ui::env("MBUI_MOTION_AT")
       let mut v = 0
-      { let __mbt_s_2444 = w; let __mbt_sn_2444 = __mbt_s_2444.length(); let mut __mbt_sp_2444 = 0; while __mbt_sp_2444 < __mbt_sn_2444 { let (__mbt_ch_2444, __mbt_spn_2444) = utf16::cursor_step(__mbt_s_2444, __mbt_sp_2444); __mbt_sp_2444 = __mbt_spn_2444; let ch = __mbt_ch_2444;
+      { let str = w; let count = str.length(); let mut pos = 0; while pos < count { let (c, nxt) = utf16::cursor_step(str, pos); pos = nxt; let ch = c;
         let d = ch.to_int() - 48
         if d >= 0 && d <= 9 {
           v = v * 10 + d
@@ -2455,7 +2455,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
   }
   if f.mode.starts_with("chat-phone-step-") {
     let what = utf16::substr(f.mode, start=utf16::len("chat-phone-step-"), end=utf16::len(f.mode))
-    settings::adb_phone_said(codec::Json::Object(({ let __mbt_pairs_3456_20 : Array[(String, codec::Json)] = [("supported", codec::Json::True), ("developer", (if (what != "developer") { codec::Json::True } else { codec::Json::False })), ("wireless", (if (what != "wireless" && what != "refused") { codec::Json::True } else { codec::Json::False })), ("wifi", (if (what != "wifi") { codec::Json::True } else { codec::Json::False })), ("canSwitch", codec::Json::False), ("switchRefused", (if (what == "refused") { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_3456_20) })).stringify())
+    settings::adb_phone_said(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("supported", codec::Json::True), ("developer", (if (what != "developer") { codec::Json::True } else { codec::Json::False })), ("wireless", (if (what != "wireless" && what != "refused") { codec::Json::True } else { codec::Json::False })), ("wifi", (if (what != "wifi") { codec::Json::True } else { codec::Json::False })), ("canSwitch", codec::Json::False), ("switchRefused", (if (what == "refused") { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) })).stringify())
   }
   // (chat-phone-lacks: a phone without Developer options yet, its request's card saying so)
   if f.mode == "chat-phone-lacks" {
@@ -2632,8 +2632,8 @@ pub fn fixture(mode : String) -> sfbase::Source {
         return
       }
       if name == "file.peek" {
-        { let __mbt_scrut_20 = (fixture_file_peek(settings::text(Some(params), "path"))); match __mbt_scrut_20 {
-          codec::Json::Object(_) => { let found = __mbt_scrut_20; done(Ok(found)) }
+        { let subject = (fixture_file_peek(settings::text(Some(params), "path"))); match subject {
+          codec::Json::Object(_) => { let found = subject; done(Ok(found)) }
           _ => done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_found")), ("message", codec::Json::String("找不到文件"))]))))
         } }
         return
@@ -2694,14 +2694,14 @@ pub fn fixture(mode : String) -> sfbase::Source {
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
         "chat.hide" => {
-          if (f.mode == "home-hide") { match settings::field(Some(params), "thread") { Some(codec::Json::Number(__mbt_fpat_21, _)) if __mbt_fpat_21 == 17.0 => {
+          if (f.mode == "home-hide") { match settings::field(Some(params), "thread") { Some(codec::Json::Number(num, _)) if num == 17.0 => {
             f.hidden.set("c1", settings::flag(Some(params), "hidden"))
             f.changed()
           }, _ => () } } else { () }
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
         "chat.mute" => {
-          if (f.mode == "home-hide") { match settings::field(Some(params), "thread") { Some(codec::Json::Number(__mbt_fpat_22, _)) if __mbt_fpat_22 == 17.0 => {
+          if (f.mode == "home-hide") { match settings::field(Some(params), "thread") { Some(codec::Json::Number(num, _)) if num == 17.0 => {
             f.muted.set("c1", settings::flag(Some(params), "muted"))
             f.changed()
           }, _ => () } } else { () }
@@ -2739,6 +2739,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
         // a screen's preview's frame taken (chat-screens): the fixture sends no other
         // a screen's preview's frame taken (chat-screens): the fixture sends no other
         "screen.ack" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        // a screen's view's input: the screen's page's fixture says back what its station would of it
+        "screen.input" => {
+          (sfbase::screen_made_input.v)(params)
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
         // what a simulator's 日志 and 重启 App read (screen-simulator)
         // what a simulator's 日志 and 重启 App read (screen-simulator)
         "screen.logs" => {
@@ -2789,7 +2794,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
             _ => ()
           }
           if settings::field(Some(params), "rails") is Some(codec::Json::Object(rails)) {
-            { let __mbt_mit_2808 = collections::ordered_map_iter_lazy(rails); while true { match (__mbt_mit_2808.next)() { Some((ws, r)) => {
+            { let it = collections::ordered_map_iter_lazy(rails); while true { match (it.next)() { Some((ws, r)) => {
               match r {
                 codec::Json::Array(xs) =>
                 f.rails.set(ws, collections::arr_filter_map(xs, fn(x) {
@@ -2825,7 +2830,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
             _ => ()
           }
           if settings::field(Some(params), "hiddenWorkspaces") is Some(codec::Json::Object(entries)) {
-            { let __mbt_mit_2844 = collections::ordered_map_iter_lazy(entries); while true { match (__mbt_mit_2844.next)() { Some((id, value)) => {
+            { let it = collections::ordered_map_iter_lazy(entries); while true { match (it.next)() { Some((id, value)) => {
               match value {
                 codec::Json::True => f.hidden_workspaces.set(id, value)
                 _ => f.hidden_workspaces.remove(id)
@@ -2875,7 +2880,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           // (a switch of 实验性功能: true on, null off)
           match settings::field(Some(params), "experimental") {
             Some(codec::Json::Object(m)) =>
-            { { let __mbt_mit_2894 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2894.next)() { Some((k, v)) => {
+            { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
               match v {
                 codec::Json::True => f.experimental.set(k, true)
                 _ => f.experimental.remove(k)
@@ -2885,7 +2890,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           }
           match settings::field(Some(params), "listFilter") {
             Some(codec::Json::Object(m)) =>
-            { { let __mbt_mit_2904 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2904.next)() { Some((k, v)) => {
+            { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
               match v {
                 codec::Json::String(s) => f.filters.set(k, s)
                 _ => ()
@@ -2896,7 +2901,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           fx_apply_prefs_list_groups(params)
           match settings::field(Some(params), "sidebars") {
             Some(codec::Json::Object(m)) =>
-            { { let __mbt_mit_2915 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2915.next)() { Some((k, v)) => {
+            { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
               match v {
                 codec::Json::Null => f.sidebars.remove(k)
                 _ => f.sidebars.set(k, v)
@@ -2906,7 +2911,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           }
           match settings::field(Some(params), "remoteTabs") {
             Some(codec::Json::Object(m)) =>
-            { { let __mbt_mit_2925 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2925.next)() { Some((k, v)) => {
+            { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
               match v {
                 codec::Json::Null => f_remote_tabs(f).remove(k)
                 _ => f_remote_tabs(f).set(k, v)
@@ -2946,7 +2951,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           // a place's face (null: back to the app's own)
           match settings::field(Some(params), "fonts") {
             Some(codec::Json::Object(m)) =>
-            { { let __mbt_mit_2965 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2965.next)() { Some((k, v)) => {
+            { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
               match v {
                 codec::Json::String(s) => f.fonts.set(k, s)
                 _ => f.fonts.remove(k)
@@ -2958,7 +2963,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "typography") {
             Some(codec::Json::Null) => f.typography.clear()
             Some(codec::Json::Object(m)) =>
-            { { let __mbt_mit_2977 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_2977.next)() { Some((k, v)) => {
+            { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
               match v {
                 codec::Json::Null => f.typography.remove(k)
                 _ => f.typography.set(k, v)
@@ -3114,8 +3119,8 @@ pub fn fixture_update(version : String) -> Unit {
 /// The newer build offered (fixture_update) as the host says it goes: `phase` (downloading, ready, allow…), how far
 /// (`percent`, -1 not known), put in place by itself while the app is away where `away` (Android's).
 pub fn fixture_update_goes(version : String, phase : String, percent? : Int, away? : Bool) -> Unit {
-  let percent = match percent { Some(__mbt_v) => __mbt_v, None => -1 }
-  let away = match away { Some(__mbt_v) => __mbt_v, None => true }
+  let percent = match percent { Some(v) => v, None => -1 }
+  let away = match away { Some(v) => v, None => true }
 
   let said : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String(phase)), ("percent", codec::Json::Number(percent.to_double(), Option::None)), ("error", codec::Json::String("")), ("file", codec::Json::String("stillfail-beta-\{version}.apk")), ("away", (if away { codec::Json::True } else { codec::Json::False }))]))
   ui::update_told_as(said.stringify())
@@ -3126,7 +3131,7 @@ pub fn fixture_update_goes(version : String, phase : String, percent? : Int, awa
 /// build offered then (fixture_update; none newer where none is), `ms` later (a round trip's; src/sffilm:
 /// MBUI_UPDATES_MS=<ms>).
 pub fn fixture_updates(ms? : Double) -> Unit {
-  let ms = match ms { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let ms = match ms { Some(x) => x, None => 0.0 }
 
   sfbase::update_version.v = 1300
   sfbase::set_update_source(Some(sfbase::UpdateSource::{
@@ -3189,7 +3194,7 @@ pub fn fixture_fleet(f : Fixture) -> codec::Json {
   }
   let labels = ["10/20", "10/21", "10/22", "10/23", "10/24", "10/25", "10/26"]
   codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::String("10月26日 04:12")), ("spent", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("claude")), ("name", codec::Json::String("Claude 订阅")), ("accounts", codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("accountsText", codec::Json::String("6 个账号")), ("tokens", codec::Json::Number(Double::from_bits(0x41AE0A6E00000000UL.reinterpret_as_int64()), Option::None)), ("share", codec::Json::Number(Double::from_bits(0x3FE9EB851EB851ECUL.reinterpret_as_int64()), Option::None)), ("lead", codec::Json::String("用 6 个 Claude 订阅账号消耗了")), ("models", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Opus 5.5")), ("tokens", if step >= 1 { codec::Json::Number(Double::from_bits(0x41AB6B0B00000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x41A908B100000000UL.reinterpret_as_int64()), Option::None) }), ("tokensText", codec::Json::String(opus)), ("costText", codec::Json::String(opus_cost)), ("lineText", codec::Json::String("\{opus} · \{opus_cost}")), ("of", codec::Json::String("token，折合 \{opus_cost}"))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Sonnet 5.5")), ("tokens", codec::Json::Number(Double::from_bits(0x41821EAC00000000UL.reinterpret_as_int64()), Option::None)), ("tokensText", codec::Json::String("3800 万")), ("costText", codec::Json::String("$171")), ("lineText", codec::Json::String("3800 万 · $171")), ("of", codec::Json::String("token，折合 $171"))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Haiku 4.5")), ("tokens", codec::Json::Number(Double::from_bits(0x414E848000000000UL.reinterpret_as_int64()), Option::None)), ("tokensText", codec::Json::String("400 万")), ("costText", codec::Json::String("$13.20")), ("lineText", codec::Json::String("400 万 · $13.20")), ("of", codec::Json::String("token，折合 $13.20"))]))]))])), codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("chatgpt")), ("name", codec::Json::String("ChatGPT 订阅")), ("accounts", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("accountsText", codec::Json::String("2 个账号")), ("tokens", codec::Json::Number(Double::from_bits(0x4186694E00000000UL.reinterpret_as_int64()), Option::None)), ("share", codec::Json::Number(Double::from_bits(0x3FC3333333333333UL.reinterpret_as_int64()), Option::None)), ("lead", codec::Json::String("用 2 个 ChatGPT 订阅账号消耗了")), ("models", codec::Json::Array(gpt))])), codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("opencode")), ("name", codec::Json::String("OpenCode Go 订阅")), ("accounts", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("accountsText", codec::Json::String("2 个账号")), ("tokens", codec::Json::Number(Double::from_bits(0x4164FB1800000000UL.reinterpret_as_int64()), Option::None)), ("share", codec::Json::Number(Double::from_bits(0x3FA47AE147AE147BUL.reinterpret_as_int64()), Option::None)), ("lead", codec::Json::String("用 2 个 OpenCode Go 订阅账号消耗了")), ("models", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Kimi K2")), ("tokens", codec::Json::Number(Double::from_bits(0x415E848000000000UL.reinterpret_as_int64()), Option::None)), ("tokensText", codec::Json::String("800 万")), ("costText", codec::Json::String("$32.40")), ("lineText", codec::Json::String("800 万 · $32.40")), ("of", codec::Json::String("token，折合 $32.40"))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("GLM-4.6")), ("tokens", codec::Json::Number(Double::from_bits(0x4146E36000000000UL.reinterpret_as_int64()), Option::None)), ("tokensText", codec::Json::String("300 万")), ("costText", codec::Json::String("$12.70")), ("lineText", codec::Json::String("300 万 · $12.70")), ("of", codec::Json::String("token，折合 $12.70"))]))]))]))])), ("chats", if step >= 2 { codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None) }), ("chatsText", if step >= 2 { codec::Json::String("8 个对话正在运行") } else { codec::Json::String("9 个对话正在运行") }), ("where", codec::Json::String("今天用了 3 台设备")), ("devices", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("tasks", codec::Json::Number(Double::from_bits(0x4073800000000000UL.reinterpret_as_int64()), Option::None)), ("tasksText", codec::Json::String("近 7 天 agent 跨设备执行了 312 个任务")), ("tasksPer", codec::Json::String("平均每个对话 5.2 个")), ("today", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("今天")), ("stats", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("归档的对话")), ("value", codec::Json::String("\{counts[6]} 个"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String(today_cost))]))]))]))), ("week", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("近 7 天")), ("stats", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("归档的对话")), ("value", if step >= 2 { codec::Json::String("58 个") } else { codec::Json::String("57 个") })])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("输入 token")), ("value", codec::Json::String(week_tokens))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("折合费用")), ("value", codec::Json::String(week_cost))]))])), ("days", codec::Json::Array(collections::arr_mapi(shares, fn(i, x) {
-    codec::Json::Object(({ let __mbt_pairs_4310_24 : Array[(String, codec::Json)] = [("label", codec::Json::String(labels[i])), ("share", codec::Json::Number(x, Option::None)), ("value", codec::Json::String("\{counts[i]} 个")), ("today", (if (i == 6) { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_4310_24) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("label", codec::Json::String(labels[i])), ("share", codec::Json::Number(x, Option::None)), ("value", codec::Json::String("\{counts[i]} 个")), ("today", (if (i == 6) { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
   })))])))]))
 }
 
@@ -3377,7 +3382,7 @@ fn fixture_rails_into(v : codec::Json, rails : collections::OrderedMap[String, A
     Some(codec::Json::Object(b)) => b.copy()
     _ => collections::ordered_map_new()
   }
-  { let __mbt_mit_3393 = collections::ordered_map_iter_lazy(rails); while true { match (__mbt_mit_3393.next)() { Some((ws, kept)) => {
+  { let it = collections::ordered_map_iter_lazy(rails); while true { match (it.next)() { Some((ws, kept)) => {
     let items : Array[String] = []
     for p in kept {
       if places.contains(p) && !items.contains(p) {
@@ -3415,7 +3420,7 @@ fn rail_unbelled(v : codec::Json) -> codec::Json {
       match collections::ordered_map_get_mapkey(m, "by") {
         Some(codec::Json::Object(by)) => {
           let b : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-          { let __mbt_mit_3431 = collections::ordered_map_iter_lazy(by); while true { match (__mbt_mit_3431.next)() { Some((k, r)) => {
+          { let it = collections::ordered_map_iter_lazy(by); while true { match (it.next)() { Some((k, r)) => {
             b.set(k, out(Some(r)))
           }, None => break } } }
           o.set("by", codec::Json::Object(b))

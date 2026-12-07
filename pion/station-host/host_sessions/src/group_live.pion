@@ -575,6 +575,7 @@ fn dispatch_group_local_inbound_cb(
     kind: "group", connect_id: gl.connect_id, workspace: gl.cws, surface: "group:" + gl.connect_id,
     channel: ch, thread_ts: tts, message_ts: gl.ts, author: gl.author, text: gl.text, attachments: None,
     is_mention: gl.addressed, bind_runtime: gl.brt, bind_profile: gl.bprof, explicit_runtime: "", explicit_model: "", ack: None, files_json: gl.files_j,
+    quoted: "",
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
     Handled => Ok("ok")
@@ -632,6 +633,7 @@ fn dispatch_group_local_edit(
     kind: "slack-edit", connect_id: ge.connect_id, workspace: ge.cws, surface: "group:" + ge.connect_id,
     channel: ch, thread_ts: tts, message_ts: ge.ts, author: "", text: ge.text, attachments: None,
     is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
+    quoted: "",
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupEdit(ge))) {
     Handled => Ok("ok")
@@ -673,6 +675,7 @@ fn dispatch_group_local_stop(
     kind: "group-stop", connect_id: gs.connect_id, workspace: gs.cws, surface: "group:" + gs.connect_id,
     channel: ch, thread_ts: tts, message_ts: gs.mts, author: "", text: "", attachments: None,
     is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
+    quoted: "",
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_stop, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupStop(gs))) {
     Handled => Ok("ok")
@@ -762,12 +765,12 @@ fn group_notify_live(
 ) -> Unit {
   let row_res = if thread_id > 0L {
     db.first(
-      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?3) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.id=?2 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%') LIMIT 1",
+      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?3) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.id=?2 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu') LIMIT 1",
       [base_codec::json_str(session_key), sql_db::int64_to_json(thread_id), base_codec::json_str(home_ws)],
     )
   } else {
     db.first(
-      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?2) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%') ORDER BY m.joined_at DESC LIMIT 1",
+      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?2) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu') ORDER BY m.joined_at DESC LIMIT 1",
       [base_codec::json_str(session_key), base_codec::json_str(home_ws)],
     )
   }
@@ -779,7 +782,7 @@ fn group_notify_live(
       let connect_id = text_column(r, "connect")
       let eff_ws = text_column(r, "eff_ws")
       if space != "" && connect_id != "" {
-        if data != "" && remote_connect_of(data, connect_id).is_some() {
+        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu") {
           let page_url = session_page_for(data, db, session_key, (host_shim::wall_ms() / 1000L).to_double())
           match remote_live { Some(f) => f(connect_id, eff_ws, space, thread_ts, status_text, trigger_ts, page_url); None => () }
         } else if surface.starts_with("group:") {

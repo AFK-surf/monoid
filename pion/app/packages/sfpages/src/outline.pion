@@ -70,7 +70,7 @@ fn outline_item(j : codec::Json, found : Bool) -> OutlineItem {
 ///|
 /// The params of chat `r`'s outline (its thread `thread`).
 pub fn outline_params(r : sfbase::ChatRef, thread : Double) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_60_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_60_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -184,11 +184,11 @@ struct OutlineAt {
 /// The rest of the chat read onto the device as it opens (`chat.bring`). `stint`: the page's time on top (faces asked
 /// for on it).
 pub fn open_outline(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, current : Double, from~ : sf::Anchor, side? : view::Side, along? : view::Along, keys? : Bool, stint? : Int, typed? : String) -> Unit {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => .Left }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .End }
-  let keys = match keys { Some(__mbt_v) => __mbt_v, None => false }
-  let stint = match stint { Some(__mbt_v) => __mbt_v, None => 0 }
-  let typed = match typed { Some(__mbt_v) => __mbt_v, None => "" }
+  let side = match side { Some(x) => x, None => .Left }
+  let along = match along { Some(x) => x, None => .End }
+  let keys = match keys { Some(x) => x, None => false }
+  let stint = match stint { Some(x) => x, None => 0 }
+  let typed = match typed { Some(x) => x, None => "" }
 
   rail_hover_close()
   let at : OutlineAt = OutlineAt::{
@@ -311,7 +311,7 @@ fn outline_hover_reset() -> Unit {
 // moved to 00_init_order.pion: outline_rows_kept
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_outline_mbt_1
+// moved to 00_init_order.pion: init_outline
 
 ///|
 fn outline_rows_key(r : sfbase::ChatRef, thread : Double) -> String {
@@ -352,7 +352,7 @@ fn outline_rows_put(key : String, rows : collections::OrderedMap[Double, Outline
 ///|
 /// What the outline holds, in node `v` (the panel's body): its field, over its rows.
 fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, at : OutlineAt, close : () -> Unit, stint : Int, keyed : Bool, auto_focus? : Bool, follow? : () -> Double, follow_active? : () -> Bool, on_held? : (() -> Bool) -> Unit) -> Unit {
-  let auto_focus = match auto_focus { Some(__mbt_v) => __mbt_v, None => true }
+  let auto_focus = match auto_focus { Some(v2) => v2, None => true }
 
   let params = outline_params(r, thread)
   let value = fn() { src.topic("chatOutline", params).get().value }
@@ -488,7 +488,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
     at.query.set(words)
     at.found.set(Option::None)
     at.bringing.set(false)
-    ask_bringing(src, "chat.outline.find", ({ let __mbt_pairs_532_7 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None)), ("query", codec::Json::String(words))]; collections::ordered_map_from_array(__mbt_pairs_532_7) }), fn() { at.asked == n }, fn(j, bring) {
+    ask_bringing(src, "chat.outline.find", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None)), ("query", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }), fn() { at.asked == n }, fn(j, bring) {
       at.found.set(Some(j))
       if bring || settings::flag(Some(j), "whole") {
         at.bringing.set(false)
@@ -776,12 +776,12 @@ fn outline_face(col : view::View, src : sfbase::Source, item : OutlineItem, size
 /// What people said in chat `r` (its view `v`), oldest first, as a key's handler finds it: its outline where its rail
 /// holds it (`railed`, its rail showing), else what its window holds.
 fn said_now(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, railed? : Bool) -> Array[Double] {
-  let railed = match railed { Some(__mbt_v) => __mbt_v, None => false }
+  let railed = match railed { Some(x) => x, None => false }
 
   match (railed, v.thread) {
     (true, Some(th)) =>
-    { let __mbt_scrut_1 = (src.topic("chatOutline", outline_params(r, th)).get().value); match __mbt_scrut_1 {
-      Option::Some(_) => { let o = __mbt_scrut_1; outline_seqs(o) }
+    { let subject = (src.topic("chatOutline", outline_params(r, th)).get().value); match subject {
+      Option::Some(_) => { let o = subject; outline_seqs(o) }
       Option::None => said_in_view(v)
     } }
     _ => said_in_view(v)
@@ -803,8 +803,8 @@ pub fn outline_reading_at(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase:
 /// shows (a page made as nodes: its round button's node `button`, while it shows, else its rail's `rail`, beside its
 /// middle), else as the presenters put what nothing opened (a dialog; a sheet on Small); its field taking the keys.
 pub fn outline_open_keys(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, stint? : Int, typed? : String, button? : view::View, rail? : view::View) -> Bool {
-  let stint = match stint { Some(__mbt_v) => __mbt_v, None => 0 }
-  let typed = match typed { Some(__mbt_v) => __mbt_v, None => "" }
+  let stint = match stint { Some(x) => x, None => 0 }
+  let typed = match typed { Some(x) => x, None => "" }
 
   guard v.thread is Some(th) else { return false }
   let rd = sfbase::reading_of(chat_key(r))
@@ -840,7 +840,7 @@ pub fn outline_preset(key : String, words : String) -> Unit {
 /// ⌥⇧↑ (`by` -1) and ⌥⇧↓ (1): chat `r` (its view `v`) to the message a person said before or after the one the reader
 /// is at, flashing (said_now's; `railed`: a page made as nodes whose rail shows). Whether there was one.
 pub fn said_go(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, by : Int, railed? : Bool) -> Bool {
-  let railed = match railed { Some(__mbt_v) => __mbt_v, None => false }
+  let railed = match railed { Some(x) => x, None => false }
 
   guard v.thread is Some(_) else { return false }
   let rd = sfbase::reading_of(chat_key(r))

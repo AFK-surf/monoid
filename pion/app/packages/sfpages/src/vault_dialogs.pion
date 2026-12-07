@@ -19,7 +19,7 @@ import "view"
 /// each its mark, its name and what it is.
 pub fn vault_add(core : settings::Core, here : settings::Here, from~ : sf::Beside) -> Unit {
   let ws = here.workspace
-  let v = (core.topic)("vaults", ({ let __mbt_pairs_12_34 : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_12_34) })).get().value
+  let v = (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value
   let all_vaults = settings::items(v, "vaults")
   let plain = settings::flag(v, "plain")
   let keyed_personal = collections::arr_filter(all_vaults, fn(x) { (settings::flag(Some(x), "keyed") || plain) && !vault_is_workspace(Some(x)) })
@@ -100,7 +100,7 @@ fn vault_dialogs_reset() -> Unit {
 ///|
 fn clear_vault_editors_for(ws : String, vault : String) -> Unit {
   let to_close : Array[(Int, () -> Unit)] = []
-  { let __mbt_mit_94 = collections::ordered_map_iter_lazy(active_vault_editors); while true { match (__mbt_mit_94.next)() { Some((id, entry)) => {
+  { let it = collections::ordered_map_iter_lazy(active_vault_editors); while true { match (it.next)() { Some((id, entry)) => {
     let (ews, get_vault, close_fn) = entry
     let matches = if ws == "" && vault == "" {
       true
@@ -130,13 +130,13 @@ fn clear_vault_editors_for(ws : String, vault : String) -> Unit {
 /// given, where to, under which variable, its longest grant); `vault.putItem`, the dialog staying while it is saved
 /// (refused, why under it); 删除 for one there, asked first. `plain`: the library is not locked, said first.
 pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, editing : Option[(codec::Json, codec::Json)], kind? : String, plain? : Bool, kinds? : Bool, targets? : Array[(String, String)], revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, can_pop? : () -> Bool, on_gone? : () -> Unit) -> Unit {
-  let kind = match kind { Some(__mbt_v) => __mbt_v, None => "" }
-  let plain = match plain { Some(__mbt_v) => __mbt_v, None => false }
-  let kinds = match kinds { Some(__mbt_v) => __mbt_v, None => true }
-  let targets = match targets { Some(__mbt_v) => __mbt_v, None => [] }
-  let on_clear_handle = match on_clear_handle { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let can_pop = match can_pop { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let on_gone = match on_gone { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let kind = match kind { Some(v2) => v2, None => "" }
+  let plain = match plain { Some(v2) => v2, None => false }
+  let kinds = match kinds { Some(v2) => v2, None => true }
+  let targets = match targets { Some(v2) => v2, None => [] }
+  let on_clear_handle = match on_clear_handle { Some(v2) => v2, None => fn(_) { } }
+  let can_pop = match can_pop { Some(v2) => v2, None => fn() { true } }
+  let on_gone = match on_gone { Some(v2) => v2, None => fn() { } }
 
   let was = match editing {
     Some((_, p)) => Some(p)
@@ -187,7 +187,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
   // they were kept, never typed or shown here
   let words = fn() -> collections::OrderedMap[String, String] {
     let out : collections::OrderedMap[String, String] = collections::ordered_map_new()
-    { let __mbt_mit_182 = collections::ordered_map_iter_lazy(fields); while true { match (__mbt_mit_182.next)() { Some((part, f)) => {
+    { let it = collections::ordered_map_iter_lazy(fields); while true { match (it.next)() { Some((part, f)) => {
       out.set(part, f.text())
     }, None => break } } }
     let (content, name) = file.get()
@@ -216,7 +216,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
     }
   }
   let clear_fields = fn() {
-    { let __mbt_mit_211 = collections::ordered_map_iter_lazy(fields); while true { match (__mbt_mit_211.next)() { Some((_, f)) => {
+    { let it = collections::ordered_map_iter_lazy(fields); while true { match (it.next)() { Some((_, f)) => {
       f.set("")
     }, None => break } } }
     file.set(("", ""))
@@ -235,6 +235,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
       shut()
     }))
     v.owns(fn() { active_vault_editors.remove(editor_id) }) |> ignore
+    v.reacts(at_start=false, fn() { (chosen_kind.get(), agent.get(), mode.get(), error.get() != "", file.get().0 != "") }, fn(_) { sf::panel_reshaped_node(v) })
     if plain {
       sf::words_node(v, said("web-pages.vault.risk.editor"), fn() { vt_warn_lines }, loc="src/sfpages/vault_dialogs.mbt:253:9-253:87@stillfail") |> ignore
     }
@@ -428,9 +429,9 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
 /// dotted), `field` what it holds; what is wrong under it (`bad`, as it says now), or, for its about, that agents are
 /// shown it (so no secret goes in it).
 fn vd_input_node(b : view::View, field : ui::Field, part : String, label : () -> String, placeholder : () -> String, secret? : Bool, area? : Bool, bad? : () -> String) -> Unit {
-  let secret = match secret { Some(__mbt_v) => __mbt_v, None => false }
-  let area = match area { Some(__mbt_v) => __mbt_v, None => false }
-  let bad = match bad { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let secret = match secret { Some(v) => v, None => false }
+  let area = match area { Some(v) => v, None => false }
+  let bad = match bad { Some(v) => v, None => fn() { "" } }
 
   let hint = fn() { if part == "about" { sf::t("web-pages.vault.editor.aboutNote") } else { "" } }
   sf::field_node(b, label, hint=hint, error=bad, fn(f) {
@@ -447,8 +448,8 @@ fn vd_input_node(b : view::View, field : ui::Field, part : String, label : () ->
 /// it was (`plain`: what it holds, opened; `row`: how agents may ask for it), written as the editor's 保存 writes it
 /// (`vault.putItem`), the dialog staying while it is saved (refused, why under it).
 pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, row : codec::Json, plain : codec::Json, revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, on_gone? : () -> Unit) -> Unit {
-  let on_clear_handle = match on_clear_handle { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let on_gone = match on_gone { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let on_clear_handle = match on_clear_handle { Some(x) => x, None => fn(_) { } }
+  let on_gone = match on_gone { Some(x) => x, None => fn() { } }
 
   let was = Some(plain)
   let rv = Some(row)
@@ -479,7 +480,7 @@ pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, ro
     words.set("name", settings::text(was, "name"))
     match settings::field(was, "fields") {
       Some(codec::Json::Object(fs)) =>
-      { { let __mbt_mit_474 = collections::ordered_map_iter_lazy(fs); while true { match (__mbt_mit_474.next)() { Some((f, v)) => {
+      { { let it = collections::ordered_map_iter_lazy(fs); while true { match (it.next)() { Some((f, v)) => {
         match v {
           codec::Json::String(s) => words.set(f, s)
           _ => ()
@@ -626,11 +627,11 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
   let my_sub = here.sub
   let rv = fn() {
 
-    collections::arr_iter(settings::items((core.topic)("vaults", ({ let __mbt_pairs_752_34 : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_752_34) })).get().value, "vaults"))
+    collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "vaults"))
     .find_first(fn(r) { settings::text(Some(r), "id") == vault_id })
   }
   let ws_members = fn() {
-    settings::items((core.topic)("workspace", ({ let __mbt_pairs_757_37 : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_757_37) })).get().value, "members")
+    settings::items((core.topic)("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "members")
   }
   let can_manage = fn() { vault_can_manage(rv()) }
   let can_give = fn() { can_manage() && settings::flag(rv(), "keyed") }
@@ -849,7 +850,7 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
   let ws = here.workspace
   let rv = fn() {
 
-    collections::arr_iter(settings::items((core.topic)("vaults", ({ let __mbt_pairs_1077_34 : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_1077_34) })).get().value, "vaults"))
+    collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "vaults"))
     .find_first(fn(r) { settings::text(Some(r), "id") == vault_id })
   }
   let initial_name = settings::text(signals::untracked(rv), "name")

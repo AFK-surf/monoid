@@ -1,20 +1,20 @@
-import "base_codec"
 import "codec"
+import "collections"
 import "surfaces"
 import "workbench"
 
 pub enum HostEffect {
-  Subscribe(Int, String, base_codec::Json)
-  Unsubscribe(Int, String, base_codec::Json)
+  Subscribe(Int, String, codec::Json)
+  Unsubscribe(Int, String, codec::Json)
   Release(Int)
-  Call(Int, String, String, base_codec::Json, Option[Bytes])
-  Stream(Int, String, String, base_codec::Json)
+  Call(Int, String, String, codec::Json, Option[Bytes])
+  Stream(Int, String, String, codec::Json)
   CancelStream(Int, String)
   Edit(Int, String, String)
-  ChooseUploads(Int, base_codec::Json)
+  ChooseUploads(Int, codec::Json)
   Upload(Upload)
   SaveDownload(String)
-  SaveDraft(base_codec::Json)
+  SaveDraft(codec::Json)
   Clipboard(String)
   OpenLink(String)
   Notify(String)
@@ -28,32 +28,27 @@ pub enum HostEffect {
   Quit
 }
 
-pub fn json(text : String) -> base_codec::Json {
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(value) => value
-    _ => base_codec::Json::Null
-  }
-}
-
-pub fn to_wire(value : base_codec::Json) -> codec::Json {
-  match codec::parse_json(base_codec::json_stringify(value)) {
+pub fn json(text : String) -> codec::Json {
+  match codec::parse_json(text) {
     Ok(value) => value
     Err(_) => codec::Json::Null
   }
 }
 
-pub fn from_wire(value : codec::Json) -> base_codec::Json { json(value.stringify()) }
-
-fn field(value : base_codec::Json, key : String) -> base_codec::Json {
-  base_codec::json_get(value, key).unwrap_or(base_codec::Json::Null)
+fn field(value : codec::Json, key : String) -> codec::Json {
+  match value {
+    codec::Json::Object(fields) => collections::ordered_map_get_mapkey(fields, key).unwrap_or(codec::Json::Null)
+    _ => codec::Json::Null
+  }
 }
 
-fn words(value : base_codec::Json, key : String) -> String {
-  match field(value, key) { base_codec::Json::Str(text) => text; _ => "" }
+fn words(value : codec::Json, key : String) -> String {
+  match field(value, key) { codec::Json::String(text) => text; _ => "" }
 }
 
-fn obj(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fields) }
-fn str(value : String) -> base_codec::Json { base_codec::json_str(value) }
+fn obj(fields : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(fields)) }
+fn str(value : String) -> codec::Json { codec::Json::String(value) }
+fn num(n : Int) -> codec::Json { codec::Json::Number(n.to_double(), Some(n.to_string())) }
 
 fn append(out : Array[HostEffect], effects : Array[HostEffect]) -> Unit {
   for effect in effects { out.push(effect) }
@@ -63,9 +58,9 @@ fn App::work(self : App, actions : Array[workbench::Action]) -> Array[HostEffect
   let out = []
   for action in actions {
     match action {
-      workbench::Action::Subscribe(name, params) => out.push(HostEffect::Subscribe(0, name, json(params)))
-      workbench::Action::Unsubscribe(name, params) => out.push(HostEffect::Unsubscribe(0, name, json(params)))
-      workbench::Action::CallOp(name, params) => out.push(HostEffect::Call(0, name, "", json(params), None))
+      workbench::Action::Subscribe(name, params) => out.push(HostEffect::Subscribe(0, name, params))
+      workbench::Action::Unsubscribe(name, params) => out.push(HostEffect::Unsubscribe(0, name, params))
+      workbench::Action::CallOp(name, params) => out.push(HostEffect::Call(0, name, "", params, None))
       workbench::Action::OpenSurface(name) => append(out, self.open(name, self.context_params()))
       workbench::Action::OpenExternalEditor(text) => {
         if let Some(chat) = self.workbench.target {
@@ -139,9 +134,9 @@ fn App::surface_effects(self : App, page : Mounted, effects : Array[surfaces::Su
   out
 }
 
-fn contains_topic(topics : Array[(String, base_codec::Json)], target : (String, base_codec::Json)) -> Bool {
+fn contains_topic(topics : Array[(String, codec::Json)], target : (String, codec::Json)) -> Bool {
   for topic in topics {
-    if topic.0 == target.0 && base_codec::json_stringify(topic.1) == base_codec::json_stringify(target.1) { return true }
+    if topic.0 == target.0 && topic.1.stringify() == target.1.stringify() { return true }
   }
   false
 }

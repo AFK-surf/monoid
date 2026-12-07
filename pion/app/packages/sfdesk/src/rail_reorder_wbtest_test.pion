@@ -30,16 +30,16 @@ test "a row of a reordered list let go keeps a newer row for the same key, and s
   let rr = collections::opt_unwrap(rr_ref.v)
   let row2 = collections::opt_unwrap(row2_ref.v)
   match collections::ordered_map_get_mapkey(rr.rows, "ws1") {
-    Some(r) => { let __mbt_aa_1 = physical_equal(r.row, row2); if !(__mbt_aa_1) { panic("assertion failed at rail_reorder_wbtest.mbt:32: expected true") } }
-    Option::None => { let __mbt_aa_2 = "expected the second row to be ws1's"; panic("abort: fail at rail_reorder_wbtest.mbt:33: " + __mbt_aa_2) }
+    Some(r) => { if !(physical_equal(r.row, row2)) { panic("assertion failed at rail_reorder_wbtest.mbt:32: expected true") } }
+    Option::None => { panic("abort: fail at rail_reorder_wbtest.mbt:33: expected the second row to be ws1's") }
   }
   rr.held.set("ws1")
   show_first.set(false)
   t.draw()
   match collections::ordered_map_get_mapkey(rr.rows, "ws1") {
-    Some(r) => { let __mbt_aa_3 = physical_equal(r.row, row2); let __mbt_aa_4 : String = "the older row let go must not remove the newer one"; if !(__mbt_aa_3) { panic("assertion failed at rail_reorder_wbtest.mbt:39: " + __mbt_aa_4) } }
-    Option::None => { let __mbt_aa_5 = "the older row let go removed the newer row for ws1"; panic("abort: fail at rail_reorder_wbtest.mbt:40: " + __mbt_aa_5) }
+    Some(r) => { if !(physical_equal(r.row, row2)) { panic("assertion failed at rail_reorder_wbtest.mbt:39: the older row let go must not remove the newer one") } }
+    Option::None => { panic("abort: fail at rail_reorder_wbtest.mbt:40: the older row let go removed the newer row for ws1") }
   }
-  { let __mbt_aa_6 = rr.held.get(); let __mbt_aa_7 = ""; let __mbt_aa_8 : String = "ws1's lift ended as a row of it went"; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at rail_reorder_wbtest.mbt:42" + ": " + __mbt_aa_8) } }
+  if !(rr.held.get() == "") { panic("assert_eq failed at rail_reorder_wbtest.mbt:42: ws1's lift ended as a row of it went") }
   rr.held.set("")
 }

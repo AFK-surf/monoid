@@ -1,20 +1,19 @@
-import "base_codec"
 import "codec"
 import "surfaces"
 
-pub fn App::topic(self : App, owner : Int, name : String, params : base_codec::Json, value : codec::Json) -> Array[HostEffect] {
+pub fn App::topic(self : App, owner : Int, name : String, params : codec::Json, value : codec::Json) -> Array[HostEffect] {
   if owner != 0 {
     if let Some(page) = self.mounted(owner) {
       if contains_topic(page.topics, (name, params)) {
-        return self.surface_effects(page, page.surface.receive(name, params, from_wire(value)))
+        return self.surface_effects(page, page.surface.receive(name, params, value))
       }
     }
     return []
   }
   if name == "notify" {
-    let show = field(from_wire(value), "show")
+    let show = field(value, "show")
     let key = words(show, "id") + "\n" + words(show, "title") + "\n" + words(show, "body")
-    if show is base_codec::Json::Obj(_) && !self.notices.get(key).unwrap_or(false) {
+    if show is codec::Json::Object(_) && !self.notices.get(key).unwrap_or(false) {
       if self.notices.length() >= 256 { self.notices.clear() }
       self.notices[key] = true
       return [HostEffect::Notify(words(show, "title"))]
@@ -23,7 +22,7 @@ pub fn App::topic(self : App, owner : Int, name : String, params : base_codec::J
   }
   let workspace = self.workbench.workspace
   let account = self.workbench.account_id()
-  let actions = self.workbench.topic(name, to_wire(params), value)
+  let actions = self.workbench.topic(name, params, value)
   let out = []
   if !self.workbench.ready() || workspace != self.workbench.workspace || account != self.workbench.account_id() {
     append(out, self.close_pages())
@@ -69,14 +68,14 @@ fn App::advance_startup(self : App, source : String) -> Array[HostEffect] {
   []
 }
 
-pub fn App::answered(self : App, owner : Int, name : String, ticket : String, params : base_codec::Json, result : Result[(codec::Json, Option[Bytes]), codec::Json]) -> Array[HostEffect] {
+pub fn App::answered(self : App, owner : Int, name : String, ticket : String, params : codec::Json, result : Result[(codec::Json, Option[Bytes]), codec::Json]) -> Array[HostEffect] {
   if owner == 0 {
     let wire = match result { Ok((answer, _)) => Ok(answer); Err(error) => Err(error) }
     if name == "link.parse" && ticket == "startup" {
       self.startup = false
       match wire {
         Ok(value) => {
-          let target = from_wire(value)
+          let target = value
           let (chat, seq) = chat_target(target, anchor_field="message")
           if chat.station != "" && (chat.session != "" || chat.thread > 0L) {
             let out = []
@@ -91,17 +90,17 @@ pub fn App::answered(self : App, owner : Int, name : String, ticket : String, pa
       self.workbench.status("无法打开链接。请检查链接和登录账号，或从对话列表打开。")
       return []
     }
-    let out = self.work(self.workbench.answer(name, to_wire(params), wire))
+    let out = self.work(self.workbench.answer(name, params, wire))
     append(out, self.advance_startup(name))
     append(out, self.refresh_side())
     return out
   }
   if let Some(page) = self.mounted(owner) {
     let (value, bytes, failure) = match result {
-      Ok((value, bytes)) => (from_wire(value), bytes, "")
+      Ok((value, bytes)) => (value, bytes, "")
       Err(error) => {
-        let message = words(from_wire(error), "message")
-        (base_codec::Json::Null, None, if message == "" { "Core request failed. Check station connectivity and try again." } else { message })
+        let message = words(error, "message")
+        (codec::Json::Null, None, if message == "" { "Core request failed. Check station connectivity and try again." } else { message })
       }
     }
     return self.surface_effects(page, page.surface.answered(name, ticket, value, bytes, failure))
@@ -126,7 +125,7 @@ pub fn App::edit_done(self : App, owner : Int, ticket : String, text : String) -
   []
 }
 
-pub fn App::upload(self : App, owner : Int, params : base_codec::Json, name : String, bytes : Bytes) -> Array[HostEffect] {
+pub fn App::upload(self : App, owner : Int, params : codec::Json, name : String, bytes : Bytes) -> Array[HostEffect] {
   if let Some(page) = self.mounted(owner) {
     if page.surface is surfaces::Surface::Files(drive) {
       return self.surface_effects(page, drive.upload_file(name, bytes, params))

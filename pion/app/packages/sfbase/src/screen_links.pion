@@ -143,10 +143,10 @@ pub struct ScreenCard {
 pub fn link_card_ask(to : sf::LinkTo) -> Option[(String, collections::OrderedMap[String, codec::Json])] {
   let station = codec::Json::String(to.station)
   match to.card {
-    "screen" => Some(("screenCard", ({ let __mbt_pairs_157_37 : Array[(String, codec::Json)] = [("station", station), ("screen", codec::Json::String(to.screen))]; collections::ordered_map_from_array(__mbt_pairs_157_37) })))
-    "terminal" => Some(("terminalCard", ({ let __mbt_pairs_158_41 : Array[(String, codec::Json)] = [("station", station), ("terminal", codec::Json::String(to.terminal_id()))]; collections::ordered_map_from_array(__mbt_pairs_158_41) })))
-    "adb" => Some(("adbCard", ({ let __mbt_pairs_159_31 : Array[(String, codec::Json)] = [("station", station)]; collections::ordered_map_from_array(__mbt_pairs_159_31) })))
-    "service" => Some(("job", ({ let __mbt_pairs_160_31 : Array[(String, codec::Json)] = [("station", station), ("id", codec::Json::String(to.job))]; collections::ordered_map_from_array(__mbt_pairs_160_31) })))
+    "screen" => Some(("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", station), ("screen", codec::Json::String(to.screen))]; collections::ordered_map_from_array(pairs) })))
+    "terminal" => Some(("terminalCard", ({ let pairs : Array[(String, codec::Json)] = [("station", station), ("terminal", codec::Json::String(to.terminal_id()))]; collections::ordered_map_from_array(pairs) })))
+    "adb" => Some(("adbCard", ({ let pairs : Array[(String, codec::Json)] = [("station", station)]; collections::ordered_map_from_array(pairs) })))
+    "service" => Some(("job", ({ let pairs : Array[(String, codec::Json)] = [("station", station), ("id", codec::Json::String(to.job))]; collections::ordered_map_from_array(pairs) })))
     _ => Option::None
   }
 }
@@ -278,8 +278,8 @@ pub fn card_line_unsaid(src : Source, to : sf::LinkTo) -> String {
 ///|
 /// A bare link to a station's 共享调试: what it reads as within a sentence.
 pub fn adb_title(src : Source, to : sf::LinkTo) -> String {
-  { let __mbt_scrut_1 = (adb_card_of(src, to)); match __mbt_scrut_1 {
-    Option::Some(_) => { let v = __mbt_scrut_1; settings::text(v, "title") }
+  { let subject = (adb_card_of(src, to)); match subject {
+    Option::Some(_) => { let v = subject; settings::text(v, "title") }
     Option::None => sf::t("android-misc.adb.title")
   } }
 }
@@ -440,7 +440,7 @@ fn peek_took_now(src : Source, p : Peek, view : String, value : codec::Json, byt
   let ts = match settings::field(f, "ts") {
     Some(codec::Json::Number(n, _)) => codec::Json::Number(n, Option::None)
     Some(codec::Json::String(s)) =>
-    match (match codec::parse_json(s) { Ok(__mbt_ok_11) => Some(__mbt_ok_11), Err(_) => None }) {
+    match (match codec::parse_json(s) { Ok(x) => Some(x), Err(_) => None }) {
       Some(codec::Json::Number(n, _)) => codec::Json::Number(n.floor(), Option::None)
       _ => return
     }
@@ -503,7 +503,7 @@ fn peek_drop_video(p : Peek) -> Unit {
   p.stream = Option::None
   if p.video {
     p.video = false
-    { let __mbt_r = video_peeks; __mbt_r.v = (if video_peeks.v > 0 { video_peeks.v - 1 } else { 0 }) }
+    { let r = video_peeks; r.v = (if video_peeks.v > 0 { video_peeks.v - 1 } else { 0 }) }
   }
 }
 
@@ -539,7 +539,7 @@ pub fn peek_stop(src : Source, p : Peek) -> Unit {
 ///|
 /// Every preview stopped (the app gone behind: no frame may come after it).
 pub fn peeks_stop_all(src : Source) -> Unit {
-  { let __mbt_mit_562 = collections::ordered_map_iter_lazy(peeks); while true { match (__mbt_mit_562.next)() { Some((_, p)) => {
+  { let it = collections::ordered_map_iter_lazy(peeks); while true { match (it.next)() { Some((_, p)) => {
     if p.run == .PeekOn {
       peek_stop(src, p)
     }

@@ -66,7 +66,7 @@ fn cam_agent_msg_json(seq : Int, body : String, ending : String) -> codec::Json 
 
 ///|
 fn cam_person_msg_json(seq : Int, body : String) -> codec::Json {
-  sffixture::msg(seq, "person", sffixture::by_person("左子健"), body, "刚刚", ({ let __mbt_pairs_80_5 : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("mine", codec::Json::True), ("said", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_80_5) }))
+  sffixture::msg(seq, "person", sffixture::by_person("左子健"), body, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("mine", codec::Json::True), ("said", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -88,13 +88,13 @@ fn cam_change(h : CamHeld, ops : Array[codec::Json]) -> Unit {
 
 ///|
 fn cam_open(init_agent : codec::Json, clock : signals::Ref[Double], extra_msgs? : Array[codec::Json]) -> (ui::Tester, CamHeld) {
-  let extra_msgs = match extra_msgs { Some(__mbt_v) => __mbt_v, None => [] }
+  let extra_msgs = match extra_msgs { Some(x) => x, None => [] }
 
   new_run()
   sf::presenters_reset()
   let base = sffixture::fixture("chat")
   let held : CamHeld = CamHeld::{ value: Option::None, version: 0, changes: signals::signal(0), ops: Option::None }
-  let inner : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { clock.v }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
+  let inner : sfbase::Source = sfbase::Source::{ ..base, now: fn() { clock.v }, topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard cam_is_chat(name, params) else { return t }
     held.changes.get() |> ignore
@@ -123,13 +123,13 @@ fn cam_open(init_agent : codec::Json, clock : signals::Ref[Double], extra_msgs? 
       Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 + held.version }
       Option::None => t
     }
-  }; let __mbt_su_f_4 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
+  }, call: fn(name, params, done) {
     match name {
       "chat.send" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("n", codec::Json::Number(Double::from_bits(0x4079100000000000UL.reinterpret_as_int64()), Option::None))]))))
       "session.warm" | "client.focus" | "chat.place" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
       _ => (base.call)(name, params, done)
     }
-  }; sfbase::Source::{ ..__mbt_su_b_1, now: __mbt_su_f_2, topic_read: __mbt_su_f_3, call: __mbt_su_f_4 } }
+  } }
   let src = sffixture::round_trip_again(inner, 0.0, delta_of=fn(name, params) {
     if cam_is_chat(name, params) {
       held.ops
@@ -204,7 +204,7 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
   let (t, held) = cam_open(cam_agent_json("idle", false, Option::None, ""), clock, extra_msgs=[cam_person_msg_json(350, cam_base_msg)])
   let base_y = match p4_word_y(t, cam_base_msg) {
     Some(y) => y
-    Option::None => { let __mbt_aa_5 = "baseline message not visible"; panic("abort: fail at chat_activity_motion_wbtest.mbt:242: " + __mbt_aa_5) }
+    Option::None => { panic("abort: fail at chat_activity_motion_wbtest.mbt:242: baseline message not visible") }
   }
   // 1) idle -> queued (started=true, since=None): above message must slide up smoothly, not snap in 1 frame
   let slide_ys : Array[(Double, Double)] = []
@@ -218,11 +218,11 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
   t.draw()
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
-  { let __mbt_aa_6 = t.find(sfbase::tr("android-chat.chat.working")) is Some(_); let __mbt_aa_7 : String = "working row missing in queued state"; if !(__mbt_aa_6) { panic("assertion failed at chat_activity_motion_wbtest.mbt:256: " + __mbt_aa_7) } }
-  { let __mbt_aa_8 = cam_word_y_alpha(t, "0s") is Option::None; let __mbt_aa_9 : String = "clock should not appear while queued (since=None)"; if !(__mbt_aa_8) { panic("assertion failed at chat_activity_motion_wbtest.mbt:257: " + __mbt_aa_9) } }
-  { let __mbt_aa_10 = slide_ys.length() >= 2; let __mbt_aa_11 : String = "expected >= 2 slide samples, got \{slide_ys.length()}"; if !(__mbt_aa_10) { panic("assertion failed at chat_activity_motion_wbtest.mbt:258: " + __mbt_aa_11) } }
+  if !(t.find(sfbase::tr("android-chat.chat.working")) is Some(_)) { panic("assertion failed at chat_activity_motion_wbtest.mbt:256: working row missing in queued state") }
+  if !(cam_word_y_alpha(t, "0s") is Option::None) { panic("assertion failed at chat_activity_motion_wbtest.mbt:257: clock should not appear while queued (since=None)") }
+  if !(slide_ys.length() >= 2) { panic("assertion failed at chat_activity_motion_wbtest.mbt:258: expected >= 2 slide samples, got \{slide_ys.length()}") }
   let end_y = slide_ys[slide_ys.length() - 1].1
-  { let __mbt_aa_12 = base_y - end_y > 10.0; let __mbt_aa_13 : String = "expected baseline message to slide up > 10pt (base=\{dmath::format_double_shortest(base_y)}, end=\{dmath::format_double_shortest(end_y)})"; if !(__mbt_aa_12) { panic("assertion failed at chat_activity_motion_wbtest.mbt:260: " + __mbt_aa_13) } }
+  if !(base_y - end_y > 10.0) { panic("assertion failed at chat_activity_motion_wbtest.mbt:260: expected baseline message to slide up > 10pt (base=\{dmath::format_double_shortest(base_y)}, end=\{dmath::format_double_shortest(end_y)})") }
   let dt = p4_step_dt(slide_ys)
   let mut mid_frames = 0
   for s in slide_ys {
@@ -231,7 +231,7 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
     }
   }
   let need = if dt <= 50.0 { 2 } else { 1 }
-  { let __mbt_aa_14 = mid_frames >= need; let __mbt_aa_15 : String = "queued arrival snapped @dt=\{dmath::format_double_shortest(dt)}ms (base=\{dmath::format_double_shortest(base_y)}, end=\{dmath::format_double_shortest(end_y)}, mid=\{mid_frames})"; if !(__mbt_aa_14) { panic("assertion failed at chat_activity_motion_wbtest.mbt:272: " + __mbt_aa_15) } }
+  if !(mid_frames >= need) { panic("assertion failed at chat_activity_motion_wbtest.mbt:272: queued arrival snapped @dt=\{dmath::format_double_shortest(dt)}ms (base=\{dmath::format_double_shortest(base_y)}, end=\{dmath::format_double_shortest(end_y)}, mid=\{mid_frames})") }
   // 2) queued -> running (since=Some): elapsed clock must fade in from 0 -> 1 smoothly
   let clock_fades : Array[(Double, Double)] = []
   t.each_frame(Some(fn() {
@@ -245,18 +245,18 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
   match cam_word_alpha(t, "0s") {
-    Some(a) => { let __mbt_aa_16 = a > 0.99; let __mbt_aa_17 : String = "clock did not reach full alpha (got \{dmath::format_double_shortest(a)})"; if !(__mbt_aa_16) { panic("assertion failed at chat_activity_motion_wbtest.mbt:291: " + __mbt_aa_17) } }
-    Option::None => { let __mbt_aa_18 = "clock 0s missing after queued -> running"; panic("abort: fail at chat_activity_motion_wbtest.mbt:292: " + __mbt_aa_18) }
+    Some(a) => { if !(a > 0.99) { panic("assertion failed at chat_activity_motion_wbtest.mbt:291: clock did not reach full alpha (got \{dmath::format_double_shortest(a)})") } }
+    Option::None => { panic("abort: fail at chat_activity_motion_wbtest.mbt:292: clock 0s missing after queued -> running") }
   }
   let need_fades = if dt <= 20.0 { 2 } else { 1 }
-  { let __mbt_aa_19 = clock_fades.length() >= need_fades; let __mbt_aa_20 : String = "queued -> running clock snapped without fade frames @dt=\{dmath::format_double_shortest(dt)}ms (got \{clock_fades.length()}, need \{need_fades})"; if !(__mbt_aa_19) { panic("assertion failed at chat_activity_motion_wbtest.mbt:295: " + __mbt_aa_20) } }
+  if !(clock_fades.length() >= need_fades) { panic("assertion failed at chat_activity_motion_wbtest.mbt:295: queued -> running clock snapped without fade frames @dt=\{dmath::format_double_shortest(dt)}ms (got \{clock_fades.length()}, need \{need_fades})") }
 }
 
 ///|
 ///|
 fn cam_open_card_msg_json(seq : Int) -> codec::Json {
   let options : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("继续执行")), ("detail", codec::Json::String("按当前方案继续")), ("recommended", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("暂缓处理")), ("detail", codec::Json::String("先保持现状"))]))])
-  sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), "好的，我来处理。", "刚刚", ({ let __mbt_pairs_314_5 : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("ending", codec::Json::String("need_help")), ("said", codec::Json::True), ("asked", codec::Json::True), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assignee", codec::Json::String("zuozijian@cue.surf")), ("assigneeText", codec::Json::String("等 左子健 决定")), ("options", options)]))), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))]; collections::ordered_map_from_array(__mbt_pairs_314_5) }))
+  sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), "好的，我来处理。", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("17954265\{seq}.000000")), ("ending", codec::Json::String("need_help")), ("said", codec::Json::True), ("asked", codec::Json::True), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assignee", codec::Json::String("zuozijian@cue.surf")), ("assigneeText", codec::Json::String("等 左子健 决定")), ("options", options)]))), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -292,17 +292,17 @@ test "Chat Activity Anti-Silent-Snap: CoMoveWithBarrier hides mounted row before
       cam_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("agents")])), ("set", codec::Json::Array([cam_agent_json("queued", true, Option::None, "")]))]))])
       t.run_for(sfbase::flight_desk_ms + ui::row_size_ms + ui::move_most_ms)
       t.each_frame(Option::None)
-      { let __mbt_aa_22 = hidden_while_mounted; let __mbt_aa_23 : String = "CoMoveWithBarrier activity row was not mounted-and-hidden (shows_at) during send flight"; if !(__mbt_aa_22) { panic("assertion failed at chat_activity_motion_wbtest.mbt:365: " + __mbt_aa_23) } }
+      if !(hidden_while_mounted) { panic("assertion failed at chat_activity_motion_wbtest.mbt:365: CoMoveWithBarrier activity row was not mounted-and-hidden (shows_at) during send flight") }
       let final_a = cam_word_alpha(t, working_words).unwrap_or(0.0)
-      { let __mbt_aa_24 = final_a > 0.99; let __mbt_aa_25 : String = "CoMoveWithBarrier activity row did not settle to full alpha (got \{dmath::format_double_shortest(final_a)})"; if !(__mbt_aa_24) { panic("assertion failed at chat_activity_motion_wbtest.mbt:370: " + __mbt_aa_25) } }
+      if !(final_a > 0.99) { panic("assertion failed at chat_activity_motion_wbtest.mbt:370: CoMoveWithBarrier activity row did not settle to full alpha (got \{dmath::format_double_shortest(final_a)})") }
       let dt = p4_step_dt(samples)
       let need_fades = if dt <= 20.0 { 2 } else { 1 }
-      { let __mbt_aa_26 = fade_frames >= need_fades; let __mbt_aa_27 : String = "CoMoveWithBarrier activity row snapped 0->1 without fade frames @dt=\{dmath::format_double_shortest(dt)}ms (got \{fade_frames}, need \{need_fades})"; if !(__mbt_aa_26) { panic("assertion failed at chat_activity_motion_wbtest.mbt:373: " + __mbt_aa_27) } }
+      if !(fade_frames >= need_fades) { panic("assertion failed at chat_activity_motion_wbtest.mbt:373: CoMoveWithBarrier activity row snapped 0->1 without fade frames @dt=\{dmath::format_double_shortest(dt)}ms (got \{fade_frames}, need \{need_fades})") }
       for i in 1..<revealed_alphas.length() {
-        { let __mbt_aa_28 = revealed_alphas[i] >= revealed_alphas[i - 1] - 0.001; let __mbt_aa_29 : String = "CoMoveWithBarrier reveal alpha was not monotonic: \{dmath::format_double_shortest(revealed_alphas[i - 1])} -> \{dmath::format_double_shortest(revealed_alphas[i])}"; if !(__mbt_aa_28) { panic("assertion failed at chat_activity_motion_wbtest.mbt:378: " + __mbt_aa_29) } }
+        if !(revealed_alphas[i] >= revealed_alphas[i - 1] - 0.001) { panic("assertion failed at chat_activity_motion_wbtest.mbt:378: CoMoveWithBarrier reveal alpha was not monotonic: \{dmath::format_double_shortest(revealed_alphas[i - 1])} -> \{dmath::format_double_shortest(revealed_alphas[i])}") }
       }
     }
-    _ => { { let __mbt_aa_21 = "no composer field"; panic("abort: fail at chat_activity_motion_wbtest.mbt:343: " + __mbt_aa_21) } }
+    _ => { { panic("abort: fail at chat_activity_motion_wbtest.mbt:343: no composer field") } }
   }
 }
 
@@ -313,9 +313,9 @@ test "Chat Activity Anti-Silent-Snap: progress message agent_out_return keeps ri
   let working_words = sfbase::tr("android-chat.chat.working")
   let init_wy = match cam_word_y_alpha(t, working_words) {
     Some((y, _)) => y
-    Option::None => { let __mbt_aa_30 = "working row not visible initially"; panic("abort: fail at chat_activity_motion_wbtest.mbt:396: " + __mbt_aa_30) }
+    Option::None => { panic("abort: fail at chat_activity_motion_wbtest.mbt:396: working row not visible initially") }
   }
-  { let __mbt_aa_31 = cam_ring_max_alpha(t, init_wy - 30.0, init_wy + 30.0) > 0.9; let __mbt_aa_32 : String = "initial working ring not visible"; if !(__mbt_aa_31) { panic("assertion failed at chat_activity_motion_wbtest.mbt:398: " + __mbt_aa_32) } }
+  if !(cam_ring_max_alpha(t, init_wy - 30.0, init_wy + 30.0) > 0.9) { panic("assertion failed at chat_activity_motion_wbtest.mbt:398: initial working ring not visible") }
   let ring_samples : Array[(Double, Double)] = []
   let mut saw_zero_after_msg = false
   let mut saw_return_fade = 0
@@ -343,17 +343,17 @@ test "Chat Activity Anti-Silent-Snap: progress message agent_out_return keeps ri
   t.draw()
   t.run_for(ui::move_most_ms * 5.0)
   t.each_frame(Option::None)
-  { let __mbt_aa_33 = msg_appeared; let __mbt_aa_34 : String = "progress message never appeared"; if !(__mbt_aa_33) { panic("assertion failed at chat_activity_motion_wbtest.mbt:431: " + __mbt_aa_34) } }
-  { let __mbt_aa_35 = saw_zero_after_msg; let __mbt_aa_36 : String = "ring was not hidden while avatar was away / flying home"; if !(__mbt_aa_35) { panic("assertion failed at chat_activity_motion_wbtest.mbt:432: " + __mbt_aa_36) } }
+  if !(msg_appeared) { panic("assertion failed at chat_activity_motion_wbtest.mbt:431: progress message never appeared") }
+  if !(saw_zero_after_msg) { panic("assertion failed at chat_activity_motion_wbtest.mbt:432: ring was not hidden while avatar was away / flying home") }
   let final_wy = match cam_word_y_alpha(t, working_words) {
     Some((y, _)) => y
-    Option::None => { let __mbt_aa_37 = "working row missing after progress message return"; panic("abort: fail at chat_activity_motion_wbtest.mbt:435: " + __mbt_aa_37) }
+    Option::None => { panic("abort: fail at chat_activity_motion_wbtest.mbt:435: working row missing after progress message return") }
   }
   let final_ra = cam_ring_max_alpha(t, final_wy - 40.0, final_wy + 40.0)
-  { let __mbt_aa_38 = final_ra > 0.9; let __mbt_aa_39 : String = "ring did not return to full visibility (got \{dmath::format_double_shortest(final_ra)})"; if !(__mbt_aa_38) { panic("assertion failed at chat_activity_motion_wbtest.mbt:438: " + __mbt_aa_39) } }
+  if !(final_ra > 0.9) { panic("assertion failed at chat_activity_motion_wbtest.mbt:438: ring did not return to full visibility (got \{dmath::format_double_shortest(final_ra)})") }
   let dt = p4_step_dt(ring_samples)
   let need_fades = if dt <= 20.0 { 2 } else { 1 }
-  { let __mbt_aa_40 = saw_return_fade >= need_fades; let __mbt_aa_41 : String = "ring snapped back without fade frames on agent_out_return @dt=\{dmath::format_double_shortest(dt)}ms (got \{saw_return_fade}, need \{need_fades})"; if !(__mbt_aa_40) { panic("assertion failed at chat_activity_motion_wbtest.mbt:441: " + __mbt_aa_41) } }
+  if !(saw_return_fade >= need_fades) { panic("assertion failed at chat_activity_motion_wbtest.mbt:441: ring snapped back without fade frames on agent_out_return @dt=\{dmath::format_double_shortest(dt)}ms (got \{saw_return_fade}, need \{need_fades})") }
 }
 
 ///|
@@ -374,8 +374,8 @@ test "Chat Activity Anti-Silent-Snap: ending message replacing linger activity l
   cam_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("put", cam_agent_msg_json(351, cam_ending_msg, "all_done"))])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("agents")])), ("set", codec::Json::Array([cam_agent_json("idle", false, Option::None, "")]))]))])
   t.draw()
   t.run_for(ui::move_most_ms * 4.0)
-  { let __mbt_aa_42 = t.find(cam_ending_msg) is Some(_); let __mbt_aa_43 : String = "ending message missing"; if !(__mbt_aa_42) { panic("assertion failed at chat_activity_motion_wbtest.mbt:472: " + __mbt_aa_43) } }
-  { let __mbt_aa_44 = t.find(sfbase::tr("android-chat.chat.working")) is Option::None; let __mbt_aa_45 : String = "working row should be gone after ending message"; if !(__mbt_aa_44) { panic("assertion failed at chat_activity_motion_wbtest.mbt:473: " + __mbt_aa_45) } }
+  if !(t.find(cam_ending_msg) is Some(_)) { panic("assertion failed at chat_activity_motion_wbtest.mbt:472: ending message missing") }
+  if !(t.find(sfbase::tr("android-chat.chat.working")) is Option::None) { panic("assertion failed at chat_activity_motion_wbtest.mbt:473: working row should be gone after ending message") }
   let after_list = collections::opt_unwrap(cam_chat_list())
   let mut after_bottom = 0.0
   for r in after_list.rows {
@@ -386,7 +386,7 @@ test "Chat Activity Anti-Silent-Snap: ending message replacing linger activity l
   }
   let after_gap = after_list.foot_top - after_bottom
   // Without answered_lingers fix, leaves_room returns true and leaves ~40pt extra empty foot_room
-  { let __mbt_aa_46 = (after_gap - normal_gap).abs() < 12.0; let __mbt_aa_47 : String = "residual empty foot_room after linger replaced by ending message: normal_gap=\{dmath::format_double_shortest(normal_gap)}, after_gap=\{dmath::format_double_shortest(after_gap)}"; if !(__mbt_aa_46) { panic("assertion failed at chat_activity_motion_wbtest.mbt:484: " + __mbt_aa_47) } }
+  if !((after_gap - normal_gap).abs() < 12.0) { panic("assertion failed at chat_activity_motion_wbtest.mbt:484: residual empty foot_room after linger replaced by ending message: normal_gap=\{dmath::format_double_shortest(normal_gap)}, after_gap=\{dmath::format_double_shortest(after_gap)}") }
 }
 
 ///|
@@ -404,13 +404,13 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
   let working_words = sfbase::tr("android-chat.chat.working")
   let init_wy = match cam_word_y_alpha(t, working_words) {
     Some((y, _)) => y
-    Option::None => { let __mbt_aa_48 = "working row not visible initially"; panic("abort: fail at chat_activity_motion_wbtest.mbt:509: " + __mbt_aa_48) }
+    Option::None => { panic("abort: fail at chat_activity_motion_wbtest.mbt:509: working row not visible initially") }
   }
   let init_base_y = match cam_word_y_alpha(t, cam_base_msg) {
     Some((y, _)) => y
-    Option::None => { let __mbt_aa_49 = "base message not visible initially"; panic("abort: fail at chat_activity_motion_wbtest.mbt:513: " + __mbt_aa_49) }
+    Option::None => { panic("abort: fail at chat_activity_motion_wbtest.mbt:513: base message not visible initially") }
   }
-  { let __mbt_aa_50 = collections::arr_filter(cam_avatar_discs(t), fn(d) { d.1 > init_base_y }).is_empty(); let __mbt_aa_51 : String = "expected no agent avatar disc below base message before progress message arrives"; if !(__mbt_aa_50) { panic("assertion failed at chat_activity_motion_wbtest.mbt:515: " + __mbt_aa_51) } }
+  if !(collections::arr_filter(cam_avatar_discs(t), fn(d) { d.1 > init_base_y }).is_empty()) { panic("assertion failed at chat_activity_motion_wbtest.mbt:515: expected no agent avatar disc below base message before progress message arrives") }
   let mut fold_ring_fades = 0
   let mut saw_fold_phase = false
   let mut msg_appeared = false
@@ -465,23 +465,23 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
   t.run_for_exact(middle)
   let middle_y = match collections::arr_last(float_ys) {
     Some((at, y)) if at == t.time() => y
-    _ => { let __mbt_aa_52 = "avatar disc missing halfway through Float"; panic("abort: fail at chat_activity_motion_wbtest.mbt:575: " + __mbt_aa_52) }
+    _ => { panic("abort: fail at chat_activity_motion_wbtest.mbt:575: avatar disc missing halfway through Float") }
   }
   t.run_for(ui::move_most_ms * 5.0 - middle)
   t.each_frame(Option::None)
-  { let __mbt_aa_53 = msg_appeared; let __mbt_aa_54 : String = "progress message never appeared"; if !(__mbt_aa_53) { panic("assertion failed at chat_activity_motion_wbtest.mbt:579: " + __mbt_aa_54) } }
+  if !(msg_appeared) { panic("assertion failed at chat_activity_motion_wbtest.mbt:579: progress message never appeared") }
   let dt = if float_ys.length() >= 2 { p4_step_dt(float_ys) } else { 16.7 }
   let need_fades = if dt <= 20.0 { 2 } else { 1 }
-  { let __mbt_aa_55 = saw_fold_phase && fold_ring_fades >= need_fades; let __mbt_aa_56 : String = "Fold ring snapped out without fade frames @dt=\{dmath::format_double_shortest(dt)}ms (got \{fold_ring_fades}, need \{need_fades})"; if !(__mbt_aa_55) { panic("assertion failed at chat_activity_motion_wbtest.mbt:582: " + __mbt_aa_56) } }
-  { let __mbt_aa_57 = float_ys.length() >= 2; let __mbt_aa_58 : String = "expected >= 2 Float avatar samples, got \{float_ys.length()}"; if !(__mbt_aa_57) { panic("assertion failed at chat_activity_motion_wbtest.mbt:586: " + __mbt_aa_58) } }
+  if !(saw_fold_phase && fold_ring_fades >= need_fades) { panic("assertion failed at chat_activity_motion_wbtest.mbt:582: Fold ring snapped out without fade frames @dt=\{dmath::format_double_shortest(dt)}ms (got \{fold_ring_fades}, need \{need_fades})") }
+  if !(float_ys.length() >= 2) { panic("assertion failed at chat_activity_motion_wbtest.mbt:586: expected >= 2 Float avatar samples, got \{float_ys.length()}") }
   let rest_y = float_ys[float_ys.length() - 1].1
   let from_y = init_wy
-  { let __mbt_aa_59 = middle_y > rest_y + 5.0; let __mbt_aa_60 : String = "Float avatar halfway through the flight y=\{dmath::format_double_shortest(middle_y)} was not below rest_y=\{dmath::format_double_shortest(rest_y)} (missed Float flight)"; if !(__mbt_aa_59) { panic("assertion failed at chat_activity_motion_wbtest.mbt:589: " + __mbt_aa_60) } }
+  if !(middle_y > rest_y + 5.0) { panic("assertion failed at chat_activity_motion_wbtest.mbt:589: Float avatar halfway through the flight y=\{dmath::format_double_shortest(middle_y)} was not below rest_y=\{dmath::format_double_shortest(rest_y)} (missed Float flight)") }
   let lo = sf::dmin(from_y, rest_y) - 1.5
   let hi = sf::dmax(from_y, rest_y) + 1.5
   let mut max_step = 0.0
   for i, s in float_ys {
-    { let __mbt_aa_61 = s.1 >= lo && s.1 <= hi; let __mbt_aa_62 : String = "Float avatar y=\{dmath::format_double_shortest(s.1)} at t=\{dmath::format_double_shortest(s.0)} overshot bounds [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}] (from=\{dmath::format_double_shortest(from_y)}, rest=\{dmath::format_double_shortest(rest_y)})"; if !(__mbt_aa_61) { panic("assertion failed at chat_activity_motion_wbtest.mbt:597: " + __mbt_aa_62) } }
+    if !(s.1 >= lo && s.1 <= hi) { panic("assertion failed at chat_activity_motion_wbtest.mbt:597: Float avatar y=\{dmath::format_double_shortest(s.1)} at t=\{dmath::format_double_shortest(s.0)} overshot bounds [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}] (from=\{dmath::format_double_shortest(from_y)}, rest=\{dmath::format_double_shortest(rest_y)})") }
     if i > 0 {
       let step = (s.1 - float_ys[i - 1].1).abs()
       if step > max_step {
@@ -490,6 +490,6 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
     }
   }
   let max_step_limit = if dt <= 20.0 { 25.0 } else if dt <= 50.0 { 45.0 } else { 90.0 }
-  { let __mbt_aa_63 = max_step <= max_step_limit; let __mbt_aa_64 : String = "Float avatar snapped with single-frame jump=\{dmath::format_double_shortest(max_step)}pt > \{dmath::format_double_shortest(max_step_limit)}pt @dt=\{dmath::format_double_shortest(dt)}ms"; if !(__mbt_aa_63) { panic("assertion failed at chat_activity_motion_wbtest.mbt:609: " + __mbt_aa_64) } }
-  { let __mbt_aa_65 = saw_soft_disc; let __mbt_aa_66 : String = "Float avatar neutral disc popped in without bare_from smooth fade @dt=\{dmath::format_double_shortest(dt)}ms neutral_bg=\{neutral_bg} samples=\{repr_array(collections::arr_map(disc_samples, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), (__mbt_dbg_x_0.2).to_string()]) }))}"; if !(__mbt_aa_65) { panic("assertion failed at chat_activity_motion_wbtest.mbt:613: " + __mbt_aa_66) } }
+  if !(max_step <= max_step_limit) { panic("assertion failed at chat_activity_motion_wbtest.mbt:609: Float avatar snapped with single-frame jump=\{dmath::format_double_shortest(max_step)}pt > \{dmath::format_double_shortest(max_step_limit)}pt @dt=\{dmath::format_double_shortest(dt)}ms") }
+  if !(saw_soft_disc) { panic("assertion failed at chat_activity_motion_wbtest.mbt:613: Float avatar neutral disc popped in without bare_from smooth fade @dt=\{dmath::format_double_shortest(dt)}ms neutral_bg=\{neutral_bg} samples=\{repr_array(collections::arr_map(disc_samples, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), (x.2).to_string()]) }))}") }
 }

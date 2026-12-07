@@ -43,7 +43,7 @@ fn git_identity_is_ws(c : Char) -> Bool {
 ///|
 fn git_identity_trim(raw : String) -> String {
   let chars : Array[Char] = []
-  { let __mbt_s_39 = raw; let __mbt_sn_39 = __mbt_s_39.length(); let mut __mbt_sp_39 = 0; while __mbt_sp_39 < __mbt_sn_39 { let (__mbt_ch_39, __mbt_spn_39) = utf16::cursor_step(__mbt_s_39, __mbt_sp_39); __mbt_sp_39 = __mbt_spn_39; let c = __mbt_ch_39;
+  { let s = raw; let n = s.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
     chars.push(c)
   } }
   let mut start = 0
@@ -70,14 +70,14 @@ fn git_identity_valid_email(raw : String) -> Bool {
   if s == "" || utf16::len(s) > 256 {
     return false
   }
-  { let __mbt_s_66 = s; let __mbt_sn_66 = __mbt_s_66.length(); let mut __mbt_sp_66 = 0; while __mbt_sp_66 < __mbt_sn_66 { let (__mbt_ch_66, __mbt_spn_66) = utf16::cursor_step(__mbt_s_66, __mbt_sp_66); __mbt_sp_66 = __mbt_spn_66; let c = __mbt_ch_66;
+  { let str = s; let n = str.length(); let mut pos = 0; while pos < n { let (ch, next) = utf16::cursor_step(str, pos); pos = next; let c = ch;
     if git_identity_is_ws(c) || c == '\u{0}' {
       return false
     }
   } }
   match utf16::find(s, "@") {
     Some(at) if at > 0 && at < utf16::len(s) - 1 => {
-      let rest = ({ let __mbt_sl_1 = s; utf16::slice(__mbt_sl_1, at + 1, utf16::len(__mbt_sl_1)) })
+      let rest = ({ let xs = s; utf16::slice(xs, at + 1, utf16::len(xs)) })
       if rest.contains("@") {
         return false
       }
@@ -92,7 +92,7 @@ fn git_identity_valid_email(raw : String) -> Bool {
 
 ///|
 fn git_identity_single_line(raw : String) -> Bool {
-  { let __mbt_s_88 = raw; let __mbt_sn_88 = __mbt_s_88.length(); let mut __mbt_sp_88 = 0; while __mbt_sp_88 < __mbt_sn_88 { let (__mbt_ch_88, __mbt_spn_88) = utf16::cursor_step(__mbt_s_88, __mbt_sp_88); __mbt_sp_88 = __mbt_spn_88; let c = __mbt_ch_88;
+  { let s = raw; let n = s.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
     if c == '\n' || c == '\r' || c == '\u{0}' {
       return false
     }
@@ -123,7 +123,7 @@ fn workspace_git_identity_summary(git_name : String, git_email : String, outdate
 /// signed-in person's own `user.name` / `user.email` for this workspace, warns which older stations
 /// in this workspace need updating (404), and surfaces any sync/refresh error with a Retry button.
 fn workspace_git_identity_node(b : view::View, core : settings::Core, ws : () -> String, ways : () -> Option[codec::Json], editable? : () -> Bool) -> Unit {
-  let editable = match editable { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let editable = match editable { Some(v) => v, None => fn() { true } }
 
   let my_git = fn() -> Option[codec::Json] { settings::field(ways(), "gitIdentity") }
   let git_name = fn() { git_identity_trim(settings::text(my_git(), "gitName")) }

@@ -114,7 +114,7 @@ pub struct LocalSent {
 /// Something was sent from here into chat `rk` (sent_here_n): words that fly to their row (`flies`), or an answer that
 /// does not.
 pub fn sent_here_told(rk : String, flies? : Bool) -> Unit {
-  let flies = match flies { Some(__mbt_v) => __mbt_v, None => true }
+  let flies = match flies { Some(v) => v, None => true }
 
   sent_here_flew.set(rk, flies)
   sent_here_n.set(rk, signals::untracked(fn() { sent_here_n.get(rk) }).unwrap_or(0) + 1)
@@ -239,10 +239,10 @@ pub struct SentFrom {
 /// (2026-11-17: said after, by Enter as the composer's old view was built and nothing batched, the row's bubble was made
 /// first and came in at its place).
 pub fn sent_local(rk : String, v : Option[ChatView], words : String, files : Array[codec::Json], going? : Array[codec::Json], quotes? : Array[codec::Json], runs? : Option[codec::Json], from? : Option[SentFrom], now~ : Double) -> String {
-  let going = match going { Some(__mbt_v) => __mbt_v, None => [] }
-  let quotes = match quotes { Some(__mbt_v) => __mbt_v, None => [] }
-  let runs = match runs { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let from = match from { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let going = match going { Some(x) => x, None => [] }
+  let quotes = match quotes { Some(x) => x, None => [] }
+  let runs = match runs { Some(x) => x, None => Option::None }
+  let from = match from { Some(x) => x, None => Option::None }
 
   local_sent_n.v += 1
   let id = "local:\{local_sent_n.v}"
@@ -325,7 +325,7 @@ fn sent_joins(rk : String, v : Option[ChatView], now : Double) -> Bool {
     return true
   }
   match v {
-    Option::Some(__mbt_sp_1) if (match __mbt_sp_1.joins_until { Some(till) => true, _ => false }) => match __mbt_sp_1.joins_until { Some(till) => now <= till, _ => panic("unreachable") }
+    Option::Some(at) if (match at.joins_until { Some(till) => true, _ => false }) => match at.joins_until { Some(till) => now <= till, _ => panic("unreachable") }
     _ => false
   }
 }
@@ -400,7 +400,7 @@ pub fn sent_picture_kept(key : String, picture : String) -> Unit {
   while sent_pictures.length() > sent_pictures_max {
     let mut oldest = ""
     let mut when = 0
-    { let __mbt_mit_390 = collections::ordered_map_iter_lazy(sent_pictures_used); while true { match (__mbt_mit_390.next)() { Some((k, t)) => {
+    { let it = collections::ordered_map_iter_lazy(sent_pictures_used); while true { match (it.next)() { Some((k, t)) => {
       if k != key && (oldest == "" || t < when) {
         oldest = k
         when = t

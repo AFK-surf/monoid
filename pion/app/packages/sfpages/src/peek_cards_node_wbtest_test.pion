@@ -25,10 +25,10 @@ import "view"
 /// what it says): as the station whole (`station`), its row (`stations`) and its screens.
 fn peek_src(change : (String, Option[codec::Json]) -> Option[codec::Json]) -> sfbase::Source {
   let base = sffixture::fixture("chat-station-tag")
-  { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
+  sfbase::Source::{ ..base, topic_read: fn(topic, params) {
     let got = (base.topic_read)(topic, params)
-    { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: change(topic, got.value), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
-  }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
+    sfbase::Topic::{ ..got, value: change(topic, got.value) }
+  } }
 }
 
 ///|
@@ -112,8 +112,8 @@ fn peek_rest_on(t : ui::Tester, menu : String) -> Unit {
 /// the chat's bar's tag), the pointer resting on it; the fixture's station's states as `change` says; the card's row
 /// `menu` rested on too.
 fn peek_new(change : (String, Option[codec::Json]) -> Option[codec::Json], body : (view::View) -> Unit, padded? : Bool, menu? : String) -> ui::Tester {
-  let padded = match padded { Some(__mbt_v) => __mbt_v, None => false }
-  let menu = match menu { Some(__mbt_v) => __mbt_v, None => "" }
+  let padded = match padded { Some(v) => v, None => false }
+  let menu = match menu { Some(v) => v, None => "" }
 
   sf::set_words(sfbase::fill)
   let src = peek_src(change)
@@ -191,20 +191,20 @@ fn peek_state_faults(t : ui::Tester, name : String, part : Bool) -> Array[String
   let (must, never) = peek_says(name, part)
   for w in must {
     if !drawn.contains(w) {
-      faults.push("\{name}: \{w} not drawn: \{repr_array(collections::arr_map(drawn, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}")
+      faults.push("\{name}: \{w} not drawn: \{repr_array(collections::arr_map(drawn, fn(x) { utf16::debug_quote(x) }))}")
     }
   }
   for w in never {
     if drawn.contains(w) {
-      faults.push("\{name}: \{w} drawn: \{repr_array(collections::arr_map(drawn, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}")
+      faults.push("\{name}: \{w} drawn: \{repr_array(collections::arr_map(drawn, fn(x) { utf16::debug_quote(x) }))}")
     }
   }
   let (faded, a) = peek_faded_apart(t.audit(), name)
   if a.length() > 0 {
-    faults.push("\{name}: audit: \{repr_array(collections::arr_map(a, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}")
+    faults.push("\{name}: audit: \{repr_array(collections::arr_map(a, fn(x) { utf16::debug_quote(x) }))}")
   }
   if faded.length() != (if name == "coming back" { peek_faded_faults } else { 0 }) {
-    faults.push("\{name}: \{faded.length()} faded words fainter than the contrast asks: \{repr_array(collections::arr_map(faded, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}")
+    faults.push("\{name}: \{faded.length()} faded words fainter than the contrast asks: \{repr_array(collections::arr_map(faded, fn(x) { utf16::debug_quote(x) }))}")
   }
   faults
 }
@@ -217,7 +217,7 @@ test "a station's card as nodes: what it says in each state, each drawn otherwis
     let (name, change) = case
     let t = peek_new(change, fn(b) { settings::station_peek_card_node(b, peek_at, fn() { 0 }) })
     let new = peek_drawn(t)
-    { let __mbt_aa_3 = new.length() > 4; let __mbt_aa_4 : String = "\{name}: the card drawn: \{repr_array(collections::arr_map(new, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_3) { panic("assertion failed at peek_cards_node_wbtest.mbt:235: " + __mbt_aa_4) } }
+    if !(new.length() > 4) { panic("assertion failed at peek_cards_node_wbtest.mbt:235: \{name}: the card drawn: \{repr_array(collections::arr_map(new, fn(x) { utf16::debug_quote(x) }))}") }
     // (each state drawn otherwise than the fixture's, but its screens, which show only in its menu)
     if first.length() == 0 {
       first = new
@@ -227,7 +227,7 @@ test "a station's card as nodes: what it says in each state, each drawn otherwis
     faults.extend(peek_state_faults(t, name, false))
 
   }
-  { let __mbt_aa_5 = faults; let __mbt_aa_6 : String = faults.join("\n"); if !(__mbt_aa_5 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:244" + ": " + __mbt_aa_6) } }
+  if !(faults == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:244: " + faults.join("\n")) }
 }
 
 ///|
@@ -247,7 +247,7 @@ test "a station's part as nodes (under its agent's, in one card): what it says i
       settings::station_peek_part_node(b, peek_at, fn() { 0 })
     })
     let new = peek_drawn(t)
-    { let __mbt_aa_7 = new.length() > 4; let __mbt_aa_8 : String = "\{name}: the part drawn: \{repr_array(collections::arr_map(new, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_7) { panic("assertion failed at peek_cards_node_wbtest.mbt:264: " + __mbt_aa_8) } }
+    if !(new.length() > 4) { panic("assertion failed at peek_cards_node_wbtest.mbt:264: \{name}: the part drawn: \{repr_array(collections::arr_map(new, fn(x) { utf16::debug_quote(x) }))}") }
     // (its dot says only whether it is up, not how it is reached: by a relay or a way still chosen, as the fixture)
     if first.length() == 0 {
       first = new
@@ -257,7 +257,7 @@ test "a station's part as nodes (under its agent's, in one card): what it says i
     faults.extend(peek_state_faults(t, name, true))
 
   }
-  { let __mbt_aa_9 = faults; let __mbt_aa_10 : String = faults.join("\n"); if !(__mbt_aa_9 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:273" + ": " + __mbt_aa_10) } }
+  if !(faults == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:273: " + faults.join("\n")) }
 }
 
 ///|
@@ -304,7 +304,7 @@ test "a station's card as nodes, its 屏幕 rested on: its menu beside it, with 
     }
     for item in items {
       match (collections::arr_filter(t.words(), fn(w) { w.0 == item && w.5 > 0.0 }), rows) {
-        (__mbt_ap_11, __mbt_ap_12) if __mbt_ap_11.length() >= 1 && __mbt_ap_12.length() >= 1 && (match (__mbt_ap_11[0], __mbt_ap_12[0]) { (w, r) => true, _ => false }) => match (__mbt_ap_11[0], __mbt_ap_12[0]) { (w, r) => // (beside the card: starting past where its rows' words do)
+        (xs, arr) if xs.length() >= 1 && arr.length() >= 1 && (match (xs[0], arr[0]) { (w, r) => true, _ => false }) => match (xs[0], arr[0]) { (w, r) => // (beside the card: starting past where its rows' words do)
           if w.1 <= r.1 {
             faults.push("\{name}: \{item} at \{dmath::format_double_shortest(w.1)}, not beside the card's rows at \{dmath::format_double_shortest(r.1)}")
           }, _ => panic("unreachable") }
@@ -313,5 +313,5 @@ test "a station's card as nodes, its 屏幕 rested on: its menu beside it, with 
     }
   }
 
-  { let __mbt_aa_13 = faults; let __mbt_aa_14 : String = faults.join("\n"); if !(__mbt_aa_13 == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:333" + ": " + __mbt_aa_14) } }
+  if !(faults == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:333: " + faults.join("\n")) }
 }

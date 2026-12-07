@@ -38,7 +38,7 @@ fn fixture_named(v : codec::Json) -> codec::Json {
     codec::Json::Array(a) => codec::Json::Array(collections::arr_map(a, fixture_named))
     codec::Json::Object(m) => {
       let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let __mbt_mit_38 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_38.next)() { Some((k, x)) => {
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
         o.set(named(k), fixture_named(x))
       }, None => break } } }
       codec::Json::Object(o)
@@ -80,11 +80,11 @@ fn values() -> collections::OrderedMap[String, Array[(collections::OrderedMap[St
       collections::arr_sort_by(sorted, fn(a, b) { cmp_lex(a.0, b.0) })
       let t : collections::OrderedMap[String, Array[(collections::OrderedMap[String, codec::Json], codec::Json)]] = collections::ordered_map_new()
       for raw in sorted {
-        match (match codec::parse_json(raw.0) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => codec::Json::Null }) {
+        match (match codec::parse_json(raw.0) { Ok(x) => x, Err(_) => codec::Json::Null }) {
           codec::Json::Object(params) =>
           match collections::ordered_map_get_mapkey(params, "topic") {
             Some(codec::Json::String(topic)) => {
-              let v = fixture_named(match codec::parse_json(raw.1) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => codec::Json::Null })
+              let v = fixture_named(match codec::parse_json(raw.1) { Ok(x) => x, Err(_) => codec::Json::Null })
               let kept = collections::ordered_map_get_mapkey(t, topic).unwrap_or([])
               kept.push((params, v))
               t.set(topic, kept)
@@ -110,7 +110,7 @@ fn values() -> collections::OrderedMap[String, Array[(collections::OrderedMap[St
 /// Whether `asked` (as the app asks) asks the way `kept` was asked: every param but those naming a thing (`naming`, and
 /// `naming_too`) the same, one left out the same as false.
 fn asked_so(asked : collections::OrderedMap[String, codec::Json], kept : collections::OrderedMap[String, codec::Json], naming_too? : Array[String]) -> Bool {
-  let naming_too = match naming_too { Some(__mbt_v) => __mbt_v, None => [] }
+  let naming_too = match naming_too { Some(x) => x, None => [] }
 
   let way = fn(m : collections::OrderedMap[String, codec::Json], k : String) -> codec::Json {
     match m.get(k) {
@@ -119,13 +119,13 @@ fn asked_so(asked : collections::OrderedMap[String, codec::Json], kept : collect
     }
   }
   let keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  { let __mbt_mit_122 = collections::ordered_map_iter_lazy(asked); while true { match (__mbt_mit_122.next)() { Some((k, _)) => {
+  { let it = collections::ordered_map_iter_lazy(asked); while true { match (it.next)() { Some((k, _)) => {
     keys.set(k, true)
   }, None => break } } }
-  { let __mbt_mit_125 = collections::ordered_map_iter_lazy(kept); while true { match (__mbt_mit_125.next)() { Some((k, _)) => {
+  { let it = collections::ordered_map_iter_lazy(kept); while true { match (it.next)() { Some((k, _)) => {
     keys.set(k, true)
   }, None => break } } }
-  { let __mbt_mit_128 = collections::ordered_map_iter_lazy(keys); while true { match (__mbt_mit_128.next)() { Some((k, _)) => {
+  { let it = collections::ordered_map_iter_lazy(keys); while true { match (it.next)() { Some((k, _)) => {
     if !naming.contains(k) && !naming_too.contains(k) && way(asked, k) != way(kept, k) {
       return false
     }
@@ -137,7 +137,7 @@ fn asked_so(asked : collections::OrderedMap[String, codec::Json], kept : collect
 /// What the core would send `name` asked with `params` on the real workspace, where a v_*.mbt file has it asked so
 /// (`naming_too`: more params taken as naming a thing, not compared).
 pub fn real_size_value(name : String, params : collections::OrderedMap[String, codec::Json], naming_too? : Array[String]) -> Option[codec::Json] {
-  let naming_too = match naming_too { Some(__mbt_v) => __mbt_v, None => [] }
+  let naming_too = match naming_too { Some(v) => v, None => [] }
 
   let asked = params.copy()
   asked.set("topic", codec::Json::String(name))
@@ -178,7 +178,7 @@ pub fn real_size_changes() -> Array[(String, collections::OrderedMap[String, cod
   })
   let out : Array[(String, collections::OrderedMap[String, codec::Json], String, Array[codec::Json])] = []
   for raw in sorted {
-    let params = match (match codec::parse_json(raw.0) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => codec::Json::Null }) {
+    let params = match (match codec::parse_json(raw.0) { Ok(v) => v, Err(_) => codec::Json::Null }) {
       codec::Json::Object(p) => p
       _ => collections::ordered_map_new()
     }
@@ -186,7 +186,7 @@ pub fn real_size_changes() -> Array[(String, collections::OrderedMap[String, cod
       Some(codec::Json::String(t)) => t
       _ => ""
     }
-    let messages = match (match codec::parse_json(raw.2) { Ok(__mbt_ok_3) => __mbt_ok_3, Err(_) => codec::Json::Null }) {
+    let messages = match (match codec::parse_json(raw.2) { Ok(v) => v, Err(_) => codec::Json::Null }) {
       codec::Json::Array(a) => collections::arr_map(a, fixture_named)
       _ => []
     }
@@ -199,7 +199,7 @@ pub fn real_size_changes() -> Array[(String, collections::OrderedMap[String, cod
 /// What changes of `name` asked with `params` on the real workspace, by cause: each cause's messages, in order
 /// (`naming_too` as real_size_value's).
 pub fn real_size_changed(name : String, params : collections::OrderedMap[String, codec::Json], naming_too? : Array[String]) -> Array[(String, Array[codec::Json])] {
-  let naming_too = match naming_too { Some(__mbt_v) => __mbt_v, None => [] }
+  let naming_too = match naming_too { Some(v) => v, None => [] }
 
   let asked = params.copy()
   asked.set("topic", codec::Json::String(name))

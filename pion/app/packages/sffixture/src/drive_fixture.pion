@@ -270,7 +270,7 @@ pub fn fixture_drive_call(f : Fixture, name : String, params : codec::Json) -> O
 /// there (`drive.mkdir`, first).
 fn fix_picker_folders(path : String) -> codec::Json {
   let made = match fix_folders.get(path + "\n") {
-    Some(a) => collections::arr_map(collections::arr_filter(a, fn(e) { settings::flag(Some(e), "dir") }), fn(e) { codec::Json::Object(({ let __mbt_pairs_360_82 : Array[(String, codec::Json)] = [("name", codec::Json::String(settings::text(Some(e), "name"))), ("path", codec::Json::String(path + "/" + settings::text(Some(e), "name")))]; collections::ordered_map_from_array(__mbt_pairs_360_82) })) })
+    Some(a) => collections::arr_map(collections::arr_filter(a, fn(e) { settings::flag(Some(e), "dir") }), fn(e) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String(settings::text(Some(e), "name"))), ("path", codec::Json::String(path + "/" + settings::text(Some(e), "name")))]; collections::ordered_map_from_array(pairs) })) })
     Option::None => []
   }
   let own : Array[codec::Json] = if path == fix_home {

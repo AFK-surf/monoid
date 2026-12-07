@@ -24,13 +24,13 @@ pub enum WaitingPress {
 /// ground under the pointer). Its tip `tip`. What is pressed told `on_press`. The card's node.
 
 pub fn file_waiting_node(parent : view::View, tips : sf::TipLayer, name : () -> String, title : () -> String, meta : () -> String, corner : () -> Double, on_press : (WaitingPress) -> Unit, tip? : () -> String, dir? : () -> Bool, named? : () -> Bool, fails? : () -> Bool, spins? : () -> Bool, retry? : () -> Bool, restore? : () -> Bool, opens? : () -> Bool, loc~ : String = "") -> view::View {
-  let dir = match dir { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let named = match named { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let fails = match fails { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let spins = match spins { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let retry = match retry { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let restore = match restore { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let opens = match opens { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let dir = match dir { Some(v) => v, None => fn() { false } }
+  let named = match named { Some(v) => v, None => fn() { false } }
+  let fails = match fails { Some(v) => v, None => fn() { false } }
+  let spins = match spins { Some(v) => v, None => fn() { false } }
+  let retry = match retry { Some(v) => v, None => fn() { false } }
+  let restore = match restore { Some(v) => v, None => fn() { false } }
+  let opens = match opens { Some(v) => v, None => fn() { false } }
 
   parent.box(made_for=loc, fn(card) {
     sf::style_node(card, fn() { if named() { card_waiting_node } else { card_waiting_node.then(sf::composer_card()) } }, loc="src/sfbase/composer_waiting_node.mbt:41:5-41:121@stillfail")

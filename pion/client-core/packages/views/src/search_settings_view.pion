@@ -103,6 +103,11 @@ pub fn search_chat_item(station : String, station_name : String, id : String, th
   base_codec::json_obj(fields)
 }
 
+/// A message hit's chat record, its thread as the hit says it.
+pub fn with_search_thread(doc : base_codec::Json, thread : Int) -> base_codec::Json {
+  nv_set(doc, "thread", base_codec::json_int(thread))
+}
+
 /// Use the list's projection for the chat attached to a message hit.
 pub fn search_message_chat(
   brief : StationBrief, multi_station : Bool, id : String, thread : Int, doc : base_codec::Json,
@@ -114,7 +119,7 @@ pub fn search_message_chat(
     brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks,
     db_unread=unread, lang=lang,
   )
-  chat
+  row_record_taken(chat, raw)
 }
 
 pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words : Array[String], lang : String) -> Int {
@@ -1153,21 +1158,34 @@ pub fn project_station_updates(
   ]))
 }
 
-struct ArchiveRowSsv {
-  station : String
-  station_name : String
-  id : String
-  session : String
-  thread : Option[Int]
-  title : String
-  last_text : String
-  at : Int64
-  how : String
+/// `db/chat-reads.ts` `archived`: one station's archived chats, newest first by when each was archived, then by their
+/// place and id (the `limit` newest alone, `-1` all), walked down its own index (`chat_station_archive`); the stations'
+/// windows merged as `archived` orders them across stations (by when, then the stations' order, place and id), so the
+/// same chats come in the same order, a station's window read of its own rows alone.
+fn sql_archived_ssv() -> String {
+  "SELECT id, thread, archived_at, session, title, " +
+  "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
+  "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
+  "json_type(json, '$.archived.alone') IS 'true', ord " +
+  "FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
 }
 
-/// Project `archive` topic (`archive.ts`):
-/// reads ONLY `archived = 1` rows via PK `(station, archived, id)` index (never full-table scans),
-/// sorted by recent activity (`at` / `last_active`) descending, bucketed by day.
+/// `archive.ts` `dayLabel`: the chat list's day headings, with the year before this one's.
+fn archive_day_label_ssv(at : Int64, now : Int64, offset : Int, lang : String) -> String {
+  let label = format_day_label(at, now, offset, lang)
+  let (year, _, _, _, _, _) = local_parts(at, offset)
+  let (now_year, _, _, _, _, _) = local_parts(now, offset)
+  let dated = local_day(now, offset) - local_day(at, offset) >= 7L
+  if dated && year != now_year {
+    i18n::tr(lang, "core-views.archive.day_with_year", [("year", base_codec::json_stringify(base_codec::json_int(year))), ("day", label)])
+  } else {
+    label
+  }
+}
+
+/// Project `archive` topic (`archive.ts` `archive`): the archived chats of the scope's stations online in one list,
+/// newest first by the day they were archived; only those whose title or last line has `query` in it, and only the
+/// newest `limit` of them. `offset_at`: the device's offset from UTC at a moment, in minutes.
 pub fn project_archive(
   db : sql::Sql,
   ws_scope : String,
@@ -1176,23 +1194,34 @@ pub fn project_archive(
   counts : Map[String, Int] = Map::new(),
   query : String = "",
   limit : Int = 50,
-  tz_offset_ms : Int64 = 0.to_int64(),
+  offset_at : (Int64) -> Int = fn(_) { 0 },
   lang : String = "zh",
-  reading : Bool = false,
+  archive_reading : (String) -> Bool = fn(_st) { false },
   errors : Array[base_codec::Json] = [],
   may_read : (String) -> Bool = fn(_st) { true },
 ) -> sql::SqlResult[base_codec::Json] {
   let words = split_words_ssv(query)
-  let collected : Array[ArchiveRowSsv] = []
+  // (the stations whose archive is not read yet, or whose pages still come where words are looked for)
+  let waiting : Array[String] = []
+  let mut loading = false
+  let online : Array[StationBrief] = []
+  for b in briefs {
+    if b.online { online.push(b) }
+  }
+  let named = online.length() > 1
+  let read : Array[StationBrief] = []
   let mut available = 0
-  let mut online_count = 0
-
-  for i in 0..<briefs.length() {
-    let b = briefs[i]
-    if station_on(b) {
-      online_count += 1
+  for b in online {
+    if words.length() > 0 && archive_reading(b.address) {
+      loading = true
+      if !waiting.contains(b.name) { waiting.push(b.name) }
     }
-    if !may_read(b.address) { continue }
+    if !may_read(b.address) {
+      loading = true
+      waiting.push(b.name)
+      continue
+    }
+    read.push(b)
     if words.length() == 0 {
       let count = match counts.get(b.address) {
         Some(n) => n
@@ -1207,121 +1236,112 @@ pub fn project_archive(
       }
       available += count
     }
-    let sql_q = "SELECT id, thread, archived_at, session, title, " +
-    "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
-    "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END " +
-    "FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
-    let cap = if words.length() == 0 && limit > 0 { limit } else { -1 }
-    match db.all(sql_q, params=[base_codec::json_str(b.address), base_codec::json_int(cap)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
-        for r_i in 0..<rows.length() {
-          let row = rows[r_i]
-          let cid = sql::col_text(row, 0)
-          let th = match sql::col_opt_int64(row, 1) { Some(v) => Some(v.to_int()); None => None }
-          let arch_at = sql::col_int64(row, 2)
-          let session = sql::col_opt_text(row, 3).unwrap_or(cid)
-          let title = sql::col_opt_text(row, 4).unwrap_or(cid)
-          let last_text = sql::col_opt_text(row, 5).unwrap_or("")
-          let how = if sql::col_text(row, 6) == "auto" { i18n::tr(lang, "core-views.archive.auto") } else { i18n::tr(lang, "core-views.archive.manual") }
-          if words.length() > 0 && !contains_all_words_ssv(title + " " + last_text, words) {
-            continue
-          }
-          collected.push(ArchiveRowSsv::{
-            station: b.address,
-            station_name: b.name,
-            id: cid,
-            session: session,
-            thread: th,
-            title: title,
-            last_text: last_text,
-            at: arch_at,
-            how: how,
-          })
+  }
+  let items : Array[base_codec::Json] = []
+  if read.length() > 0 {
+    let cap = if words.length() > 0 || limit <= 0 { -1 } else { limit }
+    // (each station's window, then merged: newest first, then the stations' order, place and id)
+    let windows : Array[Array[Array[base_codec::Json]]] = []
+    for b in read {
+      match db.all(sql_archived_ssv(), params=[base_codec::json_str(b.address), base_codec::json_int(cap)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => windows.push(rs)
+      }
+    }
+    let heads : Array[Int] = []
+    for _ in windows { heads.push(0) }
+    let rows : Array[(Int, Array[base_codec::Json])] = []
+    while cap < 0 || rows.length() < cap {
+      let mut best = -1
+      for w in 0..<windows.length() {
+        if heads[w] >= windows[w].length() { continue }
+        if best < 0 {
+          best = w
+          continue
         }
+        let x = windows[w][heads[w]]
+        let y = windows[best][heads[best]]
+        let (ax, ay) = (sql::col_opt_int64(x, 2).unwrap_or(0L), sql::col_opt_int64(y, 2).unwrap_or(0L))
+        // (newer first; alike, the station earlier in order wins, `pos`: `best` is the earlier one already)
+        if ax > ay { best = w }
       }
+      if best < 0 { break }
+      rows.push((best, windows[best][heads[best]]))
+      heads[best] = heads[best] + 1
+    }
+    for pair in rows {
+      let (w, row) = pair
+      let s = read[w]
+      let station = s.address
+      let id = sql::col_text(row, 0)
+      let at = sql::col_opt_int64(row, 2).unwrap_or(0L)
+      let title = sql::col_opt_text(row, 4).unwrap_or("")
+      let last_text = sql::col_opt_text(row, 5).unwrap_or("")
+      if words.length() > 0 && !contains_all_words_ssv(title, words) && !contains_all_words_ssv(last_text, words) {
+        continue
+      }
+      let af : Array[(String, base_codec::Json)] = [
+        ("station", base_codec::json_str(station)),
+        ("id", base_codec::json_str(id)),
+        ("session", base_codec::json_str(sql::col_opt_text(row, 3).unwrap_or(""))),
+        ("thread", match sql::col_opt_int64(row, 1) { Some(v) => base_codec::json_int64(v); None => base_codec::Json::Null }),
+        ("title", base_codec::json_str(title)),
+        ("last", base_codec::json_str(last_text)),
+        ("at", base_codec::json_int64(at)),
+        ("clock", base_codec::json_str(format_clock(at, offset_at(at)))),
+        ("how", base_codec::json_str(if sql::col_opt_text(row, 6) == Some("auto") { i18n::tr(lang, "core-views.archive.auto") } else { i18n::tr(lang, "core-views.archive.manual") })),
+        ("deletable", base_codec::json_bool(sql::col_int(row, 7) != 1)),
+        ("place", if named { base_codec::json_str(s.name) } else { base_codec::Json::Null }),
+      ]
+      if named {
+        push_opt_str(af, "stationEmoji", s.emoji)
+        push_opt_str(af, "stationIcon", s.icon)
+      }
+      items.push(base_codec::json_obj(af))
     }
   }
-
-  // Sort strictly by `at` descending, then `id` ascending.
-  for i in 1..<collected.length() {
-    let cur = collected[i]
-    let mut j = i - 1
-    while j >= 0 && collected[j].at < cur.at {
-      collected[j + 1] = collected[j]
-      j -= 1
-    }
-    collected[j + 1] = cur
-  }
-
-  let total = if words.length() == 0 { available } else { collected.length() }
-  let shown_n = if limit > 0 && limit < collected.length() { limit } else { collected.length() }
-  let today_day = local_day_index(now_ms, tz_offset_ms)
+  let total = if words.length() == 0 { available } else { items.length() }
+  let shown_n = if limit > 0 && limit < items.length() { limit } else { items.length() }
+  let offset = offset_at(now_ms)
   let day_labels : Array[String] = []
-  let day_buckets : Map[String, Array[base_codec::Json]] = Map::new()
-  let flat_items : Array[base_codec::Json] = []
-
+  let day_items : Array[Array[base_codec::Json]] = []
   for i in 0..<shown_n {
-    let r = collected[i]
-    let days_ago = today_day - local_day_index(r.at, tz_offset_ms)
-    let label = day_bucket_label_at(
-      days_ago,
-      r.at,
-      now_ms,
-      (tz_offset_ms / 60000L).to_int(),
-      lang,
-    )
-    let af : Array[(String, base_codec::Json)] = [
-      ("station", base_codec::json_str(r.station)),
-      ("id", base_codec::json_str(r.id)),
-      ("session", base_codec::json_str(r.session)),
-      ("title", base_codec::json_str(r.title)),
-      ("last", base_codec::json_str(r.last_text)),
-      ("at", base_codec::json_int64(r.at)),
-      ("clock", base_codec::json_str("")),
-      ("how", base_codec::json_str(r.how)),
-      ("deletable", base_codec::json_bool(true)),
-    ]
-    push_opt_int(af, "thread", r.thread)
-    let item = base_codec::json_obj(af)
-    match day_buckets.get(label) {
-      Some(xs) => xs.push(item)
-      None => {
-        day_labels.push(label)
-        day_buckets.set(label, [item])
-      }
+    let item = items[i]
+    let label = archive_day_label_ssv(j_opt_int64(item, "at").unwrap_or(0L), now_ms, offset, lang)
+    if day_labels.length() > 0 && day_labels[day_labels.length() - 1] == label {
+      day_items[day_items.length() - 1].push(item)
+    } else {
+      day_labels.push(label)
+      day_items.push([item])
     }
   }
-
   let days_out : Array[base_codec::Json] = []
   for i in 0..<day_labels.length() {
-    let lbl = day_labels[i]
-    match day_buckets.get(lbl) {
-      Some(xs) =>
-      days_out.push(base_codec::json_obj([
-        ("label", base_codec::json_str(lbl)),
-        ("items", base_codec::json_arr(xs)),
-      ]))
-      None => ()
-    }
+    days_out.push(base_codec::json_obj([("label", base_codec::json_str(day_labels[i])), ("items", base_codec::json_arr(day_items[i]))]))
   }
-
-  let note : Option[String] = if online_count == 0 && briefs.length() > 0 {
+  let note : Option[String] = if online.length() == 0 {
     Some(i18n::tr(lang, "core-views.archive.none_online"))
-  } else if total == 0 && reading {
+  } else if days_out.length() == 0 && loading {
     Some(i18n::tr(lang, "core-views.archive.reading"))
-  } else if total == 0 && errors.length() == 0 {
+  } else if days_out.length() == 0 && errors.length() == 0 {
     Some(if words.length() > 0 { i18n::tr(lang, "core-views.archive.no_match") } else { i18n::tr(lang, "core-views.archive.empty") })
   } else {
     None
   }
-
   let _ = ws_scope
-  let _ = flat_items
+  // (`looks.ts` `waitNote`)
+  let wait_text = if waiting.length() == 0 {
+    base_codec::Json::Null
+  } else if waiting.length() == 1 {
+    base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.from", [("name", waiting[0])]))
+  } else {
+    base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.from_many", [("n", waiting.length().to_string())]))
+  }
   let wait_obj = base_codec::json_obj([
-    ("reading", base_codec::json_bool(reading)),
+    ("reading", base_codec::json_bool(waiting.length() > 0)),
+    ("text", wait_text),
     ("failing", base_codec::json_arr([])),
-    ("empty", base_codec::json_bool(total == 0)),
+    ("empty", base_codec::json_bool(waiting.length() == 0 && total == 0)),
   ])
   let out : Array[(String, base_codec::Json)] = [
     ("days", base_codec::json_arr(days_out)),

@@ -146,7 +146,7 @@ fn ScreenSess::drop_install(self : ScreenSess, d : ScreenDropItem) -> Unit {
     return
   }
   d.state.set("installing")
-  let params = ({ let __mbt_pairs_145_16 = [("station", codec::Json::String(self.station)), ("screen", codec::Json::String(self.screen)), ("path", codec::Json::String(d.path()))]; collections::ordered_map_from_array(__mbt_pairs_145_16) })
+  let params = ({ let pairs = [("station", codec::Json::String(self.station)), ("screen", codec::Json::String(self.screen)), ("path", codec::Json::String(d.path()))]; collections::ordered_map_from_array(pairs) })
   (self.src.call)("screen.install", codec::Json::Object(params), fn(r) {
     guard self.is_active_principal() && collections::arr_iter(self.drops).any(fn(x) { x.serial == d.serial }) else { return }
     match r {

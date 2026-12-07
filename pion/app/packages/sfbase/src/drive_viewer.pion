@@ -133,7 +133,7 @@ pub fn drive_viewer_file(src : Source, at : DriveAt) -> sf::ViewerFile {
 ///|
 /// A drive's place as the core's calls and topics name it.
 pub fn drive_params(station : String, root : String, path : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_131_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(__mbt_pairs_131_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -145,7 +145,7 @@ pub fn drive_params(station : String, root : String, path : String) -> collectio
 /// has come told as it comes (from the size its folder lists, before the first part); kept as `keep` (drive_keep) as
 /// its folder lists it (`listed`: its mtime, its size).
 pub fn drive_read_all(src : Source, station : String, root : String, path : String, limit : Int, keep : String, listed~ : Option[(Double, Double)], progress? : (sf::Got) -> Unit, done : (Result[Bytes, codec::Json]) -> Unit) -> Unit {
-  let progress = match progress { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let progress = match progress { Some(v) => v, None => fn(_) { } }
 
   let parts : Array[Bytes] = []
   let got : signals::Ref[Int] = signals::ref_new(0)
@@ -153,8 +153,8 @@ pub fn drive_read_all(src : Source, station : String, root : String, path : Stri
     Some((_, size)) if size > 0.0 => progress(sf::Got::{ loaded: 0.0, total: size })
     _ => ()
   }
-  let __mbt_cap_1_done = done; let __mbt_cap_1_got = got; let __mbt_cap_1_keep = keep; let __mbt_cap_1_limit = limit; let __mbt_cap_1_listed = listed; let __mbt_cap_1_parts = parts; let __mbt_cap_1_path = path; let __mbt_cap_1_progress = progress; let __mbt_cap_1_root = root; let __mbt_cap_1_src = src; let __mbt_cap_1_station = station; ()
-  __mbt_local_drive_read_all_next_1(__mbt_cap_1_done, __mbt_cap_1_got, __mbt_cap_1_keep, __mbt_cap_1_limit, __mbt_cap_1_listed, __mbt_cap_1_parts, __mbt_cap_1_path, __mbt_cap_1_progress, __mbt_cap_1_root, __mbt_cap_1_src, __mbt_cap_1_station)
+  let path_ = path; let progress_ = progress; let root_ = root; let src_ = src; let station_ = station; ()
+  drive_read_all_next(done, got, keep, limit, listed, parts, path_, progress_, root_, src_, station_)
 }
 
 ///|
@@ -260,37 +260,37 @@ fn drive_player_native(n : view::View, at : DriveAt, file : sf::ViewerFile, m : 
 pub fn reader_left(at : DriveAt) -> Unit {
   sf::reader_let_go(reader_key(at))
 }
-fn __mbt_local_drive_read_all_next_1(__mbt_cap_1_done : (Result[Bytes, codec::Json]) -> Unit, __mbt_cap_1_got : signals::Ref[Int], __mbt_cap_1_keep : String, __mbt_cap_1_limit : Int, __mbt_cap_1_listed : Option[(Double, Double)], __mbt_cap_1_parts : Array[Bytes], __mbt_cap_1_path : String, __mbt_cap_1_progress : (sf::Got) -> Unit, __mbt_cap_1_root : String, __mbt_cap_1_src : Source, __mbt_cap_1_station : String) -> Unit {
-  let left = if __mbt_cap_1_limit < 0 { drive_part } else { __mbt_cap_1_limit - __mbt_cap_1_got.v }
+fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signals::Ref[Int], keep : String, limit : Int, listed : Option[(Double, Double)], parts : Array[Bytes], path : String, progress : (sf::Got) -> Unit, root : String, src : Source, station : String) -> Unit {
+  let left = if limit < 0 { drive_part } else { limit - got.v }
   let want = if left < drive_part { left } else { drive_part }
-  let p = drive_params(__mbt_cap_1_station, __mbt_cap_1_root, __mbt_cap_1_path)
-  p.set("offset", codec::Json::Number(__mbt_cap_1_got.v.to_double(), Option::None))
+  let p = drive_params(station, root, path)
+  p.set("offset", codec::Json::Number(got.v.to_double(), Option::None))
   p.set("length", codec::Json::Number(want.to_double(), Option::None))
-  match __mbt_cap_1_listed {
-    Some((mtime, size)) => drive_keep(p, __mbt_cap_1_keep, mtime, size)
+  match listed {
+    Some((mtime, size)) => drive_keep(p, keep, mtime, size)
     Option::None => ()
   }
-  (__mbt_cap_1_src.read_bytes)("drive.read", codec::Json::Object(p), fn(r) {
+  (src.read_bytes)("drive.read", codec::Json::Object(p), fn(r) {
     match r {
       Ok((answer, bytes)) => {
         let total = match settings::field(Some(answer), "total") {
           Some(codec::Json::Number(n, _)) => n.to_int()
-          _ => __mbt_cap_1_got.v + bytes.length()
+          _ => got.v + bytes.length()
         }
-        __mbt_cap_1_parts.push(bytes)
-        __mbt_cap_1_got.v += bytes.length()
-        __mbt_cap_1_progress(sf::Got::{ loaded: __mbt_cap_1_got.v.to_double(), total: total.to_double() })
-        if bytes.length() == 0 || __mbt_cap_1_got.v >= total || (__mbt_cap_1_limit >= 0 && __mbt_cap_1_got.v >= __mbt_cap_1_limit) {
-          let all = collections::bytes_buf_new_with_capacity(__mbt_cap_1_got.v)
-          for b in __mbt_cap_1_parts {
+        parts.push(bytes)
+        got.v += bytes.length()
+        progress(sf::Got::{ loaded: got.v.to_double(), total: total.to_double() })
+        if bytes.length() == 0 || got.v >= total || (limit >= 0 && got.v >= limit) {
+          let all = collections::bytes_buf_new_with_capacity(got.v)
+          for b in parts {
             all.write_bytesview(b)
           }
-          __mbt_cap_1_done(Ok(all.to_bytes()))
+          done(Ok(all.to_bytes()))
         } else {
-          __mbt_local_drive_read_all_next_1(__mbt_cap_1_done, __mbt_cap_1_got, __mbt_cap_1_keep, __mbt_cap_1_limit, __mbt_cap_1_listed, __mbt_cap_1_parts, __mbt_cap_1_path, __mbt_cap_1_progress, __mbt_cap_1_root, __mbt_cap_1_src, __mbt_cap_1_station)
+          drive_read_all_next(done, got, keep, limit, listed, parts, path, progress, root, src, station)
         }
       }
-      Err(e) => __mbt_cap_1_done(Err(e))
+      Err(e) => done(Err(e))
     }
   })
 }

@@ -530,7 +530,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
       fn(_r : Map[String, base_codec::Json]) -> Option[String] { None },
       fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
       fn(_tids : Array[Int64]) -> Unit { () },
-      fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Unit, String] { Ok(()) },
+      fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] { Ok(true) },
     )
   }
 
@@ -593,7 +593,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
       fn(_r : Map[String, base_codec::Json]) -> Option[String] { None },
       fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
       fn(_tids : Array[Int64]) -> Unit { () },
-      fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Unit, String] { Ok(()) },
+      fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] { Ok(true) },
     )
   }
   debug_assert(run_deliver_tiny1().is_ok(), "defer lease batch")
@@ -658,7 +658,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
       fn(_r : Map[String, base_codec::Json]) -> Option[String] { None },
       fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
       fn(_tids : Array[Int64]) -> Unit { () },
-      fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Unit, String] { Ok(()) },
+      fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pi : PendingInput, _nw : String) -> Result[Bool, String] { Ok(true) },
     )
   }
   debug_assert(run_deliver_tiny2().is_ok(), "defer connects batch")

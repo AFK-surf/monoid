@@ -488,7 +488,7 @@ fn focus_window_closed(wid : Int) -> Unit {
 /// {away}`, client/core-ts src/wake.ts), and a newer build is asked for again (onStart's checkUpdates); the default
 /// network changed, every link it had is taken for dead (NetworkWatch: `client.wake {away: 0, network: true}`).
 fn system_said(json : String) -> Unit {
-  if (match codec::parse_json(json) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => codec::Json::Null }) is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) {
+  if (match codec::parse_json(json) { Ok(x) => x, Err(_) => codec::Json::Null }) is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) {
     toast_later(sf::t("android-misc.link.cantOpen"))
   }
   let said = hostapi::system_said(json)
@@ -558,7 +558,7 @@ fn system_said(json : String) -> Unit {
 ///|
 /// The system's say has its handler before the first frame (what is posted as the app starts, a link it was opened
 /// with, would be left with none).
-// moved to 00_init_order.pion: __mbt_init_app_frame_mbt_1
+// moved to 00_init_order.pion: init_app_frame
 
 ///|
 /// The desktop app's own link schemes (app_link's; what a page of the open web never opens: web_page.pion's

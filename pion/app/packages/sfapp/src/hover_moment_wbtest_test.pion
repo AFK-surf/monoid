@@ -15,7 +15,7 @@ fn hover_tag_tester() -> (ui::Tester, Double, Double) {
   if tag.length() > 0 {
 
     (t, tag[0].0, tag[0].1)
-  } else { { let __mbt_aa_1 = "no station's tag"; panic("abort: fail at hover_moment_wbtest.mbt:9: " + __mbt_aa_1) } }
+  } else { { panic("abort: fail at hover_moment_wbtest.mbt:9: no station's tag") } }
 }
 
 ///|
@@ -37,7 +37,7 @@ test "a hover card opens hover_open_ms after the pointer came to its trigger, as
     t.run_for(2.0 * hover_around_ms)
     seen.push((t.time() - came, t.find("机器详情") is Some(_)))
   }
-  { let __mbt_aa_2 = collections::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_3 = [false, true, false, true]; let __mbt_aa_4 : String = "(ms after it came, open): \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), (__mbt_dbg_x_0.1).to_string()]) }))}"; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at hover_moment_wbtest.mbt:32" + ": " + __mbt_aa_4) } }
+  if !(collections::arr_map(seen, fn(s) { s.1 }) == [false, true, false, true]) { panic("assert_eq failed at hover_moment_wbtest.mbt:32: (ms after it came, open): \{repr_array(collections::arr_map(seen, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), (e.1).to_string()]) }))}") }
 }
 
 ///|
@@ -47,7 +47,7 @@ test "a hover card closes hover_close_ms after the pointer left its trigger, as 
     let (t, x, y) = hover_tag_tester()
     t.move_to(x, y)
     t.run_for(sfpages::hover_open_ms * 2.0)
-    { let __mbt_aa_5 = t.find("机器详情") is Some(_); let __mbt_aa_6 : String = "opened"; if !(__mbt_aa_5) { panic("assertion failed at hover_moment_wbtest.mbt:42: " + __mbt_aa_6) } }
+    if !(t.find("机器详情") is Some(_)) { panic("assertion failed at hover_moment_wbtest.mbt:42: opened") }
     let left = t.time()
     t.touch_at(1, 900.0, 400.0, left)
     t.advance(late)
@@ -57,7 +57,7 @@ test "a hover card closes hover_close_ms after the pointer left its trigger, as 
     t.run_for(hover_around_ms + motion::presence_out_ms)
     seen.push((t.time() - left, t.find("机器详情") is Some(_)))
   }
-  { let __mbt_aa_7 = collections::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_8 = [true, false, true, false]; let __mbt_aa_9 : String = "(ms after it left, open): \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), (__mbt_dbg_x_0.1).to_string()]) }))}"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at hover_moment_wbtest.mbt:52" + ": " + __mbt_aa_9) } }
+  if !(collections::arr_map(seen, fn(s) { s.1 }) == [true, false, true, false]) { panic("assert_eq failed at hover_moment_wbtest.mbt:52: (ms after it left, open): \{repr_array(collections::arr_map(seen, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), (e.1).to_string()]) }))}") }
 }
 
 ///|
@@ -66,7 +66,7 @@ test "a hover card opens hover_open_ms after the pointer first came to its trigg
   let (t, x, y) = hover_tag_tester()
   t.move_to(x + 2.0, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
-  { let __mbt_aa_10 = t.find("机器详情") is Some(_); let __mbt_aa_11 : String = "2 on is the tag's"; if !(__mbt_aa_10) { panic("assertion failed at hover_moment_wbtest.mbt:61: " + __mbt_aa_11) } }
+  if !(t.find("机器详情") is Some(_)) { panic("assertion failed at hover_moment_wbtest.mbt:61: 2 on is the tag's") }
   let (t, x, y) = hover_tag_tester()
   let came = t.time()
   let seen : Array[(Double, Bool)] = []
@@ -80,7 +80,7 @@ test "a hover card opens hover_open_ms after the pointer first came to its trigg
   seen.push((t.time() - came, t.find("机器详情") is Some(_)))
   t.run_for(2.0 * hover_around_ms)
   seen.push((t.time() - came, t.find("机器详情") is Some(_)))
-  { let __mbt_aa_12 = collections::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_13 = [false, true]; let __mbt_aa_14 : String = "(ms after it came, open): \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), (__mbt_dbg_x_0.1).to_string()]) }))}"; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at hover_moment_wbtest.mbt:75" + ": " + __mbt_aa_14) } }
+  if !(collections::arr_map(seen, fn(s) { s.1 }) == [false, true]) { panic("assert_eq failed at hover_moment_wbtest.mbt:75: (ms after it came, open): \{repr_array(collections::arr_map(seen, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), (e.1).to_string()]) }))}") }
 }
 
 ///|
@@ -104,7 +104,7 @@ test "a hover card waited for, the pointer off its trigger and back between fram
     t.run_for(2.0 * hover_around_ms)
     seen.push((t.time() - back, t.find("机器详情") is Some(_)))
   }
-  { let __mbt_aa_15 = collections::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_16 = [false, true, false, true]; let __mbt_aa_17 : String = "(ms after it came back, open): \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), (__mbt_dbg_x_0.1).to_string()]) }))}"; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at hover_moment_wbtest.mbt:99" + ": " + __mbt_aa_17) } }
+  if !(collections::arr_map(seen, fn(s) { s.1 }) == [false, true, false, true]) { panic("assert_eq failed at hover_moment_wbtest.mbt:99: (ms after it came back, open): \{repr_array(collections::arr_map(seen, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), (e.1).to_string()]) }))}") }
 }
 
 ///|
@@ -112,7 +112,7 @@ test "a hover card closes hover_close_ms after the pointer left the window, as t
   let (t, x, y) = hover_tag_tester()
   t.move_to(x, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
-  { let __mbt_aa_18 = t.find("机器详情") is Some(_); let __mbt_aa_19 : String = "opened"; if !(__mbt_aa_18) { panic("assertion failed at hover_moment_wbtest.mbt:107: " + __mbt_aa_19) } }
+  if !(t.find("机器详情") is Some(_)) { panic("assertion failed at hover_moment_wbtest.mbt:107: opened") }
   let left = t.time()
   // (out of the window: kind 7)
   t.touch_at(7, -1.0, -1.0, left)
@@ -123,7 +123,7 @@ test "a hover card closes hover_close_ms after the pointer left the window, as t
   seen.push((t.time() - left, t.find("机器详情") is Some(_)))
   t.run_for(hover_around_ms + motion::presence_out_ms)
   seen.push((t.time() - left, t.find("机器详情") is Some(_)))
-  { let __mbt_aa_20 = collections::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_21 = [true, false]; let __mbt_aa_22 : String = "(ms after it left, open): \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), (__mbt_dbg_x_0.1).to_string()]) }))}"; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at hover_moment_wbtest.mbt:118" + ": " + __mbt_aa_22) } }
+  if !(collections::arr_map(seen, fn(s) { s.1 }) == [true, false]) { panic("assert_eq failed at hover_moment_wbtest.mbt:118: (ms after it left, open): \{repr_array(collections::arr_map(seen, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), (e.1).to_string()]) }))}") }
 }
 
 ///|
@@ -147,5 +147,5 @@ test "a hover card opens hover_open_ms after a press carried onto its trigger is
     t.run_for(2.0 * hover_around_ms)
     seen.push((t.time() - up, t.find("机器详情") is Some(_)))
   }
-  { let __mbt_aa_23 = collections::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_24 = [false, true, false, true]; let __mbt_aa_25 : String = "(ms after it was let go, open): \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), (__mbt_dbg_x_0.1).to_string()]) }))}"; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at hover_moment_wbtest.mbt:142" + ": " + __mbt_aa_25) } }
+  if !(collections::arr_map(seen, fn(s) { s.1 }) == [false, true, false, true]) { panic("assert_eq failed at hover_moment_wbtest.mbt:142: (ms after it was let go, open): \{repr_array(collections::arr_map(seen, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), (e.1).to_string()]) }))}") }
 }

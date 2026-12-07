@@ -87,7 +87,7 @@ fn stories_u9() -> Array[Story] {
             |> ignore
             sf::select_ring_node(tile, fn() { "选择 " + k }, fn() { order(k) }, fn() {
               let now = chosen.get()
-              chosen.set(if now.contains(k) { collections::arr_filter(now, fn(x) { x != k }) } else { ({ let __mbt_sp_1 : Array[String] = []; let __mbt_sps_3 : Array[String] = now; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(k); __mbt_sp_1 }) })
+              chosen.set(if now.contains(k) { collections::arr_filter(now, fn(x) { x != k }) } else { ({ let out : Array[String] = []; let src : Array[String] = now; for e in src { out.push(e) }; out.push(k); out }) })
             }, loc="src/sfstorybook/stories_u9.mbt:108:19-111:21@stillfail")
             |> ignore
           }, loc="src/sfstorybook/stories_u9.mbt:98:17-113:19@stillfail")

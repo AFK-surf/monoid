@@ -17,7 +17,7 @@ import "ui"
 /// (glass_test's and chinese_enter_test's), not what this flow is for. `follow`: words on screen followed from the
 /// press on (Flow::follow).
 fn paced_send(f : sfreplay::Flow, words : String, follow? : String) -> Unit {
-  let follow = match follow { Some(__mbt_v) => __mbt_v, None => "" }
+  let follow = match follow { Some(v) => v, None => "" }
 
   f.tap("发消息", loc="src/sfreplay/flows/send_card_paced_test.mbt:16:3-16:15@stillfail")
   f.run_for(ui::move_most_ms)

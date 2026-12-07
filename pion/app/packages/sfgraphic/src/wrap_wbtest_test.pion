@@ -18,15 +18,15 @@ fn example_positions(width : Double, reverse : Bool) -> (Double, Double, Double,
 ///|
 test "the same three sign-in actions fit wide and wrap in the requested direction when narrow" {
   let wide = example_positions(686.0, true)
-  { let __mbt_aa_1 = (wide.0 - wide.1).abs() < 1.0; if !(__mbt_aa_1) { panic("assertion failed at wrap_wbtest.mbt:24: expected true") } }
-  { let __mbt_aa_2 = (wide.0 - wide.3).abs() < 1.0; if !(__mbt_aa_2) { panic("assertion failed at wrap_wbtest.mbt:25: expected true") } }
+  if !((wide.0 - wide.1).abs() < 1.0) { panic("assertion failed at wrap_wbtest.mbt:24: expected true") }
+  if !((wide.0 - wide.3).abs() < 1.0) { panic("assertion failed at wrap_wbtest.mbt:25: expected true") }
   let normal = example_positions(398.0, false)
-  { let __mbt_aa_3 = (normal.0 - normal.1).abs() < 1.0; if !(__mbt_aa_3) { panic("assertion failed at wrap_wbtest.mbt:27: expected true") } }
-  { let __mbt_aa_4 = normal.3 > normal.0; if !(__mbt_aa_4) { panic("assertion failed at wrap_wbtest.mbt:28: expected true") } }
+  if !((normal.0 - normal.1).abs() < 1.0) { panic("assertion failed at wrap_wbtest.mbt:27: expected true") }
+  if !(normal.3 > normal.0) { panic("assertion failed at wrap_wbtest.mbt:28: expected true") }
   let reverse = example_positions(398.0, true)
-  { let __mbt_aa_5 = (reverse.0 - reverse.1).abs() < 1.0; if !(__mbt_aa_5) { panic("assertion failed at wrap_wbtest.mbt:30: expected true") } }
-  { let __mbt_aa_6 = reverse.3 < reverse.0; if !(__mbt_aa_6) { panic("assertion failed at wrap_wbtest.mbt:31: expected true") } }
-  { let __mbt_aa_7 = (normal.2 - reverse.2).abs() < 1.0; if !(__mbt_aa_7) { panic("assertion failed at wrap_wbtest.mbt:32: expected true") } }
+  if !((reverse.0 - reverse.1).abs() < 1.0) { panic("assertion failed at wrap_wbtest.mbt:30: expected true") }
+  if !(reverse.3 < reverse.0) { panic("assertion failed at wrap_wbtest.mbt:31: expected true") }
+  if !((normal.2 - reverse.2).abs() < 1.0) { panic("assertion failed at wrap_wbtest.mbt:32: expected true") }
   sf::set_dark(Option::None)
 }
 
@@ -38,26 +38,26 @@ test "the figure's white panels keep mbui's corners and room around their cards 
   }, w=960.0, h=540.0, corners_held=false, words_over_held=false, theme=sf::ui_theme_now, loc="src/sfgraphic/wrap_wbtest.mbt:38:11-48:4@stillfail")
   let boxes = t.boxes_held()
   let panels = collections::arr_filter(boxes, fn(b) { b.bg == white && (b.w == 860.0 || b.w == 418.0) })
-  { let __mbt_aa_8 = panels.length(); let __mbt_aa_9 = 3; if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at wrap_wbtest.mbt:51") } }
+  if !(panels.length() == 3) { panic("assert_eq failed at wrap_wbtest.mbt:51") }
   let card_ground = sf::theme().p.card
   for panel in panels {
-    { let __mbt_aa_10 = panel.radii; let __mbt_aa_11 = (sf::pane_corner, sf::pane_corner, sf::pane_corner, sf::pane_corner); if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at wrap_wbtest.mbt:54") } }
+    if !(panel.radii == (sf::pane_corner, sf::pane_corner, sf::pane_corner, sf::pane_corner)) { panic("assert_eq failed at wrap_wbtest.mbt:54") }
     let card = collections::opt_unwrap(collections::arr_iter(boxes).find_first(fn(b) {
       b.bg == card_ground && b.x >= panel.x && b.y >= panel.y && b.x + b.w <= panel.x + panel.w && b.y + b.h <= panel.y + panel.h
     }))
-    { let __mbt_aa_12 = (panel.x + panel.w - card.x - card.w - sf::panel_card_in).abs() < 0.000001; if !(__mbt_aa_12) { panic("assertion failed at wrap_wbtest.mbt:58: expected true") } }
+    if !((panel.x + panel.w - card.x - card.w - sf::panel_card_in).abs() < 0.000001) { panic("assertion failed at wrap_wbtest.mbt:58: expected true") }
     if panel.w == 860.0 {
-      { let __mbt_aa_13 = (card.y - panel.y - sf::panel_card_in).abs() < 0.000001; if !(__mbt_aa_13) { panic("assertion failed at wrap_wbtest.mbt:60: expected true") } }
-      { let __mbt_aa_14 = (panel.y + panel.h - card.y - card.h - sf::panel_card_in).abs() < 0.000001; if !(__mbt_aa_14) { panic("assertion failed at wrap_wbtest.mbt:61: expected true") } }
+      if !((card.y - panel.y - sf::panel_card_in).abs() < 0.000001) { panic("assertion failed at wrap_wbtest.mbt:60: expected true") }
+      if !((panel.y + panel.h - card.y - card.h - sf::panel_card_in).abs() < 0.000001) { panic("assertion failed at wrap_wbtest.mbt:61: expected true") }
     } else {
-      { let __mbt_aa_15 = card.x - panel.x; let __mbt_aa_16 = sf::panel_card_in; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at wrap_wbtest.mbt:63") } }
+      if !((card.x - panel.x) == sf::panel_card_in) { panic("assert_eq failed at wrap_wbtest.mbt:63") }
       let caption = collections::opt_unwrap(collections::arr_iter(boxes).find_first(fn(b) {
         b.text.starts_with("The primary action") && b.x >= panel.x && b.y >= panel.y && b.x + b.w <= panel.x + panel.w && b.y + b.h <= panel.y + panel.h
       }))
-      { let __mbt_aa_17 = panel.y + panel.h - caption.y - caption.h >= sf::card_pad; if !(__mbt_aa_17) { panic("assertion failed at wrap_wbtest.mbt:67: expected true") } }
+      if !(panel.y + panel.h - caption.y - caption.h >= sf::card_pad) { panic("assertion failed at wrap_wbtest.mbt:67: expected true") }
     }
   }
   let faults = t.corner_faults()
-  { let __mbt_aa_18 = faults.is_empty(); let __mbt_aa_19 : String = faults.join("\n"); if !(__mbt_aa_18) { panic("assertion failed at wrap_wbtest.mbt:71: " + __mbt_aa_19) } }
+  if !(faults.is_empty()) { panic("assertion failed at wrap_wbtest.mbt:71: " + faults.join("\n")) }
   sf::set_dark(Option::None)
 }

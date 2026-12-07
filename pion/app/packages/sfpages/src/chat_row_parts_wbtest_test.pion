@@ -20,7 +20,7 @@ import "view"
 ///|
 /// A chat's view of twelve messages of a person's, then `last` (a message, or one said elsewhere after the last of them).
 fn rp_view(last : codec::Json, elsewhere? : Bool) -> sfbase::ChatView {
-  let elsewhere = match elsewhere { Some(__mbt_v) => __mbt_v, None => false }
+  let elsewhere = match elsewhere { Some(v) => v, None => false }
 
   let messages : Array[codec::Json] = []
   for i in 0..<12 {
@@ -48,7 +48,7 @@ fn rp_last_rows(words : String) -> (Array[(Double, Double, Double, Double)], Dou
   for l in tree.lists_seen() {
     let rows = collections::arr_map(l.rows, fn(r) { r.2 })
     if collections::arr_iter(rows).any(fn(r) { mx >= r.0 && mx <= r.0 + r.2 && my >= r.1 && my <= r.1 + r.3 }) {
-      let last = if rows.length() > 2 { ({ let __mbt_sl_1 = rows; collections::array_slice_clamp(__mbt_sl_1, rows.length() - 2, __mbt_sl_1.length()) }) } else { rows }
+      let last = if rows.length() > 2 { ({ let xs = rows; collections::array_slice_clamp(xs, rows.length() - 2, xs.length()) }) } else { rows }
       let (top, foot) = match tree.drawn_of(l.list) {
         Some(ld) => (ld.y, ld.y + ld.h)
         Option::None => (dmath::neg_inf(), dmath::inf())
@@ -120,7 +120,7 @@ fn rp_y(w : String) -> Option[Double] {
 /// `anchor` is drawn cut (none, or the first look and what), whether `part` is drawn seen at the last look, and where
 /// any of `steady` moved by rp_step_most or more between two looks (none, or the first look and what).
 fn rp_looks(t : ui::Tester, anchor : String, part : String, ms : Double, then : () -> Unit, steady? : Array[String]) -> (Option[String], Bool, Option[String]) {
-  let steady = match steady { Some(__mbt_v) => __mbt_v, None => [] }
+  let steady = match steady { Some(v) => v, None => [] }
 
   then()
   let from = t.time()
@@ -170,32 +170,32 @@ test "a notice at a chat's list's foot, opened and shut, its time coming and goi
         let steady = [words, "第12条：列表的高度量过一次就记住", "1 分钟前"]
         let (cut, shown, step) = rp_looks(t, words, "1 分钟前", 800.0, fn() { t.tap(x + 2.0, y + h / 2.0) }, steady=steady)
         match cut {
-          Some(w) => { let __mbt_aa_3 = "\{s.0}, opened: \{w}"; panic("abort: fail at chat_row_parts_wbtest.mbt:185: " + __mbt_aa_3) }
+          Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:185: \{s.0}, opened: \{w}") }
           Option::None => ()
         }
         match step {
-          Some(w) => { let __mbt_aa_4 = "\{s.0}, opened: \{w}"; panic("abort: fail at chat_row_parts_wbtest.mbt:189: " + __mbt_aa_4) }
+          Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:189: \{s.0}, opened: \{w}") }
           Option::None => ()
         }
-        { let __mbt_aa_5 = shown; let __mbt_aa_6 : String = "\{s.0}: its time not shown once opened"; if !(__mbt_aa_5) { panic("assertion failed at chat_row_parts_wbtest.mbt:192: " + __mbt_aa_6) } }
+        if !(shown) { panic("assertion failed at chat_row_parts_wbtest.mbt:192: \{s.0}: its time not shown once opened") }
         match t.rect_of(words) {
           Some((x, y, _, h)) => {
 
             let (cut, shown, step) = rp_looks(t, words, "1 分钟前", 800.0, fn() { t.tap(x + 2.0, y + h / 2.0) }, steady=steady)
             match cut {
-              Some(w) => { let __mbt_aa_8 = "\{s.0}, shut: \{w}"; panic("abort: fail at chat_row_parts_wbtest.mbt:196: " + __mbt_aa_8) }
+              Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:196: \{s.0}, shut: \{w}") }
               Option::None => ()
             }
             match step {
-              Some(w) => { let __mbt_aa_9 = "\{s.0}, shut: \{w}"; panic("abort: fail at chat_row_parts_wbtest.mbt:200: " + __mbt_aa_9) }
+              Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:200: \{s.0}, shut: \{w}") }
               Option::None => ()
             }
-            { let __mbt_aa_10 = shown; let __mbt_aa_11 : String = "\{s.0}: its time still shown once shut"; if __mbt_aa_10 { panic("assertion failed at chat_row_parts_wbtest.mbt:203: " + __mbt_aa_11) } }
+            if shown { panic("assertion failed at chat_row_parts_wbtest.mbt:203: \{s.0}: its time still shown once shut") }
           }
-          _ => { { let __mbt_aa_7 = "\{s.0}: the notice not drawn opened"; panic("abort: fail at chat_row_parts_wbtest.mbt:193: " + __mbt_aa_7) } }
+          _ => { { panic("abort: fail at chat_row_parts_wbtest.mbt:193: \{s.0}: the notice not drawn opened") } }
         }
       }
-      _ => { { let __mbt_aa_2 = "\{s.0}: the notice not drawn"; panic("abort: fail at chat_row_parts_wbtest.mbt:180: " + __mbt_aa_2) } }
+      _ => { { panic("abort: fail at chat_row_parts_wbtest.mbt:180: \{s.0}: the notice not drawn") } }
     }
   }
 }
@@ -208,7 +208,7 @@ test "a message said elsewhere at a chat's list's foot whose sending fails, then
       codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e9")), ("after", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String(text)), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("星火#发布")), ("surface", codec::Json::String("slack:T1")), ("url", codec::Json::String("https://acme.slack.com/archives/C1/p1"))]))), ("failed", (if failed { codec::Json::True } else { codec::Json::False })), ("received", codec::Json::False), ("by", sffixture::by_agent("anthropic", "claude", "s-c1")), ("time", sffixture::ago("3 分钟前", "2026-11-11 21:04"))]))
     }
     let (t, view, entries) = rp_open(s, rp_view(said(false), elsewhere=true))
-    { let __mbt_aa_12 = t.rect_of(text) is Some(_); let __mbt_aa_13 : String = "\{s.0}: what was said elsewhere not drawn"; if !(__mbt_aa_12) { panic("assertion failed at chat_row_parts_wbtest.mbt:224: " + __mbt_aa_13) } }
+    if !(t.rect_of(text) is Some(_)) { panic("assertion failed at chat_row_parts_wbtest.mbt:224: \{s.0}: what was said elsewhere not drawn") }
     let failed = sf::t("web-main.history.sendFailed")
     let to = fn(f : Bool) {
       let v = rp_view(said(f), elsewhere=true)
@@ -217,15 +217,15 @@ test "a message said elsewhere at a chat's list's foot whose sending fails, then
     }
     let (cut, shown, _) = rp_looks(t, text, failed, 800.0, fn() { to(true) })
     match cut {
-      Some(w) => { let __mbt_aa_14 = "\{s.0}, failing: \{w}"; panic("abort: fail at chat_row_parts_wbtest.mbt:233: " + __mbt_aa_14) }
+      Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:233: \{s.0}, failing: \{w}") }
       Option::None => ()
     }
-    { let __mbt_aa_15 = shown; let __mbt_aa_16 : String = "\{s.0}: 发送失败 not shown"; if !(__mbt_aa_15) { panic("assertion failed at chat_row_parts_wbtest.mbt:236: " + __mbt_aa_16) } }
+    if !(shown) { panic("assertion failed at chat_row_parts_wbtest.mbt:236: \{s.0}: 发送失败 not shown") }
     let (cut, shown, _) = rp_looks(t, text, failed, 800.0, fn() { to(false) })
     match cut {
-      Some(w) => { let __mbt_aa_17 = "\{s.0}, gone after all: \{w}"; panic("abort: fail at chat_row_parts_wbtest.mbt:239: " + __mbt_aa_17) }
+      Some(w) => { panic("abort: fail at chat_row_parts_wbtest.mbt:239: \{s.0}, gone after all: \{w}") }
       Option::None => ()
     }
-    { let __mbt_aa_18 = shown; let __mbt_aa_19 : String = "\{s.0}: 发送失败 still shown"; if __mbt_aa_18 { panic("assertion failed at chat_row_parts_wbtest.mbt:242: " + __mbt_aa_19) } }
+    if shown { panic("assertion failed at chat_row_parts_wbtest.mbt:242: \{s.0}: 发送失败 still shown") }
   }
 }

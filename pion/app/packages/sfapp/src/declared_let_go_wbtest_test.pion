@@ -12,10 +12,10 @@ test "a declared topic no reader came to, let go of as another workspace comes i
   let client = core::Client::new(fn(s) { sent.push(s) })
   let src = batch_handoff_source(client)
   sfbase::declare_topic(src, "doing", collections::ordered_map_new()) |> ignore
-  { let __mbt_aa_1 = client.peek_topic("doing") is Some(_); let __mbt_aa_2 : String = "declared, not asked"; if !(__mbt_aa_1) { panic("assertion failed at declared_let_go_wbtest.mbt:10: " + __mbt_aa_2) } }
+  if !(client.peek_topic("doing") is Some(_)) { panic("assertion failed at declared_let_go_wbtest.mbt:10: declared, not asked") }
   sfbase::declared_let_go()
-  { let __mbt_aa_3 = client.peek_topic("doing") is Option::None; let __mbt_aa_4 : String = "let go of, still subscribed"; if !(__mbt_aa_3) { panic("assertion failed at declared_let_go_wbtest.mbt:12: " + __mbt_aa_4) } }
-  { let __mbt_aa_5 = collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_6 = 1; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at declared_let_go_wbtest.mbt:13") } }
+  if !(client.peek_topic("doing") is Option::None) { panic("assertion failed at declared_let_go_wbtest.mbt:12: let go of, still subscribed") }
+  if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 1) { panic("assert_eq failed at declared_let_go_wbtest.mbt:13") }
 }
 
 ///|
@@ -27,7 +27,7 @@ test "a declared topic a reader took over and left: let go of by the graph as it
   let reader = signals::watch(fn() { })
   reader.read(fn() { src.topic("doing", collections::ordered_map_new()).get() }) |> ignore
   reader.stop()
-  { let __mbt_aa_7 = client.peek_topic("doing") is Option::None; let __mbt_aa_8 : String = "its last reader gone, still subscribed"; if !(__mbt_aa_7) { panic("assertion failed at declared_let_go_wbtest.mbt:25: " + __mbt_aa_8) } }
+  if !(client.peek_topic("doing") is Option::None) { panic("assertion failed at declared_let_go_wbtest.mbt:25: its last reader gone, still subscribed") }
   sfbase::declared_let_go()
-  { let __mbt_aa_9 = collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_10 = 1; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at declared_let_go_wbtest.mbt:27") } }
+  if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 1) { panic("assert_eq failed at declared_let_go_wbtest.mbt:27") }
 }

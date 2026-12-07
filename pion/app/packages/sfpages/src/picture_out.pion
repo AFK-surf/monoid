@@ -11,8 +11,8 @@ import "ui"
 /// 复制图片 beside its 保存到相册), at a cause (a press's handler, a picture taken: @ui.take_picture's `done`), no
 /// frame's: what it keeps asked of the host then, what came of it said as it says.
 pub fn picture_out_now(png : Option[Bytes], copy_said? : Bool, copy? : Bool) -> Bool {
-  let copy_said = match copy_said { Some(__mbt_v) => __mbt_v, None => false }
-  let copy = match copy { Some(__mbt_v) => __mbt_v, None => false }
+  let copy_said = match copy_said { Some(v) => v, None => false }
+  let copy = match copy { Some(v) => v, None => false }
 
   let album = !copy && sf::picture_to_album()
   match png {

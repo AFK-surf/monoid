@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 
@@ -8,7 +8,7 @@ pub struct DrivePlace {
   pub path : String
 }
 
-fn DrivePlace::params(self : DrivePlace) -> Array[(String, base_codec::Json)] {
+fn DrivePlace::params(self : DrivePlace) -> Array[(String, codec::Json)] {
   [("station", str(self.station)), ("root", str(self.root)), ("path", str(self.path))]
 }
 
@@ -35,11 +35,11 @@ fn DrivePlace::child(self : DrivePlace, path : String) -> DrivePlace {
   DrivePlace::{ station: self.station, root: self.root, path: join_path(self.path, path) }
 }
 
-fn DrivePlace::read(self : DrivePlace, name : String, size : base_codec::Json, mtime : base_codec::Json) -> SurfaceEffect {
+fn DrivePlace::read(self : DrivePlace, name : String, size : codec::Json, mtime : codec::Json) -> SurfaceEffect {
   let args = self.params()
   args.push(("offset", num(0)))
   args.push(("length", size))
-  if !(mtime is base_codec::Json::Null) { args.push(("mtime", mtime)) }
+  if !(mtime is codec::Json::Null) { args.push(("mtime", mtime)) }
   SurfaceEffect::Request(name, "drive.read", obj(args))
 }
 
@@ -62,9 +62,9 @@ pub struct Drive {
   mut writing : Bool
   mut picking_root : Bool
   mut root_at : Int
-  mut current : base_codec::Json
-  mut parent : base_codec::Json
-  mut arrangement : base_codec::Json
+  mut current : codec::Json
+  mut parent : codec::Json
+  mut arrangement : codec::Json
   mut at : Int
   mut marked : Array[String]
   mut preview : String
@@ -73,22 +73,22 @@ pub struct Drive {
   mut prompt : DrivePrompt
   mut entry_text : String
   mut error : String
-  mut edit_read : Option[(String, base_codec::Json)]
+  mut edit_read : Option[(String, codec::Json)]
 }
 
 pub fn Drive::new(workspace : String, owner : String, view : String, place : DrivePlace, write : Bool) -> Drive {
   Drive::{
     workspace, owner, view, place, roots: [], writing: write, picking_root: place.root == "", root_at: 0,
-    current: base_codec::Json::Null, parent: base_codec::Json::Null, arrangement: base_codec::Json::Null,
+    current: codec::Json::Null, parent: codec::Json::Null, arrangement: codec::Json::Null,
     at: 0, marked: [], preview: "", preview_id: "", generation: 0, prompt: DrivePrompt::None, entry_text: "",
     error: "", edit_read: None,
   }
 }
 
 /// Roots come from the workspace's projected stations, with the viewer's actual write permission.
-pub fn drive_roots(stations : base_codec::Json, write : Bool) -> Array[DriveRoot] {
+pub fn drive_roots(stations : codec::Json, write : Bool) -> Array[DriveRoot] {
   let rows : Array[DriveRoot] = []
-  let entries = if stations is base_codec::Json::Arr(_) { stations } else { get(stations, "items") }
+  let entries = if stations is codec::Json::Array(_) { stations } else { get(stations, "items") }
   for station in array(entries) {
     let sid = first(station, ["address", "station"])
     let label = field(station, "name")
@@ -131,27 +131,27 @@ pub fn Drive::subscriptions(self : Drive) -> Array[SurfaceEffect] {
   subs
 }
 
-fn Drive::entries(self : Drive) -> Array[base_codec::Json] {
+fn Drive::entries(self : Drive) -> Array[codec::Json] {
   let entries = array(get(self.current, "entries"))
   let names = array(get(get(self.arrangement, "folders"), self.place.path))
-  if !(base_codec::json_get(get(self.arrangement, "folders"), self.place.path) is Some(_)) {
+  if !(lookup(get(self.arrangement, "folders"), self.place.path) is Some(_)) {
     return entries
   }
-  let indexed : Map[String, base_codec::Json] = Map::new()
+  let indexed : Map[String, codec::Json] = Map::new()
   for item in entries { indexed.set(field(item, "name"), item) }
-  let rows : Array[base_codec::Json] = []
+  let rows : Array[codec::Json] = []
   for name in names {
     if indexed.get(text(name)) is Some(item) { rows.push(item) }
   }
   rows
 }
 
-fn Drive::selected(self : Drive) -> Option[base_codec::Json] {
+fn Drive::selected(self : Drive) -> Option[codec::Json] {
   let entries = self.entries()
   if self.at < entries.length() { Some(entries[self.at]) } else { None }
 }
 
-fn text_kind(item : base_codec::Json) -> Bool {
+fn text_kind(item : codec::Json) -> Bool {
   let kind = field(item, "kind")
   kind == "text" || kind == "code" || kind == "markdown" || kind == "csv" || kind == "html" || kind == "subtitle"
 }
@@ -170,7 +170,7 @@ fn Drive::make_preview(self : Drive) -> Array[SurfaceEffect] {
   []
 }
 
-pub fn Drive::receive_folder(self : Drive, params : base_codec::Json, folder : base_codec::Json) -> Array[SurfaceEffect] {
+pub fn Drive::receive_folder(self : Drive, params : codec::Json, folder : codec::Json) -> Array[SurfaceEffect] {
   if field(params, "station") != self.place.station || field(params, "root") != self.place.root { return [] }
   let path = field(params, "path")
   if path == self.place.path {
@@ -183,7 +183,7 @@ pub fn Drive::receive_folder(self : Drive, params : base_codec::Json, folder : b
         if field(item, "name") == field(entries[i], "name") { self.at = i; break }
       }
       if self.selected() is Some(next) && field(item, "name") == field(next, "name") &&
-      base_codec::json_eq(get(item, "mtime"), get(next, "mtime")) {
+      codec::json_eq(get(item, "mtime"), get(next, "mtime")) {
         return []
       }
     }
@@ -194,7 +194,7 @@ pub fn Drive::receive_folder(self : Drive, params : base_codec::Json, folder : b
   }
 }
 
-pub fn Drive::receive_browse(self : Drive, value : base_codec::Json) -> Array[SurfaceEffect] {
+pub fn Drive::receive_browse(self : Drive, value : codec::Json) -> Array[SurfaceEffect] {
   let previous = self.selected()
   self.arrangement = value
   let entries = self.entries()
@@ -212,7 +212,7 @@ pub fn Drive::receive_read(self : Drive, id : String, bytes : Bytes) -> Array[Su
     self.preview = bytes.to_string()
   } else if self.edit_read is Some((wanted, placed)) && wanted == id {
     self.edit_read = None
-    return [SurfaceEffect::Edit(base_codec::json_stringify(placed), bytes.to_string())]
+    return [SurfaceEffect::Edit(placed.stringify(), bytes.to_string())]
   }
   []
 }
@@ -220,8 +220,8 @@ pub fn Drive::receive_read(self : Drive, id : String, bytes : Bytes) -> Array[Su
 /// The host returns the editor's opaque token with the result. Recheck the
 /// source and its observed version before asking the host to upload.
 pub fn Drive::editor_saved(self : Drive, token : String, content : Bytes) -> Array[SurfaceEffect] {
-  let saved = match base_codec::json_parse(token) {
-    base_codec::JsonParseResult::Ok(value) => value
+  let saved = match codec::parse_json(token) {
+    Ok(value) => value
     _ => return []
   }
   if !self.writing || field(saved, "station") != self.place.station ||
@@ -232,8 +232,8 @@ pub fn Drive::editor_saved(self : Drive, token : String, content : Bytes) -> Arr
   let path = field(saved, "path")
   for entry in self.entries() {
     if field(entry, "name") == basename(path) &&
-    base_codec::json_eq(get(saved, "mtime"), get(entry, "mtime")) &&
-    base_codec::json_eq(get(saved, "size"), get(entry, "size")) {
+    codec::json_eq(get(saved, "mtime"), get(entry, "mtime")) &&
+    codec::json_eq(get(saved, "size"), get(entry, "size")) {
       return [SurfaceEffect::Upload(self.place.station, self.place.root, path, content, true)]
     }
   }
@@ -248,10 +248,10 @@ pub fn Drive::failed(self : Drive, message : String) -> Unit {
 
 fn Drive::open(self : Drive, next : DrivePlace) -> Array[SurfaceEffect] {
   let same_root = next.station == self.place.station && next.root == self.place.root
-  self.parent = if same_root && parent_path(next.path) == self.place.path { self.current } else { base_codec::Json::Null }
+  self.parent = if same_root && parent_path(next.path) == self.place.path { self.current } else { codec::Json::Null }
   self.place = next
-  self.current = base_codec::Json::Null
-  self.arrangement = base_codec::Json::Null
+  self.current = codec::Json::Null
+  self.arrangement = codec::Json::Null
   self.at = 0
   self.marked = []
   self.preview = ""
@@ -373,7 +373,7 @@ pub fn Drive::handle(self : Drive, event : input::Event, height : Int) -> Array[
     let args = place.params()
     args.push(("mtime", get(item, "mtime")))
     args.push(("size", get(item, "size")))
-    if size == 0 { return [SurfaceEffect::Edit(base_codec::json_stringify(obj(args)), "")] }
+    if size == 0 { return [SurfaceEffect::Edit(obj(args).stringify(), "")] }
     self.edit_read = Some((id, obj(args)))
     return [place.read(id, num(size), get(item, "mtime"))]
   }
@@ -453,7 +453,7 @@ pub fn Drive::render(self : Drive, buf : cellbuf::ScreenBuf, area : cellbuf::Rec
   row(buf, current, 0, "FILES  " + field(self.current, "countText"), heading, light=light)
   let files = self.entries()
   let start = max(0, self.at - max(0, current.h - 2))
-  if files.is_empty() { row(buf, current, 1, if self.current is base_codec::Json::Null { "Loading folder…" } else { "Empty folder" }, muted, light=light) }
+  if files.is_empty() { row(buf, current, 1, if self.current is codec::Json::Null { "Loading folder…" } else { "Empty folder" }, muted, light=light) }
   for y in 0..<min(max(0, current.h - 1), files.length() - start) {
     let item = files[start + y]
     let label = field(item, "name")
@@ -479,7 +479,7 @@ pub fn Drive::render(self : Drive, buf : cellbuf::ScreenBuf, area : cellbuf::Rec
   }
 }
 
-pub fn Drive::upload_file(self : Drive, name : String, content : Bytes, place : base_codec::Json) -> Array[SurfaceEffect] {
+pub fn Drive::upload_file(self : Drive, name : String, content : Bytes, place : codec::Json) -> Array[SurfaceEffect] {
   if !self.writing || name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\") { return [] }
   if field(place, "station") != self.place.station || field(place, "root") != self.place.root || field(place, "path") != self.place.path { return [] }
   let path = if self.place.path == "" { name } else { self.place.path + "/" + name }

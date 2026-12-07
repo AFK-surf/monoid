@@ -11,10 +11,10 @@ test "a station's configured folder opens as soon as its drive is known" {
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/files_shortcuts_loading_test.mbt:6:11-6:100@stillfail")
   sfbase::app.nav.replace(.Files)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1 = t.find("文档") is Some(_); let __mbt_aa_2 : String = "the known station's folder is offered"; if !(__mbt_aa_1) { panic("assertion failed at files_shortcuts_loading_test.mbt:9: " + __mbt_aa_2) } }
+  if !(t.find("文档") is Some(_)) { panic("assertion failed at files_shortcuts_loading_test.mbt:9: the known station's folder is offered") }
   t.tap_text("文档")
   match sfbase::app.nav.top() {
-    .Drive(d) => { let __mbt_aa_3 = d.root; let __mbt_aa_4 = Some(sffixture::fix_docs); if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at files_shortcuts_loading_test.mbt:12") } }
-    _ => { let __mbt_aa_5 = "the folder did not open"; panic("abort: fail at files_shortcuts_loading_test.mbt:13: " + __mbt_aa_5) }
+    .Drive(d) => { if !(d.root == Some(sffixture::fix_docs)) { panic("assert_eq failed at files_shortcuts_loading_test.mbt:12") } }
+    _ => { panic("abort: fail at files_shortcuts_loading_test.mbt:13: the folder did not open") }
   }
 }

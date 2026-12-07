@@ -111,7 +111,7 @@ fn station_cards_reset() -> Unit {
 ///|
 /// A software call (`software.update`, `.check`, `.channel`, `.auto`), what went wrong said under the list.
 fn software_call(core : settings::Core, station : String, name : String, params : Array[(String, codec::Json)], after? : () -> Unit) -> Unit {
-  let after = match after { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let after = match after { Some(v) => v, None => fn() { } }
 
   software_failed.remove(station, loc="src/sfpages/station_cards.mbt:104:3-104:34@stillfail")
   let p = [("station", settings::str(station))]

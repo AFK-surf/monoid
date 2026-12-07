@@ -64,7 +64,7 @@ pub fn keeps_frame(c : ui::Ctx) -> Unit {
     return
   }
   let left = []
-  { let __mbt_cit2_60 = (keepings).iter2(); while true { match (__mbt_cit2_60.next)() { Some((i, k)) => {
+  { let it = (keepings).iter2(); while true { match (it.next)() { Some((i, k)) => {
     let kept = k.keep.kept()
     match kept {
       .Keeping => left.push(k)
@@ -151,8 +151,8 @@ pub fn drive_fetch(src : Source, station : String, root : String, path : String,
   let key = row.unwrap_or(dv_fetch_key(station, root, path))
   dv_fetches.put(key, 0)
   let got : signals::Ref[Int] = signals::ref_new(0)
-  let __mbt_cap_1_done = done; let __mbt_cap_1_got = got; let __mbt_cap_1_key = key; let __mbt_cap_1_listed = listed; let __mbt_cap_1_part = part; let __mbt_cap_1_path = path; let __mbt_cap_1_root = root; let __mbt_cap_1_src = src; let __mbt_cap_1_station = station; ()
-  __mbt_local_drive_fetch_next_1(__mbt_cap_1_done, __mbt_cap_1_got, __mbt_cap_1_key, __mbt_cap_1_listed, __mbt_cap_1_part, __mbt_cap_1_path, __mbt_cap_1_root, __mbt_cap_1_src, __mbt_cap_1_station)
+  let root_ = root; let src_ = src; let station_ = station; ()
+  drive_fetch_next(done, got, key, listed, part, path, root_, src_, station_)
 }
 
 ///|
@@ -184,36 +184,36 @@ fn keep_now_with(name : String, mime : String, bytes : Bytes, on_kept : (String)
     Option::None => toast_later(failed)
   }
 }
-fn __mbt_local_drive_fetch_next_1(__mbt_cap_1_done : (Option[codec::Json]) -> Unit, __mbt_cap_1_got : signals::Ref[Int], __mbt_cap_1_key : String, __mbt_cap_1_listed : Option[Option[(Double, Double)]], __mbt_cap_1_part : (Bytes) -> Bool, __mbt_cap_1_path : String, __mbt_cap_1_root : String, __mbt_cap_1_src : Source, __mbt_cap_1_station : String) -> Unit {
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(__mbt_cap_1_station)), ("root", codec::Json::String(__mbt_cap_1_root)), ("path", codec::Json::String(__mbt_cap_1_path)), ("offset", codec::Json::Number(__mbt_cap_1_got.v.to_double(), Option::None)), ("length", codec::Json::Number(drive_part.to_double(), Option::None))])
-  match __mbt_cap_1_listed {
+fn drive_fetch_next(done : (Option[codec::Json]) -> Unit, got : signals::Ref[Int], key : String, listed : Option[Option[(Double, Double)]], part : (Bytes) -> Bool, path : String, root : String, src : Source, station : String) -> Unit {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path)), ("offset", codec::Json::Number(got.v.to_double(), Option::None)), ("length", codec::Json::Number(drive_part.to_double(), Option::None))])
+  match listed {
     Some(Some((mtime, size))) => drive_keep(p, "file", mtime, size)
     _ => ()
   }
-  (__mbt_cap_1_src.read_bytes)("drive.read", codec::Json::Object(p), fn(r) {
+  (src.read_bytes)("drive.read", codec::Json::Object(p), fn(r) {
     match r {
       Ok((answer, bytes)) => {
         let total = match settings::field(Some(answer), "total") {
           Some(codec::Json::Number(n, _)) => n.to_int()
-          _ => __mbt_cap_1_got.v + bytes.length()
+          _ => got.v + bytes.length()
         }
-        __mbt_cap_1_got.v += bytes.length()
-        dv_fetches.put(__mbt_cap_1_key, if total > 0 {
-          (__mbt_cap_1_got.v.to_double() * 100.0 / total.to_double()).to_int()
+        got.v += bytes.length()
+        dv_fetches.put(key, if total > 0 {
+          (got.v.to_double() * 100.0 / total.to_double()).to_int()
         } else {
           0
         })
-        let wanted = bytes.length() == 0 || __mbt_cap_1_part(bytes)
-        if !wanted || bytes.length() == 0 || __mbt_cap_1_got.v >= total {
-          dv_fetches.remove(__mbt_cap_1_key, loc="src/sfbase/drive_keep.mbt:180:13-180:35@stillfail")
-          __mbt_cap_1_done(Option::None)
+        let wanted = bytes.length() == 0 || part(bytes)
+        if !wanted || bytes.length() == 0 || got.v >= total {
+          dv_fetches.remove(key, loc="src/sfbase/drive_keep.mbt:180:13-180:35@stillfail")
+          done(Option::None)
         } else {
-          __mbt_local_drive_fetch_next_1(__mbt_cap_1_done, __mbt_cap_1_got, __mbt_cap_1_key, __mbt_cap_1_listed, __mbt_cap_1_part, __mbt_cap_1_path, __mbt_cap_1_root, __mbt_cap_1_src, __mbt_cap_1_station)
+          drive_fetch_next(done, got, key, listed, part, path, root, src, station)
         }
       }
       Err(e) => {
-        dv_fetches.remove(__mbt_cap_1_key, loc="src/sfbase/drive_keep.mbt:187:11-187:33@stillfail")
-        __mbt_cap_1_done(Some(e))
+        dv_fetches.remove(key, loc="src/sfbase/drive_keep.mbt:187:11-187:33@stillfail")
+        done(Some(e))
       }
     }
   })

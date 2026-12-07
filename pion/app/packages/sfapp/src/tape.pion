@@ -53,7 +53,7 @@ struct Tape {
 
 ///|
 fn tape_read(json : String) -> Tape {
-  let v = match codec::parse_json(json) { Ok(__mbt_ok_456) => __mbt_ok_456, Err(_) => halt::saying("the tape's JSON does not parse", loc="src/sfapp/tape.mbt:46:96-46:142@stillfail") }
+  let v = match codec::parse_json(json) { Ok(v2) => v2, Err(_) => halt::saying("the tape's JSON does not parse", loc="src/sfapp/tape.mbt:46:96-46:142@stillfail") }
   let topics : Array[(codec::Json, codec::Json)] = []
   for x in settings::items(Some(v), "topics") {
     match (settings::field(Some(x), "topic"), settings::field(Some(x), "value")) {
@@ -90,11 +90,11 @@ fn tape_read(json : String) -> Tape {
 /// it with ("thread:N", tape_open).
 fn tape_topic_key(name : String, params : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   let key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("topic", codec::Json::String(name))])
-  { let __mbt_mit_81 = collections::ordered_map_iter_lazy(params); while true { match (__mbt_mit_81.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
     match (k, v) {
       ("session", String(s)) if s.starts_with("thread:") => {
         let mut n = 0.0
-        { let __mbt_s_85 = utf16::exact_view(s, start=7); let __mbt_sn_85 = __mbt_s_85.length(); let mut __mbt_sp_85 = 0; while __mbt_sp_85 < __mbt_sn_85 { let (__mbt_ch_85, __mbt_spn_85) = utf16::cursor_step(__mbt_s_85, __mbt_sp_85); __mbt_sp_85 = __mbt_spn_85; let ch = __mbt_ch_85;
+        { let str = utf16::exact_view(s, start=7); let len = str.length(); let mut at = 0; while at < len { let (c, after) = utf16::cursor_step(str, at); at = after; let ch = c;
           n = n * 10.0 + (ch.to_int() - 48).to_double()
         } }
         key.set("thread", codec::Json::Number(n, Option::None))
@@ -111,7 +111,7 @@ fn tape_topic_key(name : String, params : collections::OrderedMap[String, codec:
 /// `base` (a made-up core's, the caller's: the app's own code links none). `at` read where it is followed (a signal's):
 /// what reads a topic of it follows the moment as it moves on.
 fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { tape.wall + at() }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
+  sfbase::Source::{ ..base, now: fn() { tape.wall + at() }, topic_read: fn(name, params) {
     let want = tape_topic_key(name, params)
     let mut value : Option[codec::Json] = Option::None
     let mut version = 0
@@ -142,11 +142,11 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
     }
     // (its values as the tape set them by now: followed by its moment as it moves on, `at`)
     sfbase::Topic::{ value: value, error: Option::None, version: version }
-  }; let __mbt_su_f_4 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
+  }, call: fn(name, params, done) {
     // answered as the core's answer comes: an event from outside, here at once
     let rt = ui::runtime()
     let ticket = rt.outside_start("core: " + name)
-    let __mbt_defer_fn_5 = fn() -> Unit {
+    let cleanup = fn() -> Unit {
       rt.outside_end(ticket)
       ()
     }
@@ -156,7 +156,7 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
       Some(c) => Some(c)
       None => collections::arr_get(calls, 0)
     }
-    let __mbt_defer_res_6 = match said {
+    let result = match said {
       Some(c) =>
       match settings::field(Some(c), "error") {
         Some(err) => done(Err(err))
@@ -164,9 +164,9 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
       }
       Option::None => done(Ok(codec::Json::Null))
     }
-    __mbt_defer_fn_5()
-    __mbt_defer_res_6
-  }; sfbase::Source::{ ..__mbt_su_b_1, now: __mbt_su_f_2, topic_read: __mbt_su_f_3, call: __mbt_su_f_4 } }
+    cleanup()
+    result
+  } }
 }
 
 ///|
@@ -203,7 +203,7 @@ fn tape_open_one(p : codec::Json) -> Unit {
 /// `trace`: words whose place in each frame, Android's and here, is said too (one line a frame: TRACE …). `base`: the
 /// made-up core under the tape's answers (@sffixture.fixture("")).
 pub fn tape_differences(json : String, base~ : sfbase::Source, trace? : Array[String]) -> Array[String] {
-  let trace = match trace { Some(__mbt_v) => __mbt_v, None => [] }
+  let trace = match trace { Some(v) => v, None => [] }
 
   new_run()
   let tape = tape_read(json)

@@ -38,7 +38,7 @@ fn utf8_bytes(s : String) -> Int {
 /// How long `j`'s JSON is (bytes, its strings unescaped), each path under `path` at most `weights_deep` fields deep
 /// added to `by` with what is under it; `path` itself too unless `own` says not (a list's item: its list has it).
 fn weigh(j : codec::Json, path : String, deep : Int, by : collections::OrderedMap[String, Int], own? : Bool) -> Int {
-  let own = match own { Some(__mbt_v) => __mbt_v, None => true }
+  let own = match own { Some(v) => v, None => true }
 
   let n = match j {
     codec::Json::Null => 4
@@ -60,7 +60,7 @@ fn weigh(j : codec::Json, path : String, deep : Int, by : collections::OrderedMa
       // (a map by something else than fields' names: its keys one)
       let fields = m.length() <= 48 && collections::ordered_map_keys_iter(m).all(field_name)
       let mut i = 0
-      { let __mbt_mit_59 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_59.next)() { Some((k, x)) => {
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
         let under = if !fields {
           path + "{}"
         } else if path == "" {
@@ -84,7 +84,7 @@ fn weigh(j : codec::Json, path : String, deep : Int, by : collections::OrderedMa
 /// What `j` weighs (the bytes of its JSON), and its `most` heaviest paths with what each weighs, the heaviest first (of
 /// as heavy, by name): a path's weight has what is under it, so a list and what makes it heavy both show.
 pub fn weights(j : codec::Json, most? : Int) -> (Int, Array[(String, Int)]) {
-  let most = match most { Some(__mbt_v) => __mbt_v, None => 12 }
+  let most = match most { Some(v) => v, None => 12 }
 
   let by : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   let n = weigh(j, "", 0, by)

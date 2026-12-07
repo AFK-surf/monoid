@@ -563,7 +563,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.match(sourceReads[0], /CASE WHEN r\.rows IS NULL THEN p\.profiled END/);
       assert.equal(writes(pion.ran).length, 0, "the prepared data serves both pages without replacing their source");
       assert.deepEqual(sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]), kept);
-      assert.equal(first.value.items[0].where, "Studio");
+      assert.equal(first.value.items[0].where, "Studio 可用", "where it is usable, as `profiles.ts` says it");
       await pion.call(sql, "budget.snapshot", { chats: [{ id: "marked", session: "marked", title: "Marked", mine: true, unread: true, agents: [] }] });
       const marks = async id => (await pion.call(sql, "core.wire", { msg: { id, subscribe: { topic: "workspaceMarks" } } })).value.workspaces[workspace];
       assert.equal((await marks(4)).items[0].stationName, "Studio");
@@ -572,7 +572,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       const renamed = frames.find(f => f.id === 1);
       assert.ok(renamed, "the original profile subscription receives the rename");
       const renamedValue = renamed.value ?? await pion.call(sql, "collections.applyKeyed", { value: first.value, ops: renamed.delta });
-      assert.equal(renamedValue.items[0].where, "Renamed Studio");
+      assert.equal(renamedValue.items[0].where, "Renamed Studio 可用");
       assert.equal((await marks(5)).items[0].stationName, "Renamed Studio");
       assert.ok(pion.ran.every(q => !/tone IS NOT NULL OR .*asks = 1/.test(q)), "renaming a station reads no marked rows");
       assert.ok(writes(pion.ran).every(q => !/\bprofile_row\b/.test(q)), "renaming a station changes only the merge");
@@ -715,11 +715,12 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         assert.equal(window(before).minutes, undefined);
         assert.equal(window(before).resetsAt, undefined);
         const stored = sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]);
-        assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts-v2`]);
+        assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts-v3`]);
         const raw = JSON.parse(stored[0][1])[0].row.quota.windows[0];
         assert.deepEqual([raw.kind, raw.minutes, raw.resetsAt], ["rolling", 300, 300_000]);
         pion.ran = [];
-        const frame = (await pion.call(sql, "budget.advance", { ms: 60_000 })).find(frame => frame.id === id);
+        // (a second past the next minute, as the TypeScript core's clock ticks: store.ts `#tick`)
+        const frame = (await pion.call(sql, "budget.advance", { ms: 61_000 })).find(frame => frame.id === id);
         assert.ok(frame, "the next minute publishes the changed refill words");
         const value = frame.value ?? await pion.call(sql, "collections.applyKeyed", { value: before, ops: frame.delta });
         assert.notEqual(window(value).refills, window(before).refills);
@@ -733,7 +734,9 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         assert.equal(writes(pion.ran).length, 0);
         assert.deepEqual(sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]), stored);
         await pion.call(sql, "budget.link", { station, state: "offline" });
-        const offline = (await pion.call(sql, "core.refreshTopic", { topic: "profiles" }))[0];
+        // (told as the link goes down, as `views.ts` reads `link`; else as asked again)
+        const offline = (await pion.call(sql, "budget.advance", { ms: 0 })).find(frame => frame.id === id) ??
+          (await pion.call(sql, "core.refreshTopic", { topic: "profiles" }))[0];
         const offlineValue = offline.value ?? await pion.call(sql, "collections.applyKeyed", { value, ops: offline.delta });
         assert.equal(offlineValue.items[0].usable, false);
         assert.deepEqual(sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]), stored);
@@ -787,7 +790,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
             assert.equal("minutes" in window, false);
           }
           const [[key, rows]] = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
-          assert.equal(key, `pion/1/${language}/accounts-v2`);
+          assert.equal(key, `pion/1/${language}/accounts-v3`);
           manufacturing.update(JSON.stringify([key, mode, rows]) + "\n");
           const kept = JSON.parse(rows)[0].row.quota.windows;
           assert.deepEqual(kept.map(w => [w.kind, w.minutes ?? null]), windows.map(w => [w.kind, w.minutes]));
@@ -806,7 +809,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.deepEqual(answers.get(`${language}/kind`), answers.get(`${language}/minutes`), language);
       assert.notDeepEqual(answers.get(`${language}/kind`), answers.get(`${language}/neither`), language);
     }
-    assert.equal(manufacturing.digest("hex"), "707262f239268542e38ee8832a543e899bc66211779e201281af8cf000ef6c34",
+    assert.equal(manufacturing.digest("hex"), "31771983b6e7a4a47317130d8e33c78a39ca253a728b0986b3c27de25d0b1904",
       "when prepared profile rows change, bump their making version and update this digest");
   });
 
@@ -900,7 +903,8 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.equal(typeof recent.time.updatedAt.ago, "string");
       assert.equal(typeof running.elapsed, "string");
       assert.equal(typeof older.time.mtime.ago, "string");
-      assert.deepEqual(await advance(39_000), []);
+      // (a second past the minute, as the TypeScript core's clock ticks: store.ts `#tick`)
+      assert.deepEqual(await advance(40_000), []);
       const minute = await advance(1_000);
       assert.deepEqual(minute.map(f => f.id).sort(), [21, 22]);
       assert.notEqual((await changed(minute.find(f => f.id === 21), recent)).time.updatedAt.ago, recent.time.updatedAt.ago);
@@ -937,8 +941,10 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         reads.push(query);
         return sql.all(query, params);
       } };
+      let ticks = 0;
       const tick = async value => {
-        const frames = await pion.call(observed, "budget.advance", { ms: 60_000 });
+        // (a second past the minute, as the TypeScript core's clock ticks: store.ts `#tick`)
+        const frames = await pion.call(observed, "budget.advance", { ms: ticks++ === 0 ? 61_000 : 60_000 });
         assert.deepEqual(reads, [], "changing the clock never rereads the stored search results");
         const frame = frames.find(frame => frame.id === 10);
         assert.ok(frame?.delta, "the clock sends an incremental search update");
@@ -1004,7 +1010,8 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         reads.push(query);
         return sql.all(query, params);
       } };
-      for (let i = 0; i < 3; i++) await take(await pion.call(observed, "budget.advance", { ms: 60_000 }));
+      // (a second past each minute, as the TypeScript core's clock ticks: store.ts `#tick`)
+      for (let i = 0; i < 3; i++) await take(await pion.call(observed, "budget.advance", { ms: i === 0 ? 61_000 : 60_000 }));
       assert.deepEqual(reads, [], "minutes do not reread SQLite");
       assert.notEqual(messageTime(current.get(10)).ago, firstMessage.ago, "the held message ages");
       assert.notEqual(groupTime(current.get(11)).ago, firstGroup.ago, "the held group item ages");

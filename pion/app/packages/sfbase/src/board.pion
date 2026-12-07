@@ -217,7 +217,7 @@ fn board_kept(src : Source, name : String, ws : String) -> Option[codec::Json] {
 ///|
 /// A prefs' map's entry for workspace `ws` alone, as `prefs.set` takes it.
 fn board_of_ws(ws : String, v : codec::Json) -> codec::Json {
-  codec::Json::Object(({ let __mbt_pairs_206_16 : Array[(String, codec::Json)] = [(ws, v)]; collections::ordered_map_from_array(__mbt_pairs_206_16) }))
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [(ws, v)]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -312,7 +312,7 @@ pub fn set_board_show_empty(src : Source, ws : String, on : Bool) -> Unit {
 ///|
 /// What the core says of workspace `ws`'s drafts (its `boardDrafts` topic's `drafts`), as it is now.
 fn board_drafts_told(src : Source, ws : String) -> Option[codec::Json] {
-  settings::field(src.topic("boardDrafts", ({ let __mbt_pairs_301_34 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_301_34) })).get().value, "drafts")
+  settings::field(src.topic("boardDrafts", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "drafts")
 }
 
 ///|
@@ -446,8 +446,8 @@ pub fn board_file_key(ws : String, id : String) -> String {
 ///|
 /// A line written down in 待派发 of workspace `ws`, to run on `station`: its key, None where nothing was written.
 pub fn board_draft_add(src : Source, ws : String, title : String, station : String, station_name : String, id? : String, files? : Array[BoardFile]) -> Option[String] {
-  let id = match id { Some(__mbt_v) => __mbt_v, None => "" }
-  let files = match files { Some(__mbt_v) => __mbt_v, None => [] }
+  let id = match id { Some(v) => v, None => "" }
+  let files = match files { Some(v) => v, None => [] }
 
   let words = utf16::trim(title, chars=" \n\r\t")
   guard (words != "" || !files.is_empty()) && station != "" else { return Option::None }
@@ -475,7 +475,7 @@ pub fn board_draft_set(src : Source, ws : String, id : String, title : String, s
 ///|
 /// Draft `id` of workspace `ws` let go of (deleted, or its chat made).
 pub fn board_draft_remove(src : Source, ws : String, id : String, discard_files? : Bool) -> Unit {
-  let discard_files = match discard_files { Some(__mbt_v) => __mbt_v, None => true }
+  let discard_files = match discard_files { Some(v) => v, None => true }
 
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
   guard collections::arr_iter(was).any(fn(d) { d.id == id }) else { return }
@@ -823,7 +823,7 @@ pub fn set_board_chat_w(src : Source, w : Option[Double], save~ : Bool) -> Unit 
       if save {
         (src.call)(
           "prefs.set",
-          codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(({ let __mbt_pairs_838_38 : Array[(String, codec::Json)] = [(board_chat_key, codec::Json::String(n.to_int().to_string()))]; collections::ordered_map_from_array(__mbt_pairs_838_38) })))])),
+          codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [(board_chat_key, codec::Json::String(n.to_int().to_string()))]; collections::ordered_map_from_array(pairs) })))])),
           answer_unread,
         )
       }
@@ -831,7 +831,7 @@ pub fn set_board_chat_w(src : Source, w : Option[Double], save~ : Bool) -> Unit 
     Option::None => {
       board_chat_w_here.set(Some(0.0))
       if save {
-        (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(({ let __mbt_pairs_846_60 : Array[(String, codec::Json)] = [(board_chat_key, codec::Json::Null)]; collections::ordered_map_from_array(__mbt_pairs_846_60) })))])), answer_unread)
+        (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [(board_chat_key, codec::Json::Null)]; collections::ordered_map_from_array(pairs) })))])), answer_unread)
       }
     }
   }
@@ -843,7 +843,7 @@ pub fn set_board_chat_w(src : Source, w : Option[Double], save~ : Bool) -> Unit 
 fn board_whole_of(s : String) -> Option[Int] {
   guard utf16::len(s) > 0 && utf16::len(s) <= 4 else { return Option::None }
   let mut n = 0
-  { let __mbt_s_870 = s; let __mbt_sn_870 = __mbt_s_870.length(); let mut __mbt_sp_870 = 0; while __mbt_sp_870 < __mbt_sn_870 { let (__mbt_ch_870, __mbt_spn_870) = utf16::cursor_step(__mbt_s_870, __mbt_sp_870); __mbt_sp_870 = __mbt_spn_870; let c = __mbt_ch_870;
+  { let str = s; let count = str.length(); let mut at = 0; while at < count { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     guard c >= '0' && c <= '9' else { return Option::None }
     n = n * 10 + (c.to_int() - '0'.to_int())
   } }

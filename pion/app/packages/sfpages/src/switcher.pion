@@ -155,7 +155,7 @@ pub fn finder_cleared() -> Unit {
 ///|
 /// The search opened with `words` typed and `kind` alone ("" every kind): a made-up run's start.
 pub fn finder_start(words : String, kind? : String) -> Unit {
-  let kind = match kind { Some(__mbt_v) => __mbt_v, None => "" }
+  let kind = match kind { Some(v) => v, None => "" }
 
   finder_cleared()
   finder.query = words
@@ -572,10 +572,10 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
 /// only while it shows (View::scrolls_window), what it shows told it by that key (View::keyed_by). Its list the listbox
 /// of `combo` (finder_combobox_node), its lines to choose its options.
 pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], offered : () -> Array[Offered], stacked : () -> Bool, idle_chats? : Bool, most? : () -> Option[Double], at? : sf::ListAt, foot_in? : Double) -> Unit {
-  let idle_chats = match idle_chats { Some(__mbt_v) => __mbt_v, None => false }
-  let most = match most { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let at = match at { Some(__mbt_v) => __mbt_v, None => .Side }
-  let foot_in = match foot_in { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let idle_chats = match idle_chats { Some(v2) => v2, None => false }
+  let most = match most { Some(v2) => v2, None => fn() { Option::None } }
+  let at = match at { Some(v2) => v2, None => .Side }
+  let foot_in = match foot_in { Some(v2) => v2, None => 0.0 }
 
   let theme = fn() { sf::theme().chat_list }
   // (the words as the field has them, as they are typed: the first line chosen again as they change)
@@ -589,7 +589,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       return
     }
     finder.asked.set(a)
-    let params = match codec::parse_json(a) { Ok(__mbt_ok_218) => __mbt_ok_218, Err(_) => codec::Json::Null }
+    let params = match codec::parse_json(a) { Ok(v3) => v3, Err(_) => codec::Json::Null }
     (src.call)("commands.find", params, fn(res) {
       match res {
         Ok(v) if finder.asked.untracked() == a => {
@@ -613,7 +613,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     if all.is_empty() || finder.listed_for.get() != asked.get() {
       return out
     }
-    { let __mbt_cit_607 = (finder.listed).iter(); while true { match (__mbt_cit_607.next)() { Some(l) => {
+    { let it = (finder.listed).iter(); while true { match (it.next)() { Some(l) => {
       for o in all {
         if o.id == l.id {
           out.push((l, o))
@@ -777,10 +777,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   })
   v.box(fn(l) {
     // (as high as its lines come to at the system's size of words, `most` at most; else the room it is given)
-    l
-    .grow(.By(fn() { if most() is Option::None { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.mbt:818:5-819:63@stillfail")
-    .min_height(.Is(Some(0.0)), loc="src/sfpages/switcher.mbt:818:5-820:31@stillfail")
-    .height(.By(fn() {
+    let calc_h = fn() -> Option[Double] {
       match most() {
         Some(m) => {
           let f = theme().found
@@ -789,6 +786,45 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
           let est = collections::arr_fold(lines.get(), foot_in, fn(h, line) { h + finder_line_h(line, f, grown, narrow) })
           Some(sf::dmin(m, est))
         }
+        Option::None => Option::None
+      }
+    }
+    let init_h = signals::untracked(calc_h).unwrap_or(0.0)
+    let height_way = motion::NodeWay::new(init_h)
+    let height_ready = signals::ref_new(signals::untracked(most) is Some(_))
+    let last_layout = signals::ref_new((signals::untracked(most), signals::untracked(stacked), signals::untracked(fn() { l.words_scale() })))
+    l.reacts(at_start=false, fn() { (most(), stacked(), l.words_scale(), calc_h()) }, fn(quad) {
+      let (m_opt, narrow, scale, h_opt) = quad
+      match h_opt {
+        Some(h) => {
+          let was_ready = height_ready.v
+          let next_layout = (m_opt, narrow, scale)
+          let layout_changed = last_layout.v != next_layout
+          height_ready.v = true
+          last_layout.v = next_layout
+          if !was_ready || layout_changed {
+            height_way.put(h, loc="src/sfpages/switcher.pion:list_h_put@stillfail")
+          } else {
+            let cur = height_way.value_at(l.cause_at())
+            if (h - cur).abs() > 0.5 {
+              height_way.go(l, h, motion::moved(points=(h - cur).abs()), loc="src/sfpages/switcher.pion:list_h_go@stillfail")
+            } else {
+              height_way.put(h, loc="src/sfpages/switcher.pion:list_h_put_snap@stillfail")
+            }
+          }
+        }
+        Option::None => {
+          height_ready.v = false
+          last_layout.v = (Option::None, narrow, scale)
+        }
+      }
+    })
+    l
+    .grow(.By(fn() { if most() is Option::None { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.mbt:818:5-819:63@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfpages/switcher.mbt:818:5-820:31@stillfail")
+    .height(.By(fn() {
+      match most() {
+        Some(_) => Some(height_way.shown(l))
         Option::None => Option::None
       }
     }), loc="src/sfpages/switcher.mbt:818:5-832:8@stillfail")
@@ -1123,7 +1159,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
             // (what it says of the chat follows the words typed: found in its words, or its name alone)
             let found = fn() {
               match now() {
-                FindLine::Chat(__mbt_sp_1) if (match __mbt_sp_1.found { Some(_) => true, _ => false }) => true
+                FindLine::Chat(pos) if (match pos.found { Some(_) => true, _ => false }) => true
                 _ => false
               }
             }
@@ -1131,7 +1167,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
               fw.grow(view::Live::Is(1.0), loc="src/sfpages/switcher.mbt:1207:15-1207:31@stillfail").shrink(view::Live::Is(1.0), loc="src/sfpages/switcher.mbt:1207:15-1207:47@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/switcher.mbt:1207:15-1207:72@stillfail") |> ignore
               sf::found_words_node(fw, fn() {
                 match now() {
-                  FindLine::Chat(__mbt_sp_2) if (match __mbt_sp_2.found { Some(w) => true, _ => false }) => match __mbt_sp_2.found { Some(w) => w, _ => panic("unreachable") }
+                  FindLine::Chat(pos) if (match pos.found { Some(w) => true, _ => false }) => match pos.found { Some(w) => w, _ => panic("unreachable") }
                   _ => ""
                 }
               }, fn() {

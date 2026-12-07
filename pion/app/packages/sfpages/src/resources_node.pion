@@ -117,7 +117,7 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
     }, loc="src/sfpages/resources_node.mbt:98:5-110:7@stillfail")
     |> ignore
     bar.box(fn(slot) {
-      sf::segmented_node(slot, fn() { [sf::t("web-main.resources.grouped"), sf::t("web-main.resources.flat")] }, fn() { if shown().flat { 1 } else { 0 } }, fn(i) { rs_shown.put(address, { let __mbt_su_b_1 : RsShown = rs_shown_of(address); RsShown::{ kind: __mbt_su_b_1.kind, flat: i == 1, by: __mbt_su_b_1.by, open: __mbt_su_b_1.open, opened: __mbt_su_b_1.opened } }) }, loc="src/sfpages/resources_node.mbt:113:7-118:8@stillfail")
+      sf::segmented_node(slot, fn() { [sf::t("web-main.resources.grouped"), sf::t("web-main.resources.flat")] }, fn() { if shown().flat { 1 } else { 0 } }, fn(i) { rs_shown.put(address, RsShown::{ ..rs_shown_of(address), flat: i == 1 }) }, loc="src/sfpages/resources_node.mbt:113:7-118:8@stillfail")
     }, loc="src/sfpages/resources_node.mbt:112:5-119:7@stillfail")
     |> ignore
   }, loc="src/sfpages/resources_node.mbt:94:3-121:5@stillfail")
@@ -511,9 +511,9 @@ fn rs_row_key(r : RsRow) -> String {
 fn rs_row_of_key(key : String) -> Option[RsRow] {
   let parts : Array[String] = (collections::arr_map(key.split("\u{0}"), fn(p) { p }))
   match parts {
-    __mbt_ap_2 if __mbt_ap_2.length() == 2 && (match (__mbt_ap_2[0], __mbt_ap_2[1]) { ("processes/g", k) => true, _ => false }) => match (__mbt_ap_2[0], __mbt_ap_2[1]) { ("processes/g", k) => Some(.RsGroup(k)), _ => panic("unreachable") }
-    __mbt_ap_3 if __mbt_ap_3.length() == 3 && (match (__mbt_ap_3[0], __mbt_ap_3[1], __mbt_ap_3[2]) { ("processes/u", g, k) => true, _ => false }) => match (__mbt_ap_3[0], __mbt_ap_3[1], __mbt_ap_3[2]) { ("processes/u", g, k) => Some(.RsUnder(g, k)), _ => panic("unreachable") }
-    __mbt_ap_4 if __mbt_ap_4.length() == 3 && (match (__mbt_ap_4[0], __mbt_ap_4[1], __mbt_ap_4[2]) { ("processes/f", g, k) => true, _ => false }) => match (__mbt_ap_4[0], __mbt_ap_4[1], __mbt_ap_4[2]) { ("processes/f", g, k) => Some(.RsFlat(g, k)), _ => panic("unreachable") }
+    xs if xs.length() == 2 && (match (xs[0], xs[1]) { ("processes/g", k) => true, _ => false }) => match (xs[0], xs[1]) { ("processes/g", k) => Some(.RsGroup(k)), _ => panic("unreachable") }
+    arr if arr.length() == 3 && (match (arr[0], arr[1], arr[2]) { ("processes/u", g, k) => true, _ => false }) => match (arr[0], arr[1], arr[2]) { ("processes/u", g, k) => Some(.RsUnder(g, k)), _ => panic("unreachable") }
+    items if items.length() == 3 && (match (items[0], items[1], items[2]) { ("processes/f", g, k) => true, _ => false }) => match (items[0], items[1], items[2]) { ("processes/f", g, k) => Some(.RsFlat(g, k)), _ => panic("unreachable") }
     _ => Option::None
   }
 }

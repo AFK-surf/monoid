@@ -1,8 +1,8 @@
 ///|
 test "看板 where nothing is said: after 对话, else after the first of the chats' lists, else first" {
-  { let __mbt_aa_1 = board_rail_default(["attention", "chats", "files"]); let __mbt_aa_2 = 2; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at board_rail_wbtest.mbt:3") } }
+  if !(board_rail_default(["attention", "chats", "files"]) == 2) { panic("assert_eq failed at board_rail_wbtest.mbt:3") }
   // (我参与的 in 对话's place: under it, not over 待处理)
-  { let __mbt_aa_3 = board_rail_default(["attention", "mine", "profiles"]); let __mbt_aa_4 = 2; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at board_rail_wbtest.mbt:5") } }
-  { let __mbt_aa_5 = board_rail_default(["attention", "watching", "chats"]); let __mbt_aa_6 = 3; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at board_rail_wbtest.mbt:6") } }
-  { let __mbt_aa_7 = board_rail_default(["attention", "files"]); let __mbt_aa_8 = 0; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at board_rail_wbtest.mbt:7") } }
+  if !(board_rail_default(["attention", "mine", "profiles"]) == 2) { panic("assert_eq failed at board_rail_wbtest.mbt:5") }
+  if !(board_rail_default(["attention", "watching", "chats"]) == 3) { panic("assert_eq failed at board_rail_wbtest.mbt:6") }
+  if !(board_rail_default(["attention", "files"]) == 0) { panic("assert_eq failed at board_rail_wbtest.mbt:7") }
 }

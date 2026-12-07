@@ -300,7 +300,7 @@ fn viz_good() -> ui::TextStyle {
 
 ///|
 fn viz_parse_num(s : String, fallback : Double) -> Double {
-  match (match codec::parse_json(s.trim()) { Ok(__mbt_ok_20) => Some(__mbt_ok_20), Err(_) => None }) {
+  match (match codec::parse_json(s.trim()) { Ok(v) => Some(v), Err(_) => None }) {
     Some(codec::Json::Number(n, _)) => n
     _ => fallback
   }
@@ -421,7 +421,7 @@ pub fn viz_mbui_parse(name : String, raw : String) -> Option[VizMbuiWidget] {
   if !is_mbui_viz(name) && !trimmed.starts_with("{") {
     return Option::None
   }
-  let parsed : codec::Json = match codec::parse_json(raw) { Ok(__mbt_ok_21) => __mbt_ok_21, Err(_) => return Option::None }
+  let parsed : codec::Json = match codec::parse_json(raw) { Ok(x) => x, Err(_) => return Option::None }
   match parsed {
     codec::Json::Object(obj) => {
       let is_widget = is_mbui_viz(name) ||
@@ -444,7 +444,7 @@ pub fn viz_mbui_parse(name : String, raw : String) -> Option[VizMbuiWidget] {
       let init_state : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       match collections::ordered_map_get_mapkey(obj, "state") {
         Some(codec::Json::Object(st)) =>
-        { { let __mbt_mit_466 = collections::ordered_map_iter_lazy(st); while true { match (__mbt_mit_466.next)() { Some((k, v)) => {
+        { { let it = collections::ordered_map_iter_lazy(st); while true { match (it.next)() { Some((k, v)) => {
           init_state.set(k, v)
         }, None => break } } } }
         _ => ()
@@ -486,7 +486,7 @@ fn viz_extract_state_map(raw : codec::Json) -> collections::OrderedMap[String, c
     codec::Json::Object(obj) => {
       match collections::ordered_map_get_mapkey(obj, "modelContent") {
         Some(codec::Json::Object(mc)) =>
-        { { let __mbt_mit_508 = collections::ordered_map_iter_lazy(mc); while true { match (__mbt_mit_508.next)() { Some((k, v)) => {
+        { { let it = collections::ordered_map_iter_lazy(mc); while true { match (it.next)() { Some((k, v)) => {
           if k != "__error" {
             out.set(k, v)
           }
@@ -495,14 +495,14 @@ fn viz_extract_state_map(raw : codec::Json) -> collections::OrderedMap[String, c
       }
       match collections::ordered_map_get_mapkey(obj, "privateContent") {
         Some(codec::Json::Object(pc)) =>
-        { { let __mbt_mit_517 = collections::ordered_map_iter_lazy(pc); while true { match (__mbt_mit_517.next)() { Some((k, v)) => {
+        { { let it = collections::ordered_map_iter_lazy(pc); while true { match (it.next)() { Some((k, v)) => {
           if k != "__error" {
             out.set(k, v)
           }
         }, None => break } } } }
         _ => ()
       }
-      { let __mbt_mit_524 = collections::ordered_map_iter_lazy(obj); while true { match (__mbt_mit_524.next)() { Some((k, v)) => {
+      { let it = collections::ordered_map_iter_lazy(obj); while true { match (it.next)() { Some((k, v)) => {
         if k != "modelContent" && k != "privateContent" && k != "__error" {
           out.set(k, v)
         }
@@ -515,7 +515,7 @@ fn viz_extract_state_map(raw : codec::Json) -> collections::OrderedMap[String, c
 
 ///|
 fn viz_sync_state_to_wasm(store : VizMbuiStore, inst : VizWasmInstance) -> Unit {
-  { let __mbt_mit_537 = collections::ordered_map_iter_lazy(store.signals); while true { match (__mbt_mit_537.next)() { Some((k, sig)) => {
+  { let it = collections::ordered_map_iter_lazy(store.signals); while true { match (it.next)() { Some((k, sig)) => {
     let v = sig.untracked()
     inst.host.state_map.set(k, v)
     let iv : Option[Int] = match v {
@@ -538,7 +538,7 @@ fn viz_sync_state_to_wasm(store : VizMbuiStore, inst : VizWasmInstance) -> Unit 
 
 ///|
 fn viz_apply_wasm_json_output(store : VizMbuiStore, hears : Option[VizHears], json_str : String) -> Unit {
-  let parsed : codec::Json = match codec::parse_json(json_str) { Ok(__mbt_ok_22) => __mbt_ok_22, Err(_) => return }
+  let parsed : codec::Json = match codec::parse_json(json_str) { Ok(x) => x, Err(_) => return }
   match parsed {
     codec::Json::Object(obj) => {
       match collections::ordered_map_get_mapkey(obj, "title") {
@@ -558,7 +558,7 @@ fn viz_apply_wasm_json_output(store : VizMbuiStore, hears : Option[VizHears], js
       }
       match collections::ordered_map_get_mapkey(obj, "state") {
         Some(codec::Json::Object(st)) =>
-        { { let __mbt_mit_580 = collections::ordered_map_iter_lazy(st); while true { match (__mbt_mit_580.next)() { Some((k, v)) => {
+        { { let it = collections::ordered_map_iter_lazy(st); while true { match (it.next)() { Some((k, v)) => {
           let sig = viz_state_sig(store, k, v)
           sig.set(v)
           match store.wasm {
@@ -596,7 +596,7 @@ fn viz_apply_wasm_json_output(store : VizMbuiStore, hears : Option[VizHears], js
           store.tree_ver.set(store.tree_ver.untracked() + 1)
         }
       } else if !collections::ordered_map_contains_mapkey(obj, "state") && !collections::ordered_map_contains_mapkey(obj, "follow_up") {
-        { let __mbt_mit_618 = collections::ordered_map_iter_lazy(obj); while true { match (__mbt_mit_618.next)() { Some((k, v)) => {
+        { let it = collections::ordered_map_iter_lazy(obj); while true { match (it.next)() { Some((k, v)) => {
           let sig = viz_state_sig(store, k, v)
           sig.set(v)
         }, None => break } } }
@@ -619,10 +619,10 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
       Ok(st_ret) =>
       match viz_wasm_extract_string(inst, st_ret) {
         Ok(Some(st_str)) => {
-          let parsed : codec::Json = match codec::parse_json(st_str) { Ok(__mbt_ok_23) => __mbt_ok_23, Err(_) => codec::Json::Null }
+          let parsed : codec::Json = match codec::parse_json(st_str) { Ok(x) => x, Err(_) => codec::Json::Null }
           match parsed {
             codec::Json::Object(m) =>
-            { { let __mbt_mit_644 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_644.next)() { Some((k, v)) => {
+            { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
               let sig = viz_state_sig(store, k, v)
               sig.set(v)
               inst.host.state_map.set(k, v)
@@ -638,7 +638,7 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
   match inst.host.out_state {
     Some(codec::Json::Object(m)) => {
       inst.host.out_state = Option::None
-      { let __mbt_mit_660 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_660.next)() { Some((k, v)) => {
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
         let sig = viz_state_sig(store, k, v)
         sig.set(v)
       }, None => break } } }
@@ -648,14 +648,14 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
   }
   if inst.host.state_dirty {
     inst.host.state_dirty = false
-    { let __mbt_mit_670 = collections::ordered_map_iter_lazy(inst.host.state_map); while true { match (__mbt_mit_670.next)() { Some((k, v)) => {
+    { let it = collections::ordered_map_iter_lazy(inst.host.state_map); while true { match (it.next)() { Some((k, v)) => {
       let sig = viz_state_sig(store, k, v)
       if sig.untracked() != v {
         sig.set(v)
       }
     }, None => break } } }
   }
-  { let __mbt_mit_677 = collections::ordered_map_iter_lazy(store.signals); while true { match (__mbt_mit_677.next)() { Some((k, sig)) => {
+  { let it = collections::ordered_map_iter_lazy(store.signals); while true { match (it.next)() { Some((k, sig)) => {
     if viz_wasm_has_export(inst, "get_" + k) {
       match viz_wasm_call(inst, "get_" + k, [], gas_limit=store.gas_limit) {
         Ok(vals) if vals.length() > 0 => {
@@ -763,7 +763,7 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : codec::Js
       if s.synced_raw != external_state {
         s.synced_raw = external_state
         let ext = viz_extract_state_map(external_state)
-        { let __mbt_mit_785 = collections::ordered_map_iter_lazy(ext); while true { match (__mbt_mit_785.next)() { Some((k, v)) => {
+        { let it = collections::ordered_map_iter_lazy(ext); while true { match (it.next)() { Some((k, v)) => {
           match collections::ordered_map_get_mapkey(s.signals, k) {
             Some(sig) => sig.set(v)
             Option::None => s.signals.set(k, signals::signal(v))
@@ -787,12 +787,12 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : codec::Js
   }
   let merged_state : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   let signals : collections::OrderedMap[String, signals::Signal[codec::Json]] = collections::ordered_map_new()
-  { let __mbt_mit_809 = collections::ordered_map_iter_lazy(widget.init_state); while true { match (__mbt_mit_809.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(widget.init_state); while true { match (it.next)() { Some((k, v)) => {
     merged_state.set(k, v)
     signals.set(k, signals::signal(v))
   }, None => break } } }
   let ext = viz_extract_state_map(external_state)
-  { let __mbt_mit_814 = collections::ordered_map_iter_lazy(ext); while true { match (__mbt_mit_814.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(ext); while true { match (it.next)() { Some((k, v)) => {
     merged_state.set(k, v)
     signals.set(k, signals::signal(v))
   }, None => break } } }
@@ -878,7 +878,7 @@ fn viz_state_get(store : VizMbuiStore, key : String) -> codec::Json {
 ///|
 fn viz_state_snapshot(store : VizMbuiStore) -> codec::Json {
   let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let __mbt_mit_900 = collections::ordered_map_iter_lazy(store.signals); while true { match (__mbt_mit_900.next)() { Some((k, sig)) => {
+  { let it = collections::ordered_map_iter_lazy(store.signals); while true { match (it.next)() { Some((k, sig)) => {
     if k != "__error" {
       obj.set(k, sig.untracked())
     }
@@ -1060,7 +1060,7 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
   match collections::ordered_map_get_mapkey(obj, "set") {
     Some(codec::Json::Object(pairs)) => {
       mutated = true
-      { let __mbt_mit_1082 = collections::ordered_map_iter_lazy(pairs); while true { match (__mbt_mit_1082.next)() { Some((k, v)) => {
+      { let it = collections::ordered_map_iter_lazy(pairs); while true { match (it.next)() { Some((k, v)) => {
         let sig = viz_state_sig(store, k, v)
         sig.set(v)
       }, None => break } } }
@@ -1070,7 +1070,7 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
   match collections::ordered_map_get_mapkey(obj, "inc") {
     Some(codec::Json::Object(pairs)) => {
       mutated = true
-      { let __mbt_mit_1092 = collections::ordered_map_iter_lazy(pairs); while true { match (__mbt_mit_1092.next)() { Some((k, delta_json)) => {
+      { let it = collections::ordered_map_iter_lazy(pairs); while true { match (it.next)() { Some((k, delta_json)) => {
         let delta = match delta_json {
           codec::Json::Number(n, _) => n
           _ => 1.0
@@ -1488,9 +1488,9 @@ fn viz_last_text_index(children : Array[codec::Json]) -> Int {
 /// What a widget says to be read is picked with the pointer as its message's words are (@sf.read_words_node); what is
 /// pressed (a button, a tab, a switch's row, a details' head) and a flow's arrows are not.
 fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, node : codec::Json, path : String, depth : Int, in_row? : Bool, in_row_grow? : Bool, in_card? : Bool) -> Unit {
-  let in_row = match in_row { Some(__mbt_v) => __mbt_v, None => false }
-  let in_row_grow = match in_row_grow { Some(__mbt_v) => __mbt_v, None => false }
-  let in_card = match in_card { Some(__mbt_v) => __mbt_v, None => false }
+  let in_row = match in_row { Some(x) => x, None => false }
+  let in_row_grow = match in_row_grow { Some(x) => x, None => false }
+  let in_card = match in_card { Some(x) => x, None => false }
 
   if depth > 24 {
     return
@@ -1518,7 +1518,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           Option::None => collections::ordered_map_get_mapkey(obj, "if")
         }
         let stripped : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-        { let __mbt_mit_1540 = collections::ordered_map_iter_lazy(obj); while true { match (__mbt_mit_1540.next)() { Some((k, v)) => {
+        { let iter = collections::ordered_map_iter_lazy(obj); while true { match (iter.next)() { Some((k, v)) => {
           if k != "when" && k != "if" {
             stripped.set(k, v)
           }

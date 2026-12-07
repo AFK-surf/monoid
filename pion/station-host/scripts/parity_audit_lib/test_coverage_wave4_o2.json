@@ -405,13 +405,28 @@
         {
           "file": "pion/station-main/packages/station_ops/src/ops_parity_test.pion",
           "test": "parity(ops-files-rename): write_private and write_health retry transient EPERM and clean temp file on persistent failure"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/ops_files_rename_parity_test.pion",
+          "test": "parity(ops-files-rename): patch_upkeep_state_with retries transient EACCES/EPERM and cleans temp file on persistent failure"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/ops_files_rename_parity_test.pion",
+          "test": "parity(ops-files-rename): update_config_with leaves zero temp files when real-filesystem rename fails"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/ops_files_rename_parity_test.pion",
+          "test": "parity(ops-files-rename): patch_upkeep_state_with fails closed on 0200 EACCES without overwriting and rename fails fast on ENOENT"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/ops-files-rename.test.ts:143-187,281-297 (patchUpkeepState retry, moveFile EXDEV fallback, and ConfigFile.update rename-failure temp cleanup on real filesystem)"
+      "bugs_fixed": [
+        "host_upkeep/src/maintenance.pion: patch_upkeep_state_with initializes {} only on FsErr::NotFound (failing closed on EACCES/EIO without overwriting data), upkeep_disk_fs preserves NotFound/PermissionDenied/Other errno on read_bytes and rename, and exposed write_private_retrying.",
+        "host_main/src/lifecycle.pion: routed startup and heartbeat health.json writes through host_upkeep::write_private_retrying (with rename_retrying backoff) and logged warnings on write error without crashing service_loop (matching station/src/main.ts:355)."
       ],
-      "notes": "rename_retrying, write_private, and write_health transient EPERM/EBUSY lock retry backoff and temp cleanup verified on station_ops."
+      "missing_assertions": [
+        "ops-files-rename.test.ts:1-120: Live-host injected EBUSY probe verifying periodic health.json rename retries and keeps serving end-to-end"
+      ],
+      "notes": "upkeep-state.json fail-closed 0200 EACCES preservation, ENOENT fast-fail, rename_retrying backoff/cleanup, and lifecycle health.json retry+warn wiring verified; live-host EBUSY injection probe remains partial."
     },
     {
       "ts_file": "station/test/ops-health.test.ts",
@@ -457,13 +472,27 @@
         {
           "file": "pion/station-host/host_sessions/src/connects_releases_test.pion",
           "test": "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/orphan_runners_parity_test.pion",
+          "test": "parity(orphan-runners): take_up_left_from adopts live session runner, skips gone/archived/moved, and preserves terminals"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/orphan_runners_parity_test.pion",
+          "test": "parity(orphan-runners): live orphan child without socket is retained fail-closed and reaped after exit"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+          "test": "start_forewarn_patrol periodically emits relay conflict warnings and sweeps dead orphan runners"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/orphan-runners.test.ts:19-83 (Hub takeUp/endOrphan grace-period reaping for runners found later and skipping runtimes without ownedRunners)"
+      "bugs_fixed": [
+        "host_upkeep/src/actor.pion + host_main/src/main.pion: enabled periodic patrol_runner_sweep inside start_forewarn_patrol so orphan runners are swept periodically in production as well as at startup."
       ],
-      "notes": "Runner single-shot adoption, orphan detection, and left-runner cleanup/fail-closed guards verified in station_drivers_test.pion and connects_releases_test.pion."
+      "missing_assertions": [
+        "orphan-runners.test.ts:50-83: Periodic sweep terminating timed-out live orphan agent runners (hub.ts:1538); patrol_runner_sweep currently reaps dead runner metadata while startup take_up_left_from handles live runners"
+      ],
+      "notes": "Startup take_up_left_from live/dead/archived/moved/terminal handling, live child fail-closed retention/reap, and periodic dead-runner patrol sweep verified; timed-out live orphan termination in periodic sweep remains partial."
     },
     {
       "ts_file": "station/test/outflow-index-reader.test.ts",

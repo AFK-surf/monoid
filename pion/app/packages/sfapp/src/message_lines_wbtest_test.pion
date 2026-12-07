@@ -28,7 +28,7 @@ fn changed_chat(calls : Array[Made], change : (collections::OrderedMap[String, c
     })
     let o = m.copy()
     o.set("messages", codec::Json::Array(all))
-    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
+    sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)) }
   })
 }
 
@@ -52,21 +52,21 @@ test "a failing notice pressed opens to what failed said of it, as it said it, w
     }
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2 = t.find(failed_detail) is Option::None; if !(__mbt_aa_2) { panic("assertion failed at message_lines_wbtest.mbt:46: expected true") } }
+  if !(t.find(failed_detail) is Option::None) { panic("assertion failed at message_lines_wbtest.mbt:46: expected true") }
   t.tap_text(failed_notice)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_3 = t.find(failed_detail) is Some(_); let __mbt_aa_4 : String = "\{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_3) { panic("assertion failed at message_lines_wbtest.mbt:49: " + __mbt_aa_4) } }
+  if !(t.find(failed_detail) is Some(_)) { panic("assertion failed at message_lines_wbtest.mbt:49: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   t.tap_text("复制")
   t.draw()
-  { let __mbt_aa_5 = t.clipboard(); let __mbt_aa_6 = failed_detail; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at message_lines_wbtest.mbt:52") } }
-  { let __mbt_aa_7 = t.find("已复制") is Some(_); if !(__mbt_aa_7) { panic("assertion failed at message_lines_wbtest.mbt:53: expected true") } }
+  if !(t.clipboard() == failed_detail) { panic("assert_eq failed at message_lines_wbtest.mbt:52") }
+  if !(t.find("已复制") is Some(_)) { panic("assertion failed at message_lines_wbtest.mbt:53: expected true") }
   t.run_for(sf::copied_ms)
-  { let __mbt_aa_8 = t.find("已复制") is Option::None; if !(__mbt_aa_8) { panic("assertion failed at message_lines_wbtest.mbt:55: expected true") } }
-  { let __mbt_aa_9 = t.find("复制") is Some(_); if !(__mbt_aa_9) { panic("assertion failed at message_lines_wbtest.mbt:56: expected true") } }
+  if !(t.find("已复制") is Option::None) { panic("assertion failed at message_lines_wbtest.mbt:55: expected true") }
+  if !(t.find("复制") is Some(_)) { panic("assertion failed at message_lines_wbtest.mbt:56: expected true") }
   // pressed again, closed
   t.tap_text(failed_notice)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10 = t.find(failed_detail) is Option::None; if !(__mbt_aa_10) { panic("assertion failed at message_lines_wbtest.mbt:60: expected true") } }
+  if !(t.find(failed_detail) is Option::None) { panic("assertion failed at message_lines_wbtest.mbt:60: expected true") }
 }
 
 ///|
@@ -89,13 +89,13 @@ test "the viewer's message waiting for a runtime its station lacks says so under
   t.run_for(ui::move_most_ms)
   let (_, my) = collections::opt_unwrap(t.find("还有深色模式也看一下"))
   let (_, by) = collections::opt_unwrap(t.find("Willow 上没有 codex"))
-  { let __mbt_aa_11 = by > my; let __mbt_aa_12 : String = "\{dmath::format_double_shortest(by)} \{dmath::format_double_shortest(my)}"; if !(__mbt_aa_11) { panic("assertion failed at message_lines_wbtest.mbt:83: " + __mbt_aa_12) } }
+  if !(by > my) { panic("assertion failed at message_lines_wbtest.mbt:83: \{dmath::format_double_shortest(by)} \{dmath::format_double_shortest(my)}") }
   t.tap_text("安装")
   t.draw()
   let made = named(calls, "software.update")
-  { let __mbt_aa_13 = made.length(); let __mbt_aa_14 = 1; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at message_lines_wbtest.mbt:87") } }
-  { let __mbt_aa_15 = settings::text(Some(made[0].params), "station"); let __mbt_aa_16 = "ws1/st1"; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at message_lines_wbtest.mbt:88") } }
-  { let __mbt_aa_17 = settings::text(Some(made[0].params), "id"); let __mbt_aa_18 = "codex"; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at message_lines_wbtest.mbt:89") } }
+  if !(made.length() == 1) { panic("assert_eq failed at message_lines_wbtest.mbt:87") }
+  if !(settings::text(Some(made[0].params), "station") == "ws1/st1") { panic("assert_eq failed at message_lines_wbtest.mbt:88") }
+  if !(settings::text(Some(made[0].params), "id") == "codex") { panic("assert_eq failed at message_lines_wbtest.mbt:89") }
 }
 
 ///|
@@ -103,10 +103,10 @@ test "a runtime installing says how far under the message, and pressed then inst
   let calls : Array[Made] = []
   let t = blocked_chat(calls, Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String("installing")), ("title", codec::Json::String("正在安装 codex")), ("percent", codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None))]))))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_19 = t.find("正在安装 codex 40%") is Some(_); let __mbt_aa_20 : String = "\{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_19) { panic("assertion failed at message_lines_wbtest.mbt:97: " + __mbt_aa_20) } }
+  if !(t.find("正在安装 codex 40%") is Some(_)) { panic("assertion failed at message_lines_wbtest.mbt:97: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   t.tap_text("正在安装 codex 40%")
   t.draw()
-  { let __mbt_aa_21 = named(calls, "software.update").length(); let __mbt_aa_22 = 0; if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at message_lines_wbtest.mbt:100") } }
+  if !(named(calls, "software.update").length() == 0) { panic("assert_eq failed at message_lines_wbtest.mbt:100") }
 }
 
 ///|
@@ -118,8 +118,8 @@ test "the viewer's message its agent has not taken yet says 等待 agent 接收 
   match t.find("等待 agent 接收") {
     Some((_, wy)) => {
 
-      { let __mbt_aa_24 = wy > my; if !(__mbt_aa_24) { panic("assertion failed at message_lines_wbtest.mbt:110: expected true") } }
+      if !(wy > my) { panic("assertion failed at message_lines_wbtest.mbt:110: expected true") }
     }
-    _ => { { let __mbt_aa_23 = "\{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at message_lines_wbtest.mbt:109: " + __mbt_aa_23) } }
+    _ => { { panic("abort: fail at message_lines_wbtest.mbt:109: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") } }
   }
 }

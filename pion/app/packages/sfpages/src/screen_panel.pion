@@ -78,7 +78,7 @@ fn screen_net(s : ScreenSess) -> Option[codec::Json] {
   if s.phase() != "live" {
     return Option::None
   }
-  match s.src.topic("stationNet", ({ let __mbt_pairs_81_35 : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_81_35) })).get().value {
+  match s.src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get().value {
     v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) =>
     match settings::field(v, "p2p") {
       // (a P2P link standing by beside the Hub measures nothing: no line on the view's bar)
@@ -98,7 +98,7 @@ fn loss_pct_of_words(w : String) -> Option[Double] {
   let mut scale = 1.0
   let mut in_frac = false
   let mut any = false
-  { let __mbt_s_82 = w; let __mbt_sn_82 = __mbt_s_82.length(); let mut __mbt_sp_82 = 0; while __mbt_sp_82 < __mbt_sn_82 { let (__mbt_ch_82, __mbt_spn_82) = utf16::cursor_step(__mbt_s_82, __mbt_sp_82); __mbt_sp_82 = __mbt_spn_82; let ch = __mbt_ch_82;
+  { let s = w; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if ch >= '0' && ch <= '9' {
       let d = (ch.to_int() - '0'.to_int()).to_double()
       if in_frac {
@@ -382,7 +382,7 @@ fn signal_bars_node(parent : view::View, level : () -> String) -> Unit {
 /// The view's figures beside what opened them (`from`): from 控制中心's 连接 (`stepped`), a step further in from it, its
 /// panel's; else this page's panel of its own (screen_panel_toggle).
 fn net_panel_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, stepped? : Bool) -> Unit {
-  let stepped = match stepped { Some(__mbt_v) => __mbt_v, None => false }
+  let stepped = match stepped { Some(x) => x, None => false }
 
   let open = fn() { sf::panel_nodes("", fn(v, _) { net_node(v, s, u) }, from=from, side=screen_panel_side(), w=net_panel_w, focus=false) }
   if stepped {
@@ -542,7 +542,7 @@ fn diagnosis(s : ScreenSess, u : ScreenUi, net : Option[codec::Json], os : Strin
 /// 按键 (the combos, then F1–F12 and the keys the keys row has not) beside what opened it (`from`), or with keyboard and
 /// mouse (`combos_only`: its keyboard has the rest) 组合键 alone; this page's panel of its own (screen_panel_toggle).
 fn keys_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, combos_only? : Bool) -> Unit {
-  let combos_only = match combos_only { Some(__mbt_v) => __mbt_v, None => false }
+  let combos_only = match combos_only { Some(x) => x, None => false }
 
   let title = sf::t(if combos_only { "web-pages.screen.combos" } else { "web-pages.screen.keysPanel" })
   screen_panel_toggle(u, "keys", fn() {

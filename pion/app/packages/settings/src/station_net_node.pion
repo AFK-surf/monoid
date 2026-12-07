@@ -44,7 +44,7 @@ pub fn level_figure_style(level : String, base : ui::TextStyle) -> ui::TextStyle
 /// said), in its level's ink where it is off (level_figure_style's). The words' node.
 
 pub fn level_figure_node(parent : view::View, f : () -> Option[codec::Json], style? : () -> ui::TextStyle, loc~ : String = "") -> view::View {
-  let style = match style { Some(__mbt_v) => __mbt_v, None => fn() { net_card_figure } }
+  let style = match style { Some(v) => v, None => fn() { net_card_figure } }
 
   sf::words_node(loc=loc, parent, fn() { net_text(f(), "text") }, fn() { level_figure_style(net_text(f(), "level"), style()) })
 }
@@ -64,15 +64,15 @@ pub fn level_figure_node(parent : view::View, f : () -> Option[codec::Json], sty
 /// the round trip's words' stead once it says one; none where it says nothing.
 
 pub fn station_net_line_node(parent : view::View, net : () -> Option[codec::Json], look? : NetLook, egress? : () -> String, loc~ : String = "") -> Unit {
-  let look = match look { Some(__mbt_v) => __mbt_v, None => NetLook::Card }
-  let egress = match egress { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let look = match look { Some(v) => v, None => NetLook::Card }
+  let egress = match egress { Some(v) => v, None => fn() { "" } }
 
   if look is .Page {
     return net_page_line(parent, net, egress, loc=loc)
   }
   let n = fn() {
-    { let __mbt_scrut_1 = (net()); match __mbt_scrut_1 {
-      Option::Some(_) => { let x = __mbt_scrut_1; x }
+    { let subject = (net()); match subject {
+      Option::Some(_) => { let x = subject; x }
       Option::None => Some(station_net_sample)
     } }
   }
@@ -340,9 +340,9 @@ fn net_rate_style(v : view::View, look : NetLook) -> ui::Style {
 /// where the line has not the room for them (net_cut_by's).
 
 fn net_peek_words(p : view::View, words : () -> String, ink : () -> Int64, weight? : Int, cut? : () -> Bool, tabular? : Bool, loc~ : String = "") -> Unit {
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 400 }
-  let cut = match cut { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => false }
+  let weight = match weight { Some(v) => v, None => 400 }
+  let cut = match cut { Some(v) => v, None => fn() { false } }
+  let tabular = match tabular { Some(v) => v, None => false }
 
   p.box(made_for=loc, fn(w) {
     net_cut_by(w, cut)
@@ -400,7 +400,7 @@ fn net_path_long(path : String) -> Bool {
 /// the name starts; `body` under it all, on the card, 10 apart.
 
 pub fn summary_mark_card_node(parent : view::View, mark : (view::View) -> Unit, name : () -> String, said : () -> String, press : () -> Unit, end? : (view::View) -> Unit, body? : (view::View) -> Unit, tag? : () -> String, loc~ : String = "") -> Unit {
-  let tag = match tag { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let tag = match tag { Some(v) => v, None => fn() { "" } }
 
   // (a page's card, laid out by the page's arrangement, pressed whole: what it holds in one column of its own)
   sf::page_card_node(loc=loc, parent, fn(card) {

@@ -26,9 +26,9 @@ import "view"
 /// led here, as it flashes); each link's card while a mouse rests on it where `cards` says
 /// them (drawn in its layer: a chat's link_peeks, message_link_card). The words' node.
 fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), cards? : (sf::TipLayer, (sf::LinkOf) -> Option[sf::LinkCard]), src? : sfbase::Source) -> view::View {
-  let found = match found { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let found_at = match found_at { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { ("", 0L) } }
+  let found = match found { Some(x) => x, None => fn() { [] } }
+  let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
+  let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
 
   let service_inline = match src {
     Some(s) => fn(to : sf::LinkTo) { sfbase::service_inline_of(s, to) }
@@ -78,7 +78,7 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
       let look = if ps == 1.0 && ls == 1.0 {
         base
       } else {
-        { let __mbt_su_b_1 : view::WordsLook = base; view::WordsLook::{ size: base.size * ps, weight: __mbt_su_b_1.weight, line: base.line * ps * ls, wrap: __mbt_su_b_1.wrap, tracking: __mbt_su_b_1.tracking, balance: __mbt_su_b_1.balance, max_lines: __mbt_su_b_1.max_lines, tabular: __mbt_su_b_1.tabular, diagonal_fractions: __mbt_su_b_1.diagonal_fractions } }
+        view::WordsLook::{ ..base, size: base.size * ps, line: base.line * ps * ls }
       }
       (look, view::RunsLook::{ ..view::runs_plain, link: t.p.blue, words: true }, ui::style_ink(t.t.words))
     }, fn(s) { w.words_look(.Is(s.0), loc="src/sfpages/message_words_node.mbt:83:15-83:36@stillfail").runs_look(.Is(s.1), loc="src/sfpages/message_words_node.mbt:83:15-83:55@stillfail").ink(.Is(s.2), loc="src/sfpages/message_words_node.mbt:83:15-83:68@stillfail") |> ignore })
@@ -161,19 +161,19 @@ fn mine_most_of(pane : Double) -> Double {
 /// Sent from here a moment ago (`flies_from`: where its words stood in the composer's field), it flies from there with
 /// the rest of what was sent (`fly`: SentFly's, its words' part "words").
 fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, found : () -> Array[String], found_at : () -> Option[Int], lit? : () -> (String, Int64), cards? : (sf::TipLayer, (sf::LinkOf) -> Option[sf::LinkCard]), tail? : () -> Bool, embed_quote? : () -> Option[sfbase::Quote], embed_file? : () -> Option[sfbase::Attachment], embed_upload? : () -> Option[(String, Int, Int)], out? : () -> Option[sfbase::Outgoing], files_place? : MessageFilesAt, file_by? : () -> Option[(String, String, String)], file_at? : () -> String, quote_shared_id? : String, flies_of? : (String) -> Option[(Double, Double, Double, Double)], lead_view? : signals::Signal[Option[view::View]], flies_from? : Option[(Double, Double)], words_room? : Option[(Double, Double, Double, Double)], fly? : SentFly) -> Unit {
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { ("", 0L) } }
-  let tail = match tail { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let embed_quote = match embed_quote { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let embed_file = match embed_file { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let embed_upload = match embed_upload { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let out = match out { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let file_by = match file_by { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let file_at = match file_at { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let quote_shared_id = match quote_shared_id { Some(__mbt_v) => __mbt_v, None => "" }
-  let flies_of = match flies_of { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let flies_from = match flies_from { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let words_room = match words_room { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let fly = match fly { Some(__mbt_v) => __mbt_v, None => sent_fly_alone }
+  let lit = match lit { Some(v2) => v2, None => fn() { ("", 0L) } }
+  let tail = match tail { Some(v2) => v2, None => fn() { true } }
+  let embed_quote = match embed_quote { Some(v2) => v2, None => fn() { Option::None } }
+  let embed_file = match embed_file { Some(v2) => v2, None => fn() { Option::None } }
+  let embed_upload = match embed_upload { Some(v2) => v2, None => fn() { Option::None } }
+  let out = match out { Some(v2) => v2, None => fn() { Option::None } }
+  let file_by = match file_by { Some(v2) => v2, None => fn() { Option::None } }
+  let file_at = match file_at { Some(v2) => v2, None => fn() { "" } }
+  let quote_shared_id = match quote_shared_id { Some(v2) => v2, None => "" }
+  let flies_of = match flies_of { Some(v2) => v2, None => fn(_) { Option::None } }
+  let flies_from = match flies_from { Some(v2) => v2, None => Option::None }
+  let words_room = match words_room { Some(v2) => v2, None => Option::None }
+  let fly = match fly { Some(v2) => v2, None => sent_fly_alone }
 
   let has_embedded = fn() { embed_quote() is Some(_) || embed_file() is Some(_) || embed_upload() is Some(_) }
   let embedded_at_start = signals::untracked(has_embedded)
@@ -430,14 +430,14 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
 // mbt-attr: #warnings("-unused_value")
 
 fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), share? : Option[MessageShare], out? : () -> Option[sfbase::Outgoing], since? : () -> Double, flying? : () -> Bool, lands? : (Double) -> Unit) -> MessageRowNode {
-  let found = match found { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let found_at = match found_at { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { ("", 0L) } }
-  let share = match share { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let out = match out { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let since = match since { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let flying = match flying { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let lands = match lands { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let found = match found { Some(x) => x, None => fn() { [] } }
+  let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
+  let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
+  let share = match share { Some(x) => x, None => Option::None }
+  let out = match out { Some(x) => x, None => fn() { Option::None } }
+  let since = match since { Some(x) => x, None => fn() { 0.0 } }
+  let flying = match flying { Some(x) => x, None => fn() { false } }
+  let lands = match lands { Some(x) => x, None => fn(_) { } }
 
   let said = fn() { out() is Option::None }
   // (sent from here a moment ago: its bubble flies from where its words stood in the composer's field (mine_bubble_node),
@@ -789,10 +789,10 @@ fn mine_under(m : sfbase::Message) -> MineUnder {
 // mbt-attr: #warnings("-unused_value")
 
 fn person_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), share? : Option[MessageShare], stick_top? : () -> Double) -> MessageRowNode {
-  let found = match found { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let found_at = match found_at { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { ("", 0L) } }
-  let share = match share { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let found = match found { Some(x) => x, None => fn() { [] } }
+  let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
+  let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
+  let share = match share { Some(x) => x, None => Option::None }
 
   let menu_on : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
   let row = message_row_frame_node(v, key, side, top, fn(r) {
@@ -848,7 +848,7 @@ fn message_share_of(src : sfbase::Source, here : MessageNodeHere, m : () -> sfba
 /// Where a message's files are (MessageFilesAt) in the chat `here` is: its station, its session, its view as it
 /// changes; whether the message was said while the chat shows (`said`); what it offers of itself as it is now (`share`).
 fn message_files_at(here : MessageNodeHere, said : () -> Bool, share? : () -> Option[MessageShare]) -> MessageFilesAt {
-  let share = match share { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let share = match share { Some(v) => v, None => fn() { Option::None } }
 
   MessageFilesAt::{ station: fn() { here.station }, session: fn() { here.session }, view: here.view, said: said, picture: here.picture, share: share }
 }
@@ -913,11 +913,11 @@ fn sent_lead(words : Bool, parts : Array[String], quotes : Array[Bool]) -> Strin
 /// (View::flies_in), with the rest of the send: on its flight, as long as its place is far (sent_far), led by its lead,
 /// its rise `up_late` late (sent_up_late); `bare_from` as View::flies_in's.
 fn SentFly::flies_in(self : SentFly, v : view::View, part : String, from : ((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)], up_late? : Double, bare_from? : Bool, in_list? : Bool, cut_from? : ((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)], container? : Bool, particle? : Bool) -> Unit {
-  let up_late = match up_late { Some(__mbt_v) => __mbt_v, None => sent_up_late }
-  let bare_from = match bare_from { Some(__mbt_v) => __mbt_v, None => false }
-  let in_list = match in_list { Some(__mbt_v) => __mbt_v, None => false }
-  let container = match container { Some(__mbt_v) => __mbt_v, None => false }
-  let particle = match particle { Some(__mbt_v) => __mbt_v, None => false }
+  let up_late = match up_late { Some(x) => x, None => sent_up_late }
+  let bare_from = match bare_from { Some(x) => x, None => false }
+  let in_list = match in_list { Some(x) => x, None => false }
+  let container = match container { Some(x) => x, None => false }
+  let particle = match particle { Some(x) => x, None => false }
 
   let lead = part == self.lead
   let from_fn = if lead {
@@ -943,7 +943,7 @@ fn SentFly::flies_in(self : SentFly, v : view::View, part : String, from : ((Dou
 /// box (mbui's View::shared, `container`: a quote's card from the composer's), with the rest of the send: on its flight,
 /// as long as its place is far (sent_far), led by its lead, its rise sent_up_late late.
 fn SentFly::shares(self : SentFly, v : view::View, part : String, id : String, particle? : Bool) -> Unit {
-  let particle = match particle { Some(__mbt_v) => __mbt_v, None => false }
+  let particle = match particle { Some(x) => x, None => false }
 
   let lead = part == self.lead
   v.shared(.Is(id), self.flight, container=true, up_late=sent_up_late, far_of=sent_far, lead=lead, particle=particle, loc="src/sfpages/message_words_node.mbt:1123:3-1123:105@stillfail") |> ignore

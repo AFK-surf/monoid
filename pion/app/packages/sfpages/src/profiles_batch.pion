@@ -38,7 +38,7 @@ pub fn ProfilesBatch::picked(self : ProfilesBatch, key : String) -> Bool {
 /// Whether a row can be ticked on the batch management page: any online, single-host, non-borrowed own account
 /// (including `unshareable`, `unsupported`, and `machine` logins, which can still be refreshed or deleted).
 pub fn can_select_row(r : codec::Json, stations? : Array[codec::Json]) -> Bool {
-  let stations = match stations { Some(__mbt_v) => __mbt_v, None => [] }
+  let stations = match stations { Some(v) => v, None => [] }
 
   let rv = Some(r)
   let why = settings::text(rv, "batchShareWhy")
@@ -74,7 +74,7 @@ pub fn can_share_row(r : codec::Json) -> Bool {
 /// Whether a row can be moved to another station (`profile.move`): selectable, station supports sharing/move
 /// (not `unsupported`), and not a machine login (`machine != true`).
 pub fn can_move_row(r : codec::Json, stations? : Array[codec::Json]) -> Bool {
-  let stations = match stations { Some(__mbt_v) => __mbt_v, None => [] }
+  let stations = match stations { Some(v) => v, None => [] }
 
   let rv = Some(r)
   can_select_row(r, stations=stations) && settings::text(rv, "batchShareWhy") != "unsupported" && !settings::flag(rv, "machine")
@@ -83,7 +83,7 @@ pub fn can_move_row(r : codec::Json, stations? : Array[codec::Json]) -> Bool {
 ///|
 /// Of the list's rows (`rows`, ProfileRows or rows made by `profiles_batch_row`), those picked that are selectable.
 pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[codec::Json], stations? : Array[codec::Json]) -> Array[codec::Json] {
-  let stations = match stations { Some(__mbt_v) => __mbt_v, None => [] }
+  let stations = match stations { Some(v) => v, None => [] }
 
   collections::arr_filter(rows, fn(r) { can_select_row(r, stations=stations) && self.picked(settings::text(Some(r), "key")) })
 }
@@ -93,9 +93,9 @@ pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[codec::Json], stat
 /// into the same row shape as `ProfileRow`. `group` and `group_title` come from the station's `profileGroups` when
 /// available so workspace filtering and section headings stay accurate.
 pub fn profiles_batch_row(address : String, p : codec::Json, o : Option[codec::Json], s : Option[codec::Json], stations? : Array[codec::Json], group? : String, group_title? : String) -> codec::Json {
-  let stations = match stations { Some(__mbt_v) => __mbt_v, None => [] }
-  let group = match group { Some(__mbt_v) => __mbt_v, None => "" }
-  let group_title = match group_title { Some(__mbt_v) => __mbt_v, None => "" }
+  let stations = match stations { Some(v) => v, None => [] }
+  let group = match group { Some(v) => v, None => "" }
+  let group_title = match group_title { Some(v) => v, None => "" }
 
   let pv = Some(p)
   let share = settings::field(pv, "share")
@@ -158,7 +158,7 @@ fn profiles_batch_name(e : Option[codec::Json]) -> String {
 /// wide/medium viewports (`已选 N 项` + `清空`, then equal-peer `共享` / `迁移` / `刷新` / `删除` / `⋯`) and flips to
 /// a balanced two-row layout on narrow viewports via attribute bindings (`row(By(wide))`), never rebuilding the tree.
 pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let picked = fn() { batch.rows(rows(), stations=stations()) }
   let shareable = fn() { collections::arr_filter(picked(), can_share_row) }
@@ -287,7 +287,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
 /// How tall the floating batch dock stands over a page's foot (including wrapped narrow/large-text layouts):
 /// reserved in `frame().foot` while selection is non-empty so the last table row always scrolls clear of the dock.
 pub fn profiles_batch_room(narrow? : Bool) -> Double {
-  let narrow = match narrow { Some(__mbt_v) => __mbt_v, None => false }
+  let narrow = match narrow { Some(v) => v, None => false }
 
   let bh = sf::button_height()
   let rows = if narrow { 4.0 } else { 1.0 }
@@ -297,7 +297,7 @@ pub fn profiles_batch_room(narrow? : Bool) -> Double {
 ///|
 /// Centered compact liquid-glass batch action dock capsule inside `parent`.
 fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let wide = fn() { sf::width_is_wide(width) }
   parent.row(.Is(true), loc="src/sfpages/profiles_batch.mbt:388:3-388:23@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/profiles_batch.mbt:388:3-388:46@stillfail") |> ignore
@@ -322,8 +322,8 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
 /// Centered compact floating liquid-glass batch action dock over the foot of `v` (all screen sizes), shown whenever
 /// at least one selectable row in `rows()` is selected without changing the table's height.
 pub fn profiles_batch_foot_node(v : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, foot? : () -> Double, width? : () -> Double, still_here? : () -> Bool) -> Unit {
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let foot = match foot { Some(x) => x, None => fn() { 0.0 } }
+  let still_here = match still_here { Some(x) => x, None => fn() { true } }
 
   let shown = fn() { batch.rows(rows(), stations=stations()).length() > 0 }
   v.show(shown, fn(w) {

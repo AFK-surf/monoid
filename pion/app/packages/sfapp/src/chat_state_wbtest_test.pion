@@ -19,8 +19,8 @@ import "ui"
 fn state_under_last(t : ui::Tester, words : String, width : Double) -> Unit {
   let (_, last_y, _, last_h) = collections::opt_unwrap(t.rect_of(state_last_said))
   let (x, y, w, _) = collections::opt_unwrap(t.rect_of(words))
-  { let __mbt_aa_1 = y >= last_y + last_h; let __mbt_aa_2 : String = "under the last message"; if !(__mbt_aa_1) { panic("assertion failed at chat_state_wbtest.mbt:12: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = x >= 0.0 && x + w <= width; let __mbt_aa_4 : String = "whole on the page"; if !(__mbt_aa_3) { panic("assertion failed at chat_state_wbtest.mbt:13: " + __mbt_aa_4) } }
+  if !(y >= last_y + last_h) { panic("assertion failed at chat_state_wbtest.mbt:12: under the last message") }
+  if !(x >= 0.0 && x + w <= width) { panic("assertion failed at chat_state_wbtest.mbt:13: whole on the page") }
 }
 
 ///|
@@ -48,7 +48,7 @@ test "where a chat stands gone from its end (a person wrote): what is over it st
     }
     match tp.value {
       Some(v) =>
-      { let __mbt_su_b_5 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(v, ("需要你处理：" + need, "need", need))), error: __mbt_su_b_5.error, version: tp.version + 1 } }
+      sfbase::Topic::{ ..tp, value: Some(sffixture::with_state(v, ("需要你处理：" + need, "need", need))), version: tp.version + 1 }
       Option::None => tp
     }
   })
@@ -56,7 +56,7 @@ test "where a chat stands gone from its end (a person wrote): what is over it st
   t.draw()
   let (_, need_y) = collections::opt_unwrap(t.find(need))
   let (_, last_y) = collections::opt_unwrap(t.find("做完了：列表、跳到最新的按钮"))
-  { let __mbt_aa_6 = need_y > last_y; if !(__mbt_aa_6) { panic("assertion failed at chat_state_wbtest.mbt:49: expected true") } }
+  if !(need_y > last_y) { panic("assertion failed at chat_state_wbtest.mbt:49: expected true") }
   // the core no longer says it: it fades as its room closes (mbui's view/list_motion.mbt), what is over it coming down with
   // it, a step of the way each frame, never at once
   said.set(false)
@@ -65,10 +65,10 @@ test "where a chat stands gone from its end (a person wrote): what is over it st
   for _ in 0..<8 {
     t.run_for(ui::move_most_ms / 8.0)
     let (_, y) = collections::opt_unwrap(t.find("做完了：列表、跳到最新的按钮"))
-    { let __mbt_aa_7 = y >= was - 0.5 && y - was < 60.0; let __mbt_aa_8 : String = "\{dmath::format_double_shortest(y)} \{dmath::format_double_shortest(was)}"; if !(__mbt_aa_7) { panic("assertion failed at chat_state_wbtest.mbt:58: " + __mbt_aa_8) } }
+    if !(y >= was - 0.5 && y - was < 60.0) { panic("assertion failed at chat_state_wbtest.mbt:58: \{dmath::format_double_shortest(y)} \{dmath::format_double_shortest(was)}") }
     was = y
   }
-  { let __mbt_aa_9 = was > last_y + 1.0; let __mbt_aa_10 : String = "\{dmath::format_double_shortest(was)} \{dmath::format_double_shortest(last_y)}"; if !(__mbt_aa_9) { panic("assertion failed at chat_state_wbtest.mbt:61: " + __mbt_aa_10) } }
+  if !(was > last_y + 1.0) { panic("assertion failed at chat_state_wbtest.mbt:61: \{dmath::format_double_shortest(was)} \{dmath::format_double_shortest(last_y)}") }
 }
 
 ///|
@@ -80,11 +80,11 @@ test "what a chat's agent needs is said under its last message" {
       return tp
     }
     match tp.value {
-      Some(v) => { let __mbt_su_b_11 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(v, ("需要你处理：" + need, "need", need))), error: __mbt_su_b_11.error, version: __mbt_su_b_11.version } }
+      Some(v) => sfbase::Topic::{ ..tp, value: Some(sffixture::with_state(v, ("需要你处理：" + need, "need", need))) }
       Option::None => tp
     }
   })
-  { let __mbt_aa_12 = t.find(need) is Some(_); if !(__mbt_aa_12) { panic("assertion failed at chat_state_wbtest.mbt:77: expected true") } }
+  if !(t.find(need) is Some(_)) { panic("assertion failed at chat_state_wbtest.mbt:77: expected true") }
   // its bell's middle the middle of the words' first line: the bell's column as high as their line, whatever line the
   // theme gives them (on 18 the bell stood a point under the words, 2026-10-27)
   let run = collections::arr_filter(t.text_runs(), fn(r) { need.starts_with(r.text) })[0]
@@ -95,10 +95,10 @@ test "what a chat's agent needs is said under its last message" {
   })
 
   // (its place and the icon in it: one square)
-  { let __mbt_aa_13 = bell.length() > 0 && collections::arr_all(bell, fn(b) { b.y == bell[0].y }); let __mbt_aa_14 : String = "\{repr_array(collections::arr_map(collections::arr_map(bell, fn(b) { (b.x, b.y, b.w, b.h) }), fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3)]) }))}"; if !(__mbt_aa_13) { panic("assertion failed at chat_state_wbtest.mbt:88: " + __mbt_aa_14) } }
+  if !(bell.length() > 0 && collections::arr_all(bell, fn(b) { b.y == bell[0].y })) { panic("assertion failed at chat_state_wbtest.mbt:88: \{repr_array(collections::arr_map(collections::arr_map(bell, fn(b) { (b.x, b.y, b.w, b.h) }), fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))}") }
   let line_mid = (run.top + run.bottom) / 2.0
   let bell_mid = bell[0].y + bell[0].h / 2.0
-  { let __mbt_aa_15 = (bell_mid - line_mid).abs() < 0.01; let __mbt_aa_16 : String = "bell \{dmath::format_double_shortest(bell_mid)}, line \{dmath::format_double_shortest(line_mid)}"; if !(__mbt_aa_15) { panic("assertion failed at chat_state_wbtest.mbt:91: " + __mbt_aa_16) } }
+  if !((bell_mid - line_mid).abs() < 0.01) { panic("assertion failed at chat_state_wbtest.mbt:91: bell \{dmath::format_double_shortest(bell_mid)}, line \{dmath::format_double_shortest(line_mid)}") }
 }
 
 ///|
@@ -135,7 +135,7 @@ test "a state ask added without changing its words moves the ask to the state an
         if !asking {
           obj.remove("stateAsk") |> ignore
         }
-        { let __mbt_su_b_17 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(codec::Json::Object(obj)), error: __mbt_su_b_17.error, version: topic.version + (if asking { 1 } else { 0 }) } }
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(obj)), version: topic.version + (if asking { 1 } else { 0 }) }
       }
       Option::None => topic
     }
@@ -144,27 +144,27 @@ test "a state ask added without changing its words moves the ask to the state an
   let (before_view, before, _) = sfbase::view_of_chat(collections::opt_unwrap(src.v), r)
   let old = collections::opt_unwrap(before_view)
   let old_ask = sfbase::ask_rows_of(old, before)[0]
-  { let __mbt_aa_18 = before[old_ask] is sfbase::Entry::Said(_); let __mbt_aa_19 : String = "the ask was at its message"; if !(__mbt_aa_18) { panic("assertion failed at chat_state_wbtest.mbt:137: " + __mbt_aa_19) } }
+  if !(before[old_ask] is sfbase::Entry::Said(_)) { panic("assertion failed at chat_state_wbtest.mbt:137: the ask was at its message") }
   let words = old.state
   active.set(true)
   t.draw()
   t.run_for(ui::move_most_ms)
   let (after_view, after, _) = sfbase::view_of_chat(collections::opt_unwrap(src.v), r)
   let current = collections::opt_unwrap(after_view)
-  { let __mbt_aa_20 = current.state; let __mbt_aa_21 = words; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at chat_state_wbtest.mbt:144") } }
+  if !(current.state == words) { panic("assert_eq failed at chat_state_wbtest.mbt:144") }
   let new_ask = sfbase::ask_rows_of(current, after)[0]
-  { let __mbt_aa_22 = after[new_ask] is .State(_, _, _); let __mbt_aa_23 : String = "the ask moved to the state"; if !(__mbt_aa_22) { panic("assertion failed at chat_state_wbtest.mbt:146: " + __mbt_aa_23) } }
-  { let __mbt_aa_24 = t.find(sffixture::need_state.2) is Some(_); if !(__mbt_aa_24) { panic("assertion failed at chat_state_wbtest.mbt:147: expected true") } }
+  if !(after[new_ask] is .State(_, _, _)) { panic("assertion failed at chat_state_wbtest.mbt:146: the ask moved to the state") }
+  if !(t.find(sffixture::need_state.2) is Some(_)) { panic("assertion failed at chat_state_wbtest.mbt:147: expected true") }
   let (x, y) = collections::opt_unwrap(t.find_last("忽略"))
   t.tap(x, y)
   let made = named(calls, "decision.dismiss")
-  { let __mbt_aa_25 = made.length(); let __mbt_aa_26 = 1; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at chat_state_wbtest.mbt:151") } }
-  { let __mbt_aa_27 = settings::number(Some(made[0].params), "seq"); let __mbt_aa_28 = 12.0; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at chat_state_wbtest.mbt:152") } }
+  if !(made.length() == 1) { panic("assert_eq failed at chat_state_wbtest.mbt:151") }
+  if !(settings::number(Some(made[0].params), "seq") == 12.0) { panic("assert_eq failed at chat_state_wbtest.mbt:152") }
   active.set(false)
   t.draw()
   let (again_view, again, _) = sfbase::view_of_chat(collections::opt_unwrap(src.v), r)
   let after_dismiss = collections::opt_unwrap(again_view)
-  { let __mbt_aa_29 = after_dismiss.state; let __mbt_aa_30 = words; if !(__mbt_aa_29 == __mbt_aa_30) { panic("assert_eq failed at chat_state_wbtest.mbt:157") } }
+  if !(after_dismiss.state == words) { panic("assert_eq failed at chat_state_wbtest.mbt:157") }
   let again_ask = sfbase::ask_rows_of(after_dismiss, again)[0]
-  { let __mbt_aa_31 = again[again_ask] is sfbase::Entry::Said(_); let __mbt_aa_32 : String = "the ask returned to its message"; if !(__mbt_aa_31) { panic("assertion failed at chat_state_wbtest.mbt:159: " + __mbt_aa_32) } }
+  if !(again[again_ask] is sfbase::Entry::Said(_)) { panic("assertion failed at chat_state_wbtest.mbt:159: the ask returned to its message") }
 }

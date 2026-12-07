@@ -141,16 +141,16 @@ test "a step giving way to the next glyph by glyph, made once as nodes: longer, 
       said_at.v = t.time() - glyphs_step_ms
       glyphs_new_due(steadies)
     })
-    { let __mbt_aa_1 = at; let __mbt_aa_2 = said_at.v + steady_candidate_ms; let __mbt_aa_3 : String = name; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:156" + ": " + __mbt_aa_3) } }
+    if !(at == (said_at.v + steady_candidate_ms)) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:156: " + name) }
     if scale != 1.0 {
       for k, s in seen {
         if k < seen.length() - 1 {
-          { let __mbt_aa_4 = glyphs_level(s); let __mbt_aa_5 : String = "\{name}: at \{k}: \{s}"; if !(__mbt_aa_4) { panic("assertion failed at message_working_glyphs_wbtest.mbt:160: " + __mbt_aa_5) } }
+          if !(glyphs_level(s)) { panic("assertion failed at message_working_glyphs_wbtest.mbt:160: \{name}: at \{k}: \{s}") }
         }
       }
     }
-    { let __mbt_aa_6 = seen[3].contains(" a0."); let __mbt_aa_7 : String = "\{name}: \{seen[3]}"; if !(__mbt_aa_6) { panic("assertion failed at message_working_glyphs_wbtest.mbt:164: " + __mbt_aa_7) } }
-    { let __mbt_aa_8 = t.audit(); let __mbt_aa_9 : String = name; if !(__mbt_aa_8 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:165" + ": " + __mbt_aa_9) } }
+    if !(seen[3].contains(" a0.")) { panic("assertion failed at message_working_glyphs_wbtest.mbt:164: \{name}: \{seen[3]}") }
+    if !(t.audit() == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:165: " + name) }
   }
 }
 
@@ -168,8 +168,8 @@ test "an agent's first words, made once as nodes, come in glyph by glyph from wh
     t.run_for(activity_glyph_in_ms / 8.0)
     seen.push(glyphs_drawn(t))
   }
-  { let __mbt_aa_10 = seen[4].contains(" a0."); let __mbt_aa_11 : String = seen[4]; if !(__mbt_aa_10) { panic("assertion failed at message_working_glyphs_wbtest.mbt:183: " + __mbt_aa_11) } }
-  { let __mbt_aa_12 = t.audit(); if !(__mbt_aa_12 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:184") } }
+  if !(seen[4].contains(" a0.")) { panic("assertion failed at message_working_glyphs_wbtest.mbt:183: " + seen[4]) }
+  if !(t.audit() == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:184") }
 }
 
 ///|
@@ -210,10 +210,10 @@ test "the same step's new words said as its change is under way: the nodes' chan
   t2.run_for(glyphs_step_ms)
   let seen = glyphs_from(t2, glyphs_new_due(steadies2), live2, 3, longer)
   for k in 4..=7 {
-    { let __mbt_aa_13 = seen[k]; let __mbt_aa_14 = plain[k]; let __mbt_aa_15 : String = "at \{k}"; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:225" + ": " + __mbt_aa_15) } }
+    if !(seen[k] == plain[k]) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:225: at \{k}") }
   }
-  { let __mbt_aa_16 = t2.find("改 chat_rows_node.mbt 和 decision.mbt 第 2 段") is Some(_); if !(__mbt_aa_16) { panic("assertion failed at message_working_glyphs_wbtest.mbt:227: expected true") } }
-  { let __mbt_aa_17 = t2.audit(); if !(__mbt_aa_17 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:228") } }
+  if !(t2.find("改 chat_rows_node.mbt 和 decision.mbt 第 2 段") is Some(_)) { panic("assertion failed at message_working_glyphs_wbtest.mbt:227: expected true") }
+  if !(t2.audit() == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:228") }
 }
 
 ///|
@@ -230,9 +230,9 @@ test "an important step said as a long change of width is under way: the nodes' 
   let at = glyphs_new_due(steadies)
   let _ = glyphs_from(t, at, live, 1, ask)
   let next = collections::opt_unwrap(collections::ordered_map_get_mapkey(steadies.rows, "act:s-c1")).shown.untracked()
-  { let __mbt_aa_18 = next.said.key; let __mbt_aa_19 = "ask"; if !(__mbt_aa_18 == __mbt_aa_19) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:245") } }
-  { let __mbt_aa_20 = next.at; let __mbt_aa_21 = at + sfbase::glyph_change_in_ms; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:246") } }
-  { let __mbt_aa_22 = t.audit(); if !(__mbt_aa_22 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:247") } }
+  if !(next.said.key == "ask") { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:245") }
+  if !(next.at == (at + sfbase::glyph_change_in_ms)) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:246") }
+  if !(t.audit() == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:247") }
 }
 
 ///|
@@ -244,8 +244,8 @@ test "with motion reduced, the nodes' line shows each step whole as it begins" {
   let t = glyphs_new(760.0, work_src(live, []), steadies, signals::signal(Option::None))
   t.set_reduce_motion(true)
   let (seen, _) = glyphs_walk(t, live, [long], 0.0, fn() { glyphs_new_due(steadies) })
-  { let __mbt_aa_23 = seen[0]; let __mbt_aa_24 = seen[11]; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:259") } }
-  { let __mbt_aa_25 = t.audit(); if !(__mbt_aa_25 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:260") } }
+  if !(seen[0] == seen[11]) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:259") }
+  if !(t.audit() == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:260") }
 }
 
 ///|
@@ -269,12 +269,12 @@ fn glyphs_near(was : Array[(Double, Double, Double)], now : Array[(Double, Doubl
   }
   for g in now {
     if g.2 >= glyphs_ms_most.1 && !collections::arr_iter(was).any(fn(w) { near(w, g) }) {
-      return Some("\{repr_tuple([dmath::format_double_shortest(g.0), dmath::format_double_shortest(g.1), dmath::format_double_shortest(g.2)])} from nowhere near it: \{repr_array(collections::arr_map(was, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2)]) }))}")
+      return Some("\{repr_tuple([dmath::format_double_shortest(g.0), dmath::format_double_shortest(g.1), dmath::format_double_shortest(g.2)])} from nowhere near it: \{repr_array(collections::arr_map(was, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2)]) }))}")
     }
   }
   for w in was {
     if w.2 >= glyphs_ms_most.1 && !collections::arr_iter(now).any(fn(g) { near(w, g) }) {
-      return Some("\{repr_tuple([dmath::format_double_shortest(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2)])} gone at once: \{repr_array(collections::arr_map(now, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2)]) }))}")
+      return Some("\{repr_tuple([dmath::format_double_shortest(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2)])} gone at once: \{repr_array(collections::arr_map(now, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2)]) }))}")
     }
   }
   Option::None
@@ -290,7 +290,7 @@ fn glyphs_near(was : Array[(Double, Double, Double)], now : Array[(Double, Doubl
 /// What `t` draws a ms before moment `m` and a ms after it, `cause` done between: where each glyph seen after was
 /// before, and each seen before is after, as glyphs_near has it. What is otherwise, none.
 fn glyphs_step_at(t : ui::Tester, m : Double, cause? : () -> Unit) -> Option[String] {
-  let cause = match cause { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let cause = match cause { Some(v) => v, None => fn() { } }
 
   t.run_for(m - glyphs_moment_ms - t.time())
   let was = glyphs_seen(t)
@@ -321,15 +321,15 @@ fn glyphs_steps() -> Result[Array[Option[String]], MbtFailure] { Ok({
   let taken = glyphs_step_at(t, next)
   let said = glyphs_step_at(t, next + glyphs_step_ms * 3.0, cause=fn() { live.set(Some(again)) })
   let shown = collections::opt_unwrap(collections::ordered_map_get_mapkey(steadies.rows, "act:s-c1")).shown.untracked()
-  { let __mbt_aa_26 = shown.said.key; let __mbt_aa_27 = "ask"; if !(__mbt_aa_26 == __mbt_aa_27) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:334")) } }
-  { let __mbt_aa_28 = shown.at; let __mbt_aa_29 = next; if !(__mbt_aa_28 == __mbt_aa_29) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:335")) } }
+  if !(shown.said.key == "ask") { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:334")) }
+  if !(shown.at == next) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:335")) }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_30 = t.find("等你确认：发布吗") is Some(_); if !(__mbt_aa_30) { return Err(Failure("assertion failed at message_working_glyphs_wbtest.mbt:337")) } }
-  { let __mbt_aa_31 = t.audit(); if !(__mbt_aa_31 == []) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:338")) } }
+  if !(t.find("等你确认：发布吗") is Some(_)) { return Err(Failure("assertion failed at message_working_glyphs_wbtest.mbt:337")) }
+  if !(t.audit() == []) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:338")) }
   [begins, taken, said]
 }) }
 
 ///|
 test "the nodes' line goes on without a step as a change begins, as another takes over one under way, as the same step's new words are said in one" {
-  { let __mbt_aa_32 = (match glyphs_steps() { Ok(__mbt_ok_131) => __mbt_ok_131, Err(__mbt_err_132) => panic((__mbt_err_132).to_string()) }); if !(__mbt_aa_32 == [Option::None, Option::None, Option::None]) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:344") } }
+  if !((match glyphs_steps() { Ok(v) => v, Err(e) => panic((e).to_string()) }) == [Option::None, Option::None, Option::None]) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:344") }
 }

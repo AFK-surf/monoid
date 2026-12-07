@@ -30,12 +30,12 @@ test "中屏: a chat's rows across the page panel lie inside what it cuts them t
           let (x, _, w, _) = row
           if (x - x0).abs() <= 4.0 && w >= (x1 - x0) / 2.0 {
             across += 1
-            { let __mbt_aa_2 = x >= x0 && x + w <= x1; let __mbt_aa_3 : String = "a row at \{dmath::format_double_shortest(x)} \{dmath::format_double_shortest(w)} wide, the panel cutting at \{dmath::format_double_shortest(x0)} to \{dmath::format_double_shortest(x1)}"; if !(__mbt_aa_2) { panic("assertion failed at pane_line_wbtest.mbt:28: " + __mbt_aa_3) } }
+            if !(x >= x0 && x + w <= x1) { panic("assertion failed at pane_line_wbtest.mbt:28: a row at \{dmath::format_double_shortest(x)} \{dmath::format_double_shortest(w)} wide, the panel cutting at \{dmath::format_double_shortest(x0)} to \{dmath::format_double_shortest(x1)}") }
           }
         }
       }
-      { let __mbt_aa_4 = across >= 3; let __mbt_aa_5 : String = "the chat's rows across the panel: \{across}"; if !(__mbt_aa_4) { panic("assertion failed at pane_line_wbtest.mbt:32: " + __mbt_aa_5) } }
+      if !(across >= 3) { panic("assertion failed at pane_line_wbtest.mbt:32: the chat's rows across the panel: \{across}") }
     }
-    _ => { { let __mbt_aa_1 = "no round clip of the page panel drawn"; panic("abort: fail at pane_line_wbtest.mbt:20: " + __mbt_aa_1) } }
+    _ => { { panic("abort: fail at pane_line_wbtest.mbt:20: no round clip of the page panel drawn") } }
   }
 }

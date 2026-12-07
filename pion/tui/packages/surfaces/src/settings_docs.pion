@@ -1,7 +1,7 @@
-import "base_codec"
+import "codec"
 import "crypto"
 
-fn add_changelog(lines : Array[String], changelog : base_codec::Json) -> Unit {
+fn add_changelog(lines : Array[String], changelog : codec::Json) -> Unit {
   let error = field(changelog, "error")
   if error != "" { lines.push(error) }
   for tab in array(get(changelog, "tabs")) {
@@ -11,7 +11,7 @@ fn add_changelog(lines : Array[String], changelog : base_codec::Json) -> Unit {
         let title = first(entry, ["versionName", "title"])
         if title != "" { lines.push(title) }
         for line in array(get(entry, "lines")) {
-          let message = if line is base_codec::Json::Str(_) { text(line) } else { field(line, "text") }
+          let message = if line is codec::Json::String(_) { text(line) } else { field(line, "text") }
           if message != "" { lines.push("  • " + message) }
         }
         let note = field(entry, "note")
@@ -29,7 +29,7 @@ fn Settings::rebuild_doc(self : Settings) -> Unit {
       let logical = if path == "" { "MEMORY.md" } else { path }
       let file = memory_file(self.data("memory"), logical)
       self.doc.path = logical
-      if file is base_codec::Json::Null {
+      if file is codec::Json::Null {
         self.edit_version = ""
         lines.push("Waiting for " + station + " to send this document.")
       } else {

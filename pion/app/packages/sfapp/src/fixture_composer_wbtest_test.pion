@@ -17,15 +17,15 @@ test "the fixture sends each quote's own file as the core does" {
   (src.call)("composer.take", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key))])), fn(r) { answer.v = Some(r) })
   let sent = match answer.v {
     Some(Ok(v)) => Some(v)
-    _ => { let __mbt_aa_1 = "the fixture did not take the draft"; panic("abort: fail at fixture_composer_wbtest.mbt:28: " + __mbt_aa_1) }
+    _ => { panic("abort: fail at fixture_composer_wbtest.mbt:28: the fixture did not take the draft") }
   }
   let quotes = settings::items(sent, "quotes")
-  { let __mbt_aa_2 = quotes.length(); let __mbt_aa_3 = 4; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at fixture_composer_wbtest.mbt:31") } }
-  { let __mbt_aa_4 = settings::text(Some(quotes[0]), "file"); let __mbt_aa_5 = "first.png"; if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at fixture_composer_wbtest.mbt:32") } }
-  { let __mbt_aa_6 = settings::text(Some(quotes[1]), "file"); let __mbt_aa_7 = "second.png"; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at fixture_composer_wbtest.mbt:33") } }
-  { let __mbt_aa_8 = settings::field(Some(quotes[2]), "file") is Option::None; if !(__mbt_aa_8) { panic("assertion failed at fixture_composer_wbtest.mbt:34: expected true") } }
-  { let __mbt_aa_9 = settings::text(Some(quotes[3]), "file"); let __mbt_aa_10 = "first.png"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at fixture_composer_wbtest.mbt:35") } }
-  { let __mbt_aa_11 = settings::items(sent, "attachments").length(); let __mbt_aa_12 = 2; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at fixture_composer_wbtest.mbt:36") } }
-  { let __mbt_aa_13 = settings::text(Some(quotes[0]), "comment"); let __mbt_aa_14 = "note"; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at fixture_composer_wbtest.mbt:37") } }
-  { let __mbt_aa_15 = settings::field(Some(quotes[0]), "id") is Option::None; if !(__mbt_aa_15) { panic("assertion failed at fixture_composer_wbtest.mbt:38: expected true") } }
+  if !(quotes.length() == 4) { panic("assert_eq failed at fixture_composer_wbtest.mbt:31") }
+  if !(settings::text(Some(quotes[0]), "file") == "first.png") { panic("assert_eq failed at fixture_composer_wbtest.mbt:32") }
+  if !(settings::text(Some(quotes[1]), "file") == "second.png") { panic("assert_eq failed at fixture_composer_wbtest.mbt:33") }
+  if !(settings::field(Some(quotes[2]), "file") is Option::None) { panic("assertion failed at fixture_composer_wbtest.mbt:34: expected true") }
+  if !(settings::text(Some(quotes[3]), "file") == "first.png") { panic("assert_eq failed at fixture_composer_wbtest.mbt:35") }
+  if !(settings::items(sent, "attachments").length() == 2) { panic("assert_eq failed at fixture_composer_wbtest.mbt:36") }
+  if !(settings::text(Some(quotes[0]), "comment") == "note") { panic("assert_eq failed at fixture_composer_wbtest.mbt:37") }
+  if !(settings::field(Some(quotes[0]), "id") is Option::None) { panic("assertion failed at fixture_composer_wbtest.mbt:38: expected true") }
 }

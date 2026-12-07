@@ -51,13 +51,13 @@ fn NetLook::repr(self : NetLook) -> String {
 ///|
 fn Answer::repr(self : Answer) -> String {
   match self {
-    Answer::Approve(__mbt_df0) => repr_enum("Approve", [utf16::debug_quote(__mbt_df0)])
+    Answer::Approve(x) => repr_enum("Approve", [utf16::debug_quote(x)])
     Answer::SetUp => "SetUp"
     Answer::Elsewhere => "Elsewhere"
     Answer::NotHere => "NotHere"
     Answer::NoKey => "NoKey"
     Answer::Empty => "Empty"
     Answer::Decided => "Decided"
-    Answer::Theirs(__mbt_df0) => repr_enum("Theirs", [utf16::debug_quote(__mbt_df0)])
+    Answer::Theirs(x) => repr_enum("Theirs", [utf16::debug_quote(x)])
   }
 }

@@ -243,6 +243,7 @@ pub fn project_workspace_marks(
     let mut wait_n = 0
     let mut unread_n = 0
     let mut said_n = 0
+    let mut elsewhere_n = 0
     let mut mine_alert = 0
     let mut mine_wait = 0
     let mut mine_unread = 0
@@ -368,6 +369,10 @@ pub fn project_workspace_marks(
           None => asked_opt
         }
 
+        // (its agent asking someone, of theirs, said by none but an agent: counted as elsewhere, `rowMade`'s `block`)
+        if !(row.by_person && tone_opt == Some("done")) && row.block {
+          elsewhere_n += 1
+        }
         match tone_opt {
           None => continue
           Some(tone) => {
@@ -520,6 +525,9 @@ pub fn project_workspace_marks(
     ]
     if wait_n > 0 {
       mf.push(("wait", base_codec::json_int(wait_n)))
+    }
+    if elsewhere_n > 0 {
+      mf.push(("elsewhere", base_codec::json_int(elsewhere_n)))
     }
     match marks_counts_tone(alert_n, wait_n, unread_n) {
       Some(t) => {

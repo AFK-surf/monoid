@@ -39,15 +39,15 @@ test "a quote's passage low in a long message, gone to on a chat's page made as 
         match composer_top(t) {
           Some(under) => {
 
-            { let __mbt_aa_3 = top > 120.0 && foot < under; let __mbt_aa_4 : String = "\{name}: the passage at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}"; if !(__mbt_aa_3) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:27: " + __mbt_aa_4) } }
+            if !(top > 120.0 && foot < under) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:27: \{name}: the passage at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}") }
             // (lit, as a passage picked is: the accent's ground over its words)
             let lit = collections::arr_filter(grounds_in(t, sf::theme().p.accent), fn(g) { g.1 < foot && g.1 + g.3 > top })
-            { let __mbt_aa_5 = lit.length() >= 1; let __mbt_aa_6 : String = "\{name}: the passage not lit"; if !(__mbt_aa_5) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:30: " + __mbt_aa_6) } }
+            if !(lit.length() >= 1) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:30: \{name}: the passage not lit") }
           }
-          _ => { { let __mbt_aa_2 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:26: " + __mbt_aa_2) } }
+          _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:26: \{name}: no composer") } }
         }
       }
-      _ => { { let __mbt_aa_1 = "\{name}: the passage not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:25: " + __mbt_aa_1) } }
+      _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:25: \{name}: the passage not drawn") } }
     }
   }
 }
@@ -64,13 +64,13 @@ test "a search's words low in a long message, the chat opened at it on a chat's 
       match composer_top(t) {
         Some(under) => {
 
-          { let __mbt_aa_9 = top > 120.0 && foot < under; let __mbt_aa_10 : String = "the match at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}"; if !(__mbt_aa_9) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:42: " + __mbt_aa_10) } }
-          { let __mbt_aa_11 = search_stroke_under(t, "有问题随时说", sf::theme().p.accent, sf::message_stroke.width); if !(__mbt_aa_11) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:43: expected true") } }
+          if !(top > 120.0 && foot < under) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:42: the match at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}") }
+          if !(search_stroke_under(t, "有问题随时说", sf::theme().p.accent, sf::message_stroke.width)) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:43: expected true") }
         }
-        _ => { { let __mbt_aa_8 = "no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:41: " + __mbt_aa_8) } }
+        _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:41: no composer") } }
       }
     }
-    _ => { { let __mbt_aa_7 = "the match not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:40: " + __mbt_aa_7) } }
+    _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:40: the match not drawn") } }
   }
 }
 
@@ -82,7 +82,7 @@ test "a search's words low in a long message, the chat opened at it on a chat's 
 /// Chat s-c1 gone to its message `seq` (the passage `passage` of it) as a press goes there (in its handler's change),
 /// and let be till its flash has gone.
 fn place_within_go(t : ui::Tester, seq : Double, passage? : String) -> Unit {
-  let passage = match passage { Some(__mbt_v) => __mbt_v, None => "" }
+  let passage = match passage { Some(v) => v, None => "" }
 
   signals::start_batch()
   sfbase::go_to(place_within_ref, seq, passage=passage)
@@ -110,26 +110,26 @@ test "a message gone to on a chat's page made as nodes, 小屏 and 大屏: what 
         // (where the reader is, told the core: the one gone to, not the one over it whose tail shows in the room under the
         // bar)
         let placed = collections::arr_filter(calls, fn(c) { c.0 == "chat.place" })
-        { let __mbt_aa_13 = placed.length() > 0; let __mbt_aa_14 : String = "\{name}: no place told"; if !(__mbt_aa_13) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:78: " + __mbt_aa_14) } }
-        { let __mbt_aa_15 = settings::number(Some(placed[placed.length() - 1].1), "seq"); let __mbt_aa_16 = 7.0; let __mbt_aa_17 : String = "\{name}: \{repr_array(collections::arr_map(collections::arr_map(placed, fn(c) { c.1.stringify() }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:79" + ": " + __mbt_aa_17) } }
+        if !(placed.length() > 0) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:78: \{name}: no place told") }
+        if !(settings::number(Some(placed[placed.length() - 1].1), "seq") == 7.0) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:79: \{name}: \{repr_array(collections::arr_map(collections::arr_map(placed, fn(c) { c.1.stringify() }), fn(x) { utf16::debug_quote(x) }))}") }
         place_within_go(t, 2.0)
         match place_within_line(t, "帮我把聊天页的列表做成虚拟列表") {
           Some((apart, _)) => {
 
-            { let __mbt_aa_19 = (joined - apart).abs() < 0.5; let __mbt_aa_20 : String = "\{name}: joined at \{dmath::format_double_shortest(joined)}, apart at \{dmath::format_double_shortest(apart)}"; if !(__mbt_aa_19) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:82: " + __mbt_aa_20) } }
+            if !((joined - apart).abs() < 0.5) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:82: \{name}: joined at \{dmath::format_double_shortest(joined)}, apart at \{dmath::format_double_shortest(apart)}") }
             // (under the bar by the list's room, not the room over the message's block more)
             match composer_top(t) {
               Some(_) => {
 
-                { let __mbt_aa_22 = apart > 0.0 && apart < h / 3.0; let __mbt_aa_23 : String = "\{name}: at \{dmath::format_double_shortest(apart)}"; if !(__mbt_aa_22) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:85: " + __mbt_aa_23) } }
+                if !(apart > 0.0 && apart < h / 3.0) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:85: \{name}: at \{dmath::format_double_shortest(apart)}") }
               }
-              _ => { { let __mbt_aa_21 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:84: " + __mbt_aa_21) } }
+              _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:84: \{name}: no composer") } }
             }
           }
-          _ => { { let __mbt_aa_18 = "\{name}: 2 not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:81: " + __mbt_aa_18) } }
+          _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:81: \{name}: 2 not drawn") } }
         }
       }
-      _ => { { let __mbt_aa_12 = "\{name}: 7 not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:74: " + __mbt_aa_12) } }
+      _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:74: \{name}: 7 not drawn") } }
     }
   }
 }
@@ -153,18 +153,18 @@ test "a message gone to on a chat's page made as nodes stands there while new me
           came.set(i)
           t.run_for(ui::move_most_ms)
         }
-        { let __mbt_aa_25 = collections::arr_filter(calls, fn(c) { c.0 == "chat.older" }).length(); let __mbt_aa_26 = 0; let __mbt_aa_27 : String = "\{name}: the page before asked as it stands"; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:106" + ": " + __mbt_aa_27) } }
-        { let __mbt_aa_28 = collections::opt_map(place_within_line(t, words), fn(l) { l.0 }); let __mbt_aa_29 = Some(at); let __mbt_aa_30 : String = "\{name}: moved"; if !(__mbt_aa_28 == __mbt_aa_29) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:107" + ": " + __mbt_aa_30) } }
+        if !(collections::arr_filter(calls, fn(c) { c.0 == "chat.older" }).length() == 0) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:106: \{name}: the page before asked as it stands") }
+        if !(collections::opt_map(place_within_line(t, words), fn(l) { l.0 }) == Some(at)) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:107: \{name}: moved") }
         let rd = sfbase::reading_of(place_within_ref.station + "\u{1}" + place_within_ref.session)
-        { let __mbt_aa_31 = rd.flash; let __mbt_aa_32 = "ts2"; let __mbt_aa_33 : String = name; if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:109" + ": " + __mbt_aa_33) } }
+        if !(rd.flash == "ts2") { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:109: " + name) }
         // (the reader's wheel: theirs from then)
         t.move_to(w / 2.0, h / 2.0)
         t.wheel(w / 2.0, h / 2.0, -40.0)
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_34 = collections::arr_filter(calls, fn(c) { c.0 == "chat.older" }).length() >= 1; let __mbt_aa_35 : String = "\{name}: the page before not asked once read up"; if !(__mbt_aa_34) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:114: " + __mbt_aa_35) } }
-        { let __mbt_aa_36 = rd.flash; let __mbt_aa_37 = ""; let __mbt_aa_38 : String = "\{name}: what it lit still where the reader is"; if !(__mbt_aa_36 == __mbt_aa_37) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:115" + ": " + __mbt_aa_38) } }
+        if !(collections::arr_filter(calls, fn(c) { c.0 == "chat.older" }).length() >= 1) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:114: \{name}: the page before not asked once read up") }
+        if !(rd.flash == "") { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:115: \{name}: what it lit still where the reader is") }
       }
-      _ => { { let __mbt_aa_24 = "\{name}: 2 not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:98: " + __mbt_aa_24) } }
+      _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:98: \{name}: 2 not drawn") } }
     }
   }
 }
@@ -187,15 +187,15 @@ test "a quote's passage low in a long message in sight already, gone to on a cha
           match composer_top(t) {
             Some(under) => {
 
-              { let __mbt_aa_42 = top > 120.0 && foot < under; let __mbt_aa_43 : String = "the passage at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}"; if !(__mbt_aa_42) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:131: " + __mbt_aa_43) } }
+              if !(top > 120.0 && foot < under) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:131: the passage at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}") }
             }
-            _ => { { let __mbt_aa_41 = "no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:130: " + __mbt_aa_41) } }
+            _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:130: no composer") } }
           }
         }
-        _ => { { let __mbt_aa_40 = "the passage not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:129: " + __mbt_aa_40) } }
+        _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:129: the passage not drawn") } }
       }
     }
-    _ => { { let __mbt_aa_39 = "its top not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:124: " + __mbt_aa_39) } }
+    _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:124: its top not drawn") } }
   }
 }
 
@@ -218,9 +218,9 @@ test "a long message drawn a block a piece, on a chat's page made as nodes, 小�
         match composer_top(t) {
           Some(under) => {
 
-            { let __mbt_aa_46 = top > 60.0 && foot < under; let __mbt_aa_47 : String = "\{name}: the passage at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}"; if !(__mbt_aa_46) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:149: " + __mbt_aa_47) } }
+            if !(top > 60.0 && foot < under) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:149: \{name}: the passage at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}") }
             let lit = collections::arr_filter(grounds_in(t, sf::theme().p.accent), fn(g) { g.1 < foot && g.1 + g.3 > top })
-            { let __mbt_aa_48 = lit.length() >= 1; let __mbt_aa_49 : String = "\{name}: the passage not lit"; if !(__mbt_aa_48) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:151: " + __mbt_aa_49) } }
+            if !(lit.length() >= 1) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:151: \{name}: the passage not lit") }
             // (a search's words in that piece: the chat opened at it, the words stroked where they are; 小屏's search from Home
             // is search_wbtest's, a page of its own)
             guard search else { continue }
@@ -230,16 +230,16 @@ test "a long message drawn a block a piece, on a chat's page made as nodes, 小�
             match place_within_line(t, "第27段") {
               Some((top, foot)) => {
 
-                { let __mbt_aa_51 = top > 60.0 && foot < under; let __mbt_aa_52 : String = "\{name}: the match at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}"; if !(__mbt_aa_51) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:159: " + __mbt_aa_52) } }
-                { let __mbt_aa_53 = search_stroke_under(t, "第27段", sf::theme().p.accent, sf::message_stroke.width); let __mbt_aa_54 : String = "\{name}: not stroked"; if !(__mbt_aa_53) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:160: " + __mbt_aa_54) } }
+                if !(top > 60.0 && foot < under) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:159: \{name}: the match at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}") }
+                if !(search_stroke_under(t, "第27段", sf::theme().p.accent, sf::message_stroke.width)) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:160: \{name}: not stroked") }
               }
-              _ => { { let __mbt_aa_50 = "\{name}: the match not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:158: " + __mbt_aa_50) } }
+              _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:158: \{name}: the match not drawn") } }
             }
           }
-          _ => { { let __mbt_aa_45 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:148: " + __mbt_aa_45) } }
+          _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:148: \{name}: no composer") } }
         }
       }
-      _ => { { let __mbt_aa_44 = "\{name}: the passage not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:147: " + __mbt_aa_44) } }
+      _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:147: \{name}: the passage not drawn") } }
     }
   }
 }
@@ -260,12 +260,12 @@ test "the bell to what waits to be decided under a long message drawn a block a 
         match composer_top(t) {
           Some(under) => {
 
-            { let __mbt_aa_57 = top > 60.0 && foot < under; let __mbt_aa_58 : String = "\{name}: its ask at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}"; if !(__mbt_aa_57) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:176: " + __mbt_aa_58) } }
+            if !(top > 60.0 && foot < under) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:176: \{name}: its ask at \{dmath::format_double_shortest(top)}…\{dmath::format_double_shortest(foot)}, the composer at \{dmath::format_double_shortest(under)}") }
           }
-          _ => { { let __mbt_aa_56 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:175: " + __mbt_aa_56) } }
+          _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:175: \{name}: no composer") } }
         }
       }
-      _ => { { let __mbt_aa_55 = "\{name}: its ask not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:174: " + __mbt_aa_55) } }
+      _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:174: \{name}: its ask not drawn") } }
     }
   }
 }
@@ -291,9 +291,9 @@ test "a long message edited into more pieces at the list's foot, on a chat's pag
       match place_within_line(t, first) {
         Some((top, _)) => {
 
-          { let __mbt_aa_60 = top > 40.0; let __mbt_aa_61 : String = "\{name}: its top at \{dmath::format_double_shortest(top)} with \{n} paragraphs"; if !(__mbt_aa_60) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:199: " + __mbt_aa_61) } }
+          if !(top > 40.0) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:199: \{name}: its top at \{dmath::format_double_shortest(top)} with \{n} paragraphs") }
         }
-        _ => { { let __mbt_aa_59 = "\{name}: its top gone with \{n} paragraphs"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:198: " + __mbt_aa_59) } }
+        _ => { { panic("abort: fail at chat_nodes_place_within_wbtest.mbt:198: \{name}: its top gone with \{n} paragraphs") } }
       }
     }
   }

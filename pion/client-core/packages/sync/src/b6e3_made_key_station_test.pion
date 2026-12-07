@@ -104,6 +104,11 @@ test "b6e3 made-key: all 7 session-addressed topics (chat, chatRow, chatPeek, ch
     json: chat_doc,
   })
   sim.lists.set(station_addr, true)
+  // (its agent's session's detail, which a chat's jobs are read from: `views.ts` an agent's `jobs`)
+  sim.tr_details.set(
+    station_addr + ":c-made-77",
+    "{\"jobs\":[{\"id\":\"j-77\",\"session\":\"c-made-77\",\"name\":\"Dev Server\",\"state\":\"running\",\"port\":3000,\"command\":\"npm start\"}]}",
+  )
   let child_doc = "{\"id\":\"c-child-78\",\"session\":\"c-child-78\",\"thread\":78,\"title\":\"Child Subchat\",\"opener\":{\"session\":\"c-made-77\",\"led\":true},\"agents\":[]}"
   let child_key = station_addr + ":0:c-child-78"
   sim.chat_order.push(child_key)
@@ -1213,4 +1218,29 @@ test "a station's listed chat replaces its local row before the reply and stays 
   let messages = present::cj_arr(replied, "messages")
   b6e3_mk_must(messages.length() == 1 && present::cj_string(messages[0], "text") == Some("Start here") && present::cj_arr(replied, "outbox").length() == 0,
     "the new selector replaces the pending message with its exact arrived entry")
+}
+
+test "b6e3 station-os [4]: the briefs list rows read show a station without a mark by its kept system, and a marked one by its mark" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"},{\"id\":\"st2\",\"name\":\"box\",\"emoji\":\"🦊\"}]}",
+  )
+  let icon_of = fn(id : String) -> Option[String] {
+    let briefs = core.station_briefs_for_scope(CH_WS)
+    for b in briefs {
+      if b.id == id {
+        return b.icon
+      }
+    }
+    None
+  }
+  b6e3_mk_must(icon_of("st1").is_none(), "no icon before a host reading")
+  core.keep_os(ch_st("st1"), Some("Windows 11"))
+  core.keep_os(ch_st("st2"), Some("Linux 6.8.0"))
+  b6e3_mk_must(icon_of("st1") == Some("glyph:windows"), "unmarked station by its kept system")
+  b6e3_mk_must(icon_of("st2").is_none(), "a marked station keeps its mark, no system icon")
 }

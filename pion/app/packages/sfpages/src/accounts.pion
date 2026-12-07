@@ -165,7 +165,7 @@ pub fn profile_field(key : String) -> ui::Field {
 /// made up, through a core that answers nothing: waiting_node); one the station lists no more, that it is not found.
 /// `stint`: the page's time on top, a workspace's picture asked for on it.
 pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, stint? : () -> Int) -> Unit {
-  let stint = match stint { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
+  let stint = match stint { Some(x) => x, None => fn() { 0 } }
 
   let s = fn() { settings::station_of(core, here(), address) }
   let o = fn() { settings::field(s(), "overview") }
@@ -635,8 +635,8 @@ fn profile_manages(core : settings::Core, here : settings::Here, address : Strin
   if settings::manager_of(core, here) == Some(false) {
     return false
   }
-  { let __mbt_scrut_1 = ((core.topic)("memberships", ({ let __mbt_pairs_694_37 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_694_37) })).get().value); match __mbt_scrut_1 {
-    Option::Some(_) => { let m = __mbt_scrut_1; settings::flag(m, "manages") }
+  { let subject = ((core.topic)("memberships", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value); match subject {
+    Option::Some(_) => { let m = subject; settings::flag(m, "manages") }
     None => settings::manager_of(core, here) == Some(true)
   } }
 }
@@ -647,7 +647,7 @@ fn profile_full_workspaces(core : settings::Core, address : String, o : Option[c
   if profile_copy(p) || !settings::flag(o, "profileWithheld") {
     return []
   }
-  let m = (core.topic)("memberships", ({ let __mbt_pairs_706_39 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_706_39) })).get().value
+  let m = (core.topic)("memberships", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
   if !settings::flag(m, "manages") {
     return []
   }
@@ -788,7 +788,7 @@ fn ProfileWsSync::dispatch(self : ProfileWsSync, core : settings::Core, address 
 
 ///|
 fn ProfileWsSync::submit(self : ProfileWsSync, core : settings::Core, address : String, id : String, now : () -> Option[codec::Json], ov_ver : () -> Int, server_p : Option[codec::Json], target : ProfileWsState, machine : Bool, what : String, done : String, bulk? : Bool) -> Unit {
-  let bulk = match bulk { Some(__mbt_v) => __mbt_v, None => false }
+  let bulk = match bulk { Some(v) => v, None => false }
 
   self.pending_machine = machine
   self.pending_what = what
@@ -1037,8 +1037,8 @@ fn ProfileModelsSync::dispatch(self : ProfileModelsSync, core : settings::Core, 
 /// Wants `disabled` and `named` of the profile (each `None`: as it is wanted now), at once here and written after the
 /// write on the wire, if any, ends.
 fn ProfileModelsSync::submit(self : ProfileModelsSync, core : settings::Core, address : String, id : String, now : () -> Option[codec::Json], ov_ver : () -> Int, server_p : Option[codec::Json], disabled? : Option[Array[String]], named? : Option[Array[String]], what : String) -> Unit {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let named = match named { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let disabled = match disabled { Some(v) => v, None => Option::None }
+  let named = match named { Some(v) => v, None => Option::None }
 
   self.pending_what = what
   let base = self.wanted(server_p, fn() { signals::untracked(ov_ver) }, signals::untracked(fn() { self.desired.get() }))
@@ -1378,7 +1378,7 @@ fn profile_sign_in_node(b : view::View, core : settings::Core, address : String,
 /// id, a token. `send`: what is typed sent, then `sent` (the field emptied), or `refused` with why (said under the
 /// field, what is in it kept to be mended, till it is edited); `sending` while it is.
 fn typed_step_node(q : view::View, words : () -> String, placeholder : String, sending : () -> Bool, send : (String, () -> Unit, (String) -> Unit) -> Unit, secret? : Bool) -> Unit {
-  let secret = match secret { Some(__mbt_v) => __mbt_v, None => false }
+  let secret = match secret { Some(v) => v, None => false }
 
   q.box(fn(st) {
     sf::style_node(st, fn() { pf_step }, loc="src/sfpages/accounts.mbt:1782:5-1782:41@stillfail")
@@ -1438,7 +1438,7 @@ fn login_token_sent(core : settings::Core, name : String, params : codec::Json, 
 /// account does not have (no limits shown, none to reset) or counts apart (beside the same account added by the
 /// browser). `send` as typed_step_node's.
 fn claude_token_node(v : view::View, sending : () -> Bool, send : (String, () -> Unit, (String) -> Unit) -> Unit, show_command? : Bool) -> Unit {
-  let show_command = match show_command { Some(__mbt_v) => __mbt_v, None => true }
+  let show_command = match show_command { Some(x) => x, None => true }
 
   // (in a column of its own, as wide as the room: what a `show` or a panel gives lays what it holds along)
   v.box(fn(col) {
@@ -1499,9 +1499,9 @@ fn login_code_sent(core : settings::Core, name : String, params : codec::Json, s
 /// (`in_station`: the station's name, whether it is being opened, and what opens it given what it is called) is a button
 /// beside the page's button; copying the link stays in the ⋯ after them.
 pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Option[codec::Json], provider : () -> String, sending : () -> Bool, send : (String, () -> Unit, (String) -> Unit) -> Unit, copied : signals::Signal[Bool], runtime? : () -> String, kind? : () -> String, lead? : () -> String, in_station? : (() -> String, () -> Bool, (String) -> Unit)) -> Unit {
-  let runtime = match runtime { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let kind = match kind { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let runtime = match runtime { Some(v2) => v2, None => fn() { "" } }
+  let kind = match kind { Some(v2) => v2, None => fn() { "" } }
+  let lead = match lead { Some(v2) => v2, None => fn() { "" } }
 
   let sign_in = fn() { sign_in_kind(kind(), provider(), runtime()) }
   let state = fn() { settings::text(job(), "state") }
@@ -1783,7 +1783,7 @@ fn trouble_words(detail : String) -> String {
 /// What is left of its allowance and who uses it (QuotaSection + UsedBySection) in node `b`: each window as a dial,
 /// its credits and its resets (resetting one asked first), and the connects bound to it, in one card.
 fn profile_quota_node(b : view::View, core : settings::Core, address : String, id : String, o : () -> Option[codec::Json], p : () -> Option[codec::Json], tips : Option[sf::TipLayer], read_under? : Bool) -> Unit {
-  let read_under = match read_under { Some(__mbt_v) => __mbt_v, None => false }
+  let read_under = match read_under { Some(v) => v, None => false }
 
   let on = [("station", address), ("id", id)]
   let params = fn() { settings::obj([("station", settings::str(address)), ("id", settings::str(id))]) }
@@ -2412,7 +2412,7 @@ fn profile_workspaces_section_node(x : view::View, core : settings::Core, addres
   let supports_withheld = fn() { settings::flag(o(), "profileWithheld") }
   let rows = fn() -> Array[codec::Json] {
     if profile_copy(p()) || supports_withheld() { return [] }
-    let m = (core.topic)("memberships", ({ let __mbt_pairs_3177_41 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_3177_41) })).get().value
+    let m = (core.topic)("memberships", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
     if !settings::flag(m, "manages") {
       return []
     }
@@ -2570,7 +2570,7 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
   let busy = fn() { settings::has(p(), "modelsSaving") && !(settings::field(p(), "modelsSaving") is Some(codec::Json::Null)) }
   // what is starred, as the new chat's model control of this station has it (used when syncing Devin Fusion pairs)
   let liked = fn(m : String) {
-    let options = settings::items((core.topic)("pick", ({ let __mbt_pairs_3396_46 : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("new"))]; collections::ordered_map_from_array(__mbt_pairs_3396_46) })).get().value, "options")
+    let options = settings::items((core.topic)("pick", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("new"))]; collections::ordered_map_from_array(pairs) })).get().value, "options")
     collections::arr_iter(options).any(fn(o) { settings::flag(Some(o), "liked") && (settings::text(Some(o), "model") == m || settings::strings(Some(o), "ids").contains(m)) })
   }
   // (each series with its models, the Fusion pairs listed in their own section left out of them)

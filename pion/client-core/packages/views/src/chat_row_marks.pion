@@ -1,4 +1,5 @@
 import "base_codec"
+import "crypto"
 
 pub struct ViewerMarks {
   pub me : String
@@ -18,6 +19,10 @@ pub struct ViewerMarks {
   pub dismissed : Map[String, Bool]
   /// `"<station>:<thread>"` -> viewer was quoted / mentioned
   pub quoted_threads : Map[String, Bool]
+  /// The workspace's members as its view lists them, whom a row's people and asks are named by (`#listRow`'s
+  /// `members_`), and their key (`views.ts` `membersKey`) for rows kept beside their records.
+  pub members : Array[base_codec::Json]
+  pub members_key : String
 }
 
 pub fn ViewerMarks::new(me : String) -> ViewerMarks {
@@ -32,7 +37,15 @@ pub fn ViewerMarks::new(me : String) -> ViewerMarks {
     muted: Map::new(),
     dismissed: Map::new(),
     quoted_threads: Map::new(),
+    members: [],
+    members_key: "",
   }
+}
+
+/// The workspace's members the rows are named by, with their key.
+pub fn ViewerMarks::with_members(self : ViewerMarks, members : Array[base_codec::Json]) -> ViewerMarks {
+  let key = if members.length() == 0 { "" } else { crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr(members)).to_bytes()).slice(0, 16) }
+  ViewerMarks::{ ..self, members, members_key: key }
 }
 
 /// Slack viewer IDs belong to the station whose overview supplies them.

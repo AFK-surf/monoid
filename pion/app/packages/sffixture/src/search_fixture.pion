@@ -43,7 +43,7 @@ pub fn found_message(seq : Int, by : String, text : String, word : String, ago :
 ///|
 pub fn found_item(kind : String, key : String, title : String, text : String, word : String, more : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("key", codec::Json::String(key)), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("title", codec::Json::String(title)), ("text", codec::Json::String(text)), ("marks", found_marks(text, word))])
-  { let __mbt_mit_40 = collections::ordered_map_iter_lazy(more); while true { match (__mbt_mit_40.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
     o.set(k, v)
   }, None => break } } }
   codec::Json::Object(o)
@@ -62,14 +62,14 @@ pub fn fixture_search(f : Fixture, params : collections::OrderedMap[String, code
   let none : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)]))
   if query == "签名" {
     let line = "正在核对第三项：安装包的签名，再看一遍签名用的证书"
-    let chats : Array[codec::Json] = [row("c9", "签名证书续期", "ws1/st2", "3 天前", collections::ordered_map_new()), row("c1", "整理发布清单", "ws1/st1", "2 分钟前", ({ let __mbt_pairs_80_65 : Array[(String, codec::Json)] = [("foundText", codec::Json::String(line)), ("foundMarks", found_marks(line, "签名"))]; collections::ordered_map_from_array(__mbt_pairs_80_65) }))]
+    let chats : Array[codec::Json] = [row("c9", "签名证书续期", "ws1/st2", "3 天前", collections::ordered_map_new()), row("c1", "整理发布清单", "ws1/st1", "2 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("foundText", codec::Json::String(line)), ("foundMarks", found_marks(line, "签名"))]; collections::ordered_map_from_array(pairs) }))]
     let messages : Array[codec::Json] = [found_message(5, "Claude", "安装包的签名对上了，下一步核对版本号", "签名", "5 分钟前"), found_message(3, "林", "…先别发，签名的证书下个月就到期了", "签名", "1 小时前")]
     if kind == "message" {
       messages.push(found_message(2, "Ana", "签名的步骤写在发布说明的第二节", "签名", "昨天"))
       messages.push(found_message(1, "Claude", "我先把签名脚本跑一遍看看", "签名", "昨天"))
     }
     let groups : Array[codec::Json] = if kind == "" {
-      [codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("file")), ("title", codec::Json::String("文件")), ("more", codec::Json::False), ("items", codec::Json::Array([found_item("file", "f1", "签名说明.md", "发布前先检查签名和证书", "签名", ({ let __mbt_pairs_100_104 : Array[(String, codec::Json)] = [("path", codec::Json::String("/Users/lin/docs/签名说明.md")), ("fileKind", codec::Json::String("markdown")), ("time", found_time("3 天前")), ("open", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("files")), ("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String("/Users/lin/docs")), ("path", codec::Json::String("签名说明.md")), ("how", codec::Json::String("read"))])))]; collections::ordered_map_from_array(__mbt_pairs_100_104) }))]))])), codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("job")), ("title", codec::Json::String("服务和任务")), ("more", codec::Json::False), ("items", codec::Json::Array([found_item("job", "j1", "签名检查页", "", "签名", ({ let __mbt_pairs_113_70 : Array[(String, codec::Json)] = [("chat", codec::Json::String("s-c1")), ("chatTitle", codec::Json::String("整理发布清单")), ("job", codec::Json::String("job-1")), ("port", codec::Json::Number(Double::from_bits(0x40B4350000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("service")), ("station", codec::Json::String("ws1/st1")), ("chat", codec::Json::String("s-c1")), ("job", codec::Json::String("job-1"))])))]; collections::ordered_map_from_array(__mbt_pairs_113_70) }))]))]))]
+      [codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("file")), ("title", codec::Json::String("文件")), ("more", codec::Json::False), ("items", codec::Json::Array([found_item("file", "f1", "签名说明.md", "发布前先检查签名和证书", "签名", ({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String("/Users/lin/docs/签名说明.md")), ("fileKind", codec::Json::String("markdown")), ("time", found_time("3 天前")), ("open", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("files")), ("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String("/Users/lin/docs")), ("path", codec::Json::String("签名说明.md")), ("how", codec::Json::String("read"))])))]; collections::ordered_map_from_array(pairs) }))]))])), codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("job")), ("title", codec::Json::String("服务和任务")), ("more", codec::Json::False), ("items", codec::Json::Array([found_item("job", "j1", "签名检查页", "", "签名", ({ let pairs : Array[(String, codec::Json)] = [("chat", codec::Json::String("s-c1")), ("chatTitle", codec::Json::String("整理发布清单")), ("job", codec::Json::String("job-1")), ("port", codec::Json::Number(Double::from_bits(0x40B4350000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("service")), ("station", codec::Json::String("ws1/st1")), ("chat", codec::Json::String("s-c1")), ("job", codec::Json::String("job-1"))])))]; collections::ordered_map_from_array(pairs) }))]))]))]
     } else {
       []
     }
@@ -99,10 +99,10 @@ pub fn fixture_search(f : Fixture, params : collections::OrderedMap[String, code
 ///|
 /// A chat of SearchResultsTest's: on willow or on mac, active `minutes` ago.
 pub fn login_chat(id : String, title : String, minutes : Int, station? : String, name? : String) -> codec::Json {
-  let station = match station { Some(__mbt_v) => __mbt_v, None => "ws1/st1" }
-  let name = match name { Some(__mbt_v) => __mbt_v, None => "willow" }
+  let station = match station { Some(v) => v, None => "ws1/st1" }
+  let name = match name { Some(v) => v, None => "willow" }
 
-  row(id, title, station, "\{minutes} 分钟前", ({ let __mbt_pairs_184_51 : Array[(String, codec::Json)] = [("session", codec::Json::String("chat:" + id)), ("stationName", codec::Json::String(name)), ("stationIcon", codec::Json::String("")), ("agents", codec::Json::Array([agent("anthropic", "claude")]))]; collections::ordered_map_from_array(__mbt_pairs_184_51) }))
+  row(id, title, station, "\{minutes} 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("session", codec::Json::String("chat:" + id)), ("stationName", codec::Json::String(name)), ("stationIcon", codec::Json::String("")), ("agents", codec::Json::Array([agent("anthropic", "claude")]))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|

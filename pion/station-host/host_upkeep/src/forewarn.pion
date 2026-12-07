@@ -43,6 +43,30 @@ pub fn forewarn_format_warning(warn : ForewarnWarning) -> String {
   sb.to_string()
 }
 
+/// Converts a forewarn warning's numeric fields into structured station log fields.
+pub fn forewarn_warning_fields(warn : ForewarnWarning) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for k in warn.fields.keys() {
+    out.push((k, base_codec::json_num(warn.fields[k])))
+  }
+  out
+}
+
+/// Evaluates one forewarn patrol cycle for `data` at `now_ms`, emitting due warnings via `on_warn`.
+pub fn forewarn_patrol_tick(
+  forewarn : Forewarn,
+  data : String,
+  relay_conflict : () -> Bool,
+  now_ms : Int64,
+  on_warn : (ForewarnWarning) -> Unit,
+) -> Int {
+  let warns = forewarn.look(forewarn_look_at(data, relay_conflict()), now_ms)
+  for warn in warns {
+    on_warn(warn)
+  }
+  warns.length()
+}
+
 pub fn forewarn_mb(bytes : Int64) -> Double {
   ((bytes.to_double() / FOREWARN_MIB.to_double()) + 0.5).to_int64().to_double()
 }

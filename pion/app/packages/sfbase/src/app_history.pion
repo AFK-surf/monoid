@@ -180,7 +180,7 @@ pub fn history_settled() -> Unit {
 fn went_back(p : Page, _over : Bool, _risen : Bool, pages : Array[Page]) -> Unit {
   guard history_now.v is Some(now) && history_back.length() > 0 else { return }
   history_back.pop() |> ignore
-  history_forward.push(Spot::{ ws: now.ws, pages: ({ let __mbt_sp_1 : Array[Page] = []; let __mbt_sps_3 : Array[Page] = pages; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(p); __mbt_sp_1 }) })
+  history_forward.push(Spot::{ ws: now.ws, pages: ({ let out : Array[Page] = []; let src : Array[Page] = pages; for x in src { out.push(x) }; out.push(p); out }) })
   history_changed()
   // (the stack decides where it lands: history_note puts it in the entry now)
 }

@@ -1,4 +1,3 @@
-import "base_codec"
 import "cellbuf"
 import "input"
 import "codec"
@@ -9,7 +8,7 @@ import "workbench"
 struct Mounted {
   pub owner : Int
   pub surface : surfaces::Surface
-  mut topics : Array[(String, base_codec::Json)]
+  mut topics : Array[(String, codec::Json)]
 }
 
 pub struct App {
@@ -78,11 +77,11 @@ fn App::make_page(self : App, surface : surfaces::Surface) -> Mounted {
   Mounted::{owner, surface, topics: []}
 }
 
-fn App::context_params(self : App) -> base_codec::Json {
+fn App::context_params(self : App) -> codec::Json {
   match self.workbench.target {
     Some(target) => obj([
       ("station", str(target.station)), ("session", str(target.session)),
-      ("key", str(self.workbench.session_key())), ("thread", base_codec::json_int64(self.workbench.thread_id())),
+      ("key", str(self.workbench.session_key())), ("thread", surfaces::num64(self.workbench.thread_id())),
     ])
     None => obj([])
   }
@@ -91,7 +90,7 @@ fn App::context_params(self : App) -> base_codec::Json {
 fn App::station(self : App, wanted : String) -> String {
   let mut found = ""
   for row in self.workbench.station_rows() {
-    let value = from_wire(row)
+    let value = row
     let address = words(value, "station")
     if address == "" { continue }
     if wanted == "" { return address }
@@ -104,7 +103,7 @@ fn App::station(self : App, wanted : String) -> String {
   found
 }
 
-fn App::context(self : App, params : base_codec::Json, cols : Int, rows : Int) -> surfaces::SurfaceContext {
+fn App::context(self : App, params : codec::Json, cols : Int, rows : Int) -> surfaces::SurfaceContext {
   let station = words(params, "station")
   let address = if station != "" { station } else { self.station("") }
   let workspace = self.workbench.workspace
@@ -114,13 +113,13 @@ fn App::context(self : App, params : base_codec::Json, cols : Int, rows : Int) -
   surfaces::SurfaceContext::{settings, owner, view, station_name: address, cols, rows: surfaces::terminal_viewport_rows(rows), graphics: self.graphics}
 }
 
-pub fn App::open(self : App, name : String, params : base_codec::Json) -> Array[HostEffect] {
+pub fn App::open(self : App, name : String, params : codec::Json) -> Array[HostEffect] {
   if !self.workbench.ready() { return [] }
   let stations = []
   for row in self.workbench.station_rows() {
-    let item = from_wire(row)
+    let item = row
     let address = words(item, "station")
-    if address != "" && field(item, "online") is base_codec::Json::Bool(true) { stations.push(address) }
+    if address != "" && field(item, "online") is codec::Json::True { stations.push(address) }
   }
   let context = self.context(params, self.cols, self.rows)
   match surfaces::open_surface(name, params, context, stations) {
@@ -151,11 +150,8 @@ pub fn App::open(self : App, name : String, params : base_codec::Json) -> Array[
   }
 }
 
-fn chat_seq(params : base_codec::Json, field_name : String = "seq") -> Option[Int64] {
-  match field(params, field_name) {
-    base_codec::Json::Num(_, raw) => base_codec::parse_int64_str(raw)
-    _ => None
-  }
+fn chat_seq(params : codec::Json, field_name : String = "seq") -> Option[Int64] {
+  surfaces::exact_int64(field(params, field_name))
 }
 
 fn App::open_card_in_web(self : App, seq : Int64) -> Array[HostEffect] {
@@ -171,11 +167,8 @@ fn App::open_card_in_web(self : App, seq : Int64) -> Array[HostEffect] {
   self.open("WebPage", obj([("url", str(url)), ("title", str("Continue this request in the Monoid app"))]))
 }
 
-fn chat_target(params : base_codec::Json, anchor_field : String = "seq") -> (workbench::ChatTarget, Option[Int64]) {
-  let thread = match field(params, "thread") {
-    base_codec::Json::Num(_, raw) => base_codec::parse_int64_str(raw).unwrap_or(0L)
-    _ => 0L
-  }
+fn chat_target(params : codec::Json, anchor_field : String = "seq") -> (workbench::ChatTarget, Option[Int64]) {
+  let thread = surfaces::exact_int64(field(params, "thread")).unwrap_or(0L)
   let session = words(params, "session")
   let target = workbench::ChatTarget::{station: words(params, "station"), session: if session == "" { words(params, "chat") } else { session }, thread}
   (target, chat_seq(params, field_name=anchor_field))
@@ -217,7 +210,7 @@ pub fn App::close(self : App) -> Array[HostEffect] {
   }
   for action in self.workbench.save_draft() {
     if let workbench::Action::CallOp("draft.put", params) = action {
-      out.push(HostEffect::SaveDraft(json(params)))
+      out.push(HostEffect::SaveDraft(params))
     }
   }
   out.push(HostEffect::Release(0))
@@ -230,7 +223,7 @@ fn App::refresh_side(self : App) -> Array[HostEffect] {
   let visible = self.front() is None && !self.options.inline && wb.ready() && !wb.layout.focus && wb.layout.inspector &&
   (self.cols >= 130 || wb.layout.pane is widgets::Pane::Inspector)
   let params = self.context_params()
-  let key = self.side_name + base_codec::json_stringify(params) + wb.workspace
+  let key = self.side_name + params.stringify() + wb.workspace
   if self.side_name != "" && visible && wb.target is Some(_) && self.side_key == key && self.side is Some(_) { return out }
   if let Some(side) = self.side { self.side = None; append(out, self.retire(side)) }
   if self.side_name == "" || !visible || wb.target is None { return out }
@@ -254,7 +247,7 @@ pub fn App::handle(self : App, event : input::Event) -> Array[HostEffect] {
     if self.options.demo && key == 57369 && mods == 0 {
       let params = obj([("workspace", str(self.workbench.workspace))])
       let value = if self.workbench.ready() { json("{\"locked\":true,\"me\":{\"waiting\":true,\"pair\":{\"state\":\"code\"}}}") } else { json("{}") }
-      return self.topic(0, "lock", params, to_wire(value))
+      return self.topic(0, "lock", params, value)
     }
     if self.has_surface() {
       let prefix = self.surface_leader
@@ -391,7 +384,7 @@ pub fn App::terminal_output(self : App) -> (Bytes, Bool) {
   }
 }
 
-pub fn App::stream_value(self : App, owner : Int, ticket : String, value : base_codec::Json, bytes : Option[Bytes]) -> Array[HostEffect] {
+pub fn App::stream_value(self : App, owner : Int, ticket : String, value : codec::Json, bytes : Option[Bytes]) -> Array[HostEffect] {
   if let Some(page) = self.mounted(owner) {
     if page.surface is surfaces::Surface::Terminal(terminal) {
       return self.surface_effects(page, terminal.receive(ticket, value, bytes))
@@ -421,13 +414,13 @@ pub fn App::demo_effect(self : App, effect : HostEffect) -> Array[HostEffect] {
     HostEffect::Subscribe(owner, name, params) => {
       let value = match name {
         "newChat" => workbench::demo_new_chat()
-        "history" => to_wire(demo_history())
-        "stations" => to_wire(json("[{\"station\":\"team/maple\",\"name\":\"Maple\",\"online\":true,\"overview\":{\"drive\":{\"roots\":[{\"path\":\"/srv\",\"name\":\"Releases\",\"state\":\"ok\"}]}}}]"))
-        "drive" => to_wire(demo_drive(words(params, "path")))
-        "fleet" => to_wire(demo_fleet())
-        "usage" => to_wire(demo_usage())
-        "connects" => to_wire(json("{\"items\":[{\"station\":\"team/maple\",\"stationName\":\"Maple\",\"connect\":{\"name\":\"Engineering Slack\",\"id\":\"slack-demo\",\"kind\":\"slack\",\"mode\":\"Routed\",\"stateText\":\"Online\"}},{\"station\":\"team/maple\",\"stationName\":\"Maple\",\"connect\":{\"name\":\"Build notifications\",\"id\":\"web-demo\",\"kind\":\"web\",\"mode\":\"Routed\",\"stateText\":\"Online\"}}]}"))
-        "vaults" => to_wire(json("{\"stateText\":\"Locked\",\"statusText\":\"3 items in Engineering\",\"locked\":true,\"vaults\":[{\"id\":\"demo\",\"name\":\"Engineering\",\"kind\":\"workspace\",\"items\":3,\"locked\":true}]}"))
+        "history" => demo_history()
+        "stations" => json("[{\"station\":\"team/maple\",\"name\":\"Maple\",\"online\":true,\"overview\":{\"drive\":{\"roots\":[{\"path\":\"/srv\",\"name\":\"Releases\",\"state\":\"ok\"}]}}}]")
+        "drive" => demo_drive(words(params, "path"))
+        "fleet" => demo_fleet()
+        "usage" => demo_usage()
+        "connects" => json("{\"items\":[{\"station\":\"team/maple\",\"stationName\":\"Maple\",\"connect\":{\"name\":\"Engineering Slack\",\"id\":\"slack-demo\",\"kind\":\"slack\",\"mode\":\"Routed\",\"stateText\":\"Online\"}},{\"station\":\"team/maple\",\"stationName\":\"Maple\",\"connect\":{\"name\":\"Build notifications\",\"id\":\"web-demo\",\"kind\":\"web\",\"mode\":\"Routed\",\"stateText\":\"Online\"}}]}")
+        "vaults" => json("{\"stateText\":\"Locked\",\"statusText\":\"3 items in Engineering\",\"locked\":true,\"vaults\":[{\"id\":\"demo\",\"name\":\"Engineering\",\"kind\":\"workspace\",\"items\":3,\"locked\":true}]}")
         _ => return []
       }
       self.topic(owner, name, params, value)
@@ -435,7 +428,7 @@ pub fn App::demo_effect(self : App, effect : HostEffect) -> Array[HostEffect] {
     HostEffect::Call(owner, "drive.read", ticket, params, _) =>
     self.answered(owner, "drive.read", ticket, params, Ok((codec::Json::Null, Some("version = 2\nchannel = 'stable'\nchecksum = 'ready'\n".to_bytes()))))
     HostEffect::Call(owner, "history.tool", ticket, params, _) =>
-    self.answered(owner, "history.tool", ticket, params, Ok((to_wire(json("{\"call\":[{\"kind\":\"diff\",\"rows\":[[\"@\",\"release.toml\"],[\"-\",\"version = 1\"],[\"+\",\"version = 2\"]]}]}")), None)))
+    self.answered(owner, "history.tool", ticket, params, Ok((json("{\"call\":[{\"kind\":\"diff\",\"rows\":[[\"@\",\"release.toml\"],[\"-\",\"version = 1\"],[\"+\",\"version = 2\"]]}]}"), None)))
     HostEffect::Stream(owner, ticket, "terminal.view", _) => {
       let out = self.stream_value(owner, ticket, json("{\"state\":{\"id\":\"sample\",\"phase\":\"running\",\"types\":false,\"cols\":120,\"rows\":38}}"), None)
       append(out, self.stream_value(owner, ticket, json("{\"screen\":true}"), Some(

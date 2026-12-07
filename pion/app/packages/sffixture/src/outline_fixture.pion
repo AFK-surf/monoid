@@ -103,8 +103,8 @@ fn outline_all(mode : String) -> Array[(Int, codec::Json)] {
     let ago = if day == last { clock } else { days[day].1 + " " + clock }
     let m = match who {
       "Claude" => msg(seq, "agent", claude, words, ago, collections::ordered_map_new())
-      "林" => msg(seq, "person", by_person("林"), words, ago, ({ let __mbt_pairs_160_65 : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com"))]; collections::ordered_map_from_array(__mbt_pairs_160_65) }))
-      _ => msg(seq, "person", by_person("Ana"), words, ago, ({ let __mbt_pairs_161_61 : Array[(String, codec::Json)] = [("author", codec::Json::String("ana@example.com"))]; collections::ordered_map_from_array(__mbt_pairs_161_61) }))
+      "林" => msg(seq, "person", by_person("林"), words, ago, ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com"))]; collections::ordered_map_from_array(pairs) }))
+      _ => msg(seq, "person", by_person("Ana"), words, ago, ({ let pairs : Array[(String, codec::Json)] = [("author", codec::Json::String("ana@example.com"))]; collections::ordered_map_from_array(pairs) }))
     }
     (day, m)
   })
@@ -116,11 +116,11 @@ fn outline_all(mode : String) -> Array[(Int, codec::Json)] {
 /// for: `around`, all of it), its
 /// people the viewer and Ana.
 pub fn outline_chat(mode : String, around? : Bool) -> codec::Json {
-  let around = match around { Some(__mbt_v) => __mbt_v, None => false }
+  let around = match around { Some(x) => x, None => false }
 
   let all = collections::arr_map(outline_all(mode), fn(dm) { dm.1 })
   let long = outline_long_mode(mode) && !around
-  let messages = if long { ({ let __mbt_sl_1 = all; collections::array_slice_clamp(__mbt_sl_1, all.length() - outline_long_held, __mbt_sl_1.length()) }) } else { all }
+  let messages = if long { ({ let xs = all; collections::array_slice_clamp(xs, all.length() - outline_long_held, xs.length()) }) } else { all }
   match rich_chat(0) {
     codec::Json::Object(m) => {
       let o = m.copy()
@@ -165,14 +165,14 @@ fn fixture_said_mine(f : Fixture, params : codec::Json) -> Result[codec::Json, c
     guard settings::flag(v, "mine") && settings::text(v, "authorKind") == "person" && utf16::trim(words, chars=" \n\t") != "" && seq < before else {
       continue
     }
-    let item = codec::Json::Object(({ let __mbt_pairs_220_29 : Array[(String, codec::Json)] = [("key", codec::Json::String("s:\{seq.to_int()}")), ("seq", codec::Json::Number(seq, Option::None)), ("text", codec::Json::String(words)), ("when", codec::Json::String(outline_clock(settings::text(collections::opt_bind(settings::field(v, "time"), fn(t) { settings::field(Some(t), "createdAt") }), "ago"))))]; collections::ordered_map_from_array(__mbt_pairs_220_29) }))
+    let item = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("s:\{seq.to_int()}")), ("seq", codec::Json::Number(seq, Option::None)), ("text", codec::Json::String(words)), ("when", codec::Json::String(outline_clock(settings::text(collections::opt_bind(settings::field(v, "time"), fn(t) { settings::field(Some(t), "createdAt") }), "ago"))))]; collections::ordered_map_from_array(pairs) }))
     match collections::arr_last(items) {
       Some(last) if settings::text(Some(last), "text") == words => items[items.length() - 1] = item
       _ => items.push(item)
     }
   }
   let from = if items.length() > 20 { items.length() - 20 } else { 0 }
-  let shown = ({ let __mbt_sl_2 = items; collections::array_slice_clamp(__mbt_sl_2, from, __mbt_sl_2.length()) })
+  let shown = ({ let xs = items; collections::array_slice_clamp(xs, from, xs.length()) })
   let mut ceiling = 0.0
   for dm in all {
     if settings::number(Some(dm.1), "seq") > ceiling {
@@ -242,7 +242,7 @@ fn outline_people(f : Fixture) -> Array[(Int, codec::Json)] {
 /// The fixture's `chatOutline` {station, thread}: the index of what people said, by the day (each its key, its
 /// heading, its messages' seqs, oldest first), how many, whether someone other than the viewer said one.
 pub fn fixture_outline(f : Fixture, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
-  match (match outline_asked(codec::Json::Object(params)) { Some((_, __mbt_fpat_3)) if __mbt_fpat_3 == 7.0 => Option::Some(()), _ => Option::None }) { Option::Some(_) => (), Option::None => { return Option::None } }
+  match (match outline_asked(codec::Json::Object(params)) { Some((_, num)) if num == 7.0 => Option::Some(()), _ => Option::None }) { Option::Some(_) => (), Option::None => { return Option::None } }
   let said = outline_people(f)
   let names = outline_days_of_mode(f)
   let days : Array[codec::Json] = []
@@ -308,7 +308,7 @@ fn outline_days_of(dated : Array[(Int, codec::Json)], f : Fixture) -> codec::Jso
 fn outline_cut(words : String) -> String {
   let out = StringBuilder()
   let mut columns = 0
-  { let __mbt_s_314 = words; let __mbt_sn_314 = __mbt_s_314.length(); let mut __mbt_sp_314 = 0; while __mbt_sp_314 < __mbt_sn_314 { let (__mbt_ch_314, __mbt_spn_314) = utf16::cursor_step(__mbt_s_314, __mbt_sp_314); __mbt_sp_314 = __mbt_spn_314; let c = __mbt_ch_314;
+  { let s = words; let n = s.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
     columns += if c.to_int() >= 0x1100 { 2 } else { 1 }
     if columns > outline_words_most {
       return out.to_string() + "…"
@@ -384,7 +384,7 @@ pub fn fixture_outline_call(f : Fixture, name : String, params : codec::Json) ->
   })
   // (the newest found listed, fifty at most, oldest first; how many older are not)
   let listed = if found.length() > outline_found_most {
-    ({ let __mbt_sl_5 = found; collections::array_slice_clamp(__mbt_sl_5, found.length() - outline_found_most, __mbt_sl_5.length()) })
+    ({ let xs = found; collections::array_slice_clamp(xs, found.length() - outline_found_most, xs.length()) })
   } else {
     found
   }

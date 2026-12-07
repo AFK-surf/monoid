@@ -571,6 +571,7 @@ fn feishu_run_card_action(cfg : LiveConnectConfig, hdr : base_codec::Json, env :
     attachments: None,
     explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
+    quoted: "",
   }
   let delivered = if inbound.send(move ev_item) {
     match reply.recv_timeout(15000L) {
@@ -736,4 +737,102 @@ pub fn feishu_working_finish(
   if !recalled {
     feishu_working_update(w, data, connect_id, want_ws, home_ws, card_id, msg_id, next_seq, done_body, summary_text=done_summary)
   }
+}
+
+let FEISHU_INBOUND_PARENTS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+pub fn feishu_record_inbound_parent(connect_id : String, message_ts : String, parent_id : String) -> Unit {
+  if connect_id == "" || message_ts == "" || parent_id == "" { return }
+  let g = FEISHU_INBOUND_PARENTS.lock()
+  if g.length() >= 512 { g.clear() }
+  g.set(connect_id + "\n" + message_ts, parent_id)
+  FEISHU_INBOUND_PARENTS.unlock()
+}
+
+pub fn feishu_take_inbound_parent(connect_id : String, message_ts : String) -> String {
+  if connect_id == "" || message_ts == "" { return "" }
+  let key = connect_id + "\n" + message_ts
+  let g = FEISHU_INBOUND_PARENTS.lock()
+  let out = g.get(key).unwrap_or("")
+  if out != "" { let _ = g.remove(key) }
+  FEISHU_INBOUND_PARENTS.unlock()
+  out
+}
+
+fn feishu_extract_quoted_text(msg_type : String, content_raw : String) -> String {
+  let content = match base_codec::json_parse(content_raw) { Ok(j) => j; Err(_) => return "" }
+  if msg_type == "text" {
+    return j_str(content, "text")
+  }
+  if msg_type == "post" {
+    let sb = StringBuilder()
+    let title = j_str(content, "title")
+    if title != "" { sb.write_string(title) }
+    match base_codec::json_get(content, "content") {
+      Some(Arr(lines)) => {
+        for line in lines {
+          match line {
+            Arr(elems) => {
+              if sb.to_string() != "" { sb.write_string("\n") }
+              for el in elems {
+                let tag = j_str(el, "tag")
+                if tag == "text" || tag == "a" || tag == "md" {
+                  sb.write_string(j_str(el, "text"))
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    return sb.to_string().trim()
+  }
+  ""
+}
+
+/// Fetches a quoted Feishu parent message via `GET /open-apis/im/v1/messages/:id`
+/// (Node `station/src/feishu/surface.ts` `readMessage`), returning `(quoted_text, quoted_files_json)`.
+/// Bot's own messages (`sender.sender_type == "app"`) return empty `("", "")`.
+pub fn feishu_fetch_quoted_message(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  message_id : String,
+) -> Result[(String, String), String] {
+  if message_id == "" { return Ok(("", "")) }
+  let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
+  if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
+    return Err("Feishu connect missing app credentials")
+  }
+  let base = feishu_base_url(w, cfg.feishu_domain)
+  let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
+  let url = base + "/open-apis/im/v1/messages/" + group_url_encode(message_id)
+  let (st, resp, _) = match http_request("GET", url, [("Authorization", "Bearer " + tok)], "", 15000) {
+    Ok(r) => r
+    Err(_) => return Err("Feishu GET quoted message failed")
+  }
+  let parsed = feishu_check_json_response(st, resp, "Feishu GET quoted message")?
+  let d = base_codec::json_get(parsed, "data").unwrap_or(base_codec::json_null())
+  let item = match base_codec::json_get(d, "items") {
+    Some(Arr(items)) if items.length() > 0 => items[0]
+    _ => return Ok(("", ""))
+  }
+  let sender = base_codec::json_get(item, "sender").unwrap_or(base_codec::json_null())
+  if j_str(sender, "sender_type") == "app" {
+    return Ok(("", ""))
+  }
+  let msg_type = j_str(item, "msg_type")
+  let body_obj = base_codec::json_get(item, "body").unwrap_or(base_codec::json_null())
+  let content_raw = j_str(body_obj, "content")
+  let text = feishu_extract_quoted_text(msg_type, content_raw)
+  let msg_for_files = base_codec::json_obj([
+    ("message_type", base_codec::json_str(msg_type)),
+    ("content", base_codec::json_str(content_raw)),
+  ])
+  let files_json = feishu_inbound_files_json(msg_for_files, message_id)
+  Ok((text, files_json))
 }

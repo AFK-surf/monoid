@@ -286,7 +286,7 @@ let dk_frame_ms : Double = 1000.0 / 60.0
 let mf_frame_ms : Double = 16.0
 
 // origin: chat_nodes_lifecycle_keyed_wbtest.mbt:12:1:9:65
-let __mbt_init_chat_nodes_lifecycle_keyed_wbtest_mbt_1 : Unit = {
+let init_chat_nodes_lifecycle_keyed_wbtest : Unit = {
   ui::host_image_bytes_known([("src/sfapp/chat_nodes_lifecycle_keyed_wbtest.mbt", 159102)])
 }
 
@@ -327,7 +327,7 @@ let sw_words : String = "我也来看看"
 let td_thread : Double = 7.0
 
 // origin: chat_old_at_once_help_wbtest.mbt:40:1:9:60
-let __mbt_init_chat_old_at_once_help_wbtest_mbt_1 : Unit = {
+let init_chat_old_at_once_help_wbtest : Unit = {
   ui::rows_steady_known([("src/sfapp/chat_old_at_once_help_wbtest.mbt", 1)])
   ui::host_image_bytes_known([("src/sfapp/chat_old_at_once_help_wbtest.mbt", 127704)])
 }
@@ -357,7 +357,7 @@ let oa_texts : collections::OrderedMap[String, Bool] = collections::ordered_map_
 let open_changes : signals::Signal[Int] = signals::signal(0)
 
 // origin: chat_opens_whole_wbtest.mbt:22:1:9:55
-let __mbt_init_chat_opens_whole_wbtest_mbt_1 : Unit = {
+let init_chat_opens_whole_wbtest : Unit = {
   ui::host_image_bytes_known([("src/sfapp/chat_opens_whole_wbtest.mbt", 64168)])
   ui::rows_steady_known([("src/sfapp/chat_opens_whole_wbtest.mbt", 1)])
 }
@@ -390,7 +390,7 @@ let pictures_notch_ms : Double = 400.0
 let pops_windows : Array[(String, Double)] = [("大屏", 1280.0), ("中屏", 720.0)]
 
 // origin: chat_reopen_decode_wbtest.mbt:11:1:9:57
-let __mbt_init_chat_reopen_decode_wbtest_mbt_1 : Unit = {
+let init_chat_reopen_decode_wbtest : Unit = {
   ui::host_image_bytes_known([("src/sfapp/chat_reopen_decode_wbtest.mbt", 159102)])
 }
 
@@ -407,7 +407,7 @@ let rv_message_after_ms : Double = 49.0
 let rv_switch_past_ms : Double = 500.0
 
 // origin: chat_reply_kept_wbtest.mbt:6:1:9:54
-let __mbt_init_chat_reply_kept_wbtest_mbt_1 : Unit = {
+let init_chat_reply_kept_wbtest : Unit = {
   ui::host_image_bytes_known([("src/sfapp/chat_reply_kept_wbtest.mbt", 513184)])
 }
 
@@ -457,7 +457,7 @@ let rp_screens : Array[(String, Double, Double, Int)] = [("小屏", 390.0, 844.0
 let rp_half_px : Double = 0.25
 
 // origin: chat_rows_open_whole_wbtest.mbt:15:1:9:59
-let __mbt_init_chat_rows_open_whole_wbtest_mbt_1 : Unit = {
+let init_chat_rows_open_whole_wbtest : Unit = {
   ui::host_image_bytes_known([("src/sfapp/chat_rows_open_whole_wbtest.mbt", 4000000)])
 }
 
@@ -770,7 +770,7 @@ let seen_words_sent : String = "帮我看一下登录按钮在深色模式下的
 let gaps_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("zh 0/4 rule 1", 0), ("zh 0/4 rule 2", 0), ("zh 0/4 rule 3", 0), ("zh 0/4 rule 4", 0), ("zh 0/4 rule 5", 0), ("zh 0/4 rule 6", 0), ("zh 0/4 rule 7", 0), ("zh 0/4 rule 8", 0), ("zh 0/4 rule 9", 0), ("zh 2/4 rule 1", 0), ("zh 2/4 rule 2", 0), ("zh 2/4 rule 3", 0), ("zh 2/4 rule 4", 0), ("zh 2/4 rule 5", 0), ("zh 2/4 rule 6", 0), ("zh 2/4 rule 7", 0), ("zh 2/4 rule 8", 0), ("zh 2/4 rule 9", 0), ("zh 1/2 rule 1", 0), ("zh 1/2 rule 2", 0), ("zh 1/2 rule 3", 0), ("zh 1/2 rule 4", 0), ("zh 1/2 rule 5", 0), ("zh 1/2 rule 6", 0), ("zh 1/2 rule 7", 0), ("zh 1/2 rule 8", 0), ("zh 1/2 rule 9", 0), ("en 0/2 rule 1", 0), ("en 0/2 rule 2", 0), ("en 0/2 rule 3", 0), ("en 0/2 rule 4", 0), ("en 0/2 rule 5", 0), ("en 0/2 rule 6", 0), ("en 0/2 rule 7", 0), ("en 0/2 rule 8", 0), ("en 0/2 rule 9", 0), ("en 1/2 rule 1", 0), ("en 1/2 rule 2", 0), ("en 1/2 rule 3", 0), ("en 1/2 rule 4", 0), ("en 1/2 rule 5", 0), ("en 1/2 rule 6", 0), ("en 1/2 rule 7", 0), ("en 1/2 rule 8", 0), ("en 1/2 rule 9", 0)])
 
 // origin: gaps_steady_known_wbtest.mbt:6:1:9:56
-let __mbt_init_gaps_steady_known_wbtest_mbt_1 : Unit = {
+let init_gaps_steady_known_wbtest : Unit = {
   ui::gaps_steady_known([])
 }
 
@@ -798,7 +798,7 @@ let home_drag_script : String =
 #|exit
 
 // origin: host_image_bytes_known_wbtest.mbt:7:1:9:61
-let __mbt_init_host_image_bytes_known_wbtest_mbt_1 : Unit = {
+let init_host_image_bytes_known_wbtest : Unit = {
   ui::host_image_bytes_known([// (every screen walked over a core answering late, a chat's pictures opened and stepped: what CI's runs held at
     // most)
     // (the chat's page made as nodes by default on the test channel since 2026-11-19, chatPage moved to beta: one picture
@@ -862,7 +862,7 @@ let kept_rows_still_ms : Double = 70.0
 
 // origin: kept_wbtest.mbt:3:1:9:43
 // origin-probes: mbt_val_set_probe=4:17
-let __mbt_init_kept_wbtest_mbt_1 : Unit = {
+let init_kept_wbtest : Unit = {
   sf::kept_call.v = Some(sfkept::answer)
 }
 
@@ -924,7 +924,7 @@ let failed_notice : String = "Willow 上 codex 的登录已失效：请在设置
 let failed_detail : String = "codex: 401 Unauthorized (token expired at 2026-10-19T05:12:00Z)"
 
 // origin: motion_counted_wbtest.mbt:6:1:9:53
-let __mbt_init_motion_counted_wbtest_mbt_1 : Unit = {
+let init_motion_counted_wbtest : Unit = {
   ui::motion_counted(["src/sfapp/duo_wbtest.mbt", "src/sfapp/preview_wbtest.mbt", "src/sfapp/stack_over_wbtest.mbt", "src/sfapp/stations_now_wbtest.mbt", "src/sfapp/tape_moment_wbtest.mbt", "src/sfapp/tape_wbtest.mbt"])
 }
 
@@ -994,7 +994,7 @@ let station_first_seen : signals::Ref[Option[Bool]] = signals::ref_new(Option::N
 
 // origin: open_whole_wbtest.mbt:296:1:9:49
 // origin-probes: mbt_val_set_probe=297:42
-let __mbt_init_open_whole_wbtest_mbt_1 : Unit = {
+let init_open_whole_wbtest : Unit = {
   ui::on_reset(fn() { station_first_seen.v = Option::None })
 }
 
@@ -1176,7 +1176,7 @@ let day_ink : Int64 = 0xE08A00FFL
 let night_ink : Int64 = 0xF2B01EFFL
 
 // origin: rows_steady_known_wbtest.mbt:7:1:9:56
-let __mbt_init_rows_steady_known_wbtest_mbt_1 : Unit = {
+let init_rows_steady_known_wbtest : Unit = {
   ui::rows_steady_known([])
 }
 
@@ -1268,13 +1268,13 @@ let side_tab_windows : Array[(String, Double, Double, Int, String)] = [("wide", 
 let side_tab_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
 
 // origin: sizes_across_known_wbtest.mbt:7:1:9:57
-let __mbt_init_sizes_across_known_wbtest_mbt_1 : Unit = {
+let init_sizes_across_known_wbtest : Unit = {
   ui::sizes_across_known([("src/sfapp/duo_wbtest.mbt", 14), ("src/sfapp/newchat_crowded_wbtest.mbt", 2), ("src/sfapp/settings_wbtest.mbt", 3), ("src/sfapp/stations_now_wbtest.mbt", 5), ("src/sfapp/tape.mbt", 1), ("src/sfapp/tape_wbtest.mbt", 12), ("src/sfapp/whole_row_wbtest.mbt", 3)])
 }
 
 // origin: sizes_steady_known_wbtest.mbt:6:1:9:57
-let __mbt_init_sizes_steady_known_wbtest_mbt_1 : Unit = {
-  ui::sizes_steady_known([("src/sfapp/tape.mbt", 1)])
+let init_sizes_steady_known_wbtest : Unit = {
+  ui::sizes_steady_known([])
 }
 
 // origin: splash_moment_wbtest.mbt:32:1:28:28
@@ -1603,7 +1603,7 @@ let words_large_outgrown_known : collections::OrderedMap[String, Int] = collecti
 let words_large_scale : Double = 1.3
 
 // origin: words_over_known_wbtest.mbt:6:1:9:55
-let __mbt_init_words_over_known_wbtest_mbt_1 : Unit = {
+let init_words_over_known_wbtest : Unit = {
   // The requested whole-panel fade lets the page show through for its last frames. Keep this exception exact: the
   // checker still reports every other overlap, and even this pair outside a closing layer.
   ui::words_over_closing_expected([("src/sfapp/presets_wbtest.mbt", "各目录里的 AGENTS.md 和 skill 会自动读，不用写在这里", "Opus 5.5"), ("src/sfapp/presets_wbtest.mbt", "各目录里的 AGENTS.md 和 skill 会自动读，不用写在这里", "High · 300K"), // (the card to share's stage fading as it closes, the picture a line higher since its looks are in sets: a day's

@@ -13,19 +13,19 @@ test "cursor: a message's link is a hand, its words round it the I-beam, a chat'
   t.move_to(900.0, 400.0)
   for _ in 0..<12 {
     let dy = match t.run_rects(link) {
-      __mbt_ap_1 => if __mbt_ap_1.length() >= 1 { let __mbt_el_3 = __mbt_ap_1[0]; match (match __mbt_el_3 { (_, y, _, h) => if (y + h / 2.0 > 160.0 && y + h / 2.0 < 600.0) { Option::Some((y, h)) } else { Option::None }, _ => Option::None }) { Option::Some((y, h)) => break, Option::None => match __mbt_ap_1 { __mbt_ap_7 => if __mbt_ap_7.length() >= 1 { match (match __mbt_el_3 { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_8) => __mbt_apr_8, Option::None => match __mbt_ap_7 { _ => -300.0 } } } else { match __mbt_ap_7 { _ => -300.0 } } } } } else { match __mbt_ap_1 { __mbt_ap_4 => if __mbt_ap_4.length() >= 1 { let __mbt_el_6 = __mbt_ap_4[0]; match (match __mbt_el_6 { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_5) => __mbt_apr_5, Option::None => match __mbt_ap_4 { _ => -300.0 } } } else { match __mbt_ap_4 { _ => -300.0 } } } }
+      xs => if xs.length() >= 1 { let el = xs[0]; match (match el { (_, y, _, h) => if (y + h / 2.0 > 160.0 && y + h / 2.0 < 600.0) { Option::Some((y, h)) } else { Option::None }, _ => Option::None }) { Option::Some((y, h)) => break, Option::None => match xs { arr => if arr.length() >= 1 { match (match el { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => match arr { _ => -300.0 } } } else { match arr { _ => -300.0 } } } } } else { match xs { arr => if arr.length() >= 1 { let el = arr[0]; match (match el { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => match arr { _ => -300.0 } } } else { match arr { _ => -300.0 } } } }
     }
     t.wheel(900.0, 400.0, dy)
   }
   let (x, y, w, h) = t.run_rects(link)[0]
   t.move_to(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_9 = t.cursor(); if !(__mbt_aa_9 == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:22") } }
+  if !(t.cursor() == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:22") }
   let (x, y, w, h) = t.run_rects("性能数据放在")[0]
   t.move_to(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_10 = t.cursor(); if !(__mbt_aa_10 == .IBeam) { panic("assert_eq failed at cursor_wbtest.mbt:25") } }
+  if !(t.cursor() == .IBeam) { panic("assert_eq failed at cursor_wbtest.mbt:25") }
   let (x, y) = collections::opt_unwrap(t.find("夜里的构建又失败了"))
   t.move_to(x, y)
-  { let __mbt_aa_11 = t.cursor(); if !(__mbt_aa_11 == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:28") } }
+  if !(t.cursor() == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:28") }
 }
 
 ///|
@@ -35,5 +35,5 @@ test "cursor: the library's icon button in a chat's bar is a hand" {
   let more = t.get(.Button, label="对话信息")
   let (x, y, w, h) = more.rect
   t.move_to(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_12 = t.cursor(); if !(__mbt_aa_12 == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:38") } }
+  if !(t.cursor() == .Hand) { panic("assert_eq failed at cursor_wbtest.mbt:38") }
 }

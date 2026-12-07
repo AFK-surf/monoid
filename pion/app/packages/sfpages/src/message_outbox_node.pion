@@ -56,7 +56,7 @@ fn outgoing_row(o : sfbase::Outgoing) -> sfbase::Message {
 // mbt-attr: #warnings("-unused_value")
 
 fn outbox_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, side : () -> Double, top : () -> Double, o : () -> sfbase::Outgoing, since : () -> Double, flying? : () -> Bool) -> MessageRowNode {
-  let flying = match flying { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let flying = match flying { Some(x) => x, None => fn() { false } }
 
   mine_said_node(v, src, here, fn() { key }, side, top, fn() { outgoing_row(o()) }, out=fn() { Some(o()) }, since=since, flying=flying)
 }
@@ -88,7 +88,7 @@ fn upload_meta(o : sfbase::Outgoing, size : Int, sent : Int) -> String {
 /// the order they were picked: its name over how far it has gone up, or, not sent, why in red. Nothing once it is the
 /// chat's (the core's message has them among its files).
 fn outbox_uploads_node(v : view::View, here : MessageNodeHere, out : () -> Option[sfbase::Outgoing], skip_embedded? : () -> Bool) -> Unit {
-  let skip_embedded = match skip_embedded { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let skip_embedded = match skip_embedded { Some(x) => x, None => fn() { false } }
 
   let ups = fn() {
     if skip_embedded() {

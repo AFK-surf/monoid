@@ -594,7 +594,7 @@ pub fn profiles_side_summary(list : Array[codec::Json]) -> (String, String) {
 
 ///|
 fn ov_account_mark_node(parent : view::View, ev : () -> Option[codec::Json], side? : Double) -> Unit {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => 18.0 }
+  let side = match side { Some(v) => v, None => 18.0 }
 
   parent.pick(fn() {
     let p = settings::field(ev(), "profile")
@@ -789,7 +789,7 @@ fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint:
 /// A rate of the pool an hour in words: under 10 to a tenth (1.8%/h, 2%/h), else whole (12%/h); `signed`, above 0
 /// with its plus (+0.9%/h).
 fn ov_rate(v : Double, signed? : Bool) -> String {
-  let signed = match signed { Some(__mbt_v) => __mbt_v, None => false }
+  let signed = match signed { Some(x) => x, None => false }
 
   let a = v.abs()
   let words = if a < 0.05 {
@@ -1039,7 +1039,7 @@ fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile :
 /// shown; none in the picture shared of them all, share_quota.mbt). When `room_w` is supplied by the enclosing card's
 /// `by_room`, no nested `by_room` is created here.
 fn ov_charts_node(parent : view::View, active_pool : () -> Option[ModelPool], share : Option[() -> Unit], tips : Option[sf::TipLayer], show_speed? : Bool, room_w? : () -> Double) -> Unit {
-  let show_speed = match show_speed { Some(__mbt_v) => __mbt_v, None => true }
+  let show_speed = match show_speed { Some(v) => v, None => true }
 
   parent.box(fn(body) {
     body.padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfpages/profiles_overview.mbt:1089:5-1089:47@stillfail") |> ignore
@@ -1426,10 +1426,10 @@ fn ov_alert_block(b : view::View, core : settings::Core, open_profile : Option[(
 
 ///|
 pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, open_profile? : (String, String) -> Unit, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  let topic = fn() { (core.topic)("profiles", ({ let __mbt_pairs_1535_47 : Array[(String, codec::Json)] = [("scope", codec::Json::String(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_1535_47) })).get() }
+  let topic = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here().workspace))]; collections::ordered_map_from_array(pairs) })).get() }
   let list_now = signals::computed(fn(_) { settings::items(topic().value, "items") }, same=jsons_same, loc="src/sfpages/profiles_overview.mbt:1536:18-1536:93@stillfail")
   let list = fn() { list_now.get() }
-  let overview = fn() { (core.topic)("profilesOverview", ({ let __mbt_pairs_1538_58 : Array[(String, codec::Json)] = [("scope", codec::Json::String(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_1538_58) })).get() }
+  let overview = fn() { (core.topic)("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here().workspace))]; collections::ordered_map_from_array(pairs) })).get() }
   let prev_pool_jsons : signals::Ref[Array[codec::Json]] = signals::ref_new([])
   let prev_pools : signals::Ref[Array[ModelPool]] = signals::ref_new([])
   let pools_now = signals::computed(fn(_) {

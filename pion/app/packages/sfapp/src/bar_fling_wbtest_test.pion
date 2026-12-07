@@ -33,31 +33,31 @@ fn bar_slid(part : Double, steps : Int) -> (Option[String], Array[ui::Haptic], D
     at = at + 4.0
   }
   t.run_for(ui::move_most_ms)
-  (collections::opt_unwrap(bar.told).active, ({ let __mbt_sl_1 = t.haptics(); collections::array_slice_clamp(__mbt_sl_1, before, __mbt_sl_1.length()) }), least)
+  (collections::opt_unwrap(bar.told).active, ({ let all = t.haptics(); collections::array_slice_clamp(all, before, all.length()) }), least)
 }
 
 ///|
 test "bar: a quick slide toward the next place let go short of its middle lands on it, the ball going on there, felt once" {
   let (active, felt, least) = bar_slid(0.4, 4)
-  { let __mbt_aa_2 = (active, felt); let __mbt_aa_3 = (Some(bar_laid(collections::opt_unwrap(bar.told)).items[1]), [ui::TextHandleMove]); if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at bar_fling_wbtest.mbt:37") } }
-  { let __mbt_aa_4 = least >= -0.001; let __mbt_aa_5 : String = "the ball turned back at \{dmath::format_double_shortest(least)} a second"; if !(__mbt_aa_4) { panic("assertion failed at bar_fling_wbtest.mbt:38: " + __mbt_aa_5) } }
+  if !((active, felt) == (Some(bar_laid(collections::opt_unwrap(bar.told)).items[1]), [ui::TextHandleMove])) { panic("assert_eq failed at bar_fling_wbtest.mbt:37") }
+  if !(least >= -0.001) { panic("assertion failed at bar_fling_wbtest.mbt:38: the ball turned back at \{dmath::format_double_shortest(least)} a second") }
 }
 
 ///|
 test "bar: a slow slide the same way, let go short of the next place's middle: back on the chats, nothing felt" {
   let (active, felt, _) = bar_slid(0.3, 20)
-  { let __mbt_aa_6 = (active, felt); if !(__mbt_aa_6 == (Some("chats"), [])) { panic("assert_eq failed at bar_fling_wbtest.mbt:44") } }
+  if !((active, felt) == (Some("chats"), [])) { panic("assert_eq failed at bar_fling_wbtest.mbt:44") }
 }
 
 ///|
 test "bar: a slide past the next place's middle, let go still there: that place, a tick as the finger got to it" {
   let (active, felt, _) = bar_slid(0.8, 60)
-  { let __mbt_aa_7 = (active, felt); let __mbt_aa_8 = (Some(bar_laid(collections::opt_unwrap(bar.told)).items[1]), [ui::TextHandleMove]); if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at bar_fling_wbtest.mbt:50") } }
+  if !((active, felt) == (Some(bar_laid(collections::opt_unwrap(bar.told)).items[1]), [ui::TextHandleMove])) { panic("assert_eq failed at bar_fling_wbtest.mbt:50") }
 }
 
 ///|
 test "bar: where a slide let go carries it, a place's room at most, and none where the finger is still" {
   let w = 390.0 - 44.0
   let slot = bar_item_w(w, 1.0, 4)
-  { let __mbt_aa_9 = (bar_flung(100.0, 0.0, w), bar_flung(100.0, 0.5, w), bar_flung(100.0, 50.0, w), bar_flung(100.0, -50.0, w)); let __mbt_aa_10 = (100.0, 100.0 + 0.5 * bar_fling_ms, 100.0 + slot, 100.0 - slot); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at bar_fling_wbtest.mbt:57") } }
+  if !((bar_flung(100.0, 0.0, w), bar_flung(100.0, 0.5, w), bar_flung(100.0, 50.0, w), bar_flung(100.0, -50.0, w)) == (100.0, 100.0 + 0.5 * bar_fling_ms, 100.0 + slot, 100.0 - slot)) { panic("assert_eq failed at bar_fling_wbtest.mbt:57") }
 }

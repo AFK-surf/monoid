@@ -25,8 +25,8 @@ import "utf16"
 /// its line, `pre` a block of code: the code face alone, its lines as written; `li` where the marks of a list's
 /// items start in it, the rest of each one's line wrapped to where its mark ends).
 pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline]) -> Array[text::Run] {
-  let chat_title = match chat_title { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let service_inline = match service_inline { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
+  let chat_title = match chat_title { Some(x) => x, None => fn(_) { Option::None } }
+  let service_inline = match service_inline { Some(x) => x, None => fn(_) { Option::None } }
 
   let out : Array[text::Run] = []
   for p in parts {
@@ -98,8 +98,8 @@ pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (Str
 /// else the words as they are. Nothing makes up runs the core did not give: a row without them draws its words as
 /// written in a test as on a device (a fixture's rows carry them as the core's do).
 pub fn person_runs(words : String, runs : Option[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline]) -> Array[text::Run] {
-  let chat_title = match chat_title { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let service_inline = match service_inline { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
+  let chat_title = match chat_title { Some(v) => v, None => fn(_) { Option::None } }
+  let service_inline = match service_inline { Some(v) => v, None => fn(_) { Option::None } }
 
   match runs {
     Some(codec::Json::Array(parts)) => words_runs(parts, accent, chat_title=chat_title, service_inline=service_inline)

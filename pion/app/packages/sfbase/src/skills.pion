@@ -226,7 +226,7 @@ pub fn skills_pick_now(key : String, input : ui::Field, start : Int, name : Stri
 /// Fetches the skills for `(station, session, runtime, preset)` from the station on demand (`chat.skills`).
 /// Re-fetches quietly when `refresh` is true so newly installed skills appear while cached rows stay visible.
 pub fn skills_fetch(src : Source, station : String, session : String, runtime : String, preset : String, refresh? : Bool) -> Unit {
-  let refresh = match refresh { Some(__mbt_v) => __mbt_v, None => false }
+  let refresh = match refresh { Some(v2) => v2, None => false }
 
   if station == "" {
     return
@@ -289,7 +289,7 @@ pub fn skills_state(station : String, session : String, runtime : String, preset
 /// ASCII lowercase helper for case-insensitive skill matching without touching locale-dependent APIs.
 fn ascii_lower(s : String) -> String {
   let sb = StringBuilder()
-  { let __mbt_s_285 = s; let __mbt_sn_285 = __mbt_s_285.length(); let mut __mbt_sp_285 = 0; while __mbt_sp_285 < __mbt_sn_285 { let (__mbt_ch_285, __mbt_spn_285) = utf16::cursor_step(__mbt_s_285, __mbt_sp_285); __mbt_sp_285 = __mbt_spn_285; let ch = __mbt_ch_285;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     let u = ch.to_int()
     if u >= 65 && u <= 90 {
       sb.write_char((u + 32).unsafe_to_char())
@@ -303,7 +303,7 @@ fn ascii_lower(s : String) -> String {
 ///|
 /// Filters and ranks `skills` against `query`: exact name match, name prefix, name substring, then description substring.
 pub fn skills_filter(skills : Array[SkillOffer], query : String, limit? : Int) -> Array[SkillOffer] {
-  let limit = match limit { Some(__mbt_v) => __mbt_v, None => 50 }
+  let limit = match limit { Some(v) => v, None => 50 }
 
   let q = ascii_lower(utf16::trim(query, chars=" \t"))
   if q == "" {
@@ -367,7 +367,7 @@ pub fn skills_badge_cut(name : String) -> String {
   let most = 12 // in half-widths
   let wide = fn(ch : Char) { if ch.to_int() < 0x2E80 { 1 } else { 2 } }
   let mut used = 0
-  { let __mbt_s_363 = name; let __mbt_sn_363 = __mbt_s_363.length(); let mut __mbt_sp_363 = 0; while __mbt_sp_363 < __mbt_sn_363 { let (__mbt_ch_363, __mbt_spn_363) = utf16::cursor_step(__mbt_s_363, __mbt_sp_363); __mbt_sp_363 = __mbt_spn_363; let ch = __mbt_ch_363;
+  { let s = name; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     used += wide(ch)
   } }
   if used <= most {
@@ -376,7 +376,7 @@ pub fn skills_badge_cut(name : String) -> String {
   // what fits beside the `…` (one wide letter)
   let out = StringBuilder()
   let mut kept = 0
-  { let __mbt_s_372 = name; let __mbt_sn_372 = __mbt_s_372.length(); let mut __mbt_sp_372 = 0; while __mbt_sp_372 < __mbt_sn_372 { let (__mbt_ch_372, __mbt_spn_372) = utf16::cursor_step(__mbt_s_372, __mbt_sp_372); __mbt_sp_372 = __mbt_spn_372; let ch = __mbt_ch_372;
+  { let s = name; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if kept + wide(ch) + 2 > most {
       break
     }
@@ -390,7 +390,7 @@ pub fn skills_badge_cut(name : String) -> String {
 /// Localized badge text for a skill's `source`, naming the attached runtime for `"agent"` skills and the chat's preset or
 /// project (`place`) for `"session"` ones.
 pub fn skills_source_label(source : String, runtime : String, place? : String) -> String {
-  let place = match place { Some(__mbt_v) => __mbt_v, None => "" }
+  let place = match place { Some(v) => v, None => "" }
 
   match source {
     "agent" => {

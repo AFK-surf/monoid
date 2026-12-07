@@ -105,7 +105,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
       }
       let s = match station_of(address) {
         Some(s) => s
-        Option::None => codec::Json::Object(({ let __mbt_pairs_124_30 : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("name", codec::Json::String(settings::text(Some(x), "stationName")))]; collections::ordered_map_from_array(__mbt_pairs_124_30) }))
+        Option::None => codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("name", codec::Json::String(settings::text(Some(x), "stationName")))]; collections::ordered_map_from_array(pairs) }))
       }
       Some((settings::field(Some(x), "app").unwrap_or(codec::Json::Null), s))
     })
@@ -246,7 +246,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
 /// What 连接 reads of its list for its filter (`mine`: the viewer's alone), as it reads it and as its filter pressed
 /// asks it ahead (connects_node).
 fn connects_ask(here : settings::Here, mine : Bool) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("connects", ({ let __mbt_pairs_275_16 : Array[(String, codec::Json)] = [("scope", settings::str(here.workspace)), ("mine", (if mine { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_275_16) }))
+  ("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here.workspace)), ("mine", (if mine { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -391,7 +391,7 @@ fn connects_row_block(b : view::View, core : settings::Core, only : String, plac
 fn connects_sample_node(v : view::View, core : settings::Core, only : String, count : Int, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let name = sf::sample_words(4)
   let shown = collections::arr_map(collections::array_slice_clamp([8, 6, 10], 0, count), fn(n) {
-    codec::Json::Object(({ let __mbt_pairs_442_18 : Array[(String, codec::Json)] = [("station", codec::Json::String("sample")), ("stationName", codec::Json::String(name)), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + n.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("modeShort", codec::Json::String(sf::sample_words(3))), ("modeText", codec::Json::String(sf::sample_words(4))), ("runtimeText", codec::Json::String(sf::sample_words(3)))])))]; collections::ordered_map_from_array(__mbt_pairs_442_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("sample")), ("stationName", codec::Json::String(name)), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + n.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("modeShort", codec::Json::String(sf::sample_words(3))), ("modeText", codec::Json::String(sf::sample_words(4))), ("runtimeText", codec::Json::String(sf::sample_words(3)))])))]; collections::ordered_map_from_array(pairs) }))
   })
   let n = shown.length()
   v.each(fn() { collections::arr_makei(n, fn(i) { i }) }, fn(i) { i }, fn(row, i) {
@@ -467,8 +467,8 @@ fn cn_add_node(parent : view::View, src : sfbase::Source, core : settings::Core,
 /// - Line 2 (flush left under icon, no `·`): Slot 1 station mark + name (when `only == ""`), Slot 2 runtime + bound
 ///   model as separate nodes, Slot 3 wide owner (`row_end_facts_node`) + quiet modeShort (full modeText in `says`/`tips`).
 fn cn_row_node(r : view::View, core : settings::Core, only : String, station : String, station_name : () -> String, s : () -> Option[codec::Json], cv : () -> Option[codec::Json], tips : sf::TipLayer, stint : () -> Int, sample? : Bool, lit? : sf::CardRowLit, key? : String, down? : () -> Bool) -> Unit {
-  let sample = match sample { Some(__mbt_v) => __mbt_v, None => false }
-  let key = match key { Some(__mbt_v) => __mbt_v, None => "" }
+  let sample = match sample { Some(v) => v, None => false }
+  let key = match key { Some(v) => v, None => "" }
 
   let said = fn(of : (Option[codec::Json]) -> String) {
     let now = signals::computed(fn(_) { of(cv()) }, loc="src/sfpages/connects.mbt:557:15-557:52@stillfail")

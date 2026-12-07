@@ -51,7 +51,7 @@ fn lookup_in(table : collections::OrderedMap[String, String], key : String, args
 
 ///|
 fn localized(key : String, args? : Array[(String, String)]) -> Option[String] {
-  let args = match args { Some(__mbt_v) => __mbt_v, None => [] }
+  let args = match args { Some(v) => v, None => [] }
 
   match sf::language() {
     "en" => lookup_in(en, key, args)

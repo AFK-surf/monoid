@@ -22,7 +22,7 @@ fn words_begun() -> (ui::Tester, Double, Double) {
   t.touch(0, px, py)
   t.touch(2, px, py)
   t.draw()
-  { let __mbt_aa_1 = sfbase::marking.writing is Some(_); let __mbt_aa_2 : String = "words begun"; if !(__mbt_aa_1) { panic("assertion failed at marks_fields_wbtest.mbt:19: " + __mbt_aa_2) } }
+  if !(sfbase::marking.writing is Some(_)) { panic("assertion failed at marks_fields_wbtest.mbt:19: words begun") }
   (t, px, py)
 }
 
@@ -30,13 +30,13 @@ fn words_begun() -> (ui::Tester, Double, Double) {
 test "marks' fields: words typed on the picture drawn there; the keyboard told them, its caret after them inside their field" {
   let (t, px, py) = words_begun()
   t.type_text("标注")
-  { let __mbt_aa_3 = collections::arr_iter(t.text_runs()).any(fn(r) { r.text.contains("标注") }); let __mbt_aa_4 : String = "the words typed drawn: \{repr_array(collections::arr_map(t.text_runs(), fn(__mbt_dbg_x_0) { invar_dbg_text_run(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_3) { panic("assertion failed at marks_fields_wbtest.mbt:27: " + __mbt_aa_4) } }
-  { let __mbt_aa_5 = t.ime(); let __mbt_aa_6 = (true, "标注", 2, 2); let __mbt_aa_7 : String = "the keyboard told the words, the caret after them"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at marks_fields_wbtest.mbt:28" + ": " + __mbt_aa_7) } }
+  if !(collections::arr_iter(t.text_runs()).any(fn(r) { r.text.contains("标注") })) { panic("assertion failed at marks_fields_wbtest.mbt:27: the words typed drawn: \{repr_array(collections::arr_map(t.text_runs(), fn(e) { invar_dbg_text_run(e) }))}") }
+  if !(t.ime() == (true, "标注", 2, 2)) { panic("assert_eq failed at marks_fields_wbtest.mbt:28: the keyboard told the words, the caret after them") }
   let (fx, fy, fw, fh) = t.get(.TextField, label=sfbase::pv("android-chat.marks.write")).rect
   let (x, y, _, h) = t.ime_rect()
-  { let __mbt_aa_8 = x > fx && x <= fx + fw && y >= fy && y + h <= fy + fh + 0.5; let __mbt_aa_9 : String = "the caret told inside its field: \{{ let __mbt_dbg_t_0 = (x, y, h); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2)]) }} in \{{ let __mbt_dbg_t_0 = (fx, fy, fw, fh); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3)]) }}"; if !(__mbt_aa_8) { panic("assertion failed at marks_fields_wbtest.mbt:31: " + __mbt_aa_9) } }
+  if !(x > fx && x <= fx + fw && y >= fy && y + h <= fy + fh + 0.5) { panic("assertion failed at marks_fields_wbtest.mbt:31: the caret told inside its field: \{{ let tup = (x, y, h); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2)]) }} in \{{ let tup = (fx, fy, fw, fh); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
   // (words begun with their line's middle where the finger lifts: their top 0.65 of their size over it)
-  { let __mbt_aa_10 = (fx - px).abs() < 0.5 && (fy - (py - 0.65 * sfbase::mark_text)).abs() < 0.5; let __mbt_aa_11 : String = "its field where the words were begun: \{{ let __mbt_dbg_t_0 = (fx, fy); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }} at \{{ let __mbt_dbg_t_0 = (px, py); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }}"; if !(__mbt_aa_10) { panic("assertion failed at marks_fields_wbtest.mbt:33: " + __mbt_aa_11) } }
+  if !((fx - px).abs() < 0.5 && (fy - (py - 0.65 * sfbase::mark_text)).abs() < 0.5) { panic("assertion failed at marks_fields_wbtest.mbt:33: its field where the words were begun: \{{ let tup = (fx, fy); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }} at \{{ let tup = (px, py); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }}") }
   sfbase::marks_leave()
 }
 
@@ -48,7 +48,7 @@ test "marks' fields: words on the picture, a press at their start: the caret put
   t.touch(0, fx + 1.0, fy + fh / 2.0)
   t.touch(2, fx + 1.0, fy + fh / 2.0)
   t.draw()
-  { let __mbt_aa_12 = t.ime(); let __mbt_aa_13 = (true, "abcd", 0, 0); let __mbt_aa_14 : String = "the caret at their start: \{{ let __mbt_dbg_t_0 = t.ime(); repr_tuple([(__mbt_dbg_t_0.0).to_string(), utf16::debug_quote(__mbt_dbg_t_0.1), (__mbt_dbg_t_0.2).to_string(), (__mbt_dbg_t_0.3).to_string()]) }}"; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at marks_fields_wbtest.mbt:48" + ": " + __mbt_aa_14) } }
+  if !(t.ime() == (true, "abcd", 0, 0)) { panic("assert_eq failed at marks_fields_wbtest.mbt:48: the caret at their start: \{{ let tup = t.ime(); repr_tuple([(tup.0).to_string(), utf16::debug_quote(tup.1), (tup.2).to_string(), (tup.3).to_string()]) }}") }
   sfbase::marks_leave()
 }
 
@@ -57,9 +57,9 @@ test "marks' fields: words on the picture, Enter: put down as a mark of those wo
   let (t, _, _) = words_begun()
   t.type_text("标注")
   t.enter()
-  { let __mbt_aa_15 = sfbase::marking.writing is Option::None; let __mbt_aa_16 : String = "no longer written"; if !(__mbt_aa_15) { panic("assertion failed at marks_fields_wbtest.mbt:57: " + __mbt_aa_16) } }
-  { let __mbt_aa_17 = collections::arr_iter(sfbase::marking.shapes).any(fn(s) { s.kind == "words" && s.text == "标注" }); let __mbt_aa_18 : String = "a mark of the words"; if !(__mbt_aa_17) { panic("assertion failed at marks_fields_wbtest.mbt:58: " + __mbt_aa_18) } }
-  { let __mbt_aa_19 = !t.ime().0; let __mbt_aa_20 : String = "the keyboard let go"; if !(__mbt_aa_19) { panic("assertion failed at marks_fields_wbtest.mbt:59: " + __mbt_aa_20) } }
+  if !(sfbase::marking.writing is Option::None) { panic("assertion failed at marks_fields_wbtest.mbt:57: no longer written") }
+  if !(collections::arr_iter(sfbase::marking.shapes).any(fn(s) { s.kind == "words" && s.text == "标注" })) { panic("assertion failed at marks_fields_wbtest.mbt:58: a mark of the words") }
+  if !(!t.ime().0) { panic("assertion failed at marks_fields_wbtest.mbt:59: the keyboard let go") }
   sfbase::marks_leave()
 }
 
@@ -68,7 +68,7 @@ test "marks' fields: words on the picture, the keyboard put away by the person: 
   let (t, _, _) = words_begun()
   t.type_text("标注")
   t.keyboard_gone()
-  { let __mbt_aa_21 = !t.ime().0; let __mbt_aa_22 : String = "the keyboard told no field has it"; if !(__mbt_aa_21) { panic("assertion failed at marks_fields_wbtest.mbt:68: " + __mbt_aa_22) } }
+  if !(!t.ime().0) { panic("assertion failed at marks_fields_wbtest.mbt:68: the keyboard told no field has it") }
   sfbase::marks_leave()
 }
 
@@ -83,13 +83,13 @@ test "marks' fields: a box's note, a line written and Enter: a new line in it, t
   let (_, y1, _, _) = t.ime_rect()
   t.enter()
   t.type_text("二")
-  { let __mbt_aa_23 = sfbase::marking.note_field.text(); let __mbt_aa_24 = "一\n二"; let __mbt_aa_25 : String = "a new line, not done"; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at marks_fields_wbtest.mbt:83" + ": " + __mbt_aa_25) } }
+  if !(sfbase::marking.note_field.text() == "一\n二") { panic("assert_eq failed at marks_fields_wbtest.mbt:83: a new line, not done") }
   let (_, fy2, _, h2) = t.get(.TextField, label=label).rect
   let (_, y2, _, _) = t.ime_rect()
   // (in the field: it grows up from its foot, its top higher as the caret goes a line down in it)
-  { let __mbt_aa_26 = y2 - fy2 >= y1 - fy1 + 20.0; let __mbt_aa_27 : String = "the caret told a line lower in it: \{dmath::format_double_shortest(y1 - fy1)} then \{dmath::format_double_shortest(y2 - fy2)}"; if !(__mbt_aa_26) { panic("assertion failed at marks_fields_wbtest.mbt:87: " + __mbt_aa_27) } }
-  { let __mbt_aa_28 = h2 >= h1 + 20.0; let __mbt_aa_29 : String = "the field a line taller: \{dmath::format_double_shortest(h1)} then \{dmath::format_double_shortest(h2)}"; if !(__mbt_aa_28) { panic("assertion failed at marks_fields_wbtest.mbt:88: " + __mbt_aa_29) } }
-  { let __mbt_aa_30 = collections::arr_iter(t.text_runs()).any(fn(r) { r.text == "二" }); let __mbt_aa_31 : String = "the second line drawn: \{repr_array(collections::arr_map(t.text_runs(), fn(__mbt_dbg_x_0) { invar_dbg_text_run(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_30) { panic("assertion failed at marks_fields_wbtest.mbt:89: " + __mbt_aa_31) } }
+  if !(y2 - fy2 >= y1 - fy1 + 20.0) { panic("assertion failed at marks_fields_wbtest.mbt:87: the caret told a line lower in it: \{dmath::format_double_shortest(y1 - fy1)} then \{dmath::format_double_shortest(y2 - fy2)}") }
+  if !(h2 >= h1 + 20.0) { panic("assertion failed at marks_fields_wbtest.mbt:88: the field a line taller: \{dmath::format_double_shortest(h1)} then \{dmath::format_double_shortest(h2)}") }
+  if !(collections::arr_iter(t.text_runs()).any(fn(r) { r.text == "二" })) { panic("assertion failed at marks_fields_wbtest.mbt:89: the second line drawn: \{repr_array(collections::arr_map(t.text_runs(), fn(x) { invar_dbg_text_run(x) }))}") }
   sfbase::marks_leave()
 }
 
@@ -103,6 +103,6 @@ test "marks' fields: a box's note, a press at its start: the caret put there, to
   t.touch(0, fx + 1.0, fy + fh / 2.0)
   t.touch(2, fx + 1.0, fy + fh / 2.0)
   t.draw()
-  { let __mbt_aa_32 = t.ime(); let __mbt_aa_33 = (true, "abcd", 0, 0); let __mbt_aa_34 : String = "the caret at its start: \{{ let __mbt_dbg_t_0 = t.ime(); repr_tuple([(__mbt_dbg_t_0.0).to_string(), utf16::debug_quote(__mbt_dbg_t_0.1), (__mbt_dbg_t_0.2).to_string(), (__mbt_dbg_t_0.3).to_string()]) }}, pressed at \{{ let __mbt_dbg_t_0 = (fx + 1.0, fy + fh / 2.0); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }}"; if !(__mbt_aa_32 == __mbt_aa_33) { panic("assert_eq failed at marks_fields_wbtest.mbt:103" + ": " + __mbt_aa_34) } }
+  if !(t.ime() == (true, "abcd", 0, 0)) { panic("assert_eq failed at marks_fields_wbtest.mbt:103: the caret at its start: \{{ let tup = t.ime(); repr_tuple([(tup.0).to_string(), utf16::debug_quote(tup.1), (tup.2).to_string(), (tup.3).to_string()]) }}, pressed at \{{ let tup = (fx + 1.0, fy + fh / 2.0); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }}") }
   sfbase::marks_leave()
 }

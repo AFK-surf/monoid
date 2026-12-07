@@ -26,9 +26,9 @@ test "multiple matches on one search result line are each stroked under their ow
       strokes = strokes + 1
     }
   }
-  { let __mbt_aa_1 = strokes; let __mbt_aa_2 = 3; let __mbt_aa_3 : String = "a stroke under each of the three matches: \{repr_array(collections::arr_map(pieces, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), (__mbt_dbg_x_0.5).to_string()]) }))}"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at search_marks_wbtest.mbt:24" + ": " + __mbt_aa_3) } }
+  if !(strokes == 3) { panic("assert_eq failed at search_marks_wbtest.mbt:24: a stroke under each of the three matches: \{repr_array(collections::arr_map(pieces, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), (x.5).to_string()]) }))}") }
   // (under the words, the line's 20 high)
-  { let __mbt_aa_4 = collections::arr_iter(pieces).all(fn(l) { l.1 >= 10.0 && l.1 <= 26.0 }); let __mbt_aa_5 : String = "\{repr_array(collections::arr_map(pieces, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), (__mbt_dbg_x_0.5).to_string()]) }))}"; if !(__mbt_aa_4) { panic("assertion failed at search_marks_wbtest.mbt:26: " + __mbt_aa_5) } }
+  if !(collections::arr_iter(pieces).all(fn(l) { l.1 >= 10.0 && l.1 <= 26.0 })) { panic("assertion failed at search_marks_wbtest.mbt:26: \{repr_array(collections::arr_map(pieces, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), (x.5).to_string()]) }))}") }
 }
 
 ///|
@@ -39,9 +39,9 @@ test "chat find marker ink keeps text, links, and code legible in light and dark
     let ink = sf::find_marker_bg(dark)
     let page = sf::over(theme.p.bg, ink)
     let code = sf::over(theme.p.code_ground, ink)
-    { let __mbt_aa_6 = ui::contrast_ratio(theme.p.text, page) >= 4.5; let __mbt_aa_7 : String = "message text stays legible"; if !(__mbt_aa_6) { panic("assertion failed at search_marks_wbtest.mbt:37: " + __mbt_aa_7) } }
-    { let __mbt_aa_8 = ui::contrast_ratio(theme.p.accent_text, page) >= 4.5; let __mbt_aa_9 : String = "links stay legible"; if !(__mbt_aa_8) { panic("assertion failed at search_marks_wbtest.mbt:38: " + __mbt_aa_9) } }
-    { let __mbt_aa_10 = ui::contrast_ratio(theme.p.code_ink, code) >= 4.5; let __mbt_aa_11 : String = "code stays legible"; if !(__mbt_aa_10) { panic("assertion failed at search_marks_wbtest.mbt:39: " + __mbt_aa_11) } }
+    if !(ui::contrast_ratio(theme.p.text, page) >= 4.5) { panic("assertion failed at search_marks_wbtest.mbt:37: message text stays legible") }
+    if !(ui::contrast_ratio(theme.p.accent_text, page) >= 4.5) { panic("assertion failed at search_marks_wbtest.mbt:38: links stay legible") }
+    if !(ui::contrast_ratio(theme.p.code_ink, code) >= 4.5) { panic("assertion failed at search_marks_wbtest.mbt:39: code stays legible") }
   }
   sf::set_dark(Option::None)
 }

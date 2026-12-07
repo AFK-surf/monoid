@@ -58,7 +58,7 @@ fn come_back_close_ms() -> Double {
 /// 甲 let go of, called back `after` later (on a frame); from then, a frame each `ms` (a 60th of a second) till it is
 /// back: where 下 was at each, first where it stood, and the index of the frame it was called back in.
 fn come_back_walk(centred : Bool, after : Double, ms? : Double) -> (Array[Double], Int) {
-  let ms = match ms { Some(__mbt_v) => __mbt_v, None => come_back_frame_ms }
+  let ms = match ms { Some(v) => v, None => come_back_frame_ms }
 
   let here = signals::signal(true, same=fn(a, b) { a == b })
   let t = come_back_tester(here, centred)
@@ -94,20 +94,20 @@ fn come_back_holds(centred : Bool, after : Double) -> Unit {
   let rest = ys[0]
   // (closing: up, each frame from the first it moved)
   for i in 2..=turn {
-    { let __mbt_aa_1 = ys[i] < ys[i - 1]; let __mbt_aa_2 : String = "\{centred} \{dmath::format_double_shortest(after)}: closing at \{i}: \{repr_array(collections::arr_map(ys, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_1) { panic("assertion failed at come_back_wbtest.mbt:89: " + __mbt_aa_2) } }
+    if !(ys[i] < ys[i - 1]) { panic("assertion failed at come_back_wbtest.mbt:89: \{centred} \{dmath::format_double_shortest(after)}: closing at \{i}: \{repr_array(collections::arr_map(ys, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
   // (called back: up a little more first, from as fast as it went; not still, not down at once)
-  { let __mbt_aa_3 = ys[turn + 1] < ys[turn]; let __mbt_aa_4 : String = "\{centred} \{dmath::format_double_shortest(after)}: on from its speed as it is called back: \{repr_array(collections::arr_map(ys, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_3) { panic("assertion failed at come_back_wbtest.mbt:92: " + __mbt_aa_4) } }
+  if !(ys[turn + 1] < ys[turn]) { panic("assertion failed at come_back_wbtest.mbt:92: \{centred} \{dmath::format_double_shortest(after)}: on from its speed as it is called back: \{repr_array(collections::arr_map(ys, fn(x) { dmath::format_double_shortest(x) }))}") }
   // (then down to where it stood, never up again)
   let mut down = false
   for i in (turn + 2)..<ys.length() {
     if ys[i] > ys[i - 1] {
       down = true
     } else {
-      { let __mbt_aa_5 = !down || ys[i] == ys[i - 1]; let __mbt_aa_6 : String = "\{centred} \{dmath::format_double_shortest(after)}: up again at \{i}: \{repr_array(collections::arr_map(ys, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_5) { panic("assertion failed at come_back_wbtest.mbt:99: " + __mbt_aa_6) } }
+      if !(!down || ys[i] == ys[i - 1]) { panic("assertion failed at come_back_wbtest.mbt:99: \{centred} \{dmath::format_double_shortest(after)}: up again at \{i}: \{repr_array(collections::arr_map(ys, fn(x) { dmath::format_double_shortest(x) }))}") }
     }
   }
-  { let __mbt_aa_7 = ys[ys.length() - 1]; let __mbt_aa_8 = rest; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at come_back_wbtest.mbt:102") } }
+  if !(ys[ys.length() - 1] == rest) { panic("assert_eq failed at come_back_wbtest.mbt:102") }
 }
 
 ///|
@@ -163,7 +163,7 @@ test "a show's node called back: where its way has it at each moment the same ho
   for after in [come_back_frame_ms, come_back_close_ms() / 2.0, come_back_close_ms() * come_back_late] {
     let walked = come_back_at(after, moments, true)
     let jumped = come_back_at(after, moments, false)
-    { let __mbt_aa_9 = walked; let __mbt_aa_10 = jumped; let __mbt_aa_11 : String = "called back \{dmath::format_double_shortest(after)} on"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at come_back_wbtest.mbt:158" + ": " + __mbt_aa_11) } }
+    if !(walked == jumped) { panic("assert_eq failed at come_back_wbtest.mbt:158: called back \{dmath::format_double_shortest(after)} on") }
   }
 }
 
@@ -212,7 +212,7 @@ fn hung_at_turn(ys : Array[Double], ms : Double) -> Double {
 /// Hanging at its turn as `ys` (on frames `ms` apart) has it, called `what`: none, frames still as long as turn_hung_ms.
 fn assert_not_hung(ys : Array[Double], ms : Double, what : String) -> Unit {
   let hung = hung_at_turn(ys, ms)
-  { let __mbt_aa_12 = hung + 0.01 < turn_hung_ms; let __mbt_aa_13 : String = "\{what}: still \{dmath::format_double_shortest(hung)} ms at its turn: \{repr_array(collections::arr_map(ys, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_12) { panic("assertion failed at come_back_wbtest.mbt:207: " + __mbt_aa_13) } }
+  if !(hung + 0.01 < turn_hung_ms) { panic("assertion failed at come_back_wbtest.mbt:207: \{what}: still \{dmath::format_double_shortest(hung)} ms at its turn: \{repr_array(collections::arr_map(ys, fn(x) { dmath::format_double_shortest(x) }))}") }
 }
 
 ///|
@@ -222,7 +222,7 @@ test "a show's node called back as it closes its room: never hanging near still 
       let (ys, turn) = come_back_walk(false, after, ms=ms)
       let v = (ys[turn] - ys[turn - 1]) / ms
       if v.abs() > turn_judged_from {
-        assert_not_hung(({ let __mbt_sl_14 = ys; collections::array_slice_clamp(__mbt_sl_14, turn, __mbt_sl_14.length()) }), ms, "called back \{dmath::format_double_shortest(after)} ms on, frames \{dmath::format_double_shortest(ms)} ms apart")
+        assert_not_hung(({ let xs = ys; collections::array_slice_clamp(xs, turn, xs.length()) }), ms, "called back \{dmath::format_double_shortest(after)} ms on, frames \{dmath::format_double_shortest(ms)} ms apart")
       }
     }
   }

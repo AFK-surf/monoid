@@ -118,7 +118,7 @@ fn bar_wide_matches(place : String, page : Page) -> Bool {
 /// back/forward, or another chat opened), cancels `bar_timed`.
 pub fn bar_built_wide_node(v : view::View, shown_entry : () -> Option[(Int, Page)]) -> Unit {
   v.reacts(fn() { (shown_entry(), app.nav.top_stay(), bar_timed_said.get()) }, fn(cur) {
-    let (shown, __mbt_tup_1, _) = cur; let (top_serial, _) = __mbt_tup_1
+    let (shown, a, _) = cur; let (top_serial, _) = a
     match (bar_timing.v, bar_timed.v, shown) {
       (Some(t), Some(p), Some((shown_serial, shown_page))) =>
       if shown_serial == top_serial {

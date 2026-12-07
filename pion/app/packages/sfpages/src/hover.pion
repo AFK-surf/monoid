@@ -61,7 +61,7 @@ fn line_entry(key : String) -> Option[Int] {
   if key == "now" {
     return Option::None
   }
-  let n = match utf16::parse_int(utf16::slice(key, 0, utf16::len(key))) { Ok(__mbt_ok_45) => __mbt_ok_45, Err(_) => return Option::None }
+  let n = match utf16::parse_int(utf16::slice(key, 0, utf16::len(key))) { Ok(v) => v, Err(_) => return Option::None }
   Some(n)
 }
 
@@ -301,11 +301,11 @@ pub struct ContextEntry {
 /// it is longer than six characters, its name on one line; the tiles of a row as tall as each other), `top` over them;
 /// else a hover card's (agent_card_tile).
 pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], tips : sf::TipLayer, context? : (sf::Beside) -> Unit, busy? : () -> Bool, failed? : () -> Bool, compacts? : () -> Bool, roomy? : Bool, top? : Double) -> Unit {
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let compacts = match compacts { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let roomy = match roomy { Some(__mbt_v) => __mbt_v, None => false }
-  let top = match top { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let busy = match busy { Some(v) => v, None => fn() { false } }
+  let failed = match failed { Some(v) => v, None => fn() { false } }
+  let compacts = match compacts { Some(v) => v, None => fn() { false } }
+  let roomy = match roomy { Some(v) => v, None => false }
+  let top = match top { Some(v) => v, None => 0.0 }
 
   let cost = fn() { settings::text(card(), "cost") }
   let cache = fn() { settings::field(card(), "cache") }

@@ -33,6 +33,10 @@ fn parse_slack_stop_envelope(
   if ch == "" || tts == "" || !slack_valid_event_ts(ets) { return None }
   let ev_team = j_str(payload, "team_id")
   let tid = if ev_team != "" { ev_team } else { team_id }
+  let local_at = match slack_local_at_ms(connect_id, ets) {
+    Some(ms) => ms.to_string()
+    None => ""
+  }
   Some(ConnectInboundEvent::{
     kind: "slack-stop",
     connect_id,
@@ -42,7 +46,7 @@ fn parse_slack_stop_envelope(
     thread_ts: tts,
     message_ts: ets,
     author: j_str(ev, "user"),
-    text: "",
+    text: local_at,
     attachments: None,
     is_mention: false,
     bind_runtime,
@@ -51,6 +55,7 @@ fn parse_slack_stop_envelope(
     explicit_model: "",
     ack: Some(ack),
     files_json: "",
+    quoted: "",
   })
 }
 

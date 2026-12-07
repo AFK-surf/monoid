@@ -769,3 +769,38 @@ test "longJobs uses terminal opener email when workspace members share a name" {
   b6e3_am_must(base_codec::json_stringify(present::cj_at(view, "ids")) == "[" + ids[0] + "]", "only the viewer's terminal is a reminder: " + base_codec::json_stringify(view))
   b6e3_am_must(b6e3_am_int(view, "otherCount") == 2, "another member's terminal and the ambiguous older terminal are counted separately")
 }
+
+test "longJobs goes out as LongJobsView: a job's undeclared fields dropped, its absent options left out (output.ts conformTy)" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let st1 = ChStation::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-lj-shape") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let ws = "ws-lj-s"
+  let st = ws + "/st1"
+  let core = ClientCore::new(ws, st, rt, db, st1.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(ws, "Alpha", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => b6e3_am_must(false, "me committed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let _ = store::upsert_workspace(core.db, ws, "{\"id\":\"" + ws + "\",\"name\":\"Alpha\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"A1\"}]}")
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  core.set_online(true)
+  let started = rt.now() - 2L * 3600000L
+  let listed = "[{\"id\":\"jx\",\"session\":\"cx\",\"name\":\"soak\",\"state\":\"running\",\"port\":null,\"exitCode\":null,\"startedAt\":" + started.to_string() + ",\"endedAt\":null,\"command\":\"run\",\"restarts\":0,\"notices\":[],\"watch\":false,\"outputAt\":" + started.to_string() + "}]"
+  match core.events.apply_jobs(b6e3_am_parse(listed)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => b6e3_am_must(false, "jobs applied")
+  }
+  let value = match core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + ws + "\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6e3_am_must(value.contains("\"id\":\"jx\"") && value.contains("\"station\":\"" + st + "\""), "the job with its station: " + value)
+  b6e3_am_must(!value.contains("startedAt") && !value.contains("exitCode") && !value.contains("endedAt") && !value.contains("outputAt") && !value.contains("\"port\""), "what Job does not declare, and its port none, left out: " + value)
+}

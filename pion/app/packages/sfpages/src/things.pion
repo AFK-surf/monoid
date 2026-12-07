@@ -71,7 +71,7 @@ fn thing_kind_name(kind : String) -> String {
 /// The params of a chat's things (the core's `chatThings` view): on `station`, its thread `thread`, those that have
 /// the words `q` (all of them with none).
 pub fn things_params(station : String, thread : Double, q? : String) -> collections::OrderedMap[String, codec::Json] {
-  let q = match q { Some(__mbt_v) => __mbt_v, None => "" }
+  let q = match q { Some(v) => v, None => "" }
 
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None))])
   if utf16::trim(q, chars=" ") != "" {
@@ -127,7 +127,7 @@ fn pull_meta(pull : Option[codec::Json]) -> String {
 /// A thing held (a node's hold, presses_held_node): its menu there (thing_menu_at), felt as it opens where a finger held
 /// it, as an old view's hold is (menu_held's).
 fn thing_held_at(x : Double, y : Double, seq : Double, url : String, away : (Double) -> Unit, beside? : Option[() -> Unit]) -> Unit {
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let beside = match beside { Some(v) => v, None => Option::None }
 
   sf::menu_held_node()
   thing_menu_at(x, y, seq, url, away, beside=beside)
@@ -137,7 +137,7 @@ fn thing_held_at(x : Double, y : Double, seq : Double, url : String, away : (Dou
 /// A thing's menu at `x`, `y` in the window (thing_menu's): 在对话中查看 (`away` to message `seq`), a file's 在侧边打开
 /// where it is offered (`beside`: thing_beside), then a link's copy (`url`: none for a file).
 fn thing_menu_at(x : Double, y : Double, seq : Double, url : String, away : (Double) -> Unit, beside? : Option[() -> Unit]) -> Unit {
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let beside = match beside { Some(v) => v, None => Option::None }
 
   let menu : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-main.things.show"), fn() { away(seq) }, icon="chat"))]
   match beside {
@@ -479,7 +479,7 @@ fn rows_table_same[R](a : (Array[String], collections::OrderedMap[String, R]), b
 /// goes to the chat at a message (the sheet closed first). The kind chosen (told as things_choose chooses another) and
 /// the words found by are the chat's page's (things_at), kept as it is left.
 pub fn things_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, away : (Double) -> Unit, beside? : Bool) -> Unit {
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => false }
+  let beside = match beside { Some(x) => x, None => false }
 
   let key = r.station + "\u{1}" + r.session
   let at = things_of(key)

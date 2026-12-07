@@ -71,7 +71,7 @@ fn bw_display_host(url : String) -> String {
 /// Built-in plugins list page (`设置 › 插件`).
 pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("passwords", ({ let __mbt_pairs_80_47 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_80_47) })).get().value }
+  let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
   sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.lead") }, fn() { ["builtin"] }, fn(b, _key) {
     sf::group_node(b, fn(g) {
       sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.name") }, press=fn() { (core.push)(.Plugin("bitwarden")) }, fn(r) {
@@ -90,7 +90,7 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
 pub fn plugin_detail_node(v : view::View, core : settings::Core, here : () -> settings::Here, plugin_id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   ignore(plugin_id)
   let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("passwords", ({ let __mbt_pairs_125_47 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_125_47) })).get().value }
+  let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
   let keys = signals::computed(fn(_) {
     let pv = view()
     let out : Array[String] = []

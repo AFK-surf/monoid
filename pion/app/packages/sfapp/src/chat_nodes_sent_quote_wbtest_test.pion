@@ -28,7 +28,7 @@ fn cnsq_core(has : signals::Signal[Bool], name : String, file : codec::Json, w :
       ("chat", Some(.Object(m))) if has.get() => {
         let v = m.copy()
         v.set("outbox", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("out-1")), ("text", codec::Json::String(".")), ("createdAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", codec::Json::String("sending")), ("attachments", codec::Json::Array([file])), ("quotes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(name)), ("ts", codec::Json::String("ts8")), ("comment", codec::Json::String("")), ("file", codec::Json::String(name))]))]))]))]))
-        { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_1.error, version: tp.version + 1 } }
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)), version: tp.version + 1 }
       }
       _ => tp
     }
@@ -69,7 +69,7 @@ fn cnsq_check(w : Double, platform : Int, early : Bool) -> Unit {
     t.run_for(ui::move_most_ms)
   }
   let pictures = t.locate("img:" + name)
-  { let __mbt_aa_2 = pictures.length(); let __mbt_aa_3 = 1; let __mbt_aa_4 : String = "the quoted picture in its message: \{repr_array(collections::arr_map(pictures, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at chat_nodes_sent_quote_wbtest.mbt:65" + ": " + __mbt_aa_4) } }
+  if !(pictures.length() == 1) { panic("assert_eq failed at chat_nodes_sent_quote_wbtest.mbt:65: the quoted picture in its message: \{repr_array(collections::arr_map(pictures, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) }))}") }
   sfbase::near_asked.clear()
   t.tap(pictures[0].0, pictures[0].1)
   t.frame()
@@ -78,7 +78,7 @@ fn cnsq_check(w : Double, platform : Int, early : Bool) -> Unit {
     t.frame()
   }
   let asked = cnsq_asked()
-  { let __mbt_aa_5 = collections::arr_last(asked) == Some("o:out-1/q:0"); let __mbt_aa_6 : String = "\{dmath::format_double_shortest(w)}, taken over \{if early { "as it shows" } else { "before" }}: the viewer asked the core by \{repr_array(collections::arr_map(asked, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}, not by its row's name there"; if !(__mbt_aa_5) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:74: " + __mbt_aa_6) } }
+  if !(collections::arr_last(asked) == Some("o:out-1/q:0")) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:74: \{dmath::format_double_shortest(w)}, taken over \{if early { "as it shows" } else { "before" }}: the viewer asked the core by \{repr_array(collections::arr_map(asked, fn(x) { utf16::debug_quote(x) }))}, not by its row's name there") }
   t.run_for(ui::move_most_ms)
   // (over the whole window, a phone's and a desktop's 大屏's as its tab: back closing it)
   t.back()
@@ -93,7 +93,7 @@ fn cnsq_check(w : Double, platform : Int, early : Bool) -> Unit {
       (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5
     }
   }
-  { let __mbt_aa_7 = back.length() == 1 && near(back[0], pictures[0]); let __mbt_aa_8 : String = "\{dmath::format_double_shortest(w)}: closed, not back in its row: \{repr_array(collections::arr_map(back, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))} (was \{{ let __mbt_dbg_t_0 = pictures[0]; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }})"; if !(__mbt_aa_7) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:92: " + __mbt_aa_8) } }
+  if !(back.length() == 1 && near(back[0], pictures[0])) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:92: \{dmath::format_double_shortest(w)}: closed, not back in its row: \{repr_array(collections::arr_map(back, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) }))} (was \{{ let tup = pictures[0]; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }})") }
 }
 
 ///|
@@ -110,12 +110,12 @@ test "a picture quoted in words sent from here opens asked of the core by its ro
 fn cnsq_crossed(t : ui::Tester, over : (String) -> Bool, under : (String) -> Bool) -> Option[String] {
   for f in t.words_over_now() {
     let (a, b) = match (f.split("」 under 「")) {
-      __mbt_ap_9 if (__mbt_ap_9).length() == 2 && (match (__mbt_ap_9[0], __mbt_ap_9[1]) { (a, b) => true, _ => false }) => match (__mbt_ap_9[0], __mbt_ap_9[1]) { (a, b) => (a, b), _ => panic("unreachable") }
+      xs if (xs).length() == 2 && (match (xs[0], xs[1]) { (a, b) => true, _ => false }) => match (xs[0], xs[1]) { (a, b) => (a, b), _ => panic("unreachable") }
       _ => continue
     }
     let a = utf16::trim_start(a, chars="「")
     let b = match (b.split("」")) {
-      __mbt_ap_10 if (__mbt_ap_10).length() >= 1 && (match __mbt_ap_10[0] { b => true, _ => false }) => match __mbt_ap_10[0] { b => b, _ => panic("unreachable") }
+      xs if (xs).length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => b, _ => panic("unreachable") }
       _ => continue
     }
     if (under(a) && over(b)) || (under(b) && over(a)) {
@@ -166,9 +166,9 @@ test "words sent from here that fail at once: 未发送 and 重试 under them se
   t.draw()
   t.run_for(sfbase::flight_desk_ms + ui::move_most_ms)
   t.each_frame(Option::None)
-  { let __mbt_aa_11 = crossed.v is Option::None; let __mbt_aa_12 : String = "\{match (crossed.v) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }}"; if !(__mbt_aa_11) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:165: " + __mbt_aa_12) } }
+  if !(crossed.v is Option::None) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:165: \{match (crossed.v) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }}") }
   // landed: what did not go said under them, whole
-  { let __mbt_aa_13 = collections::arr_iter(t.words()).any(fn(w) { w.0 == "未发送" && w.5 >= 1.0 }); let __mbt_aa_14 : String = "未发送 not seen whole once they landed"; if !(__mbt_aa_13) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:167: " + __mbt_aa_14) } }
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "未发送" && w.5 >= 1.0 })) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:167: 未发送 not seen whole once they landed") }
   sffixture::fix_clock.v = Option::None
 }
 
@@ -203,15 +203,15 @@ test "words sent from here quoting a message with a comment: the quote's card fl
   tap_send(t)
   t.run_shown(sfbase::flight_desk_ms + ui::move_most_ms)
   t.each_frame(Option::None)
-  { let __mbt_aa_15 = crossed.v is Option::None; let __mbt_aa_16 : String = "\{match (crossed.v) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }}"; if !(__mbt_aa_15) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:202: " + __mbt_aa_16) } }
-  { let __mbt_aa_17 = collections::arr_iter(tops).all(fn(y) { y is Some(_) }); let __mbt_aa_18 : String = "the card not seen once in some frame of its way: \{repr_array(collections::arr_map(tops, fn(__mbt_dbg_x_0) { match (__mbt_dbg_x_0) { Some(__mbt_dbg_o_1) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_1)), None => "None" } }))}"; if !(__mbt_aa_17) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:203: " + __mbt_aa_18) } }
+  if !(crossed.v is Option::None) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:202: \{match (crossed.v) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }}") }
+  if !(collections::arr_iter(tops).all(fn(y) { y is Some(_) })) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:203: the card not seen once in some frame of its way: \{repr_array(collections::arr_map(tops, fn(e) { match (e) { Some(inner) => repr_some(dmath::format_double_shortest(inner)), None => "None" } }))}") }
   for i in 1..<tops.length() {
     match (tops[i - 1], tops[i]) {
-      (Some(a), Some(b)) => { let __mbt_aa_19 = (b - a).abs() < 80.0; let __mbt_aa_20 : String = "the card jumped from \{dmath::format_double_shortest(a)} to \{dmath::format_double_shortest(b)} in a frame: \{repr_array(collections::arr_map(tops, fn(__mbt_dbg_x_0) { match (__mbt_dbg_x_0) { Some(__mbt_dbg_o_1) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_1)), None => "None" } }))}"; if !(__mbt_aa_19) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:206: " + __mbt_aa_20) } }
+      (Some(a), Some(b)) => { if !((b - a).abs() < 80.0) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:206: the card jumped from \{dmath::format_double_shortest(a)} to \{dmath::format_double_shortest(b)} in a frame: \{repr_array(collections::arr_map(tops, fn(e) { match (e) { Some(inner) => repr_some(dmath::format_double_shortest(inner)), None => "None" } }))}") } }
       _ => ()
     }
   }
-  { let __mbt_aa_21 = collections::arr_iter(t.words()).any(fn(w) { card(w.0) && w.5 >= 1.0 && w.2 > 0.0 && w.2 < 844.0 }); let __mbt_aa_22 : String = "the card not seen whole once they landed"; if !(__mbt_aa_21) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:210: " + __mbt_aa_22) } }
+  if !(collections::arr_iter(t.words()).any(fn(w) { card(w.0) && w.5 >= 1.0 && w.2 > 0.0 && w.2 < 844.0 })) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:210: the card not seen whole once they landed") }
   // again, the composer at rest with its quote over the field: the card sets out from where it stood there
   quote_of()
   t.type_text("再看一眼")
@@ -244,8 +244,8 @@ test "words sent from here quoting a message with a comment: the quote's card fl
   t.run_shown(sfbase::flight_desk_ms + ui::move_most_ms)
   t.each_frame(Option::None)
   match first.v {
-    Some(y) => { let __mbt_aa_23 = (y - from).abs() < 12.0; let __mbt_aa_24 : String = "set out at \{dmath::format_double_shortest(y)}, not from the composer's card at \{dmath::format_double_shortest(from)}"; if !(__mbt_aa_23) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:243: " + __mbt_aa_24) } }
-    Option::None => { let __mbt_aa_25 = "the card not seen in the frame after the press"; panic("abort: fail at chat_nodes_sent_quote_wbtest.mbt:244: " + __mbt_aa_25) }
+    Some(y) => { if !((y - from).abs() < 12.0) { panic("assertion failed at chat_nodes_sent_quote_wbtest.mbt:243: set out at \{dmath::format_double_shortest(y)}, not from the composer's card at \{dmath::format_double_shortest(from)}") } }
+    Option::None => { panic("abort: fail at chat_nodes_sent_quote_wbtest.mbt:244: the card not seen in the frame after the press") }
   }
   sffixture::fix_clock.v = Option::None
 }

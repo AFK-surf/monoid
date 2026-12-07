@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "http"
 import "station_connects"
+import "station_sys"
 
 pub struct LiveConnectConfig {
   pub id : String
@@ -83,11 +84,17 @@ pub fn connect_workspace(item : base_codec::Json) -> String {
   if raw_ws != "" { raw_ws } else { j_str(item, "ws").trim() }
 }
 
-pub fn read_connects_config_path(data : String, include_empty_id : Bool = false) -> Array[LiveConnectConfig] {
+/// Reads connects from `<data>/config.json`, distinguishing `ENOENT` (`Ok([])`) from non-`ENOENT`
+/// I/O, permission, or JSON parse errors (`Err(...)`) so callers can fail closed.
+pub fn read_connects_config_path_strict(data : String, include_empty_id : Bool = false) -> Result[Array[LiveConnectConfig], String] {
   let out : Array[LiveConnectConfig] = []
-  let text = match read_file_bytes(data + "/config.json") { Ok(b) => b.to_string(); Err(_) => return out }
-  let cfg = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return out }
-  let arr = match base_codec::json_get(cfg, "connects") { Some(Arr(xs)) => xs; _ => return out }
+  let text = match station_sys::read_file_strict(data + "/config.json") {
+    Ok(b) => b.to_string()
+    Err(station_sys::StrictReadErr::NotFound) => return Ok(out)
+    Err(_) => return Err("cannot read config.json")
+  }
+  let cfg = match base_codec::json_parse(text) { Ok(j) => j; Err(e) => return Err("invalid config.json: " + e) }
+  let arr = match base_codec::json_get(cfg, "connects") { Some(Arr(xs)) => xs; _ => return Ok(out) }
   for item in arr {
     let has_str_id = match base_codec::json_get(item, "id") { Some(Str(_)) => true; _ => false }
     let id = j_str(item, "id").trim()
@@ -200,7 +207,14 @@ pub fn read_connects_config_path(data : String, include_empty_id : Bool = false)
       starts_on_auto: auto_st,
     })
   }
-  out
+  Ok(out)
+}
+
+pub fn read_connects_config_path(data : String, include_empty_id : Bool = false) -> Array[LiveConnectConfig] {
+  match read_connects_config_path_strict(data, include_empty_id=include_empty_id) {
+    Ok(xs) => xs
+    Err(_) => []
+  }
 }
 
 pub fn read_connects_config(_w : World, data : String, include_empty_id : Bool = false) -> Array[LiveConnectConfig] {

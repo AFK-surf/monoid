@@ -156,8 +156,8 @@ fn recall_written(w : sfbase::Writing) -> String {
 ///|
 /// Its foot told what is so now, `note` with it (`since`: when a wait began).
 fn recall_tell(r : Recall, note? : RecallNote, since? : Double) -> Unit {
-  let note = match note { Some(__mbt_v) => __mbt_v, None => RecallNote::Quiet }
-  let since = match since { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let note = match note { Some(v) => v, None => RecallNote::Quiet }
+  let since = match since { Some(v) => v, None => 0.0 }
 
   let shown = if r.at >= 0 {
     let item = r.items[r.at]
@@ -179,7 +179,7 @@ fn recall_tell(r : Recall, note? : RecallNote, since? : Double) -> Unit {
 /// What is changed of the history told to the core, kept with the draft (`composer.recall`).
 fn recall_keep(src : sfbase::Source, w : sfbase::Writing, r : Recall) -> Unit {
   let edits : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let __mbt_mit_173 = collections::ordered_map_iter_lazy(r.edits); while true { match (__mbt_mit_173.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(r.edits); while true { match (it.next)() { Some((k, v)) => {
     edits.set(k, codec::Json::String(v))
   }, None => break } } }
   (src.call)("composer.recall", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(w.key)), ("edits", codec::Json::Object(edits))])), sfbase::answer_unread)
@@ -314,7 +314,7 @@ fn recall_go_older(src : sfbase::Source, station : String, th : Double, w : sfba
         Ok(v) =>
         match settings::field(Some(v), "edits") {
           Some(codec::Json::Object(o)) =>
-          { { let __mbt_mit_309 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_309.next)() { Some((k, x)) => {
+          { { let it = collections::ordered_map_iter_lazy(o); while true { match (it.next)() { Some((k, x)) => {
             match x {
               codec::Json::String(s) if !collections::ordered_map_contains_mapkey(r.edits, k) => r.edits.set(k, s)
               _ => ()
@@ -497,7 +497,7 @@ fn recall_let_go(w : sfbase::Writing) -> Unit {
 /// to show: one left showing its history elsewhere comes back to its own words).
 fn recall_let_go_others(draft : String) -> Unit {
   let others : Array[sfbase::Writing] = []
-  { let __mbt_mit_492 = collections::ordered_map_iter_lazy(recalls); while true { match (__mbt_mit_492.next)() { Some((k, r)) => {
+  { let it = collections::ordered_map_iter_lazy(recalls); while true { match (it.next)() { Some((k, r)) => {
     match r.writing {
       Some(w) if k != draft && r.at >= 0 => others.push(w)
       _ => ()

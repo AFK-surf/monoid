@@ -1,0 +1,10 @@
+[workspace]
+members = [
+  "packages/wasm_vm",
+  "packages/wasm_spec",
+  "bench/plugin",
+  "bench/runner",
+]
+
+[workspace.dependencies]
+wasm_vm = { path = "packages/wasm_vm" }

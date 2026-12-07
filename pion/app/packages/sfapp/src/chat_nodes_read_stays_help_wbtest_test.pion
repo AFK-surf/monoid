@@ -89,12 +89,12 @@ fn rs_value(k : RsCore, v : collections::OrderedMap[String, codec::Json]) -> col
 /// The long chat's source under `k`: its value as `k` says, every call held as `k` says.
 fn rs_source(k : RsCore) -> sfbase::Source {
   let base = long_source(k.l)
-  { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     guard name == "chat" && got.value is Some(codec::Json::Object(v)) else { return got }
     let n = k.told.get()
-    { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(rs_value(k, v))), error: __mbt_su_b_2.error, version: got.version + n * 1000000 } }
-  }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(rs_value(k, v))), version: got.version + n * 1000000 }
+  }, call: fn(name, params, done) {
     let go = fn() { (base.call)(name, params, done) }
     if name == "chat.older" {
       k.older += 1
@@ -104,7 +104,7 @@ fn rs_source(k : RsCore) -> sfbase::Source {
     } else {
       go()
     }
-  }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
+  } }
 }
 
 ///|
@@ -138,7 +138,7 @@ fn rs_answer(k : RsCore) -> Unit {
 /// The long chat opened on screen `s` with its page made as nodes, at its end and at rest, the core answering at once.
 /// Its list's rows on the device's pixels. The opening run on by rs_skip where `skip` is said (else rs_rest).
 fn rs_open(s : (String, Double, Double, Int), skip? : Bool) -> (ui::Tester, sfbase::Source, RsCore) {
-  let skip = match skip { Some(__mbt_v) => __mbt_v, None => false }
+  let skip = match skip { Some(x) => x, None => false }
 
   let (_, w, h, platform) = s
   new_run()

@@ -24,7 +24,7 @@ import "view"
 /// (@settings.lock_needs_app): 请先安装客户端 and the core's words alone, nothing waited for and no trusted device to
 /// name. The node.
 pub fn lock_wait_node(parent : view::View, core : settings::Core, here : settings::Here, clear? : () -> Double) -> view::View {
-  let clear = match clear { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
+  let clear = match clear { Some(v) => v, None => fn() { 0.0 } }
 
   let waits : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   sf::waiting_page_node(parent, "shield-check", fn() {
@@ -69,7 +69,7 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
 /// What the core's `lock` says of this device in workspace `ws` now, by `key` of its `me` (`outText`: who took its
 /// person out and when, and whom to ask; `reboundText`, `replacedTitleText`, `replacedNoteText`), "" none.
 fn lock_me_text(core : settings::Core, ws : String, key : String) -> String {
-  settings::text(settings::field((core.topic)("lock", ({ let __mbt_pairs_72_35 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_72_35) })).get().value, "me"), key)
+  settings::text(settings::field((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "me"), key)
 }
 
 ///|
@@ -98,11 +98,11 @@ enum PairShows {
 /// concentric with it, where it is last (@sf.foot_reach), only its sides where the devices come under it (their rows
 /// alone, no ground of their own: a ground in its foot corner would not follow it).
 fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, in_card? : Bool, waits? : signals::Signal[Option[codec::Json]]) -> Unit {
-  let in_card = match in_card { Some(__mbt_v) => __mbt_v, None => false }
-  let waits = match waits { Some(__mbt_v) => __mbt_v, None => signals::signal(Option::None) }
+  let in_card = match in_card { Some(x) => x, None => false }
+  let waits = match waits { Some(x) => x, None => signals::signal(Option::None) }
 
-  let pair = fn() { settings::field(settings::field((core.topic)("lock", ({ let __mbt_pairs_106_54 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws()))]; collections::ordered_map_from_array(__mbt_pairs_106_54) })).get().value, "me"), "pair") }
-  let me = fn() { settings::field((core.topic)("lock", ({ let __mbt_pairs_107_46 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws()))]; collections::ordered_map_from_array(__mbt_pairs_107_46) })).get().value, "me") }
+  let pair = fn() { settings::field(settings::field((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "me"), "pair") }
+  let me = fn() { settings::field((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "me") }
   let state = fn() { settings::text(pair(), "state") }
   let on = fn() { [("workspace", ws())] }
   let asking = fn() { settings::is_doing(core, ["lock.pair"], on()) }
@@ -268,9 +268,9 @@ fn pair_wait_text(row : Option[codec::Json]) -> String {
     }
   })
   match names {
-    __mbt_ap_1 if (__mbt_ap_1).length() == 0 => sf::t("web-pages.security.pairWaitStation")
-    __mbt_ap_2 if (__mbt_ap_2).length() == 1 && (match __mbt_ap_2[0] { name => true, _ => false }) => match __mbt_ap_2[0] { name => sf::t("web-pages.security.pairWaitStationNamed", args=[("stations", name)]), _ => panic("unreachable") }
-    __mbt_ap_3 => if (__mbt_ap_3).length() >= 1 { let __mbt_ln_6 = __mbt_ap_3.length(); let __mbt_el_7 = __mbt_ap_3[__mbt_ln_6 - 1]; let __mbt_rb_4 = collections::array_slice_clamp(__mbt_ap_3, 0, __mbt_ap_3.length() - 1); match (match __mbt_el_7 { last => { let others = __mbt_rb_4; Option::Some(sf::t("web-pages.security.pairWaitStations", args=[("others", others.join(sf::t("web-main.list.separator"))), ("last", last)])) }, _ => Option::None }) { Option::Some(__mbt_apr_5) => __mbt_apr_5, Option::None => panic("unreachable") } } else { panic("unreachable") }
+    xs if (xs).length() == 0 => sf::t("web-pages.security.pairWaitStation")
+    arr if (arr).length() == 1 && (match arr[0] { name => true, _ => false }) => match arr[0] { name => sf::t("web-pages.security.pairWaitStationNamed", args=[("stations", name)]), _ => panic("unreachable") }
+    list => if (list).length() >= 1 { let n = list.length(); let el = list[n - 1]; let rest = collections::array_slice_clamp(list, 0, list.length() - 1); match (match el { last => { let others = rest; Option::Some(sf::t("web-pages.security.pairWaitStations", args=[("others", others.join(sf::t("web-main.list.separator"))), ("last", last)])) }, _ => Option::None }) { Option::Some(x) => x, Option::None => panic("unreachable") } } else { panic("unreachable") }
   }
 }
 
@@ -294,7 +294,7 @@ fn lock_steps_node(v : view::View, in_card : Bool) -> Unit {
 ///|
 /// This device's verification code shown under the pairing instruction so the user can match it on their trusted device.
 fn lock_this_code_node(parent : view::View, code : () -> String, in_card? : Bool) -> Unit {
-  let in_card = match in_card { Some(__mbt_v) => __mbt_v, None => false }
+  let in_card = match in_card { Some(v) => v, None => false }
 
   parent.box(fn(box) {
     sf::style_node(box, fn() { lock_this_code_box }, loc="src/sfpages/lock_wait_node.mbt:328:5-328:53@stillfail")
@@ -316,8 +316,8 @@ fn lock_this_code_node(parent : view::View, code : () -> String, in_card? : Bool
 /// What is so (lock_note's): `words()`, a turning ring before it where `turning`; each line in the middle but
 /// `in_card`.
 fn lock_note_node(parent : view::View, words : () -> String, turning? : Bool, in_card? : Bool) -> Unit {
-  let turning = match turning { Some(__mbt_v) => __mbt_v, None => false }
-  let in_card = match in_card { Some(__mbt_v) => __mbt_v, None => false }
+  let turning = match turning { Some(v) => v, None => false }
+  let in_card = match in_card { Some(v) => v, None => false }
 
   parent.box(fn(row) {
     sf::style_node(row, fn() { if turning { lock_note_turning } else { lock_note } }, loc="src/sfpages/lock_wait_node.mbt:354:5-354:86@stillfail")
@@ -387,7 +387,7 @@ fn lock_devices_node(parent : view::View, list : () -> Array[codec::Json], in_ca
 /// first (its main one) kept last, in the foot corner, the other over it (wrapped the other way); on the waiting page
 /// each line in the middle.
 fn lock_actions_node(parent : view::View, in_card : Bool, devices : () -> Array[codec::Json], below? : () -> Bool, make : (view::View) -> Unit) -> Unit {
-  let below = match below { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let below = match below { Some(v) => v, None => fn() { false } }
 
   parent.box(fn(row) {
     sf::style_node(row, fn() {

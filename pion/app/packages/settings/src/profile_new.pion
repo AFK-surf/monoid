@@ -100,7 +100,7 @@ pub fn pending_login(core : Core, station : String, id : String) -> Option[codec
 ///|
 /// A plan's sign-in started for the page (`login.new` with what it signs in to).
 pub fn start_login(core : Core, station : String, n : NewProfile, runtime : String, access : String, service? : String) -> Unit {
-  let service = match service { Some(__mbt_v) => __mbt_v, None => "" }
+  let service = match service { Some(x) => x, None => "" }
 
   n.asked = true
   n.error.set("")

@@ -299,9 +299,9 @@ fn ScreenPage::handed_to_window(self : ScreenPage) -> Bool {
 /// The viewer of `at.screen` on `at.station` (screen_pane_node, which says the rest).
 
 pub fn screen_node(v : view::View, src : sfbase::Source, at : sfbase::ScreenAt, frame : () -> sf::PageFrame, on_close? : () -> Unit, in_tab? : Bool, own_bar? : Option[() -> ui::Style], shown? : () -> Bool, loc~ : String = "") -> Unit {
-  let in_tab = match in_tab { Some(__mbt_v) => __mbt_v, None => false }
-  let own_bar = match own_bar { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let in_tab = match in_tab { Some(x) => x, None => false }
+  let own_bar = match own_bar { Some(x) => x, None => Option::None }
+  let shown = match shown { Some(x) => x, None => fn() { true } }
 
   screen_pane_node(v, src, at, frame, on_close?=on_close, in_tab=in_tab, own_bar=own_bar, shown=shown, loc=loc)
 }
@@ -314,9 +314,9 @@ pub fn screen_node(v : view::View, src : sfbase::Source, at : sfbase::ScreenAt, 
 /// its chat, `own_bar` the bar's style of a panel it is alone in.
 
 pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::ScreenAt, frame : () -> sf::PageFrame, on_close? : () -> Unit, in_tab? : Bool, own_bar? : Option[() -> ui::Style], tab_pads? : sf::BarEnds, pane_width? : () -> Double, on_window? : () -> Unit, shown? : () -> Bool, loc~ : String = "") -> Unit {
-  let in_tab = match in_tab { Some(__mbt_v) => __mbt_v, None => false }
-  let own_bar = match own_bar { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let in_tab = match in_tab { Some(x) => x, None => false }
+  let own_bar = match own_bar { Some(x) => x, None => Option::None }
+  let shown = match shown { Some(x) => x, None => fn() { true } }
 
   let station = at.station
   let screen = at.screen
@@ -729,6 +729,8 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
   root.reacts(visible_in_host, fn(_) { sync_lease() })
   root.owns(fn() { screen_lease_release(src, key, holder_id) }) |> ignore
   root.reacts(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), screen_chroma444(src)) }, fn(_) { schedule_apply() })
+  // 自动匹配本机屏幕 (受控端显示's switch): the display asked for this device's screen as the stage turns
+  screen_auto_fit_node(root, pg)
   // its screen gone (the login's tab closed as it ended): back to where it was opened from
   if at.until_gone {
     root.reacts(fn() { s.phase_now() }, fn(phase) {
@@ -805,7 +807,6 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
       Option::None => ()
     }
   }
-  let __mbt_cap_1_root = root; let __mbt_cap_1_s = s; let __mbt_cap_1_stats_active = stats_active; let __mbt_cap_1_ticking = ticking; let __mbt_cap_1_u = u; ()
   let start_tick = fn(reset_display : Bool) {
     stop_tick()
     if !stats_active.v || !root.alive() {
@@ -819,7 +820,7 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
       u.bps = Option::None
     }
     let next = ((root.cause_at() / sfbase::second_ms).floor() + 1.0) * sfbase::second_ms
-    ticking.v = Some(root.at_moment_active(next, fn() { __mbt_local_screen_life_node_tick_1(__mbt_cap_1_root, __mbt_cap_1_s, __mbt_cap_1_stats_active, __mbt_cap_1_ticking, __mbt_cap_1_u, next) }, later=true, while_covered=true, loc="src/sfpages/screen_view.mbt:888:24-888:104@stillfail"))
+    ticking.v = Some(root.at_moment_active(next, fn() { screen_life_node_tick(root, s, stats_active, ticking, u, next) }, later=true, while_covered=true, loc="src/sfpages/screen_view.mbt:888:24-888:104@stillfail"))
   }
 
   let ever_rested = signals::ref_new(false)
@@ -1039,7 +1040,7 @@ fn screen_lease_visible_count_except(key : String, exclude_holder : Int) -> Int 
   match collections::ordered_map_get_mapkey(screen_leases, key) {
     Some(lease) => {
       let mut n = 0
-      { let __mbt_mit_1016 = collections::ordered_map_iter_lazy(lease.holders); while true { match (__mbt_mit_1016.next)() { Some((id, vis)) => {
+      { let it = collections::ordered_map_iter_lazy(lease.holders); while true { match (it.next)() { Some((id, vis)) => {
         if vis && id != exclude_holder {
           n += 1
         }
@@ -1099,7 +1100,7 @@ pub fn screen_revokes_now() -> Int {
 ///|
 fn screen_leases_settle() -> Unit {
   let empty_keys : Array[String] = []
-  { let __mbt_mit_1077 = collections::ordered_map_iter_lazy(screen_leases); while true { match (__mbt_mit_1077.next)() { Some((key, lease)) => {
+  { let it = collections::ordered_map_iter_lazy(screen_leases); while true { match (it.next)() { Some((key, lease)) => {
     if !lease.dirty {
       continue
     }
@@ -1296,7 +1297,7 @@ fn screen_revoke_keys(drop_keys : Array[String]) -> Unit {
 fn screen_revoke_account(old_account : String) -> Unit {
   let prefix = old_account + "\u{2}"
   let drop_keys : Array[String] = []
-  { let __mbt_mit_1275 = collections::ordered_map_iter_lazy(screens_open); while true { match (__mbt_mit_1275.next)() { Some((key, s)) => {
+  { let it = collections::ordered_map_iter_lazy(screens_open); while true { match (it.next)() { Some((key, s)) => {
     if s.account == old_account {
       drop_keys.push(key)
     }
@@ -1321,7 +1322,7 @@ fn screen_revoke_workspace_owner(ws : String, old_owner : String, _new_owner : S
   let prefix = old_owner + "\u{2}"
   let ws_seg = "\u{2}" + ws + "\u{2}"
   let drop_keys : Array[String] = []
-  { let __mbt_mit_1300 = collections::ordered_map_iter_lazy(screens_open); while true { match (__mbt_mit_1300.next)() { Some((key, s)) => {
+  { let it = collections::ordered_map_iter_lazy(screens_open); while true { match (it.next)() { Some((key, s)) => {
     if s.workspace == ws && s.account == old_owner {
       drop_keys.push(key)
     }
@@ -1375,7 +1376,7 @@ fn screen_leases_reset() -> Unit {
 ///|
 /// Cancel in-flight passkeys belonging to the workspace we just switched away from.
 fn screen_workspace_switched(prev_ws : String, _next_ws : String) -> Unit {
-  { let __mbt_mit_1354 = collections::ordered_map_iter_lazy(screens_open); while true { match (__mbt_mit_1354.next)() { Some((_, s)) => {
+  { let it = collections::ordered_map_iter_lazy(screens_open); while true { match (it.next)() { Some((_, s)) => {
     if s.workspace == prev_ws && (s.passkey_run is Some(_) || s.passkey_keepalive_key != "") {
       s.passkey_stop()
     }
@@ -1423,8 +1424,8 @@ fn screen_left_force(src : sfbase::Source, key : String) -> Unit {
 /// again) and asleep again. Kept alive if another real visible UI holder or standalone window of the same owner still
 /// displays the same screen.
 pub fn screen_left_key(src : sfbase::Source, key : String, station : String, screen : String, excluding_holder? : Int, leaving_holder_released? : Bool) -> Unit {
-  let excluding_holder = match excluding_holder { Some(__mbt_v) => __mbt_v, None => 0 }
-  let leaving_holder_released = match leaving_holder_released { Some(__mbt_v) => __mbt_v, None => false }
+  let excluding_holder = match excluding_holder { Some(v) => v, None => 0 }
+  let leaving_holder_released = match leaving_holder_released { Some(v) => v, None => false }
 
   let owner = match collections::ordered_map_get_mapkey(screens_open, key) {
     Some(s) => s.account
@@ -1500,7 +1501,7 @@ fn screen_window_given(p : sfbase::Page, wid : Int, owner : String) -> Unit {
 }
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_screen_view_mbt_1
+// moved to 00_init_order.pion: init_screen_view
 
 // ── what goes between the device and the screen ─────────────────────────
 
@@ -1674,7 +1675,7 @@ fn type_into(s : ScreenSess, u : ScreenUi, words : String) -> Unit {
 /// ⌘V's key and modifiers where the screen carries no clipboard (screen_pasted). Asked while one is under way, asked
 /// again as that one is done, not lost.
 fn paste_asked(s : ScreenSess, u : ScreenUi, from_key? : Option[(String, Int)]) -> Unit {
-  let from_key = match from_key { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let from_key = match from_key { Some(v) => v, None => Option::None }
 
   if s.pasting.untracked() {
     u.paste_owed = Some(from_key)
@@ -1804,7 +1805,7 @@ fn keyboard_toggled(pg : ScreenPage) -> Unit {
 /// over `span` ms; "" where none is open.
 pub fn screens_perf(span : Double) -> String {
   let line = StringBuilder()
-  { let __mbt_mit_1787 = collections::ordered_map_iter_lazy(screens_open); while true { match (__mbt_mit_1787.next)() { Some((key, s)) => {
+  { let it = collections::ordered_map_iter_lazy(screens_open); while true { match (it.next)() { Some((key, s)) => {
     let (frames, bytes) = s.came()
     let (f0, b0) = collections::ordered_map_get_mapkey(screens_perf_was, key).unwrap_or((frames, bytes))
     screens_perf_was.set(key, (frames, bytes))
@@ -1829,16 +1830,16 @@ pub fn screens_perf(span : Double) -> String {
 // kept across runs: the record's counts, put back as a screen closes (screens_perf)
 // moved to 00_init_order.pion: screens_perf_was
 
-fn __mbt_local_screen_life_node_tick_1(__mbt_cap_1_root : view::View, __mbt_cap_1_s : ScreenSess, __mbt_cap_1_stats_active : signals::Ref[Bool], __mbt_cap_1_ticking : signals::Ref[Option[() -> Unit]], __mbt_cap_1_u : ScreenUi, at : Double) -> Unit {
-  __mbt_cap_1_ticking.v = Option::None
-  if !__mbt_cap_1_stats_active.v || !__mbt_cap_1_root.alive() {
+fn screen_life_node_tick(root : view::View, s : ScreenSess, stats_active : signals::Ref[Bool], ticking : signals::Ref[Option[() -> Unit]], u : ScreenUi, at : Double) -> Unit {
+  ticking.v = Option::None
+  if !stats_active.v || !root.alive() {
     return
   }
-  let (frames, bytes) = __mbt_cap_1_s.came()
-  __mbt_cap_1_u.fps = Some((frames - __mbt_cap_1_u.rate_frames).to_double())
-  __mbt_cap_1_u.bps = Some((bytes - __mbt_cap_1_u.rate_bytes).to_double() * 8.0)
-  __mbt_cap_1_u.rate_frames = frames
-  __mbt_cap_1_u.rate_bytes = bytes
-  __mbt_cap_1_u.seen.set(__mbt_cap_1_u.seen.untracked() + 1)
-  __mbt_cap_1_ticking.v = Some(__mbt_cap_1_root.at_moment_active(at + sfbase::second_ms, fn() { __mbt_local_screen_life_node_tick_1(__mbt_cap_1_root, __mbt_cap_1_s, __mbt_cap_1_stats_active, __mbt_cap_1_ticking, __mbt_cap_1_u, at + sfbase::second_ms) }, later=true, while_covered=true, loc="src/sfpages/screen_view.mbt:873:24-873:124@stillfail"))
+  let (frames, bytes) = s.came()
+  u.fps = Some((frames - u.rate_frames).to_double())
+  u.bps = Some((bytes - u.rate_bytes).to_double() * 8.0)
+  u.rate_frames = frames
+  u.rate_bytes = bytes
+  u.seen.set(u.seen.untracked() + 1)
+  ticking.v = Some(root.at_moment_active(at + sfbase::second_ms, fn() { screen_life_node_tick(root, s, stats_active, ticking, u, at + sfbase::second_ms) }, later=true, while_covered=true, loc="src/sfpages/screen_view.mbt:873:24-873:124@stillfail"))
 }

@@ -340,7 +340,7 @@ let context_menu_w : Double = 180.0
 
 // origin: desk.mbt:7:1:9:36
 // origin-probes: mbt_val_set_probe=9:26,12:24
-let __mbt_init_desk_mbt_1 : Unit = {
+let init_desk : Unit = {
   // (a folder opened from the files' pages as the wide frames have it: files_side_node.mbt)
   sfpages::files_go_said.v = files_go
   // what the pages ask of the frame: what a row dragged carries. Said once, as the app starts (reset runs only as a
@@ -1030,7 +1030,7 @@ let pane_bar_small : ui::TextStyle = sf::secondary.then(ui::text_style(wrap=fals
 let room_held : signals::Ref[Option[RoomHeld]] = signals::ref_new(Option::None)
 
 // origin: pane_view.mbt:170:1:9:41
-let __mbt_init_pane_view_mbt_1 : Unit = {
+let init_pane_view : Unit = {
   ui::window_kept_ref(room_held, fn() { Option::None })
 }
 
@@ -1581,7 +1581,7 @@ let tab_window_srcs : collections::OrderedMap[String, sfbase::Source] = collecti
 
 // origin: tab_full_node.mbt:376:1:9:45
 // origin-probes: mbt_val_set_probe=377:27
-let __mbt_init_tab_full_node_mbt_1 : Unit = {
+let init_tab_full_node : Unit = {
   sfbase::window_tab_left.v = tab_window_left
 }
 
@@ -1650,7 +1650,7 @@ let windows_chat_own : collections::OrderedMap[Int, ChatOwn] = collections::orde
 let windows_chat_pops : collections::OrderedMap[Int, ChatPops] = collections::ordered_map_new()
 
 // (a window beside the first closed: its own popovers let go of, none of them a later window's of the same id)
-let __mbt_init_windows_chat_own_closed : Unit = {
+let init_windows_chat_own_closed : Unit = {
   ui::when_window_closed(fn(wid) {
     windows_chat_own.remove(wid)
     windows_chat_pops.remove(wid)
@@ -1658,6 +1658,6 @@ let __mbt_init_windows_chat_own_closed : Unit = {
 }
 
 // desk_shell.pion: the wide frame's, the archive's and the menu's state each shell's own
-let __mbt_init_desk_shell : Unit = {
+let init_desk_shell : Unit = {
   desk_shell_kept()
 }

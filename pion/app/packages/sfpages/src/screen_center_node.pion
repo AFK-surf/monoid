@@ -21,7 +21,7 @@ import "view"
 /// its end, pressed its choices beside it; then 连接 (a step further in: the view's figures), who else is on it, 结束其他查看
 /// and 断开. `from` what opened it; `done` closes it.
 fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, close : () -> Unit, done : () -> Unit, on_window? : Option[() -> Unit]) -> Unit {
-  let on_window = match on_window { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let on_window = match on_window { Some(x) => x, None => Option::None }
 
   let src = s.src
   // (what reads the view's state reads it again as another is taken)
@@ -69,6 +69,10 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
     // (a touch screen's: what a hand does on it, and 长按右键 where it drives it as a trackpad, a step further in)
     if sf::soft_keyboard() {
       ts.push("gestures")
+    }
+    // (driving a Mac whose helper has it: 隐私幕布, lit while up)
+    if s.curtain() is Some(_) {
+      ts.push("curtain")
     }
     if window {
       ts.push("window")
@@ -129,6 +133,10 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
                 pad_chosen(s, u, on)
               })
             }
+            "curtain" =>
+            quick_tile_node(row, fn() { sf::t("web-pages.screen.curtain") }, fn() { "shield-check" }, fn() {
+              s.curtain_now() == Some(true)
+            }, fn() { curtain_toggled(s) })
             "gestures" =>
             quick_tile_node(row, fn() { sf::t("web-pages.screen.gestures") }, fn() { "info" }, fn() { false }, fn() {
               done()
@@ -272,7 +280,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
           return
         }
         for o in signals::untracked(others) {
-          let params = ({ let __mbt_pairs_345_24 = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("view", codec::Json::String(settings::text(Some(o), "id")))]; collections::ordered_map_from_array(__mbt_pairs_345_24) })
+          let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("view", codec::Json::String(settings::text(Some(o), "id")))]; collections::ordered_map_from_array(pairs) })
           (src.call)("screen.endView", codec::Json::Object(params), sfbase::answer_unread)
         }
         done()
@@ -297,6 +305,16 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     s.said.get() |> ignore
     s.state
   }
+  // 自动匹配本机屏幕 (a touch screen's, where the display says its resolution): a switch alone, what it does said under it the panel's
+  // width (a note beside a switch leaves a hole under it)
+  v.show(fn() { state() |> ignore; sf::soft_keyboard() && s.resolution() is Some(_) }, fn(f) {
+    sf::panel_group_node(f, fn() { "" }, fn(g) {
+      sf::panel_switch_row_node(g, fn() { sf::t("web-pages.screen.autoFit") }, fn() { s.auto_fit() }, fn(on) { auto_fit_chosen(s, on) }, loc="src/sfpages/screen_center_node.pion:auto-fit")
+      sf::panel_note_node(g, fn() { sf::t("web-pages.screen.autoFitNote") }, loc="src/sfpages/screen_center_node.pion:auto-fit-note")
+      // (apart from what the display's own choices say under it)
+      sf::panel_rule_node(g, loc="src/sfpages/screen_center_node.pion:auto-fit-rule")
+    }, loc="src/sfpages/screen_center_node.pion:auto-fit-group")
+  }, loc="src/sfpages/screen_center_node.pion:auto-fit-show")
   sf::panel_group_node(v, fn() { "" }, fn(g) {
     sf::panel_note_node(g, fn() { sf::t("web-pages.screen.hostDisplayNote") }, loc="src/sfpages/screen_center_node.mbt:370:5-370:79@stillfail")
     let resolution = fn() {
@@ -345,6 +363,9 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
           match collections::arr_search_by(modes, fn(m) { "\{m.0}x\{m.1}" == k }) {
             Some(i) => {
               let (w, h) = modes[i]
+              // (chosen by hand: 自动匹配本机屏幕 asks nothing more of this view's display, nor asks it back as turned off)
+              s.fit_held = true
+              s.fit_was = Option::None
               s.input(src, codec::Json::Object(collections::ordered_map_from_array([("t", codec::Json::String("resolution")), ("width", codec::Json::Number(w.to_double(), Option::None)), ("height", codec::Json::Number(h.to_double(), Option::None))])))
             }
             None => ()
@@ -377,7 +398,7 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
         match signals::untracked(scale) {
           Some((_, _, steps)) =>
           match collections::arr_search_by(steps, fn(p) { "\{p}" == k }) {
-            Some(i) => s.input(src, codec::Json::Object(({ let __mbt_pairs_460_54 : Array[(String, codec::Json)] = [("t", codec::Json::String("scale")), ("percent", codec::Json::Number(steps[i].to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_460_54) })))
+            Some(i) => s.input(src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("scale")), ("percent", codec::Json::Number(steps[i].to_double(), Option::None))]; collections::ordered_map_from_array(pairs) })))
             None => ()
           }
           Option::None => ()
@@ -410,7 +431,7 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
     }, fn(on) {
       s.gamepad_mouse_set.set(Some(on))
       prefs_set(s, "screenGamepadMouse", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null })
-      s.input(src, codec::Json::Object(({ let __mbt_pairs_498_35 : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepadMode")), ("mouse", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_498_35) })))
+      s.input(src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepadMode")), ("mouse", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) })))
     }, note=fn() { sf::t("web-pages.screen.gamepadMouseNote") }, loc="src/sfpages/screen_center_node.mbt:488:5-501:6@stillfail")
   }, loc="src/sfpages/screen_center_node.mbt:479:3-502:5@stillfail")
 }

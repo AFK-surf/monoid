@@ -96,7 +96,7 @@ pub fn fx_projects_reset() -> Unit {
 ///|
 fn fx_list_groups_json() -> codec::Json {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let __mbt_mit_105 = collections::ordered_map_iter_lazy(fx_list_groups); while true { match (__mbt_mit_105.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(fx_list_groups); while true { match (it.next)() { Some((k, v)) => {
     m.set(k, codec::Json::String(v))
   }, None => break } } }
   codec::Json::Object(m)
@@ -105,7 +105,7 @@ fn fx_list_groups_json() -> codec::Json {
 ///|
 fn fx_group_collapsed_json() -> codec::Json {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let __mbt_mit_114 = collections::ordered_map_iter_lazy(fx_group_collapsed); while true { match (__mbt_mit_114.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(fx_group_collapsed); while true { match (it.next)() { Some((k, v)) => {
     m.set(k, codec::Json::String(v))
   }, None => break } } }
   codec::Json::Object(m)
@@ -115,7 +115,7 @@ fn fx_group_collapsed_json() -> codec::Json {
 fn fx_apply_prefs_list_groups(params : codec::Json) -> Unit {
   match settings::field(Some(params), "listGroups") {
     Some(codec::Json::Object(m)) =>
-    { { let __mbt_mit_124 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_124.next)() { Some((k, v)) => {
+    { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
       match v {
         codec::Json::String("project") => fx_list_groups.set(k, "project")
         codec::Json::Null => fx_list_groups.remove(k)
@@ -126,7 +126,7 @@ fn fx_apply_prefs_list_groups(params : codec::Json) -> Unit {
   }
   match settings::field(Some(params), "groupCollapsed") {
     Some(codec::Json::Object(m)) =>
-    { { let __mbt_mit_135 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_135.next)() { Some((k, v)) => {
+    { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
       match v {
         codec::Json::String(s) if s != "" => fx_group_collapsed.set(k, s)
         codec::Json::Null | codec::Json::String("") => fx_group_collapsed.remove(k)
@@ -196,14 +196,14 @@ fn fx_sticky_days(quiet : Bool) -> Array[codec::Json] {
     }
   }
   collections::arr_map(day_order, fn(lbl) {
-    codec::Json::Object(({ let __mbt_pairs_296_18 : Array[(String, codec::Json)] = [("label", codec::Json::String(lbl)), ("items", codec::Json::Array(collections::ordered_map_get_mapkey(by_day, lbl).unwrap_or([])))]; collections::ordered_map_from_array(__mbt_pairs_296_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("label", codec::Json::String(lbl)), ("items", codec::Json::Array(collections::ordered_map_get_mapkey(by_day, lbl).unwrap_or([])))]; collections::ordered_map_from_array(pairs) }))
   })
 }
 
 ///|
 /// Decorate `chats` topic output when `fx_projects_on` is true; returns `v` untouched when false.
 fn fx_decorate_chats(v : codec::Json, params : collections::OrderedMap[String, codec::Json], mode? : String) -> codec::Json {
-  let mode = match mode { Some(__mbt_v) => __mbt_v, None => "" }
+  let mode = match mode { Some(x) => x, None => "" }
 
   if !fx_projects_on.v {
     return v
@@ -385,7 +385,7 @@ fn fx_build_groups(new_days : Array[codec::Json]) -> Array[codec::Json] {
     for i, entry in ordered {
       sorted_rows.push(entry.1)
       if entry.0 != "" && entry.0 != last_day {
-        day_breaks.push(codec::Json::Object(({ let __mbt_pairs_486_38 : Array[(String, codec::Json)] = [("at", codec::Json::Number(i.to_double(), Option::None)), ("label", codec::Json::String(entry.0))]; collections::ordered_map_from_array(__mbt_pairs_486_38) })))
+        day_breaks.push(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("at", codec::Json::Number(i.to_double(), Option::None)), ("label", codec::Json::String(entry.0))]; collections::ordered_map_from_array(pairs) })))
         last_day = entry.0
       }
     }
@@ -565,7 +565,7 @@ fn fx_projects_call(f : Fixture, name : String, params : codec::Json, done : (Re
         _ => ()
       }
       f.changed()
-      done(Ok(codec::Json::Object(({ let __mbt_pairs_760_28 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_760_28) }))))
+      done(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))))
       true
     }
     "proposal.resolve" => {
@@ -600,7 +600,7 @@ fn fx_projects_call(f : Fixture, name : String, params : codec::Json, done : (Re
         _ => fx_preset_projects.remove(preset_id)
       }
       f.changed()
-      done(Ok(codec::Json::Object(({ let __mbt_pairs_799_28 : Array[(String, codec::Json)] = [("ok", codec::Json::True), ("synced", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_799_28) }))))
+      done(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ok", codec::Json::True), ("synced", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))))
       true
     }
     "project.updateInfo" => {
@@ -622,7 +622,7 @@ fn fx_projects_call(f : Fixture, name : String, params : codec::Json, done : (Re
       }
       fx_project_notes.set(pname, (note, refs, "rev0000000000002"))
       f.changed()
-      done(Ok(codec::Json::Object(({ let __mbt_pairs_825_28 : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_825_28) }))))
+      done(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))))
       true
     }
     "project.rename" | "project.merge" => {
@@ -638,7 +638,7 @@ fn fx_projects_call(f : Fixture, name : String, params : codec::Json, done : (Re
         Option::None => ()
       }
       f.changed()
-      done(Ok(codec::Json::Object(({ let __mbt_pairs_841_28 : Array[(String, codec::Json)] = [("ok", codec::Json::True), ("peers", codec::Json::Array([]))]; collections::ordered_map_from_array(__mbt_pairs_841_28) }))))
+      done(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ok", codec::Json::True), ("peers", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) }))))
       true
     }
     _ => false

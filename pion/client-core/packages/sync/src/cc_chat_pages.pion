@@ -529,12 +529,14 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     self.lang,
     self.cloud_origin,
   )
-  Some(protocol::CoreEvent::Value(id, self.page_shaped("ChatLettersView", v), None))
+  Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatLettersView", v), None))
 }
 
-/// A page's value as it goes out: its times in words (`present.ts` `times`), then its shape.
-fn ClientCore::page_shaped(self : ClientCore, ty : String, v : base_codec::Json) -> base_codec::Json {
-  let c = present::PresentClock::{ now: self.choose_now(), offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
+/// A page's value as it goes out: its times in words (`present.ts` `times`), then its shape; said of the moment it went
+/// out while `topic`'s page is made the same in its minute (`output.ts` `kept`, the store's `share`), else of now.
+fn ClientCore::page_shaped(self : ClientCore, topic : protocol::Topic, ty : String, v : base_codec::Json) -> base_codec::Json {
+  let now = self.made_now("page", protocol::topic_key(topic), base_codec::json_stringify(v), self.choose_now())
+  let c = present::PresentClock::{ now, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
   present::as_shaped(ty, present::present_times(v, c))
 }
 
@@ -614,13 +616,18 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
       _ => ()
     }
     match base_codec::json_get(card, "updatedAt") {
-      Some(base_codec::Json::Num(n, _)) if n > 0.0 => out = present::cj_with(out, "updatedAt", base_codec::json_int64(n.to_int64()))
+      Some(base_codec::Json::Num(n, _)) if n > 0.0 => {
+        // (its moment in words beside it, `time.updatedAt`: `present.stamp`, as `times` says none of `updatedAt`)
+        let clock = present::PresentClock::{ now: self.choose_now(), offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
+        out = present::cj_with(out, "updatedAt", base_codec::json_int64(n.to_int64()))
+        out = present::cj_with(out, "time", base_codec::json_obj([("updatedAt", present::present_stamp(n.floor(), clock))]))
+      }
       _ => ()
     }
     out
   }
   let v = present::chat_things_value(title, whole, messages, q, pull_fn, self.choose_now(), self.utc_offset_min, self.lang)
-  Some(protocol::CoreEvent::Value(id, self.page_shaped("ChatThingsView", v), None))
+  Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatThingsView", v), None))
 }
 
 /// The `imageNear` topic (`views.ts` `imageNear`): the images beside one in the order its page shows them, of all of the

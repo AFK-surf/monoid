@@ -28,7 +28,7 @@ pub fn devices_listed(core : Core, here : Here) -> Array[codec::Json] {
 ///|
 /// What the core is asked for the workspace's devices (devices_listed's, where the core asks them at all): its `devices`.
 pub fn devices_ask(here : Here) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("devices", ({ let __mbt_pairs_23_15 : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_23_15) }))
+  ("devices", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -686,7 +686,7 @@ fn parse_port_int(s : String) -> Option[Int] {
     return Option::None
   }
   let mut n = 0
-  { let __mbt_s_681 = s; let __mbt_sn_681 = __mbt_s_681.length(); let mut __mbt_sp_681 = 0; while __mbt_sp_681 < __mbt_sn_681 { let (__mbt_ch_681, __mbt_spn_681) = utf16::cursor_step(__mbt_s_681, __mbt_sp_681); __mbt_sp_681 = __mbt_spn_681; let c = __mbt_ch_681;
+  { let str = s; let count = str.length(); let mut at = 0; while at < count { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     if c < '0' || c > '9' {
       return Option::None
     }

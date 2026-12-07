@@ -25,11 +25,11 @@ import "view"
 /// `across`: as wide as what holds it (with its station's part, in a tile), not its own 288. Whether what it opened is
 /// presented now (followed).
 pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, tips : sf::TipLayer, from : () -> Option[view::View], across? : Bool) -> () -> Bool {
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
+  let across = match across { Some(v2) => v2, None => false }
 
   let station = r.station
   let chat = src.topic("chat", sfbase::chat_params(r))
-  let card_topic = src.topic("agentCard", ({ let __mbt_pairs_27_43 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_27_43) }))
+  let card_topic = src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
   let a = fn() { sfbase::agent_json(chat.get().value, key) }
   let s = fn() { settings::field(a(), "session") }
   let card = fn() { card_topic.get().value }

@@ -186,8 +186,8 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
       }, loc="src/sfpages/station_move_node.mbt:196:11-201:13@stillfail")
       "to" =>
       station_move_to_node(b, core, address, to, targets, fn() { if chosen() { view() } else { Option::None } }, fn() {
-        { let __mbt_scrut_1 = (signals::untracked(s)); match __mbt_scrut_1 {
-          Option::Some(_) => { let st = __mbt_scrut_1; station_remove_ask(core, signals::untracked(here), st) }
+        { let subject = (signals::untracked(s)); match subject {
+          Option::Some(_) => { let st = subject; station_remove_ask(core, signals::untracked(here), st) }
           Option::None => ()
         } }
       })
@@ -352,7 +352,7 @@ fn station_move_bar(r : view::View, part : () -> Option[Double]) -> Unit {
 fn station_move_module_node(card : view::View, id : String, m : () -> Option[codec::Json], is_open : () -> Bool, toggle : () -> Unit, act : (String) -> Unit, doing : () -> Bool, failed : () -> Option[String]) -> Unit {
   let needs = fn() {
     match settings::strings(m(), "needs") {
-      __mbt_ap_2 if __mbt_ap_2.length() == 0 => ""
+      xs if xs.length() == 0 => ""
       all =>
       sf::t("web-pages.stations.move.needs", args=[("names", collections::arr_map(all, fn(n) { sf::t("web-pages.stations.move.need." + n) }).join(sf::t("web-main.list.separator")))])
     }

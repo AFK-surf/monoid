@@ -30,6 +30,6 @@ fn the_same_steps() -> Array[Int64] {
 test "the same steps in a second Tester draw the same frames as in the first, frame for frame" {
   let a = the_same_steps()
   let b = the_same_steps()
-  { let __mbt_aa_1 = a.length(); let __mbt_aa_2 = 380; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at again_wbtest.mbt:26") } }
-  { let __mbt_aa_3 = ui::first_difference(a, b); if !(__mbt_aa_3 == Option::None) { panic("assert_eq failed at again_wbtest.mbt:27") } }
+  if !(a.length() == 380) { panic("assert_eq failed at again_wbtest.mbt:26") }
+  if !(ui::first_difference(a, b) == Option::None) { panic("assert_eq failed at again_wbtest.mbt:27") }
 }

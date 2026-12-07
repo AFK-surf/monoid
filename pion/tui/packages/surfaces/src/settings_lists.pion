@@ -1,6 +1,6 @@
-import "base_codec"
+import "codec"
 
-fn scalar_lines(value : base_codec::Json, wanted : Array[(String, String)]) -> Array[String] {
+fn scalar_lines(value : codec::Json, wanted : Array[(String, String)]) -> Array[String] {
   let lines : Array[String] = []
   for pair in wanted {
     let (key, label) = pair
@@ -10,11 +10,11 @@ fn scalar_lines(value : base_codec::Json, wanted : Array[(String, String)]) -> A
   lines
 }
 
-fn collection(value : base_codec::Json, key : String) -> Array[base_codec::Json] {
-  if value is base_codec::Json::Arr(_) { array(value) } else { array(get(value, key)) }
+fn collection(value : codec::Json, key : String) -> Array[codec::Json] {
+  if value is codec::Json::Array(_) { array(value) } else { array(get(value, key)) }
 }
 
-fn title_row(value : base_codec::Json, label : String, lines : Array[String]) -> DetailRow {
+fn title_row(value : codec::Json, label : String, lines : Array[String]) -> DetailRow {
   setting_info(label, label, first(value, ["statusText", "stateText", "summary", "note"]), lines)
 }
 
@@ -33,7 +33,7 @@ pub fn sparkline(samples : Array[Double]) -> String {
 }
 
 // Core sends the station's current meters; a sparkline never invents history.
-fn station_meters(station : base_codec::Json) -> Array[String] {
+fn station_meters(station : codec::Json) -> Array[String] {
   let result : Array[String] = []
   let host = get(station, "host")
   for meter_value in array(get(host, "meters")) {
@@ -50,7 +50,7 @@ fn station_meters(station : base_codec::Json) -> Array[String] {
   result
 }
 
-fn stations_to(rows : Array[DetailRow], value : base_codec::Json, route : String, online_only : Bool) -> Unit {
+fn stations_to(rows : Array[DetailRow], value : codec::Json, route : String, online_only : Bool) -> Unit {
   for station in collection(value, "items") {
     if online_only && !flag(station, "online") { continue }
     let id = first(station, ["station", "address", "id"])
@@ -69,8 +69,8 @@ fn stations_to(rows : Array[DetailRow], value : base_codec::Json, route : String
 
 /// The workspace's Monoid Hub as the app's Hub page shows it: its state and its own link's figures once, the stations
 /// it reaches (`routedStationIds`) and the connects it runs; a workspace without one says so.
-fn hub_rows(rows : Array[DetailRow], hub : base_codec::Json, stations : base_codec::Json, connects : base_codec::Json) -> Unit {
-  if !(hub is base_codec::Json::Obj(_)) {
+fn hub_rows(rows : Array[DetailRow], hub : codec::Json, stations : codec::Json, connects : codec::Json) -> Unit {
+  if !(hub is codec::Json::Object(_)) {
     rows.push(setting_info("hub", "No Monoid Hub", "This workspace has no Monoid Hub now: it is off, or safe mode keeps every station direct.", []))
     return
   }
@@ -106,7 +106,7 @@ fn hub_rows(rows : Array[DetailRow], hub : base_codec::Json, stations : base_cod
   }
 }
 
-fn fleet_rows(value : base_codec::Json, usage : base_codec::Json) -> Array[DetailRow] {
+fn fleet_rows(value : codec::Json, usage : codec::Json) -> Array[DetailRow] {
   let lines = scalar_lines(value, [("at", "As of"), ("chatsText", "Active chats"), ("where", "Station activity"), ("tasksText", "Remote tasks")])
   let rows : Array[DetailRow] = []
   let trend = StringBuilder::new()
@@ -132,7 +132,7 @@ fn fleet_rows(value : base_codec::Json, usage : base_codec::Json) -> Array[Detai
   rows
 }
 
-fn usage_rows(value : base_codec::Json, prices : Bool) -> Array[DetailRow] {
+fn usage_rows(value : codec::Json, prices : Bool) -> Array[DetailRow] {
   let out : Array[DetailRow] = []
   if prices {
     for table in array(get(value, "prices")) {
@@ -142,7 +142,7 @@ fn usage_rows(value : base_codec::Json, prices : Bool) -> Array[DetailRow] {
         let columns : Array[String] = []
         for pair in fields(item) {
           let (key, raw) = pair
-          if key != "model" && key != "name" && key != "label" && !(raw is base_codec::Json::Arr(_) || raw is base_codec::Json::Obj(_)) {
+          if key != "model" && key != "name" && key != "label" && !(raw is codec::Json::Array(_) || raw is codec::Json::Object(_)) {
             let shown = words(raw)
             if shown != "" { columns.push(key + " " + shown) }
           }
@@ -169,7 +169,7 @@ fn usage_rows(value : base_codec::Json, prices : Bool) -> Array[DetailRow] {
   out
 }
 
-fn model_accounts(rows : Array[DetailRow], entries : Array[base_codec::Json], station : String) -> Unit {
+fn model_accounts(rows : Array[DetailRow], entries : Array[codec::Json], station : String) -> Unit {
   for item in entries {
     let profile = get(item, "profile")
     let target = first(item, ["station"])
@@ -190,7 +190,7 @@ fn model_accounts(rows : Array[DetailRow], entries : Array[base_codec::Json], st
   }
 }
 
-fn profile_details(value : base_codec::Json) -> Array[String] {
+fn profile_details(value : codec::Json) -> Array[String] {
   let profile = get(value, "profile")
   let rows = scalar_lines(profile, [("runtime", "Runtime"), ("planText", "Plan"), ("checkText", "Check"), ("signInProvider", "Provider")])
   for quota in array(get(profile, "windows")) {
@@ -200,9 +200,9 @@ fn profile_details(value : base_codec::Json) -> Array[String] {
   rows
 }
 
-fn memory_file(value : base_codec::Json, path : String) -> base_codec::Json {
+fn memory_file(value : codec::Json, path : String) -> codec::Json {
   let top = get(value, "global")
-  if field(top, "path") == path || (path == "MEMORY.md" && !(top is base_codec::Json::Null)) { return top }
+  if field(top, "path") == path || (path == "MEMORY.md" && !(top is codec::Json::Null)) { return top }
   for skill in array(get(value, "skills")) {
     let doc = get(skill, "doc")
     if field(doc, "path") == path { return doc }
@@ -212,10 +212,10 @@ fn memory_file(value : base_codec::Json, path : String) -> base_codec::Json {
       if field(file, "path") == path { return file }
     }
   }
-  base_codec::Json::Null
+  codec::Json::Null
 }
 
-fn add_memory_file(rows : Array[DetailRow], station : String, file : base_codec::Json, title : String) -> Unit {
+fn add_memory_file(rows : Array[DetailRow], station : String, file : codec::Json, title : String) -> Unit {
   let path = field(file, "path")
   if path == "" { return }
   rows.push(DetailRow::{
@@ -225,7 +225,7 @@ fn add_memory_file(rows : Array[DetailRow], station : String, file : base_codec:
   })
 }
 
-fn vault_rows(rows : Array[DetailRow], workspace : String, value : base_codec::Json) -> Unit {
+fn vault_rows(rows : Array[DetailRow], workspace : String, value : codec::Json) -> Unit {
   for item in array(get(value, "vaults")) {
     let id = field(item, "id")
     let note = first(item, ["statusText", "scopeText", "stateText"])
@@ -239,7 +239,7 @@ fn vault_rows(rows : Array[DetailRow], workspace : String, value : base_codec::J
   }
 }
 
-fn vault_items(rows : Array[DetailRow], id : String, value : base_codec::Json) -> Unit {
+fn vault_items(rows : Array[DetailRow], id : String, value : codec::Json) -> Unit {
   for item in array(get(value, "items")) {
     let key = field(item, "id")
     rows.push(DetailRow::{
@@ -272,7 +272,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     }
     Route::Stations => {
       rows.push(setting_link(Route::StationsOverview, []))
-      if self.data("hub") is base_codec::Json::Obj(_) { rows.push(setting_link(Route::Hub, [])) }
+      if self.data("hub") is codec::Json::Object(_) { rows.push(setting_link(Route::Hub, [])) }
       stations_to(rows, stations, "Station", false)
       for update in array(get(self.data("stationUpdates"), "items")) {
         let id = field(update, "station")
@@ -541,7 +541,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
         })
       }
       let drive = get(cache, "drive")
-      if !(drive is base_codec::Json::Null) {
+      if !(drive is codec::Json::Null) {
         rows.push(setting_info("drive-cache", "Drive cache", "", [words(drive) + " bytes"]))
       }
       for key in ["downloads", "keeping"] {

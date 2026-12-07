@@ -78,7 +78,7 @@ fn opt_str(s : String) -> codec::Json {
 ///|
 /// One of the draft's calls (`slack.tokens.<action>`); `then` its answer. A failure is said under the fields.
 fn tokens_send(core : settings::Core, tk : SlackTokens, action : String, input : Option[codec::Json], then? : (codec::Json) -> Unit) -> Unit {
-  let then = match then { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let then = match then { Some(x) => x, None => fn(_) { } }
 
   let p = [("station", settings::str(tk.station)), ("form", settings::str(tk.form))]
   match input {
@@ -108,7 +108,7 @@ fn tokens_drop(core : settings::Core, key : String) -> Unit {
 ///|
 /// The draft as the core has it.
 fn tokens_view(core : settings::Core, tk : SlackTokens) -> Option[codec::Json] {
-  (core.topic)("slackTokens", ({ let __mbt_pairs_108_31 : Array[(String, codec::Json)] = [("station", settings::str(tk.station)), ("form", settings::str(tk.form))]; collections::ordered_map_from_array(__mbt_pairs_108_31) })).get().value
+  (core.topic)("slackTokens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(tk.station)), ("form", settings::str(tk.form))]; collections::ordered_map_from_array(pairs) })).get().value
 }
 
 ///|
@@ -160,8 +160,8 @@ fn tokens_clear(core : settings::Core, tk : SlackTokens) -> Unit {
 /// each while it is left blank (kept then); `install`: the app installed through Slack, its Bot Token on the station
 /// already, so no field of it.
 fn token_fields_node(b : view::View, core : settings::Core, tk : SlackTokens, masked? : (String, String), install? : Bool) -> Unit {
-  let masked = match masked { Some(__mbt_v) => __mbt_v, None => ("", "") }
-  let install = match install { Some(__mbt_v) => __mbt_v, None => false }
+  let masked = match masked { Some(v2) => v2, None => ("", "") }
+  let install = match install { Some(v2) => v2, None => false }
 
   let view = fn() { tokens_view(core, tk) }
   let kept = fn(m : String, or_else : String) {

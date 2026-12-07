@@ -24,7 +24,7 @@ import "view"
 pub fn decisions_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   // (what it says of itself to a frame's bar that names it, what it is for with it: its `about`)
   let told = said
-  let said = fn() { (core.topic)("settings", ({ let __mbt_pairs_26_46 : Array[(String, codec::Json)] = [("scope", codec::Json::String(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_26_46) })).get().value }
+  let said = fn() { (core.topic)("settings", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
   sf::page_node(v, fn() { sf::t("web-pages.automaticDecisions.title") }, fn() { ["decisions"] }, fn(b, _) {
     sf::group_node(b, fn(g) {
       sf::link_row_node(g, fn() { sf::t("web-pages.automaticDecisions.completion") }, fn() { (core.push)(.AutoCompletion) }, note=fn() { sf::t("web-pages.automaticDecisions.completionShort") }, wide_note=fn() { sf::t("web-pages.automaticDecisions.completionNote") }, value=fn() { settings::text(said(), "decisionsText") }, loc="src/sfpages/automatic_decisions.mbt:33:9-40:10@stillfail")
@@ -55,7 +55,7 @@ pub fn completion_node(v : view::View, core : settings::Core, here : () -> setti
     }
   }
   v.owns(fn() {
-    { let __mbt_mit_47 = collections::ordered_map_iter_lazy(forms); while true { match (__mbt_mit_47.next)() { Some((station, form)) => {
+    { let it = collections::ordered_map_iter_lazy(forms); while true { match (it.next)() { Some((station, form)) => {
       settings::decision_form_drop(core, station, form)
     }, None => break } } }
     forms.clear()
@@ -159,7 +159,7 @@ fn completion_station_node(v : view::View, core : settings::Core, station : Stri
       return
     }
     let form = form_of(station)
-    let topic = fn() { (core.topic)("decisionForm", ({ let __mbt_pairs_221_53 : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(__mbt_pairs_221_53) })).get() }
+    let topic = fn() { (core.topic)("decisionForm", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(pairs) })).get() }
     p.pick(fn() {
       match (topic().value, topic().error) {
         (Some(.Object(_)), _) => 0
@@ -280,7 +280,7 @@ fn form_rows_node(v : view::View, core : settings::Core, station : String, form 
 /// mark while it failed a moment ago, why said under the pointer (in `tips`, where given). `size`: its spinner's and its mark's
 /// (doing_mark's: 12 beside a row's words, inline; 14 otherwise).
 pub fn doing_mark_node(v : view::View, running : () -> Bool, failed : () -> Option[String], tips? : sf::TipLayer, size? : Double) -> Unit {
-  let size = match size { Some(__mbt_v) => __mbt_v, None => doing_mark_inline }
+  let size = match size { Some(x) => x, None => doing_mark_inline }
 
   v.pick(fn() { if running() { 1 } else if failed() is Some(_) { 2 } else { 0 } }, fn(p, what) {
     match what {
@@ -397,7 +397,7 @@ fn policy_body_node(v : view::View, core : settings::Core, station : String, pol
       }
     })
   }
-  let d = fn() { (core.topic)("policyForm", ({ let __mbt_pairs_536_45 : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(__mbt_pairs_536_45) })).get().value }
+  let d = fn() { (core.topic)("policyForm", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(pairs) })).get().value }
   // (as it is when pressed: what it reads not followed by what pressed it)
   let busy = fn() { signals::untracked(fn() { !(d() is Some(.Object(_))) || settings::flag(d(), "pending") }) }
   let on_form = [("station", station), ("form", form)]
@@ -428,7 +428,7 @@ fn policy_body_node(v : view::View, core : settings::Core, station : String, pol
         policy_dialog(core, station, form, p, "", "", Option::None)
       } else {
         match settings::items(p, "options") {
-          __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { o => true, _ => false }) => match __mbt_ap_1[0] { o => policy_dialog(core, station, form, p, settings::text(Some(o), "id"), "", Some(o)), _ => panic("unreachable") }
+          xs if xs.length() >= 1 && (match xs[0] { o => true, _ => false }) => match xs[0] { o => policy_dialog(core, station, form, p, settings::text(Some(o), "id"), "", Some(o)), _ => panic("unreachable") }
           _ => ()
         }
       }
@@ -475,7 +475,7 @@ fn policy_dialog(core : settings::Core, station : String, form : String, policy 
   let save = fn() {
     settings::act(core, sf::t("web-pages.archivePolicy.saveAction"), "automaticDecisions.policy.save", settings::obj([("station", settings::str(station)), ("form", settings::str(form)), ("input", settings::obj([]))]), done=sf::t("web-pages.archivePolicy.saved"))
   }
-  let draft = fn() { (core.topic)("policyForm", ({ let __mbt_pairs_634_49 : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(__mbt_pairs_634_49) })).get().value }
+  let draft = fn() { (core.topic)("policyForm", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(pairs) })).get().value }
   let serial = (desk_dialogs.v + 1).to_string()
   let filled : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   // a field's words put in once, as the dialog opens; then what is typed is the draft's

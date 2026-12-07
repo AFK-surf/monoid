@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 import "unicode_linebreak"
@@ -208,7 +208,7 @@ pub struct FilePeek {
   mut line : Int
   doc : Document
   mut generation : Int
-  mut metadata : base_codec::Json
+  mut metadata : codec::Json
   graphics : Graphics
   mut picture : Option[Handoff]
 }
@@ -216,10 +216,10 @@ pub struct FilePeek {
 pub fn FilePeek::new(station : String, session : String, path : String, line : Int, graphics : Graphics = Graphics::Text) -> FilePeek {
   let doc = Document::new("File peek")
   doc.path = path
-  FilePeek::{ station, session, path, line: max(0, line), doc, generation: 0, metadata: base_codec::Json::Null, graphics, picture: None }
+  FilePeek::{ station, session, path, line: max(0, line), doc, generation: 0, metadata: codec::Json::Null, graphics, picture: None }
 }
 
-fn FilePeek::params(self : FilePeek) -> base_codec::Json {
+fn FilePeek::params(self : FilePeek) -> codec::Json {
   let args = [("station", str(self.station)), ("key", str(self.session)), ("path", str(self.path))]
   if self.line > 0 { args.push(("line", num(self.line))) }
   obj(args)
@@ -232,7 +232,7 @@ fn code_language(name : String) -> String {
   if parts.length() < 2 { "" } else { lower(parts[parts.length() - 1]) }
 }
 
-pub fn FilePeek::receive(self : FilePeek, value : base_codec::Json) -> Array[SurfaceEffect] {
+pub fn FilePeek::receive(self : FilePeek, value : codec::Json) -> Array[SurfaceEffect] {
   self.metadata = value
   let lines = get(value, "lines")
   let parts : Array[String] = []
@@ -250,7 +250,7 @@ pub fn FilePeek::receive(self : FilePeek, value : base_codec::Json) -> Array[Sur
   [SurfaceEffect::Request("ink:" + self.generation.to_string(), "code.ink", obj([("code", str(shown)), ("lang", str(lang))]))]
 }
 
-pub fn FilePeek::receive_ink(self : FilePeek, ticket : String, value : base_codec::Json) -> Unit {
+pub fn FilePeek::receive_ink(self : FilePeek, ticket : String, value : codec::Json) -> Unit {
   if ticket == "ink:" + self.generation.to_string() { self.doc.ink = field(value, "ink") }
 }
 

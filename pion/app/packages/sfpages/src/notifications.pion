@@ -312,7 +312,7 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
   let latest = fn() {
     let k = kind()
 
-    collections::arr_iter(collections::arr_rev(settings::items((core.topic)("notices", ({ let __mbt_pairs_384_35 : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_384_35) })).get().value, "items")))
+    collections::arr_iter(collections::arr_rev(settings::items((core.topic)("notices", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value, "items")))
     .find_first(fn(n) {
       let nk = settings::text(Some(n), "kind")
       let eff = if nk == "block" { "wait" } else { nk }

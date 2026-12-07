@@ -253,6 +253,24 @@ fn uw_scale_top(max_val : Double) -> Double {
   ((raw * 1000000.0 + 0.5).floor()) / 1000000.0
 }
 
+/// The tenths JavaScript's `n.toFixed(1)` says of a positive `n`, exact on its binary value (`23.45` is `23.4`, as
+/// it is a little below it; `1.25` is `1.3`): the `t` whose `t / 10` is nearest, the larger of two as near
+/// (`present_host.pion` `js_fixed1`).
+fn uw_fixed1_tenths(v : Double) -> Int64 {
+  let mut t = (v * 10.0 + 0.5).floor()
+  // (20v against 2t - 1 and 2t + 1, each made of parts that are exact)
+  let below = 4.0 * v + (16.0 * v - (2.0 * t - 1.0))
+  if below < 0.0 {
+    t -= 1.0
+  } else {
+    let above = 4.0 * v + (16.0 * v - (2.0 * t + 1.0))
+    if above >= 0.0 {
+      t += 1.0
+    }
+  }
+  t.to_int64()
+}
+
 fn uw_trim_decimal(n : Double) -> String {
   if n <= 0.0 || n != n {
     return "0"
@@ -260,7 +278,7 @@ fn uw_trim_decimal(n : Double) -> String {
   if n >= 100.0 {
     return (n + 0.5).floor().to_int64().to_string()
   }
-  let tenths = (n * 10.0 + 0.5).floor().to_int64()
+  let tenths = uw_fixed1_tenths(n)
   let whole = tenths / 10L
   let frac = tenths % 10L
   if frac == 0L {

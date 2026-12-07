@@ -18,6 +18,8 @@ struct MarkedRow {
   failure : Option[String]
   text : String
   what : String
+  /// Theirs, its agent asking someone (`rowMade`'s `block`): what `elsewhere` counts.
+  block : Bool
 }
 
 fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
@@ -36,22 +38,18 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
   let done = mine && unread && state != Some("run") && state != Some("block") && state != Some("failed")
   let tone = if decision.is_some() { Some("wait") } else if failed { Some("alert") } else if done { Some("done") } else { None }
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
-  let text = match j_opt_str(raw, "stateText") {
-    Some(v) => v
-    None => match j_opt_str_any(last, "text") {
-      Some(v) => plain_text_preview(v, lang=lang)
-      None => j_str(last, "preview")
-    }
-  }
+  // (its state line as its list says it, its agents presented as the chats view has them: `marks.ts` `stateText`)
+  let stated : Array[base_codec::Json] = []
+  for a in agents { stated.push(agent_stated(a, lang)) }
+  let line = row_state_line(nv_set(nv_set(raw, "agents", base_codec::json_arr(stated)), "unread", base_codec::json_bool(unread)), lang)
+  let (text, said) = match line { Some(l) => (l.text, l.what); None => ("", "") }
   let (login, marked_text, what) = match decision {
     Some(d) => {
       let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
-      let message = base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null)
-      let words = j_str(message, "text")
       let login_id = if j_str(card, "type") == "login" { j_opt_str_any(card, "login") } else { None }
-      (login_id, decision_line(words, lang), decision_first_line(words))
+      (login_id, text, said)
     }
-    None => (None, text, text)
+    None => (None, text, said)
   }
   Some(MarkedRow::{
     id: sql::col_text(r, 0), title: j_opt_str_any(raw, "title").unwrap_or(""),
@@ -60,6 +58,7 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
     login, waits: decision.is_some(), mine, watch: has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone,
     failure: if failed { Some(failure_key_of(station, raw)) } else { None }, text: marked_text, what,
+    block: mine && state == Some("block"),
   })
 }
 

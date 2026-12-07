@@ -9,11 +9,11 @@ test "a chat asked for here is its row's before and after its station makes it (
   let made = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c20")), ("session", codec::Json::String("s-c20")), ("clientKey", codec::Json::String("new:chat-1")), ("station", codec::Json::String("ws1/st1"))])))
   let other = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c21")), ("session", codec::Json::String("s-c21")), ("station", codec::Json::String("ws1/st1"))])))
   let elsewhere = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c20")), ("session", codec::Json::String("s-c20")), ("clientKey", codec::Json::String("new:chat-1")), ("station", codec::Json::String("ws1/st2"))])))
-  { let __mbt_aa_1 = sfbase::row_is(asked, r); if !(__mbt_aa_1) { panic("assertion failed at row_is_wbtest.mbt:8: expected true") } }
-  { let __mbt_aa_2 = sfbase::row_is(made, r); if !(__mbt_aa_2) { panic("assertion failed at row_is_wbtest.mbt:9: expected true") } }
-  { let __mbt_aa_3 = sfbase::row_is(other, r); if __mbt_aa_3 { panic("assertion failed at row_is_wbtest.mbt:10: expected false") } }
-  { let __mbt_aa_4 = sfbase::row_is(elsewhere, r); if __mbt_aa_4 { panic("assertion failed at row_is_wbtest.mbt:11: expected false") } }
-  { let __mbt_aa_5 = sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "s-c20" }); if !(__mbt_aa_5) { panic("assertion failed at row_is_wbtest.mbt:12: expected true") } }
-  { let __mbt_aa_6 = sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "c20" }); if !(__mbt_aa_6) { panic("assertion failed at row_is_wbtest.mbt:13: expected true") } }
-  { let __mbt_aa_7 = sfbase::row_is(other, sfbase::ChatRef::{ ..r, session: "" }); if __mbt_aa_7 { panic("assertion failed at row_is_wbtest.mbt:14: expected false") } }
+  if !(sfbase::row_is(asked, r)) { panic("assertion failed at row_is_wbtest.mbt:8: expected true") }
+  if !(sfbase::row_is(made, r)) { panic("assertion failed at row_is_wbtest.mbt:9: expected true") }
+  if sfbase::row_is(other, r) { panic("assertion failed at row_is_wbtest.mbt:10: expected false") }
+  if sfbase::row_is(elsewhere, r) { panic("assertion failed at row_is_wbtest.mbt:11: expected false") }
+  if !(sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "s-c20" })) { panic("assertion failed at row_is_wbtest.mbt:12: expected true") }
+  if !(sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "c20" })) { panic("assertion failed at row_is_wbtest.mbt:13: expected true") }
+  if sfbase::row_is(other, sfbase::ChatRef::{ ..r, session: "" }) { panic("assertion failed at row_is_wbtest.mbt:14: expected false") }
 }

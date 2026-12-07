@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 
@@ -29,8 +29,8 @@ pub fn Jobs::subscription(self : Jobs) -> SurfaceEffect {
     JobsPage::Station(station) => SurfaceEffect::Subscribe("jobs", obj([("station", str(station))]))
     JobsPage::Chat(station, thread, session) => SurfaceEffect::Subscribe("chatJobs", obj([
       ("station", str(station)),
-      ("thread", match thread { Some(n) => base_codec::json_int64(n); None => base_codec::Json::Null }),
-      ("session", if session == "" { base_codec::Json::Null } else { str(session) }),
+      ("thread", match thread { Some(n) => num64(n); None => codec::Json::Null }),
+      ("session", if session == "" { codec::Json::Null } else { str(session) }),
     ]))
     JobsPage::Watches(area) => SurfaceEffect::Subscribe("longJobs", obj([("scope", str(area))]))
     JobsPage::Transfers(workspace) => SurfaceEffect::Subscribe("driveTransfers", obj([("workspace", str(workspace))]))
@@ -38,7 +38,7 @@ pub fn Jobs::subscription(self : Jobs) -> SurfaceEffect {
   }
 }
 
-fn job_row(job : base_codec::Json, default_station : String) -> DetailRow {
+fn job_row(job : codec::Json, default_station : String) -> DetailRow {
   let station = if default_station == "" { field(job, "station") } else { default_station }
   let id = field(job, "id")
   let state = if flag(job, "watch") && field(job, "state") == "running" {
@@ -46,7 +46,7 @@ fn job_row(job : base_codec::Json, default_station : String) -> DetailRow {
   } else { first(job, ["state", "word"]) }
   let detail = [first(job, ["detail", "age"]), field(job, "whereText"), field(job, "command")]
   let port = get(job, "port")
-  if !(port is base_codec::Json::Null) { detail.push("Port " + words(port)) }
+  if !(port is codec::Json::Null) { detail.push("Port " + words(port)) }
   let special = get(job, "stop")
   let open = if field(special, "terminal") != "" {
     SurfaceEffect::Navigate("Terminal", obj([("station", str(station)), ("terminal", get(special, "terminal"))]))
@@ -58,7 +58,7 @@ fn job_row(job : base_codec::Json, default_station : String) -> DetailRow {
   DetailRow::{ id: station + "/" + id, label: field(job, "name"), note: state, lines: detail, open: Some(open) }
 }
 
-fn transfer_row(job : base_codec::Json, action : Option[SurfaceEffect]) -> DetailRow {
+fn transfer_row(job : codec::Json, action : Option[SurfaceEffect]) -> DetailRow {
   let amount = number(get(job, "progress"), 0.0)
   DetailRow::{
     id: field(job, "id"), label: first(job, ["title", "name"]), note: field(job, "state"),
@@ -70,11 +70,11 @@ fn transfer_row(job : base_codec::Json, action : Option[SurfaceEffect]) -> Detai
   }
 }
 
-pub fn Jobs::receive(self : Jobs, value : base_codec::Json) -> Unit {
+pub fn Jobs::receive(self : Jobs, value : codec::Json) -> Unit {
   let rows : Array[DetailRow] = []
   match self.page {
     JobsPage::Station(station) => {
-      let entries = if value is base_codec::Json::Arr(_) { value } else { get(value, "jobs") }
+      let entries = if value is codec::Json::Array(_) { value } else { get(value, "jobs") }
       for job in array(entries) { rows.push(job_row(job, station)) }
     }
     JobsPage::Chat(station, _, _) => { for job in array(get(value, "jobs")) { rows.push(job_row(job, station)) } }
@@ -124,8 +124,8 @@ pub struct JobLog {
   app_url : String
   session : String
   read_only : Bool
-  mut job : base_codec::Json
-  mut live : base_codec::Json
+  mut job : codec::Json
+  mut live : codec::Json
   mut filter : String
   mut editing : Bool
   mut follow : Bool
@@ -134,15 +134,15 @@ pub struct JobLog {
 }
 
 pub fn JobLog::new(station : String, id : String, name : String, url : String, app_url : String = "", session : String = "", read_only : Bool = false) -> JobLog {
-  JobLog::{ station, id, name, url, app_url, session, read_only, job: base_codec::Json::Null,
-    live: base_codec::Json::Null, filter: "", editing: false, follow: true, cursor: 0, confirm_stop: false }
+  JobLog::{ station, id, name, url, app_url, session, read_only, job: codec::Json::Null,
+    live: codec::Json::Null, filter: "", editing: false, follow: true, cursor: 0, confirm_stop: false }
 }
 
 pub fn JobLog::subscriptions(self : JobLog) -> Array[SurfaceEffect] {
   [self.subscription(), topic("job", [("station", str(self.station)), ("id", str(self.id))])]
 }
 
-pub fn JobLog::receive_job(self : JobLog, value : base_codec::Json) -> Unit { self.job = value }
+pub fn JobLog::receive_job(self : JobLog, value : codec::Json) -> Unit { self.job = value }
 
 fn JobLog::link(self : JobLog) -> String {
   let explicit = app_link(self.app_url, self.url)
@@ -159,16 +159,16 @@ pub fn JobLog::subscription(self : JobLog) -> SurfaceEffect {
   SurfaceEffect::Subscribe("jobLog", obj([("station", str(self.station)), ("job", str(self.id)), ("lines", num(500))]))
 }
 
-pub fn JobLog::receive(self : JobLog, value : base_codec::Json) -> Unit { self.live = value }
+pub fn JobLog::receive(self : JobLog, value : codec::Json) -> Unit { self.live = value }
 
-fn log_text(line : base_codec::Json) -> String {
+fn log_text(line : codec::Json) -> String {
   let out = StringBuilder::new()
   for run in array(get(line, "runs")) { out.write_string(field(run, "text")) }
   out.to_string()
 }
 
-fn JobLog::lines(self : JobLog) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn JobLog::lines(self : JobLog) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
   for line in array(get(self.live, "lines")) {
     if self.filter == "" || find_at(log_text(line), self.filter) >= 0 { out.push(line) }
   }

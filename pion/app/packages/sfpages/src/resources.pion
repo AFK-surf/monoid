@@ -18,7 +18,7 @@ import "ui"
 /// What the core is asked for station `address`'s figures (its 进程's and its overview's line's): its
 /// `resources` view of the workspace in view.
 fn resources_ask(here : settings::Here, address : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("resources", ({ let __mbt_pairs_13_17 : Array[(String, codec::Json)] = [("scope", settings::str(here.workspace)), ("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_13_17) }))
+  ("resources", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here.workspace)), ("station", settings::str(address))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -61,8 +61,8 @@ fn rs_open(shown : RsShown, groups : Array[codec::Json], key : String) -> Bool {
     shown.open.contains(key)
   } else {
     match groups {
-      __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { g => true, _ => false }) => match __mbt_ap_1[0] { g => settings::text(Some(g), "key") == key, _ => panic("unreachable") }
-      __mbt_ap_2 if __mbt_ap_2.length() == 0 => false
+      xs if xs.length() >= 1 && (match xs[0] { g => true, _ => false }) => match xs[0] { g => settings::text(Some(g), "key") == key, _ => panic("unreachable") }
+      arr if arr.length() == 0 => false
       _ => panic("unreachable")
     }
   }
@@ -99,10 +99,10 @@ fn rs_sample_view() -> codec::Json {
   let usage = fn(k : Double) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("cpu", codec::Json::Number(k, Option::None)), ("memory", codec::Json::Number(k * 2.0, Option::None))])) }
   let group = fn(i : Int, n : Int, k : Double, processes : Array[Int]) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("sample" + i.to_string())), ("title", w(n)), ("kindText", w(2)), ("use", usage(k)), ("processes", codec::Json::Array(collections::arr_mapi(processes, fn(j, m) {
-      codec::Json::Object(({ let __mbt_pairs_104_24 : Array[(String, codec::Json)] = [("key", codec::Json::String("sample" + i.to_string() + "/" + j.to_string())), ("name", w(m)), ("pid", codec::Json::Number((j + 1).to_double(), Option::None)), ("use", usage(k / 2.0))]; collections::ordered_map_from_array(__mbt_pairs_104_24) }))
+      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("sample" + i.to_string() + "/" + j.to_string())), ("name", w(m)), ("pid", codec::Json::Number((j + 1).to_double(), Option::None)), ("use", usage(k / 2.0))]; collections::ordered_map_from_array(pairs) }))
     })))]))
   }
-  let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("tiles", codec::Json::Array(collections::arr_map(["cpu", "memory", "net", "disk"], fn(k) { codec::Json::Object(({ let __mbt_pairs_115_84 : Array[(String, codec::Json)] = [("key", codec::Json::String(k)), ("label", w(2)), ("sub", w(4)), ("value", w(4))]; collections::ordered_map_from_array(__mbt_pairs_115_84) })) }))), ("kinds", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a")), ("label", w(2))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("b")), ("label", w(2))]))])), ("groups", codec::Json::Array([group(0, 8, 30.0, [6, 9, 5]), group(1, 6, 20.0, [7]), group(2, 10, 10.0, [8])]))]))
+  let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("tiles", codec::Json::Array(collections::arr_map(["cpu", "memory", "net", "disk"], fn(k) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(k)), ("label", w(2)), ("sub", w(4)), ("value", w(4))]; collections::ordered_map_from_array(pairs) })) }))), ("kinds", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a")), ("label", w(2))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("b")), ("label", w(2))]))])), ("groups", codec::Json::Array([group(0, 8, 30.0, [6, 9, 5]), group(1, 6, 20.0, [7]), group(2, 10, 10.0, [8])]))]))
   v
 }
 
@@ -261,8 +261,8 @@ fn rs_layout_of(room : Double, head : Double, figure : Double, rows : Array[(Opt
 /// Column `k`'s cell: as wide as its column; under its row's names (stacked), the line over it apart enough; `shared`,
 /// the share at its start, the figure at its end (the shares one under another, as bars of a chart).
 fn rs_column(lay : RsLayout, k : Int, under? : Bool, shared? : Bool) -> ui::Style {
-  let under = match under { Some(__mbt_v) => __mbt_v, None => false }
-  let shared = match shared { Some(__mbt_v) => __mbt_v, None => false }
+  let under = match under { Some(v) => v, None => false }
+  let shared = match shared { Some(v) => v, None => false }
 
   let s = rs_number_cell.then(ui::style(min_w=.Fixed(lay.widths[k])))
   let s = if under { s.then(rs_number_under) } else { s }

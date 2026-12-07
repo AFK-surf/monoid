@@ -55,7 +55,7 @@ fn forget_saved(key : String, at : String) -> Unit {
   }
   if at != "" {
     let gone : Array[String] = []
-    { let __mbt_mit_51 = collections::ordered_map_iter_lazy(saved_paths_raw); while true { match (__mbt_mit_51.next)() { Some((k, v)) => {
+    { let it = collections::ordered_map_iter_lazy(saved_paths_raw); while true { match (it.next)() { Some((k, v)) => {
       if v == at {
         gone.push(k)
       }
@@ -234,7 +234,7 @@ fn take_ready(src : Source, listed : Array[codec::Json]) -> Unit {
   // one taken is not taken again while the list still has it ready (the core's word that it is being saved comes a
   // turn later); once it is not, it is forgotten here
   let gone = []
-  { let __mbt_mit_230 = collections::ordered_map_iter_lazy(downloads.saving); while true { match (__mbt_mit_230.next)() { Some((id, _)) => {
+  { let it = collections::ordered_map_iter_lazy(downloads.saving); while true { match (it.next)() { Some((id, _)) => {
     if !collections::ordered_map_contains_mapkey(ready, id) {
       gone.push(id)
     }
@@ -306,8 +306,8 @@ fn save_download(src : Source, id : String, name : String, size : Double, saved_
     opens_after.remove(saved_key)
     done("")
   }
-  let __mbt_cap_1_done = done; let __mbt_cap_1_failed = failed; let __mbt_cap_1_failed_said = failed_said; let __mbt_cap_1_id = id; let __mbt_cap_1_keep = keep; let __mbt_cap_1_name = name; let __mbt_cap_1_saved = saved; let __mbt_cap_1_saved_key = saved_key; let __mbt_cap_1_size = size; let __mbt_cap_1_src = src; let __mbt_cap_1_way = way; ()
-  __mbt_local_save_download_next_1(__mbt_cap_1_done, __mbt_cap_1_failed, __mbt_cap_1_failed_said, __mbt_cap_1_id, __mbt_cap_1_keep, __mbt_cap_1_name, __mbt_cap_1_saved, __mbt_cap_1_saved_key, __mbt_cap_1_size, __mbt_cap_1_src, __mbt_cap_1_way, 0.0)
+  let saved_ = saved; let saved_key_ = saved_key; let size_ = size; let src_ = src; let way_ = way; ()
+  save_download_next(done, failed, failed_said, id, keep, name, saved_, saved_key_, size_, src_, way_, 0.0)
 }
 
 ///|
@@ -447,60 +447,60 @@ pub fn open_in_browser(src : Source, station : String, key : String, name : Stri
     }
   })
 }
-fn __mbt_local_save_download_next_1(__mbt_cap_1_done : (String) -> Unit, __mbt_cap_1_failed : () -> Unit, __mbt_cap_1_failed_said : String, __mbt_cap_1_id : String, __mbt_cap_1_keep : signals::Ref[Option[ui::Keep]], __mbt_cap_1_name : String, __mbt_cap_1_saved : String, __mbt_cap_1_saved_key : String, __mbt_cap_1_size : Double, __mbt_cap_1_src : Source, __mbt_cap_1_way : hostapi::KeepWay, at : Double) -> Unit {
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(__mbt_cap_1_id)), ("offset", codec::Json::Number(at, Option::None)), ("length", codec::Json::Number(drive_part.to_double(), Option::None))])
-  (__mbt_cap_1_src.read_bytes)("download.read", codec::Json::Object(p), fn(r) {
+fn save_download_next(done : (String) -> Unit, failed_ : () -> Unit, failed_said : String, id : String, keep_ : signals::Ref[Option[ui::Keep]], name_ : String, saved_ : String, saved_key : String, size : Double, src : Source, way_ : hostapi::KeepWay, at : Double) -> Unit {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("offset", codec::Json::Number(at, Option::None)), ("length", codec::Json::Number(drive_part.to_double(), Option::None))])
+  (src.read_bytes)("download.read", codec::Json::Object(p), fn(r) {
     match r {
       Ok((head, bytes)) => {
-        let k = match __mbt_cap_1_keep.v {
+        let k = match keep_.v {
           Some(k) => Some(k)
           Option::None => {
-            __mbt_cap_1_keep.v = ui::keep_begin(__mbt_cap_1_name, settings::text(Some(head), "type"), way=__mbt_cap_1_way)
-            __mbt_cap_1_keep.v
+            keep_.v = ui::keep_begin(name_, settings::text(Some(head), "type"), way=way_)
+            keep_.v
           }
         }
         guard k is Some(k) else {
-          __mbt_cap_1_failed()
+          failed_()
           return
         }
         if bytes.length() > 0 && !k.append(bytes) {
-          __mbt_cap_1_failed()
+          failed_()
           return
         }
         let total = match settings::field(Some(head), "total") {
           Some(codec::Json::Number(n, _)) => n
-          _ => __mbt_cap_1_size
+          _ => size
         }
         let to = at + bytes.length().to_double()
         if bytes.length() == 0 || to >= total {
           k.finish()
           keepings.push(Keeping::{
             keep: k,
-            name: __mbt_cap_1_name,
-            saved: __mbt_cap_1_saved,
-            failed: __mbt_cap_1_failed_said,
+            name: name_,
+            saved: saved_,
+            failed: failed_said,
             then: fn(kept) {
               match kept {
                 .KeptAt(at) => {
-                  saved_paths_put(__mbt_cap_1_saved_key, at)
-                  __mbt_cap_1_done(at)
-                  if collections::ordered_map_contains_mapkey(opens_after, __mbt_cap_1_saved_key) {
-                    opens_after.remove(__mbt_cap_1_saved_key)
-                    open_file_here(at, __mbt_cap_1_name)
+                  saved_paths_put(saved_key, at)
+                  done(at)
+                  if collections::ordered_map_contains_mapkey(opens_after, saved_key) {
+                    opens_after.remove(saved_key)
+                    open_file_here(at, name_)
                   }
                 }
                 _ => {
-                  opens_after.remove(__mbt_cap_1_saved_key)
-                  __mbt_cap_1_done("")
+                  opens_after.remove(saved_key)
+                  done("")
                 }
               }
             },
           }, loc="src/sfbase/downloads.mbt:361:13-382:15@stillfail")
         } else {
-          __mbt_local_save_download_next_1(__mbt_cap_1_done, __mbt_cap_1_failed, __mbt_cap_1_failed_said, __mbt_cap_1_id, __mbt_cap_1_keep, __mbt_cap_1_name, __mbt_cap_1_saved, __mbt_cap_1_saved_key, __mbt_cap_1_size, __mbt_cap_1_src, __mbt_cap_1_way, to)
+          save_download_next(done, failed_, failed_said, id, keep_, name_, saved_, saved_key, size, src, way_, to)
         }
       }
-      Err(_) => __mbt_cap_1_failed()
+      Err(_) => failed_()
     }
   })
 }

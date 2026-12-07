@@ -425,7 +425,16 @@ test "stations: each row takes chats assigned automatically as its overview says
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
-  ch_overview(core, "st2", "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":3,\"running\":1,\"warm\":0},\"features\":[\"projects\"],\"profiles\":[]}")
+  // (an overview this core can read, `Overview`'s shape: one it cannot is said incompatible, `overviewFit`)
+  let readable = match base_codec::json_parse(ch_ov1()) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+  }
+  let elm_overview = j_set_field(j_set_field(j_set_field(readable, "autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(true))])),
+    "counts", base_codec::json_obj([("sessions", base_codec::json_int(3)), ("running", base_codec::json_int(1)), ("warm", base_codec::json_int(0))])),
+  "features", base_codec::json_arr([base_codec::json_str("projects")]))
+  let elm_overview = j_set_field(elm_overview, "viewer", base_codec::json_obj([("via", base_codec::json_str("mesh"))]))
+  ch_overview(core, "st2", base_codec::json_stringify(elm_overview))
   let rows = ch_topic(core, 1, "{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"}")
   let xs = present::cj_arr_of(rows)
   let mut elm = base_codec::Json::Null

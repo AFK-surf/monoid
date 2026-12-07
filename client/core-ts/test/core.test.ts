@@ -1051,23 +1051,25 @@ test("a_screen_s_picture_size_is_kept_on_the_device", async () => {
   apply(host, values);
   assert.equal(v(values, 1).screenQuality, undefined);
   // Bitrate ceiling (Mbps), 4:4:4 chroma and gamepad mouse emulation prefs
-  call(core, ui, 67, "prefs.set", { screenBitrate: 35, screenChroma444: "on", screenGamepadMouse: "on", screenHoldMenu: "on" });
+  call(core, ui, 67, "prefs.set", { screenBitrate: 35, screenChroma444: "on", screenGamepadMouse: "on", screenHoldMenu: "on", screenAutoFit: "on" });
   await host.settle();
   apply(host, values);
   assert.equal(v(values, 1).screenBitrate, 35);
   assert.equal(v(values, 1).screenChroma444, "on");
   assert.equal(v(values, 1).screenGamepadMouse, "on");
   assert.equal(v(values, 1).screenHoldMenu, "on");
+  assert.equal(v(values, 1).screenAutoFit, "on");
   call(core, ui, 68, "prefs.set", { screenBitrate: 42 });
   await host.settle();
   assert.equal(host.takeEmitted().filter(([, m]) => "error" in m && m.id === 68).length, 1);
-  call(core, ui, 69, "prefs.set", { screenBitrate: null, screenChroma444: null, screenGamepadMouse: null, screenHoldMenu: null });
+  call(core, ui, 69, "prefs.set", { screenBitrate: null, screenChroma444: null, screenGamepadMouse: null, screenHoldMenu: null, screenAutoFit: null });
   await host.settle();
   apply(host, values);
   assert.equal(v(values, 1).screenBitrate, undefined);
   assert.equal(v(values, 1).screenChroma444, undefined);
   assert.equal(v(values, 1).screenGamepadMouse, undefined);
   assert.equal(v(values, 1).screenHoldMenu, undefined);
+  assert.equal(v(values, 1).screenAutoFit, undefined);
   // The 帧率: one of those offered, or none (自动); nothing else.
   call(core, ui, 70, "prefs.set", { screenFps: 30 });
   await host.settle();

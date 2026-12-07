@@ -44,10 +44,10 @@ fn move_fixture_reset() -> Unit {
 ///|
 /// A test's switch: Willow offers moving or not; how far it is; moving refused where it goes.
 pub fn fixture_move(offered? : Bool, stage? : String, off? : Bool, targets? : Bool) -> Unit {
-  let offered = match offered { Some(__mbt_v) => __mbt_v, None => true }
-  let stage = match stage { Some(__mbt_v) => __mbt_v, None => "half" }
-  let off = match off { Some(__mbt_v) => __mbt_v, None => false }
-  let targets = match targets { Some(__mbt_v) => __mbt_v, None => true }
+  let offered = match offered { Some(v) => v, None => true }
+  let stage = match stage { Some(v) => v, None => "half" }
+  let off = match off { Some(v) => v, None => false }
+  let targets = match targets { Some(v) => v, None => true }
 
   fx_move.offered = offered
   fx_move.stage = stage
@@ -133,8 +133,8 @@ fn fx_station_features() -> codec::Json {
 ///|
 /// An item as the core shapes it, its action as the core gives it (`acts`: nothing under way, a station chosen).
 fn fx_move_item(acts : Bool, id : String, label : String, state : String, text_ : String, note? : String, progress? : codec::Json) -> codec::Json {
-  let note = match note { Some(__mbt_v) => __mbt_v, None => "" }
-  let progress = match progress { Some(__mbt_v) => __mbt_v, None => codec::Json::Null }
+  let note = match note { Some(v) => v, None => "" }
+  let progress = match progress { Some(v) => v, None => codec::Json::Null }
 
   let action = match (acts, state) {
     (false, _) => ""

@@ -43,7 +43,7 @@ fn ScreenSess::passkey_dismiss(self : ScreenSess) -> Unit {
   }
   if id != "" {
     self.passkey_dismissed.set(Some(id))
-    self.input(self.src, codec::Json::Object(({ let __mbt_pairs_36_39 : Array[(String, codec::Json)] = [("t", codec::Json::String("passkey")), ("id", codec::Json::String(id)), ("error", codec::Json::String("NotAllowedError"))]; collections::ordered_map_from_array(__mbt_pairs_36_39) })))
+    self.input(self.src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("passkey")), ("id", codec::Json::String(id)), ("error", codec::Json::String("NotAllowedError"))]; collections::ordered_map_from_array(pairs) })))
   }
   self.passkey_stop()
 }
@@ -144,7 +144,7 @@ fn ScreenSess::passkey_took(self : ScreenSess, expected_gen : Int, expected_prin
   // (the person said no, or no passkey of the site's here: the page told as a browser tells it; else why, kept for
   // them to read, the page still asking)
   if d.code == 1 {
-    self.input(self.src, codec::Json::Object(({ let __mbt_pairs_144_39 : Array[(String, codec::Json)] = [("t", codec::Json::String("passkey")), ("id", codec::Json::String(id)), ("error", codec::Json::String("NotAllowedError"))]; collections::ordered_map_from_array(__mbt_pairs_144_39) })))
+    self.input(self.src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("passkey")), ("id", codec::Json::String(id)), ("error", codec::Json::String("NotAllowedError"))]; collections::ordered_map_from_array(pairs) })))
     self.passkey_step.set("")
     return
   }
@@ -170,13 +170,12 @@ fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
     (looking.v)()
     looking.v = fn() { }
   }
-  let __mbt_cap_1_c = c; let __mbt_cap_1_looking = looking; let __mbt_cap_1_s = s; ()
 
   c.owns(stop_looking) |> ignore
   c.reacts(fn() { s.passkey_step.get() }, fn(step) {
     stop_looking()
     if step == "asking" {
-      __mbt_local_passkey_sign_node_look_1(__mbt_cap_1_c, __mbt_cap_1_looking, __mbt_cap_1_s, s.passkey_gen, s.passkey_owner_principal)
+      passkey_sign_node_look(c, looking, s, s.passkey_gen, s.passkey_owner_principal)
     }
   })
   let ask = fn() {
@@ -230,25 +229,25 @@ fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
     }, loc="src/sfpages/screen_passkey.mbt:210:5-253:7@stillfail")
   }, loc="src/sfpages/screen_passkey.mbt:206:3-254:5@stillfail")
 }
-fn __mbt_local_passkey_sign_node_look_1(__mbt_cap_1_c : view::View, __mbt_cap_1_looking : signals::Ref[() -> Unit], __mbt_cap_1_s : ScreenSess, expected_gen : Int, expected_principal : String) -> Unit {
-  __mbt_cap_1_looking.v = fn() { }
-  if !__mbt_cap_1_c.alive() {
+fn passkey_sign_node_look(c : view::View, looking : signals::Ref[() -> Unit], s : ScreenSess, expected_gen : Int, expected_principal : String) -> Unit {
+  looking.v = fn() { }
+  if !c.alive() {
     return
   }
-  if !__mbt_cap_1_s.is_active_principal() ||
-  __mbt_cap_1_s.passkey_gen != expected_gen ||
-  __mbt_cap_1_s.passkey_owner_principal != expected_principal {
-    if __mbt_cap_1_s.passkey_gen == expected_gen && __mbt_cap_1_s.passkey_run is Some(_) {
-      __mbt_cap_1_s.passkey_stop()
+  if !s.is_active_principal() ||
+  s.passkey_gen != expected_gen ||
+  s.passkey_owner_principal != expected_principal {
+    if s.passkey_gen == expected_gen && s.passkey_run is Some(_) {
+      s.passkey_stop()
     }
     return
   }
-  match __mbt_cap_1_s.passkey_run {
+  match s.passkey_run {
     Some(r) =>
     if r.done() is Some(_) {
-      __mbt_cap_1_s.passkey_took(expected_gen, expected_principal)
+      s.passkey_took(expected_gen, expected_principal)
     } else {
-      __mbt_cap_1_looking.v = __mbt_cap_1_c.at_moment(__mbt_cap_1_c.logic_at() + passkey_look_ms, fn() { __mbt_local_passkey_sign_node_look_1(__mbt_cap_1_c, __mbt_cap_1_looking, __mbt_cap_1_s, expected_gen, expected_principal) }, later=true, loc="src/sfpages/screen_passkey.mbt:188:25-188:129@stillfail")
+      looking.v = c.at_moment(c.logic_at() + passkey_look_ms, fn() { passkey_sign_node_look(c, looking, s, expected_gen, expected_principal) }, later=true, loc="src/sfpages/screen_passkey.mbt:188:25-188:129@stillfail")
     }
     Option::None => ()
   }

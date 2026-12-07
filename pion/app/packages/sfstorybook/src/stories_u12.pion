@@ -137,7 +137,7 @@ fn story_peek_room(card : view::View, make : (view::View) -> Unit) -> Unit {
 /// A page's tile with its address to copy, its picture over it where `picture` names one (an image's key: one never
 /// given, its ground alone, as a card shows it while its picture comes).
 fn story_page_tile(b : view::View, picture? : String) -> Unit {
-  let picture = match picture { Some(__mbt_v) => __mbt_v, None => "" }
+  let picture = match picture { Some(v) => v, None => "" }
 
   b.box(fn(p) {
     sf::style_node(p, fn() { sfbase::peek_card_part }, loc="src/sfstorybook/stories_u12.mbt:192:5-192:55@stillfail")

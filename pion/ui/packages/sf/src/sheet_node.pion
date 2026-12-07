@@ -429,11 +429,19 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // foot drawn back stands over it, so none of it shows under the foot on that way (the host's sheet holds what it
     // holds in its height as it goes): a box drawn up as far as the foot is, cutting, what it holds drawn back down
     // as far)
-    let body_box = fn(page : view::View, grows : Bool, nodes : Bool, shows : () -> Bool, make : (view::View) -> Unit) {
+    let body_box = fn(page : view::View, grows : Bool, nodes : Bool, shows : () -> Bool, across : () -> Double, lays : () -> Double, off : () -> (Double, Double), make : (view::View) -> Unit) {
       page.box(fn(o) {
         // (one made of nodes that does not show, laid aside from the sheet's top as tall as it is, gives way in
         // nothing: the page's `from_top`)
         o
+        .padding(.By(fn() {
+          let inset = sheet_float_inset * across()
+          (inset, 0.0, inset, 0.0)
+        }), loc="src/controls/sheet_node.pion:body_inset@ui")
+        .offset(.By(off), loc="src/controls/sheet_node.pion:body_offset@ui")
+        // (laid out anew at its resting/target width in the trigger frame that declares the step,
+        // without masking per-frame drag/resize continuity where `lays` stays steady)
+        .lays_anew(.By(fn() { sheet_float_inset * lays() }), loc="src/controls/sheet_node.pion:body_lays_anew@ui")
         .grow(.Is(if grows { 1.0 } else { 0.0 }), loc="src/controls/sheet_node.mbt:434:11-435:51@ui")
         .shrink(.By(fn() { if !nodes || shows() { 1.0 } else { 0.0 } }), loc="src/controls/sheet_node.mbt:434:11-436:74@ui")
         .min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:434:11-437:37@ui")
@@ -530,6 +538,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         1.0
       }
     }
+    let same_page_morph : signals::Signal[Bool] = signals::signal(false)
     let float_way = motion::NodeWay::new(match in_place {
       Some(stood) => {
         let wh = signals::untracked(full_win_h)
@@ -550,7 +559,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         _ => (0.0, -1.0)
       }
     }
-    let sync_float_from_layout = fn(animate_ms : Double, measured_own : Option[Double]) -> Unit {
+    let sync_float_from_layout = fn(animate_ms : Double, measured_own : Option[Double], from_reshape : Bool) -> Unit {
       guard signals::untracked(live) && signals::untracked(open) else { return }
       guard signals::untracked(fn() { tall_held.get() is Option::None && !sized.get() }) else { return }
       guard !in_sheet_ime() else { return }
@@ -570,16 +579,20 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           collections::ordered_map_get_mapkey(page_floats, pg.n).unwrap_or(sheet_declared_float_t(pg))
         }
       }
+      let was_resolved = collections::ordered_map_contains_mapkey(page_resolved, pg.n)
+      let prev_float = collections::ordered_map_get_mapkey(page_floats, pg.n).unwrap_or(target)
       page_resolved.set(pg.n, true)
       page_floats.set(pg.n, target)
       let cur = float_way.value_at(layer.cause_at())
       if animate_ms > 0.0 && (cur - target).abs() > 0.001 {
+        same_page_morph.set(from_reshape && was_resolved && ((prev_float - target).abs() > 0.001 || same_page_morph.untracked()))
         float_way.go_ms(layer, target, animate_ms, loc="src/controls/sheet_node.mbt:577:11-577:53@ui")
       } else if (cur - target).abs() > 0.001 || float_way.target() != target {
+        same_page_morph.set(false)
         float_way.put(target, loc="src/controls/sheet_node.mbt:579:11-579:32@ui")
       }
     }
-    let schedule_float_sync = fn(min_dur : Double) -> Unit {
+    let schedule_float_sync = fn(min_dur : Double, from_reshape : Bool) -> Unit {
       signals::after_flush(fn() {
         guard signals::untracked(live) && signals::untracked(open) else { return }
         let (rest_own, come_end) = rest_own_now()
@@ -589,7 +602,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           Some((st, _, lt, vel)) => placed_end(own_now(), st, vel, lt)
           Option::None => 0.0
         }
-        sync_float_from_layout(dmax(min_dur, dmax(come_dur, placed_dur)), Some(rest_own))
+        sync_float_from_layout(dmax(min_dur, dmax(come_dur, placed_dur)), Some(rest_own), from_reshape)
       })
     }
     let reshaped = fn() {
@@ -602,7 +615,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       placed.set(Some((stood, at, left, v)))
       reach.set(dmax(reach.untracked(), sheet_under + stood))
       if sheet_measures_float(signals::untracked(top)) {
-        schedule_float_sync(0.0)
+        schedule_float_sync(0.0, true)
       }
     }
     // (what it holds made first, what it reads then waited for before it rises: OpenGate; one in another's place,
@@ -630,7 +643,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         let rise = fn() {
           // (resolve auto-height / hugs floating vs full-width docked layout before rising into view)
           if in_place is Option::None && sheet_box.v is Some(_) && sheet_measures_float(signals::untracked(top)) {
-            sync_float_from_layout(0.0, Option::None)
+            sync_float_from_layout(0.0, Option::None, false)
           }
           // (how tall it rises, for a sheet under it to step back out of its way: covered_by's there)
           rises(own_now())
@@ -644,7 +657,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         }
         if in_place is Some(_) {
           rise()
-          schedule_float_sync(ui::move_ms(layer.window_w()))
+          schedule_float_sync(ui::move_ms(layer.window_w()), false)
         } else {
           gate.go(layer, rise)
         }
@@ -652,7 +665,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     })
     layer.reacts(at_start=false, fn() { (full_win_h(), layer.keyboard_inset() > 0.0) }, fn(_) {
       if !in_sheet_ime() && sheet_measures_float(signals::untracked(top)) {
-        schedule_float_sync(ui::move_ms(layer.window_w()))
+        schedule_float_sync(ui::move_ms(layer.window_w()), false)
       }
     })
     |> ignore
@@ -766,6 +779,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         float_way.put(sheet_drag_float_t(cur_h, wh), loc="src/controls/sheet_node.mbt:766:11-766:55@ui")
       }
       page_floats.set(showed, float_way.value_at(at))
+      same_page_morph.set(false)
       drag_band.v = (sheet_morph_lo, sheet_morph_hi)
       sized.set(false)
       tall_held.set(Option::None)
@@ -810,7 +824,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       step_placed.v = true
       placed.set(Some((stood, at, dur, stood_at_v)))
       // (stack.each creates a newly pushed page after this reaction finishes, so measure after the flush)
-      schedule_float_sync(dur)
+      schedule_float_sync(dur, false)
     })
     // (where it stands as what is drawn is drawn, as tall as it was laid out when last drawn, for what is lifted over
     // the scrim to keep clear of: tree_sheet_place, asked as the scrim is drawn, before the sheet; not where another
@@ -1320,7 +1334,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // went with the glass a frame at a time rewrapped what the page holds mid-morph, its height jumping
                 // a line; moved across with the glass's edge as it goes, so what it holds keeps its gap to it; a
                 // finger's drag laid out as it goes)
-                let page_across = fn() {
+                // (body keeps target width + glass left-edge glide so prose never re-wraps mid-morph;
+                // on a same-page reshape crossing floating<->docked, head & foot chrome track live symmetric inset)
+                let page_across = fn() -> Double {
                   if bare {
                     0.0
                   } else if !shows() {
@@ -1331,19 +1347,39 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     float_way.target()
                   }
                 }
-                page
-                .over(.By(fn() { !shows() }), from_top=true, loc="src/controls/sheet_node.mbt:1352:19-1353:62@ui")
-                .padding(.By(fn() {
-                  let inset = sheet_float_inset * page_across()
-                  (inset, sheet_stack_over, inset, 0.0)
-                }), loc="src/controls/sheet_node.mbt:1352:19-1357:22@ui")
-                .offset(.By(fn() {
+                let body_lays = fn() -> Double {
+                  if bare {
+                    0.0
+                  } else if !shows() {
+                    collections::ordered_map_get_mapkey(page_floats, k).unwrap_or(sheet_declared_float_t(pg))
+                  } else {
+                    float_way.target()
+                  }
+                }
+                let chrome_across = fn() -> Double {
+                  if !bare && shows() && same_page_morph.get() {
+                    sheet_float_t(page)
+                  } else {
+                    page_across()
+                  }
+                }
+                let body_offset = fn() -> (Double, Double) {
                   if !bare && shows() && tall_held.get() is Option::None && !sized.get() {
                     (sheet_float_inset * (sheet_float_t(page) - float_way.target()), 0.0)
                   } else {
                     (0.0, 0.0)
                   }
-                }), loc="src/controls/sheet_node.mbt:1352:19-1364:22@ui")
+                }
+                let chrome_offset = fn() -> (Double, Double) {
+                  if same_page_morph.get() {
+                    (0.0, 0.0)
+                  } else {
+                    body_offset()
+                  }
+                }
+                page
+                .over(.By(fn() { !shows() }), from_top=true, loc="src/controls/sheet_node.mbt:1352:19-1353:62@ui")
+                .padding(.Is((0.0, sheet_stack_over, 0.0, 0.0)), loc="src/controls/sheet_node.mbt:1352:19-1357:22@ui")
                 .height(.By(fn() {
                   if capped && !shows() {
                     match stood_h.get() {
@@ -1482,19 +1518,33 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 let heads = x.heads_itself && x.nodes.sheet_heads
                 let stepped = k != 0 || step_back is Some(_)
                 let has_end = x.nodes.head_end is Some(_)
+                let head_chrome = fn(w : view::View, make : (view::View) -> Unit) {
+                  w.box(fn(hw) {
+                    hw
+                    .padding(.By(fn() {
+                      let inset = sheet_float_inset * chrome_across()
+                      (inset, 0.0, inset, 0.0)
+                    }), loc="src/controls/sheet_node.pion:head_inset@ui")
+                    .offset(.By(chrome_offset), loc="src/controls/sheet_node.pion:head_offset@ui")
+                    |> ignore
+                    hw.box(make, loc="src/controls/sheet_node.mbt:1507:21-1507:57@ui") |> ignore
+                  }, loc="src/controls/sheet_node.pion:head_box@ui")
+                  |> ignore
+                }
                 if stepped && !heads {
-                  page.box(fn(r) { bar_row(r, true) }, loc="src/controls/sheet_node.mbt:1507:21-1507:57@ui") |> ignore
+                  head_chrome(page, fn(r) { bar_row(r, true) })
                 } else if heads {
                   ()
                 } else if x.live is Some(_) {
                   page.show(fn() { now().0 != "" }, fn(r) {
-                    if has_end { title_row(r) } else { bar_row(r, false) }
+                    head_chrome(r, fn(hr) {
+                      if has_end { title_row(hr) } else { bar_row(hr, false) }
+                    })
                   }, loc="src/controls/sheet_node.mbt:1511:21-1513:23@ui")
                 } else if x.title != "" {
-                  page.box(fn(r) {
+                  head_chrome(page, fn(r) {
                     if has_end { title_row(r) } else { bar_row(r, false) }
-                  }, loc="src/controls/sheet_node.mbt:1515:21-1517:23@ui")
-                  |> ignore
+                  })
                 }
                 // (what it says, under its title, as it is now)
                 let said = fn(s : view::View) {
@@ -1506,7 +1556,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // what it holds, scrolling where the sheet is short of room for it; a share of the window tall, filling
                 // the room it leaves, laid out in it (sheet_capped_room: its words as far in as a sheet's, sheet_step's)
                 if capped {
-                  body_box(page, true, false, shows, fn(b) {
+                  body_box(page, true, false, shows, page_across, body_lays, body_offset, fn(b) {
                     b.grow(.Is(1.0), loc="src/controls/sheet_node.mbt:1531:23-1531:38@ui").shrink(.Is(1.0), loc="src/controls/sheet_node.mbt:1531:23-1531:54@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1531:23-1531:80@ui") |> ignore
                     said(b)
                     b.box(fn(col) {
@@ -1524,7 +1574,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     |> ignore
                   })
                 } else {
-                  body_box(page, false, true, shows, fn(b) {
+                  body_box(page, false, true, shows, page_across, body_lays, body_offset, fn(b) {
                     let scroll = view::Scroll::new()
                     b.shrink(.Is(1.0), loc="src/controls/sheet_node.mbt:1550:23-1550:40@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1550:23-1550:66@ui") |> ignore
                     b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
@@ -1578,46 +1628,55 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 }
                 match x.nodes.foot {
                   Some(f) => {
-                    if x.ruled {
-                      page.box(fn(r) {
-                        style_node(r, fn() { sheet_foot_rule }, loc="src/controls/sheet_node.mbt:1613:27-1613:66@ui")
-                        foot_stays(r, shows, own_height)
-                      }, loc="src/controls/sheet_node.mbt:1612:25-1615:27@ui")
+                    page.box(fn(fw) {
+                      fw
+                      .padding(.By(fn() {
+                        let inset = sheet_float_inset * chrome_across()
+                        (inset, 0.0, inset, 0.0)
+                      }), loc="src/controls/sheet_node.pion:foot_inset@ui")
+                      .offset(.By(chrome_offset), loc="src/controls/sheet_node.pion:foot_offset@ui")
                       |> ignore
-                    }
-                    page.box(fn(row) {
-                      style_node(row, fn() {
-                        let base = if x.ruled { sheet_ruled_foot_at } else { sheet_foot_at }
-                        let ft = if shows() {
-                          sheet_float_t(row)
-                        } else {
-                          collections::ordered_map_get_mapkey(page_floats, k).unwrap_or(sheet_declared_float_t(pg))
-                        }
-                        // (across, where the glass rests or is going: the foot's buttons wrap to its width, and a width
-                        // that went with the glass a frame at a time wrapped them onto another line mid-morph, the
-                        // sheet's height jumping a line; down, with the glass as it goes)
-                        let ft_x = if tall_held.get() is Some(_) || sized.get() || !shows() {
-                          ft
-                        } else {
-                          float_way.target()
-                        }
-                        if ft > 0.001 || ft_x > 0.001 {
-                          let at = paint::capsule_in(dialog_r, button_height())
-                          let base_px = 20.0
-                          let base_pb = if x.ruled { 16.0 } else { 24.0 }
-                          let px = base_px + (at - base_px) * ft_x
-                          let pb = base_pb + (at - base_pb) * ft
-                          base.then(ui::style(px=room(px), pb=room(pb)))
-                        } else {
-                          base
-                        }
-                      }, loc="src/controls/sheet_node.mbt:1619:25-1644:27@ui")
-                      foot_stays(row, shows, own_height)
-                      // (its buttons across it, each its share, in a thumb's reach: the host's sheet's foot_fills; where they have not the
-                      // room each as wide as its words, a line each, as the old foot's flow and line_gap: ask_foot_lines)
-                      row.lends(foot_fills_lent, true).wraps(.Is(Some(ask_foot_lines())), loc="src/controls/sheet_node.mbt:1648:25-1648:91@ui").wraps_at_least(.Is(true), loc="src/controls/sheet_node.mbt:1648:25-1648:116@ui") |> ignore
-                      f(row, close)
-                    }, loc="src/controls/sheet_node.mbt:1618:23-1650:25@ui")
+                      if x.ruled {
+                        fw.box(fn(r) {
+                          style_node(r, fn() { sheet_foot_rule }, loc="src/controls/sheet_node.mbt:1613:27-1613:66@ui")
+                          foot_stays(r, shows, own_height)
+                        }, loc="src/controls/sheet_node.mbt:1612:25-1615:27@ui")
+                        |> ignore
+                      }
+                      fw.box(fn(row) {
+                        style_node(row, fn() {
+                          let base = if x.ruled { sheet_ruled_foot_at } else { sheet_foot_at }
+                          let ft = if shows() {
+                            sheet_float_t(row)
+                          } else {
+                            collections::ordered_map_get_mapkey(page_floats, k).unwrap_or(sheet_declared_float_t(pg))
+                          }
+                          // (across, where the glass rests or is going during page transitions so buttons do not jump lines,
+                          // or with the glass on drag, window resize, and same-page reshape so foot buttons glide without snap+reversal)
+                          let ft_x = if tall_held.get() is Some(_) || sized.get() || same_page_morph.get() || !shows() {
+                            ft
+                          } else {
+                            float_way.target()
+                          }
+                          if ft > 0.001 || ft_x > 0.001 {
+                            let at = paint::capsule_in(dialog_r, button_height())
+                            let base_px = 20.0
+                            let base_pb = if x.ruled { 16.0 } else { 24.0 }
+                            let px = base_px + (at - base_px) * ft_x
+                            let pb = base_pb + (at - base_pb) * ft
+                            base.then(ui::style(px=room(px), pb=room(pb)))
+                          } else {
+                            base
+                          }
+                        }, loc="src/controls/sheet_node.mbt:1619:25-1644:27@ui")
+                        foot_stays(row, shows, own_height)
+                        // (its buttons across it, each its share, in a thumb's reach: the host's sheet's foot_fills; where they have not the
+                        // room each as wide as its words, a line each, as the old foot's flow and line_gap: ask_foot_lines)
+                        row.lends(foot_fills_lent, true).wraps(.Is(Some(ask_foot_lines())), loc="src/controls/sheet_node.mbt:1648:25-1648:91@ui").wraps_at_least(.Is(true), loc="src/controls/sheet_node.mbt:1648:25-1648:116@ui") |> ignore
+                        f(row, close)
+                      }, loc="src/controls/sheet_node.mbt:1618:23-1650:25@ui")
+                      |> ignore
+                    }, loc="src/controls/sheet_node.pion:foot_box@ui")
                     |> ignore
                   }
                   None => ()
