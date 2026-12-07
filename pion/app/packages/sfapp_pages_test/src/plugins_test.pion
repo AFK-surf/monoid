@@ -203,7 +203,7 @@ test "plugins: the workspace's plugins are listed under the built-in ones, each 
   if !(t.audit() == []) { panic("list audit: " + said()) }
   t.tap_text("审计钩子")
   t.run_for(ui::move_most_ms)
-  for w in ["已隔离", "出错 3 次：trap: out of bounds memory access", "解除本站隔离", "在工作区启用", "等级 2", "lin@example.com", "已授予的能力", "接收工作区事件", "session.started、session.ended", "私有存储"] {
+  for w in ["已隔离", "出错 3 次：trap: out of bounds memory access", "解除本站隔离", "在工作区启用", "等级 2", "lin@example.com", "已授予的能力", "接收工作区事件", "session.started、session.ended", "私有存储", "workspace，上限 256 KB"] {
     if t.find(w) is Option::None { panic("detail shows " + w + ", got: " + said()) }
   }
   if collections::arr_iter(calls).any(fn(c) { c.0.starts_with("plugin.") }) { panic("opening changes nothing") }

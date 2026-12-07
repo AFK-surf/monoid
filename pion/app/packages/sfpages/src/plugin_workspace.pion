@@ -101,7 +101,14 @@ fn plugin_grant_words(key : String) -> String {
 fn plugin_grant_note(key : String, params : Array[String]) -> String {
   let sep = sf::t("web-pages.plugins.ws.sep")
   match key {
-    "kv" if params.length() >= 2 => sf::t("web-pages.plugins.ws.perm.kvNote", args=[("scope", params[0]), ("n", params[1])])
+    // ([scope, its most bytes]: the bytes as a size, 256 KB)
+    "kv" if params.length() >= 2 => {
+      let size = match settings::int_of(params[1], -1) {
+        -1 => params[1]
+        n => settings::size_words(n.to_double())
+      }
+      sf::t("web-pages.plugins.ws.perm.kvNote", args=[("scope", params[0]), ("size", size)])
+    }
     // ([key, label, hosts joined by commas])
     "secret.inject" if params.length() >= 3 =>
     sf::t("web-pages.plugins.ws.perm.secretInjectNote", args=[("label", if params[1] != "" { params[1] } else { params[0] }), ("hosts", params[2].split(",").join(sep))])
