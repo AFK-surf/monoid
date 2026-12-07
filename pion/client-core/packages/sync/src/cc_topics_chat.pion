@@ -233,7 +233,8 @@ pub fn ClientCore::answer_chats_topic(
     out_unknown_runtimes=unknown,
   ) {
     sql::SqlResult::Ok(j) => {
-      let value = self.with_chats_station(j, ws_scope, briefs, parts, host, unknown, working)
+      let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
+      let value = self.with_chats_station(j, ws_scope, briefs, parts, host, unknown, working, filtered=filtered)
       match work {
         Some(w) => { w.topics += 1; w.compute += (w.now)() - began }
         None => ()

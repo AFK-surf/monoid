@@ -7,6 +7,8 @@
 // - `effectiveCaps`, `tools`, `hookEvents`: what the effective manifest (`reg::effective_manifest`, declared and
 //   granted) holds: its grants' keys (`reg::grant_key`), its tools' and its hook events' names; a grant the workspace
 //   left out is in none of them. An entry whose manifest or grants cannot be read has none.
+// - `apiIssues`: each surface of the effective manifest this station runs and cannot run at the API version the
+//   manifest says (`api_issues`: `path`, `code`, `message`); `[]` where every one runs, or none can be read.
 // - `secretRefs`: the keys of the secrets the manifest declares, never a value (the station holds none here: the
 //   vault gives one for a request alone).
 // - `kvBytes`: the plugin's KV file's size on disk (0: none yet); its keys and values are never said. A store that is
@@ -37,10 +39,11 @@ fn strs(xs : Array[String]) -> base_codec::Json {
 
 // The effective manifest's grant keys, tools and hook events, and the declared secrets' keys (all empty for an entry
 // whose manifest or grants cannot be read).
-fn granted_view(e : reg::InstalledPlugin) -> (Array[String], Array[String], Array[String], Array[String]) {
+fn granted_view(e : reg::InstalledPlugin) -> (Array[String], Array[String], Array[String], Array[String], base_codec::Json) {
+  let none = base_codec::json_arr([])
   let m = match proto::parse_manifest(e.manifest_json) {
     Ok(m) => m
-    Err(_) => return ([], [], [], [])
+    Err(_) => return ([], [], [], [], none)
   }
   let secrets : Array[String] = []
   for s in m.capabilities.secrets {
@@ -48,7 +51,7 @@ fn granted_view(e : reg::InstalledPlugin) -> (Array[String], Array[String], Arra
   }
   let eff = match reg::granted_keys(e.granted_caps) {
     Ok(keys) => reg::effective_manifest(m, keys)
-    Err(_) => return ([], [], [], secrets)
+    Err(_) => return ([], [], [], secrets, none)
   }
   let caps : Array[String] = []
   for p in proto::permissions(eff) {
@@ -61,7 +64,7 @@ fn granted_view(e : reg::InstalledPlugin) -> (Array[String], Array[String], Arra
   for t in eff.contributes.tools {
     tools.push(t.name)
   }
-  (caps, tools, eff.contributes.hook_events, secrets)
+  (caps, tools, eff.contributes.hook_events, secrets, api_issues_json(eff))
 }
 
 fn kv_fields(bytes : Int64, why : Option[String]) -> Array[(String, base_codec::Json)] {
@@ -141,7 +144,7 @@ pub fn inspect_reckoned(data : String, rk : Reckoning) -> Array[base_codec::Json
   let states = rk.states()
   let mut budget = KV_PEEK_BUDGET
   for i, e in rk.registry.entries {
-    let (caps, tools, hooks, secrets) = granted_view(e)
+    let (caps, tools, hooks, secrets, api) = granted_view(e)
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(states[i].0)),
       ("state", base_codec::json_str(states[i].1)),
@@ -150,6 +153,7 @@ pub fn inspect_reckoned(data : String, rk : Reckoning) -> Array[base_codec::Json
       ("tools", strs(tools)),
       ("hookEvents", strs(hooks)),
       ("secretRefs", strs(secrets)),
+      ("apiIssues", api),
     ]
     let (kv, read) = kv_diag(data, rk.ws, e.id, budget)
     budget = budget - read

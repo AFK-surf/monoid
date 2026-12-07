@@ -63,6 +63,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
     fn(_batch : InputBatch, _row : Map[String, base_codec::Json], _key : String, _keyarg : base_codec::Json, _thaw : Option[String], _prompt : String, _pending : PendingInput, _newest : String) -> Result[Bool, String] {
       Ok(false)
     },
+    1700000000000L,
   )
   debug_assert(fail_res.is_ok(), "deferred/failed delivery returns Ok")
   let still_one = match db.first("SELECT told_notes FROM sessions WHERE key=?1", [base_codec::json_str(norm_key)]) {
@@ -87,6 +88,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
       captured.set(key, prompt)
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(res.is_ok(), "deliver_pending_with must succeed")
 
@@ -148,6 +150,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
       captured.set(key, prompt)
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(res2.is_ok(), "second deliver_pending_with must succeed")
   let norm_prompt2 = captured.get(norm_key).unwrap_or("")
@@ -188,6 +191,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
     fn(_b : InputBatch, _r : Map[String, base_codec::Json], _k : String, _ka : base_codec::Json, _th : Option[String], _p : String, _pe : PendingInput, _nw : String) -> Result[Bool, String] {
       Ok(false)
     },
+    1700000000000L,
   )
   debug_assert(term_defer.is_ok(), "deferred terminal delivery returns Ok")
   let term_told_deferred = match db.first("SELECT told_notes FROM sessions WHERE key=?1", [base_codec::json_str(term_key)]) {
@@ -207,6 +211,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
       captured.set(key, prompt)
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(term_ok.is_ok(), "terminal cwd delivery succeeds")
   debug_assert(captured.get(term_key).unwrap_or("").contains("hello terminal cwd"), "terminal cwd session receives user message")
@@ -249,6 +254,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
       captured.set(key, prompt)
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(exp_res.is_ok(), "explicit-ws delivery succeeds with missing cloud.json")
   debug_assert(captured.get(exp_key).unwrap_or("").contains("hello explicit ws"), "explicit-ws session receives message")
@@ -343,6 +349,7 @@ test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-p
       started_corrupt = true
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(!started_corrupt && !owner.cmft.mounted(hydro_key), "corrupt config.json fails closed in cmft_ready and blocks delivery")
 
@@ -366,6 +373,7 @@ test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-p
       started_ok = true
       Ok(true)
     },
+    1700000000000L,
   )
   debug_assert(started_ok && owner.cmft.mounted(hydro_key), "valid config.json hydrates persisted session_mcp_json and delivers")
 

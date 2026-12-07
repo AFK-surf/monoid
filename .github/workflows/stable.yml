@@ -1031,8 +1031,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
       - if: env.STILLFAIL_UI == 'pion'
         uses: actions/cache/restore@v4

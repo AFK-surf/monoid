@@ -5,6 +5,7 @@
   "name": "Echo connect",
   "summary": "Bridges a chat to an external WebSocket chat service, outbound only.",
   "abi": "monoid-plugin-v1",
+  "apiVersions": { "connect": "v1alpha1" },
   "wasm": { "file": "plugin.wasm", "sha256": "7465b42e275451bc38e0b5a6f329bb9dc482ace801633b9a5d336251f828a2d1", "profile": "core1+bulk+signext" },
   "contributes": { "connect": { "kind": "echo", "identityMode": "external" } },
   "capabilities": {

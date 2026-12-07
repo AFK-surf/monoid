@@ -480,8 +480,7 @@ jobs:
           set -euo pipefail
           p_pnpm=""
           p_e2e_nat=""
-          p_launcher=""
-          trap 'kill ${p_pnpm:-} ${p_e2e_nat:-} ${p_launcher:-} 2>/dev/null || true' EXIT
+          trap 'kill ${p_pnpm:-} ${p_e2e_nat:-} 2>/dev/null || true' EXIT
           if [ "${{ matrix.target }}" = "linux-x64" ]; then
             env -u PION_TOKEN -u GH_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -euo pipefail -c '
               pnpm --dir station install --frozen-lockfile --prefer-offline
@@ -489,9 +488,7 @@ jobs:
               pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline
             ' > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
             env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
-            env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1 & p_launcher=$!
+              bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner launcher > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
           fi
           bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
           (
@@ -510,12 +507,13 @@ jobs:
             p_pnpm=""
             wait "$p_e2e_nat" || { cat "$RUNNER_TEMP/acq-e2e.log"; exit 1; }
             p_e2e_nat=""
-            if wait "$p_launcher"; then
+            if env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
+              node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1; then
               echo "launcher_fetched=true" >> "$GITHUB_OUTPUT"
             else
               echo "launcher_fetched=false" >> "$GITHUB_OUTPUT"
             fi
-            p_launcher=""
           fi
       - name: Run real-binary Pion station E2E gate (linux-x64)
         if: matrix.target == 'linux-x64'

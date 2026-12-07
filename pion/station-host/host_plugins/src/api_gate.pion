@@ -1,0 +1,58 @@
+// Whether each surface of a plugin runs at the API version its manifest says (`plugin_proto` `surface_api.pion`,
+// at what this build speaks): asked of the effective manifest before a tool is listed or called, a hook dispatched or a
+// schedule plugin read, so a surface built for another host is refused alone (`api_host_too_old`,
+// `api_plugin_too_old`, `api_alpha_disabled`), its plugin's other surfaces and the workspace's other plugins running
+// on. A station runs the experimental points it speaks (`connect`, `provider.*`) as they are: no switch of its own.
+
+import "base_codec"
+import "plugin_proto" as proto
+
+// The station's word on experimental points.
+let STATION_ALPHA : Bool = true
+
+/// Why surface `point` of `m` does not run here, as `<code>: <message>` ("": it runs).
+pub fn api_refusal(m : proto::Manifest, point : String) -> String {
+  match proto::api_compat_issue(proto::check_point_api(m, point, STATION_ALPHA)) {
+    Some(i) => i.code + ": " + i.message
+    None => ""
+  }
+}
+
+/// Each surface of `m` this station runs and cannot run at the version `m` says.
+pub fn api_issues(m : proto::Manifest) -> Array[proto::Issue] {
+  proto::plugin_api_issues(m, proto::station_api_points(), STATION_ALPHA)
+}
+
+/// `api_issues` as `GET /plugins` says them: each its `path`, `code` and `message`.
+pub fn api_issues_json(m : proto::Manifest) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in api_issues(m) {
+    out.push(base_codec::json_obj([("path", base_codec::json_str(i.path)), ("code", base_codec::json_str(i.code)), ("message", base_codec::json_str(i.message))]))
+  }
+  base_codec::json_arr(out)
+}
+
+/// Why an agent's package may not be asked to install here ("" : it may): every surface it contributes is one this
+/// station runs (it has no view, which the app judges) and none runs at the version it says.
+pub fn api_install_refusal(m : proto::Manifest) -> String {
+  let used = proto::api_points_used(m)
+  let issues = api_issues(m)
+  let mut station = 0
+  for p in used {
+    if proto::station_api_points().contains(p) {
+      station = station + 1
+    }
+  }
+  if issues.length() == 0 || station < used.length() || issues.length() < station {
+    return ""
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("no surface of this plugin runs on this station: ")
+  for k, i in issues {
+    if k > 0 {
+      sb.write_string("; ")
+    }
+    sb.write_string(i.path + " [" + i.code + "] " + i.message)
+  }
+  sb.to_string()
+}

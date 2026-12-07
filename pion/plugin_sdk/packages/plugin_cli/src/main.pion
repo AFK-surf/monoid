@@ -55,6 +55,11 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
     Some(i) => return manifest_refused([i], wasm, sha)
     None => ()
   }
+  // Nor one with a surface no host of this build runs at the API version it says (experiments allowed).
+  let api = proto::plugin_api_issues(m, proto::api_points(), true)
+  if api.length() > 0 {
+    return manifest_refused(api, wasm, sha)
+  }
   let audit = proto::audit_wasm(m, wasm, sha)
   let tier = proto::classify_tier(m)
   let perms = proto::permissions(m)

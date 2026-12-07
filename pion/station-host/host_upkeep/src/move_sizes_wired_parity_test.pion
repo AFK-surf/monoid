@@ -69,15 +69,23 @@ fn msw_write_bytes(path : String, size : Int, fill : Int) -> Unit {
 
 fn msw_plan_chats(db : sql_db::Db, sizes : MoveSizes) -> Array[base_codec::Json] {
   match chat_items(
+    "/tmp",
     db,
+    msw_words_en(),
+    "st-a",
     "ws-home",
     "ws-home",
     "st-b",
     "",
     ("", ""),
     Map::new(),
+    [],
+    [],
+    [],
     Map::new(),
-    fn(pid : String) -> String { "own:" + pid + "@st-a" },
+    Map::new(),
+    Map::new(),
+    [],
     fn(_k : String) -> String { "" },
     sizes=Some(sizes),
   ) {

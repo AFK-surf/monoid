@@ -97,7 +97,7 @@ test "slot peers: the new device's prompts of every account, the oldest first" {
   let prompt = fn(device : String, at : Int64) -> views::LockPairingPromptInput {
     views::LockPairingPromptInput::{
       device, name: "", email: "", kind: "app", label: "", code: "000000", device_text: "", device_code: None, build: None,
-      will_sign: None, handover_vaults: [], role_text: None, workspaces: [], created_at: at, until: 9999999999999L,
+      will_sign: None, own_request: None, handover_vaults: [], role_text: None, workspaces: [], created_at: at, until: 9999999999999L,
       until_text: "",
     }
   }

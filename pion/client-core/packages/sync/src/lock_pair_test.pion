@@ -497,6 +497,7 @@ test "pair: the whole of it, lock.pair → lockPrompts' code → lock.pairCode �
     pt_must("23456789ABCDEFGHJKLMNPQRSTUVWXYZ".contains(shown_code.slice(i, i + 1)), "verification code letter")
   }
   pt_must(pt_js(prompt, "willSign") == "true", "an app that will sign")
+  pt_must(pt_js(prompt, "ownRequest") == "true", "her own new device: " + base_codec::json_stringify(prompt))
   pt_must(pt_pair_state(w.fresh, PT_WS) == "code", "me.pair code: " + pt_pair_state(w.fresh, PT_WS))
   let pair_view = base_codec::json_get(pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me")), "pair")
   for frame in [prompt, pt_or_null(pair_view)] {
@@ -1395,4 +1396,14 @@ test "pair_relays: a workspace a try waits in brings its own relays, followed he
   }
   pt_must(!w.trusted.pair_relays().contains("https://r9.example"), "not followed here: not by itself")
   pt_must(w.trusted.pair_relays(extra=[PT_WS2]).contains("https://r9.example"), "waited in: its relay too")
+}
+
+test "pair: a prompt says a new device is the approver's own only where every place asks it in as theirs" {
+  let asking = fn(account : String, places : Array[PairPlace], _personal : Bool) -> PairAsking {
+    PairAsking::{ ..sp_asking("dev-new", 0L), account, places }
+  }
+  let place = fn(ws : String, sub : String) -> PairPlace { PairPlace::{ ws, sub, joins: false, moved: false, admit: None } }
+  pt_must(pair_own_request(asking("u-alice", [place("w1", "u-alice"), place("w2", "u-alice")], false)), "hers everywhere")
+  pt_must(!pair_own_request(asking("u-alice", [place("w1", "u-alice"), place("w2", "u-bob")], false)), "bob's in one: not hers")
+  pt_must(!pair_own_request(asking("u-alice", [], false)), "asked nowhere: not said hers")
 }

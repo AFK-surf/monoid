@@ -2352,14 +2352,15 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
     const ownerSubNow = inner.workspaces.owner(ws);
     const hasChainOrRoleUpdate =
       Object.keys(incomingChains).length > 0 || incomingOwnChains.length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null;
-    if (refusedCode !== null || fetchedUses.size > 0 || fetchedCrossUses.length > 0 || held(inner, ws).crossUses?.[station] !== undefined || hasChainOrRoleUpdate) {
+    if (refusedCode !== null || fetchedUses.size > 0 || (fetchedCrossUses !== null && (fetchedCrossUses.length > 0 || held(inner, ws).crossUses?.[station] !== undefined)) || hasChainOrRoleUpdate) {
       change(inner, ws, (h) => {
         if (refusedCode !== null) {
           h.refused[station] = refusedCode;
           h.keeps = h.keeps.filter((s) => s !== station);
         }
         for (const [v, uses] of fetchedUses) h.uses[`${station}/${v}`] = uses;
-        if (fetchedCrossUses.length > 0 || h.crossUses?.[station] !== undefined) {
+        // (not read: what was last read of it stays)
+        if (fetchedCrossUses !== null && (fetchedCrossUses.length > 0 || h.crossUses?.[station] !== undefined)) {
           h.crossUses = { ...(h.crossUses ?? {}), [station]: fetchedCrossUses };
         }
         if (hasChainOrRoleUpdate) {
@@ -3346,10 +3347,13 @@ function fetchUses(inner: Inner, address: string, vault: string): Effect.Effect<
   return Effect.orElseSucceed(Effect.map(ask(inner, address, "GET", `/vault/uses?vault=${encodeURIComponent(vault)}`), (r) => arr(get(r, "uses")) as Use[]), () => null);
 }
 
-function fetchCrossUses(inner: Inner, address: string): Effect.Effect<CrossUse[]> {
-  return Effect.orElseSucceed(
-    Effect.map(ask(inner, address, "GET", "/vault/cross-uses"), (r) => arr(get(r, "uses")) as CrossUse[]),
-    () => [] as CrossUse[],
+/// A station's cross-workspace uses: none where it is from before them (404), null where it could not be read or its
+/// answer is not a list (kept as last read, never taken as none).
+function fetchCrossUses(inner: Inner, address: string): Effect.Effect<CrossUse[] | null> {
+  return Effect.catch(
+    // (an answer not of the shape asked is not none either)
+    Effect.map(ask(inner, address, "GET", "/vault/cross-uses"), (r) => (Array.isArray(get(r, "uses")) ? (get(r, "uses") as CrossUse[]) : null)),
+    (e: CoreError) => Effect.succeed(e.status === 404 ? ([] as CrossUse[]) : null),
   );
 }
 
@@ -3363,13 +3367,15 @@ function readUses(inner: Inner, address: string, vault: string): Effect.Effect<v
   );
 }
 
-/// Cross-workspace personal secret uses recorded on `address`; old stations returning 404 silently yield [].
+/// Cross-workspace personal secret uses recorded on `address`; old stations returning 404 silently yield []. One that
+/// could not be read (a 5xx, not reached) leaves what was last read of it as it was.
 function readCrossUses(inner: Inner, address: string): Effect.Effect<void> {
   const ws = ofAddress(address);
   const station = address.slice(ws.length + 1);
   return Effect.flatMap(
     fetchCrossUses(inner, address),
     (uses) => Effect.sync(() => {
+      if (uses === null) return;
       change(inner, ws, (h) => {
         h.crossUses = { ...(h.crossUses ?? {}), [station]: uses };
       });
@@ -6731,7 +6737,7 @@ export class Vaults {
                   || walAfter.root !== sameWsWal.root
                   || walAfter.localRecoveryPub !== sameWsWal.localRecoveryPub
                 ) {
-                  return yield* fail("vault_not_found", t("core-misc.vault.notFound"));
+                  return yield* fail("vault_not_found", t("core-misc.vault.recoveryChanged"));
                 }
                 const savedPub = recoveryPair(savedEntropy).pub;
                 if (savedPub !== sameWsWal.localRecoveryPub) {
@@ -7318,7 +7324,7 @@ export class Vaults {
       const personal = inner.adb.personal();
       const keep = personal.tofuRecoveryKeep(sub, self.ws);
       if (keep === null) {
-        return yield* fail("vault_not_found", t("core-misc.vault.notFound"));
+        return yield* fail("vault_not_found", t("core-misc.vault.recoveryChanged"));
       }
       const loaded = yield* Effect.result(personal.loadTofuWalRecovery(sub, t("core-misc.vault.reason.turnOn"), keep.recoverySlot));
       if (loaded._tag === "Failure") {
@@ -7346,7 +7352,7 @@ export class Vaults {
           || keepAfter.localRecoveryPub !== keep.localRecoveryPub
           || keepAfter.recoverySlot !== keep.recoverySlot
         ) {
-          return yield* fail("vault_not_found", t("core-misc.vault.notFound"));
+          return yield* fail("vault_not_found", t("core-misc.vault.recoveryChanged"));
         }
         const pair = recoveryPair(savedEntropy);
         try {
@@ -7430,7 +7436,7 @@ export class Vaults {
             || keepFinal.localRecoveryPub !== keep.localRecoveryPub
             || keepFinal.recoverySlot !== keep.recoverySlot
           ) {
-            return yield* fail("vault_not_found", t("core-misc.vault.notFound"));
+            return yield* fail("vault_not_found", t("core-misc.vault.recoveryChanged"));
           }
           const revealedWords = toWords(savedEntropy);
           return unverified

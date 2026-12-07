@@ -1,5 +1,6 @@
 import "base_codec"
 import "sql_db"
+import "station_ops"
 import "station_store"
 import "station_sys"
 
@@ -129,16 +130,26 @@ fn mpb_run_plan_observed(unrelated : Int) -> (Int, Int, Int) {
     total_steps += vm_steps
     observed.push((sql, params))
   }))
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let used : Array[String] = []
   let chats = match chat_items(
+    dir,
     db,
+    lang,
+    "st-a",
     "ws-home",
     "ws-home",
     "st-b",
     "",
     ("", ""),
     stopped_map,
+    [],
+    [],
+    used,
     chats_by_profile,
-    fn(pid : String) -> String { "own:" + pid + "@st-a" },
+    Map::new(),
+    Map::new(),
+    [],
     fn(_k : String) -> String { "" },
   ) {
     Ok(xs) => xs
@@ -171,14 +182,14 @@ fn mpb_run_plan_observed(unrelated : Int) -> (Int, Int, Int) {
     Num(n, _) => n.to_int()
     _ => -1
   }
-  debug_assert(here_n == 10, "expected 10 live target chats, got " + here_n.to_string())
+  debug_assert(here_n == 11, "expected 11 target chats (10 live + 1 archived), got " + here_n.to_string())
   debug_assert(there_n == 2, "expected 2 handed target chats, got " + there_n.to_string())
   let mut vault_need_chats = 0
   for c in chats {
     match jget(c, "needs") {
       Arr(ns) => {
         for n in ns {
-          if n is Str("vault:lin@example.com@ws-home") { vault_need_chats += 1 }
+          if n is Str("vault vault:lin@example.com@ws-home") { vault_need_chats += 1 }
         }
       }
       _ => ()
@@ -245,16 +256,25 @@ test "move-plan-bounded parity: 450 home sessions interleaved across 3 pages (NU
   db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
     observed.push((sql, params))
   }))
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
   let chats = match chat_items(
+    "/tmp",
     db,
+    lang,
+    "st-a",
     "ws-home",
     "ws-home",
     "st-b",
     "",
     ("", ""),
     Map::new(),
+    [],
+    [],
+    [],
     Map::new(),
-    fn(pid : String) -> String { "own:" + pid + "@st-a" },
+    Map::new(),
+    Map::new(),
+    [],
     fn(_k : String) -> String { "" },
   ) {
     Ok(xs) => xs
@@ -325,16 +345,25 @@ test "move-plan-bounded parity: non-home workspace uses 2-branch pagination (ws 
   db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
     observed.push((sql, params))
   }))
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
   let chats = match chat_items(
+    "/tmp",
     db,
+    lang,
+    "st-a",
     "ws-home",
     "ws-joined",
     "st-b",
     "",
     ("", ""),
     Map::new(),
+    [],
+    [],
+    [],
     Map::new(),
-    fn(pid : String) -> String { "own:" + pid + "@st-a" },
+    Map::new(),
+    Map::new(),
+    [],
     fn(_k : String) -> String { "" },
   ) {
     Ok(xs) => xs
@@ -482,16 +511,25 @@ test "move-plan-bounded parity: 300 and 2384 chats stay within <=16 stmts/page +
       }),
     )
     let by_prof : Map[String, Array[String]] = Map::new()
+    let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
     let chats = match chat_items(
+      "/tmp",
       db,
+      lang,
+      "st-a",
       "ws1",
       "ws1",
       "st-b",
       "",
       ("", ""),
       Map::new(),
+      [],
+      [],
+      [],
       by_prof,
-      fn(p : String) -> String { "own:" + p },
+      Map::new(),
+      Map::new(),
+      [],
       fn(_k : String) -> String { "" },
     ) {
       Ok(xs) => xs

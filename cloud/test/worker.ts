@@ -415,19 +415,21 @@ export class Directory extends ProductionDirectory {
     this.ctx.storage.sql.exec("UPDATE users SET admitted = NULL WHERE sub = ?", sub);
   }
   /** An account that created its workspaces before the free plan, admitted as `admitted` then; the plan's change runs again. */
+  /** A company's station limit as the console wrote it while every workspace shared one cap; the floor's migration runs again. */
+  beforeStationCapFloor(workspace: string, stations: number) {
+    this.ctx.storage.sql.exec("UPDATE workspaces SET max_stations = ? WHERE id = ?", stations, workspace);
+    this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'station-cap-floor'");
+    this.migrateStationCapFloor();
+  }
+  /** The migrations as a restart runs them (each done once). */
+  restartMigrations() {
+    this.migrateFreePlan();
+    this.migrateStationCapFloor();
+  }
   beforeFreePlan(sub: string, admitted: string | null) {
     this.ctx.storage.sql.exec("UPDATE users SET admitted = ? WHERE sub = ?", admitted, sub);
     this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'free-plan'");
     this.migrateFreePlan();
-  }
-  /** A station limit from before the shared cap, kept as an existing workspace's setting. */
-  legacyStationLimit(workspace: string, limit: number) {
-    this.ctx.storage.sql.exec("UPDATE workspaces SET max_stations = ? WHERE id = ?", limit, workspace);
-  }
-  /** A station already enrolled before the shared cap was introduced. */
-  previouslyEnrolledStation(workspace: string, station: string, by: string) {
-    this.ctx.storage.sql.exec("INSERT INTO stations (id, last_seen, version) VALUES (?, ?, ?)", station, nowSeconds(), "0.3.1");
-    this.ctx.storage.sql.exec("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, ?)", workspace, station, "earlier", nowSeconds(), by);
   }
   /**
    * The stations as they were kept before a station could be in several workspaces: one table, a row each (with

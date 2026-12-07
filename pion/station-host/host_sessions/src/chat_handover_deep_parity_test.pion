@@ -30,6 +30,7 @@ fn ch_test_move_handle() -> MoveHandle {
     usage_stop: AtomicInt::new(0),
     usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
   }
 }
 

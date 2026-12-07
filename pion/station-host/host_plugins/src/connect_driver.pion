@@ -636,6 +636,7 @@ pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : re
   }
   for e in rk.registry.entries {
     match effective_of(e) {
+      // (one of a connect API this station does not speak is left out: it would claim the connect from a station that runs it)
       Some(m) if driven(m) && rk.usable(e.id) is Ok(_) => out.push((e.id, reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps), signals_alone(m)))
       _ => ()
     }
@@ -643,14 +644,33 @@ pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : re
   out
 }
 
+// Whether `m` has a connect this station runs at the version it says.
+fn connect_here(m : proto::Manifest) -> Bool {
+  m.contributes.connect.is_some() && api_refusal(m, "connect") == ""
+}
+
 fn driven(m : proto::Manifest) -> Bool {
-  m.contributes.connect.is_some() || signals_alone(m)
+  connect_here(m) || signals_alone(m)
 }
 
 /// Plugin `id` of `ws` as its driver runs it here: its effective manifest, its module's hash and the module, read and
-/// checked (`load_entry`).
+/// checked (`load_entry`); one of a connect API this station does not speak is refused before its module is read, never a
+/// trap.
 pub fn PluginTools::connect_module(self : PluginTools, ws : String, policy : reg::SafeModePolicy, id : String) -> Result[(proto::Manifest, String, Bytes), String] {
   let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
+  match reg::find_entry(rk.registry, id) {
+    Some(e) =>
+    match effective_of(e) {
+      Some(m) => {
+        let api = api_refusal(m, "connect")
+        if api != "" {
+          return Err(id + " cannot run here: " + api)
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
   let (e, wasm) = load_entry(self.data, rk, id)?
   match effective_of(e) {
     Some(m) if driven(m) => Ok((m, e.wasm_sha256, wasm))
@@ -667,7 +687,7 @@ pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool 
   match load_plugin(data, ws, id, policy_of(store, ws, now_secs())) {
     Ok((e, _)) =>
     match effective_of(e) {
-      Some(m) => m.contributes.connect.is_some()
+      Some(m) => connect_here(m)
       None => false
     }
     Err(_) => false

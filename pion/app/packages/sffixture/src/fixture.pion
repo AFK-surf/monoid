@@ -55,6 +55,7 @@ pub struct Fixture {
   pub mut workspace_order : codec::Json
   pub rails : collections::OrderedMap[String, Array[String]]
   pub mut cpu_dial : String
+  pub mut rate_overlay : String
   pub windows : collections::OrderedMap[String, Int]
 }
 
@@ -1632,7 +1633,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       { let it = collections::ordered_map_iter_lazy(f.filters); while true { match (it.next)() { Some((k, v)) => {
         lf.set(k, codec::Json::String(v))
       }, None => break } } }
-      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { codec::Json::Null } else { codec::Json::String(f.glass_frost) }), ("haptics", codec::Json::String(f.haptics)), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("openLinks", if f.open_links == "" { codec::Json::Null } else { codec::Json::String(f.open_links) }), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
+      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { codec::Json::Null } else { codec::Json::String(f.glass_frost) }), ("haptics", codec::Json::String(f.haptics)), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("rateOverlay", if f.rate_overlay == "" { codec::Json::Null } else { codec::Json::String(f.rate_overlay) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("openLinks", if f.open_links == "" { codec::Json::Null } else { codec::Json::String(f.open_links) }), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
         "testChannel", (if f.test_channel { codec::Json::True } else { codec::Json::False })), ("experimental", fixture_experimental_json(f.experimental)), ("features", fixture_features_json(f.test_channel, f.experimental)), ("experimentalItems", fixture_experimental_items_json(f.test_channel, f.experimental)), ("keymap", fixture_keymap(f.keys, send_key=f.send_key)), (// the rail as the core says it (rail.ts railView), none kept: its default
         "railView", match fixture_kept("railView", codec::Json::Object(collections::ordered_map_new()), Option::None) {
           // (home-foot: no bell in the rail, what it would list in the sidebar's foot)
@@ -1695,7 +1696,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // (one chat's row on demand, active or archived, for a link's hover card: peeks_chat_node.mbt)
     "chatPeek" => fixture_chat_row(f, params)
     "fleet" => Some(fixture_fleet(f))
-    "agentRates" => Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("实时输出速度")), ("total", codec::Json::String("≈ 154 token/s")), ("status", codec::Json::String("3 个会话正在输出")), ("basis", codec::Json::String("按模型输出估算；每个会话包含并行的子 agent。")), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("1")), ("title", codec::Json::String("准备发布说明")), ("sub", codec::Json::String("Studio · GPT-6")), ("rate", codec::Json::String("≈ 72 token/s")), ("station", codec::Json::String("studio")), ("chat", codec::Json::String("1"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("2")), ("title", codec::Json::String("排查构建失败")), ("sub", codec::Json::String("Studio · Claude")), ("rate", codec::Json::String("≈ 49 token/s")), ("station", codec::Json::String("studio")), ("chat", codec::Json::String("2"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("3")), ("title", codec::Json::String("改进工作区搜索")), ("sub", codec::Json::String("Laptop · GPT-6")), ("rate", codec::Json::String("≈ 33 token/s")), ("station", codec::Json::String("laptop")), ("chat", codec::Json::String("3"))]))])), ("more", codec::Json::String("")), ("notes", codec::Json::Array([]))])))
+    "agentRates" => Some(fixture_agent_rates())
     // (the Profile overview's pools, as the core makes them of the made-up accounts: the settings' fixture_overview)
     // (the Profile overview's pools, as the core makes them of the made-up accounts: the settings' fixture_overview)
     "profilesOverview" => Some(settings::fixture_overview())
@@ -2369,6 +2370,7 @@ fn made_fixture(mode : String) -> Fixture {
     workspace_order: codec::Json::Array([]),
     rails: collections::ordered_map_new(),
     cpu_dial: "",
+    rate_overlay: "",
     monoid_hint_dismissed: false,
     share_look: if mode.starts_with("share-card-") && mode != "share-card-dark" && mode != "share-card-motion" {
       // (share-card-<key>-coming, -failed: its files of the looks on their way, not had)
@@ -2631,6 +2633,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
         fix_handoff_call(f.mode, params, done)
         return
       }
+      // an account moved to Maple, its answer held where a test says so (the settings' fixture_profile_move.pion)
+      if name == "profile.move" {
+        settings::profile_move_fixture_call(params, done)
+        return
+      }
       match settings::fixture_call(name, params) {
         Some(r) => {
           done(r)
@@ -2867,6 +2874,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "cpuDial") {
             Some(codec::Json::String(d)) => f.cpu_dial = d
             Some(codec::Json::Null) => f.cpu_dial = ""
+            _ => ()
+          }
+          match settings::field(Some(params), "rateOverlay") {
+            Some(codec::Json::String(r)) => f.rate_overlay = r
+            Some(codec::Json::Null) => f.rate_overlay = ""
             _ => ()
           }
           match settings::field(Some(params), "motion") {
@@ -3463,4 +3475,31 @@ fn rail_unbelled(v : codec::Json) -> codec::Json {
     }
     _ => v
   }
+}
+
+///|
+/// The made-up `agentRates` (views/agent-rates.ts): three rows of their own, or `rate_sessions` of them as a test asks,
+/// at most 20 rows with the rest counted in `more`, as the core says it.
+fn fixture_agent_rates() -> codec::Json {
+  let n = rate_sessions.v
+  let row = fn(key : String, title : String, sub : String, rate : String, station : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("title", codec::Json::String(title)), ("sub", codec::Json::String(sub)), ("rate", codec::Json::String(rate)), ("station", codec::Json::String(station)), ("chat", codec::Json::String(key))]))
+  }
+  let rows : Array[codec::Json] = if n == 3 {
+    [row("1", "准备发布说明", "Studio · GPT-6", "≈ 72 token/s", "studio"), row("2", "排查构建失败", "Studio · Claude", "≈ 49 token/s", "studio"), row("3", "改进工作区搜索", "Laptop · GPT-6", "≈ 33 token/s", "laptop")]
+  } else {
+    let out : Array[codec::Json] = []
+    for i in 0..<(if n < 20 { n } else { 20 }) {
+      out.push(row((i + 1).to_string(), "会话 " + (i + 1).to_string(), "Studio · GPT-6", "≈ " + (40 - i).to_string() + " token/s", "studio"))
+    }
+    out
+  }
+  let mut total = 154.0
+  if n != 3 {
+    total = 0.0
+    for i in 0..<n {
+      total = total + (if 40 - i > 1 { 40 - i } else { 1 }).to_double()
+    }
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("实时输出速度")), ("total", codec::Json::String("≈ " + total.to_int().to_string() + " token/s")), ("totalRate", codec::Json::Number(total, Option::None)), ("status", codec::Json::String(n.to_string() + " 个会话正在输出")), ("basis", codec::Json::String("按模型输出估算；每个会话包含并行的子 agent。")), ("rows", codec::Json::Array(rows)), ("activeCount", codec::Json::Number(n.to_double(), Option::None)), ("more", codec::Json::String(if n > 20 { "另有 " + (n - 20).to_string() + " 个会话计入合计" } else { "" })), ("notes", codec::Json::Array([]))]))
 }

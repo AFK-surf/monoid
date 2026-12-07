@@ -128,7 +128,7 @@ fn signals_alone(m : proto::Manifest) -> Bool {
 /// Whether plugin manifest `m` (effective) may take its external users for members who claimed them.
 fn claims_identities(m : proto::Manifest) -> Bool {
   match m.contributes.connect {
-    Some(cc) => cc.identity_mode == "claimed" && m.capabilities.identity_claim
+    Some(cc) => cc.identity_mode == "claimed" && m.capabilities.identity_claim && connect_here(m)
     None => false
   }
 }

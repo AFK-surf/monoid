@@ -10,6 +10,9 @@ import "utf16"
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
+/// How many sessions the made-up `agentRates` says are writing (its three rows unless a test asks for more).
+pub let rate_sessions : signals::Ref[Int] = signals::ref_new(3)
+
 // origin: board_fixture.mbt:21:5:44:59
 pub let board_started_rows : Array[codec::Json] = []
 
@@ -738,7 +741,7 @@ let init_fixture : Unit = {
 }
 
 // origin: fixture.mbt:3165:1:61:61
-let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("selectionIntent", false), ("cmdQuote", false), ("plugins", false)]
+let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("selectionIntent", false), ("cmdQuote", false), ("plugins", false), ("rateOverlay", false)]
 
 // origin: fixture.mbt:3174:1:45:45
 let fixture_beta_features : Array[String] = ["backupSlowTiming"]

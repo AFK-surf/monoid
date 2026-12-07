@@ -1624,7 +1624,18 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
         }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
         return
       }
-      let kind = sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", if collections::ordered_map_contains_mapkey(obj, "chart") { "chart" } else { "col" })))
+      // (a node this app cannot draw as it asks: its fallback, or nothing, once its `when` held; viz_mbui_contract.pion)
+      let obj = match viz_node_admitted(codec::Json::Object(obj)) {
+        Some(codec::Json::Object(o)) => o
+        _ => return
+      }
+      // (a fallback with a `when` of its own: drawn as any node, its `when` judged first)
+      if viz_has_when(codec::Json::Object(obj)) {
+        viz_render_node(parent, store, hears, codec::Json::Object(obj), path + "/f", depth + 1, in_row=in_row, in_row_grow=in_row_grow, in_card=in_card)
+        return
+      }
+      // (one name a type: viz_mbui_vocabulary says its others)
+      let kind = viz_mbui_canonical(sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", if collections::ordered_map_contains_mapkey(obj, "chart") { "chart" } else { "col" }))))
       match kind {
         "show" => {
           let cond_json = match collections::ordered_map_get_mapkey(obj, "cond") {
@@ -1641,7 +1652,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
         }
-        "col" | "column" | "widget" | "stack" | "vstack" => {
+        "col" => {
           let gap = viz_json_num(obj, "gap", 10.0)
           let align = viz_align_of(viz_json_str(obj, "align", "stretch"))
           let children = viz_children_of(obj)
@@ -1653,9 +1664,9 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "row" | "controls" | "hstack" => {
+        "row" => {
           let gap = viz_json_num(obj, "gap", 8.0)
-          let children = viz_children_of(obj)
+          let children = viz_admitted_children(viz_children_of(obj))
           let last_text = viz_last_text_index(children)
           let has_text = last_text >= 0
           let wrap = viz_json_bool(obj, "wrap", !in_row && !has_text)
@@ -1678,7 +1689,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
         "grid" => {
           let cols = collections::int_clamp(viz_json_int(obj, "cols", 2), min=1, max=4)
           let gap = viz_json_num(obj, "gap", 10.0)
-          let children = viz_children_of(obj)
+          let children = viz_admitted_children(viz_children_of(obj))
           parent.box(fn(grid_col) {
             sf::style_node(grid_col, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             let mut idx = 0
@@ -1747,7 +1758,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "stat" | "metric" | "kpi" => {
+        "stat" => {
           let label = viz_json_str(obj, "label", viz_json_str(obj, "title", ""))
           let val_raw = viz_json_str(obj, "value", "")
           let unit = viz_json_str(obj, "unit", "")
@@ -1807,7 +1818,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "text" | "p" | "h1" | "h2" | "h3" | "label" => {
+        "text" => {
           let raw = viz_json_str(obj, "text", viz_json_str(obj, "value", viz_json_str(obj, "label", "")))
           let box_st = if in_row_grow { ui::style(w=sf::grow, min_w=viz_zero_len) } else { ui::style() }
           parent.box(fn(w) {
@@ -1816,7 +1827,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "badge" | "pill" => {
+        "badge" => {
           let raw = viz_json_str(obj, "text", viz_json_str(obj, "label", ""))
           let tone = viz_pill_tone(viz_json_str(obj, "tone", viz_json_str(obj, "color", "")))
           parent.box(fn(pr) {
@@ -1825,7 +1836,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "dot" | "status" => {
+        "dot" => {
           let raw = viz_json_str(obj, "text", viz_json_str(obj, "label", ""))
           let tone = viz_json_str(obj, "tone", viz_json_str(obj, "color", "green"))
           let dot_idx = 0
@@ -1848,7 +1859,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "callout" | "alert" | "banner" => {
+        "callout" => {
           let title = viz_json_str(obj, "title", "")
           let text = viz_json_str(obj, "text", viz_json_str(obj, "body", ""))
           let tone_l = sf::lower(viz_json_str(obj, "tone", "blue"))
@@ -1878,7 +1889,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "code" | "pre" => {
+        "code" => {
           let text = viz_json_str(obj, "text", viz_json_str(obj, "code", ""))
           let box_style = if in_card { viz_inner_code_box() } else { viz_code_box() }
           parent.box(fn(b) {
@@ -1891,7 +1902,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "kv" | "descriptions" => {
+        "kv" => {
           let items = viz_json_arr(obj, "items")
           parent.box(fn(col) {
             sf::style_node(col, fn() { viz_col_s1() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
@@ -2014,7 +2025,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "flow" | "steps" | "pipeline" => {
+        "flow" => {
           let nodes = {
             let n = viz_json_arr(obj, "nodes")
             if n.length() > 0 { n } else { viz_children_of(obj) }
@@ -2184,7 +2195,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             |> ignore
           }
         }
-        "details" | "collapse" | "accordion" => {
+        "details" => {
           let det_id = viz_json_str(obj, "id", "det_" + path)
           let state_key = viz_json_str(obj, "state_key", viz_json_str(obj, "bind", viz_json_str(obj, "key", "open:" + det_id)))
           let def_open = viz_json_bool(obj, "open", false)
@@ -2243,7 +2254,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "switch" | "toggle" | "check" | "checkbox" => {
+        "switch" => {
           let key = viz_json_str(obj, "key", viz_json_str(obj, "state_key", viz_json_str(obj, "bind", "sw_" + path)))
           let def_val = viz_json_bool(obj, "value", viz_json_bool(obj, "checked", false))
           let sig = viz_state_sig(store, key, (if def_val { codec::Json::True } else { codec::Json::False }))
@@ -2255,7 +2266,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
         }
-        "button" | "action" | "btn" => {
+        "button" => {
           let label = viz_json_str(obj, "label", viz_json_str(obj, "text", "操作"))
           let tone = viz_btn_tone(viz_json_str(obj, "variant", viz_json_str(obj, "tone", "secondary")))
           let icon = viz_json_str(obj, "icon", "")
@@ -2266,7 +2277,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let spec = viz_chart_of(store, obj)
           viz_chart_node(parent, path + "/chart", spec, in_row=in_row)
         }
-        "spark" | "sparkline" => {
+        "spark" => {
           let vals = viz_json_num_arr(obj, "values")
           let tone = viz_json_str(obj, "tone", viz_json_str(obj, "color", ""))
           let w = viz_json_num(obj, "width", 108.0)
@@ -2280,7 +2291,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let (vb_w, vb_h) = viz_parse_viewbox(viz_json_str(obj, "viewBox", ""), w_fallback, h_fallback)
           viz_svg_node(parent, path + "/svg", fn() { (viz_prepare_svg(viz_interp(store, raw), vb_w, vb_h), vb_w, vb_h) }, in_row=in_row)
         }
-        "divider" | "sep" | "hr" =>
+        "divider" =>
         parent.box(fn(d) { sf::style_node(d, fn() { viz_divider_line() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail") }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
         _ => {
           let children = viz_children_of(obj)

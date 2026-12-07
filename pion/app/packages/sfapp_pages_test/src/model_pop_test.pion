@@ -108,7 +108,6 @@ test "the station's own and shared models are shown first; other stations are as
     for lang in ["zh", "en"] {
       for scale in [1.0, 1.3] {
         let bare = fn(f : String) { (f.split(" (at "))[0] }
-        let held = collections::arr_map(sfapptest::screen_in("newchat", win, lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:93:20-93:69@stillfail").audit(), bare)
         let t = sfapptest::screen_in("newchat-station-models", win, lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:94:17-94:81@stillfail")
         let here = sf::t("web-main.model.here")
         let label = sf::t("web-main.model.everywhere")
@@ -117,24 +116,30 @@ test "the station's own and shared models are shown first; other stations are as
         if !(t.query(.Button, label="Opus 5.5") is Some(_)) { panic("assertion failed at model_pop_test.mbt:99: expected true") }
         if !(t.query(.Button, label="Sonnet 5") is Some(_)) { panic("assertion failed at model_pop_test.mbt:100: already shared here") }
         if !(t.query(.Button, label="GPT-6") is Option::None) { panic("assertion failed at model_pop_test.mbt:101: expected true") }
-        if !(collections::arr_filter(collections::arr_map(t.audit(), bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:102: \{win.0}-\{lang} \{dmath::format_double_shortest(scale)}: \{t.audit().join("\n")}") }
+        let audit_here = t.audit()
         t.click(.Radio, label=label)
-        t.run_for(sfapptest::squeeze_opening)
+        t.run_for(ui::move_most_ms)
         if !(t.get(.Radio, label=label).check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:105") }
         if !(t.query(.Button, label="GPT-6") is Some(_)) { panic("assertion failed at model_pop_test.mbt:106: expected true") }
         if !(sffixture::new_fix.model == "claude-opus-5-5") { panic("assert_eq failed at model_pop_test.mbt:107: the filter never selects a model") }
-        if !(collections::arr_filter(collections::arr_map(t.audit(), bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:108: \{win.0}-\{lang} \{dmath::format_double_shortest(scale)}: \{t.audit().join("\n")}") }
+        let audit_all = t.audit()
         t.click(.Button, label="Opus 5.5")
-        t.run_for(sfapptest::squeeze_opening)
+        t.run_for(ui::move_most_ms)
         // The Medium fixture keeps its sidebar over the new chat. Close it before opening the model panel again.
         if t.query(.Button, has="Opus 5.5") is Option::None {
           t.click(.Button, label=sf::t("web-main.sidebar.close"))
-          t.run_for(sfapptest::squeeze_opening)
+          t.run_for(ui::move_most_ms)
         }
         t.click(.Button, has="Opus 5.5")
         t.run_for(sfapptest::squeeze_opening)
         if !(t.get(.Radio, label=here).check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:118") }
         if !(t.query(.Button, label="GPT-6") is Option::None) { panic("assertion failed at model_pop_test.mbt:119: expected true") }
+        // Lazily compute baseline `newchat` audit only if either snapshot had faults (after `t` finishes so `screen_in` never resets `t`'s globals).
+        if !audit_here.is_empty() || !audit_all.is_empty() {
+          let held = collections::arr_map(sfapptest::screen_in("newchat", win, lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:93:20-93:69@stillfail").audit(), bare)
+          if !(collections::arr_filter(collections::arr_map(audit_here, bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:102: \{win.0}-\{lang} \{dmath::format_double_shortest(scale)}: \{audit_here.join("\n")}") }
+          if !(collections::arr_filter(collections::arr_map(audit_all, bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:108: \{win.0}-\{lang} \{dmath::format_double_shortest(scale)}: \{audit_all.join("\n")}") }
+        }
       }
     }
   }
@@ -409,7 +414,6 @@ test "a long frequent configuration gives the model name room first" {
 test "wide, few models: the configurations used most under 常用搭配, one model run two ways twice, a starred one's there and among the starred, none starred itself; the models over them, each its star" {
   // (what is used most is a configuration, apart from what is starred: the user, 2026-11-10, 「收藏跟常用不一样」
   // 「常用包括了思考深度和速度还有上下文长度」「是一种配置」)
-  let held = page_faults("newchat")
   let calls = []
   let t = model_pop_calls("newchat-model", calls, liked=["claude-sonnet-5"])
   let head = collections::opt_unwrap(t.find("常用搭配"))
@@ -449,14 +453,17 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
   if !(settings::field(p, "fast") == Some(codec::Json::Null)) { panic("assert_eq failed at model_pop_test.mbt:446") }
   if !(settings::field(p, "context") == Some(codec::Json::Number(300000.0, Option::None))) { panic("assert_eq failed at model_pop_test.mbt:447") }
   if !((sffixture::new_fix.model, sffixture::new_fix.runtime, sffixture::new_fix.effort, sffixture::new_fix.context) == ("claude-opus-5-5", "claude", "high", "300000")) { panic("assert_eq failed at model_pop_test.mbt:448") }
-  if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:449") }
+  let faults = t.audit()
+  if !faults.is_empty() {
+    let held = page_faults("newchat")
+    if !(collections::arr_filter(faults, fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:449") }
+  }
 }
 
 ///|
 test "wide, few models: each configuration used most has what takes it out where a star would be; pressed, that one is taken out and leaves the panel, the next used most in its place, the panel open, the rest there; all taken out, 常用搭配 gone with them" {
   // (the user, 2026-11-10: 「常用模型应该是一种特定配置，并且可以删掉，跟模型没有关系」; 2026-11-13: 「删掉常用模型，只有 x
   // 会消失，然后关掉重新打开才能刷新」)
-  let held = page_faults("newchat")
   let calls = []
   let t = model_pop_calls("newchat-model", calls, liked=["claude-sonnet-5"])
   let combos = ["Opus 5.5 · High", "GPT-6 · Medium", "Opus 5.5 · High · 300K", "Sonnet 5 · Low"]
@@ -466,7 +473,7 @@ test "wide, few models: each configuration used most has what takes it out where
     if !(!starred_beside(t, rects[i])) { panic("assertion failed at model_pop_test.mbt:463: \{l} has a star") }
     if !(forget.1 >= rects[i].1 - 1.0 && forget.1 + forget.3 <= rects[i].1 + rects[i].3 + 1.0 && forget.0 >= rects[i].0 + rects[i].2) { panic("assertion failed at model_pop_test.mbt:464: \{l}: \{repr_tuple([dmath::format_double_shortest(forget.0), dmath::format_double_shortest(forget.1), dmath::format_double_shortest(forget.2), dmath::format_double_shortest(forget.3)])} beside \{{ let tup = rects[i]; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
   }
-  if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:469") }
+  let audit_before = t.audit()
   t.click(.Button, label="从常用搭配移除 GPT-6 · Medium")
   t.run_for(ui::move_most_ms)
   let forgets = collections::arr_filter(calls, fn(c) { c.0 == "pick.forget" })
@@ -484,7 +491,7 @@ test "wide, few models: each configuration used most has what takes it out where
     }
   }
   if !(t.query(.Button, label="喜欢 Sonnet 5") is Some(_)) { panic("assertion failed at model_pop_test.mbt:486: expected true") }
-  if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:487") }
+  let audit_after = t.audit()
   // the rest taken out: no configuration, nor their name, the panel still open; the starred and the rest there
   for l in ["Opus 5.5 · High", "Opus 5.5 · High · 300K", "Sonnet 5 · Low", "GPT-6 · High"] {
     t.click(.Button, label="从常用搭配移除 " + l)
@@ -496,11 +503,15 @@ test "wide, few models: each configuration used most has what takes it out where
     if !(t.query(.Button, label=l) is Option::None) { panic("assertion failed at model_pop_test.mbt:496: \{l} still there") }
   }
   if !(t.query(.Button, label="Sonnet 5") is Some(_) && t.query(.Button, label="喜欢 Sonnet 5") is Some(_)) { panic("assertion failed at model_pop_test.mbt:498: expected true") }
+  if !audit_before.is_empty() || !audit_after.is_empty() {
+    let held = page_faults("newchat")
+    if !(collections::arr_filter(audit_before, fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:469") }
+    if !(collections::arr_filter(audit_after, fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:487") }
+  }
 }
 
 ///|
 test "wide, few models: the configuration it runs on pressed sends nothing; another, its model, runtime and how hard it thinks" {
-  let held = page_faults("newchat")
   let calls = []
   let t = model_pop_calls("newchat-model", calls)
   t.click(.Button, label="Opus 5.5 · High")
@@ -513,7 +524,11 @@ test "wide, few models: the configuration it runs on pressed sends nothing; anot
   if !((sffixture::new_fix.model, sffixture::new_fix.runtime, sffixture::new_fix.effort, sffixture::new_fix.context) == ("gpt-6", "codex", "medium", "")) { panic("assert_eq failed at model_pop_test.mbt:513") }
   let p = Some(collections::arr_filter(calls, fn(c) { c.0 == "pick.save" })[0].1)
   if !(settings::field(p, "context") == Some(codec::Json::Null)) { panic("assert_eq failed at model_pop_test.mbt:515") }
-  if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:516") }
+  let faults = t.audit()
+  if !faults.is_empty() {
+    let held = page_faults("newchat")
+    if !(collections::arr_filter(faults, fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:516") }
+  }
 }
 
 ///|
@@ -959,9 +974,12 @@ test "wide: the model panel's lines meet each other and its edges, at its first 
   for lang in ["zh", "en"] {
     for scale in [1.0, 1.3] {
       let bare = fn(f : String) { (f.split(" (at "))[0] }
-      let held = collections::arr_map(sfapptest::screen_in("newchat", wide, lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:985:18-985:68@stillfail").audit(), bare)
+      let pending : Array[(String, Array[String])] = []
       let new_faults = fn(t : ui::Tester, what : String) {
-        if !(collections::arr_filter(collections::arr_map(t.audit(), bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:987: \{what}: \{t.audit().join("\n")}") }
+        let fs = t.audit()
+        if !fs.is_empty() {
+          pending.push((what, fs))
+        }
       }
       for mode in ["newchat-tall-model", "newchat-providers-model", "newchat-model"] {
         let t = sfapptest::screen_in(mode, wide, lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:990:17-990:62@stillfail")
@@ -979,6 +997,13 @@ test "wide: the model panel's lines meet each other and its edges, at its first 
         let what = "all models, \{maker} \{lang} \{dmath::format_double_shortest(scale)}"
         all_level_lines_meet(t, what)
         new_faults(t, what)
+      }
+      if !pending.is_empty() {
+        let held = collections::arr_map(sfapptest::screen_in("newchat", wide, lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:985:18-985:68@stillfail").audit(), bare)
+        for item in pending {
+          let (what, fs) = item
+          if !(collections::arr_filter(collections::arr_map(fs, bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:987: \{what}: \{fs.join("\n")}") }
+        }
       }
     }
   }
@@ -1023,9 +1048,12 @@ test "wide: when otherStations scope and search both appear, search sits on the 
     for lang in ["zh", "en"] {
       for scale in [1.0, 1.3] {
         let bare = fn(f : String) { (f.split(" (at "))[0] }
-        let held = collections::arr_map(sfapptest::screen_in("newchat", win, lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:1058:20-1058:69@stillfail").audit(), bare)
         let tw = sfapptest::screen_in("newchat-station-models-many", win, lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:1059:18-1059:87@stillfail")
-        if !(collections::arr_filter(collections::arr_map(tw.audit(), bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:1060: newchat-station-models-many \{win.0}-\{lang} \{dmath::format_double_shortest(scale)}: \{tw.audit().join("\n")}") }
+        let faults = tw.audit()
+        if !faults.is_empty() {
+          let held = collections::arr_map(sfapptest::screen_in("newchat", win, lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:1058:20-1058:69@stillfail").audit(), bare)
+          if !(collections::arr_filter(collections::arr_map(faults, bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:1060: newchat-station-models-many \{win.0}-\{lang} \{dmath::format_double_shortest(scale)}: \{faults.join("\n")}") }
+        }
       }
     }
   }

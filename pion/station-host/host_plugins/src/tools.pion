@@ -87,6 +87,8 @@ struct Named {
   m : proto::Manifest
   tool : proto::ToolContrib
   name : String
+  /// Why the plugin's tools do not run here at the version its manifest says ("": they do; `api_refusal`).
+  api : String
 }
 
 // Entry `e`'s manifest cut to its grants (None: either cannot be read).
@@ -106,11 +108,12 @@ fn named(r : reg::PluginRegistry) -> Array[Named] {
       Some(m) => m
       None => continue
     }
+    let api = api_refusal(m, "tools")
     for t in m.contributes.tools {
       let name = tool_name(e.id, t.name)
       if is_tool_name(name) && !seen.contains(name) {
         seen.set(name, true)
-        out.push(Named::{ entry: e, m, tool: t, name })
+        out.push(Named::{ entry: e, m, tool: t, name, api })
       }
     }
   }
@@ -127,7 +130,7 @@ pub fn PluginTools::list(self : PluginTools, ws : String, policy : reg::SafeMode
   }
   let usable : Map[String, Bool] = Map::new()
   for n in named(rk.registry) {
-    if taken(n.name) {
+    if taken(n.name) || n.api != "" {
       continue
     }
     if !usable.contains(n.entry.id) {
@@ -187,6 +190,9 @@ fn PluginTools::found(self : PluginTools, ws : String, policy : reg::SafeModePol
   }
   for n in named(rk.registry) {
     if n.name == name {
+      if n.api != "" {
+        return Err("the plugin " + n.entry.id + " cannot run here: " + n.api)
+      }
       return match load_entry(self.data, rk, n.entry.id) {
         Ok((_, b)) => Ok((n, b))
         Err(why) => Err("the plugin " + n.entry.id + " cannot run here: " + why)

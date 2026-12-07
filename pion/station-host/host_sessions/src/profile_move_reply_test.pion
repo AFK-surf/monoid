@@ -1,0 +1,19 @@
+// POST /profiles/:id/move answered (`ProfileDone::ProfileMoved`, `PendingOverviewKind::WithTop`): the overview whole, as
+// every profile write answers it, with the id the account has on the station it went to beside its fields
+// (`movedId`), as the Node station's `station/src/api/routes/accounts.ts` answers it.
+
+import "base_codec"
+
+test "a profile moved: the overview's fields as they are, movedId beside them, the overview given left as it was" {
+  let ov = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cc\"}],\"logins\":[],\"connects\":[]}") {
+    Ok(j) => j
+    Err(_) => panic("overview")
+  }
+  let body = format_overview_body(WithTop("movedId", "cx-2"), ov)
+  if body != "{\"profiles\":[{\"id\":\"cc\"}],\"logins\":[],\"connects\":[],\"movedId\":\"cx-2\"}" {
+    panic("answered " + body)
+  }
+  if base_codec::json_stringify(ov) != "{\"profiles\":[{\"id\":\"cc\"}],\"logins\":[],\"connects\":[]}" {
+    panic("the overview given changed: " + base_codec::json_stringify(ov))
+  }
+}

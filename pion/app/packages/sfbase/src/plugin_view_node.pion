@@ -106,7 +106,10 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
   if sha == "" {
     return stop("invalid")
   }
-  if sha == v.sha || sha == v.asked {
+  // (an entry refused for its API: not asked for again, nor its words said otherwise; another manifest of the same
+  // module is another installed epoch)
+  let entry = sha + ":" + pv_epoch_of(read.value)
+  if sha == v.sha || sha == v.asked || entry == v.api_refused {
     return
   }
   // (another module named: the one running stops before the next is asked)
@@ -129,10 +132,27 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
     // (shown by no page any longer: nothing begun, asked again as it is next shown)
     guard v.mounts > 0 else { return }
     match r {
-      Ok((said, bytes)) => plugin_view_load(v, sha, settings::text(Some(said), "manifest"), settings::text(Some(said), "granted"), bytes) |> ignore
+      Ok((said, bytes)) =>
+      match plugin_view_load(v, sha, settings::text(Some(said), "manifest"), settings::text(Some(said), "granted"), bytes) {
+        Err(code) if code == "api_host_too_old" || code == "api_plugin_too_old" => v.api_refused = entry
+        _ => ()
+      }
       Err(e) => plugin_view_stop(v, "refused:" + settings::text(Some(e), "message"))
     }
   })
+}
+
+///|
+/// The installed epoch the `plugin` topic says of the view's plugin, as text ("": none).
+fn pv_epoch_of(pv : Option[codec::Json]) -> String {
+  match pv {
+    Some(codec::Json::Object(o)) =>
+    match collections::ordered_map_get_mapkey(o, "installedEpoch") {
+      Some(e) => e.stringify()
+      Option::None => ""
+    }
+    _ => ""
+  }
 }
 
 ///|
@@ -144,6 +164,10 @@ fn plugin_view_stopped_words(why : String) -> String {
     "needs_reapproval" => sf::t("web-pages.plugins.ws.about.needsReapproval")
     "invalid" => sf::t("web-pages.plugins.ws.about.invalid")
     "away" => sf::t("web-pages.plugins.view.away")
+    // (its API is not this app's: plugin_view_api)
+    "api_host_too_old" => sf::t("web-pages.plugins.view.apiHostTooOld")
+    "api_plugin_too_old" => sf::t("web-pages.plugins.view.apiPluginTooOld")
+    "api_alpha_disabled" => sf::t("web-pages.plugins.view.apiAlphaDisabled")
     w if w.starts_with("refused:") => sf::t("web-pages.plugins.view.refused", args=[("why", utf16::substr(w, start=8, end=utf16::len(w)))])
     _ => sf::t("web-pages.plugins.view.removed")
   }
