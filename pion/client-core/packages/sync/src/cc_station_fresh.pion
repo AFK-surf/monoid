@@ -612,8 +612,8 @@ pub fn ClientCore::fresh_wake(self : ClientCore, away_ms : Int64, network : Bool
 pub fn ClientCore::fresh_link(self : ClientCore, st : String, resumed : Option[Bool] = None, via : Option[String] = None) -> Unit {
   let ev = self.station_events(st)
   let state = match ev { Some(e) => e.link.state; None => "connecting" }
-  let cause = match ev { Some(e) => e.link.cause; None => None }
-  let presumed_off = cause == Some("lock") || cause == Some("station")
+  let cause : Option[String] = match ev { Some(e) => if e.link.lock { Some("lock") } else { None }; None => None }
+  let presumed_off = match ev { Some(e) => e.link.lock || e.link.old.is_some(); None => false }
   let (catching, behind) = match self.history.links.get(st) {
     Some(hl) => match hl.catching {
       None => ("none", 0)
