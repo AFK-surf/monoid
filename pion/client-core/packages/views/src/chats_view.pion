@@ -96,10 +96,13 @@ fn local_day_index(ms : Int64, tz_offset_ms : Int64) -> Int64 {
   local_day(ms, offset_min)
 }
 
+/// The pinned rows' bucket: before every day, a day ahead of today too (`daysAgo: -1` as it goes out).
+let PINNED_BUCKET : Int64 = -4611686018427387904L
+
 fn day_bucket_label_at(days_ago : Int64, bucket_at : Int64, now_ms : Int64, utc_offset_min : Int, lang : String) -> String {
-  if days_ago == -1L {
+  if days_ago == PINNED_BUCKET {
     i18n::tr(lang, "core-views.pinned")
-  } else if days_ago <= 0L {
+  } else if days_ago == 0L {
     i18n::tr(lang, "core-logic.format.day.today")
   } else if days_ago == 1L {
     i18n::tr(lang, "core-logic.format.day.yesterday")
@@ -593,8 +596,13 @@ struct ProjectedItem {
   pinned_at : Option[Int64]
   last_active : Int64
   row : base_codec::Json
+  /// Its station's place in the workspace's order and its own place there (`ord`): what orders rows alike in time.
+  place : Int
+  ord : Double
 }
 
+/// The list's order (`views.ts` `#window`'s sort): the pinned first, latest pinned first; then the latest active;
+/// alike, the station earlier in the workspace's order, then the row's place there (`ord`), then its id.
 fn item_before(a : ProjectedItem, b : ProjectedItem) -> Bool {
   match (a.pinned_at, b.pinned_at) {
     (Some(ap), Some(bp)) => {
@@ -609,10 +617,23 @@ fn item_before(a : ProjectedItem, b : ProjectedItem) -> Bool {
   if a.last_active != b.last_active {
     return a.last_active > b.last_active
   }
-  if a.station != b.station {
-    return a.station < b.station
+  if a.place != b.place {
+    return a.place < b.place
+  }
+  if a.ord != b.ord {
+    return a.ord < b.ord
   }
   a.id < b.id
+}
+
+/// A station's place in the workspace's order (`addresses`' index), -1 for one not in it.
+fn station_place(stations : Array[StationBrief], address : String) -> Int {
+  for i in 0..<stations.length() {
+    if stations[i].address == address {
+      return i
+    }
+  }
+  -1
 }
 
 fn sort_projected_items(items : Array[ProjectedItem]) -> Unit {
@@ -1100,6 +1121,8 @@ pub fn project_chats(
         pinned_at: entry.pinned_at,
         last_active: entry.last_active,
         row: chat_row_made_here(entry, going_firsts.get(wr.station), made_here.get(wr.station)),
+        place: station_place(stations, wr.station),
+        ord: wr.ord,
       })
     }
   }
@@ -1172,6 +1195,8 @@ pub fn project_chats(
           pinned_at: eff_pin,
           last_active: eff_last,
           row: row_json,
+          place: station_place(stations, st_brief.address),
+          ord: 0.0,
         })
       }
     }
@@ -1276,6 +1301,8 @@ pub fn project_chats(
         pinned_at: None,
         last_active: p_at,
         row,
+        place: station_place(stations, st_brief.address),
+        ord: 0.0,
       })
     }
   }
@@ -1310,15 +1337,15 @@ pub fn project_chats(
   let bucket_items : Map[Int64, Array[ProjectedItem]] = Map::new()
   for i in 0..<projected.length() {
     let it = projected[i]
+    // (by its own local day: a day ahead of today, its station's clock ahead, is a day of its own, `#days`)
     let d_ago = match it.pinned_at {
-      Some(_) => -1.to_int64()
+      Some(_) => PINNED_BUCKET
       None => {
         let offset_ms = match utc_offset_at {
           Some(offset_at) => offset_at(it.last_active).to_int64() * 60000L
           None => tz_offset_ms
         }
-        let diff = today - local_day_index(it.last_active, offset_ms)
-        if diff < 0.to_int64() { 0.to_int64() } else { diff }
+        today - local_day_index(it.last_active, offset_ms)
       }
     }
     match bucket_items.get(d_ago) {
@@ -1329,7 +1356,7 @@ pub fn project_chats(
       }
     }
   }
-  // Sort bucket keys ascending (-1 pinned first, then 0 today, 1 yesterday, ...).
+  // Sort bucket keys ascending (the pinned first, then a day ahead, 0 today, 1 yesterday, ...).
   for i in 1..<bucket_keys.length() {
     let cur = bucket_keys[i]
     let mut j = i - 1
@@ -1355,7 +1382,7 @@ pub fn project_chats(
       day_rows.push(DayRow::{ label, row: xs[j].row, last_active: xs[j].last_active })
     }
     days_json.push(base_codec::json_obj([
-      ("daysAgo", base_codec::json_int64(k)),
+      ("daysAgo", base_codec::json_int64(if k == PINNED_BUCKET { -1L } else { k })),
       ("label", base_codec::json_str(label)),
       ("items", base_codec::json_arr(rows)),
     ]))

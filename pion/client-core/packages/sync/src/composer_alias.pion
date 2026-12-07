@@ -4,6 +4,7 @@
 import "base_codec"
 import "sql"
 import "store"
+import "views"
 
 /// Split composer key into `(station_or_ws, chat)` matching `refs.ts draftAt`:
 /// - `new:<workspace>:board:<id>` -> `(<workspace>, "board:<id>")`
@@ -67,41 +68,15 @@ fn is_zippable_drive(drive : Option[ComposerDrive], target_station : String) -> 
   }
 }
 
+/// `s.trim()` as JavaScript trims (its `\s`, the full-width space among it): the draft's, the button's and the sent
+/// words' blank alike, as the station's own `trim()` refuses an empty message.
 fn trim_ws_cm(s : String) -> String {
-  let bs = s.to_bytes()
-  let mut lo = 0
-  let mut hi = bs.length()
-  while lo < hi {
-    let c = bs[lo].to_int()
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      lo += 1
-    } else {
-      break
-    }
-  }
-  while hi > lo {
-    let c = bs[hi - 1].to_int()
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      hi -= 1
-    } else {
-      break
-    }
-  }
-  s.slice(lo, hi)
+  views::js_space_trim(s)
 }
 
+/// `s.trimEnd()` as JavaScript trims.
 fn trim_end_ws_cm(s : String) -> String {
-  let bs = s.to_bytes()
-  let mut hi = bs.length()
-  while hi > 0 {
-    let c = bs[hi - 1].to_int()
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      hi -= 1
-    } else {
-      break
-    }
-  }
-  s.slice(0, hi)
+  views::js_space_trim_end(s)
 }
 
 fn cm_opt_str(j : base_codec::Json, k : String) -> Option[String] {

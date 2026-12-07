@@ -95,7 +95,14 @@ test "chat.create: asked of its station with what was picked, kept as views/loca
   st.answer(503, "{}")
   let _ = rt.run_ready()
   let p3 = cw_pending(sim_db, station, k2)
-  cc_calls_chat_write_must(cw_field(p3, "making") == "true", "a 5xx is asked again once the station is reached")
+  cc_calls_chat_write_must(cw_field(p3, "making") == "false" && cw_field(p3, "unsent") == "absent" && cw_field(p3, "failed") != "null", "a 5xx answered: kept for the person, not asked again by the link: " + base_codec::json_stringify(p3))
+  // no answer at all: not asked for, kept as `unsent` (as the TypeScript core keeps it), asked once the station is reached
+  let _ = cw_now(core, 41, "chat.retry", "{\"station\":\"" + station + "\",\"session\":\"" + k2 + "\",\"id\":\"m\"}")
+  let _ = rt.run_ready()
+  st.fail("connection reset")
+  let _ = rt.run_ready()
+  let p5 = cw_pending(sim_db, station, k2)
+  cc_calls_chat_write_must(cw_field(p5, "making") == "false" && cw_field(p5, "unsent") == "true", "no answer: unsent: " + base_codec::json_stringify(p5))
   // and a station refusing it: kept and said, not asked again by itself
   let k3 = cw_key_of(cw_now(core, 5, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"claude\"}"))
   let _ = rt.run_ready()
@@ -145,11 +152,18 @@ test "chat.retry / chat.discard: sent again by the same key, taken back unless t
   cc_calls_chat_write_must(again.contains("\"ok\":null"), "retry: " + again)
   let _ = rt.run_ready()
   cc_calls_chat_write_must(st.seen == ["POST /threads/7/messages", "POST /threads/7/messages"], "sent again")
-  // refused by the station: gone from the outbox, nothing to retry
+  // refused by the station as it is (400): kept, failed for good with its words, to be edited, never sent again
   st.answer(400, "{\"code\":\"too_long\",\"error\":\"too long\"}")
   let _ = rt.run_ready()
+  let kept = match core.local_outbox.outbox_entry(station, 7, "ck-1") {
+    Some(m) => m
+    None => panic("check failed: a refused message stays in the outbox")
+  }
+  cc_calls_chat_write_must(kept.state == "failed" && kept.final_failed && !kept.unreached && kept.text == "hi", "kept refused for good")
   let none = cw_now(core, 5, "chat.retry", "{\"station\":\"" + station + "\",\"thread\":7,\"id\":\"ck-1\"}")
-  cc_calls_chat_write_must(none.contains(i18n::tr("zh", "core-misc.call.no_outbox")), "nothing to retry: " + none)
+  cc_calls_chat_write_must(none.contains(i18n::tr("zh", "core-misc.call.refused_for_good")), "refused for good: " + none)
+  let dropped = cw_now(core, 51, "chat.discard", "{\"station\":\"" + station + "\",\"thread\":7,\"id\":\"ck-1\"}")
+  cc_calls_chat_write_must(dropped.contains("\"ok\":null") && core.local_outbox.outbox_entry(station, 7, "ck-1").is_none(), "dropped by the person: " + dropped)
   // a message whose POST never went (no station to send it to) is taken back
   let st9 = OPS_WS + "/st9"
   let _ = cw_now(core, 6, "chat.send", "{\"station\":\"" + st9 + "\",\"thread\":3,\"text\":\"later\",\"clientKey\":\"ck-9\"}")

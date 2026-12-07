@@ -148,9 +148,22 @@ fn archive_day_label_ssv(at : Int64, now : Int64, offset : Int, lang : String) -
   }
 }
 
+/// What the archive is searched for (`archive.ts`: `q.trim().toLowerCase().split(/\s+/)`): its words between
+/// JavaScript's white space, the full-width space among it, each folded as the rows are.
+fn archive_words(q : String) -> Array[String] {
+  let out : Array[String] = []
+  for w in js_space_words(q) {
+    out.push(search_fold(w))
+  }
+  out
+}
+
 /// Project `archive` topic (`archive.ts` `archive`): the archived chats of the scope's stations online in one list,
-/// newest first by the day they were archived; only those whose title or last line has `query` in it, and only the
-/// newest `limit` of them. `offset_at`: the device's offset from UTC at a moment, in minutes.
+/// newest first by the day they were archived; only those whose title or last line has `query` in it or that their
+/// station's search found (`hits_of`: by `c:<id>` and `t:<thread>`, what a message said or "" for a chat found by its
+/// name; none while its station has not answered), and only the newest `limit` of them; none on its way out of the
+/// archive from here (`restoring_of`: its threads and sessions, `local.ts` `restoring`), in its list or its count.
+/// `offset_at`: the device's offset from UTC at a moment, in minutes; `excerpt_of`: `refs.ts` `excerpt`'s text.
 pub fn project_archive(
   db : sql::Sql,
   ws_scope : String,
@@ -165,8 +178,12 @@ pub fn project_archive(
   archive_reading : (String) -> Bool = fn(_st) { false },
   errors : Array[base_codec::Json] = [],
   may_read : (String) -> Bool = fn(_st) { true },
+  hits_of : (String) -> Option[Map[String, String]] = fn(_st) { Some(Map::new()) },
+  excerpt_of : (String, Array[String]) -> String = fn(t, _w) { t },
+  restoring_of : (String) -> (Array[Int], Array[String]) = fn(_st) { ([], []) },
 ) -> sql::SqlResult[base_codec::Json] {
-  let words = split_words_ssv(query)
+  // (`needle.split(/\s+/)`: JavaScript's white space, the full-width space among it)
+  let words = archive_words(query)
   // (the stations whose archive is not read yet, or whose pages still come where words are looked for)
   let waiting : Array[String] = []
   let mut loading = false
@@ -181,6 +198,12 @@ pub fn project_archive(
   let mut available = 0
   for b in online {
     if words.length() > 0 && archive_reading(b.address) {
+      loading = true
+      if !waiting.contains(b.name) {
+        waiting.push(b.name)
+      }
+    }
+    if words.length() > 0 && hits_of(b.address).is_none() {
       loading = true
       if !waiting.contains(b.name) {
         waiting.push(b.name)
@@ -204,7 +227,7 @@ pub fn project_archive(
           }
         }
       }
-      available += count
+      available += count - archive_restoring_count(db, b.address, restoring_of(b.address))
     }
   }
   let items : Array[base_codec::Json] = []
@@ -249,6 +272,15 @@ pub fn project_archive(
             }
           }
         }
+        // (what its station found in a message the rows here do not say: read by its id or thread, `stationArchivedByIds`
+        // / `ByThreads`; a window read whole has them already)
+        if use_sql_filter {
+          let last = windows.length() - 1
+          match archive_found_rows(db, b.address, windows[last], hits_of(b.address).unwrap_or(Map::new())) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(rs) => windows[last] = rs
+          }
+        }
       }
     } else {
       match search_cache {
@@ -256,7 +288,10 @@ pub fn project_archive(
         None => ()
       }
       for b in read {
-        match db.all(sql_archived_ssv(), params=[base_codec::json_str(b.address), base_codec::json_int(cap)]) {
+        // (as many more as are on their way out of it here, left out below)
+        let (rt, rs) = restoring_of(b.address)
+        let wide = if cap < 0 { cap } else { cap + rt.length() + rs.length() }
+        match db.all(sql_archived_ssv(), params=[base_codec::json_str(b.address), base_codec::json_int(wide)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rs) => windows.push(rs)
         }
@@ -289,18 +324,28 @@ pub fn project_archive(
       }
       let row = windows[best][heads[best]]
       heads[best] = heads[best] + 1
+      let s = read[best]
+      let station = s.address
+      let id = sql::col_text(row, 0)
+      let thread_n = sql::col_opt_int64(row, 1)
+      if archive_restoring(restoring_of(station), id, thread_n, sql::col_opt_text(row, 3)) {
+        continue
+      }
       let title = sql::col_opt_text(row, 4).unwrap_or("")
       let last_text = sql::col_opt_text(row, 5).unwrap_or("")
-      if searching && !contains_all_words_ssv(title, words) && !contains_all_words_ssv(last_text, words) {
+      let found = if searching { archive_found(hits_of(station), id, thread_n) } else { None }
+      if searching && !contains_all_words_ssv(title, words) && !contains_all_words_ssv(last_text, words) && found.is_none() {
         continue
       }
       matched_total += 1
       if limit > 0 && items.length() >= limit {
         continue
       }
-      let s = read[best]
-      let station = s.address
-      let id = sql::col_text(row, 0)
+      // (found by a message of it: that message, where the words are, not its last line that has none of them)
+      let last_shown = match found {
+        Some(said) if said.length() > 0 && !contains_all_words_ssv(last_text, words) => excerpt_of(said, words)
+        _ => last_text
+      }
       let at = sql::col_opt_int64(row, 2).unwrap_or(0L)
       let af : Array[(String, base_codec::Json)] = [
         ("station", base_codec::json_str(station)),
@@ -311,7 +356,7 @@ pub fn project_archive(
           None => base_codec::Json::Null
         }),
         ("title", base_codec::json_str(title)),
-        ("last", base_codec::json_str(last_text)),
+        ("last", base_codec::json_str(last_shown)),
         ("at", base_codec::json_int64(at)),
         ("clock", base_codec::json_str(format_clock(at, offset_at(at)))),
         ("how", base_codec::json_str(if sql::col_opt_text(row, 6) == Some("auto") { i18n::tr(lang, "core-views.archive.auto") } else { i18n::tr(lang, "core-views.archive.manual") })),
@@ -377,4 +422,133 @@ pub fn project_archive(
   ]
   push_opt_str(out, "note", note)
   sql::SqlResult::Ok(base_codec::json_obj(out))
+}
+
+/// What its station's search found of a chat (`hits.get(id) ?? hits.get(thread)`): none where it found nothing of it.
+fn archive_found(hits : Option[Map[String, String]], id : String, thread : Option[Int64]) -> Option[String] {
+  let h = match hits { Some(h) => h; None => return None }
+  match h.get("c:" + id) {
+    Some(said) => Some(said)
+    None => match thread {
+      Some(t) => h.get("t:" + t.to_string())
+      None => None
+    }
+  }
+}
+
+/// Whether a row is on its way out of the archive from here (`local.ts` `restoring`): its thread, or its id or session.
+fn archive_restoring(keys : (Array[Int], Array[String]), id : String, thread : Option[Int64], session : Option[String]) -> Bool {
+  let (threads, sessions) = keys
+  match thread {
+    Some(t) => if threads.contains(t.to_int()) { return true }
+    None => ()
+  }
+  if sessions.contains(id) {
+    return true
+  }
+  match session {
+    Some(k) => sessions.contains(k)
+    None => false
+  }
+}
+
+/// How many of a station's archived rows here are on their way out of it from here: read by their keys (the primary
+/// key, `chat_thread`, `chat_session`), each counted once.
+fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], Array[String])) -> Int {
+  let (threads, sessions) = keys
+  let seen : Array[String] = []
+  let take = fn(sql_text : String, key : base_codec::Json) -> Unit {
+    match db.all(sql_text, params=[base_codec::json_str(station), key]) {
+      sql::SqlResult::Ok(rs) => {
+        for r in rs {
+          let id = sql::col_text(r, 0)
+          if !seen.contains(id) { seen.push(id) }
+        }
+      }
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  for t in threads {
+    take("SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND thread = ? AND archived = 1 AND archived_mark = 1", base_codec::json_int(t))
+  }
+  for k in sessions {
+    take("SELECT id FROM chat WHERE station = ? AND archived = 1 AND id = ? AND archived_mark = 1", base_codec::json_str(k))
+    take("SELECT id FROM chat WHERE station = ? AND session = ? AND archived = 1 AND archived_mark = 1", base_codec::json_str(k))
+  }
+  seen.length()
+}
+
+/// The archived rows of a station its search found that its window does not have (`stationArchivedByIds`,
+/// `stationArchivedByThreads`), put in the window in its order: newest first by when archived, then place and id.
+fn archive_found_rows(db : sql::Sql, station : String, window : Array[Array[base_codec::Json]], hits : Map[String, String]) -> sql::SqlResult[Array[Array[base_codec::Json]]] {
+  if hits.length() == 0 {
+    return sql::SqlResult::Ok(window)
+  }
+  let ids : Array[String] = []
+  let threads : Array[Int64] = []
+  for r in window {
+    ids.push(sql::col_text(r, 0))
+    match sql::col_opt_int64(r, 1) { Some(t) => threads.push(t); None => () }
+  }
+  let miss_ids : Array[base_codec::Json] = []
+  let miss_threads : Array[base_codec::Json] = []
+  for k in hits.keys() {
+    if k.starts_with("c:") {
+      let id = k.slice(2, k.length())
+      if !ids.contains(id) { miss_ids.push(base_codec::json_str(id)) }
+    } else if k.starts_with("t:") {
+      match base_codec::parse_int64_str(k.slice(2, k.length())) {
+        Some(t) => if !threads.contains(t) { miss_threads.push(base_codec::json_int64(t)) }
+        None => ()
+      }
+    }
+  }
+  let out = window.copy()
+  let cols = "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
+  "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
+  "CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END, " +
+  "json_type(c.json, '$.archived.alone') IS 'true', c.ord FROM json_each(?2) AS k CROSS JOIN chat AS c "
+  let reads : Array[(String, Array[base_codec::Json])] = [
+    (cols + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1", miss_ids),
+    (cols + "INDEXED BY chat_thread WHERE c.station = ?1 AND c.thread = k.value AND c.archived = 1 AND c.archived_mark = 1", miss_threads),
+  ]
+  for read in reads {
+    if read.1.length() == 0 {
+      continue
+    }
+    match db.all(read.0, params=[base_codec::json_str(station), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(read.1)))]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        for r in rs {
+          let id = sql::col_text(r, 0)
+          if ids.contains(id) {
+            continue
+          }
+          ids.push(id)
+          out.push(r)
+          let mut at = out.length() - 1
+          while at > 0 && archive_row_before(out[at], out[at - 1]) {
+            let prev = out[at - 1]
+            out[at - 1] = out[at]
+            out[at] = prev
+            at -= 1
+          }
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// `archived`'s order: newer first by when archived (none as 0), then place and id.
+fn archive_row_before(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
+  let (aa, ba) = (sql::col_opt_int64(a, 2).unwrap_or(0L), sql::col_opt_int64(b, 2).unwrap_or(0L))
+  if aa != ba {
+    return aa > ba
+  }
+  let (ao, bo) = (sql::col_double(a, 8), sql::col_double(b, 8))
+  if ao != bo {
+    return ao < bo
+  }
+  sql::col_text(a, 0) < sql::col_text(b, 0)
 }
