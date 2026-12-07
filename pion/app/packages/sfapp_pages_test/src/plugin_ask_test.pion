@@ -260,3 +260,28 @@ test "plugin ask: while the station's plugins are read, or could not be, nothing
   pa_ck(t.query(.Button, label="允许") is Option::None, "no 允许")
   pa_ck(t.query(.Button, label="拒绝") is Some(_), "it may be rejected")
 }
+
+///|
+test "plugin ask: installed with its ask left open, read again and seen whole again before the approval that closes it" {
+  settings::reset()
+  let t = sfapptest::chat_tester("chat-plugin-open")
+  t.tap_text("查看全部 7 项权限")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="允许")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  pa_ck(sffixture::fix_plugin_asked.length() == 1, "approved once")
+  pa_ck(pa_shows(t, "先查看全部 7 项权限，再决定是否允许"), "read again: all of it to be seen again")
+  pa_ck(t.get(.Button, label="允许").disabled, "nothing approved on what was read before")
+  t.tap_text("查看全部 7 项权限")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="允许")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  pa_ck(sffixture::fix_plugin_asked.length() == 2, "the approval again closes it")
+  pa_ck(pa_shows(t, "已允许安装插件「Issue 同步」"), "a line in its place")
+}

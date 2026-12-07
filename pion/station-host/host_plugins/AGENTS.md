@@ -96,5 +96,5 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - `GET /plugins/module` serves a pending ask's module to its workspace's members, and an installed one by its hash
   only while a plugin naming it is `Reckoning::usable` (judged before any module is read), each piece cut from bytes
   hashed whole for that answer.
-- `plugin_install` is on (`STILLFAIL_PLUGIN_INSTALL_TOOL=0` or `false` turns it off): an agent is offered it only
-  because the apps draw its card, so a change that stops one of them answering it turns the tool off first.
+- `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` turns it on) while the apps draw its card only behind
+  the experimental `plugins` feature: an agent offered it where nobody turned that on would wait on a card nobody sees.

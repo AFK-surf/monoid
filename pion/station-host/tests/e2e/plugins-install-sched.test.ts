@@ -10,8 +10,8 @@
 // module sent again) and it reaches B; an ask is answered once (410 after), a member decides nothing (403), a reject
 // closes its card and removes what it staged, and B serves the installed module by its hash. Each decision closes the
 // card by the owner's email, comes as the card's edit (`plugin.outcome`) and is told the asking agent; a withdrawal
-// tells no one. The tool is on by default (A is started with no switch); STILLFAIL_PLUGIN_INSTALL_TOOL=0 turns it off
-// (B: there it is neither listed nor called). Last, the whole loop as an app answers a card: an agent on A asks for
+// tells no one. The tool is off unless the station is started with STILLFAIL_PLUGIN_INSTALL_TOOL=1 (A is, B is not:
+// there it is neither listed nor called). Last, the whole loop as an app answers a card: an agent on A asks for
 // the real `kv_counter` build, a device reads the ask, its manifest and its module a piece at a time and checks both
 // hashes, installs it by the ask (`{registry, ask, expectedEpoch}`, the grants the manifest asks for), the card is
 // closed with its outcome queued, the agent is told, and its tools answer through `/mcp` on A and, once synced, on B.
@@ -79,7 +79,7 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     writeFileSync(join(s.data, "mesh", "cloud.json"), hub.cloud(s.id));
   }
   const env = (n: string) => ({ PATH: binOf(`${n}-reply`), FAKE_OUT: fresh("out"), FAKE_STATION: n, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const [sa, sb] = [await launch(a.data, a.app, env("a")), await launch(b.data, b.app, { ...env("b"), STILLFAIL_PLUGIN_INSTALL_TOOL: "0" })];
+  const [sa, sb] = [await launch(a.data, a.app, { ...env("a"), STILLFAIL_PLUGIN_INSTALL_TOOL: "1" }), await launch(b.data, b.app, env("b"))];
   const detail = () => `hub asks=${JSON.stringify(hub.viaHub)}\nA ${sa.err()}\nB ${sb.err()}`;
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const device = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
@@ -177,7 +177,7 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
       };
       return { rows, mcp, session: made.json.key as string };
     };
-    // B was started with the switch off: the tool is not told to its chats and is no tool they can call
+    // B was started without the switch: the tool is not told to its chats and is no tool they can call
     const onB2 = await agentOf(b, ownerB);
     assert.ok(!(await onB2.mcp("tools/list", {})).result.tools.some((t: any) => t.name === "plugin_install"));
     const off = await onB2.mcp("tools/call", { name: "plugin_install", arguments: { manifest, wasmBase64: wasm.toString("base64"), reason: "off" } });

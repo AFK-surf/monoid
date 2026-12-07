@@ -10,7 +10,7 @@ import "settings"
 // -reading (its read never answered), -reapprove (one installed, approved again with the grants it has),
 // -few (three grants: nothing to look at first), -locked (safe mode, on a device that does not sign for an owner),
 // -member (the viewer manages nothing), -checking (the station's plugins not read yet), -unchecked (they could not be
-// read), -tampered (the core refused what the station sent), -mismatch (the core's answer names another version than
+// read), -open (its first approval leaves its ask open), -tampered (the core refused what the station sent), -mismatch (the core's answer names another version than
 // the card), and -approved, -rejected, -expired, -withdrawn (ended before it is seen).
 
 ///|
@@ -155,6 +155,13 @@ pub fn fix_plugin_call(f : Fixture, name : String, params : codec::Json, done : 
         ("grantedCaps", if reapprove { settings::str("[{\"key\":\"tool\",\"params\":[\"count_up\"]},{\"key\":\"kv\",\"params\":[\"workspace\",\"64\"]}]") } else { codec::Json::Null }),
         ("tier", if reapprove { settings::str("Tier2Networked") } else { codec::Json::Null }),
       ])))
+      true
+    }
+    // (chat-plugin-open: its first approval installs it and leaves its ask open, as a station whose card did not
+    // close answers; the next closes it)
+    "plugin.approveInstall" if f.mode == "chat-plugin-open" && fix_plugin_asked.length() == 0 => {
+      fix_plugin_asked.push((name, params))
+      done(Ok(settings::obj([("ask", settings::str("pa_7f3a91c2d4e5b6a7980c1d2e3f4a5b6c")), ("epoch", codec::Json::Number(5.0, Option::None)), ("askClosed", codec::Json::False)])))
       true
     }
     "plugin.approveInstall" | "plugin.rejectInstall" => {

@@ -158,9 +158,12 @@ fn plugin_decide(core : Core, card : () -> PluginCard, yes : Bool) -> Unit {
         }
         (core.say)(fill("android-misc.act.failed", [("what", tr(if yes { "android-settings.vault.act.allowWhat" } else { "android-settings.vault.act.denyWhat" })), ("error", why)]))
       }
-      // (installed, its ask not closed there: the same approval again only closes it)
+      // (installed, its ask not closed there: read again, at the epoch it made, and seen whole again, the same
+      // approval only closes it)
       Ok(v) if yes && field(Some(v), "askClosed") == Some(codec::Json::False) => {
         vault_pending.remove(k, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+        plugin_reads.remove(c.request, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+        plugin_seen.remove(c.request, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
         (core.say)(tr("web-pages.plugins.ask.notClosed"))
       }
       Ok(_) => ()

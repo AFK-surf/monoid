@@ -87,8 +87,8 @@ test "plugin asks: every member reads the pending asks and their bytes, owners a
 test "plugin asks: plugin_install is listed beside the plugins' tools and asks with a real module read from the station's disk" {
   let decl = plugin_install_decl()
   hk_ck(decl.name == "plugin_install" && !host_plugins::is_tool_name(decl.name) && find_tool_decl(decl.name).is_none(), "the station's own, no plugin's and no other tool's name")
-  // on unless the station was started with the switch turned off: then neither told to a chat nor a tool it can call
-  hk_ck(plugin_install_on(None) && plugin_install_on(Some("")) && plugin_install_on(Some("1")) && plugin_install_on(Some("true")) && !plugin_install_on(Some("0")) && !plugin_install_on(Some("false")), "off by STILLFAIL_PLUGIN_INSTALL_TOOL=0 or false alone")
+  // off unless the station was started with the switch: neither told to a chat nor a tool it can call
+  hk_ck(!plugin_install_on(None) && !plugin_install_on(Some("")) && !plugin_install_on(Some("0")) && !plugin_install_on(Some("true")) && plugin_install_on(Some("1")), "on by STILLFAIL_PLUGIN_INSTALL_TOOL=1 alone")
   hk_ck(!plugin_tool_name(false, "plugin_install") && plugin_tool_name(true, "plugin_install") && plugin_tool_name(false, "p_01234567_tool"), "off: an unknown tool; a plugin's tools as ever")
   hk_ck(!plugin_install_offered(false, false, true) && !plugin_install_offered(true, false, false) && !plugin_install_offered(true, true, true) && plugin_install_offered(true, false, true), "told only while on, on a full station of the workspace, its name free")
   hk_ck(base_codec::json_stringify(decl.input_schema).contains("\"required\":[\"reason\"]"), "reason is required")
