@@ -471,7 +471,7 @@ engine() {
     *) echo "engine: no target $target"; return 1 ;;
   esac
   local lib=$OUT/$target/libmbui_core.a
-  if [ -f $lib ] && [ $lib -nt apple_core.mm ] && [ $lib -nt engine/ready_queue.h ] && [ $lib -nt apple_collate.h ] && [ $lib -nt "$NATIVE/electron_sealed.h" ] && [ $lib -nt core_api.h ] && [ $lib -nt listen_api.h ] && [ $lib -nt "$D/core.sh" ]; then
+  if [ -f $lib ] && [ $lib -nt apple_core.mm ] && [ $lib -nt engine/ready_queue.h ] && [ $lib -nt engine/fatal.h ] && [ $lib -nt apple_collate.h ] && [ $lib -nt "$NATIVE/electron_sealed.h" ] && [ $lib -nt core_api.h ] && [ $lib -nt listen_api.h ] && [ $lib -nt "$D/core.sh" ]; then
     return 0
   fi
   mkdir -p $OUT/$target
