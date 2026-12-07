@@ -113,8 +113,13 @@ fn pat_params(extra : String) -> String {
   pgt_params(",\"ask\":\"" + PAT_ASK + "\"" + extra)
 }
 
+/// What `plugin.inspectAsk` showed of package `p` asked as `kind`: the pin an approval names.
+fn pat_pin(p : PatPackage, kind : String) -> String {
+  ",\"kind\":\"" + kind + "\",\"manifestSha256\":\"" + crypto::sha256_hex(p.manifest.to_bytes()) + "\",\"wasmSha256\":\"" + crypto::sha256_hex(p.wasm) + "\""
+}
+
 fn pat_approve(epoch : Int) -> String {
-  pat_params(",\"grantedCaps\":" + base_codec::json_stringify(base_codec::json_str(PAT_GRANTS)) + ",\"tier\":\"Tier1PureWorkspace\",\"expectedEpoch\":" + epoch.to_string())
+  pat_params(pat_pin(pat_default(), "install") + ",\"grantedCaps\":" + base_codec::json_stringify(base_codec::json_str(PAT_GRANTS)) + ",\"tier\":\"Tier1PureWorkspace\",\"expectedEpoch\":" + epoch.to_string())
 }
 
 /// The registry a `POST /plugins/install` line sent for the ask, and its `expectedEpoch`.
@@ -225,12 +230,12 @@ test "plugin asks: one approved again keeps its grants, its approval and install
   let v = rg_at(rg_frame(core, 1), "ok")
   rg_must(rg_str(v, "grantedCaps") == PAT_GRANTS && rg_str(v, "tier") == "Tier1PureWorkspace" && rg_str(v, "kind") == "reapprove", "its grants: " + rg_s(v))
   // (other grants than it has are refused)
-  rg_must(lw_call(core, 2, "plugin.approveInstall", pat_params(",\"grantedCaps\":\"[]\",\"expectedEpoch\":3")).is_none(), "later")
+  rg_must(lw_call(core, 2, "plugin.approveInstall", pat_params(pat_pin(p, "reapprove") + ",\"grantedCaps\":\"[]\",\"expectedEpoch\":3")).is_none(), "later")
   let _ = rt.run_ready()
   pat_serve(st, p, "reapprove", 3L, 5000, p.manifest, pat_clean())
   let _ = rg_answer(st, "GET /plugins ", 200, pgt_answer(pgt_owned(r)))
   rg_must(rg_err(rg_frame(core, 2)).0 == "plugin_grants", "other grants")
-  rg_must(lw_call(core, 3, "plugin.approveInstall", pat_params(",\"grantedCaps\":" + base_codec::json_stringify(base_codec::json_str(PAT_GRANTS)) + ",\"expectedEpoch\":3")).is_none(), "later")
+  rg_must(lw_call(core, 3, "plugin.approveInstall", pat_params(pat_pin(p, "reapprove") + ",\"grantedCaps\":" + base_codec::json_stringify(base_codec::json_str(PAT_GRANTS)) + ",\"expectedEpoch\":3")).is_none(), "later")
   let _ = rt.run_ready()
   pat_serve(st, p, "reapprove", 3L, 5000, p.manifest, pat_clean())
   let _ = rg_answer(st, "GET /plugins ", 200, pgt_answer(pgt_owned(r)))
@@ -404,4 +409,108 @@ test "plugin asks: a rejection is the workspace's owners' and admins', one answe
   }
   rg_must(pgt_none_sent(st2, "POST") && pgt_none_sent(st2, "GET"), "nothing sent")
   member.stop()
+}
+
+test "plugin asks: an approval is of what inspectAsk showed: another package under the same ask is read no further" {
+  let p = pat_default()
+  let evil = pat_package(reg::MAX_CHUNK + 10)
+  for swap in ["package", "kind"] {
+    let rt = effect::Runtime::new()
+    let st = LwStation::new(rt)
+    let k = lw_keys()
+    let core = lw_core(rt, "pat-swap-" + swap, k, Some(k.a1_sign), st)
+    let asked = pat_asking(core)
+    rg_must(lw_call(core, 1, "plugin.approveInstall", pat_approve(2)).is_none(), "later")
+    let _ = rt.run_ready()
+    // (all of it in agreement, none of it what the person saw)
+    let listed = if swap == "package" { pat_asks(evil, "install", 2L, evil.wasm.length()) } else { pat_asks(p, "reapprove", 2L, p.wasm.length()) }
+    let _ = rg_answer(st, "GET /plugins/asks ", 200, listed)
+    rg_must(rg_err(rg_frame(core, 1)).0 == "plugin_ask_hash", swap + ": " + rg_s(rg_frame(core, 1)))
+    rg_must(rg_held(st, "GET") == 0 && pgt_none_sent(st, "GET /plugins/asks/") && pgt_none_sent(st, "GET /plugins/module") && pgt_none_sent(st, "POST"), swap + ": nothing more read or sent")
+    rg_must(asked.length() == 0, swap + ": nobody asked")
+    core.stop()
+  }
+}
+
+test "plugin asks: what moves while the person is asked signs nothing and sends nothing" {
+  let p = pat_default()
+  let k = lw_keys()
+  for what in ["authGen", "registry", "signer", "refused"] {
+    let rt = effect::Runtime::new()
+    let st = LwStation::new(rt)
+    let core = lw_core(rt, "pat-moved-" + what, k, Some(k.a1_sign), st)
+    let held : Array[(Result[Unit, String]) -> Unit] = []
+    core.set_lock_ask_person(fn(_reason : String, done : (Result[Unit, String]) -> Unit) -> Unit { held.push(done) })
+    rg_must(lw_call(core, 1, "plugin.approveInstall", pat_approve(2)).is_none(), "later")
+    let _ = rt.run_ready()
+    pat_serve(st, p, "install", 2L, p.wasm.length(), p.manifest, pat_clean())
+    let _ = rg_answer(st, "GET /plugins ", 200, pgt_answer(pgt_owned(pgt_reg(2L))))
+    rg_must(held.length() == 1, what + ": asked")
+    let want = match what {
+      "authGen" => {
+        let _ = core.auth.bump_workspace(LW_WS)
+        "auth_stale"
+      }
+      "signer" => {
+        let _ = core.set_device_identity(lw_pub_hex(lw_seed(59)), Some(ed25519_key_id(k.b_sign)))
+        "plugin_not_signer"
+      }
+      "registry" => "plugin_stale"
+      _ => "user_cancelled"
+    }
+    (held[0])(if what == "refused" { Err("user_cancelled") } else { Ok(()) })
+    let _ = rt.run_ready()
+    if what == "registry" {
+      let _ = rg_answer(st, "GET /plugins ", 200, pgt_answer(pgt_owned(pgt_reg(3L))))
+    }
+    rg_must(rg_err(rg_frame(core, 1)).0 == want, what + ": " + rg_s(rg_frame(core, 1)))
+    rg_must(pgt_none_sent(st, "POST"), what + ": nothing signed or sent")
+    core.stop()
+  }
+}
+
+test "plugin asks: in safe mode the grants of one approved again are shown only of an owner's registry and its own module" {
+  let p = pat_package(5000)
+  let old = reg::InstalledPlugin::{
+    ..pgt_entry(9, true),
+    id: PAT_PLUGIN,
+    version: "1.2.0",
+    manifest_json: p.manifest,
+    manifest_sha256: crypto::sha256_hex(p.manifest.to_bytes()),
+    wasm_sha256: crypto::sha256_hex(p.wasm),
+    wasm_size: 5000L,
+    granted_caps: PAT_GRANTS,
+  }
+  let cases : Array[(String, reg::PluginRegistry, String)] = [
+    ("unsigned", reg::PluginRegistry::{ ..pgt_reg(3L), entries: [old] }, "plugin_head_untrusted"),
+    ("version", pgt_owned(reg::PluginRegistry::{ ..pgt_reg(3L), entries: [reg::InstalledPlugin::{ ..old, version: "1.3.0" }] }), "plugin_stale"),
+    ("size", pgt_owned(reg::PluginRegistry::{ ..pgt_reg(3L), entries: [reg::InstalledPlugin::{ ..old, wasm_size: 5001L }] }), "plugin_stale"),
+  ]
+  for c in cases {
+    let rt = effect::Runtime::new()
+    let st = LwStation::new(rt)
+    let k = lw_keys()
+    let core = lw_core(rt, "pat-again-" + c.0, k, Some(k.a1_sign), st)
+    rg_must(lw_call(core, 1, "plugin.inspectAsk", pat_params("")).is_none(), "later")
+    let _ = rt.run_ready()
+    pat_serve(st, p, "reapprove", 3L, 5000, p.manifest, pat_clean())
+    let _ = rg_answer(st, "GET /plugins ", 200, pgt_answer(c.1))
+    rg_must(rg_err(rg_frame(core, 1)).0 == c.2, c.0 + ": " + rg_s(rg_frame(core, 1)))
+    core.stop()
+  }
+}
+
+test "plugin asks: a piece longer than a piece is refused" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = pgt_open_core(rt, "pat-pad", "admin", st)
+  let p = pat_default()
+  rg_must(lw_call(core, 1, "plugin.inspectAsk", pat_params("")).is_none(), "later")
+  let _ = rt.run_ready()
+  let _ = rg_answer(st, "GET /plugins/asks ", 200, pat_asks(p, "install", 1L, p.wasm.length()))
+  let _ = pat_bytes(st, "GET /plugins/asks/" + PAT_ASK + "/manifest", 200, [], p.manifest.to_bytes())
+  let piece = Bytes::new(reg::MAX_CHUNK + 1)
+  let _ = pat_bytes(st, "GET /plugins/module?ask=" + PAT_ASK + "&offset=0", 200, [("stillfail-total", p.wasm.length().to_string())], piece)
+  rg_must(rg_err(rg_frame(core, 1)).0 == "plugin_tampered", "too long: " + rg_s(rg_frame(core, 1)))
+  core.stop()
 }

@@ -57,6 +57,20 @@ pub fn plugin_is_ask_id(id : String) -> Bool {
   true
 }
 
+/// 64 lowercase hex digits (`HEX64`), each code unit ASCII.
+pub fn plugin_hex64(s : String) -> Bool {
+  if s.length() != 64 {
+    return false
+  }
+  for i in 0..<64 {
+    let c = s.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
 fn pa_nat(v : Option[base_codec::Json], most : Int64) -> Option[Int64] {
   match v {
     Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n <= most.to_double() && n.floor() == n && n <= 9007199254740991.0 { Some(n.to_int64()) } else { None }
@@ -100,7 +114,7 @@ pub fn plugin_ask_row_of(answer : base_codec::Json, ws : String, id : String) ->
     }
     let m_sha = pa_str(o, "manifestSha256").unwrap_or("")
     let w_sha = pa_str(o, "wasmSha256").unwrap_or("")
-    if !proto::is_sha256_hex(m_sha) || !proto::is_sha256_hex(w_sha) {
+    if !plugin_hex64(m_sha) || !plugin_hex64(w_sha) {
       return AskBad
     }
     return match (pa_nat(base_codec::json_get(o, "wasmSize"), reg::MAX_WASM_BYTES.to_int64()), pa_nat(base_codec::json_get(o, "expectedEpoch"), reg::MAX_EPOCH), pa_nat(base_codec::json_get(o, "expiresAt"), reg::MAX_EPOCH)) {
@@ -305,7 +319,9 @@ fn ClientCore::plugin_ask_err(self : ClientCore, code : String) -> protocol::Cor
 /// A station's refusal of what an ask asks of it (`askRefusedAs`): gone (410), its bytes changed there, a stale epoch
 /// (any other 409).
 fn ClientCore::plugin_ask_refused(self : ClientCore, e : (protocol::CoreError, Int)) -> protocol::CoreError {
-  if e.0.code == "plugin_ask_gone" || e.1 == 410 {
+  if e.0.code == "too_large" {
+    self.plugin_ask_err("plugin_tampered")
+  } else if e.0.code == "plugin_ask_gone" || e.1 == 410 {
     self.plugin_ask_err("plugin_ask_gone")
   } else if e.0.code == "plugin_ask_hash" {
     self.plugin_ask_err("plugin_ask_hash")
@@ -314,13 +330,19 @@ fn ClientCore::plugin_ask_refused(self : ClientCore, e : (protocol::CoreError, I
   }
 }
 
-/// A station's bytes asked (`env.bytes`): a 200's `stillfail-total` and body, else its refusal with its status.
-fn ClientCore::plugin_bytes_k(self : ClientCore, st : String, f : PluginFence, path : String, label : String, k : (Result[(Option[Int64], Bytes), (protocol::CoreError, Int)]) -> Unit) -> Unit {
+/// A station's bytes asked (`env.bytes`), `most` of them at most (more: `too_large`): a 200's `stillfail-total` and
+/// body; another 2xx `bad_response`; else its refusal with its status.
+fn ClientCore::plugin_bytes_k(self : ClientCore, st : String, f : PluginFence, path : String, most : Int, label : String, k : (Result[(Option[Int64], Bytes), (protocol::CoreError, Int)]) -> Unit) -> Unit {
   let got : Array[Option[HttpReply]] = [None]
   self.rig_call_k(st, "GET", path, base_codec::json_null(), label, fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
     match (r, got[0]) {
       (Err(e), _) => k(Err(e))
-      (Ok(_), Some(reply)) => k(Ok((header_int(reply, "stillfail-total"), reply.body)))
+      (Ok(_), Some(reply)) =>
+      if reply.body.length() > most {
+        k(Err((protocol::CoreError::{ code: "too_large", message: i18n::tr(self.lang, "station.core.invalidReply") }, 0)))
+      } else {
+        k(Ok((header_int(reply, "stillfail-total"), reply.body)))
+      }
       (Ok(_), None) => k(Err((protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }, 0)))
     }
   }, may=fn() -> Option[protocol::CoreError] { self.plugin_fence_err(f) }, raw=Some(fn(reply : HttpReply) -> Unit { got[0] = Some(reply) }))
@@ -351,7 +373,7 @@ fn ClientCore::plugin_module_next_k(self : ClientCore, st : String, f : PluginFe
     return k(if crypto::sha256_hex(m.out) == m.sha { Ok(m.out) } else { Err(self.plugin_ask_err("plugin_tampered")) })
   }
   let path = "/plugins/module?" + m.key + "&offset=" + m.offset.to_string()
-  self.plugin_bytes_k(st, f, path, "plugins-module", fn(r : Result[(Option[Int64], Bytes), (protocol::CoreError, Int)]) -> Unit {
+  self.plugin_bytes_k(st, f, path, reg::MAX_CHUNK, "plugins-module", fn(r : Result[(Option[Int64], Bytes), (protocol::CoreError, Int)]) -> Unit {
     match r {
       Err(e) => k(Err(self.plugin_ask_refused(e)))
       Ok((total, body)) => {
@@ -381,7 +403,11 @@ fn ClientCore::plugin_ask_read_k(self : ClientCore, a : PluginAsk, f : PluginFen
         AskRow(row) => row
       }
     }
-    self.plugin_bytes_k(st, f, "/plugins/asks/" + a.ask + "/manifest", "plugins-ask-manifest", fn(m : Result[(Option[Int64], Bytes), (protocol::CoreError, Int)]) -> Unit {
+    // (an approval pins what `plugin.inspectAsk` showed: another package under the same ask is read no further)
+    if a.kind == "approveInstall" && (row.kind != a.shown_kind || row.manifest_sha256 != a.shown_manifest || row.wasm_sha256 != a.shown_wasm) {
+      return k(Err(self.plugin_ask_err("plugin_ask_hash")))
+    }
+    self.plugin_bytes_k(st, f, "/plugins/asks/" + a.ask + "/manifest", PLUGIN_MAX_MANIFEST_BYTES, "plugins-ask-manifest", fn(m : Result[(Option[Int64], Bytes), (protocol::CoreError, Int)]) -> Unit {
       let manifest = match m {
         Err(e) => return k(Err(self.plugin_ask_refused(e)))
         Ok((_, body)) =>
@@ -468,8 +494,12 @@ fn ClientCore::call_plugin_ask(self : ClientCore, id : Int64, a : PluginAsk, f :
         Ok(x) => x
         Err(e) => return self.plugin_fail(id, a, e)
       }
+      // (in safe mode only grants an owner signed are shown: never those of a registry a station made up)
+      if viewer.locked && reg::verify_registry(read.registry, reg::SafeModePolicy::Locked(self.plugins_owner_keys(a.ws))) is Err(_) {
+        return self.plugin_fail(id, a, self.plugin_untrusted())
+      }
       match reg::find_entry(read.registry, row.plugin_id) {
-        Some(e) if e.manifest_sha256 == row.manifest_sha256 && e.wasm_sha256 == row.wasm_sha256 => told(Some((e.granted_caps, proto::tier_name(e.tier))))
+        Some(e) if e.manifest_sha256 == row.manifest_sha256 && e.wasm_sha256 == row.wasm_sha256 && e.version == row.version && e.wasm_size == row.wasm_size.to_int64() => told(Some((e.granted_caps, proto::tier_name(e.tier))))
         _ => self.plugin_fail(id, a, self.plugin_stale())
       }
     })
@@ -513,7 +543,11 @@ fn ClientCore::plugin_approve_k(self : ClientCore, id : Int64, a : PluginAsk, f 
       Some((_, k)) => k
       None => ""
     }
-    let reason = i18n::tr(self.lang, "core-misc.plugin.reason.install", [("name", row.plugin_id), ("version", row.version)])
+    let reason = if row.kind == "reapprove" {
+      i18n::tr(self.lang, "core-misc.plugin.reason.reapprove", [("name", row.plugin_id), ("version", row.version)])
+    } else {
+      i18n::tr(self.lang, "core-misc.plugin.reason.install", [("name", row.plugin_id), ("version", row.version)])
+    }
     self.ask_person_k(reason, fn(said : Result[Unit, protocol::CoreError]) -> Unit {
       match said {
         Ok(_) => self.plugin_ask_sign_k(id, a, f, row, first, made, expected, installer, key)

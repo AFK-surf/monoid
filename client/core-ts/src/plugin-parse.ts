@@ -11,9 +11,13 @@ export type PluginCall =
   | { kind: "resignHead"; workspace: string; station: string; expectedEpoch: number }
   | { kind: "clearQuarantine"; workspace: string; station: string; id: string }
   /// An agent's pending ask (its id, `pa_…`): read and checked here (`inspectAsk`), approved with the grants the person
-  /// saw (and an install's tier; `expectedEpoch` the registry's epoch it was read at, else the ask's) or rejected.
+  /// saw (and an install's tier; `expectedEpoch` the registry's epoch it was read at, else the ask's) and the kind and
+  /// hashes `inspectAsk` showed them, which the ask read again must still name, or rejected.
   | { kind: "inspectAsk"; workspace: string; station: string; ask: string }
-  | { kind: "approveInstall"; workspace: string; station: string; ask: string; grantedCaps: string; tier: string | null; expectedEpoch: number | null }
+  | {
+    kind: "approveInstall"; workspace: string; station: string; ask: string; grantedCaps: string; tier: string | null; expectedEpoch: number | null;
+    shown: { kind: "install" | "reapprove"; manifestSha256: string; wasmSha256: string };
+  }
   | { kind: "rejectInstall"; workspace: string; station: string; ask: string };
 
 export const PLUGIN_CALLS = ["setEnabled", "uninstall", "resignHead", "clearQuarantine", "inspectAsk", "approveInstall", "rejectInstall"];
@@ -60,10 +64,18 @@ export function parsePlugin(name: string, params: unknown): PluginCall | null {
       return { kind: "rejectInstall", workspace, station, ask: askId() };
     case "approveInstall": {
       const ask = askId();
+      const sha = (field: string) => {
+        const v = text(field);
+        if (!/^[0-9a-f]{64}$/.test(v)) throw missing(field);
+        return v;
+      };
+      const shownKind = text("kind");
+      if (shownKind !== "install" && shownKind !== "reapprove") throw missing("kind");
+      const shown = { kind: shownKind, manifestSha256: sha("manifestSha256"), wasmSha256: sha("wasmSha256") } as const;
       const grantedCaps = text("grantedCaps");
       const tier = get(params, "tier");
       if (tier !== undefined && tier !== null && typeof tier !== "string") throw missing("tier");
-      return { kind: "approveInstall", workspace, station, ask, grantedCaps, tier: typeof tier === "string" ? tier : null, expectedEpoch: get(params, "expectedEpoch") === undefined || get(params, "expectedEpoch") === null ? null : epoch() };
+      return { kind: "approveInstall", workspace, station, ask, grantedCaps, tier: typeof tier === "string" ? tier : null, expectedEpoch: get(params, "expectedEpoch") === undefined || get(params, "expectedEpoch") === null ? null : epoch(), shown };
     }
     default:
       return { kind: "clearQuarantine", workspace, station, id: text("id") };

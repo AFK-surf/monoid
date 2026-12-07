@@ -44,7 +44,7 @@ import { get, hex, isObject, parseJson, sha256 } from "../util.ts";
 type AskCall = Extract<PluginCall, { kind: "inspectAsk" | "approveInstall" | "rejectInstall" }>;
 import { askPerson, held, ownerKeysHere, ownerSignerHere, signsAs } from "./lock.ts";
 import { type PluginCall, missing } from "../plugin-parse.ts";
-import { type AskRow, MAX_CHUNK, MAX_MODULE_BYTES, approvedRegistry, askRowOf, entryPayload, manifestIsAsked, pieceOk, signedOk, withApproval } from "../plugin-asks.ts";
+import { type AskRow, MAX_CHUNK, MAX_MANIFEST_BYTES, MAX_MODULE_BYTES, approvedRegistry, askRowOf, entryPayload, manifestIsAsked, pieceOk, signedOk, withApproval } from "../plugin-asks.ts";
 import { headerOf, httpError } from "../station/requests.ts";
 
 /// What a station said last (`read` null: an answer that was no registry, or a refusal of the read), in the `authGen`
@@ -178,9 +178,10 @@ export type PluginsEnv = {
   owners(ws: string): OwnerKey[];
   /// A request to the station, sent only while `guard` says what it was asked under stands.
   call(at: StationAddr, method: string, path: string, body: unknown, guard: () => boolean): Effect.Effect<unknown, CoreError>;
-  /// A station's bytes asked (`GET`, sent only while `guard` stands): a 200's body and its `stillfail-total`; any other
+  /// A station's bytes asked (`GET`, sent only while `guard` stands), `most` of them at most (more: `too_large`, the
+  /// read stopped there): a 200's body and its `stillfail-total` (`totalOf`); another 2xx `bad_response`; any other
   /// answer its refusal (`httpError`).
-  bytes(at: StationAddr, path: string, guard: () => boolean): Effect.Effect<{ total: number | null; body: Uint8Array }, CoreError>;
+  bytes(at: StationAddr, path: string, guard: () => boolean, most: number): Effect.Effect<{ total: number | null; body: Uint8Array }, CoreError>;
   /// The person asked (`askPerson`).
   ask(reason: string): Effect.Effect<void, CoreError>;
   /// The lock's signing key of this device: its id and how it signs bytes.
@@ -286,7 +287,13 @@ const tampered = () => new CoreError("plugin_tampered", t("core-misc.plugin.tamp
 const notGrants = () => new CoreError("plugin_grants", t("core-misc.plugin.grants"), 400);
 /// A station's refusal of what an ask asks of it: gone (410), its bytes changed there, a stale epoch (any other 409).
 const askRefusedAs = (e: CoreError): CoreError =>
-  e.code === "plugin_ask_gone" || e.status === 410 ? askGone() : e.code === "plugin_ask_hash" ? askChanged() : refusedAs(e);
+  e.code === "too_large" ? tampered() : e.code === "plugin_ask_gone" || e.status === 410 ? askGone() : e.code === "plugin_ask_hash" ? askChanged() : refusedAs(e);
+
+/// What a station's `stillfail-total` says (`header_int`): 1 to 16 decimal digits, spaces around, else nothing.
+export function totalOf(h: string | undefined): number | null {
+  const v = h?.trim();
+  return v !== undefined && /^[0-9]{1,16}$/.test(v) ? Number(v) : null;
+}
 
 /// A module read a piece at a time (`GET /plugins/module?<key>&offset=`, `key` `ask=<id>` or `sha256=<hex>`) and taken
 /// only as `size` bytes hashing to `sha`: each piece exactly as long as it is there, its station saying the size
@@ -296,7 +303,7 @@ export function moduleOf(env: PluginsEnv, at: StationAddr, key: string, size: nu
     if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_MODULE_BYTES) return yield* Effect.fail(tampered());
     const out = new Uint8Array(size);
     for (let offset = 0; offset < size; offset += MAX_CHUNK) {
-      const piece = yield* Effect.mapError(env.bytes(at, `/plugins/module?${key}&offset=${offset}`, guard), askRefusedAs);
+      const piece = yield* Effect.mapError(env.bytes(at, `/plugins/module?${key}&offset=${offset}`, guard, MAX_CHUNK), askRefusedAs);
       if (!pieceOk(size, offset, piece.total, piece.body.length)) return yield* Effect.fail(tampered());
       out.set(piece.body, offset);
     }
@@ -306,14 +313,17 @@ export function moduleOf(env: PluginsEnv, at: StationAddr, key: string, size: nu
 }
 
 /// Pending ask `id` read whole and checked here: its row, its manifest's text and its module, each byte hashed against
-/// the row and the manifest naming the plugin, version and module the row does.
-function askRead(env: PluginsEnv, at: StationAddr, id: string, guard: () => boolean): Effect.Effect<{ row: AskRow; manifest: string }, CoreError> {
+/// the row and the manifest naming the plugin, version and module the row does. `shown`: what `inspectAsk` showed the
+/// person, which the row must still name before anything more is read (`plugin_ask_hash`: the station put another
+/// package under the same ask).
+function askRead(env: PluginsEnv, at: StationAddr, id: string, guard: () => boolean, shown: { kind: string; manifestSha256: string; wasmSha256: string } | null): Effect.Effect<{ row: AskRow; manifest: string }, CoreError> {
   return Effect.gen(function* () {
     const listed = yield* Effect.mapError(env.call(at, "GET", "/plugins/asks", null, guard), askRefusedAs);
     const row = askRowOf(listed, at.workspace, id);
     if (row === null) return yield* Effect.fail(askGone());
     if (row === "bad") return yield* Effect.fail(tampered());
-    const m = yield* Effect.mapError(env.bytes(at, `/plugins/asks/${id}/manifest`, guard), askRefusedAs);
+    if (shown !== null && (row.kind !== shown.kind || row.manifestSha256 !== shown.manifestSha256 || row.wasmSha256 !== shown.wasmSha256)) return yield* Effect.fail(askChanged());
+    const m = yield* Effect.mapError(env.bytes(at, `/plugins/asks/${id}/manifest`, guard, MAX_MANIFEST_BYTES), askRefusedAs);
     const manifest = manifestIsAsked(row, m.body);
     if (manifest === null) return yield* Effect.fail(tampered());
     yield* moduleOf(env, at, `ask=${id}`, row.wasmSize, row.wasmSha256, guard);
@@ -351,13 +361,17 @@ function runAsk(env: PluginsEnv, c: AskCall): Effect.Effect<unknown, CoreError> 
       return { ask: c.ask };
     }
     if (c.kind === "approveInstall" && !viewer.canWrite) return yield* Effect.fail(viewer.locked ? notSigner() : notManager());
-    const { row, manifest } = yield* askRead(env, at, c.ask, stands);
+    const { row, manifest } = yield* askRead(env, at, c.ask, stands, c.kind === "approveInstall" ? c.shown : null);
     yield* standing;
     if (c.kind === "inspectAsk") {
       let granted: { grantedCaps: string; tier: string } | null = null;
       if (row.kind === "reapprove") {
-        const e = (yield* fresh).registry.entries.find((x) => x.id === row.pluginId);
-        if (e === undefined || e.manifest_sha256 !== row.manifestSha256 || e.wasm_sha256 !== row.wasmSha256) return yield* Effect.fail(stale());
+        const read = yield* fresh;
+        yield* standing;
+        // (in safe mode only grants an owner signed are shown: never those of a registry a station made up)
+        if (viewer.locked && !headSignedBy(read.registry, env.owners(ws))) return yield* Effect.fail(untrusted());
+        const e = read.registry.entries.find((x) => x.id === row.pluginId);
+        if (e === undefined || e.manifest_sha256 !== row.manifestSha256 || e.wasm_sha256 !== row.wasmSha256 || e.version !== row.version || e.wasm_size !== row.wasmSize) return yield* Effect.fail(stale());
         granted = { grantedCaps: e.granted_caps, tier: e.tier };
       }
       return {
@@ -379,7 +393,7 @@ function runAsk(env: PluginsEnv, c: AskCall): Effect.Effect<unknown, CoreError> 
     if (made === "plugin_grants") return yield* Effect.fail(notGrants());
     let registry = made;
     if (viewer.locked) {
-      yield* env.ask(t("core-misc.plugin.reason.install", { name: row.pluginId, version: row.version }));
+      yield* env.ask(t(row.kind === "reapprove" ? "core-misc.plugin.reason.reapprove" : "core-misc.plugin.reason.install", { name: row.pluginId, version: row.version }));
       // (everything looked at again once they answered: anything moved signs nothing)
       yield* standing;
       const now = env.owner(ws);
@@ -421,14 +435,14 @@ function envOf(inner: Inner): PluginsEnv {
     owner: (ws) => ownerSignerHere(inner, ws),
     owners: (ws) => ownerKeysHere(inner, ws),
     call: (at, method, path, body, guard) => inner.stations.requests.call(at, method, path, body, { guard }),
-    bytes: (at, path, guard) =>
-      Effect.flatMap(inner.stations.requests.exchange(at, "GET", path, [], new Uint8Array(0), false, null, undefined, undefined, undefined, undefined, false, false, guard), (r) => {
+    bytes: (at, path, guard, most) =>
+      Effect.flatMap(inner.stations.requests.exchange(at, "GET", path, [], new Uint8Array(0), false, null, undefined, undefined, undefined, undefined, false, false, guard, most), (r) => {
+        if (r.status >= 200 && r.status < 300 && r.status !== 200) return Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
         if (r.status !== 200) {
           const data = parseJson(r.body);
           return Effect.fail(httpError(r.status, data === undefined ? {} : data));
         }
-        const total = Number(headerOf(r.headers, "stillfail-total"));
-        return Effect.succeed({ total: Number.isSafeInteger(total) ? total : null, body: r.body });
+        return Effect.succeed({ total: totalOf(headerOf(r.headers, "stillfail-total")), body: r.body });
       }),
     // (`askPerson`, as every write the person signs here asks: a host with no lock screen to ask by (`no_device_lock`)
     // asks nobody, as passwords and rigs do; one that asks and is refused, cancelled or answers nothing signs nothing)

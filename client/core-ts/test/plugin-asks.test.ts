@@ -15,7 +15,9 @@ import { parsePlugin } from "../src/plugin-parse.ts";
 import { type PluginRegistry, headSignedBy, parseRegistry, registryHeadPayload, signedHead } from "../src/plugin-registry.ts";
 import type { StationAddr } from "../src/station/addr.ts";
 import { hex, sha256, utf8 } from "../src/util.ts";
-import { type PluginsEnv, runPlugin } from "../src/views/plugins.ts";
+import { type PluginsEnv, runPlugin, totalOf } from "../src/views/plugins.ts";
+import { callAuthTarget } from "../src/core.ts";
+import { parseCall } from "../src/core/calls.ts";
 import { SUB, WS, answerOf, entryOf, registryOf } from "./plugins-fixture.ts";
 
 holdLanguage();
@@ -45,6 +47,8 @@ type Station = {
   total?: number;
   flip?: number;
   short?: number;
+  /// Bytes more than a piece is, after it.
+  pad?: number;
   /// How it answers the install (`status`, its body), and whether it closed the ask.
   installAnswer?: { status: number; body: Record<string, unknown> };
   closed: boolean[];
@@ -62,9 +66,13 @@ function stationOf(reg: PluginRegistry, kind: "install" | "reapprove" = "install
   };
 }
 
+/// The station each env asks (`run` pins an approval to what its row says as it is asked, as `inspectAsk` showed it).
+const stations = new WeakMap<PluginsEnv, Station>();
+
 function envOf(st: Station, o: { locked?: boolean; manages?: boolean; owner?: boolean } = {}) {
   const asked: string[] = [];
   let signed = 0;
+  let gen = 1;
   const locked = o.locked ?? false;
   const owner = o.owner ?? false;
   const refused = (status: number, body: Record<string, unknown>) => {
@@ -73,7 +81,7 @@ function envOf(st: Station, o: { locked?: boolean; manages?: boolean; owner?: bo
   };
   const env: PluginsEnv = {
     sub: () => SUB,
-    gen: () => 1,
+    gen: () => gen,
     head: () => (locked ? "h1" : null),
     viewer: () => ({ locked, canSign: locked && owner, canWrite: locked ? owner : (o.manages ?? true), manages: o.manages ?? true }),
     owner: () => (locked && owner ? { sub: SUB, key: KEY } : null),
@@ -95,28 +103,38 @@ function envOf(st: Station, o: { locked?: boolean; manages?: boolean; owner?: bo
         if (a !== undefined && a.status !== 200) return refused(a.status, a.body);
         return Effect.succeed({ ok: true, ask: ASK });
       }),
-    bytes: (_at, path, guard) =>
+    bytes: (_at, path, guard, most) =>
       Effect.suspend((): Effect.Effect<{ total: number | null; body: Uint8Array }, CoreError> => {
         if (!guard()) return Effect.fail(new CoreError("auth_stale", "guarded"));
         st.asked.push(`GET ${path}`);
-        if (path === `/plugins/asks/${ASK}/manifest`) return Effect.succeed({ total: null, body: st.manifest });
+        if (path === `/plugins/asks/${ASK}/manifest`) {
+          return st.manifest.length > most ? Effect.fail(new CoreError("too_large", "too large")) : Effect.succeed({ total: null, body: st.manifest });
+        }
         const m = /^\/plugins\/module\?ask=(pa_[0-9a-f]+)&offset=(\d+)$/.exec(path);
         if (m === null || m[1] !== ASK) return Effect.fail(new CoreError("http_404", "no route", 404));
         const offset = Number(m[2]);
         let piece = st.wasm.slice(offset, offset + pieceLength(st.wasm.length, offset));
         if (st.short !== undefined && offset === st.short) piece = piece.slice(1);
         if (st.flip !== undefined && st.flip >= offset && st.flip < offset + piece.length) piece[st.flip - offset] ^= 1;
+        if (st.pad !== undefined) piece = Uint8Array.from([...piece, ...new Uint8Array(st.pad)]);
+        if (piece.length > most) return Effect.fail(new CoreError("too_large", "too large"));
         return Effect.succeed({ total: st.total ?? st.wasm.length, body: piece });
       }),
     ask: (reason) => Effect.sync(() => void asked.push(reason)),
     signer: () => Effect.succeed({ id: KEY, signBytes: (b: Uint8Array) => (signed++, hex(ed25519.sign(b, SEED))) }),
     changed: () => {},
   };
-  return { env, asked, signedCount: () => signed };
+  stations.set(env, st);
+  return { env, asked, signedCount: () => signed, bump: () => void gen++ };
 }
 
-const run = (env: PluginsEnv, name: string, params: Record<string, unknown>) =>
-  Effect.runPromise(Effect.result(runPlugin(env, parsePlugin(name, { workspace: WS, station: "st1", ask: ASK, ...params })!)));
+/// What `inspectAsk` showed of `st`'s ask: its kind and hashes as its row says them now.
+const pinOf = (st: Station) => ({ kind: st.row.kind, manifestSha256: st.row.manifestSha256, wasmSha256: st.row.wasmSha256 });
+
+const run = (env: PluginsEnv, name: string, params: Record<string, unknown>) => {
+  const pin = name === "plugin.approveInstall" && stations.has(env) ? pinOf(stations.get(env)!) : {};
+  return Effect.runPromise(Effect.result(runPlugin(env, parsePlugin(name, { workspace: WS, station: "st1", ask: ASK, ...pin, ...params })!)));
+};
 
 const ok = (r: { _tag: string; success?: unknown; failure?: unknown }): Record<string, unknown> => {
   assert.equal(r._tag, "Success", JSON.stringify(r.failure));
@@ -280,9 +298,13 @@ test("a rejection is the workspace's owners' and admins', and one answered alrea
 test("an ask's params, its row and its pieces are read strictly", () => {
   assert.throws(() => parsePlugin("plugin.inspectAsk", { workspace: WS, station: "st1", ask: "pa_xyz" }));
   assert.throws(() => parsePlugin("plugin.approveInstall", { workspace: WS, station: "st1", ask: ASK }));
-  assert.throws(() => parsePlugin("plugin.approveInstall", { workspace: WS, station: "st1", ask: ASK, grantedCaps: "[]", tier: 3 }));
-  assert.deepEqual(parsePlugin("plugin.approveInstall", { workspace: WS, station: "st1", ask: ASK, grantedCaps: "[]", expectedEpoch: null }), {
-    kind: "approveInstall", workspace: WS, station: "st1", ask: ASK, grantedCaps: "[]", tier: null, expectedEpoch: null,
+  const pin = { kind: "install", manifestSha256: "a".repeat(64), wasmSha256: "b".repeat(64) };
+  assert.throws(() => parsePlugin("plugin.approveInstall", { workspace: WS, station: "st1", ask: ASK, ...pin, grantedCaps: "[]", tier: 3 }));
+  for (const bad of [{ kind: "other" }, { kind: undefined }, { manifestSha256: "A".repeat(64) }, { wasmSha256: "b".repeat(63) }, { wasmSha256: undefined }]) {
+    assert.throws(() => parsePlugin("plugin.approveInstall", { workspace: WS, station: "st1", ask: ASK, ...pin, ...bad, grantedCaps: "[]" }), JSON.stringify(bad));
+  }
+  assert.deepEqual(parsePlugin("plugin.approveInstall", { workspace: WS, station: "st1", ask: ASK, ...pin, grantedCaps: "[]", expectedEpoch: null }), {
+    kind: "approveInstall", workspace: WS, station: "st1", ask: ASK, grantedCaps: "[]", tier: null, expectedEpoch: null, shown: pin,
   });
   const st = stationOf(registryOf([], 1));
   const listed = { ok: true, workspace: WS, asks: [st.row] };
@@ -304,4 +326,76 @@ test("an ask's params, its row and its pieces are read strictly", () => {
   assert.equal(approvedRegistry(registryOf([], 9007199254740991), row, "{}", { grantedCaps: "[]", tier: "Tier0Ephemeral" }, SUB), "plugin_stale");
   assert.equal(approvedRegistry(registryOf([], 1), row, "{}", { grantedCaps: "[]", tier: "Tier9" }, SUB), "plugin_grants");
   assert.equal(approvedRegistry(registryOf([], 1), row, "{}", { grantedCaps: "[\u0000]", tier: "Tier0Ephemeral" }, SUB), "plugin_grants");
+});
+
+test("an approval is of what inspectAsk showed: a package put under the same ask since is refused before anything is read", async () => {
+  for (const swap of ["package", "kind"]) {
+    const st = stationOf(owned(registryOf([entryOf(1)], 2)));
+    const pin = pinOf(st);
+    if (swap === "package") {
+      // (another package, its row naming it: all of it in agreement, none of it what the person saw)
+      const evil = packageOf(MAX_CHUNK + 10);
+      st.wasm = evil.wasm;
+      st.manifest = evil.manifest;
+      st.row = { ...st.row, manifestSha256: hex(sha256(evil.manifest)), wasmSha256: hex(sha256(evil.wasm)), wasmSize: evil.wasm.length };
+    } else {
+      st.row = { ...st.row, kind: "reapprove" };
+    }
+    const { env, asked, signedCount } = envOf(st, { locked: true, owner: true });
+    const r = await run(env, "plugin.approveInstall", { ...pin, grantedCaps: GRANTS, tier: "Tier1PureWorkspace", expectedEpoch: 2 });
+    assert.equal(err(r).code, "plugin_ask_hash", swap);
+    assert.deepEqual(st.asked, ["GET /plugins/asks"], swap);
+    assert.deepEqual([st.posted.length, asked.length, signedCount()], [0, 0, 0], swap);
+  }
+});
+
+test("what moves while the person is asked signs nothing and sends nothing", async () => {
+  const cases: [string, (st: Station, e: ReturnType<typeof envOf>) => void, string][] = [
+    ["the registry", (st) => (st.reg = owned(registryOf([entryOf(1), entryOf(2)], 3))), "plugin_stale"],
+    ["the workspace's authGen", (_st, e) => e.bump(), "auth_stale"],
+    ["the owner's device", (_st, e) => void (e.env.owner = () => null), "plugin_not_signer"],
+  ];
+  for (const [what, move, code] of cases) {
+    const st = stationOf(owned(registryOf([entryOf(1)], 2)));
+    const e = envOf(st, { locked: true, owner: true });
+    e.env.ask = () => Effect.sync(() => move(st, e));
+    assert.equal(err(await run(e.env, "plugin.approveInstall", { grantedCaps: GRANTS, tier: "Tier1PureWorkspace", expectedEpoch: 2 })).code, code, what);
+    assert.deepEqual([st.posted.length, e.signedCount()], [0, 0], what);
+  }
+  // (the person said no)
+  const st = stationOf(owned(registryOf([entryOf(1)], 2)));
+  const e = envOf(st, { locked: true, owner: true });
+  e.env.ask = () => Effect.fail(new CoreError("plugin_refused", "no"));
+  assert.equal(err(await run(e.env, "plugin.approveInstall", { grantedCaps: GRANTS, tier: "Tier1PureWorkspace", expectedEpoch: 2 })).code, "plugin_refused");
+  assert.deepEqual([st.posted.length, e.signedCount()], [0, 0]);
+});
+
+test("in safe mode the grants of one to approve again are shown only of a registry an owner signed, and only of its own module", async () => {
+  const pkg = packageOf(5000);
+  const mText = new TextDecoder().decode(pkg.manifest);
+  const old = { ...entryOf(9, { id: PLUGIN, manifest: mText, grants: [["sched.hooks", ["filter", "score"]]], tier: "Tier1PureWorkspace" }), version: "1.2.0", manifest_sha256: hex(sha256(pkg.manifest)), wasm_sha256: hex(sha256(pkg.wasm)), wasm_size: 5000 };
+  const unsigned = stationOf(registryOf([old], 3), "reapprove", pkg);
+  assert.equal(err(await run(envOf(unsigned, { locked: true, owner: true }).env, "plugin.inspectAsk", {})).code, "plugin_head_untrusted");
+  for (const other of [{ version: "1.3.0" }, { wasm_size: 5001 }]) {
+    const st = stationOf(owned(registryOf([{ ...old, ...other }], 3)), "reapprove", pkg);
+    assert.equal(err(await run(envOf(st, { locked: true, owner: true }).env, "plugin.inspectAsk", {})).code, "plugin_stale", JSON.stringify(other));
+  }
+});
+
+test("a piece longer than a piece is stopped there, and a station's size is read only as decimal digits", async () => {
+  const st = stationOf(registryOf([], 1));
+  st.pad = 1;
+  assert.equal(err(await run(envOf(st).env, "plugin.inspectAsk", {})).code, "plugin_tampered");
+  for (const [h, n] of [["262144", 262144], [" 7 ", 7], ["0x40000", null], ["262144.0", null], ["1e5", null], ["-1", null], ["", null], [undefined, null], ["12345678901234567", null]] as [string | undefined, number | null][]) {
+    assert.equal(totalOf(h), n, String(h));
+  }
+});
+
+test("CallAuth: an ask's read is no protected write; its approval and rejection are, of the workspace they name", () => {
+  const pin = { kind: "install", manifestSha256: "a".repeat(64), wasmSha256: "b".repeat(64) };
+  const of = (name: string, params: Record<string, unknown>) => callAuthTarget(null as never, null as never, parseCall(name, { workspace: WS, station: "st1", ask: ASK, ...params }), name);
+  assert.deepEqual(of("plugin.inspectAsk", {}), { protectedWrite: false, workspace: WS });
+  assert.deepEqual(of("plugin.approveInstall", { ...pin, grantedCaps: "[]" }), { protectedWrite: true, workspace: WS });
+  assert.deepEqual(of("plugin.rejectInstall", {}), { protectedWrite: true, workspace: WS });
+  assert.deepEqual(of("plugin.setEnabled", { id: "dev.example.p001", enabled: true, expectedEpoch: 1 }), { protectedWrite: true, workspace: WS });
 });

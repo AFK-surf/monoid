@@ -240,11 +240,14 @@ struct PluginAsk {
   enabled : Bool
   expected : Int64
   /// An agent's ask's calls (cc_plugin_asks.pion): its id, the grants and tier approved, whether `expectedEpoch` was
-  /// said (else the ask's).
+  /// said (else the ask's), and the kind and hashes `plugin.inspectAsk` showed the person, which an approval pins.
   ask : String
   granted : String
   tier : Option[String]
   expected_given : Bool
+  shown_kind : String
+  shown_manifest : String
+  shown_wasm : String
 }
 
 fn ClientCore::plugin_ask_of(self : ClientCore, name : String, params : base_codec::Json) -> Result[PluginAsk, protocol::CoreError] {
@@ -266,7 +269,7 @@ fn ClientCore::plugin_ask_of(self : ClientCore, name : String, params : base_cod
   if station.index_of("/") >= 0 {
     return Err(self.rig_missing("station"))
   }
-  let none = PluginAsk::{ kind, ws, station, id: "", enabled: false, expected: 0L, ask: "", granted: "", tier: None, expected_given: false }
+  let none = PluginAsk::{ kind, ws, station, id: "", enabled: false, expected: 0L, ask: "", granted: "", tier: None, expected_given: false, shown_kind: "", shown_manifest: "", shown_wasm: "" }
   let ask_id = fn() -> Result[String, protocol::CoreError] {
     let id = text("ask")?
     if plugin_is_ask_id(id) { Ok(id) } else { Err(self.rig_missing("ask")) }
@@ -275,6 +278,17 @@ fn ClientCore::plugin_ask_of(self : ClientCore, name : String, params : base_cod
     "inspectAsk" | "rejectInstall" => return Ok(PluginAsk::{ ..none, ask: ask_id()? })
     "approveInstall" => {
       let ask = ask_id()?
+      let shown_kind = text("kind")?
+      if shown_kind != "install" && shown_kind != "reapprove" {
+        return Err(self.rig_missing("kind"))
+      }
+      let sha = fn(field : String) -> Result[String, protocol::CoreError] {
+        let v = text(field)?
+        if plugin_hex64(v) { Ok(v) } else { Err(self.rig_missing(field)) }
+      }
+      let shown_manifest = sha("manifestSha256")?
+      let shown_wasm = sha("wasmSha256")?
+      let none = PluginAsk::{ ..none, shown_kind, shown_manifest, shown_wasm }
       let granted = text("grantedCaps")?
       let tier = match base_codec::json_get(params, "tier") {
         Some(base_codec::Json::Str(t)) => Some(t)

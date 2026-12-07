@@ -213,6 +213,9 @@ const registries = [
     rows.push([String(size), String(offset), String(total), String(got), asks.pieceOk(size, offset, total < 0 ? null : total, got) ? "ok" : "no"]);
   }
   table("plp_pieces", rows);
+  // (a station's \`stillfail-total\`, read as decimal digits alone: views/plugins.ts \`totalOf\`, cc_station_files.pion \`header_int\`)
+  const views = await import(core("src/views/plugins.ts"));
+  table("plp_totals", ["262144", " 7 ", "0", "0x40000", "262144.0", "1e5", "-1", "", "+5", "12345678901234567", "1234567890123456"].map((h) => [h, String(views.totalOf(h) ?? "none")]));
   // (manifests: what this core takes of each as ask row() names it)
   const r0 = asks.askRowOf(listed([row()]), fx.WS, ASK);
   const ms = [
@@ -236,7 +239,7 @@ const registries = [
     mrows.push([JSON.stringify(ans), hex(b), asks.manifestIsAsked({ ...r0, manifestSha256: hex(sha(b)) }, b) ?? "none"]);
   }
   table("plp_ask_manifests", mrows);
-  table("plp_grants", ["[]", '[{"key":"kv","params":["station","65536"]}]', "", "{}", "[\u0000]", "[\u0000".replace("\\u0000", "\u0000"), "[" + "1,".repeat(30000) + "1]", "not json"].map((g) => [g, asks.grantsOk(g) ? "ok" : "no"]));
+  table("plp_grants", ["[]", '[{"key":"kv","params":["station","65536"]}]', "", "{}", "[\u0000]", "[1]\u0000", "[" + "1,".repeat(30000) + "1]", "[" + "1,".repeat(40000) + "1]", "not json"].map((g) => [g, asks.grantsOk(g) ? "ok" : "no"]));
   // (the registry each approval makes, and the install payload of its entry)
   const GRANTS = '[{"key":"sched.hooks","params":["filter","score"]}]';
   const again = { ...fx.entryOf(9, { id: "dev.example.ask", manifest, grants: [["sched.hooks", ["filter", "score"]]], tier: "Tier1PureWorkspace", enabled: false, signed: true }), version: "1.2.0", manifest_sha256: mSha, wasm_sha256: wasmSha, wasm_size: wasm.length };
