@@ -551,13 +551,20 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.equal(refused.isError, true);
     const why = JSON.parse(refused.content[0].text);
     assert.equal(why.placement.action, "reject");
-    // (each station left out once a tier of the built-in rule's two)
-    assert.deepEqual([...new Set(why.filteredOut.map((f) => `${f.targetId} ${f.code}`))].sort(), [alpha.id, beta.id].map((id) => `${id} REQUIRE_OS`).sort());
-    assert.equal(why.filteredOut.length, 4);
+    // (each station left out once a tier of the built-in rule's two, and beta's Colab VMs too: no GPU, label, pool or
+    // name asks for them, host_sessions scheduling_task.pion `sched_task_world_rows`)
+    const colabs = ["g4", "l4", "t4"].map((gpu) => `sandbox:${beta.id}:colab-${gpu}`);
+    assert.deepEqual([...new Set(why.filteredOut.map((f) => `${f.targetId} ${f.code}`))].sort(), [...[alpha.id, beta.id].map((id) => `${id} REQUIRE_OS`), ...colabs.map((id) => `${id} TARGET_KIND`)].sort());
+    assert.equal(why.filteredOut.length, 10);
     const explained = JSON.parse(await call("station_task", { station: "auto", action: "run", key: "auto-explained", name: "Explained task", command: "true", explain: true, prefer: { stickyStation: beta.id } }));
     assert.equal(explained.station, beta.id);
     assert.equal(explained.trace.scored.length, 2);
     assert.equal(explained.job, undefined);
+    // (a GPU task no station can take: beta's Colab G4 is woken for it, as its card asks)
+    const gpu = JSON.parse(await call("station_task", { station: "auto", action: "run", key: "auto-gpu", name: "Explained task", command: "true", explain: true, require: { gpu: true, labels: { gpu: "G4" } } }));
+    assert.equal(gpu.station, colabs[0]);
+    assert.equal(gpu.placement.action, "wakeup");
+    assert.equal(gpu.job, undefined);
     assert.deepEqual([jobsNamed("Refused task"), jobsNamed("Explained task")], [[0, 0], [0, 0]]);
     // (what it asks of the machine is checked as the station that would run it checks it, before any is picked)
     for (const require of [{ cpus: 0.5 }, { memoryMaxBytes: 1024 }]) {
