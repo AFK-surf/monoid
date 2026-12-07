@@ -173,6 +173,14 @@
         {
           "file": "pion/station-host/host_sessions/src/slack_stop_live_test.pion",
           "test": "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_clock_and_status_parity_test.pion",
+          "test": "parity(slack-clock): slack_api_call_with records HTTP Date header offset and parse_slack_stop_envelope populates local_at"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_stop_and_sub_parity_test.pion",
+          "test": "parity(slack-stop): live local and cross-station forwarded stops honor Date-header localAt and cancel startup turn"
         }
       ],
       "bugs_fixed": [
@@ -195,6 +203,14 @@
         {
           "file": "pion/station-host/host_sessions/src/slack_subscription_parity_test.pion",
           "test": "parity(slack-subscription): owner-only token, retry after transient export failure, idempotent reconcile, and mid-export ownership handoff guard"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_clock_and_status_parity_test.pion",
+          "test": "parity(slack-subscription): slack_call_working_with retries agents.sessions.setStatus once after not_authorized upgrade"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_stop_and_sub_parity_test.pion",
+          "test": "parity(slack-subscription): slack_try_upgrade_connect_stop_core + edit_manifest_core guards mid-export createdBy handoff and upgrades owned app"
         }
       ],
       "bugs_fixed": [
@@ -232,6 +248,10 @@
         {
           "file": "pion/station-host/host_sessions/src/slack_parity_cards_test.pion",
           "test": "slack-markdown & slack.test.ts: questionBlocks and answeredBlocks preserve nested ordered lists from raw markdown and blocks"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_clock_and_status_parity_test.pion",
+          "test": "parity(slack-clock): slack_api_call_with records HTTP Date header offset and parse_slack_stop_envelope populates local_at"
         }
       ],
       "bugs_fixed": [],

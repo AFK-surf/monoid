@@ -130,7 +130,7 @@
     },
     {
       "ts_file": "station/test/cmft-host-isolation.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/cmft_r2_test.pion",
@@ -143,13 +143,18 @@
         {
           "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_cmft_test.pion",
           "test": "domain2(cmft-host-isolation): launch_instructions isolates mcp_only sessions from host memory/rules while keeping ordinary sessions intact"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cmft_host_isolation_parity_test.pion",
+          "test": "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .stillfail-instructions.md, <workspace-projects>, fail-closed cloud.json, and post-delivery commit"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "stillfail-instructions.md, <workspace-projects>, and told_notes are not yet implemented in Pion production"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_drivers/src/migrations.pion: promoted migration_notes (121..207), next_told, latest_told, has_untold, and untold into production.",
+        "pion/station-host/host_sessions/src/{projects_header,pending_turns,turns,actor_shutdown}.pion: wired <workspace-projects> delta header, .stillfail-instructions.md write, and told_notes advancement directly into deliver_pending_with while isolating CMFT mcp_only sessions."
       ],
-      "notes": "Verified CMFT mcp_only tool isolation, byte-for-byte isolated_session_instructions parity, launch_instructions isolation from host MEMORY.md/machine/person memory/rules, workspace skills linking for isolated sessions (launch_workspace_skills), and shared agent_root fail-closed error handling; stillfail-instructions.md/<workspace-projects>/told_notes remain partial."
+      "missing_assertions": [],
+      "notes": "Full parity closed: CMFT mcp_only tool isolation, isolated_session_instructions, launch_instructions isolation, and real deliver_pending_with top-level wiring for told_notes, .stillfail-instructions.md, and <workspace-projects> delta header verified on real SQLite."
     },
     {
       "ts_file": "station/test/codex-model-failover.test.ts",
@@ -466,13 +471,17 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-control-plane.test.ts",
           "test": "blackbox HTTP: still.fail control plane admits owner/viewer, enforces own-mark vs 403 mutations, and exposes online state"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/control_plane_parity_test.pion",
+          "test": "parity(control-plane): CLI enroll --provider stillfail vs comma persists provider and gateway_keys and verifies provider specs"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "CLI enroll --provider control-plane handshake, Comma provider presence/gateway routing, and multi-address presence error aggregation"
+        "Ordinary presence disconnect 60s roster `reached` grace period (Plane::disconnect in host_mesh/src/presence.pion:439 currently sets reached=false immediately)"
       ],
-      "notes": "Provider gating, lock enforcement for control-plane presence frames, and real-binary HTTP member-door control-plane online state & read-only viewer own-marks vs 403 mutation enforcement verified; CLI enroll --provider handshake remains partial."
+      "notes": "CLI enroll --provider stillfail|comma, gateway_keys persistence, and control-plane spec parity verified in control_plane_parity_test.pion; kept partial because ordinary presence disconnect 60s roster reached grace period is not yet implemented in Plane::disconnect."
     },
     {
       "ts_file": "station/test/copilot-door.test.ts",

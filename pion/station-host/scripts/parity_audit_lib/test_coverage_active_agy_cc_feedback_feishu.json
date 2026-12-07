@@ -528,6 +528,10 @@
       {
         "file": "pion/station-host/host_sessions/src/cc_feishu_quoted_parity_test.pion",
         "test": "parity(feishu-quoted): handle_connect_inbound_in_db quoted blockquote, deferred file, already-present skip, and once-per-conversation dedupe"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/feishu_quoted_http_parity_test.pion",
+        "test": "parity(feishu-quoted): handle_connect_inbound persists ev.quoted from parent_id and cross-station forward preserves quoted"
       }
     ],
     "bugs_fixed": [

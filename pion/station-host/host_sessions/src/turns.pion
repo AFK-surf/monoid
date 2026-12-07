@@ -108,6 +108,8 @@ struct TurnOwner {
   told : Option[(Array[base_codec::Json]) -> Unit]
   // Cached connect bot identities (id -> (botName, botUserId)) refreshed on startup / overview updates (no per-turn disk reads).
   connect_bots : Map[String, (String, String)]
+  // Per-session delivered `<workspace-projects>` state (projects_header.pion).
+  projects_told : Map[String, ProjectsToldState]
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {

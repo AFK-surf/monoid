@@ -499,7 +499,7 @@ fn test_wave7b_feishu_quoted_e2e(w : World, base : String) -> Result[Unit, Strin
           kind: "feishu", connect_id: "fs", workspace: "", surface: "feishu:fs", channel: "oc_g",
           thread_ts: tts, message_ts: mts, author: "ou_alice", text: txt, attachments: None,
           is_mention: mention, bind_runtime: "claude", bind_profile: "cc", explicit_runtime: "",
-          explicit_model: "", ack: None, files_json: "",
+          explicit_model: "", ack: None, files_json: "", quoted: "",
         }
         let _ = req_box.send(host_sessions::Request::ConnectInbound(ev))
         host_sessions::wake()
