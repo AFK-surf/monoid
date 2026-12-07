@@ -6,8 +6,8 @@ Given newline-separated changed repo-relative paths on stdin (or `--all` for
 emits `key=true|false` lines for `GITHUB_OUTPUT`:
 
   ui_check             pion-ui-check (static gates, pionc check, pion/ui + core app tests + sf motion, wasm32)
-  ui_suites            9 pure-UI/app Linux test/build jobs (zero dependency on pion/client-core, base, rules)
-  host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + Android arm64)
+  ui_suites            pure-UI/app Linux suites (sfpages, sfapp-smoke+pages-test, ui-motion×3, pages-motion, replay-motion, realsize, replay-flows, plus web-build step inside pion-app-host-build)
+  host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + Android arm64 + Java gate; also runs stillfail_web when ui_suites=true)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host + x64 TS UI link)
   ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched, schema/perf/math-font parity)

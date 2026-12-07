@@ -305,6 +305,60 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertEqual(parsed["ui_suites"], "true", f"non-ASCII path missed ui_suites: {parsed}")
             self.assertEqual(parsed["client_core_test"], "false", f"unexpected client_core_test: {parsed}")
 
+    def test_ci_timeouts_enforces_pion_workflow_vm_slot_caps(self) -> None:
+        """scripts/ci-timeouts.py keeps PION_LIMIT=3 and rejects Pion workflows exceeding MAX_PION_WORKFLOW_SLOTS."""
+        import importlib.util
+
+        script_path = os.path.join(REPO_ROOT, "scripts", "ci-timeouts.py")
+        spec = importlib.util.spec_from_file_location("ci_timeouts", script_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        self.assertEqual(mod.PION_LIMIT, 3)
+        self.assertEqual(mod.check_workflow_file(WORKFLOW_PATH, REPO_ROOT), [])
+
+        with tempfile.TemporaryDirectory(prefix="ci-timeouts-test-") as tmp:
+            wf_dir = os.path.join(tmp, ".github", "workflows")
+            os.makedirs(wf_dir, exist_ok=True)
+            # Over-cap pion-tui.yml (2 slots > cap 1) must fail.
+            over_path = os.path.join(wf_dir, "pion-tui.yml")
+            with open(over_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "jobs:\n"
+                    "  a:\n"
+                    "    runs-on: ubuntu-24.04\n"
+                    "    timeout-minutes: 3\n"
+                    "    strategy:\n"
+                    "      matrix:\n"
+                    '        shard: ["1/2", "2/2"]\n'
+                )
+            errs = mod.check_workflow_file(over_path, tmp)
+            self.assertTrue(any("exceeds MAX_PION_WORKFLOW_SLOTS cap 1" in e for e in errs), errs)
+
+            # Unlisted pion-*.yml workflow must fail registration check.
+            unlisted_path = os.path.join(wf_dir, "pion-extra.yml")
+            with open(unlisted_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "jobs:\n"
+                    "  a:\n"
+                    "    runs-on: ubuntu-24.04\n"
+                    "    timeout-minutes: 3\n"
+                )
+            errs2 = mod.check_workflow_file(unlisted_path, tmp)
+            self.assertTrue(any("must be registered in PION_WORKFLOWS" in e for e in errs2), errs2)
+
+            # Block-sequence include matrix counts exact entries.
+            inc_slots = mod.job_static_slots([
+                "    strategy:\n",
+                "      matrix:\n",
+                "        include:\n",
+                "          - shard: a\n",
+                "            mode: x\n",
+                "          - shard: b\n",
+            ])
+            self.assertEqual(inc_slots, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
