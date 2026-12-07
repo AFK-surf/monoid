@@ -171,14 +171,23 @@
         {
           "file": "pion/station-main/packages/station_sessions/src/codex_failover_parity_test.pion",
           "test": "parity(codex-model-failover): pick_model_unsupported_fallback avoids loops, respects pinned, and enforces cap"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
+          "test": "parity(codex-model-failover): switch_unsupported_plan negative cache by accountKey, stale vs converged check, custom model, pinned fail-fast, 10m TTL, and failure_notice_coded"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck+tried cap+accountKey spent, Codex modelWhy"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/codex-model-failover.test.ts:131-183,206-219: live in-turn Accounts.modelUnsupported switch, accountKey negative cache + 10m TTL expiry, async model refresh trigger, and unlisted custom model fallback",
-        "station/test/codex-model-failover.test.ts:221-230: production failureNotice/failureNoticeCoded producing station.notice.modelWhy without auth expired"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{failover_state,failover,actor,turns}.pion: wired accountKey-keyed model_unsupported negative cache (10m TTL, stale-vs-converged check auto-clear, unified resolve_account_key including Codex auth.json account_id+JWT sub), production on_refresh_models WaitPool CheckAny hook, unlisted custom model strict=false fix, and coded station.notice.modelWhy in finish_with."
       ],
-      "notes": "Codex error classification, model_unsupported retryable classification, and non-looping fallback pick with pinned fail-fast and MODEL_UNSUPPORTED_TRIED_MOST cap verified; live in-turn Accounts.modelUnsupported switch, accountKey negative cache/TTL, and production failureNotice remain partial."
+      "missing_assertions": [
+        "Live Codex app-server subprocess E2E with async WaitPool CheckAny model-list convergence (codex_turn_completed -> actor_handle_ended_with -> finish_with coded station.notice.modelWhy preserving raw provider reason and sibling auth.json account_id negative cache are covered)"
+      ],
+      "notes": "Codex driver codex_turn_completed -> actor_handle_ended_with -> finish_with coded station.notice.modelWhy preserving raw provider reason, WaitPool on_refresh_models enqueue, and sibling auth.json account_id negative cache verified; live Codex app-server subprocess E2E remains partial."
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
@@ -448,13 +457,17 @@
         {
           "file": "pion/station-host/host_sessions/src/session_context_test.pion",
           "test": "a conversation begun anew after its context was cleared is told so, afresh where asked, its long chat read back"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/context_start_errors_parity_test.pion",
+          "test": "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD threshold, skips when running or below, and cleared_note appends long-chat warning"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Cold prompt cache USD threshold auto-afresh trigger, long-chat compaction summary sizing, and per-runtime context window cap enforcement"
+        "Live CLI child-process /compact invocation and full Hub cold-context turn-start E2E assertions"
       ],
-      "notes": "Cleared/afresh context continuation and long-chat readback verified in session_context_test.pion."
+      "notes": "Cleared/afresh context continuation, long-chat readback, and recheck_cold_context_in_tx auto-afresh threshold verified; live CLI /compact E2E remains partial."
     },
     {
       "ts_file": "station/test/control-plane.test.ts",
@@ -564,15 +577,19 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/credential_lease_parity_test.pion",
           "test": "parity(credential-lease): DriverCapabilities matches all 11 runtime kinds and launch specs"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/credential_lease_parity_test.pion",
+          "test": "parity(credential-lease): DriverCapabilities structurally aligns with build_driver_launch across all 11 runtimes"
         }
       ],
       "bugs_fixed": [
         "Promoted driver_capabilities(RuntimeKind) -> DriverCapabilities from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired driver_capabilities(spec.runtime).opening_meta into pion/station-host/host_sessions/src/acp_runtimes.pion"
       ],
       "missing_assertions": [
-        "station/test/credential-lease.test.ts:138-209 structural capability verification against all 11 live driver implementations and optional missing-method fallback (false/null/undefined)"
+        "Live multi-station HTTP credential-lease transfer, live driver subprocess outlived/sign_in_expired handling, and missing-method fallbacks"
       ],
-      "notes": "hot_reloadable/process_bound/external lease kinds, eviction margin, borrowed agy lentExpired, and production driver_capabilities across all 11 runtimes verified; structural cross-check against all 11 live driver implementations and missing-method fallbacks remain partial."
+      "notes": "hot_reloadable/process_bound/external lease kinds, eviction margin, borrowed agy lentExpired, and production driver_capabilities across all 11 runtimes verified; live multi-station lease transfer and driver subprocess assertions remain partial."
     },
     {
       "ts_file": "station/test/cross-os-move-paths.test.ts",

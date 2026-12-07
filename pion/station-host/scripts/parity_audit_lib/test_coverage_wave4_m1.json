@@ -181,11 +181,15 @@
         {
           "file": "pion/station-host/host_sessions/src/agent_start_errors_parity_test.pion",
           "test": "parity(agent-start-errors): transient failure classification, missing-session model error, and refusal detection"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/context_start_errors_parity_test.pion",
+          "test": "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD threshold, skips when running or below, and cleared_note appends long-chat warning"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full sessions actor launch-failure retry notice formatting, conversation preservation on transient resume failure, steering into self-started turn, and store failure persistence"
+        "Full sessions actor launch-failure retry notice formatting, steering into self-started turn, and store failure persistence (turn_afresh_plan conversation preservation on unchanged profile/runtime is now covered)"
       ],
       "notes": "Transient failure classification (network/auth/rate_limit/overloaded), missing-session model error classification, and refusal detection verified against station_drivers and parse_claude."
     },
@@ -273,16 +277,36 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/api_key_priority_parity_test.pion",
           "test": "parity(api-key-priority): pick_profile respects API key priority over load and recency while keeping subscriptions first"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
+          "test": "parity(api-key-priority): spend_profile_plan 402 strike debounce, note_turn_succeeded reset, failover, and 15m cooldown expiry"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
+          "test": "parity(api-key-priority): overage subscription stays usable ahead of API key, stays spent on rate_limit, and posts overage notice once after switch across restarts"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck+tried cap+accountKey spent, Codex modelWhy"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: ProfileDoor::apply_quota_reset_done keeps spent on 409/502 and clears on 200"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: overage notice dedupes per (session, account, window) across two sessions, account switch, and restart"
         }
       ],
       "bugs_fixed": [
-        "Promoted is_credit_failure(text) from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of"
+        "Promoted is_credit_failure(text) from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of",
+        "pion/station-host/host_sessions/src/{failover_state,failover,actor,profiles_member}.pion + station_drivers/src/accounts.pion: wired FailoverState (402 15s->30s retrying wait via owner.waiting -> strike-3 failover + 15m cooldown, spent_cleared_by_quota, QuotaResetDone 2xx-only reset_allowance, per-(session,account,window) entries-persisted overageCredits notice strictly after accountSwitched, and overage-credit eligibility) into actor_handle_ended_with and ProfileDoor::apply_quota_reset_done."
       ],
       "missing_assertions": [
-        "station/test/api-key-priority.test.ts:95-275: Accounts.spend transient 402 strike debounce (15s->30s->failover), noteTurnSucceeded strike reset, and temporary cooldown expiry",
-        "station/test/api-key-priority.test.ts:276-409: exhausted-credit notice ordering, deduplication, restart persistence, and reset"
+        "Live multi-station/live-process Accounts.spend concurrency and end-to-end actor loop 402 timer fire verification (402 15s->30s->failover via actor_handle_ended_with, QuotaResetDone alreadyRedeemed+100% guard, and per-(session,account_key,window) overage notice dedup are covered in unit/top-level tests)"
       ],
-      "notes": "All 6 credit/402 error classifications (ahead of auth, distinct from 401/429) and pick_profile subscription-first + API-key priority 0>1>2>unset + spent fallback verified in station_drivers; Accounts.spend strike debounce and cooldown remain partial."
+      "notes": "402/credit classification, subscription-first + API-key priority 0>1>2>unset, actor_handle_ended_with 402 15s->30s->failover retrying waits, QuotaResetDone alreadyRedeemed+100%/409/502/200 reset_allowance, and per-(session,account_key,window) overage notice dedup verified; full live-process actor loop E2E remains partial."
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",

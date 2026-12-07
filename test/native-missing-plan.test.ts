@@ -1149,7 +1149,7 @@ test("pipeline.yml plan splits linux-x64+wasm32 from cross targets and scopes br
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) {
     envVars[m[1]!] = m[2]!.trim();
   }
-  const scriptMatch = /      - id: natives\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)\n  # Native artifacts remain private/.exec(yml);
+  const scriptMatch = /      - id: natives\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)      # On main, restore cached Windows Pion updaters/.exec(yml);
   assert.ok(scriptMatch, "extracts plan natives script from pipeline.yml");
   const script = scriptMatch[1]!
     .replace(/^          /gm, "")

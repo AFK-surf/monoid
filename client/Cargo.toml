@@ -16,8 +16,13 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# The browser's iroh (client/iroh-wasm/build.sh): small over fast. A profile of its
-# own so native release builds keep the defaults.
+# Optimize native release artifacts for size (keeping panic = "unwind" because screen_tap.rs uses catch_unwind;
+# omit lto = "thin" here so cold win32-arm64 shell-station cross-builds stay well under CI's 252s step timeout).
+[profile.release]
+opt-level = "s"
+strip = true
+
+# The browser's iroh (client/iroh-wasm/build.sh): small over fast.
 [profile.wasm-release]
 inherits = "release"
 opt-level = "s"

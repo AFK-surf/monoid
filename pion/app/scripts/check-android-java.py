@@ -3,8 +3,8 @@
 
 Verifies on Linux/macOS (with zero MoonBit, zero Gradle, and zero DEX/R8/APK packing)
 that the pure-Pion Android app's Java layer compiles cleanly against `pion/app`'s pinned
-`AFK-surf/invar` checkout and `pion/app/android/apk.lock`, in both `STILLFAIL_CORE=ts`
-(Hermes release) and `STILLFAIL_CORE=pion` (zero-Hermes) modes:
+`AFK-surf/invar` checkout and `pion/app/android/apk.lock`, in `STILLFAIL_CORE=ts`
+(Hermes), `STILLFAIL_CORE=pion` (zero-Hermes) and `STILLFAIL_CORE=dual` (both cores, the Android release) modes:
 
 1. Resolves the pinned `invar` checkout from `pion/app/pion.lock` in `PION_CACHE_DIR`
    (falling back to `$PIONC fetch pion/app`).
@@ -17,7 +17,9 @@ that the pure-Pion Android app's Java layer compiles cleanly against `pion/app`'
    and `res/` only — omitting `jni/*.so` so the CI cache stays ~15-20 MB).
 4. Fills manifest placeholders, validates AAR manifests against `apk.json["merged"]`,
    runs `aapt2 compile` + `aapt2 link --java` (default `beta` variant, exercising
-   `app/src/beta/res`), and runs `javac -source 17 -target 17` for both `ts` and `pion`.
+   `app/src/beta/res`), and runs `javac -source 17 -target 17` for `ts` and `pion`; `dual` stages the very Java,
+   rules, manifest and dependencies `ts` does (the app's Hermes side kept whole beside the Pion core), which is held
+   to `ts`'s staging byte for byte instead of compiled again.
 """
 from __future__ import annotations
 
@@ -549,6 +551,29 @@ def stage_via_android_pion(
     return json.loads(apk_json.read_text(encoding="utf-8"))
 
 
+def check_dual_like_ts(ts_dir: Path, ts_cfg: dict, dual_dir: Path, dual_cfg: dict) -> None:
+    """`STILLFAIL_CORE=dual` stages what `ts` does (Java, R8 rules, manifest, apk.json but its note, apk.lock)."""
+    strip = lambda c: {k: v for k, v in c.items() if k != "//"}
+    if strip(ts_cfg) != strip(dual_cfg):
+        raise GateError("STILLFAIL_CORE=dual's staged apk.json is not ts's")
+    for name in ("proguard-rules.pro", "AndroidManifest.xml"):
+        if (ts_dir / name).read_bytes() != (dual_dir / name).read_bytes():
+            raise GateError(f"STILLFAIL_CORE=dual's staged {name} is not ts's")
+    ts_lock = (ts_dir / ts_cfg["lock"]).resolve()
+    dual_lock = (dual_dir / dual_cfg["lock"]).resolve()
+    if ts_lock.read_bytes() != dual_lock.read_bytes():
+        raise GateError("STILLFAIL_CORE=dual's apk.lock is not ts's")
+    for jdir in ts_cfg.get("java") or ():
+        a, b = (ts_dir / jdir).resolve(), (dual_dir / jdir).resolve()
+        fa = sorted(p.relative_to(a) for p in a.rglob("*.java"))
+        fb = sorted(p.relative_to(b) for p in b.rglob("*.java"))
+        if fa != fb:
+            raise GateError(f"STILLFAIL_CORE=dual stages other Java files than ts in {jdir}")
+        for rel in fa:
+            if (a / rel).read_bytes() != (b / rel).read_bytes():
+                raise GateError(f"STILLFAIL_CORE=dual's staged {jdir}/{rel} is not ts's")
+
+
 def run_gate(args: argparse.Namespace) -> None:
     t0 = time.monotonic()
     app_dir = Path(args.app_dir).resolve()
@@ -559,7 +584,7 @@ def run_gate(args: argparse.Namespace) -> None:
     invar_dir = resolve_invar_dir(app_dir, Path(args.invar_dir) if args.invar_dir else None)
     cache_dir = Path(args.cache_dir).expanduser().resolve()
     repos = tuple(args.repo_url) if args.repo_url else DEFAULT_REPOS
-    modes = ["ts", "pion"] if args.core == "both" else [args.core]
+    modes = {"all": ["ts", "pion", "dual"], "both": ["ts", "pion"]}.get(args.core, [args.core])
 
     work_ctx = tempfile.TemporaryDirectory(prefix="android-java-gate-") if not args.work_dir else None
     work = Path(args.work_dir).resolve() if args.work_dir else Path(work_ctx.name)
@@ -574,6 +599,8 @@ def run_gate(args: argparse.Namespace) -> None:
             lock_path = (stage_dir / cfg["lock"]).resolve()
             staged[mode] = (stage_dir, cfg, read_lock(lock_path))
         t_stage = time.monotonic() - t_stage0
+        if "dual" in staged and "ts" in staged:
+            check_dual_like_ts(staged["ts"][0], staged["ts"][1], staged["dual"][0], staged["dual"][1])
 
         # Primary config (ts when running both, else the requested mode) supplies compileSdk/variants/res.
         primary_mode = modes[0]
@@ -692,6 +719,10 @@ def run_gate(args: argparse.Namespace) -> None:
         mode_times: list[str] = []
         total_srcs = 0
         for mode in modes:
+            if mode == "dual" and "ts" in staged:
+                # (held to ts's staging above: the same sources compile the same)
+                mode_times.append("dual:=ts")
+                continue
             t_m0 = time.monotonic()
             stage_dir, cfg, lock_deps = staged[mode]
             mode_resolved = [dep_map[(c, e)] for c, e, _s in lock_deps if e and e != "none"]
@@ -752,7 +783,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--work-dir", default=None, help="Optional scratch directory (default: temp dir)")
     ap.add_argument("--sdk-dir", default=None, help="Android SDK root (default: ANDROID_HOME)")
-    ap.add_argument("--core", choices=("both", "ts", "pion"), default="both")
+    ap.add_argument("--core", choices=("all", "both", "ts", "pion", "dual"), default="all")
     ap.add_argument("--variant", default="beta")
     ap.add_argument("--offline", action="store_true", help="Fail instead of downloading missing deps")
     ap.add_argument("--prune-cache", action="store_true", help="Remove cache entries not in current apk.lock")

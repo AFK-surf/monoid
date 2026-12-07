@@ -698,7 +698,11 @@ fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, ho
     sf::set_shortcuts(sfdesk::tip_keys(src))
   })
   guard words_set else { return }
-  root.reacts(fn() { (src.topic("prefs", collections::ordered_map_new()).get().value, root.window_w(), sf::native_able()) }, fn(a) {
+  // (how text is set as chosen before the core has it too: what the faces are told of it, as of the press)
+  root.reacts(fn() {
+    let p = src.topic("prefs", collections::ordered_map_new()).get().value
+    (p, root.window_w(), sf::native_able(), settings::typography(p))
+  }, fn(a) {
     // (none before the first frame gives the window: told as anything there would be laid out by the wide frame's
     // being otherwise and its faces then changed with nothing measured yet)
     if a.1 > 0.0 {

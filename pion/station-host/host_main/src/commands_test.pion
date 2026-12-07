@@ -68,6 +68,60 @@ test "the release's reader: stillfail-pion.exe on Windows" {
   debug_assert(release_reader("/Applications/x", "darwin") == "/Applications/x/station/stillfail-pion", "macOS")
 }
 
+test "multi-call dispatch: argv0 and reader-only flags route to reader_cli without hijacking station subcommands" {
+  debug_assert(is_pion_reader_argv0("stillfail-pion"), "bare unix name")
+  debug_assert(is_pion_reader_argv0("/opt/app/station/stillfail-pion"), "unix path")
+  debug_assert(is_pion_reader_argv0("C:\\app\\station\\STILLFAIL-PION.EXE"), "windows path uppercase")
+  debug_assert(!is_pion_reader_argv0("/opt/app/station/stillfail-station-pion"), "host binary is not reader argv0")
+  debug_assert(!is_pion_reader_argv0("C:\\app\\station\\stillfail-station-pion.exe"), "host exe is not reader argv0")
+
+  debug_assert(is_pion_reader_direct_args(["host", "--smoke-stdio"]), "smoke flag")
+  debug_assert(is_pion_reader_direct_args(["host", "--data", "/d"]), "reader --data")
+  debug_assert(is_pion_reader_direct_args(["host", "--data", "/d", "--sep", "\\"]), "reader --data --sep")
+  debug_assert(is_pion_reader_direct_args(["host", "--data", "/d", "--sessions", "1"]), "reader --sessions")
+  debug_assert(is_pion_reader_direct_args(["host", "--data", "/d", "--serve", "/tmp/r.sock"]), "reader --serve")
+  debug_assert(!is_pion_reader_direct_args(["host", "--data", "/d", "status"]), "station status subcommand not hijacked")
+  debug_assert(!is_pion_reader_direct_args(["host", "--data", "/d", "bogus"]), "unknown subcommand not hijacked")
+  debug_assert(!is_pion_reader_direct_args(["host", "--version"]), "--version stays host")
+  debug_assert(!is_pion_reader_direct_args(["host", "run", "--data", "/d"]), "station run not hijacked")
+}
+
+test "resolve_external_builder_reader: skips self symlink, honors cross-bundle symlink and standalone replaced reader" {
+  if station_sys::os_name() == "win32" { return }
+  let dir = "/tmp/sf-builder-reader-test-" + host_shim::wall_ms().to_string()
+  let st_a = dir + "/a/station"
+  let st_b = dir + "/b/station"
+  let _ = station_sys::mkdir_p(st_a)
+  let _ = station_sys::mkdir_p(st_b)
+  let host_a = st_a + "/stillfail-station-pion"
+  let reader_a = st_a + "/stillfail-pion"
+  let host_b = st_b + "/stillfail-station-pion"
+  let reader_b = st_b + "/stillfail-pion"
+  let _ = station_sys::write_file_atomic(host_a, "host-a".to_bytes())
+  let _ = station_sys::write_file_atomic(host_b, "host-b".to_bytes())
+  // 1) Symlink `a/station/stillfail-pion -> stillfail-station-pion` resolves to self (in-process).
+  let _ = station_sys::symlink("stillfail-station-pion", reader_a)
+  debug_assert(station_sys::readlink(reader_a) == Some("stillfail-station-pion"), "symlink a created")
+  debug_assert(!is_distinct_external_reader(reader_a, host_a), "multi-call self symlink must run in-process")
+  // 2) Cross-bundle symlink `b/station/stillfail-pion -> stillfail-station-pion` resolves to host B (external).
+  let _ = station_sys::symlink("stillfail-station-pion", reader_b)
+  debug_assert(station_sys::readlink(reader_b) == Some("stillfail-station-pion"), "symlink b created")
+  debug_assert(is_distinct_external_reader(reader_b, host_a), "other bundle symlink must be treated as external")
+  // 3) Standalone replaced file (`update replace --reader`) is detected as external.
+  let _ = unlink(reader_a.as_cstr())
+  let _ = station_sys::write_file_atomic(reader_a, "custom-reader".to_bytes())
+  debug_assert(is_distinct_external_reader(reader_a, host_a), "standalone replaced reader must be honored")
+  let _ = unlink(reader_a.as_cstr())
+  let _ = unlink(host_a.as_cstr())
+  let _ = unlink(reader_b.as_cstr())
+  let _ = unlink(host_b.as_cstr())
+  let _ = rmdir(st_a.as_cstr())
+  let _ = rmdir((dir + "/a").as_cstr())
+  let _ = rmdir(st_b.as_cstr())
+  let _ = rmdir((dir + "/b").as_cstr())
+  let _ = rmdir(dir.as_cstr())
+}
+
 test "P1-3: request_launcher_handover_for_os never signals launcher on win32" {
   let dir = "/tmp/sf-win32-handover-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir + "/run")

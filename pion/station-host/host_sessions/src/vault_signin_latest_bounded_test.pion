@@ -50,6 +50,7 @@ fn vslb_owner() -> TurnOwner {
     told: None,
     connect_bots: Map::new(),
     projects_told: Map::new(),
+    failover: FailoverState::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,

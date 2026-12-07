@@ -44,7 +44,7 @@ pub fn MdTypography::default() -> MdTypography {
 /// changes (0: Md::lh's); `apart`: a part after another (a reader's block after the one over it), its first block as far
 /// below it as after a paragraph, or its own margin where that is more (markdown_part's);
 /// `ink` (0: the theme's text); `document`: its headings a document's; `bleed`: how far past its column either side its
-/// tables scroll, as it changes (a chat's margin, by the width its list is given: bound, its tables kept); `copy`: its tables offer to be copied; `fit_tables`: each table shown whole in the column, as much
+/// tables scroll, as it changes (a chat's margin, by the width its list is given: bound, its tables kept); `copy`: its tables offer to be copied; `code_keys`: its blocks of code have their keys (a sample only shown: none); `fit_tables`: each table shown whole in the column, as much
 /// smaller as makes it fit, rather than part of it left to scroll to (a chat's shared picture: markdown's); `paths`: the files its paths name are a session's (chips);
 /// `found`: words found, in bold; `found_at`, where a find marks them (None: in bold alone): each coloured in, the one it
 /// is at (counting them through all its words, -1 none) with a line at its foot (found_marks); `lit`, a passage of
@@ -64,7 +64,7 @@ pub fn MdTypography::default() -> MdTypography {
 /// piece of one block: View::scrolls_window's `reused`), which block it is read through it, the same nodes.
 /// The node.
 
-pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Option[codec::Json], size? : () -> Double, line? : () -> Double, apart? : Bool, ink? : () -> Int64, document? : Bool, bleed? : () -> Double, copy? : Bool, fit_tables? : Bool, paths? : Bool, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : (view::View, Array[(String, String, Int)]) -> Unit, link_cards? : (TipLayer, (LinkOf) -> Option[LinkCard]), one_line? : Bool, one_line_by? : () -> Bool, chat_title? : (String) -> Option[String], code? : (String) -> Option[(view::View, () -> String) -> Unit], files? : (String) -> Option[PlacedNode], screens? : ScreensNode, piece? : Option[MdPiece], piece_by? : () -> Option[MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], text_face? : () -> Option[Int], code_face? : () -> Option[Int], typography? : () -> MdTypography, serif? : () -> Bool, nodes? : () -> Array[codec::Json], loc~ : String = "") -> view::View {
+pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Option[codec::Json], size? : () -> Double, line? : () -> Double, apart? : Bool, ink? : () -> Int64, document? : Bool, bleed? : () -> Double, copy? : Bool, code_keys? : Bool, fit_tables? : Bool, paths? : Bool, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : (view::View, Array[(String, String, Int)]) -> Unit, link_cards? : (TipLayer, (LinkOf) -> Option[LinkCard]), one_line? : Bool, one_line_by? : () -> Bool, chat_title? : (String) -> Option[String], code? : (String) -> Option[(view::View, () -> String) -> Unit], files? : (String) -> Option[PlacedNode], screens? : ScreensNode, piece? : Option[MdPiece], piece_by? : () -> Option[MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], text_face? : () -> Option[Int], code_face? : () -> Option[Int], typography? : () -> MdTypography, serif? : () -> Bool, nodes? : () -> Array[codec::Json], loc~ : String = "") -> view::View {
   let tree = match tree { Some(x) => x, None => fn() { Option::None } }
   let size = match size { Some(x) => x, None => fn() { 0.0 } }
   let line = match line { Some(x) => x, None => fn() { 0.0 } }
@@ -73,6 +73,7 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
   let document = match document { Some(x) => x, None => false }
   let bleed = match bleed { Some(x) => x, None => fn() { 0.0 } }
   let copy = match copy { Some(x) => x, None => true }
+  let code_keys = match code_keys { Some(x) => x, None => true }
   let fit_tables = match fit_tables { Some(x) => x, None => false }
   let paths = match paths { Some(x) => x, None => false }
   let found = match found { Some(x) => x, None => fn() { [] } }
@@ -123,6 +124,7 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
       document: document,
       bleed: bleed,
       copy: copy,
+      code_keys: code_keys,
       fit: fit_tables,
       paths: paths,
       found: found,
@@ -364,6 +366,7 @@ struct MdNode {
   document : Bool
   bleed : () -> Double
   copy : Bool
+  code_keys : Bool
   fit : Bool
   paths : Bool
   found : () -> Array[String]
@@ -748,7 +751,7 @@ fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[M
         inner.grow(view::Live::Is(1.0), loc="src/controls/markdown_node.pion@ui").basis(view::Live::Is(Some(0.0)), loc="src/controls/markdown_node.pion@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/markdown_node.pion@ui").padding(view::Live::Is((md_quote_in, 0.0, 0.0, 0.0)), loc="src/controls/markdown_node.pion@ui") |> ignore
         // (its paragraphs copied as one quote: @ui.picked_html)
         ui::words_shaped(inner, fn() { ui::WordsShape::Quote(inner.id()) }) |> ignore
-        let quoted = MdNode::{ ..md, ink: fn() { web().muted }, bleed: fn() { 0.0 } }
+        let quoted = MdNode::{ ..md, ink: fn() { web().muted }, bleed: fn() { 0.0 }, apart: false, table_rows: Option::None, rows_by: Option::None }
         md_blocks_node(inner, quoted, fn() {
           match block() {
             Some(MdBlock::Quote(bs)) => bs
@@ -786,7 +789,7 @@ fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[M
       }, face=md.code_face, scale=fn() {
         let t = (md.typography)()
         t.prose_scale * t.code_scale
-      }, code_cjk=fn() { (md.typography)().code_cjk }, loc="src/controls/markdown_node.pion@ui")
+      }, code_cjk=fn() { (md.typography)().code_cjk }, keys=md.code_keys, loc="src/controls/markdown_node.pion@ui")
     }
     // (drawn another way, as its language says: a chart, its code as it changes; another language's made again)
     // (drawn another way, as its language says: a chart, its code as it changes; another language's made again)
@@ -1171,7 +1174,7 @@ fn md_line(md : MdNode, size : Double) -> Double {
 fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth : Int, items? : Option[(Int, Int)], items_by? : () -> Option[(Int, Int)]) -> Unit {
   let items = match items { Some(v) => v, None => Option::None }
 
-  let inner_md = MdNode::{ ..md, bleed: fn() { 0.0 }, table_rows: Option::None, rows_by: Option::None }
+  let inner_md = MdNode::{ ..md, bleed: fn() { 0.0 }, apart: false, table_rows: Option::None, rows_by: Option::None }
   let s = md.size
   // (the list's own, worked out once for all its items as what they are worked out of changes)
   let ordered_now = signals::computed(fn(_) { collections::opt_map(list(), fn(l) { l.ordered }).unwrap_or(false) }, loc="src/controls/markdown_node.pion@ui")
@@ -1421,15 +1424,16 @@ fn md_task_node(t : view::View, done : () -> Bool, line : () -> Double, loc~ : S
 /// 2026-11-17, 「为啥上面空了那么多」). Otherwise, with a mouse, no bar: its wrap and copy keys are icons in its top right
 /// corner (code_block's tray), taking no room, shown while the pointer is on the block, or always (`keys_always`; the
 /// user, 2026-11-17: 「hover 才显示，不占空间，悬浮，可以配置成永远显示」, then the icons of GitHub's and Cursor's, 方案 2);
-/// with a finger, which hovers over nothing, on their bar over it. The app's one block of code or of a command to copy
+/// with a finger, which hovers over nothing, on their bar over it; none of them where `keys` is false. The app's one block of code or of a command to copy
 /// (the user, 2026-11-17: 「合成一个组件」).
 
-pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String, colours : () -> Option[String], face? : () -> Option[Int], scale? : () -> Double, code_cjk? : () -> Option[view::CjkOverride], command? : Bool, keys_always? : Bool, loc~ : String = "") -> Unit {
+pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String, colours : () -> Option[String], face? : () -> Option[Int], scale? : () -> Double, code_cjk? : () -> Option[view::CjkOverride], command? : Bool, keys_always? : Bool, keys? : Bool, loc~ : String = "") -> Unit {
   let face = match face { Some(x) => x, None => fn() { Option::None } }
   let scale = match scale { Some(x) => x, None => fn() { 1.0 } }
   let code_cjk = match code_cjk { Some(x) => x, None => fn() { Option::None } }
   let command = match command { Some(x) => x, None => false }
   let keys_always = match keys_always { Some(x) => x, None => false }
+  let keys = match keys { Some(x) => x, None => true }
 
   let over = native_input() is .Mouse
   let key_inset = paint::capsule_in(row_corner, code_key_h)
@@ -1590,7 +1594,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
     copy_key(b)
   }
   // (with a mouse its keys are the tray's, after the code; with a finger, which hovers over nothing, on their bar over it)
-  if !over {
+  if keys && !over {
     p.box(made_for=loc, bar, loc="src/controls/markdown_node.pion@ui") |> ignore
   }
   p.box(fn(sc) {
@@ -1612,7 +1616,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
   |> ignore
   // (with a mouse: code_block's tray, its wrap and copy keys icons on the canvas within a hairline, concentric with
   // the block's corner a step of the ladder in, as high as a line of code and its room less that step)
-  if over {
+  if keys && over {
     let in_ = row_corner - small_corner
     let side = code_line_wide + code_room_y * 2.0 - in_ * 2.0
     p.box(made_for=loc, fn(o) {

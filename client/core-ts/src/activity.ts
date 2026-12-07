@@ -251,15 +251,28 @@ function taskOf(a: Record<string, J>): string {
   return name || (typeof a.command === "string" ? commandLine(a.command) : "");
 }
 
+const taskCallKept = new WeakMap<object, { text: string; entry: [string, string] | null }>();
+const agentCallKept = new WeakMap<object, { text: string; callId: string; label: string | null; ids: string[] }>();
+const agentResultKept = new WeakMap<object, { text: string; aid: string | null; chatKey: string | null }>();
+const agentNotifKept = new WeakMap<object, { text: string; pairs: [string, string][] }>();
+
 /// The tasks a transcript prepares on other stations (station_task prepare), by `<station>/<key>`: what each runs.
 export function tasksOf(timeline: J[]): Map<string, string> {
   const out = new Map<string, string>();
   for (const e of timeline) {
     if (e?.kind !== "tool_call" || typeof e.tool !== "string" || toolName(e.tool) !== "station_task" || typeof e.text !== "string") continue;
-    const a = args(e.text);
-    if (a?.action !== "prepare" || typeof a.station !== "string" || typeof a.key !== "string") continue;
-    const what = taskOf(a);
-    if (what) out.set(`${a.station}/${a.key}`, what);
+    let kept = taskCallKept.get(e);
+    if (kept === undefined || kept.text !== e.text) {
+      const a = args(e.text);
+      let entry: [string, string] | null = null;
+      if (a?.action === "prepare" && typeof a.station === "string" && typeof a.key === "string") {
+        const what = taskOf(a);
+        if (what) entry = [`${a.station}/${a.key}`, what];
+      }
+      kept = { text: e.text, entry };
+      taskCallKept.set(e, kept);
+    }
+    if (kept.entry !== null) out.set(kept.entry[0], kept.entry[1]);
   }
   return out;
 }
@@ -286,38 +299,62 @@ export function agentsOf(timeline: J[], threads?: J[]): Map<string, string> {
     if (e?.kind === "tool_call" && typeof e.tool === "string" && typeof e.text === "string") {
       const name = toolName(e.tool);
       if (!["Agent", "Task", "spawn_agent", "subagent", "invoke_subagent", "chat_create", "swarm"].includes(name)) continue;
-      const a = args(e.text);
-      if (!a) continue;
-      const cand = [a.name, a.Role, a.role, a.title, a.description, a.subagent_type, a.TypeName, a.task_name].find(
-        (v) => typeof v === "string" && v.trim() !== "" && !isOpaqueId(v.trim()),
-      );
-      if (typeof cand === "string") {
-        const label = firstLine(cand);
-        lastLabel = label;
-        if (typeof e.callId === "string" && e.callId) byCallId.set(e.callId, label);
-        for (const idField of [a.agent_id, a.id, a.chat]) {
-          if (typeof idField === "string" && idField.trim() !== "") out.set(idField.trim(), label);
+      const cid = typeof e.callId === "string" ? e.callId : "";
+      let kept = agentCallKept.get(e);
+      if (kept === undefined || kept.text !== e.text || kept.callId !== cid) {
+        const a = args(e.text);
+        let label: string | null = null;
+        const ids: string[] = [];
+        if (a) {
+          const cand = [a.name, a.Role, a.role, a.title, a.description, a.subagent_type, a.TypeName, a.task_name].find(
+            (v) => typeof v === "string" && v.trim() !== "" && !isOpaqueId(v.trim()),
+          );
+          if (typeof cand === "string") {
+            label = firstLine(cand);
+            for (const idField of [a.agent_id, a.id, a.chat]) {
+              if (typeof idField === "string" && idField.trim() !== "") ids.push(idField.trim());
+            }
+          }
         }
+        kept = { text: e.text, callId: cid, label, ids };
+        agentCallKept.set(e, kept);
+      }
+      if (kept.label !== null) {
+        lastLabel = kept.label;
+        if (kept.callId) byCallId.set(kept.callId, kept.label);
+        for (const id of kept.ids) out.set(id, kept.label);
       }
     } else if (e?.kind === "tool_result" && typeof e.text === "string") {
       const label = (typeof e.callId === "string" ? byCallId.get(e.callId) : undefined) ?? lastLabel;
       if (!label) continue;
-      const aid = /\b(?:agentId|agent_id|conversationId|Conversation ID|task_id)["'\s:=]+["']?([A-Za-z0-9_-]{6,})/i.exec(e.text)?.[1];
-      if (aid) out.set(aid, label);
-      const chatKey = /\/chats\/(c-[A-Za-z0-9_-]+)/.exec(e.text)?.[1];
-      if (chatKey) out.set(chatKey, label);
-    } else if (e?.kind === "user" && typeof e.text === "string" && e.text.includes("<task-notification>")) {
-      const re = /<task-notification>([\s\S]*?)<\/task-notification>/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(e.text)) !== null) {
-        const block = m[1] ?? "";
-        const tid = /<task-id>([^<]+)<\/task-id>/.exec(block)?.[1]?.trim();
-        const sum = /<summary>([\s\S]*?)<\/summary>/.exec(block)?.[1]?.trim() ?? "";
-        const said = /^Agent "([\s\S]*)" (?:completed|failed|finished|was stopped)/.exec(sum)?.[1]?.trim();
-        if (tid && said && !isOpaqueId(said)) {
-          out.set(tid, firstLine(said));
-        }
+      let kept = agentResultKept.get(e);
+      if (kept === undefined || kept.text !== e.text) {
+        const aid = /\b(?:agentId|agent_id|conversationId|Conversation ID|task_id)["'\s:=]+["']?([A-Za-z0-9_-]{6,})/i.exec(e.text)?.[1] ?? null;
+        const chatKey = /\/chats\/(c-[A-Za-z0-9_-]+)/.exec(e.text)?.[1] ?? null;
+        kept = { text: e.text, aid, chatKey };
+        agentResultKept.set(e, kept);
       }
+      if (kept.aid !== null) out.set(kept.aid, label);
+      if (kept.chatKey !== null) out.set(kept.chatKey, label);
+    } else if (e?.kind === "user" && typeof e.text === "string" && e.text.includes("<task-notification>")) {
+      let kept = agentNotifKept.get(e);
+      if (kept === undefined || kept.text !== e.text) {
+        const pairs: [string, string][] = [];
+        const re = /<task-notification>([\s\S]*?)<\/task-notification>/g;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(e.text)) !== null) {
+          const block = m[1] ?? "";
+          const tid = /<task-id>([^<]+)<\/task-id>/.exec(block)?.[1]?.trim();
+          const sum = /<summary>([\s\S]*?)<\/summary>/.exec(block)?.[1]?.trim() ?? "";
+          const said = /^Agent "([\s\S]*)" (?:completed|failed|finished|was stopped)/.exec(sum)?.[1]?.trim();
+          if (tid && said && !isOpaqueId(said)) {
+            pairs.push([tid, firstLine(said)]);
+          }
+        }
+        kept = { text: e.text, pairs };
+        agentNotifKept.set(e, kept);
+      }
+      for (const [tid, label] of kept.pairs) out.set(tid, label);
     }
   }
   return out;

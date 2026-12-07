@@ -81,6 +81,7 @@ export function pionBinary(): string | null {
     : undefined;
   const candidates = [
     fileURLToPath(new URL(`./${platform.exe("stillfail-pion")}`, import.meta.url)),
+    fileURLToPath(new URL(`./${platform.exe("stillfail-station-pion")}`, import.meta.url)),
     hostBuild,
   ];
   const found = candidates.find((p) => p !== undefined && p !== "" && isExecutableFile(p)) ?? null;

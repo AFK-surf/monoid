@@ -712,21 +712,26 @@ fn deliver_pending_with(
   Ok(())
 }
 
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
-  deliver_pending_with(
-    db,
-    owner,
-    only_keys,
-    fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
-      start_legacy_edits_prep(w, s, db_path, stop, box)
-    },
-    fn(key : String) -> Bool { cmft_ready(db, owner, key, clock_monotonic_us() / 1000L) },
-    fn(row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
-    fn(row : Map[String, base_codec::Json], key : String, rt : String, prof_in : String, pinned : Bool) -> Bool {
-      let mut prof_id = prof_in
+fn preturn_prepare_turn(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  row : Map[String, base_codec::Json],
+  key : String,
+  rt_in : String,
+  prof_in : String,
+  pinned : Bool,
+  now_ms : Int64,
+) -> Bool {
+  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let home = failover_home_ws(w_opt, owner.data)
+  let (rt, prof_next) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
+  let mut prof_id = prof_next
+  match w_opt {
+    Some(w) => {
       // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.
       if !pinned && owner.borrow.is_slot_capped(w, key, prof_id) {
-        let listed = match sql_db::row_val(row, "profiles") { Str(sv) => match base_codec::json_parse(sv) { Ok(Arr(items)) => string_items(base_codec::json_arr(items)); _ => [] }; _ => [] }
+        let listed = parse_session_profiles(row)
         match select_profile(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false) {
           Ok(next_p) if next_p.id != prof_id => {
             let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL", [base_codec::json_str(next_p.id), base_codec::json_str(key), base_codec::json_str(prof_id)])
@@ -740,7 +745,24 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       }
       if owner.borrow.waits_slot(w, owner, key, prof_id, pinned) { return false }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return false }
-      true
+    }
+    None => ()
+  }
+  true
+}
+
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
+  deliver_pending_with(
+    db,
+    owner,
+    only_keys,
+    fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
+      start_legacy_edits_prep(w, s, db_path, stop, box)
+    },
+    fn(key : String) -> Bool { cmft_ready(db, owner, key, clock_monotonic_us() / 1000L) },
+    fn(row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
+    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool {
+      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, clock_now_ms(w))
     },
     fn(tids : Array[Int64]) -> Unit { start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box) },
     fn(batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Bool, String] {

@@ -141,6 +141,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
     face_here: face_here,
     face_failed: face_failed,
     own_code_face: own_code_preview,
+    own_ui_face: own_ui_preview,
     read_only: if src.read_only { read_only_words } else { "" },
     devices_on: src.asks_devices,
     move_on: fn() { (src.asks_station_move)() },
@@ -161,6 +162,64 @@ pub struct ReportingHost {
 /// The host's, set once as the app starts (src/stillfail main); None under a Tester (reset), unless its test sets one.
 // (by the one host: functions, no value to compare)
 // moved to 00_init_order.pion: reporting_host
+
+///|
+/// Which core an app carrying both runs (Android's `STILLFAIL_CORE=dual`: the pure-Pion core, or Hermes to fall back
+/// to), as its host keeps it (`pion/app/native/core_mode_switch.h`); None where the app carries one core (no row then).
+/// `status` is the host's bits (`CORE_MODE_*`), `set` keeps the switch for the next start (false: not kept).
+pub struct CoreModeHost {
+  pub status : () -> Int
+  pub set : (Bool) -> Bool
+}
+
+// moved to 00_init_order.pion: core_mode_host
+
+///|
+/// What the host says of its cores, read again whenever the switch is turned (`core_mode_turned`).
+pub fn core_mode_status() -> Option[Int] {
+  core_mode_said.get() |> ignore
+  match core_mode_host.get() {
+    Some(h) => Some((h.status)())
+    Option::None => Option::None
+  }
+}
+
+///|
+/// This process runs the Pion core.
+pub fn core_mode_active_pion(bits : Int) -> Bool {
+  (bits / 2) % 2 == 1
+}
+
+///|
+/// The next start runs the Pion core (the switch as shown).
+pub fn core_mode_on(bits : Int) -> Bool {
+  (bits / 4) % 2 == 1
+}
+
+///|
+/// This build fell back to Hermes as it started.
+pub fn core_mode_fell_back(bits : Int) -> Bool {
+  (bits / 8) % 2 == 1
+}
+
+///|
+/// ...and the person was not told yet.
+pub fn core_mode_notice(bits : Int) -> Bool {
+  (bits / 16) % 2 == 1
+}
+
+///|
+/// The switch turned (`on`): kept for the next start where the host could, said whether it was.
+pub fn core_mode_turn(on : Bool) -> Bool {
+  match signals::untracked(fn() { core_mode_host.get() }) {
+    Some(h) => {
+      let kept = (h.set)(on)
+      core_mode_said.set(signals::untracked(fn() { core_mode_said.get() }) + 1)
+      kept
+    }
+    Option::None => false
+  }
+}
 
 ///|
 /// Whether this device's core sends what people use (the prefs' `counted`, client/core-ts/src/use-counts.ts: a build
