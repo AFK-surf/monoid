@@ -310,17 +310,26 @@ test "hub p2p reclaim: concurrent get_k and identity_k while store.get_k is pend
   sm.retune(["https://r1.example"], [])
   let meshes : Array[mesh::Mesh] = []
   let ids : Array[StationIdentity] = []
-  for _ in 0..<2 {
-    let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      sm.get_k(fn(ex : effect::Exit[mesh::Mesh]) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(m) => meshes.push(m)
-          _ => ()
-        }
-        fk(effect::Exit::Succeeded(()))
-      })
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sm.get_k(fn(ex : effect::Exit[mesh::Mesh]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(m) => meshes.push(m)
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
     })
-  }
+  })
+  // Let the first get_k's begin_make fiber reach seed_k and park on get_gate (self.keying = Some).
+  net.settle()
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sm.get_k(fn(ex : effect::Exit[mesh::Mesh]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(m) => meshes.push(m)
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
   let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sm.identity_k(fn(ex : effect::Exit[StationIdentity]) -> Unit {
       match ex {
