@@ -15,8 +15,8 @@
 ///| - `usage.memPressure` from `pressure`, else `load.memoryPressure` ("normal"/"ok", "high"/"warn", "critical"),
 ///|   else from `load.memory` (under 5% available "critical", under 15% "warn"), else left out. Available memory is
 ///|   held within `0..totalBytes` (a balloon's guest may say more than it has); `reservedMemGiB`, memory the caller
-///|   has just given work there that the station's word does not count yet, is taken from it, and where it is any the
-///|   worse of the word and what is left holds.
+///|   has just given work there that the station's word does not count yet, is taken from it: a word moves up as many
+///|   steps as the holds move the bytes' own, never more (a Mac at 3% of purgeable memory said "normal" stays "ok").
 ///| - `usage.turns` is `load.running.turns` plus the `inflight` deliveries; left out when neither says any (an
 ///|   unknown count is never 0). `usage.activeSessions` is `scheduling.activeSessions` (else `load.running.sessions`)
 ///|   plus `inflightNewSessions` alone: a delivery in flight may be a thread's next message, never a session of its
@@ -24,8 +24,10 @@
 ///| - Tasks: `usage.freeCpuSlots` from `scheduling.freeCpuSlots`, else its slots (`taskCpuSlots`, else `load.cpus`)
 ///|   less `scheduling.busyCpuSlots`, less the row's `reservedCpuSlots` (slots the caller has just given tasks there,
 ///|   which the station's count does not say yet), held within `0..slots`; left out when nothing says any.
-///|   `usage.queuedTasks` from `scheduling.queuedTasks` (a whole number, never below 0). `screen` only as
-///|   `scheduling.hasScreen` says it: a station that says nothing has none for a task that needs one.
+///|   The station's free count is held within `0..slots` before the holds are taken. `usage.queuedTasks` from
+///|   `scheduling.queuedTasks`, the tasks waiting there for CPU slots (rounded up, never below 0). `screen` only as
+///|   `scheduling.hasScreen` says it (a bool): a station that says nothing has none for a task that needs one.
+///|   Constraints (CEL `target.os`, `target.arch`) and plugins read the words `canon_os` and `canon_arch` give.
 ///| - `usage.cpu` from `load.cpuBusy` (a share, or `{share}`), `gpu` where `load.gpus` lists one; taints as given,
 ///|   but an `expiresAtMs` of 0 (in force for good) said as none.
 ///| - Accounts: those given (`accounts`: a station's own profiles and copies lent to it) are kept as they are, and the
@@ -69,6 +71,28 @@ fn pressure_rank(p : String) -> Int {
   }
 }
 
+fn pressure_of_rank(r : Int) -> String {
+  if r >= 2 {
+    "critical"
+  } else if r == 1 {
+    "warn"
+  } else {
+    "ok"
+  }
+}
+
+///| The pressure rank of `free` of `total` bytes (under 5% available "critical", under 15% "warn").
+fn share_rank(free : Double, total : Double) -> Int {
+  let share = free / total
+  if share < 0.05 {
+    2
+  } else if share < 0.15 {
+    1
+  } else {
+    0
+  }
+}
+
 fn mem_pressure_of(row : form::Json, load : form::Json) -> Option[String] {
   let words = [jfield(row, "pressure"), jfield(load, "pressure"), jfield(load, "memoryPressure")]
   let mut word : Option[String] = None
@@ -79,20 +103,22 @@ fn mem_pressure_of(row : form::Json, load : form::Json) -> Option[String] {
   }
   let held = nonneg_of(jfield(row, "reservedMemGiB")) * gib
   let memory = jfield(load, "memory")
-  let left = match (num_of(jfield(memory, "availableBytes")), num_of(jfield(memory, "totalBytes"))) {
+  // (the ranks of the bytes before and after the caller's holds)
+  let ranks = match (num_of(jfield(memory, "availableBytes")), num_of(jfield(memory, "totalBytes"))) {
     (Some(free), Some(total)) =>
     if total > 0.0 {
-      let share = (clamp_within(free, total) - held) / total
-      Some(if share < 0.05 { "critical" } else if share < 0.15 { "warn" } else { "ok" })
+      let kept = clamp_within(free, total)
+      Some((share_rank(kept, total), share_rank(kept - held, total)))
     } else {
       None
     }
     _ => None
   }
-  match (word, left) {
-    (Some(w), Some(l)) => if held > 0.0 && pressure_rank(l) > pressure_rank(w) { Some(l) } else { Some(w) }
+  match (word, ranks) {
+    (Some(w), Some((before, after))) => Some(pressure_of_rank(pressure_rank(w) + after - before))
     (Some(w), None) => Some(w)
-    (None, l) => l
+    (None, Some((_, after))) => Some(pressure_of_rank(after))
+    (None, None) => None
   }
 }
 
@@ -173,7 +199,10 @@ fn free_slots_of(row : form::Json, load : form::Json, sched : form::Json) -> Opt
     _ => None
   }
   match (live, slots) {
-    (Some(n), Some(most)) => Some(clamp_within(n - held, if most > 0.0 { most } else { 0.0 }))
+    (Some(n), Some(most)) => {
+      let cap = if most > 0.0 { most } else { 0.0 }
+      Some(clamp_within(clamp_within(n, cap) - held, cap))
+    }
     (Some(n), None) => Some(if n - held > 0.0 { n - held } else { 0.0 })
     _ => None
   }
@@ -272,7 +301,7 @@ pub fn project_target(row : form::Json) -> form::Json {
     None => ()
   }
   match num_of(jfield(sched, "queuedTasks")) {
-    Some(n) => usage.push(("queuedTasks", form::Json::Num(if n > 0.0 { n.floor() } else { 0.0 })))
+    Some(n) => usage.push(("queuedTasks", form::Json::Num(if n > 0.0 { n.ceil() } else { 0.0 })))
     None => ()
   }
   match jget(sched, "labels") {
