@@ -486,6 +486,8 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         None => continue
       }
     } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { continue }
+    let held = if refill || retrying { circuit_resume_wait(Some(w), db, owner, text_column(srow, "profile"), text_column(srow, "runtime"), owner.wall_ms(w), refill) } else { 0L }
+    if held > 0L { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + held, seconds: if secs > 0L { secs } else { 1L } }); continue }
     let rt = text_column(srow, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
     if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, owner.borrow.waits(w, owner, text_column(srow, "profile"), rt, text_column(srow, "ws"))) {

@@ -620,6 +620,8 @@ export class Data {
   onOpened: (db: AccountDb) => Effect.Effect<void> = () => Effect.void;
   /// Told once an opened database is published in `#dbs` and readable by views.
   onPublished: (db: AccountDb) => void = () => {};
+  /// Told once what was held of a station is gone (`retain`), so what is kept of it in memory goes too.
+  onForgotten: (station: string) => void = () => {};
   /// Told when a deferred account clears without publishing a DB (unrecoverable open failure) so callers can re-verify owners.
   onDeferredCleared: (sub: string) => void = () => {};
   /// Told after an account database settles a commit without being full (used to retry unpersisted `#liveMe`).
@@ -1987,7 +1989,10 @@ export class Data {
       }
       for (const station of db.stations()) {
         const owner = this.#owner(workspaceOf(station));
-        if (!keep(station) || (owner !== null && owner !== sub)) db.forgetStation(station);
+        if (!keep(station) || (owner !== null && owner !== sub)) {
+          db.forgetStation(station);
+          this.onForgotten(station);
+        }
       }
     }
   }
@@ -2421,6 +2426,11 @@ export class Data {
     void this.listed(station, "chats");
     this.#readQuery(readTopic(CHAT_READS.thread.name, [station, thread]));
     return this.of(station)?.chatOfThread(station, thread);
+  }
+
+  chatsOfOriginThread(station: string, thread: number): unknown[] {
+    if (!Number.isInteger(thread)) return [];
+    return this.of(station)?.chatsOfOriginThread(station, thread) ?? [];
   }
 
   /// The sidebar rows a thread's or a session's changes touch (account.ts `chatsOf`), for what the station's stream tells.

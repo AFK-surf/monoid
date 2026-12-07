@@ -267,13 +267,17 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
           "test": "sandbox and colab: auto-expose, 3-VM lease pool, and reapColab on disabled accounts"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/colab_sandbox_parity_test.pion",
+          "test": "parity(colab-sandbox): colab_command builds spec, enforces workspace/worker guards, and executes bridge subprocess"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Colab sandbox bridge subprocess invocation, command streaming, and failure teardown"
+        "PlaintextKeyring sync, SSH ControlMaster mux reuse, and VM acquire/reap pool logic live in shared assets/agents/colab-sandbox.mjs (tested by station/test/colab-sandbox.test.ts)"
       ],
-      "notes": "Colab lease pool basics covered in station_drivers_test.pion."
+      "notes": "Colab lease pool basics plus production colab_command spec generation, workspace/sandbox/worker gating, and live subprocess execution/streaming/failure teardown verified; shared Node asset colab-sandbox.mjs internals remain partial."
     },
     {
       "ts_file": "station/test/colab-service.test.ts",
@@ -477,17 +481,21 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(context): context cap bounds validation and live Command::Compact turn execution"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave6-context-lower-cap): lowering context cap on idle and running over-cap sessions triggers compaction and preserves context_before"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/context.test.ts:92-105: lowering contextCap via Settings on an idle session with tokens above the new cap immediately triggers compaction and preserves the previous cap marker until compaction finishes"
+        "station/test/context.test.ts:99-101,109-125: distinct OS runner process spawn (next != session), compactions == 1 counter, queuing messages arriving during compaction (next.prompts.length == 0), and first-time running-turn cap lowering contextBefore == 0"
       ],
-      "notes": "Real actor.pion::run + HubTestRig (suite_context_compact) plus existing unit suites cover context cap bounds validation (100k..10M & null), live Command::Compact turn execution, and live deliver_pending -> maybe_clear_cold_context clearing runtime_session_id and posting station.notice.afreshCold; lowering contextCap on an idle over-cap session remains partial."
+      "notes": "Context cap bounds validation, Command::Compact, cold-context clearing, and lowering context cap via Settings on idle/running over-cap sessions (auto-/compact trigger and context_before lifecycle) verified in hub_rig; distinct runner process identity and mid-compaction prompt queuing remain partial."
     },
     {
       "ts_file": "station/test/control-plane.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_cloud/src/control_plane_presence_test.pion",
@@ -504,13 +512,17 @@
         {
           "file": "pion/station-main/packages/station_cli/src/control_plane_parity_test.pion",
           "test": "parity(control-plane): CLI enroll --provider stillfail vs comma persists provider and gateway_keys and verifies provider specs"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/presence_grace_parity_test.pion",
+          "test": "parity(control-plane): ordinary disconnect keeps roster reached for 60s grace, reconnect failure does not extend deadline, fresh roster cancels grace, removed drops immediately"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Ordinary presence disconnect 60s roster `reached` grace period (Plane::disconnect in host_mesh/src/presence.pion:439 currently sets reached=false immediately)"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_cloud/src/{presence,presence_grace}.pion & pion/station-host/host_mesh/src/presence.pion: implemented 60s ROSTER_GRACE_MS disconnect grace window (preserving original deadline across failed reconnects, cancelling on fresh roster, notifying rosters_changed on immediate Removed/origin-switch drop)"
       ],
-      "notes": "CLI enroll --provider stillfail|comma, gateway_keys persistence, and control-plane spec parity verified in control_plane_parity_test.pion; kept partial because ordinary presence disconnect 60s roster reached grace period is not yet implemented in Plane::disconnect."
+      "missing_assertions": [],
+      "notes": "CLI enroll --provider stillfail|comma, gateway_keys persistence, control-plane spec parity, and ordinary presence disconnect 60s roster reached grace period (non-extending on failed reconnect, fresh-roster cancellation, immediate Removed drop with rosters_changed notification) all verified."
     },
     {
       "ts_file": "station/test/copilot-door.test.ts",

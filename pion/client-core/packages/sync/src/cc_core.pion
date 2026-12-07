@@ -813,6 +813,21 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
       topic_text(t, "session") == want_sess
     })
   }
+  // (an archive held for its station, refused as it was reached: told as a failed call is, `#archiveAgain`'s doing)
+  self.local_outbox.on_held_refused = fn(st : String, session : String, why : String) -> Unit {
+    let epoch = self.account_epoch
+    let params = base_codec::json_obj([("station", base_codec::json_str(st)), ("session", base_codec::json_str(session)), ("archived", base_codec::json_bool(true))])
+    let entry = self.doing.start("chat.archive", params, self.choose_now())
+    self.doing.fail(entry, why)
+    self.push_topic_changes("doing")
+    // timer: a failed archive stays on the doing topic for FAILED_SHOWN_MS, as a call's.
+    self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
+      if self.account_epoch == epoch && self.doing.get(entry).is_some() {
+        self.doing.end(entry)
+        self.push_topic_changes("doing")
+      }
+    })
+  }
   self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit {
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       t.name == "chats" || t.name == "chat" || t.name == "chatRow" || t.name == "archive" || t.name == "search" || t.name == "chatSearch"

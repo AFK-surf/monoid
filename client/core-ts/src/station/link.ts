@@ -265,10 +265,10 @@ export class Link {
   marksPending = false;
   /// What its sidebar's rows were last made of (rows-made.ts RowsMemo), so a remake makes again only those that changed.
   readonly rows: RowsMemo = rowsMemo();
-  /// Of that list, which row is each thread's, kept as its rows are read and told; and the viewer's own of the marks
-  /// kept beside them (rows-made.ts OwnHeld, null till read): so that a row is made by its key, and nothing else is
-  /// looked at.
-  readonly sharedThreads = new Map<number, string>();
+  /// Of that list, which row(s) belong to each thread (`thread` or `origin.thread`), kept as its rows are read and told;
+  /// and the viewer's own of the marks kept beside them (rows-made.ts OwnHeld, null till read): so that a row is made
+  /// by its key, and nothing else is looked at.
+  readonly sharedThreads = new Map<number, Set<string>>();
   own: OwnHeld | null = null;
   /// The rows of that list to make again (sync.ts #remake): by their ids, their threads', or all of them (`whole`),
   /// gathered while the remake waits.

@@ -57,11 +57,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     Err(e) => { let _ = ready.send(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
-  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L,hooks:Some(engine.hooks)}
+  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),pending_starts:[],next_check:0L,through:-1L,hooks:Some(engine.hooks)}
   let notices = InboxNotices::new()
-  let jobs = open_jobs(w,data,port,db,schedule,notices,fence=probed_job_fence(w,stop))
+  let fence_probe = JobFenceProbeTask::new()
+  let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
   let comma_bridge = host_connects::CommaBridge::new()
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
+  jobs.fence_pending = !jobs.fence_resolved
   remoting.xshare = xshare
   remoting.plugins = plugins
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
@@ -114,6 +116,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
     }
     let _ = ready.send(true)
+    if jobs.fence_pending {
+      spawn(outer, fn() -> Unit {
+        let _ = fence_probe.resolve(w, stop)
+        if box.send(Request::JobFenceReady) { wake() }
+      })
+    }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
@@ -508,6 +516,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if signin_due >= 0L && (wait_ms < 0L || signin_due < wait_ms) { wait_ms = signin_due }
         let round_ms = profiles.round_delay(owner.wall_ms(w))
         if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
+        let circuit_ms = owner.failover.circuits_delay(owner.wall_ms(w))
+        if circuit_ms >= 0L && (wait_ms < 0L || circuit_ms < wait_ms) { wait_ms = circuit_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
         if serving {
@@ -666,6 +676,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
               Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
               Some(ConnectsFenced) => start_connects()
+              Some(JobFenceReady) => match fence_probe.ready_result() {
+                Ready(f) => {
+                  remoting.set_job_fence(f)
+                  schedule.drain_pending_starts(w, db, jobs, owner)
+                  let _ = jobs.tick_restarts(clock_now_ms(w))
+                }
+                Cancelled | Pending => ()
+              }
               Some(ConnectsResumeOne(id)) => { let _ = connects_reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
               Some(LocalEventsOpen(query, last_id, out, ch)) => {
                 let token = remoting.events.open_local(query, last_id, out)
@@ -815,7 +833,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_compact=Some(fn(k : String) -> Unit { let _ = try_compact_to_cap(w,s,engine,db,owner,k) })) { Some(r) => r; None => continue }
                   JobUpkeep => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done) { Some(r) => r; None => continue }
                   StopJob(id) => admin_stop_job(w,db,jobs,id)
-                  StartJobRaw(sess, name, cmd, cwd, port, watch) => admin_start_job(w,db,jobs,owner,sess,name,cmd,cwd,port,watch)
+                  StartJobRaw(sess, name, cmd, cwd, port, watch) => match admin_start_job(w,db,jobs,schedule,owner,sess,name,cmd,cwd,port,watch,done) { Some(r) => r; None => continue }
                   ListSessionJobs(sess) => {
                     let arr : Array[base_codec::Json] = []
                     for j in jobs.list(Some(sess)) { arr.push(job_view(w, db, jobs.data_dir, j)) }
@@ -1251,6 +1269,7 @@ fn actor_handle_ended_with(
   match w_opt { Some(w) => run.input.release(w); None => () }
   let _ = owner.active.remove(key)
   let _ = owner.active_progress.remove(key)
+  circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, owner.stopping.get(key) == Some(turn), now_ms)
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
   if owner.stopping.get(key) == Some(turn) {

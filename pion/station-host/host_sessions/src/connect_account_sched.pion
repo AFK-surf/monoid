@@ -11,12 +11,12 @@ import "sql_db"
 // pick (account_route_sched.pion), never the first account of its runtime, and never one outside those its connect
 // binds (`bind.profiles`, else its one `bind.profile`). Where that gives none the chat is not made here, never made
 // on an account nobody picked, and whoever placed it is told why: a pick that fails for sessions alone (it gives an
-// account once every account's sessions, and the station's own, are taken as none) says the station is full, any
-// other says it as it is. The station's own cap (config.json's `scheduling.maxSessions`, against the turns under way:
+// account once every account's sessions, and the station's own, are taken as none) says the station is full, one that
+// fails for the accounts' circuits besides says they are open, any other says it as it is. The station's own cap (config.json's `scheduling.maxSessions`, against the turns under way:
 // what it tells the other stations) is held here too, where a new chat is admitted, never in the pick itself, which
 // also serves the turns of sessions already here, nor for a session already here whose run changes (its tier).
 // The station that placed it (this one too, for a chat of its own connect: connect_peer_sched.pion) then asks the
-// policy again, with this one full or left out. With no policy in force nothing is read and the run is as it was.
+// policy again, with this one full, its accounts' circuits open, or left out. With no policy in force nothing is read and the run is as it was.
 
 // What a pick refused by the policy says first (account_route_sched.pion `sched_pick_account`).
 let SCHED_REFUSED : String = "the workspace's scheduling policy lets no account"
@@ -29,6 +29,11 @@ let CONNECT_REFUSED : String = "connect.event refused: "
 // for it, not unfit (connect_peer_sched.pion keeps it in the placement as full, so a rule's spillover on capacity
 // reads it; an account full and of another egress group, or outside the chat's binding, does not make it so).
 let CONNECT_FULL : String = "no account that may run it has a session free"
+
+// What a refusal says where the chat would be picked an account but for their circuits (circuit_breaker.pion): the
+// placing station read this one's summary before they opened, or sent another chat here to the same half-open account.
+// It is kept in the placement with them open, so a rule's spillover on circuit_open reads it.
+let CONNECT_CIRCUIT_OPEN : String = "every account that may run it has its circuit open"
 
 // The accounts a connect binds its chats to, for a message that names no runtime or model of its own (one that does
 // picks among every account serving it, as with no policy): its bind's, else the one its event carries.
@@ -57,19 +62,21 @@ fn connect_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : O
   let among = if listed.length() > 0 { listed } else { bound }
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
-  let pick = fn(uncapped : Bool) -> Result[station_drivers::Profile, String] {
-    select_profile_with_config(w, db, owner, cfg, home, now_ms, kept.runtime, kept.model, ws, among, [], false, uncapped=uncapped)
+  let pick = fn(uncapped : Bool, unopened : Bool) -> Result[station_drivers::Profile, String] {
+    select_profile_with_config(w, db, owner, cfg, home, now_ms, kept.runtime, kept.model, ws, among, [], false, uncapped=uncapped, unopened=unopened)
   }
-  let why = match (if new_chat { station_sessions_full(cfg, owner.active.length()) } else { None }) {
+  let station_full = if new_chat { station_sessions_full(cfg, owner.active.length()) } else { None }
+  let why = match station_full {
     Some(full) => full
-    None => match pick(false) {
+    None => match pick(false, false) {
       Ok(p) => return Ok(InboundRun::{ ..kept, profile: p.id })
       Err(e) => e
     }
   }
-  match pick(true) {
+  match pick(true, false) {
     Ok(_) => Err(CONNECT_FULL + " (" + why + ")")
-    Err(unfit) => Err(unfit)
+    // (the station's own cap is read before its accounts, as pion/sched reads it)
+    Err(unfit) => if pick(true, true).is_err() { Err(unfit) } else { Err((if station_full.is_some() { CONNECT_FULL } else { CONNECT_CIRCUIT_OPEN }) + " (" + why + ")") }
   }
 }
 

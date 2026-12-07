@@ -15,7 +15,8 @@ test "a chat whose first message did not go offers its menu, and that menu only 
   let failed = sfbase::ChatItem::{ ..made, session: "new:chat-0001", thread: Option::None, pending: true, unsent: true, offline: Some("Offline") }
   let making = sfbase::ChatItem::{ ..failed, unsent: false, offline: Option::None }
   if !(row_menu_offered(made)) { panic("assertion failed at chat_row_pending_wbtest.mbt:12: expected true") }
-  if row_menu_offered(sfbase::ChatItem::{ ..made, offline: Some("Offline") }) { panic("assertion failed at chat_row_pending_wbtest.mbt:13: expected false") }
+  // (its station not there: a menu still, of what goes without it: chat_row_offline_wbtest)
+  if !(row_menu_offered(sfbase::ChatItem::{ ..made, offline: Some("Offline") })) { panic("assertion failed at chat_row_pending_wbtest.mbt:13: expected true") }
   // (its station never had it: whether that station is reached does not matter)
   if !(row_menu_offered(failed)) { panic("assertion failed at chat_row_pending_wbtest.mbt:15: expected true") }
   if row_menu_offered(making) { panic("assertion failed at chat_row_pending_wbtest.mbt:16: expected false") }
@@ -105,5 +106,37 @@ test "android live-watch menu item gates on host capability, read_only, pending,
     }
   }
   sf::set_language(Option::None)
+  sfbase::reset()
+}
+
+///|
+test "external connect chat without chat thread offers hide and unhide via origin_thread" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let base = sfbase::ChatItem::{ ..sample_chat(0), station: "ws1/st1", thread: Option::None, connect: true, origin_kind: "weixin", origin_text: "微信" }
+  let hide_label = sf::t("web-main.chat.hide")
+  let unhide_label = sf::t("web-main.chat.unhide")
+
+  // Without origin_thread (old station): no hide item.
+  let no_origin = sfbase::ChatItem::{ ..base, origin_thread: Option::None, hidden: Some(false) }
+  let no_origin_labels = collections::arr_filter_map(chat_menu_items(sfbase::sample_source, no_origin, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { collections::opt_map(i, fn(m) { m.label }) })
+  if no_origin_labels.contains(hide_label) || no_origin_labels.contains(unhide_label) {
+    panic("hide menu item must stay absent when both thread and origin_thread are None")
+  }
+
+  // With origin_thread and hidden=false: offers Hide.
+  let visible = sfbase::ChatItem::{ ..base, origin_thread: Some(27.0), hidden: Some(false) }
+  let visible_labels = collections::arr_filter_map(chat_menu_items(sfbase::sample_source, visible, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { collections::opt_map(i, fn(m) { m.label }) })
+  if !visible_labels.contains(hide_label) || visible_labels.contains(unhide_label) {
+    panic("expected Hide menu item for external connect chat with origin_thread")
+  }
+
+  // With origin_thread and hidden=true: offers Unhide.
+  let hidden = sfbase::ChatItem::{ ..base, origin_thread: Some(27.0), hidden: Some(true) }
+  let hidden_labels = collections::arr_filter_map(chat_menu_items(sfbase::sample_source, hidden, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { collections::opt_map(i, fn(m) { m.label }) })
+  if !hidden_labels.contains(unhide_label) || hidden_labels.contains(hide_label) {
+    panic("expected Unhide menu item for hidden external connect chat with origin_thread")
+  }
   sfbase::reset()
 }

@@ -53,20 +53,23 @@
         {
           "file": "pion/station-host/host_sessions/src/actor_afresh_source_parity_test.pion",
           "test": "parity(actor-afresh-source): top-level failover switches profile/runtime_session_id with <=2 runtime_sessions rows across 513 rows"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(actor-afresh-source): live account-switch failover across 513 runtime_sessions rows clears resume and switches profile"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/{runner,actor,failover}.pion: wired rate_limit classification in result_failure -> actor.pion Ended (after owner.stopping check) -> failover.pion::switch_on_failure/apply_account_switch (same SQLite write tx for runtime_sessions + sessions update with rollback on abort, O(1) runtime_session_source lookup)"
       ],
       "missing_assertions": [
-        "actor.pion::run Ended -> switch_on_failure live World/Scope dispatch (pionc test has no World/Scope)",
         "Claude subagent transcript file carrying across accounts on RuntimeId (deferred to follow-up PR)"
       ],
-      "notes": "Verified account-switch failover SQLite transaction atomicity/rollback (BEFORE INSERT abort probe), profile cc->cc2 transition, <=2 runtime_sessions rows across 513 rows via Db::set_query_observer, and owner.stopping precedence over rate_limit failover."
+      "notes": "Live World/Scope actor.pion::run Ended -> switch_on_failure across 513 runtime_sessions rows verified in hub-rig(actor-afresh-source), alongside SQLite transaction atomicity/rollback and <=2 row observer bounds; Claude subagent transcript carrying remains partial."
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/actor_card_state_parity_test.pion",
@@ -88,10 +91,8 @@
       "bugs_fixed": [
         "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired handover-gated coalesced index preparation with per-reader CancelToken pruning into answer_read_at_with_cancel"
       ],
-      "missing_assertions": [
-        "station/test/actor-card-state-reader.test.ts:183 Handover reader cancellation sharing across concurrent readers"
-      ],
-      "notes": "Ended/pending/closed/legacy-options/invalid card state, zero merged-edit SQL via Db::set_query_observer, NULL ts preservation, real Reader deliveryCardState dispatch, and concurrent-writer single-snapshot isolation verified; handover reader cancellation sharing (line 183) remains partial."
+      "missing_assertions": [],
+      "notes": "Ended/pending/closed/legacy-options/invalid card state, zero merged-edit SQL via Db::set_query_observer, NULL ts preservation, real Reader deliveryCardState dispatch, concurrent-writer single-snapshot isolation, and concurrent handover reader cancellation sharing (hub-rig wave3-actor-card-state-reader) all verified."
     },
     {
       "ts_file": "station/test/admin-cli.test.ts",
@@ -110,7 +111,7 @@
     },
     {
       "ts_file": "station/test/admit.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/admit/src/admit_test.pion",
@@ -131,13 +132,17 @@
         {
           "file": "pion/station/packages/admit/src/admit_test.pion",
           "test": "admit: screen task waits for command holding or asked earlier"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/admit_restart_parity_test.pion",
+          "test": "parity(admit): JobManager persists waiting tasks and screen.json across restart, adopts Node format, keeps EPERM alive, releases ESRCH"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Store-backed JobManager persistence across station restart for waiting tasks and screen claims"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_jobs/src/{jobs_screen_persist,jobs_endpoints,jobs_lifecycle}.pion: atomically persisted held screen claims to <jobs_dir>/screen.json (Node-compatible default held=true), probed PIDs with EPERM-alive/ESRCH-dead semantics on relaunch and take, and aligned handle_screen waiting `who` string to `<name> (<id>) of chat <session>, for <N> min`"
       ],
-      "notes": "Pure admission queue semantics (small slots, memory pressure, screen claims, overstaying) are thoroughly tested in pion/station/packages/admit/src/admit_test.pion."
+      "missing_assertions": [],
+      "notes": "Pure admission queue semantics in admit_test.pion plus store-backed JobManager restart persistence for queued waiting tasks and Node-compatible <jobs_dir>/screen.json held claims, EPERM-alive vs ESRCH-dead release, waiting `who` formatting, and unknown token refusal in admit_restart_parity_test.pion all verified."
     },
     {
       "ts_file": "station/test/agent-env.test.ts",
@@ -184,7 +189,7 @@
     },
     {
       "ts_file": "station/test/agent-start-errors.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/agent_start_errors_parity_test.pion",
@@ -201,13 +206,15 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(agent-start-errors-restart): cut-off undeclared vs declared turns settle cleanly on restart without auto-spawn"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave6-agent-start-errors-steer): launch failure persists failed turn & notice and follow-up steers into active turn"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Full sessions actor launch-failure retry notice formatting, steering into self-started turn, and store failure persistence (turn_afresh_plan conversation preservation on unchanged profile/runtime is now covered)"
-      ],
-      "notes": "Transient failure classification (network/auth/rate_limit/overloaded), missing-session model error classification, and refusal detection verified against station_drivers and parse_claude."
+      "missing_assertions": [],
+      "notes": "Transient failure classification, missing-session vs network/auth conversation preservation, live launch-failure turn/notice persistence, steering follow-up messages into active turns, Command::Retry recovery, and non-update restart cut-off recovery all verified."
     },
     {
       "ts_file": "station/test/agents-door.test.ts",
@@ -652,7 +659,7 @@
     },
     {
       "ts_file": "station/test/clone.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/clone_parity_test.pion",
@@ -661,13 +668,15 @@
         {
           "file": "pion/station-host/host_upkeep/src/clone_concurrent_test.pion",
           "test": "parity(clone): clone_file and clone_tree share physical extent offset on cloneable volumes"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave6-clone-excl-race): 8-way concurrent OS-thread clone_file excl=true race yields 1 winner, 7 EEXIST, 0 .clone-* leftovers"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/clone.test.ts:113-130: 8-way concurrent OS-thread excl: true race (Pion unit test blocks lack World capability for OS thread spawn; sequential 8x excl EEXIST + zero .clone-* leftovers verified)"
-      ],
-      "notes": "station_sys::clone_file (128 KiB distinct inode/mtime/mutation independence, excl EEXIST -7 with zero .clone-* leftovers, small <64 KiB excl), clone_tree, and FIEMAP/F_LOG2PHYS physical extent offset sharing verified."
+      "missing_assertions": [],
+      "notes": "station_sys::clone_file (128 KiB independence, small excl, FIEMAP/F_LOG2PHYS extent sharing), clone_tree, and live 8-way concurrent OS-thread excl=true race (1 winner, 7 EEXIST -7, 0 .clone-* leftovers) in hub-rig(wave6-clone-excl-race) all verified."
     },
     {
       "ts_file": "station/test/clones.test.ts",

@@ -1337,59 +1337,72 @@ fn JobsCtx::admit_next_k(
                     },
                     fn(e : effect::EffectError, rk : (effect::Exit[Unit]) -> Unit) -> Unit {
                       let m = sessions_core::error_message(e)
-                      self.jlog("warn", "queued job not started", [
-                        ("job", sessions_core::jstr(w.id)),
-                        ("error", sessions_core::jstr(m)),
-                      ])
-                      sessions_core::catch_k(
-                        fn(ak : (effect::Exit[Unit]) -> Unit) -> Unit {
-                          self.jnode_k(
-                            "append",
-                            [
-                              sessions_core::field_of(job, "log"),
-                              sessions_core::jstr("[still.fail] could not start: " + m + "\n"),
-                            ],
-                            fn(ex_a : effect::Exit[base_codec::Json]) -> Unit {
-                              match ex_a {
-                                effect::Exit::Succeeded(_) => ak(effect::Exit::Succeeded(()))
-                                effect::Exit::Failed(e2) => ak(effect::Exit::Failed(e2))
-                                effect::Exit::Interrupted => ak(effect::Exit::Interrupted)
-                              }
-                            },
-                          )
-                        },
-                        fn(_e2 : effect::EffectError, rk2 : (effect::Exit[Unit]) -> Unit) -> Unit {
-                          rk2(effect::Exit::Succeeded(()))
-                        },
-                        fn(ex_ap : effect::Exit[Unit]) -> Unit {
-                          match ex_ap {
-                            effect::Exit::Succeeded(_) => {
-                              self.jstore_k(
-                                "jobEnded",
-                                [
-                                  sessions_core::jstr(w.id),
-                                  sessions_core::jstr("failed"),
-                                  base_codec::json_null(),
-                                ],
-                                fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
-                                  match ex_je {
-                                    effect::Exit::Succeeded(_) => {
-                                      self.jtell_k(
-                                        job,
-                                        named(job) + " could not be started: " + m,
-                                        rk,
-                                      )
-                                    }
-                                    effect::Exit::Failed(e3) => rk(effect::Exit::Failed(e3))
-                                    effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-                                  }
-                                },
-                              )
-                            }
-                            other => rk(other)
+                      self.jstore_k("getJob", [sessions_core::jstr(w.id)], fn(
+                        ex_cur : effect::Exit[base_codec::Json],
+                      ) -> Unit {
+                        match ex_cur {
+                          effect::Exit::Succeeded(cur) if !is_null(cur) &&
+                          sessions_core::str_of(sessions_core::jget(cur, "state")).unwrap_or("") !=
+                          "running" => {
+                            rk(effect::Exit::Succeeded(()))
+                            return
                           }
-                        },
-                      )
+                          _ => ()
+                        }
+                        self.jlog("warn", "queued job not started", [
+                          ("job", sessions_core::jstr(w.id)),
+                          ("error", sessions_core::jstr(m)),
+                        ])
+                        sessions_core::catch_k(
+                          fn(ak : (effect::Exit[Unit]) -> Unit) -> Unit {
+                            self.jnode_k(
+                              "append",
+                              [
+                                sessions_core::field_of(job, "log"),
+                                sessions_core::jstr("[still.fail] could not start: " + m + "\n"),
+                              ],
+                              fn(ex_a : effect::Exit[base_codec::Json]) -> Unit {
+                                match ex_a {
+                                  effect::Exit::Succeeded(_) => ak(effect::Exit::Succeeded(()))
+                                  effect::Exit::Failed(e2) => ak(effect::Exit::Failed(e2))
+                                  effect::Exit::Interrupted => ak(effect::Exit::Interrupted)
+                                }
+                              },
+                            )
+                          },
+                          fn(_e2 : effect::EffectError, rk2 : (effect::Exit[Unit]) -> Unit) -> Unit {
+                            rk2(effect::Exit::Succeeded(()))
+                          },
+                          fn(ex_ap : effect::Exit[Unit]) -> Unit {
+                            match ex_ap {
+                              effect::Exit::Succeeded(_) => {
+                                self.jstore_k(
+                                  "jobEnded",
+                                  [
+                                    sessions_core::jstr(w.id),
+                                    sessions_core::jstr("failed"),
+                                    base_codec::json_null(),
+                                  ],
+                                  fn(ex_je : effect::Exit[base_codec::Json]) -> Unit {
+                                    match ex_je {
+                                      effect::Exit::Succeeded(_) => {
+                                        self.jtell_k(
+                                          job,
+                                          named(job) + " could not be started: " + m,
+                                          rk,
+                                        )
+                                      }
+                                      effect::Exit::Failed(e3) => rk(effect::Exit::Failed(e3))
+                                      effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+                                    }
+                                  },
+                                )
+                              }
+                              other => rk(other)
+                            }
+                          },
+                        )
+                      })
                     },
                     fn(ex_done : effect::Exit[Unit]) -> Unit {
                       match ex_done {
