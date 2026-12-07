@@ -10,6 +10,7 @@ import "i18n"
 import "sql"
 import "store"
 import "form"
+import "present"
 import "views"
 
 pub fn device_label_brand(label : String) -> Option[String] {
@@ -137,25 +138,18 @@ fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_code
   let mut devices = 0
   let mut has_monoid = false
   let mut has_stillfail = false
+  // (the viewer's own devices as the page's rows say them, each by the label it says of itself now: `youDevices`)
   if locked {
-    match effective {
-      Some(ef) => {
-        let mine : Array[(String, String)] = []
-        for d in ef.state.devices.values() {
-          if d.sub == sub {
-            mine.push((d.id, d.label))
-          }
-        }
-        for x in ef.state.extra_devices {
-          if x.0.sub == sub {
-            mine.push((x.0.id, x.0.label))
-          }
-        }
-        for d in mine {
+    for m in present::cj_arr(v, "members") {
+      if !present::cj_true(m, "you") {
+        continue
+      }
+      for g in present::cj_arr(m, "groups") {
+        for d in present::cj_arr(g, "devices") {
           devices += 1
-          let b = match device_brand(d.1) {
+          let b = match device_brand(present::cj_text(d, "label").unwrap_or("")) {
             Some(b) => Some(b)
-            None => if d.0 == self.device_id { Some(if product == "monoid" { "monoid" } else { "still.fail" }) } else { None }
+            None => if present::cj_true(d, "mine") { Some(if product == "monoid" { "monoid" } else { "still.fail" }) } else { None }
           }
           match b {
             Some("monoid") => has_monoid = true
@@ -164,7 +158,6 @@ fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_code
           }
         }
       }
-      None => ()
     }
   }
   let out = fs.copy()

@@ -335,3 +335,29 @@ test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and
     "held_plan cleared after Go turn ends",
   )
 }
+
+test "fetch_peer_accounts_with sends move.accounts RPC and fails closed on peer error" {
+  let a_cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("cx")), ("runtime", base_codec::json_str("codex")), ("env", base_codec::json_obj([("OPENAI_API_KEY", base_codec::json_str("k"))]))]),
+    ])),
+  ])
+  let b_profiles : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str("cxb")), ("runtime", base_codec::json_str("codex")), ("env", base_codec::json_obj([("OPENAI_API_KEY", base_codec::json_str("k"))]))]),
+  ]
+  let mut saw_method = ""
+  let (ans_opt, err_ok) = fetch_peer_accounts_with("", a_cfg, "st-a", "st-b", fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+    saw_method = field(req, "method")
+    Ok(host_upkeep::move_accounts_answer_of(b_profiles, req, fn() -> Map[String, Bool] { Map::new() }))
+  })
+  debug_assert(saw_method == "move.accounts", "must send move.accounts RPC: " + saw_method)
+  debug_assert(err_ok == "", "ok path must have empty err: " + err_ok)
+  match ans_opt {
+    Some(ans) => debug_assert(field(prop(ans, "here"), "key:f663c3465c5f0b8b63e89ebd3a687043") == "cxb", "peer answer must resolve key account: " + base_codec::json_stringify(ans))
+    None => panic("expected peer accounts answer")
+  }
+  let (none_opt, err_fail) = fetch_peer_accounts_with("", a_cfg, "st-a", "st-b", fn(_req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Err("unreached")
+  })
+  debug_assert(none_opt.is_none() && err_fail == "unreached", "peer failure must return (None, err): " + err_fail)
+}

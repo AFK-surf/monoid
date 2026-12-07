@@ -133,6 +133,7 @@ test "plugin cards: the pass closes one whose ask is not here (a hand-over) or n
   let left = settle_system_cards(SystemCardsDeps::{ ..sc_deps(db, none, fn(_c : WaitingCard, _n : Int64) -> Bool { true }), kinds: ["login"] }, 3000L * 1000L)
   dh_check(left.closed == 0 && none.expired.length() == 0, "not held here: left")
   dh_check(card_request(match base_codec::json_parse(pc_card(PA_LIVE)) { Ok(j) => j; Err(_) => base_codec::json_null() }) is Some(r) && r.kind == "plugin" && r.id == PA_LIVE, "Node's cardRequest")
+  dh_check(card_request(match base_codec::json_parse("{\"type\":\"plugin\",\"plugin\":{}}") { Ok(j) => j; Err(_) => base_codec::json_null() }) is Some(r) && r.kind == "plugin" && r.id == "", "Node's cardRequest empty id")
   db.close()
 }
 

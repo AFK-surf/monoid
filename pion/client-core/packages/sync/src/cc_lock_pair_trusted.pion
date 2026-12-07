@@ -1383,6 +1383,8 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
       device_code: if code.length() > 0 { Some(code) } else { None },
       build: if a.build.length() > 0 { Some(a.build) } else { None },
       will_sign: Some(a.kind == "app" && a.sign_key.is_some()),
+      // (asked into this person's own lock, or into workspaces only as theirs: `ownRequest`)
+      own_request: Some(pair_own_request(a)),
       handover_vaults: if a.kind == "app" && a.sign_key.is_some() {
         let pws : Array[String] = []
         for j in 0..<a.places.length() {
@@ -1414,6 +1416,20 @@ fn ClientCore::pair_prompts_changed(self : ClientCore) -> Unit {
     })
   }
   self.pair_told(true, false)
+}
+
+/// Whether a new device asks to be let in as the approver's own (`ownRequest`): into this person's own lock or into
+/// workspaces, each of them only as the account approving there.
+fn pair_own_request(a : PairAsking) -> Bool {
+  if a.personal.is_none() && a.places.length() == 0 {
+    return false
+  }
+  for p in a.places {
+    if p.sub != a.account {
+      return false
+    }
+  }
+  true
 }
 
 /// Turned away here (`deny`): the new device is told at once (`no denied`) and nothing is signed.

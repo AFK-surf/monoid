@@ -75,35 +75,81 @@ fn Logins::state_of(self : Logins, id : String, ws : String) -> String {
 }
 
 // Tells another station's agent of a login here, again with a backoff until it is taken.
-fn Remoting::login_tell(self : Remoting, p : LoginPeer, request : base_codec::Json) -> Unit {
+fn login_tell_with(
+  logins : Logins,
+  p : LoginPeer,
+  request : base_codec::Json,
+  now_ms : () -> Int64,
+  ask : (Option[String], String, base_codec::Json, (Result[host_mesh::PeerAnswer, String]) -> Unit, Option[(String) -> Unit]) -> Unit,
+  log : (String) -> Unit,
+) -> Unit {
   let key = p.station + "\u{0}" + field(request,"login") + "\u{0}" + (if prop(request,"ended") is Bool(true) { "1" } else { "0" })
-  self.logins.told_seq = self.logins.told_seq + 1L
-  self.logins.owed.set(key,LoginOwed::{peer:p,request:request,seq:self.logins.told_seq,tries:0,due:-1L})
-  self.login_told_try(key)
+  logins.told_seq = logins.told_seq + 1L
+  logins.owed.set(key,LoginOwed::{peer:p,request:request,seq:logins.told_seq,tries:0,due:-1L})
+  login_told_try_with(logins,key,now_ms,ask,log)
 }
 
-fn Remoting::login_told_try(self : Remoting, key : String) -> Unit {
-  let o = match self.logins.owed.get(key) { Some(o) => o; None => return }
+fn login_told_try_with(
+  logins : Logins,
+  key : String,
+  now_ms : () -> Int64,
+  ask : (Option[String], String, base_codec::Json, (Result[host_mesh::PeerAnswer, String]) -> Unit, Option[(String) -> Unit]) -> Unit,
+  log : (String) -> Unit,
+) -> Unit {
+  let o = match logins.owed.get(key) { Some(o) => o; None => return }
   o.due = -1L
   o.tries = o.tries + 1
   let seq = o.seq
   // (taken or refused there: told no more; a refusal is that station's word, never asked again)
-  self.ask(Some(o.peer.workspace),o.peer.station,o.request,None,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
-    match self.logins.owed.get(key) { Some(x) if x.seq == seq => (); _ => return }
-    let _ = self.logins.owed.remove(key)
-    match r { Err(e) => io_eprintln(self.w,"logins: another station refused to be told of its login " + field(o.request,"login") + ": " + e); Ok(_) => () }
-  },unreached=Some(fn(e : String) -> Unit {
-    let now = match self.logins.owed.get(key) { Some(x) if x.seq == seq => x; _ => return }
+  ask(Some(o.peer.workspace),o.peer.station,o.request,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+    match logins.owed.get(key) { Some(x) if x.seq == seq => (); _ => return }
+    let _ = logins.owed.remove(key)
+    match r { Err(e) => log("logins: another station refused to be told of its login " + field(o.request,"login") + ": " + e); Ok(_) => () }
+  },Some(fn(e : String) -> Unit {
+    let now = match logins.owed.get(key) { Some(x) if x.seq == seq => x; _ => return }
     if now.tries >= LOGIN_TOLD_TRIES {
-      let _ = self.logins.owed.remove(key)
-      io_eprintln(self.w,"logins: another station's agent was not told of its login " + field(now.request,"login") + ": " + e)
+      let _ = logins.owed.remove(key)
+      log("logins: another station's agent was not told of its login " + field(now.request,"login") + ": " + e)
       return
     }
     let mut wait = LOGIN_TOLD_MS
     for _ in 1..<now.tries { if wait < LOGIN_TOLD_MOST_MS { wait = wait * 2L } }
     if wait > LOGIN_TOLD_MOST_MS { wait = LOGIN_TOLD_MOST_MS }
-    now.due = login_now() + wait
+    now.due = now_ms() + wait
   }))
+}
+
+fn login_owed_tick_with(
+  logins : Logins,
+  now : Int64,
+  now_ms : () -> Int64,
+  ask : (Option[String], String, base_codec::Json, (Result[host_mesh::PeerAnswer, String]) -> Unit, Option[(String) -> Unit]) -> Unit,
+  log : (String) -> Unit,
+) -> Unit {
+  let due : Array[String] = []
+  for k in logins.owed.keys() { let o = logins.owed[k]; if o.due >= 0L && o.due <= now { due.push(k) } }
+  for k in due { login_told_try_with(logins,k,now_ms,ask,log) }
+}
+
+fn login_heard_with(
+  logins : Logins,
+  peer : String,
+  now_ms : () -> Int64,
+  ask : (Option[String], String, base_codec::Json, (Result[host_mesh::PeerAnswer, String]) -> Unit, Option[(String) -> Unit]) -> Unit,
+  log : (String) -> Unit,
+  on_cards : (String) -> Unit,
+) -> Unit {
+  let due : Array[String] = []
+  for k in logins.owed.keys() { let o = logins.owed[k]; if o.peer.station == peer && o.due >= 0L { due.push(k) } }
+  for k in due { login_told_try_with(logins,k,now_ms,ask,log) }
+  let now = now_ms()
+  match logins.asked_at.get(peer) { Some(at) if now - at < LOGIN_ASKED_EVERY_MS => return; _ => () }
+  logins.asked_at.set(peer,now)
+  on_cards(peer)
+}
+
+fn Remoting::login_tell(self : Remoting, p : LoginPeer, request : base_codec::Json) -> Unit {
+  login_tell_with(self.logins,p,request,login_now,fn(ws,peer,req,done,unreached) { self.ask(ws,peer,req,None,done,unreached=unreached) },fn(m) { io_eprintln(self.w,m) })
 }
 
 // How long until a told end is tried again (-1: none waits).
@@ -120,21 +166,15 @@ fn Logins::owed_delay(self : Logins, now : Int64) -> Int64 {
 
 // Told ends whose backoff ran out, tried again.
 fn Remoting::login_owed_tick(self : Remoting, now : Int64) -> Unit {
-  let due : Array[String] = []
-  for k in self.logins.owed.keys() { let o = self.logins.owed[k]; if o.due >= 0L && o.due <= now { due.push(k) } }
-  for k in due { self.login_told_try(k) }
+  login_owed_tick_with(self.logins,now,login_now,fn(ws,peer,req,done,unreached) { self.ask(ws,peer,req,None,done,unreached=unreached) },fn(m) { io_eprintln(self.w,m) })
 }
 
 // Another station was heard from: what is owed to it told now, and the cards here waiting on its logins asked of it.
 fn Remoting::login_heard(self : Remoting, peer : String) -> Unit {
-  let due : Array[String] = []
-  for k in self.logins.owed.keys() { let o = self.logins.owed[k]; if o.peer.station == peer && o.due >= 0L { due.push(k) } }
-  for k in due { self.login_told_try(k) }
-  let now = login_now()
-  match self.logins.asked_at.get(peer) { Some(at) if now - at < LOGIN_ASKED_EVERY_MS => return; _ => () }
-  self.logins.asked_at.set(peer,now)
-  self.login_cards_gone()
-  self.login_cards_ask(peer)
+  login_heard_with(self.logins,peer,login_now,fn(ws,peer_s,req,done,unreached) { self.ask(ws,peer_s,req,None,done,unreached=unreached) },fn(m) { io_eprintln(self.w,m) },fn(p) {
+    self.login_cards_gone()
+    self.login_cards_ask(p)
+  })
 }
 
 // The login cards waiting here on another station's logins (`station`: that station's alone; "": every other's).

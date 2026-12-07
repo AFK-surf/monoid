@@ -91,7 +91,7 @@ let CHATS_NOTE_WITH_ROWS : base_codec::Json = base_codec::json_obj([
 ])
 
 /// The chat list header and its empty-state text read the same station states as its trouble line.
-pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[StationBrief], working_stations : Array[String], any : Bool, lang : String) -> (base_codec::Json, base_codec::Json) {
+pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[StationBrief], working_stations : Array[String], any : Bool, lang : String, filtered : Bool = false) -> (base_codec::Json, base_codec::Json) {
   let connecting : Array[String] = []
   let mut online = 0
   let mut offline = 0
@@ -99,12 +99,14 @@ pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[St
   let mut working = 0
   let mut network = 0
   let mut loading = false
+  let mut any_read = false
   let failing : Array[base_codec::Json] = []
   for i in 0..<stations.length() {
     let st = stations[i]
     let state = st.list_state()
     let cause = cl_str(st.link, "cause")
     loading = loading || (st.online && !st.read)
+    any_read = any_read || st.read
     match state {
       "online" => {
         online += 1
@@ -156,6 +158,17 @@ pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[St
     ("unit", base_codec::json_str(count("core-logic.looks.running_unit", running))),
   ])
   if any { return (glyph, CHATS_NOTE_WITH_ROWS) }
+  // A filtered list (unread, mine, watching, hidden, project, tag) with 0 matching rows once at least one station's
+  // chats have been read is empty: unreachable or retrying peer stations stay on `trouble` rather than turning the
+  // empty filtered state into error pills and skeleton rows.
+  if filtered && any_read {
+    return (glyph, base_codec::json_obj([
+      ("reading", base_codec::json_bool(false)),
+      ("failing", base_codec::json_arr([])),
+      ("empty", base_codec::json_bool(true)),
+      ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.reading"))),
+    ]))
+  }
   let reading = loading || connecting.length() > 0
   let shown_failures = if loading { [] } else { failing }
   let fields : Array[(String, base_codec::Json)] = [

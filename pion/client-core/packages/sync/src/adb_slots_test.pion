@@ -441,3 +441,26 @@ test "adb slots R2: an account signed out is let go of by every account's core, 
   a.stop()
   b.stop()
 }
+
+test "adb slots: a lending begun in one account's core lets go of why another account's last one ended" {
+  let rt = effect::Runtime::new()
+  let kept = AdKept::new()
+  let writes : Array[String] = []
+  let (a, b, _, _) = as_two(rt, kept, writes)
+  a.device_app = "android"
+  b.device_app = "android"
+  let host = AdbLendHost::{
+    transport: fn(_st : String, _may : () -> Bool) -> Option[StationTransport] { None },
+    start: fn(_c : ClientCore, _st : String, _l : String, _p : base_codec::Json, _s : effect::EffectScope, _m : () -> Bool, _w : (base_codec::Json) -> Unit) -> ((effect::Exit[AdbOfferEnd]) -> Unit) -> Unit {
+      fn(_k : (effect::Exit[AdbOfferEnd]) -> Unit) -> Unit { () }
+    },
+  }
+  a.set_adb_lend_host(host)
+  b.set_adb_lend_host(host)
+  a.adb.problem = Some(i18n::tr("zh", "core-misc.adb.expired"))
+  let shared = lw_call(b, 1, "adb.share", "{\"station\":\"" + AS_WB + "/" + LW_ST2 + "\",\"connect\":41234}")
+  ad_must(match shared { Some(t) => t.contains("\"ok\""); None => false }, "bob's station lent")
+  ad_must(a.adb.problem.is_none(), "alice's last lending's end no longer said")
+  a.stop()
+  b.stop()
+}

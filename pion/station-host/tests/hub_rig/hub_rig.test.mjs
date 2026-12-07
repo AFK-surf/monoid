@@ -142,3 +142,7 @@ test("hub-rig(wave8-agent-env-tls-tunnel): end-to-end config.json -> profile_htt
 test("hub-rig(wave8-context-parity): distinct compact runner spawn, compactions==2 & clear reset, running clear 409, mid-compaction queuing, afresh=false/null/0-threshold, and watch-wait auto-afresh", () => runSuite("wave8-context-parity"));
 test("hub-rig(wave8-colab-actor-waitpool): live host_sessions actor loop wakes WaitPool to exchange OAuth code and persist Colab profile", () => runSuite("wave8-colab-actor-waitpool"));
 test("hub-rig(wave8-codex-model-failover): live actor loop model_unsupported failover, per-model isolation, stale check preservation, and converged check negative-cache clearing", () => runSuite("wave8-codex-model-failover"));
+test("hub-rig(wave8-system-cards-live): live 5-kind system cards expiry through DevicesService/PasswordsService/VaultDoor + LOST_SAVE startup expiry", () => runSuite("wave8-system-cards-live"));
+test("hub-rig(wave8-handover-late-carried): live Request::Serving preserves <24h saves while expecting carried then late carried + RecheckSystemCards settles LOST_SAVE", () => runSuite("wave8-handover-late-carried"));
+test("hub-rig(wave8-chat-handover-cards): live Request::Moved settles stranded cards before waking chat while preserving kept cards and other chats", () => runSuite("wave8-chat-handover-cards"));
+test("hub-rig(wave8-vault-finish-handover): live VaultDoor::carry_handover + finish_handover seals carried saves in bounded order", () => runSuite("wave8-vault-finish-handover"));

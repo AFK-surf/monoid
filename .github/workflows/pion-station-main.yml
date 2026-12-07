@@ -57,6 +57,7 @@ on:
       - "scripts/pion-station-e2e-gate.mjs"
       - ".github/workflows/pion-station-main.yml"
       - ".github/actions/pion-cas/**"
+      - ".github/actions/ensure-sqlite-dev/**"
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -73,7 +74,9 @@ jobs:
   station-host:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_unit == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    # Optional L4ES routing (see .github/AGENTS.md for >=4 vCPU pool, org Runner Group
+    # selected-workflows restriction, and TSan canary prerequisites; this expression is not a fork boundary).
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -83,6 +86,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -269,7 +274,7 @@ jobs:
   station-host-sessions:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && (needs.pion-main-unit.outputs.host_upkeep == 'true' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true')) && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -279,6 +284,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -409,7 +416,7 @@ jobs:
   station-host-portable:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.portable_targets != '' && needs.pion-main-unit.outputs.portable_targets != '[]' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
       fail-fast: false
@@ -545,7 +552,7 @@ jobs:
   station-host-e2e:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_e2e == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
       fail-fast: false
@@ -604,6 +611,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -731,7 +740,7 @@ jobs:
   station-host-token:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_token == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -741,6 +750,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -821,7 +832,7 @@ jobs:
   station-host-upkeep:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_upkeep == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -831,6 +842,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -960,7 +973,7 @@ jobs:
   station-host-engines:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -970,6 +983,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -1090,7 +1105,7 @@ jobs:
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-engines took ${elapsed}s"; fi
 
   pion-main-unit:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
@@ -1360,7 +1375,7 @@ jobs:
   wait-shell:
     needs: [pion-main-unit]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.shell_missing == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -1403,7 +1418,7 @@ jobs:
   station-test-harness:
     needs: [pion-main-unit, wait-shell]
     if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.test_harness == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -1492,7 +1507,7 @@ jobs:
           fi
 
   launcher-and-guards:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time

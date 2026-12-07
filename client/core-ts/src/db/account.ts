@@ -117,6 +117,9 @@ export class AccountDb {
   readonly #waitEnds = new Set<number>();
   /// What failed in this burst: it is rolled back.
   #failed: SqlError | null = null;
+  /// A write that could not begin its transaction (`BEGIN IMMEDIATE` refused), not made: what the next `writtenDurable`
+  /// says, let go of as one begins.
+  #beginFailed: SqlError | null = null;
   #changes: Changes = { topics: new Map(), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] };
   /// The statements of this burst that are what the device did itself, to be written again if the burst fails.
   #precious: [string, readonly SqlValue[]][] = [];
@@ -267,6 +270,7 @@ export class AccountDb {
         // made, as ever, and the next one tries again)
         this.sql.exec("BEGIN IMMEDIATE");
         this.#inTx = true;
+        this.#beginFailed = null;
         if (soon === null) Queue.offerUnsafe(this.#bursts, undefined);
         else {
           this.#waits = true;
@@ -286,7 +290,11 @@ export class AccountDb {
       if (!(e instanceof SqlError)) throw e;
       this.#lost.add(this.#fromStation);
       this.#missed(this.#participants);
-      if (!this.#inTx) return this.#said(e);
+      if (!this.#inTx) {
+        // (a write that could not begin was not made: the next `writtenDurable` says so, never that it is on disk)
+        this.#beginFailed = e;
+        return this.#said(e);
+      }
       // SQLite could not write (no room, the file gone): the burst is rolled back as it is committed, and said.
       this.#failed ??= e;
       // SQLite may have ended the transaction itself (a full disk does): what the burst still runs is run in one
@@ -523,6 +531,11 @@ export class AccountDb {
   /// rolled back and could not be persisted (e.g. disk full).
   get writtenDurable(): Effect.Effect<void, SqlError> {
     return Effect.suspend(() => {
+      if (!this.#inTx && this.#beginFailed !== null) {
+        const e = this.#beginFailed;
+        this.#beginFailed = null;
+        return Effect.fail(e);
+      }
       if (!this.#inTx) {
         return this.#unwritten.length > 0 ? Effect.fail(new SqlError("database has uncommitted writes", "other")) : Effect.void;
       }

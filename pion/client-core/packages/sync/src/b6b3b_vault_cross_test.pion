@@ -134,6 +134,24 @@ test "vault B6b-3b: cross-workspace browse excludes team and unlisted items and 
   let rows = vj_arr(base_codec::json_get(vj_or_null(base_codec::json_get(uses, "value")), "uses"))
   vt_must(rows.length() == 1 && vj_text(rows[0], "workspace") == B6B3B_DEST && vj_text(rows[0], "workspaceName") == "Other workspace", "the vault use names the destination workspace")
   vt_must(vj_text(rows[0], "session") == "example-session" && vj_text(rows[0], "chatTitle") == "Use example", "the vault use identifies the destination chat")
+  // read again while its station cannot answer for them (5xx): what was read stays, never taken as none
+  let uses_now = fn(id : Int) -> Int {
+    vj_arr(base_codec::json_get(vj_or_null(base_codec::json_get(tf_rec(vt_topic(w.core, id, "vaultUses", ",\"vault\":\"" + vid + "\",\"item\":\"" + item + "\"")), "value")), "uses")).length()
+  }
+  dest.routes.set("GET /vault/cross-uses", (503, "{\"error\":\"busy\"}"))
+  w.core.vault_read_cross_uses(B6B3B_DEST + "/" + B6B3B_DEST_ST)
+  let _ = rt.run_ready()
+  vt_must(uses_now(11) == 1, "kept across a failed read")
+  // an answer with no list of uses: not none either
+  dest.routes.set("GET /vault/cross-uses", (200, "{}"))
+  w.core.vault_read_cross_uses(B6B3B_DEST + "/" + B6B3B_DEST_ST)
+  let _ = rt.run_ready()
+  vt_must(uses_now(13) == 1, "kept across an answer of no list")
+  // a station from before them (404): none
+  dest.routes.set("GET /vault/cross-uses", (404, "{\"error\":\"no route GET /vault/cross-uses\"}"))
+  w.core.vault_read_cross_uses(B6B3B_DEST + "/" + B6B3B_DEST_ST)
+  let _ = rt.run_ready()
+  vt_must(uses_now(12) == 0, "none from a station from before them")
 }
 
 test "vault B6b-3b: cross-workspace browse and use an item still encrypted under an earlier epoch" {

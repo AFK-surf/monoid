@@ -1,5 +1,6 @@
 // Device rows of the lock topic (views/lock.ts: device, byUse and byApp).
 import "base_codec"
+import "form"
 import "i18n"
 import "lock"
 
@@ -149,8 +150,12 @@ pub fn lock_device_display(kind : String, label : String, older : Bool, lang : S
   }
 }
 
+/// A device of the viewer's own added this recently is pointed out on their other devices (`lock.ts` `RECENT_SECS`).
+let LOCK_RECENT_SECS : Double = 604800.0
+
 fn lock_device_row(
   d : lock::Device, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, seen : LockDeviceSeen, knows_seen : Bool,
+  added : Map[String, Double],
 ) -> LockDeviceRow {
   let label = if seen.label.length() > 0 { seen.label } else { d.label }
   let older = d.endpoints.is_some()
@@ -171,6 +176,11 @@ fn lock_device_row(
     }
   }
   let renew_soon = match d.exp { Some(exp) => exp - now < 432000.0; None => false }
+  // (a device of the viewer's own put on lately, shown on their other devices; one not known to be put on, never)
+  let recent = d.sub == inp.viewer_sub && d.id != inp.device_id && match added.get(d.id) {
+    Some(at) => now - at < LOCK_RECENT_SECS
+    None => false
+  }
   let meta : Array[String] = []
   let note : Array[String] = []
   match used {
@@ -199,6 +209,9 @@ fn lock_device_row(
     }
     None => ()
   }
+  if recent {
+    meta.push(i18n::tr(lang, "web-pages.security.recent"))
+  }
   match used {
     Some(text) => optional.push(("usedText", base_codec::json_str(text)))
     None => ()
@@ -223,7 +236,8 @@ fn lock_device_row(
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(d.id)), ("sub", base_codec::json_str(d.sub)), ("kind", base_codec::json_str(d.kind)),
     ("label", base_codec::json_str(label)), ("signs", base_codec::json_bool(trusted)), ("older", base_codec::json_bool(older)),
-    ("mine", base_codec::json_bool(mine)), ("renewSoon", base_codec::json_bool(renew_soon)), ("recent", base_codec::json_bool(false)),
+    ("mine", base_codec::json_bool(mine)), ("renewSoon", base_codec::json_bool(renew_soon)),
+    ("recent", base_codec::json_bool(recent)),
     ("removable", base_codec::json_bool(signs && !mine && d.sub == inp.viewer_sub)), ("own", base_codec::json_bool(d.own)),
     ("nameText", base_codec::json_str(name)), ("fullText", base_codec::json_str(if app.length() > 0 { name + " · " + app } else { name })),
     ("metaText", base_codec::json_str(device_line(meta))), ("noteText", base_codec::json_str(details)),
@@ -308,7 +322,7 @@ pub fn lock_device_uses(metadata : Array[base_codec::Json], may_see : (String) -
 
 fn lock_members_view(
   st : lock::LockState, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, metadata : Option[Array[base_codec::Json]],
-  people : Map[String, base_codec::Json],
+  people : Map[String, base_codec::Json], added : Map[String, Double],
 ) -> (Array[base_codec::Json], Array[base_codec::Json]) {
   let seen = lock_device_uses(metadata.unwrap_or([]), fn(sub) { sub == inp.viewer_sub || inp.viewer_role == "owner" || inp.viewer_role == "admin" })
   let devices : Map[String, Array[lock::Device]] = Map::new()
@@ -329,7 +343,7 @@ fn lock_members_view(
     let mut web = 0
     let mut rest = 0
     for d in devices.get(m.sub).unwrap_or([]) {
-      rows.push(lock_device_row(d, inp, signs, now, lang, origin, lock_device_last_used(d, seen), metadata.is_some()))
+      rows.push(lock_device_row(d, inp, signs, now, lang, origin, lock_device_last_used(d, seen), metadata.is_some(), added))
       if d.sign_key.is_some() { trusted += 1 }
       else if d.kind == "web" { web += 1 }
       else { rest += 1 }
@@ -362,4 +376,157 @@ fn lock_members_view(
     out.push(base_codec::json_obj(fields))
   }
   (out, renew)
+}
+
+/// When each device of a lock was put on it (`lock-moved.ts` `Folded.added`), in seconds: of a chain, the `at` of the
+/// `device` entry that put it on where it was not on before; of a moved chain, the entry of its person's own log that
+/// put it on last (`genesis`, `device` by its key; `web`), and for one the chain as it moved still says, when the chain
+/// put it on.
+pub fn lock_device_added(st : lock::LockState, chain : Array[form::Json], logs : Array[(String, Array[form::Json])]) -> Map[String, Double] {
+  let folded = lock_chain_added(chain)
+  if st.moved.is_none() {
+    return folded
+  }
+  let out : Map[String, Double] = Map::new()
+  let done : Array[String] = []
+  for g in st.persons.values() {
+    if done.contains(g) {
+      continue
+    }
+    done.push(g)
+    let at : Array[(String, Double)] = []
+    let ids : Map[String, String] = Map::new()
+    let set_at = fn(id : String, t : Double) -> Unit {
+      for i in 0..<at.length() {
+        if at[i].0 == id {
+          at[i] = (id, t)
+          return
+        }
+      }
+      at.push((id, t))
+    }
+    let drop_at = fn(id : String) -> Unit {
+      for i in 0..<at.length() {
+        if at[i].0 == id {
+          at[i] = ("", 0.0)
+          return
+        }
+      }
+    }
+    let has_at = fn(id : String) -> Bool {
+      for x in at {
+        if x.0 == id {
+          return true
+        }
+      }
+      false
+    }
+    let mut entries : Array[form::Json] = []
+    for l in logs {
+      if l.0 == g {
+        entries = l.1
+      }
+    }
+    for e in entries {
+      let kind = form_str_lv(e, "kind").unwrap_or("")
+      let t = match form::json_field(Some(e), "at") { Some(form::Json::Num(n)) => n; _ => 0.0 }
+      let b = form::json_field(Some(e), "body").unwrap_or(form::Json::Null)
+      if kind == "genesis" || kind == "device" {
+        let d = if kind == "genesis" { form::json_field(Some(b), "device").unwrap_or(form::Json::Null) } else { b }
+        match form_str_lv(d, "id") {
+          Some(id) => {
+            let key = form_str_lv(d, "key").unwrap_or("")
+            if !ids.contains(key) {
+              set_at(id, t)
+            }
+            ids.set(key, id)
+          }
+          None => ()
+        }
+      } else if kind == "device.remove" {
+        let key = form_str_lv(b, "key").unwrap_or("")
+        match ids.get(key) {
+          Some(id) => {
+            ids.remove(key)
+            drop_at(id)
+          }
+          None => ids.remove(key)
+        }
+      } else if kind == "web" {
+        match form_str_lv(b, "id") {
+          Some(id) => if !has_at(id) { set_at(id, t) }
+          None => ()
+        }
+      } else if kind == "web.remove" {
+        match form_str_lv(b, "id") {
+          Some(id) => drop_at(id)
+          None => ()
+        }
+      }
+    }
+    for x in at {
+      if x.0.length() == 0 {
+        continue
+      }
+      match st.devices.get(x.0) {
+        Some(d) => if st.persons.get(d.sub) == Some(g) { out.set(x.0, x.1) }
+        None => ()
+      }
+    }
+  }
+  for d in st.devices.values() {
+    if d.by == Some("chain") {
+      match folded.get(d.id) {
+        Some(t) => out.set(d.id, t)
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+/// `fold`'s `added` of a chain: each device's `device` entry that put it on where it was not on.
+fn lock_chain_added(chain : Array[form::Json]) -> Map[String, Double] {
+  let out : Map[String, Double] = Map::new()
+  let on : Map[String, String] = Map::new()
+  for e in chain {
+    let kind = form_str_lv(e, "kind").unwrap_or("")
+    let b = form::json_field(Some(e), "body").unwrap_or(form::Json::Null)
+    if kind == "genesis" {
+      match form::json_field(Some(b), "devices") {
+        Some(form::Json::Arr(ds)) => {
+          for d in ds {
+            match form_str_lv(d, "id") {
+              Some(id) => on.set(id, form_str_lv(d, "sub").unwrap_or(""))
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    } else if kind == "device" {
+      match form_str_lv(b, "id") {
+        Some(id) => {
+          if !on.contains(id) {
+            out.set(id, match form::json_field(Some(e), "at") { Some(form::Json::Num(n)) => n; _ => 0.0 })
+          }
+          on.set(id, form_str_lv(b, "sub").unwrap_or(""))
+        }
+        None => ()
+      }
+    } else if kind == "device.remove" {
+      match form_str_lv(b, "id") {
+        Some(id) => on.remove(id)
+        None => ()
+      }
+    } else if kind == "member.remove" {
+      let sub = form_str_lv(b, "sub").unwrap_or("")
+      for id in on.keys() {
+        if on.get(id) == Some(sub) {
+          on.remove(id)
+        }
+      }
+    }
+  }
+  out
 }

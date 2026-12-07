@@ -16,7 +16,7 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
   }
   let url = item.slice(5, item.length())
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return failed_item("repos", item, e.message) }
-  let wts = host_upkeep::repo_worktree_map(w, db, home, ws)
+  let wts = host_upkeep::repo_worktree_map(db, home, ws)
   db.close()
   let list = match wts { Ok(l) => l; Err(e) => return failed_item("repos", item, e) }
   let mut repo_dir = ""
@@ -506,6 +506,33 @@ fn MoveHandle::follow_jobs_back(self : MoveHandle, w : World, data : String, pla
       let _ = ask_jobs(box, Command::StartJobRaw(field(carried, "session"), field(carried, "name"), field(carried, "command"), field(carried, "cwd"), port, watch))
     },
   )
+}
+
+// Pure wiring core of `fetch_peer_accounts`: builds `move.accounts` via `move_accounts_request_for`,
+// invokes `ask` when non-empty, and maps peer failure to `(None, err)` so `account_items` fails closed.
+fn fetch_peer_accounts_with(data : String, cfg : base_codec::Json, here : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json, String]) -> (Option[base_codec::Json], String) {
+  if to == "" { return (None, "") }
+  let req = match host_upkeep::move_accounts_request_for(data, cfg, here) {
+    Some(r) => r
+    None => return (Some(base_codec::json_obj([("here", base_codec::json_obj([])), ("hosts", base_codec::json_obj([])), ("machines", base_codec::json_obj([]))])), "")
+  }
+  match ask(req) {
+    Ok(ans) => (Some(ans), "")
+    Err(e) => (None, if e != "" { e } else { "peer did not answer move.accounts" })
+  }
+}
+
+// Fetches peer `to`'s `move.accounts` answer for all local profiles so `plan`/`status`/`page` marks
+// peer-hosted key/own/share accounts as `there` (Node `accounts.ts:170`). On peer timeout/failure
+// returns `(None, err)` so `account_items` marks them `cannot = unanswered` + `again = true` instead
+// of guessing from `borrowed_profile`.
+fn fetch_peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, to : String) -> (Option[base_codec::Json], String) {
+  if to == "" { return (None, "") }
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let lang = host_upkeep::config_lang(w, data)
+  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+    ask_station(lang, plane, ws, to, req, None)
+  })
 }
 
 // Fetches peer `to`'s values for all local MOVED_SETTINGS so `plan`/`status` marks conflicts as `cannot` (Node `settings.ts:63`).
