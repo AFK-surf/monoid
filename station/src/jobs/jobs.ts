@@ -28,6 +28,7 @@ import type { JobEnd } from "../store/job-ends.ts";
 import { type JobRow, type Json, type ProcessRow, type Store } from "../store/store.ts";
 import { endGroup, groupAlive, pidAlive, signalGroup, stillOurs } from "../ops/group.ts";
 import type { Pressure, Why } from "./admit.ts";
+import { type Fence, fencedShell, jobFence } from "./linux-cgroup.ts";
 
 export { outputAt, tail };
 
@@ -173,6 +174,9 @@ export type JobsOptions = {
   jobsEnds?: (ids: readonly string[]) => Promise<Record<string, JobEnd>>;
   /// The station's home workspace (for resolving Git commit identity on home-workspace sessions whose row has no `ws`).
   homeWorkspace?: () => string | null;
+  /// How this machine's jobs are fenced in memory-capped cgroup scopes (linux-cgroup.ts `jobFence`, probed once); null:
+  /// not at all.
+  fence?: () => Promise<Fence | null>;
 };
 
 /// What the program knows the jobs' shell by (as it knows an actor by its session).
@@ -275,6 +279,7 @@ export class Jobs {
   readonly dir: string;
   private readonly data: string;
   private readonly homeWorkspace: () => string | null;
+  private readonly fence: () => Promise<Fence | null>;
   private notify: Notify;
   private link: Link;
   /// Where `stillfail-job notify` posts (the MCP endpoint's /jobs/notify).
@@ -318,6 +323,7 @@ export class Jobs {
     this.dir = dir;
     this.data = options.data;
     this.homeWorkspace = options.homeWorkspace ?? (() => null);
+    this.fence = options.fence ?? jobFence;
     for (const sub of ["logs", "bin", "exit"]) mkdirSync(join(dir, sub), { recursive: true }); // sync: once, as Jobs is made, before the station serves
     // Runnable by name from any shell (on Windows from cmd or PowerShell, Codex's shell there, too).
     const script = join(dir, "bin", JOB_COMMAND_NAME);
@@ -567,6 +573,11 @@ export class Jobs {
     return join(this.dir, "exit", id);
   }
 
+  /// Where a fenced job's scope says it ran there (linux-cgroup.ts FENCE).
+  private scopeFile(id: string): string {
+    return join(this.dir, "exit", `${id}.scope`);
+  }
+
   /// Where the sandbox bridge says a job's connection to its sandbox was lost (agents/sandbox-bridge.mjs `lostFile`).
   private lostFile(id: string): string {
     return join(this.dir, "exit", `${id}.lost`);
@@ -640,7 +651,7 @@ export class Jobs {
     // main thread 4.5 s, 2026-11-18; one read each, `getJob`, ran 26 slow queries of up to 11 s in a row on 0.1.11116:
     // the jobs of COLLECT_BATCH_SIZE files are read at once, and the loop given back every COLLECT_YIELD_EVERY files)
     let since = 0;
-    const idOf = (name: string, sub: "logs" | "exit") => (sub === "logs" ? /^(.+?)\.log(\.1(\.tmp)?)?$/.exec(name)?.[1] : /^(.+?)(\.(lost|tmp))?$/.exec(name)?.[1]) ?? null;
+    const idOf = (name: string, sub: "logs" | "exit") => (sub === "logs" ? /^(.+?)\.log(\.1(\.tmp)?)?$/.exec(name)?.[1] : /^(.+?)(\.(lost|scope|tmp))?$/.exec(name)?.[1]) ?? null;
     const isUp = (id: string) => up.has(id) || this.running.has(id);
     for (const sub of ["logs", "exit"] as const) {
       const dir = join(this.dir, sub);
@@ -704,6 +715,7 @@ export class Jobs {
     await rm(exit, { force: true });
     await rm(`${exit}.tmp`, { force: true });
     await rm(this.lostFile(job.id), { force: true });
+    await rm(this.scopeFile(job.id), { force: true });
     // With the variables the station's owners set for what it starts for its agents (ops/agent-env.ts).
     const env: NodeJS.ProcessEnv = { ...platform.prependPath(startEnv(), join(this.dir, "bin")), ...extra };
     await applyJobGitIdentity(this.data, this.store, job.sessionKey, env, this.homeWorkspace());
@@ -731,7 +743,10 @@ export class Jobs {
     // Where `stillfail-job screen` asks for the screen: this machine's, which a sandbox's commands do not have (and
     // their processes are not this machine's to look at).
     else if (this.notifyUrl !== "") env.STILLFAIL_JOB_SCREEN = this.notifyUrl.replace(/\/notify$/, "/screen");
-    const child = startLasting(...niced(...shell), {
+    // On this machine (not a sandbox's), fenced in a memory-capped cgroup scope where the station can (linux-cgroup.ts).
+    const fence = job.sandbox === undefined ? await this.fence() : null;
+    const started = fence !== null ? fencedShell(shell, fence, this.scopeFile(job.id)) : shell;
+    const child = startLasting(...niced(...started), {
       cwd: job.cwd, env, stdio: "ignore",
     });
     child.on("error", () => {});
@@ -893,6 +908,7 @@ export class Jobs {
       if (file.startsWith(this.dir + sep)) await rm(file, { force: true });
       await rm(this.exitFile(id), { force: true });
       await rm(`${this.exitFile(id)}.tmp`, { force: true });
+      await rm(this.scopeFile(id), { force: true });
     }));
     return gone.map(([id]) => id);
   }
