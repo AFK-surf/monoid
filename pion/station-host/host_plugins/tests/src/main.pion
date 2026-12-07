@@ -44,13 +44,36 @@ fn serve(listener : Int64, cert_pem : String, key_pem : String, n : Int, seen : 
   }
 }
 
-fn net_to(port : Int, ca_pem : String, dialed : Array[String]) -> host_plugins::Net {
+// A tracker that takes the request and never answers, telling the station to stop once it has it.
+fn stall(listener : Int64, cert_pem : String, key_pem : String, stop : host_runtime::CancelToken) -> Unit {
+  let c = match host_native::sock_accept(listener, -1, 10000) {
+    Ok(raw) =>
+    match host_native::sock_tls_accept(raw, cert_pem, key_pem, Bytes::new(0), -1, 5000) {
+      Ok(c) => c
+      Err(_) => return host_runtime::cancel(stop)
+    }
+    Err(_) => return host_runtime::cancel(stop)
+  }
+  let sb = StringBuilder::new()
+  while sb.to_string().index_of("\r\n\r\n") < 0 {
+    match host_native::sock_read(c, -1, 5000) {
+      Ok(piece) if piece.length() > 0 => sb.write_string(piece.to_string())
+      _ => break
+    }
+  }
+  host_runtime::cancel(stop)
+  // (until the caller lets go)
+  let _ = host_native::sock_read(c, -1, 20000)
+  host_native::sock_close(c)
+}
+
+fn net_to(port : Int, ca_pem : String, dialed : Array[String], wake : Int = -1) -> host_plugins::Net {
   host_plugins::Net::{
     resolve: fn(_host, _ms) { Ok([PUBLIC_IP]) },
     dial: fn(ip, _port, sni, ca, ms) {
       dialed.push(ip + " " + sni + " " + ca)
-      let h = host_native::sock_tls_dial("127.0.0.1", port, sni, ca_pem, -1, ms)?
-      Ok(host_plugins::Conn::{ write: fn(b, ms) { host_native::sock_write(h, b, -1, ms) }, read: fn(ms) { host_native::sock_read(h, -1, ms) }, close: fn() { host_native::sock_close(h) } })
+      let h = host_native::sock_tls_dial("127.0.0.1", port, sni, ca_pem, wake, ms)?
+      Ok(host_plugins::Conn::{ write: fn(b, ms) { host_native::sock_write(h, b, wake, ms) }, read: fn(ms) { host_native::sock_read(h, wake, ms) }, close: fn() { host_native::sock_close(h) } })
     },
   }
 }
@@ -73,7 +96,7 @@ fn run(world : World) -> Result[String, String] {
     if plugin == "monoid.example.tool-linear" && key == "api_token" && host == "api.linear.app" { Ok(host_plugins::Secret::{ value: TOKEN, active: fn() { true } }) } else { Err(proto::policy_err("secret_unset", key)) }
   }
   let dialed : Array[String] = []
-  let env = fn(ca : String) { host_plugins::CallEnv::{ secret, net: net_to(port, ca, dialed), stop: host_runtime::CancelToken::new(), now_ms: now } }
+  let env = fn(ca : String) { host_plugins::CallEnv::{ secret, net: net_to(port, ca, dialed), stop: host_runtime::CancelToken::new(), now_ms: now, clock: host_plugins::wall_clock } }
   let mut ok = host_plugins::ToolAnswer::{ text: "", is_error: true }
   let mut untrusted = ok
   scope(world, fn(s : Scope) -> Unit {
@@ -82,8 +105,21 @@ fn run(world : World) -> Result[String, String] {
     ok = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-7\"}", env(ca.cert_pem()))
     // (a certificate no root here signed: refused before anything is sent)
     untrusted = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-8\"}", env(""))
-    host_native::sock_listen_close(listener)
   })
+  // (the station told to stop while the call waits on the tracker's answer: the wake ends the read at once)
+  let stop = host_runtime::CancelToken::new()
+  let wake = host_runtime::subscribe(stop)
+  let mut stopped = ok
+  let mut took_ms = 0L
+  scope(world, fn(s : Scope) -> Unit {
+    let (cert, key) = (leaf.cert_pem(), leaf.key_pem())
+    spawn(s, fn() -> Unit { stall(listener, cert, key, stop) })
+    let t0 = clock_monotonic_us()
+    stopped = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-9\"}", host_plugins::CallEnv::{ secret, net: net_to(port, ca.cert_pem(), [], wake=wake), stop, now_ms: now, clock: host_plugins::wall_clock })
+    took_ms = (clock_monotonic_us() - t0) / 1000L
+  })
+  host_runtime::unsubscribe(world, stop, wake)
+  host_native::sock_listen_close(listener)
   let heard = seen.lock()
   let req = if heard.length() == 1 { heard[0] } else { "" }
   seen.unlock()
@@ -93,6 +129,8 @@ fn run(world : World) -> Result[String, String] {
     Err("the tracker heard: " + req)
   } else if !untrusted.is_error || dialed != [PUBLIC_IP + " api.linear.app ", PUBLIC_IP + " api.linear.app "] {
     Err("an untrusted certificate or another address was taken: " + untrusted.text)
+  } else if wake < 0 || stopped.text != "stopped: the station is stopping" || took_ms >= 5000L {
+    Err("a call waiting on its answer as the station stops: " + stopped.text + " after " + took_ms.to_string() + " ms")
   } else {
     Ok(ok.text)
   }

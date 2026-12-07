@@ -11,13 +11,22 @@ import "station_sys"
 let KV_FILE_MOST : Int64 = 33619968L
 let KV_NODES_MOST : Int = 65536
 
-fn kv_path(data : String, ws : String, id : String) -> String {
-  data + "/workspaces/" + ws + "/plugin-kv/" + reg::sha256_text(id) + ".json"
+// (None: `ws` is not a workspace id, so it names no path)
+fn kv_path(data : String, ws : String, id : String) -> Option[String] {
+  if reg::is_workspace_id(ws) {
+    Some(data + "/workspaces/" + ws + "/plugin-kv/" + reg::sha256_text(id) + ".json")
+  } else {
+    None
+  }
 }
 
 fn kv_load(data : String, ws : String, id : String) -> Result[Map[String, String], String] {
   let out : Map[String, String] = Map::new()
-  match station_sys::read_file_strict_capped(kv_path(data, ws, id), KV_FILE_MOST) {
+  let path = match kv_path(data, ws, id) {
+    Some(p) => p
+    None => return Err("not a workspace id")
+  }
+  match station_sys::read_file_strict_capped(path, KV_FILE_MOST) {
     Ok(b) =>
     match proto::parse_json_limited(b.to_string(), KV_NODES_MOST) {
       Ok(proto::Json::Obj(fs)) => {
@@ -45,8 +54,12 @@ fn kv_save(data : String, ws : String, id : String, kv : Map[String, String]) ->
   if text.to_bytes().length().to_int64() > KV_FILE_MOST || proto::parse_json_limited(text, KV_NODES_MOST) is Err(_) {
     return Err(("kv_quota", "the store would be larger than this station reads back"))
   }
+  let path = match kv_path(data, ws, id) {
+    Some(p) => p
+    None => return Err(("kv_unavailable", "not a workspace id"))
+  }
   let dir = data + "/workspaces/" + ws + "/plugin-kv"
-  if station_sys::mkdir_p(dir) && station_sys::write_file_atomic(kv_path(data, ws, id), text.to_bytes(), mode=384) {
+  if station_sys::mkdir_p(dir) && station_sys::write_file_atomic(path, text.to_bytes(), mode=384) {
     Ok(())
   } else {
     Err(("kv_unavailable", "the plugin's store cannot be written"))

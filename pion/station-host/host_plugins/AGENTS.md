@@ -23,10 +23,20 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   Methods answering with bytes stay off the hub (`station_mesh::HUB_STREAM_ONLY_METHODS`). Nothing of it goes to
   `cloud/`.
 - A failed exchange is tried again with a backoff and said once until it works; never a timer to look for changes.
-- A plugin's tool is listed and called from one reckoning (`load_plugin`, not quarantined, `tool:<name>` granted), and
-  every policy check of a call is given the effective manifest (`plugin_registry::effective_manifest`) alone, never
-  the manifest the plugin asked with. A call runs off the sessions actor in an instance of its own, let go of as it
-  ends whatever happened, holding its own plugin's module alone, within a whole-call deadline and the station's stop
-  (its token's wake given to every socket).
+- A plugin's tool is listed and called from one reckoning (`reckon`: the registry read and its head checked once;
+  `Reckoning::usable`, not quarantined, `tool:<name>` granted; a listing reads no module, a call its own through
+  `load_entry`), and every policy check of a call is given the effective manifest
+  (`plugin_registry::effective_manifest`) alone, never the manifest the plugin asked with. A call runs off the
+  sessions actor in an instance of its own, let go of as it ends whatever happened, holding its own plugin's module
+  alone, within a whole-call deadline and the station's stop (its token's wake given to every socket; with no wake,
+  no call).
 - A plugin's request is made to an address checked after resolving, TLS verified for the name; nothing is exempt for
   loopback or tests (they inject `Net`). Its secret is added by the host and nothing echoing one reaches the plugin.
+- Every deadline of a call (the whole call's 60 s, each request's 15 s, a name's resolving within `DNS_MS`, 3 s) is
+  read from `CallEnv.clock`, never the wall clock beside it: tests hold the clock and never sleep.
+- `echoes_secret` is an exact substring match of the secret's bytes: a result holding it anywhere (status, a header's
+  name or value, a body, an error's words) is withheld whole, but a secret split, re-encoded or cased otherwise is not
+  seen, so a secret is never handed to anything that could transform it before it reaches a plugin.
+- Each export a call runs starts on a full tank (`fuelPerCall`, held to `HOST_FUEL_MOST`): the ABI check, init, the
+  call and each continuation, so a call may burn `(3 + steps) × fuelPerCall` (19 × under the host's 16 steps). The
+  bound on a call's work is that product and its deadline, never `fuelPerCall` alone.
