@@ -36,7 +36,7 @@ pub fn step_circle_node(parent : view::View, n : () -> String, look? : StepLook,
     at.box(made_for=loc, fn(c) {
       made.v = Some(c)
       step_circle_look(c, n, look, loc=loc)
-    }, loc="src/controls/step_circle_node.mbt:33:5-36:7@ui")
+    }, loc="src/controls/step_circle_node.pion@ui")
     |> ignore
   }
   match first_line {
@@ -58,8 +58,8 @@ pub fn step_circle_button_node(parent : view::View, n : () -> String, label : ()
     focus_ring_node(c)
     step_circle_look(c, n, look, loc=loc)
     let pin_side = ui::Space::px(.S6)
-    motion::press_feel(c, hovers=false, size=(pin_side, pin_side), loc="src/controls/step_circle_node.mbt:59:3-62:5@ui") |> ignore
-  }, loc="src/controls/step_circle_node.mbt:59:3-62:5@ui")
+    motion::press_feel(c, hovers=false, size=(pin_side, pin_side), loc="src/controls/step_circle_node.pion@ui") |> ignore
+  }, loc="src/controls/step_circle_node.pion@ui")
 }
 
 ///|
@@ -67,16 +67,16 @@ pub fn step_circle_button_node(parent : view::View, n : () -> String, label : ()
 fn step_circle_look(c : view::View, n : () -> String, look : StepLook, loc~ : String = "") -> Unit {
   match look {
     StepLook::Step => {
-      style_node(c, fn() { step_circle }, loc="src/controls/step_circle_node.mbt:70:7-70:42@ui")
-      mark_words_node(c, n, fn() { step_circle_words }, loc="src/controls/step_circle_node.mbt:71:7-71:56@ui") |> ignore
+      style_node(c, fn() { step_circle }, loc="src/controls/step_circle_node.pion@ui")
+      mark_words_node(c, n, fn() { step_circle_words }, loc="src/controls/step_circle_node.pion@ui") |> ignore
     }
     .Pin => {
-      style_node(c, fn() { step_pin }, loc="src/controls/step_circle_node.mbt:74:7-74:39@ui")
-      c.shadow(.Is((pin_raised.sigma, pin_raised.dy, pin_raised.color)), loc="src/controls/step_circle_node.mbt:75:7-75:72@ui") |> ignore
+      style_node(c, fn() { step_pin }, loc="src/controls/step_circle_node.pion@ui")
+      c.shadow(.Is((pin_raised.sigma, pin_raised.dy, pin_raised.color)), loc="src/controls/step_circle_node.pion@ui") |> ignore
       c.box(made_for=loc, fn(i) {
-        style_node(i, fn() { step_pin_in }, loc="src/controls/step_circle_node.mbt:77:9-77:44@ui")
-        mark_words_node(i, n, fn() { step_pin_words }, loc="src/controls/step_circle_node.mbt:78:9-78:55@ui") |> ignore
-      }, loc="src/controls/step_circle_node.mbt:76:7-79:9@ui")
+        style_node(i, fn() { step_pin_in }, loc="src/controls/step_circle_node.pion@ui")
+        mark_words_node(i, n, fn() { step_pin_words }, loc="src/controls/step_circle_node.pion@ui") |> ignore
+      }, loc="src/controls/step_circle_node.pion@ui")
       |> ignore
     }
   }

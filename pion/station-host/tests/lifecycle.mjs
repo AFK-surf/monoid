@@ -124,14 +124,32 @@ try {
   if (chromeFixture) chrome = await chromeFixture.chromeHandoverBefore(local, data);
   await farviewFixture?.open(local);
 
-  const carry = { "live.plans": [["a", 3]], "live.tails": [1], vault: { queued: [] } };
+  const carriedBox = ["r_lc_box", Buffer.from("0123456789abcdef0123456789abcdef").toString("base64"), "ws_lc", Math.floor(Date.now() / 1000) + 3600];
+  const carry = {
+    "live.plans": [["a", 3]],
+    "live.tails": [1],
+    vault: {
+      keeper: { boxes: [carriedBox], held: [] },
+      unsaved: [],
+      rawSecretJunk: "must-be-stripped",
+    },
+  };
+  const expectedCarry = {
+    "live.plans": [["a", 3]],
+    "live.tails": [1],
+    vault: {
+      keeper: { boxes: [carriedBox], held: [] },
+      unsaved: [],
+    },
+  };
   a.send({ op: "carried", carried: carry });
   const b = await start();
   assert.equal(await b.next("taking"), true);
   a.send({ op: "handover" });
-  assert.deepEqual(await a.next("carry"), carry);
+  const outA = await a.next("carry");
+  assert.deepEqual(outA, expectedCarry, "handover must strip raw vault payload and re-export imported vault state");
   assert.deepEqual(await a.ended, [0, null]);
-  b.send({ op: "carried", carried: carry });
+  b.send({ op: "carried", carried: outA });
   assert.equal(await b.next("serving"), "admin");
   assert.equal((await stat(mcpSock)).mode & 0o777, 0o600, "mcp.sock recreated 0o600 after handover");
   assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock serves /mcp after handover");
@@ -152,7 +170,7 @@ try {
   await writeFile(join(runDir, "mcp.sock.next"), "");
   await rename(join(runDir, "mcp.sock.next"), join(runDir, "mcp.sock"));
   b.send({ op: "handover" });
-  assert.deepEqual(await b.next("carry"), carry);
+  assert.deepEqual(await b.next("carry"), expectedCarry);
   assert.deepEqual(await b.ended, [0, null]);
   for (const [name, text] of Object.entries(taker)) assert.equal(await readFile(join(runDir, `${name}.json`), "utf8"), text, `the next station's ${name}.json left as it wrote it`);
   await access(join(runDir, "status.sock"));

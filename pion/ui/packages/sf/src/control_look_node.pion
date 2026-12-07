@@ -115,15 +115,15 @@ pub fn overlay_card_node(parent : view::View, on_dismiss : (headless::OverlayDis
         .ground(.By(fn() { if gone() { 0L } else { ui::tree_theme().scrim } }), loc=loc)
         .scrim_under()
         |> ignore
-      }, loc="src/controls/control_look_node.mbt:122:7-128:9@ui")
+      }, loc="src/controls/control_look_node.pion@ui")
       |> ignore
     }
     card.v = Some(headless::overlay(layer, on_dismiss, modal=modal, dismiss_on_escape=dismiss_on_escape, dismiss_on_outside=dismiss_on_outside, inert=inert, anchor?=anchor, label?=label, made_for=loc, fn(v, o) {
       small_panel_node(v) |> ignore
       place(v)
       body(v, o)
-    }, loc="src/controls/control_look_node.mbt:132:7-147:8@ui"),)
-  }, loc="src/controls/control_look_node.mbt:118:3-149:5@ui")
+    }, loc="src/controls/control_look_node.pion@ui"),)
+  }, loc="src/controls/control_look_node.pion@ui")
   |> ignore
   collections::opt_unwrap(card.v)
 }
@@ -152,7 +152,7 @@ pub fn fullscreen_overlay_node(node : view::View, on_dismiss : () -> Unit, inert
   }, modal=true, inert=inert, dismiss_on_escape=dismiss_on_escape, dismiss_on_outside=false, auto_focus=auto_focus, first_takes?=first_takes, before_dismiss?=match before_dismiss {
     Some(f) => Some(fn(_) { f() })
     Option::None => Option::None
-  }, in_node=true, made_for=loc, loc="src/controls/control_look_node.mbt:178:3-197:4@ui")
+  }, in_node=true, made_for=loc, loc="src/controls/control_look_node.pion@ui")
   |> ignore
   if on_key is Some(handler) {
     let dismiss_escape = fn() {

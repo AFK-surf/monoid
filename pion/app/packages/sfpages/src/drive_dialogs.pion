@@ -91,24 +91,24 @@ fn which_station(v : view::View, src : sfbase::Source, ws : String, stations : A
   // (in a dialog, round rows out to its corners, the last concentric with them: @sf.dialog_rows_node)
   let (list, row) = sf::dialog_rows_node(v, pick_row_h)
   v.box(fn(l) {
-    sf::style_node(l, fn() { roots_list.then(list) }, loc="src/sfpages/drive_dialogs.mbt:104:5-104:54@stillfail")
+    sf::style_node(l, fn() { roots_list.then(list) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     for s in stations {
       sf::action_box_node(l, fn() { s.name }, fn(_) {
         close()
         picker_open(src, ws, s, picked)
       }, fn(r) {
-        sf::style_node(r, fn() { pick_row.then(row) }, loc="src/sfpages/drive_dialogs.mbt:110:9-110:55@stillfail")
+        sf::style_node(r, fn() { pick_row.then(row) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
         // (the list's ground under the hand: pick_row's hovered)
         sf::hover_ground_node(r)
-        sfbase::station_mark_at_node(r, fn() { s.station }, fn() { s.emoji }, fn() { s.icon }, sfbase::StationMarkAt::Row, faint=fn() { !s.online }, loc="src/sfpages/drive_dialogs.mbt:113:9-113:149@stillfail")
-        sf::words_node(r, fn() { s.name }, fn() { pick_name }, loc="src/sfpages/drive_dialogs.mbt:114:9-114:63@stillfail") |> ignore
+        sfbase::station_mark_at_node(r, fn() { s.station }, fn() { s.emoji }, fn() { s.icon }, sfbase::StationMarkAt::Row, faint=fn() { !s.online }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+        sf::words_node(r, fn() { s.name }, fn() { pick_name }, loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
         if !s.online {
-          sf::words_node(r, fn() { sf::t("web-pages.stations.offline") }, fn() { pick_meta }, loc="src/sfpages/drive_dialogs.mbt:116:11-116:94@stillfail") |> ignore
+          sf::words_node(r, fn() { sf::t("web-pages.stations.offline") }, fn() { pick_meta }, loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
         }
-      }, loc="src/sfpages/drive_dialogs.mbt:106:7-118:9@stillfail")
+      }, loc="src/sfpages/drive_dialogs.pion@stillfail")
       |> ignore
     }
-  }, loc="src/sfpages/drive_dialogs.mbt:103:3-121:5@stillfail")
+  }, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
 }
 
@@ -255,20 +255,20 @@ fn picker_body(v : view::View, src : sfbase::Source, p : sfbase::FolderPick) -> 
   picker_where(v, src, p)
   picker_filter_node(v)
   v.box(fn(main) {
-    main.grow(.Is(1.0), loc="src/sfpages/drive_dialogs.mbt:276:5-276:23@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:276:5-276:44@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:276:5-276:70@stillfail").presses(.By(picker_on_chosen_station)) |> ignore
+    main.grow(.Is(1.0), loc="src/sfpages/drive_dialogs.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.pion@stillfail").presses(.By(picker_on_chosen_station)) |> ignore
     main.pick(picker_shows, fn(b, shows) {
-      b.grow(.Is(1.0), loc="src/sfpages/drive_dialogs.mbt:278:7-278:22@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:278:7-278:43@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:278:7-278:69@stillfail") |> ignore
+      b.grow(.Is(1.0), loc="src/sfpages/drive_dialogs.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
       match shows {
-        PickerReading => sf::wait_line_node(b, fn() { sf::t("common.reading") }, loc="src/sfpages/drive_dialogs.mbt:280:26-280:81@stillfail") |> ignore
+        PickerReading => sf::wait_line_node(b, fn() { sf::t("common.reading") }, loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
         PickerShut => picker_shut_node(b, src)
         PickerNone =>
         sf::panel_note_node(b, fn() {
           sf::t(if picker_wanted() != "" { "web-pages.drive.pickNoMatch" } else { "web-pages.drive.noSubfolders" })
-        }, loc="src/sfpages/drive_dialogs.mbt:283:11-285:13@stillfail")
+        }, loc="src/sfpages/drive_dialogs.pion@stillfail")
         PickerListed => picker_list_node(b, src)
       }
-    }, loc="src/sfpages/drive_dialogs.mbt:277:5-288:7@stillfail")
-  }, loc="src/sfpages/drive_dialogs.mbt:275:3-289:5@stillfail")
+    }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+  }, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
 }
 
@@ -364,13 +364,13 @@ fn picker_entry_of(key : String) -> Option[PickerEntry] {
 fn picker_list_node(v : view::View, src : sfbase::Source) -> Unit {
   sf::panel_list_node(v, picker_rows, fn(r, k) {
     if k == "h" {
-      sf::panel_heading_node(r, fn() { sf::t("web-pages.drive.disks") }, loc="src/sfpages/drive_dialogs.mbt:387:9-387:75@stillfail")
+      sf::panel_heading_node(r, fn() { sf::t("web-pages.drive.disks") }, loc="src/sfpages/drive_dialogs.pion@stillfail")
       return
     }
     guard signals::untracked(fn() { picker_entry_of(k) }) is Some(was) else { return }
     let e = fn() { picker_entry_of(k).unwrap_or(was) }
     picker_row_node(r, was, fn() { e().name }, fn() { if e().unreadable { sf::t("web-pages.drive.pickUnreadable") } else { "" } }, fn() { picker_go(src, dialogs.station.untracked(), Some(was.path)) })
-  }, est=picker_row_est, fills=true, loc="src/sfpages/drive_dialogs.mbt:382:3-402:4@stillfail")
+  }, est=picker_row_est, fills=true, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
 }
 
@@ -380,32 +380,34 @@ fn picker_list_node(v : view::View, src : sfbase::Source) -> Unit {
 /// its ground under the hand out to the panel's sides as the panel's rows' are.
 fn picker_row_node(v : view::View, e : PickerEntry, name : () -> String, note : () -> String, press : () -> Unit) -> Unit {
   sf::action_box_node(v, name, fn(_) { press() }, fn(r) {
-    sf::style_node(r, fn() { picker_row_at.then(sf::panel_row_in_node(r)) }, loc="src/sfpages/drive_dialogs.mbt:412:5-412:77@stillfail")
-    r.lines_up(.By(fn() { Some(if note() != "" { .Start } else { .Middle }) }), loc="src/sfpages/drive_dialogs.mbt:413:5-413:77@stillfail") |> ignore
+    sf::style_node(r, fn() { picker_row_at.then(sf::panel_row_in_node(r)) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+    r.lines_up(.By(fn() { Some(if note() != "" { .Start } else { .Middle }) }), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
     sf::hover_ground_node(r)
     if e.git {
       r.box(fn(l) {
-        l.shrink(.Is(0.0), loc="src/sfpages/drive_dialogs.mbt:417:9-417:26@stillfail") |> ignore
+        l.shrink(.Is(0.0), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
         picker_mark_node(l, e)
-      }, loc="src/sfpages/drive_dialogs.mbt:416:7-419:9@stillfail")
+      }, loc="src/sfpages/drive_dialogs.pion@stillfail")
       |> ignore
     } else {
       sf::first_line_node(r, .Body, leading=.L6, fn(l) {
         picker_mark_node(l, e)
-      }, loc="src/sfpages/drive_dialogs.mbt:422:7-424:9@stillfail")
+      }, loc="src/sfpages/drive_dialogs.pion@stillfail")
       |> ignore
     }
     r.box(fn(w) {
-      w.grow(.Is(1.0), loc="src/sfpages/drive_dialogs.mbt:428:7-428:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/drive_dialogs.mbt:428:7-428:38@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:428:7-428:59@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:428:7-428:84@stillfail") |> ignore
-      sf::words_node(w, name, fn() { picker_row_name }, loc="src/sfpages/drive_dialogs.mbt:429:7-429:56@stillfail") |> ignore
-      w.show(fn() { note() != "" }, fn(n) { sf::words_node(n, note, fn() { pick_meta }, loc="src/sfpages/drive_dialogs.mbt:430:45-430:88@stillfail") |> ignore }, loc="src/sfpages/drive_dialogs.mbt:430:7-430:101@stillfail")
-    }, loc="src/sfpages/drive_dialogs.mbt:427:5-431:7@stillfail")
+      w.grow(.Is(1.0), loc="src/sfpages/drive_dialogs.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/drive_dialogs.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
+      sf::words_node(w, name, fn() { picker_row_name }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+      .cut_middle(.Is(true))
+      |> ignore
+      w.show(fn() { note() != "" }, fn(n) { sf::words_node(n, note, fn() { pick_meta }, loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+    }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     |> ignore
     sf::first_line_node(r, .Body, leading=.L6, fn(c) {
-      sf::icon_node(c, "chevron-right", crumb_icon, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/drive_dialogs.mbt:434:7-434:87@stillfail") |> ignore
-    }, loc="src/sfpages/drive_dialogs.mbt:433:5-435:7@stillfail")
+      sf::icon_node(c, "chevron-right", crumb_icon, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
+    }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/drive_dialogs.mbt:411:3-437:5@stillfail")
+  }, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
 }
 
@@ -420,13 +422,13 @@ fn picker_mark_node(v : view::View, e : PickerEntry) -> Unit {
     } else {
       paint::concentric(sf::quiet_row_corner, sf::corner_inset)
     }
-    sf::tile_avatar_node(v, fn() { e.path }, fn() { e.name }, fn() { "" }, picker_tile, corner=corner, loc="src/sfpages/drive_dialogs.mbt:452:5-452:97@stillfail")
+    sf::tile_avatar_node(v, fn() { e.path }, fn() { e.name }, fn() { "" }, picker_tile, corner=corner, loc="src/sfpages/drive_dialogs.pion@stillfail")
   } else {
     v.box(fn(b) {
-      b.width(.Is(Some(picker_tile)), loc="src/sfpages/drive_dialogs.mbt:455:7-455:37@stillfail").row(.Is(true), loc="src/sfpages/drive_dialogs.mbt:455:7-455:51@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/drive_dialogs.mbt:455:7-455:78@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/drive_dialogs.mbt:455:7-455:101@stillfail")
+      b.width(.Is(Some(picker_tile)), loc="src/sfpages/drive_dialogs.pion@stillfail").row(.Is(true), loc="src/sfpages/drive_dialogs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/drive_dialogs.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/drive_dialogs.pion@stillfail")
       |> ignore
-      sf::icon_node(b, if e.disk { "disk" } else { "folder" }, picker_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/drive_dialogs.mbt:457:7-457:110@stillfail") |> ignore
-    }, loc="src/sfpages/drive_dialogs.mbt:454:5-458:7@stillfail")
+      sf::icon_node(b, if e.disk { "disk" } else { "folder" }, picker_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
+    }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     |> ignore
   }
 }
@@ -452,27 +454,27 @@ fn picker_where(v : view::View, src : sfbase::Source, p : sfbase::FolderPick) ->
     }
   }
   v.box(fn(line) {
-    sf::style_node(line, fn() { sf::panel_words_out_by_node(v, pick_crumb_in).then(picker_where_row) }, loc="src/sfpages/drive_dialogs.mbt:489:5-489:104@stillfail")
+    sf::style_node(line, fn() { sf::panel_words_out_by_node(v, pick_crumb_in).then(picker_where_row) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     sfbase::station_choice_node(line, fn() { p.stations }, // (the one pressed from the press; what is under it the one shown till its home is answered)
       fn() { dialogs.picked.get() }, // (another station: at its home)
-      fn(at) { picker_go(src, at, Option::None) }, title=sf::t("android-misc.files.lendOn"), label=fn(name) { sf::t("android-misc.files.lendOn") + ": " + name }, loc="src/sfpages/drive_dialogs.mbt:490:5-499:6@stillfail")
+      fn(at) { picker_go(src, at, Option::None) }, title=sf::t("android-misc.files.lendOn"), label=fn(name) { sf::t("android-misc.files.lendOn") + ": " + name }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     |> ignore
     line.show(fn() { way().length() > 0 }, at_once=true, fn(c) {
-      c.shrink(.Is(0.0), loc="src/sfpages/drive_dialogs.mbt:502:7-502:24@stillfail") |> ignore
-      sf::icon_node(c, "chevron-right", crumb_icon, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/drive_dialogs.mbt:503:7-503:87@stillfail") |> ignore
-    }, loc="src/sfpages/drive_dialogs.mbt:501:5-504:7@stillfail")
+      c.shrink(.Is(0.0), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
+      sf::icon_node(c, "chevron-right", crumb_icon, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
+    }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     sf::way_line_node(line, fn() { collections::arr_map(way(), fn(w) { w.0 }) }, picker_way, fn(i) {
       let steps = signals::untracked(way)
       if i < steps.length() {
         picker_go(src, dialogs.station.untracked(), Some(steps[i].1))
       }
-    }, loc="src/sfpages/drive_dialogs.mbt:505:5-510:7@stillfail")
-    .grow(.Is(1.0), loc="src/sfpages/drive_dialogs.mbt:505:5-511:19@stillfail")
-    .basis(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:505:5-512:26@stillfail")
-    .min_width(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.mbt:505:5-513:30@stillfail")
+    }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+    .grow(.Is(1.0), loc="src/sfpages/drive_dialogs.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/drive_dialogs.pion@stillfail")
     .presses(.By(picker_on_chosen_station))
     |> ignore
-  }, loc="src/sfpages/drive_dialogs.mbt:488:3-516:5@stillfail")
+  }, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
 }
 
@@ -481,17 +483,17 @@ fn picker_where(v : view::View, src : sfbase::Source, p : sfbase::FolderPick) ->
 /// something; on the panel's words' line, a row's room under it.
 fn picker_filter_node(v : view::View) -> Unit {
   v.box(fn(fb) {
-    sf::style_node(fb, fn() { picker_filter_at.then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/drive_dialogs.mbt:525:5-525:84@stillfail")
-    sf::input_node(fb, dialogs.filter, placeholder=sf::t("web-pages.drive.pickFilter"), small=true, lead=fn(l) { sf::icon_node(l, "search", picker_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/drive_dialogs.mbt:531:20-531:100@stillfail") |> ignore }, end=fn(e) {
+    sf::style_node(fb, fn() { picker_filter_at.then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+    sf::input_node(fb, dialogs.filter, placeholder=sf::t("web-pages.drive.pickFilter"), small=true, lead=fn(l) { sf::icon_node(l, "search", picker_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore }, end=fn(e) {
       e.show(fn() { dialogs.filter.text() != "" }, at_once=true, fn(x) {
-        sf::icon_button_node(x, "close", fn() { sf::t("web-pages.drive.pickClear") }, fn() { dialogs.filter.set("") }, size=picker_clear, icon_size=picker_clear_icon, loc="src/sfpages/drive_dialogs.mbt:534:11-534:169@stillfail")
+        sf::icon_button_node(x, "close", fn() { sf::t("web-pages.drive.pickClear") }, fn() { dialogs.filter.set("") }, size=picker_clear, icon_size=picker_clear_icon, loc="src/sfpages/drive_dialogs.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/drive_dialogs.mbt:533:9-536:11@stillfail")
+      }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     })
     // (a search over what the panel lists: the keys as it opens with keys and a mouse, never an input method raised
     // over the folders)
     |> sf::panel_search_at_hand_node
-  }, loc="src/sfpages/drive_dialogs.mbt:524:3-542:5@stillfail")
+  }, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
 }
 
@@ -501,9 +503,9 @@ fn picker_filter_node(v : view::View) -> Unit {
 fn picker_foot(v : view::View, src : sfbase::Source, p : sfbase::FolderPick, close : () -> Unit) -> Unit {
   sf::button_node(v, fn() { sf::t("web-pages.drive.mkdir") }, fn() { picker_mkdir(src) }, tone=.Ghost, icon="folder-plus", disabled=fn() {
     picker_here() == ""
-  }, loc="src/sfpages/drive_dialogs.mbt:550:3-552:5@stillfail")
+  }, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
-  sf::foot_spacer_node(v, loc="src/sfpages/drive_dialogs.mbt:554:3-554:26@stillfail")
+  sf::foot_spacer_node(v, loc="src/sfpages/drive_dialogs.pion@stillfail")
   let taken = fn() {
     let here = picker_here()
     here != "" && (p.taken)(dialogs.station.get(), here)
@@ -513,7 +515,7 @@ fn picker_foot(v : view::View, src : sfbase::Source, p : sfbase::FolderPick, clo
     if here != "" {
       (p.pick)(dialogs.station.untracked(), here, signals::untracked(picker_here_name), close)
     }
-  }, tone=.Primary, disabled=fn() { picker_here() == "" || taken() }, loc="src/sfpages/drive_dialogs.mbt:559:3-570:4@stillfail")
+  }, tone=.Primary, disabled=fn() { picker_here() == "" || taken() }, loc="src/sfpages/drive_dialogs.pion@stillfail")
   |> ignore
 }
 

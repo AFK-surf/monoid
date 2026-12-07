@@ -59,7 +59,7 @@ fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> B
   self.reset()
   // Both reactions read the same tracked readiness. The first callback is untracked, so asking the source there
   // would briefly create and release its subscription before the second reaction could follow it.
-  let current = signals::computed(fn(_) { (sfbase::app.nav.top_stay(), ready(sfbase::app.nav.top())) }, loc="src/sfdesk/page_wait.mbt:60:17-60:88@stillfail")
+  let current = signals::computed(fn(_) { (sfbase::app.nav.top_stay(), ready(sfbase::app.nav.top())) }, loc="src/sfdesk/page_wait.pion@stillfail")
   v.reacts(fn() { current.get().0 }, fn(stay) {
     (self.due)()
     self.due = fn() { }
@@ -74,7 +74,7 @@ fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> B
       return
     }
     sfbase::app.nav.flat_keep(if before.0 >= 0 { Some(before) } else { Option::None })
-    self.due = v.at_moment(v.cause_at() + most(), fn() { self.shows(stay) }, loc="src/sfdesk/page_wait.mbt:75:16-75:77@stillfail")
+    self.due = v.at_moment(v.cause_at() + most(), fn() { self.shows(stay) }, loc="src/sfdesk/page_wait.pion@stillfail")
   })
   // (what the core gives the page on top, at that answer's moment)
   v.reacts(fn() { current.get() }, fn(told) {

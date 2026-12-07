@@ -3,11 +3,11 @@ import "base_codec"
 test "peer_forward Forward::view includes job when bound and omits it when unbound" {
   let bound = Forward::{
     session: "s1", workspace: "w1", station: "st2", name: "peer-b", port: 8080,
-    job: "job-42", local: 18080, listener: -1L, connections: 1, served: 3, quiet_since: 0L, failed: "", cancelled: false,
+    job: "job-42", local: 18080, listener: -1L, connections: 1, served: 3, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
   }
   let unbound = Forward::{
     session: "s1", workspace: "w1", station: "st2", name: "peer-b", port: 8080,
-    job: "", local: 18081, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", cancelled: false,
+    job: "", local: 18081, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
   }
   let v_bound = bound.view()
   let v_unbound = unbound.view()
@@ -21,7 +21,7 @@ test "peer_forward per-pending cancel survives arbitrary subsequent job_ended ev
   // Live pending forward registers normally and is removed from pending map.
   let active = Forward::{
     session: "s1", workspace: "w1", station: "st2", name: "peer-b", port: 8080,
-    job: "job-active", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", cancelled: false,
+    job: "job-active", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
   }
   let pid_active = fwds.track_pending(active)
   debug_assert(fwds.finish_pending_listening(pid_active, active, 10L, 18080), "live job registers listener")
@@ -31,7 +31,7 @@ test "peer_forward per-pending cancel survives arbitrary subsequent job_ended ev
   // In-flight forward for job-race starts (tracked in pending during probe/listen).
   let inflight = Forward::{
     session: "s1", workspace: "w1", station: "st2", name: "peer-b", port: 9090,
-    job: "job-race", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", cancelled: false,
+    job: "job-race", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
   }
   let pid_race = fwds.track_pending(inflight)
 

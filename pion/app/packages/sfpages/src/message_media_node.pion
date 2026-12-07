@@ -50,7 +50,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       Some(k) => k
       Option::None => if going_up() { "" } else { src.file_told(station(), owner(), name()) }
     }
-  }, loc="src/sfpages/message_media_node.mbt:46:15-53:4@stillfail")
+  }, loc="src/sfpages/message_media_node.pion@stillfail")
   let key = fn() { keyed.get() }
   let unreached = fn() { key() == "!" && sent() is Option::None && src.images.unreached_told(id()) }
   // (one sent from here or the device's: as it is, no brushing in)
@@ -121,7 +121,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       (if key() != "!" || letterbox() { image_frame } else { image_frame_waiting })
       .then(ui::style(w=.Fixed(w()), h=.Fixed(h())))
       .then(frame_corner_node(corner))
-    }, loc="src/sfpages/message_media_node.mbt:120:5-124:7@stillfail")
+    }, loc="src/sfpages/message_media_node.pion@stillfail")
     let open_menu = fn(x : Double, y : Double, finger : Bool) {
       let here = place.here()
       let a = a()
@@ -158,14 +158,14 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
         Some(s) => sf::presented_open_chain_of(s)
         Option::None => false
       }
-    }, file_lift_scale, loc="src/sfpages/message_media_node.mbt:156:5-166:6@stillfail")
+    }, file_lift_scale, loc="src/sfpages/message_media_node.pion@stillfail")
     |> ignore
     // (the end of the preview's flight that stays, by its thumbnail's id: drawn nowhere while the preview shows it,
     // its picture flown from here and back here, View::shared's `stays`, drawn on its way as here: covering its box,
     // from its start where it is cut so, from its middle else, or a letterboxed one contained (said covering from
     // somewhere, it covers whatever else is said; said none, contained): one binding for all three)
     f
-    .image_contains(.Is(true), loc="src/sfpages/message_media_node.mbt:172:5-173:30@stillfail")
+    .image_contains(.Is(true), loc="src/sfpages/message_media_node.pion@stillfail")
     .image_covers_at(.By(fn() {
       if start_crop() {
         Some((0.0, 0.0))
@@ -174,20 +174,20 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       } else {
         Some((0.5, 0.5))
       }
-    }), loc="src/sfpages/message_media_node.mbt:172:5-184:6@stillfail")
-    .shared(.By(thumb), motion::flight_by(motion::moved()), stays=true, loc="src/sfpages/message_media_node.mbt:172:5-185:71@stillfail")
+    }), loc="src/sfpages/message_media_node.pion@stillfail")
+    .shared(.By(thumb), motion::flight_by(motion::moved()), stays=true, loc="src/sfpages/message_media_node.pion@stillfail")
     |> ignore
     f.pick(at_once=true, fn() { key() == "!" }, fn(p, none) {
       // (all of its box, a share of it as the frame's size is said: what is in it laid out in it, its middle the box's)
-      p.width_share(.Is(1.0), loc="src/sfpages/message_media_node.mbt:189:7-189:29@stillfail").height_share(.Is(1.0), loc="src/sfpages/message_media_node.mbt:189:7-189:51@stillfail") |> ignore
+      p.width_share(.Is(1.0), loc="src/sfpages/message_media_node.pion@stillfail").height_share(.Is(1.0), loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
       if none {
         // one that cannot be had: its mark over 无法预览 (加载失败，点按重试 where its station was not reached)
         p.box(fn(n) {
-          sf::style_node(n, fn() { no_preview_box }, loc="src/sfpages/message_media_node.mbt:193:11-193:53@stillfail")
-          sf::icon_node(n, "read", no_preview_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_media_node.mbt:194:11-194:86@stillfail") |> ignore
-          sf::words_node(n, fn() { sf::t(if unreached() { "web-main.file.loadAgain" } else { "web-main.file.noPreview" }) }, fn() { no_preview_words }, loc="src/sfpages/message_media_node.mbt:195:11-199:12@stillfail")
+          sf::style_node(n, fn() { no_preview_box }, loc="src/sfpages/message_media_node.pion@stillfail")
+          sf::icon_node(n, "read", no_preview_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
+          sf::words_node(n, fn() { sf::t(if unreached() { "web-main.file.loadAgain" } else { "web-main.file.noPreview" }) }, fn() { no_preview_words }, loc="src/sfpages/message_media_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/message_media_node.mbt:192:9-201:11@stillfail")
+        }, loc="src/sfpages/message_media_node.pion@stillfail")
         |> ignore
       } else {
         // what stands in for it, all of it breathing while it is asked of its station
@@ -200,20 +200,20 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
             } else {
               letterbox_room_waiting
             }
-          }, loc="src/sfpages/message_media_node.mbt:208:11-214:13@stillfail")
-          sf::breathe_node(s, waits=asked, low=image_breath_low, loc="src/sfpages/message_media_node.mbt:215:11-215:65@stillfail")
+          }, loc="src/sfpages/message_media_node.pion@stillfail")
+          sf::breathe_node(s, waits=asked, low=image_breath_low, loc="src/sfpages/message_media_node.pion@stillfail")
           let picture = fn(v : view::View) {
-            sf::image_reveal_node(v, key, likeness, pw, ph, held=as_is, comes=place.said, start_crop=start_crop, decoded_for=decode_box, flies=flies, corner=corner, loc="src/sfpages/message_media_node.mbt:217:13-229:14@stillfail")
+            sf::image_reveal_node(v, key, likeness, pw, ph, held=as_is, comes=place.said, start_crop=start_crop, decoded_for=decode_box, flies=flies, corner=corner, loc="src/sfpages/message_media_node.pion@stillfail")
             |> ignore
           }
           picture(s)
-        }, loc="src/sfpages/message_media_node.mbt:205:9-233:11@stillfail")
+        }, loc="src/sfpages/message_media_node.pion@stillfail")
         |> ignore
       }
-    }, loc="src/sfpages/message_media_node.mbt:187:5-236:7@stillfail")
+    }, loc="src/sfpages/message_media_node.pion@stillfail")
     |> ignore
     image_coming_node(f, src, place, a, id, asked, corner)
-  }, loc="src/sfpages/message_media_node.mbt:108:3-239:5@stillfail")
+  }, loc="src/sfpages/message_media_node.pion@stillfail")
   |> ignore
 }
 
@@ -268,32 +268,32 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
     }
     match since {
       Option::None => {
-        fade.put(0.0, loc="src/sfpages/message_media_node.mbt:302:9-302:22@stillfail")
+        fade.put(0.0, loc="src/sfpages/message_media_node.pion@stillfail")
         shown.set(false)
       }
       Some(t) => {
         let from = t + coming_after_ms
         if now >= from + coming_in_ms {
-          fade.put(1.0, loc="src/sfpages/message_media_node.mbt:308:11-308:24@stillfail")
+          fade.put(1.0, loc="src/sfpages/message_media_node.pion@stillfail")
           shown.set(true)
         } else if now >= from {
           // (made again on its way in: on from where it is then)
           let k = (now - from) / coming_in_ms
-          fade.go_from(parent, k, 1.0, motion::tween(coming_in_ms * (1.0 - k), ease=.Linear), loc="src/sfpages/message_media_node.mbt:313:11-313:93@stillfail")
+          fade.go_from(parent, k, 1.0, motion::tween(coming_in_ms * (1.0 - k), ease=.Linear), loc="src/sfpages/message_media_node.pion@stillfail")
           shown.set(true)
         } else {
-          fade.put(0.0, loc="src/sfpages/message_media_node.mbt:316:11-316:24@stillfail")
+          fade.put(0.0, loc="src/sfpages/message_media_node.pion@stillfail")
           shown.set(false)
           due.v = parent.at_moment(from, fn() {
-            fade.go_ms(parent, 1.0, coming_in_ms, ease=.Linear, loc="src/sfpages/message_media_node.mbt:319:13-319:63@stillfail")
+            fade.go_ms(parent, 1.0, coming_in_ms, ease=.Linear, loc="src/sfpages/message_media_node.pion@stillfail")
             shown.set(true)
-          }, loc="src/sfpages/message_media_node.mbt:318:21-321:13@stillfail")
+          }, loc="src/sfpages/message_media_node.pion@stillfail")
         }
       }
     }
   })
   parent.box(fn(room) {
-    room.over(.Is(true), loc="src/sfpages/message_media_node.mbt:327:5-327:24@stillfail") |> ignore
+    room.over(.Is(true), loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
     // (in a corner other than a message's file's, as far in as makes it concentric with that: image_coming's)
     // (as high as its words' line where the system's size of words draws it higher than said, concentric with its
     // corner so: coming_pill_high)
@@ -306,7 +306,7 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
       } else {
         coming_room.then(ui::style(p=sf::capsule_fit_room(corner, h, coming_alone_in)))
       }
-    }, loc="src/sfpages/message_media_node.mbt:331:5-340:7@stillfail")
+    }, loc="src/sfpages/message_media_node.pion@stillfail")
     room.show(at_once=true, fn() { shown.get() && how_far() is Some(_) }, fn(pill) {
       sf::style_node(pill, fn() {
         let h = coming_pill_high(pill.words_scale())
@@ -316,11 +316,11 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
           let (pl, pr) = sf::media_badge_pad_for(h)
           coming_pill.then(ui::style(h=.Fixed(h), pl=pl, pr=pr))
         }
-      }, loc="src/sfpages/message_media_node.mbt:342:7-350:9@stillfail")
-      pill.alpha(.By(fn() { fade.shown(pill) }), loc="src/sfpages/message_media_node.mbt:351:7-351:48@stillfail") |> ignore
+      }, loc="src/sfpages/message_media_node.pion@stillfail")
+      pill.alpha(.By(fn() { fade.shown(pill) }), loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
       pill.pick(at_once=true, fn() { collections::opt_map_or(how_far(), false, fn(c) { c.1 is Some(_) }) }, fn(q, known) {
         // (its ring and its words along the pill, as the pill lays them)
-        sf::style_node(q, fn() { coming_pill_row }, loc="src/sfpages/message_media_node.mbt:354:9-354:52@stillfail")
+        sf::style_node(q, fn() { coming_pill_row }, loc="src/sfpages/message_media_node.pion@stillfail")
         if known {
           let part = fn() {
             match how_far() {
@@ -328,27 +328,27 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
               _ => 0.0
             }
           }
-          sf::media_ring_node(q, part, loc="src/sfpages/message_media_node.mbt:362:11-362:39@stillfail") |> ignore
+          sf::media_ring_node(q, part, loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
           q.box(fn(w) {
-            sf::style_node(w, fn() { ui::style(min_w=.Fixed(sf::media_badge_percent_min_w(w)), align=.AEnd) }, in_row=true, loc="src/sfpages/message_media_node.mbt:364:13-364:122@stillfail")
-            sf::words_node(w, fn() { "\{(part() * 100.0).floor().to_int()}%" }, fn() { coming_words }, loc="src/sfpages/message_media_node.mbt:365:13-365:103@stillfail") |> ignore
-          }, loc="src/sfpages/message_media_node.mbt:363:11-366:13@stillfail")
+            sf::style_node(w, fn() { ui::style(min_w=.Fixed(sf::media_badge_percent_min_w(w)), align=.AEnd) }, in_row=true, loc="src/sfpages/message_media_node.pion@stillfail")
+            sf::words_node(w, fn() { "\{(part() * 100.0).floor().to_int()}%" }, fn() { coming_words }, loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/message_media_node.pion@stillfail")
           |> ignore
         } else {
           // Keep the transparent full-circle ring line so `spinner_node`'s `turn(drawn=true)` pivots about the
           // full ring bbox center while the visible translucent track is drawn bead-free via the SDF circle edge.
-          sf::spinner_node(q, size=coming_ring, stroke=sf::media_badge_stroke, ring=fn() { 0L }, arc=fn() { sf::white }, loc="src/sfpages/message_media_node.mbt:371:11-371:121@stillfail")
-          .radius(.Is(coming_ring / 2.0), loc="src/sfpages/message_media_node.mbt:371:11-372:41@stillfail")
-          .edge(.Is((sf::media_badge_stroke, coming_track)), loc="src/sfpages/message_media_node.mbt:371:11-373:60@stillfail")
+          sf::spinner_node(q, size=coming_ring, stroke=sf::media_badge_stroke, ring=fn() { 0L }, arc=fn() { sf::white }, loc="src/sfpages/message_media_node.pion@stillfail")
+          .radius(.Is(coming_ring / 2.0), loc="src/sfpages/message_media_node.pion@stillfail")
+          .edge(.Is((sf::media_badge_stroke, coming_track)), loc="src/sfpages/message_media_node.pion@stillfail")
           |> ignore
-          sf::words_node(q, fn() { sf::file_size(collections::opt_map_or(how_far(), 0.0, fn(c) { c.0 })) }, fn() { coming_words }, loc="src/sfpages/message_media_node.mbt:375:11-375:113@stillfail")
+          sf::words_node(q, fn() { sf::file_size(collections::opt_map_or(how_far(), 0.0, fn(c) { c.0 })) }, fn() { coming_words }, loc="src/sfpages/message_media_node.pion@stillfail")
           |> ignore
         }
-      }, loc="src/sfpages/message_media_node.mbt:352:7-378:9@stillfail")
+      }, loc="src/sfpages/message_media_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/message_media_node.mbt:341:5-380:7@stillfail")
+    }, loc="src/sfpages/message_media_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/message_media_node.mbt:326:3-382:5@stillfail")
+  }, loc="src/sfpages/message_media_node.pion@stillfail")
   |> ignore
 }
 

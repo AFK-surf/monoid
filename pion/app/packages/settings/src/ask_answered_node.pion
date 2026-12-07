@@ -10,7 +10,7 @@ import "view"
 /// A card's answer at its foot, made by `answer` in `v`, as `ended` says it now (whether it was granted, and how it
 /// went in words): @sf.answered_in_place_node's.
 pub fn answered_in_place_node(v : view::View, ended : () -> Option[(Bool, Array[text::Run])], answer : (view::View) -> Unit) -> Unit {
-  sf::answered_in_place_node(v, ended, answer, loc="src/sfapp/settings/ask_answered_node.mbt:13:3-13:47@stillfail")
+  sf::answered_in_place_node(v, ended, answer, loc="src/sfapp/settings/ask_answered_node.pion@stillfail")
 }
 
 ///|
@@ -19,5 +19,5 @@ pub fn answered_in_place_node(v : view::View, ended : () -> Option[(Bool, Array[
 pub fn ask_outcome_node(v : view::View, granted : () -> Bool, words : () -> Array[text::Run], inline : () -> Bool, history? : Option[(view::View) -> Unit]) -> Unit {
   let history = match history { Some(x) => x, None => Option::None }
 
-  sf::ask_outcome_node(v, granted, words, inline, history=history, loc="src/sfapp/settings/ask_answered_node.mbt:26:3-26:60@stillfail")
+  sf::ask_outcome_node(v, granted, words, inline, history=history, loc="src/sfapp/settings/ask_answered_node.pion@stillfail")
 }

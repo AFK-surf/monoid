@@ -99,7 +99,7 @@ fn rail_menu_node(v : view::View, src : sfbase::Source) -> Unit {
   })
   v.each(fn() { rail_menus.v.get() }, fn(o) { o.n }, fn(cell, o) {
     // (over the window, as what it holds is)
-    cell.over(.Is(true), loc="src/sfdesk/rail_overlays_node.mbt:87:5-87:24@stillfail") |> ignore
+    cell.over(.Is(true), loc="src/sfdesk/rail_overlays_node.pion@stillfail") |> ignore
     let d = o.untracked(); let n = d.n; let place = d.place; let from = d.from
     let workspace = signals::untracked(fn() { sfbase::workspace_in_view(src).0 })
     // (what it held as it closed, kept while it goes; and whether the adder took its place: gone at once)
@@ -136,8 +136,8 @@ fn rail_menu_node(v : view::View, src : sfbase::Source) -> Unit {
     })
     let (ax, ay, aw, ah) = from.unwrap_or((0.0, rail_menu_clear, rail_w - side_into_rail, 0.0))
     cell.show(at_once=true, fn() { !replaced.get() }, fn(m) {
-      m.over(.Is(true), loc="src/sfdesk/rail_overlays_node.mbt:124:7-124:23@stillfail") |> ignore
-      sf::menu_node(m, open, fn(layer) { sf::fixed_anchor(layer, (ax, sf::dmax(ay, rail_menu_clear), aw, ah), loc="src/sfdesk/rail_overlays_node.mbt:128:21-128:85@stillfail") }, content, "", .Start, rail_menu_off, false, false, fn(item) {
+      m.over(.Is(true), loc="src/sfdesk/rail_overlays_node.pion@stillfail") |> ignore
+      sf::menu_node(m, open, fn(layer) { sf::fixed_anchor(layer, (ax, sf::dmax(ay, rail_menu_clear), aw, ah), loc="src/sfdesk/rail_overlays_node.pion@stillfail") }, content, "", .Start, rail_menu_off, false, false, fn(item) {
         hold()
         close()
         (item.select)()
@@ -151,8 +151,8 @@ fn rail_menu_node(v : view::View, src : sfbase::Source) -> Unit {
         }
         sf::MenuExtra::{ note: "", value: "", mark: Option::None, end: end }
       }, side=.Right)
-    }, loc="src/sfdesk/rail_overlays_node.mbt:123:5-155:7@stillfail")
-  }, loc="src/sfdesk/rail_overlays_node.mbt:85:3-156:5@stillfail")
+    }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+  }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
 }
 
 ///|
@@ -237,14 +237,14 @@ fn rail_adder_node(v : view::View, src : sfbase::Source) -> Unit {
     }
   })
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
-  sf::beside_panel_node(v, fn() { wide.editing.get() && workspace() is Some(_) }, fn(layer) { sf::fixed_anchor(layer, rail_adder_at.v, loc="src/sfdesk/rail_overlays_node.mbt:243:17-243:59@stillfail") }, rail_adder_w, fn() { sf::t("web-main.rail.customize") }, fn(b) {
+  sf::beside_panel_node(v, fn() { wide.editing.get() && workspace() is Some(_) }, fn(layer) { sf::fixed_anchor(layer, rail_adder_at.v, loc="src/sfdesk/rail_overlays_node.pion@stillfail") }, rail_adder_w, fn() { sf::t("web-main.rail.customize") }, fn(b) {
     b.box(fn(body) {
-      sf::style_node(body, fn() { adder_body }, loc="src/sfdesk/rail_overlays_node.mbt:248:9-248:50@stillfail")
+      sf::style_node(body, fn() { adder_body }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
       // (its title and what it says of the change under it, one head: panel_head's `note`)
       body.box(fn(head) {
-        sf::panel_head_node(head, fn() { sf::t("web-main.rail.customize") }, loc="src/sfdesk/rail_overlays_node.mbt:251:11-251:79@stillfail") |> ignore
-        sf::panel_note_node(head, fn() { sf::t("web-main.rail.customizeLead") }, loc="src/sfdesk/rail_overlays_node.mbt:252:11-252:83@stillfail")
-      }, loc="src/sfdesk/rail_overlays_node.mbt:250:9-253:11@stillfail")
+        sf::panel_head_node(head, fn() { sf::t("web-main.rail.customize") }, loc="src/sfdesk/rail_overlays_node.pion@stillfail") |> ignore
+        sf::panel_note_node(head, fn() { sf::t("web-main.rail.customizeLead") }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+      }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
       |> ignore
       let kinds = fn() {
         match workspace() {
@@ -261,16 +261,16 @@ fn rail_adder_node(v : view::View, src : sfbase::Source) -> Unit {
                 Some(w) => rail_keep(src, w.id, collections::arr_concat(rail_items(src, w.id), [place]))
                 Option::None => ()
               }
-            }, icon=fn() { rail_icon(place) }, end="plus", loc="src/sfdesk/rail_overlays_node.mbt:265:15-276:16@stillfail")
-          }, loc="src/sfdesk/rail_overlays_node.mbt:263:13-277:15@stillfail")
-        }, loc="src/sfdesk/rail_overlays_node.mbt:262:11-278:13@stillfail")
-      }, loc="src/sfdesk/rail_overlays_node.mbt:261:9-279:11@stillfail")
+            }, icon=fn() { rail_icon(place) }, end="plus", loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+          }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+        }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+      }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
       body.show(at_once=true, fn() { kinds().is_empty() }, fn(n) {
-        sf::panel_note_node(n, fn() { sf::t("web-main.rail.allIn") }, loc="src/sfdesk/rail_overlays_node.mbt:281:11-281:72@stillfail")
-      }, loc="src/sfdesk/rail_overlays_node.mbt:280:9-282:11@stillfail")
-    }, loc="src/sfdesk/rail_overlays_node.mbt:247:7-283:9@stillfail")
+        sf::panel_note_node(n, fn() { sf::t("web-main.rail.allIn") }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+      }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+    }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
     |> ignore
-  }, fn() { wide.editing.set(false) }, keeps=fn() { rail_col.v }, side=.Right, along=.Start, offset=rail_adder_off, loc="src/sfdesk/rail_overlays_node.mbt:240:3-291:4@stillfail")
+  }, fn() { wide.editing.set(false) }, keeps=fn() { rail_col.v }, side=.Right, along=.Start, offset=rail_adder_off, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
 }
 
 ///|

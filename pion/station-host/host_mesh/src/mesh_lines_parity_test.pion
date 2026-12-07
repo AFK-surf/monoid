@@ -186,3 +186,49 @@ test "parity(mesh-lines): refused member credential writes refusal reason, close
   }
   debug_assert(ended_lines.length() == 1 && ended_lines[0].contains("credential_refused"), "expected exactly 1 connection ended line with credential_refused")
 }
+
+test "parity(mesh-lines): front accept via (direct vs relay) propagates to member_line client connected log" {
+  let sk = seed_of(51)
+  let jwk = ml_jwk(sk, "k1")
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let dev = "1122334455667788112233445566778811223344556677881122334455667788"
+  let front = FrontLink::new("/tmp/mesh-lines-via.sock", 1)
+  front.control = 1L
+  front.writing = true
+  let p = wr_plane(pr_two_ws_cloud("[]"), front=Some(front))
+  let st = match p.client.store.state { Some(s) => s; None => panic("no state") }
+  p.client.store.state = Some(station_cloud::CloudState::{ ..st, workspace: ws, grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([jwk]))]), revocations: [] })
+
+  // Issue accept through front_issue and deliver front_line response carrying `via: "direct"`
+  p.front_issue(901L, mesh_door::ShellEnvelope::{ op: "iroh.accept", args: base_codec::json_obj([]), bytes: None })
+  p.front_line("{\"id\":1,\"ok\":{\"conn\":91,\"remote\":\"" + dev + "\",\"alpn\":\"7374696c6c6661696c2f61646d696e2f31\",\"via\":\"direct\"}}")
+  debug_assert(front.vias.get(91L) == Some("direct"), "front_line records via=direct")
+
+  let door = Door::{ conn: 91L, device: dev, state: mesh_door::DoorConn::new(91L), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  p.members.doors.set(91L, door)
+  let now = 1700000000L
+  let jwt = credential_by(sk, "k1", [
+    ("iss", base_codec::json_str("stillfail-cloud")),
+    ("sub", base_codec::json_str("usr_a")),
+    ("email", base_codec::json_str("a@x")),
+    ("name", base_codec::json_str("a")),
+    ("ws", base_codec::json_str(ws)),
+    ("role", base_codec::json_str("owner")),
+    ("device", base_codec::json_str(dev)),
+    ("sid", base_codec::json_str("s")),
+    ("iat", base_codec::json_int64(now)),
+    ("exp", base_codec::json_int64(now + 3600L)),
+  ])
+  let hello = base_codec::json_obj([("credential", base_codec::json_str(jwt)), ("protocol", base_codec::json_int(2))])
+  match p.member_line(door, hello, true, now) {
+    Ok(_) => ()
+    Err(r) => panic("expected admit, got: " + r.error)
+  }
+  let mut saw_via = false
+  for line in p.said {
+    if line.contains("client connected") && line.contains("via=direct") { saw_via = true }
+  }
+  debug_assert(saw_via, "expected client connected log line to carry via=direct")
+  p.front_forget(91L)
+  debug_assert(front.vias.get(91L).is_none(), "front_forget clears via")
+}

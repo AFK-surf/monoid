@@ -332,7 +332,7 @@ fn ndrag_put_up(src : sfbase::Source, into : sfbase::DriveAt, files : Array[host
         error: signals::signal(""),
         replace: false,
         id: "",
-      }, loc="src/sfpages/files_drag.mbt:338:7-350:9@stillfail")
+      }, loc="src/sfpages/files_drag.pion@stillfail")
     }
     sfbase::dv_pump(src)
   }
@@ -619,34 +619,34 @@ fn clash_left() -> Int {
 fn clash_body_node(v : view::View) -> Unit {
   let name = fn() { collections::opt_map(clash_shown(), fn(s) { s.1 }) }
   v.box(fn(facts) {
-    sf::style_node(facts, fn() { fclash_facts }, loc="src/sfpages/files_drag.mbt:697:5-697:49@stillfail")
+    sf::style_node(facts, fn() { fclash_facts }, loc="src/sfpages/files_drag.pion@stillfail")
     facts.box(fn(said) {
-      sf::style_node(said, fn() { fclash_said_column }, in_row=true, loc="src/sfpages/files_drag.mbt:699:7-699:69@stillfail")
-      sf::words_node(said, fn() { sf::t("web-pages.files.coming") }, fn() { fclash_said }, loc="src/sfpages/files_drag.mbt:700:7-700:91@stillfail") |> ignore
-      sf::words_node(said, fn() { sf::t("web-pages.files.there") }, fn() { fclash_said }, loc="src/sfpages/files_drag.mbt:701:7-701:90@stillfail") |> ignore
-    }, loc="src/sfpages/files_drag.mbt:698:5-702:7@stillfail")
+      sf::style_node(said, fn() { fclash_said_column }, in_row=true, loc="src/sfpages/files_drag.pion@stillfail")
+      sf::words_node(said, fn() { sf::t("web-pages.files.coming") }, fn() { fclash_said }, loc="src/sfpages/files_drag.pion@stillfail") |> ignore
+      sf::words_node(said, fn() { sf::t("web-pages.files.there") }, fn() { fclash_said }, loc="src/sfpages/files_drag.pion@stillfail") |> ignore
+    }, loc="src/sfpages/files_drag.pion@stillfail")
     |> ignore
     facts.box(fn(values) {
-      sf::style_node(values, fn() { fclash_values_column }, in_row=true, loc="src/sfpages/files_drag.mbt:705:7-705:73@stillfail")
+      sf::style_node(values, fn() { fclash_values_column }, in_row=true, loc="src/sfpages/files_drag.pion@stillfail")
       sf::words_node(values, fn() {
         match name() {
           Some(n) => (if n.dir { sf::t("web-pages.files.folder") } else { sf::file_size(n.size) }) + " · " + n.station
           None => ""
         }
-      }, fn() { fclash_value }, loc="src/sfpages/files_drag.mbt:706:7-715:8@stillfail")
+      }, fn() { fclash_value }, loc="src/sfpages/files_drag.pion@stillfail")
       |> ignore
       sf::words_node(values, fn() {
         match name() {
           Some(n) => (if n.there.dir { sf::t("web-pages.files.folder") } else { n.there.size_text }) + " · " + n.there.time_text
           None => ""
         }
-      }, fn() { fclash_value }, loc="src/sfpages/files_drag.mbt:717:7-726:8@stillfail")
+      }, fn() { fclash_value }, loc="src/sfpages/files_drag.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/files_drag.mbt:704:5-728:7@stillfail")
+    }, loc="src/sfpages/files_drag.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/files_drag.mbt:696:3-730:5@stillfail")
+  }, loc="src/sfpages/files_drag.pion@stillfail")
   |> ignore
-  sf::words_node(v, fn() { sf::t("web-pages.files.replaceNote") }, fn() { clash_note }, loc="src/sfpages/files_drag.mbt:732:3-732:88@stillfail") |> ignore
+  sf::words_node(v, fn() { sf::t("web-pages.files.replaceNote") }, fn() { clash_note }, loc="src/sfpages/files_drag.pion@stillfail") |> ignore
   v.show(fn() { clash_left() > 1 }, fn(s) {
     let all = fn() { collections::opt_map(clash_shown(), fn(x) { x.0.all }).unwrap_or(false) }
     let words = fn() { sf::t("web-pages.files.applyAll", args=[("n", (clash_left() - 1).to_string())]) }
@@ -660,14 +660,14 @@ fn clash_body_node(v : view::View) -> Unit {
       }
     }
     s.box(fn(row) {
-      sf::style_node(row, fn() { fclash_all }, loc="src/sfpages/files_drag.mbt:746:7-746:47@stillfail")
+      sf::style_node(row, fn() { fclash_all }, loc="src/sfpages/files_drag.pion@stillfail")
       // (the whole row pressed, past its box: all the rest the same way or not, as its box would)
       sf::presses_node(row, fn() { turn(!signals::untracked(all)) })
-      sf::check_node(row, all, turn, words, loc="src/sfpages/files_drag.mbt:749:7-749:44@stillfail")
-      sf::words_node(row, words, fn() { clash_note }, loc="src/sfpages/files_drag.mbt:750:7-750:54@stillfail") |> ignore
-    }, loc="src/sfpages/files_drag.mbt:745:5-751:7@stillfail")
+      sf::check_node(row, all, turn, words, loc="src/sfpages/files_drag.pion@stillfail")
+      sf::words_node(row, words, fn() { clash_note }, loc="src/sfpages/files_drag.pion@stillfail") |> ignore
+    }, loc="src/sfpages/files_drag.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/files_drag.mbt:733:3-753:5@stillfail")
+  }, loc="src/sfpages/files_drag.pion@stillfail")
 }
 
 ///|
@@ -681,9 +681,9 @@ fn clash_foot_node(v : view::View) -> Unit {
       }
     }
   }
-  sf::button_node(v, fn() { sf::t("web-pages.files.skip") }, answer("skip"), tone=.Ghost, loc="src/sfpages/files_drag.mbt:767:3-767:89@stillfail") |> ignore
-  sf::button_node(v, fn() { sf::t("web-pages.drive.keepBoth") }, answer("keep"), loc="src/sfpages/files_drag.mbt:768:3-768:81@stillfail") |> ignore
-  sf::button_node(v, fn() { sf::t("web-pages.drive.replace") }, answer("replace"), tone=.Primary, icon="trash", loc="src/sfpages/files_drag.mbt:769:3-769:111@stillfail") |> ignore
+  sf::button_node(v, fn() { sf::t("web-pages.files.skip") }, answer("skip"), tone=.Ghost, loc="src/sfpages/files_drag.pion@stillfail") |> ignore
+  sf::button_node(v, fn() { sf::t("web-pages.drive.keepBoth") }, answer("keep"), loc="src/sfpages/files_drag.pion@stillfail") |> ignore
+  sf::button_node(v, fn() { sf::t("web-pages.drive.replace") }, answer("replace"), tone=.Primary, icon="trash", loc="src/sfpages/files_drag.pion@stillfail") |> ignore
 }
 
 // ── what is carried, under the pointer ──
@@ -700,22 +700,25 @@ pub fn drag_ghost_node(v : view::View) -> Unit {
       let (px, py) = ndrag.at.get()
       let (x0, y0, _, _) = v.placed_window_now()
       (px - x0 + fdrag_ghost_off, py - y0 + fdrag_ghost_off)
-    }), loc="src/sfpages/files_drag.mbt:780:5-786:8@stillfail")
+    }), loc="src/sfpages/files_drag.pion@stillfail")
     |> ignore
     g.box(fn(chip) {
-      sf::style_node(chip, fn() { fdrag_ghost_chip }, loc="src/sfpages/files_drag.mbt:789:7-789:54@stillfail")
+      sf::style_node(chip, fn() { fdrag_ghost_chip }, loc="src/sfpages/files_drag.pion@stillfail")
+      chip.max_width(.Is(Some(fdrag_ghost_max_w)), loc="src/sfpages/files_drag.pion:ghost_max_w@stillfail") |> ignore
       sf::glass_capsule_node(chip, sharing=false, panel=true) |> ignore
       sf::icon_node(chip, "", drag_icon, .By(fn() { sf::theme().p.muted }), name_now=fn() {
         match item() {
           Some(i) => sfbase::dv_kind_icon(if i.dir { "folder" } else { dv_kind_of(i.name) })
           Option::None => "file"
         }
-      }, loc="src/sfpages/files_drag.mbt:791:7-796:9@stillfail")
+      }, loc="src/sfpages/files_drag.pion@stillfail")
       |> ignore
-      sf::words_node(chip, fn() { collections::opt_map(item(), fn(i) { i.name }).unwrap_or("") }, fn() { drag_chip_words }, loc="src/sfpages/files_drag.mbt:798:7-798:106@stillfail") |> ignore
-    }, loc="src/sfpages/files_drag.mbt:788:5-799:7@stillfail")
+      sf::words_node(chip, fn() { collections::opt_map(item(), fn(i) { i.name }).unwrap_or("") }, fn() { drag_chip_words }, loc="src/sfpages/files_drag.pion@stillfail")
+      .cut_middle(.Is(true))
+      |> ignore
+    }, loc="src/sfpages/files_drag.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/files_drag.mbt:778:3-801:5@stillfail")
+  }, loc="src/sfpages/files_drag.pion@stillfail")
 }
 
 ///|

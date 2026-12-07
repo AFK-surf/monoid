@@ -113,11 +113,11 @@ test "send: a ring turning in place of its arrow while a new chat is made, the a
   let ready = signals::signal(true, same=fn(a, b) { a == b })
   let starting = signals::signal(false, same=fn(a, b) { a == b })
   let t = send_tester(ready, starting, signals::ref_new(0))
-  if !(send_middle_made(t).contains("ui/src/controls/tool_node.mbt")) { panic("assertion failed at send_button_node_wbtest.mbt:107: no arrow: \{send_middle_made(t)}") }
+  if !(send_middle_made(t).contains("ui/src/controls/tool_node.pion")) { panic("assertion failed at send_button_node_wbtest.mbt:107: no arrow: \{send_middle_made(t)}") }
   starting.set(true)
   t.draw()
-  if !(send_middle_made(t).contains("ui/src/controls/waiting.mbt")) { panic("assertion failed at send_button_node_wbtest.mbt:110: no ring: \{send_middle_made(t)}") }
+  if !(send_middle_made(t).contains("ui/src/controls/waiting.pion")) { panic("assertion failed at send_button_node_wbtest.mbt:110: no ring: \{send_middle_made(t)}") }
   starting.set(false)
   t.draw()
-  if !(send_middle_made(t).contains("ui/src/controls/tool_node.mbt")) { panic("assertion failed at send_button_node_wbtest.mbt:113: the arrow not back: \{send_middle_made(t)}") }
+  if !(send_middle_made(t).contains("ui/src/controls/tool_node.pion")) { panic("assertion failed at send_button_node_wbtest.mbt:113: the arrow not back: \{send_middle_made(t)}") }
 }

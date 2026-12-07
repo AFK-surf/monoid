@@ -35,7 +35,7 @@ struct Attention {
 
 ///|
 fn attention_reset() -> Unit {
-  attention.gone.clear(loc="src/sfdesk/attention.mbt:32:3-32:25@stillfail")
+  attention.gone.clear(loc="src/sfdesk/attention.pion@stillfail")
   attention.trouble_seen = Option::None
   attention.trouble_forgotten.clear()
 }
@@ -180,7 +180,7 @@ fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
     let v = Some(i)
     let key = attention_key(i)
     attention.gone.put(key, true)
-    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.mbt:183:21-183:47@stillfail") })
+    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
   }
 }
 
@@ -224,9 +224,9 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
   sf::panel_nodes(title, fn(v, close) { attention_rows_node(v, src, w, railed, closes(close)) }, from=from, w=width, side=side, along=along, offset=offset, tall=tall, hugs=hugs, hugs_wide=true, grows=grows, foot=fn(v, close) {
     // (across the foot's row, its words at its start as the old foot's were)
     v.box(fn(b) {
-      sf::style_node(b, fn() { att_sheet }, in_row=true, loc="src/sfdesk/attention.mbt:257:9-257:59@stillfail")
+      sf::style_node(b, fn() { att_sheet }, in_row=true, loc="src/sfdesk/attention.pion@stillfail")
       attention_foot_node(b, src, w, closes(close), style=foot_style)
-    }, loc="src/sfdesk/attention.mbt:256:7-259:9@stillfail")
+    }, loc="src/sfdesk/attention.pion@stillfail")
     |> ignore
   }, gone=gone)
 }
@@ -273,12 +273,12 @@ fn attention_dismiss(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit
       attention.gone.put(key, true)
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       m.set(settings::text(v, "workspace"), codec::Json::Array([codec::Json::String(failure)]))
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.mbt:315:23-315:49@stillfail") })
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
     })
   } else if settings::text(v, "kind") == "wait" && thread > 0.0 && seq is Some(codec::Json::Number(_, _)) {
     Some(fn() {
       attention.gone.put(key, true)
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.mbt:328:23-328:49@stillfail") })
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
     })
   } else {
     Option::None
@@ -428,17 +428,17 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
       }
     }
     (keys, names, by_key, top_gap, tr)
-  }, loc="src/sfdesk/attention.mbt:405:14-448:5@stillfail")
-  let keys = signals::computed(fn(_) { plan.get().0 }, loc="src/sfdesk/attention.mbt:449:14-449:55@stillfail")
+  }, loc="src/sfdesk/attention.pion@stillfail")
+  let keys = signals::computed(fn(_) { plan.get().0 }, loc="src/sfdesk/attention.pion@stillfail")
   v.pick(at_once=true, fn() { keys.get().length() == 0 }, fn(slot, empty) {
     if empty {
       slot.box(fn(b) {
-        sf::style_node(b, fn() { att_empty }, loc="src/sfdesk/attention.mbt:453:9-453:46@stillfail")
-        sf::words_node(b, fn() { sf::t("web-main.attention.empty") }, fn() { att_empty_words }, loc="src/sfdesk/attention.mbt:454:9-454:96@stillfail") |> ignore
-      }, loc="src/sfdesk/attention.mbt:452:7-455:9@stillfail")
+        sf::style_node(b, fn() { att_empty }, loc="src/sfdesk/attention.pion@stillfail")
+        sf::words_node(b, fn() { sf::t("web-main.attention.empty") }, fn() { att_empty_words }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
     } else {
-      slot.shrink(.Is(1.0), loc="src/sfdesk/attention.mbt:458:7-458:27@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention.mbt:458:7-458:53@stillfail") |> ignore
+      slot.shrink(.Is(1.0), loc="src/sfdesk/attention.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
       sf::panel_list_node(slot, fn() { keys.get() }, est=att_row_est, fn(row, k) {
         let last_gap : signals::Ref[Option[ui::Space]] = signals::ref_new(signals::untracked(fn() { plan.get().3.get(k) }))
         let gap = fn() {
@@ -474,7 +474,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
                 close()
                 sfbase::go_place("stations", kept=true) |> ignore
               })
-            }, loc="src/sfdesk/attention.mbt:493:15-498:17@stillfail")
+            }, loc="src/sfdesk/attention.pion@stillfail")
           }
           AttGroupHead(ws_id) => {
             let first_item = fn() { attention_mark(src, ws_id) }
@@ -489,8 +489,8 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
               }
             }
             sf::panel_group_node(row, ws_name, lead=fn(l) {
-              sf::workspace_badge_node(l, ws_name, fn() { settings::text(first_item(), "workspaceEmoji") }, fn() { settings::text(first_item(), "workspaceIcon") }, att_ws_mark, loc="src/sfdesk/attention.mbt:516:19-522:20@stillfail")
-            }, fn(_) { }, loc="src/sfdesk/attention.mbt:512:15-525:16@stillfail")
+              sf::workspace_badge_node(l, ws_name, fn() { settings::text(first_item(), "workspaceEmoji") }, fn() { settings::text(first_item(), "workspaceIcon") }, att_ws_mark, loc="src/sfdesk/attention.pion@stillfail")
+            }, fn(_) { }, loc="src/sfdesk/attention.pion@stillfail")
           }
           AttChatItem(ws_id, ik) => {
             let last_item : signals::Ref[codec::Json] = signals::ref_new(signals::untracked(fn() { plan.get().2.get((ws_id, ik)).unwrap_or(codec::Json::Object(collections::ordered_map_new())) }))
@@ -502,7 +502,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
                 }
                 Option::None => last_item.v
               }
-            }, loc="src/sfdesk/attention.mbt:529:30-537:17@stillfail")
+            }, loc="src/sfdesk/attention.pion@stillfail")
             attention_item_node(row, src, fn() { item_sig.get() }, top_gap=gap, fn() {
               attention_go(src, w, ws_id, signals::untracked(fn() { item_sig.get() }), close)
             })
@@ -514,16 +514,16 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
                 Some(sp) => (0.0, sp.px(), 0.0, 0.0)
                 None => (0.0, 0.0, 0.0, 0.0)
               }
-            }), loc="src/sfdesk/attention.mbt:544:17-549:20@stillfail")
+            }), loc="src/sfdesk/attention.pion@stillfail")
             |> ignore
             open_jobs_node(g, src, w, close)
-          }, loc="src/sfdesk/attention.mbt:543:15-552:17@stillfail")
+          }, loc="src/sfdesk/attention.pion@stillfail")
           |> ignore
         }
-      }, loc="src/sfdesk/attention.mbt:459:7-556:8@stillfail")
+      }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
     }
-  }, loc="src/sfdesk/attention.mbt:450:3-559:5@stillfail")
+  }, loc="src/sfdesk/attention.pion@stillfail")
 }
 
 ///|
@@ -551,13 +551,13 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
         Some(sp) => base.then(ui::style(mt=sp))
         Option::None => base
       }
-    }, loc="src/sfdesk/attention.mbt:585:5-591:7@stillfail")
+    }, loc="src/sfdesk/attention.pion@stillfail")
     // (its first line: the dot, the title and 忽略, their middles on one line; the line under it from the title's edge,
     // never the dot centred on both: the user, 2026-11-14)
     r.box(fn(head) {
-      sf::style_node(head, fn() { att_head }, loc="src/sfdesk/attention.mbt:595:7-595:46@stillfail")
+      sf::style_node(head, fn() { att_head }, loc="src/sfdesk/attention.pion@stillfail")
       head.box(fn(m) {
-        sf::style_node(m, fn() { att_mark }, loc="src/sfdesk/attention.mbt:597:9-597:45@stillfail")
+        sf::style_node(m, fn() { att_mark }, loc="src/sfdesk/attention.pion@stillfail")
         m.box(fn(dot) {
           let look = fn() -> (ui::Color, String) {
             match settings::text(v(), "kind") {
@@ -569,17 +569,17 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
           sf::style_node(dot, fn() {
             let (ground, _) = look()
             att_dot.then(ui::style(bg=ground))
-          }, loc="src/sfdesk/attention.mbt:606:11-609:13@stillfail")
-          dot.says(.By(fn() { Some(view::said(.Image, label=sf::t(look().1))) }), loc="src/sfdesk/attention.mbt:610:11-610:80@stillfail") |> ignore
-        }, loc="src/sfdesk/attention.mbt:598:9-611:11@stillfail")
+          }, loc="src/sfdesk/attention.pion@stillfail")
+          dot.says(.By(fn() { Some(view::said(.Image, label=sf::t(look().1))) }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/attention.pion@stillfail")
         |> ignore
-      }, loc="src/sfdesk/attention.mbt:596:7-613:9@stillfail")
+      }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
-      sf::words_node(head, title, fn() { att_title }, loc="src/sfdesk/attention.mbt:615:7-615:54@stillfail")
-      .grow(.Is(1.0), loc="src/sfdesk/attention.mbt:615:7-616:21@stillfail")
-      .shrink(.Is(1.0), loc="src/sfdesk/attention.mbt:615:7-617:23@stillfail")
-      .basis(.Is(Some(0.0)), loc="src/sfdesk/attention.mbt:615:7-618:28@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention.mbt:615:7-619:32@stillfail")
+      sf::words_node(head, title, fn() { att_title }, loc="src/sfdesk/attention.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfdesk/attention.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfdesk/attention.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfdesk/attention.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
       head.show(at_once=true, fn() { attention_dismiss(src, i()) is Some(_) && (!sf::pointer_rests() || sf::lit_in_node(r)) }, fn(d) {
         sf::action_box_node(d, fn() { sf::t("web-main.attention.dismiss") }, fn(_) {
@@ -588,30 +588,30 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
             Option::None => ()
           }
         }, fn(x) {
-          sf::style_node(x, fn() { if sf::lit_node(x) { att_dismiss_on } else { att_dismiss } }, loc="src/sfdesk/attention.mbt:631:13-631:99@stillfail")
+          sf::style_node(x, fn() { if sf::lit_node(x) { att_dismiss_on } else { att_dismiss } }, loc="src/sfdesk/attention.pion@stillfail")
           sf::words_node(x, fn() { sf::t("web-main.attention.dismiss") }, fn() {
             if sf::lit_node(x) {
               att_dismiss_on_words
             } else {
               att_dismiss_words
             }
-          }, loc="src/sfdesk/attention.mbt:632:13-638:15@stillfail")
+          }, loc="src/sfdesk/attention.pion@stillfail")
           |> ignore
           match tips {
             Some(layer) => sf::tip_node(layer, x, fn() { attention_note(v()) }) |> ignore
             Option::None => ()
           }
-        }, loc="src/sfdesk/attention.mbt:625:11-644:13@stillfail")
+        }, loc="src/sfdesk/attention.pion@stillfail")
         |> ignore
-      }, loc="src/sfdesk/attention.mbt:621:7-647:8@stillfail")
-    }, loc="src/sfdesk/attention.mbt:594:5-648:7@stillfail")
+      }, loc="src/sfdesk/attention.pion@stillfail")
+    }, loc="src/sfdesk/attention.pion@stillfail")
     |> ignore
     r.show(at_once=true, fn() { attention_line(v(), now()) != "" }, fn(u) {
       // (att_mark width S4 + att_head gap S2_5: the line starts where the title does, without redundant wrapper boxes)
-      u.padding(.Is((ui::Space::S4.px() + ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/sfdesk/attention.mbt:652:7-652:80@stillfail") |> ignore
-      sf::words_node(u, fn() { attention_line(v(), now()) }, fn() { att_line }, loc="src/sfdesk/attention.mbt:653:7-653:80@stillfail") |> ignore
-    }, loc="src/sfdesk/attention.mbt:650:5-654:7@stillfail")
-  }, loc="src/sfdesk/attention.mbt:584:3-655:5@stillfail")
+      u.padding(.Is((ui::Space::S4.px() + ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+      sf::words_node(u, fn() { attention_line(v(), now()) }, fn() { att_line }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+    }, loc="src/sfdesk/attention.pion@stillfail")
+  }, loc="src/sfdesk/attention.pion@stillfail")
   |> ignore
 }
 
@@ -622,17 +622,17 @@ fn attention_foot_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
   let style = match style { Some(x) => x, None => att_foot }
 
   v.box(fn(f) {
-    sf::style_node(f, fn() { style }, loc="src/sfdesk/attention.mbt:670:5-670:38@stillfail")
+    sf::style_node(f, fn() { style }, loc="src/sfdesk/attention.pion@stillfail")
     f.show(at_once=true, fn() { attention_unread(src, w).length() > 0 }, fn(r) {
       attention_link_node(r, fn() { sf::t("web-main.attention.readAll") }, fn() {
         attention_read_all(src, signals::untracked(fn() { attention_unread(src, w) }))
       })
-    }, loc="src/sfdesk/attention.mbt:671:5-675:7@stillfail")
+    }, loc="src/sfdesk/attention.pion@stillfail")
     attention_link_node(f, fn() { sf::t("web-main.attention.settings") }, fn() {
       close()
       open_settings_at(settings::Route::Notifications)
     })
-  }, loc="src/sfdesk/attention.mbt:669:3-680:5@stillfail")
+  }, loc="src/sfdesk/attention.pion@stillfail")
   |> ignore
 }
 
@@ -641,9 +641,9 @@ fn attention_foot_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 fn attention_link_node(parent : view::View, label : () -> String, press : () -> Unit) -> Unit {
   parent.box(fn(b) {
     sf::presses_node(b, press)
-    b.says(.By(fn() { Some(view::said(.Link, label=label())) }), loc="src/sfdesk/attention.mbt:689:5-689:63@stillfail") |> ignore
-    sf::words_node(b, label, fn() { if sf::lit_node(b) { att_link_on } else { att_link } }, loc="src/sfdesk/attention.mbt:690:5-690:92@stillfail") |> ignore
-  }, loc="src/sfdesk/attention.mbt:687:3-691:5@stillfail")
+    b.says(.By(fn() { Some(view::said(.Link, label=label())) }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+    sf::words_node(b, label, fn() { if sf::lit_node(b) { att_link_on } else { att_link } }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/attention.pion@stillfail")
   |> ignore
 }
 

@@ -35,7 +35,7 @@ fn deep_actor(db_path : String) -> VaultActor {
     stop: host_runtime::CancelToken::new(),
     held: Mutex::new(Map::new()),
     unsaved: Mutex::new(Map::new()),
-    browser_changes: Mutex::new(Map::new()),
+    browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new(),
   }
 }
 

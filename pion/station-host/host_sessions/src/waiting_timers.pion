@@ -21,6 +21,99 @@ struct WaitingTimer {
   seconds : Int64
 }
 
+struct MidTurnWait {
+  turn : String
+  due_mono_ms : Int64
+  seconds : Int64
+  watch : Bool
+}
+
+let MID_TURN_WAITS : Mutex[Map[String, MidTurnWait]] = Mutex::new(Map::new())
+
+fn arm_mid_turn_wait(owner : TurnOwner, key : String, turn : String, seconds : Int64, now_mono_ms : Int64, watch : Bool = false) -> Unit {
+  if seconds <= 0L || turn == "" { return }
+  let sk = carry_slot_key(owner.data, key)
+  MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
+    m.set(sk, MidTurnWait::{ turn: turn, due_mono_ms: now_mono_ms + seconds * 1000L, seconds: seconds, watch: watch })
+  })
+}
+
+fn slide_mid_turn_wait_by_data(data : String, key : String, now_mono_ms : Int64) -> Bool {
+  let sk = carry_slot_key(data, key)
+  let mut slid = false
+  MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
+    match m.get(sk) {
+      Some(w) => {
+        m.set(sk, MidTurnWait::{ turn: w.turn, due_mono_ms: now_mono_ms + w.seconds * 1000L, seconds: w.seconds, watch: w.watch })
+        slid = true
+      }
+      None => ()
+    }
+  })
+  slid
+}
+
+fn slide_mid_turn_wait(owner : TurnOwner, key : String, now_mono_ms : Int64) -> Bool {
+  slide_mid_turn_wait_by_data(owner.data, key, now_mono_ms)
+}
+
+fn cancel_mid_turn_wait(owner : TurnOwner, key : String) -> Unit {
+  let sk = carry_slot_key(owner.data, key)
+  MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
+    let _ = m.remove(sk)
+  })
+}
+
+// Polls mid-turn waiting timers (`waiting-progress.test.ts`): steers `wait_over_prompt(seconds)` into
+// a still-open turn once its declared wait elapses and clears `turns.declared` so the agent must re-declare.
+fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Int {
+  let prefix = canonical_db_path(owner.data) + "\u{0}"
+  let due : Array[(String, String, MidTurnWait)] = []
+  MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
+    for sk in m.keys() {
+      if !sk.starts_with(prefix) { continue }
+      match m.get(sk) {
+        Some(w) if w.due_mono_ms <= now_mono_ms => {
+          let key = sk.slice(prefix.length(), sk.length())
+          due.push((sk, key, w))
+        }
+        _ => ()
+      }
+    }
+    for item in due { let _ = m.remove(item.0) }
+  })
+  let mut steered = 0
+  let rearm : Array[(String, MidTurnWait)] = []
+  for item in due {
+    let (sk, key, mw) = item
+    if mw.watch && station_store::has_session_active_watch(db, key).unwrap_or(false) {
+      // Watch job is still running: re-arm without steering so it wakes once the watch job ends.
+      rearm.push((sk, MidTurnWait::{ turn: mw.turn, due_mono_ms: now_mono_ms + mw.seconds * 1000L, seconds: mw.seconds, watch: true }))
+      continue
+    }
+    match owner.active.get(key) {
+      Some(run) if run.turn == mw.turn && run.steerable => {
+        if run.input.send(user_line(wait_over_prompt(mw.seconds))) {
+          let _ = db.run(
+            "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",
+            [base_codec::json_str(mw.turn), base_codec::json_str(key)],
+          )
+          steered += 1
+        }
+      }
+      _ => ()
+    }
+  }
+  if rearm.length() > 0 {
+    MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
+      for item in rearm {
+        if !m.contains(item.0) { m.set(item.0, item.1) }
+      }
+    })
+  }
+  steered
+}
+
 fn is_wait_watch(v : base_codec::Json) -> Bool {
   match v {
     Bool(true) => true
@@ -233,6 +326,20 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
     let d = if left > 0L { left } else { 0L }
     if best < 0L || d < best { best = d }
   }
+  let prefix = canonical_db_path(owner.data) + "\u{0}"
+  MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
+    for sk in m.keys() {
+      if !sk.starts_with(prefix) { continue }
+      match m.get(sk) {
+        Some(mw) => {
+          let left = mw.due_mono_ms - now_mono_ms
+          let d = if left > 0L { left } else { 0L }
+          if best < 0L || d < best { best = d }
+        }
+        None => ()
+      }
+    }
+  })
   best
 }
 
@@ -306,6 +413,7 @@ fn resolve_due_refill(
 // - Otherwise the timer is cleared before starting a single follow-up turn (`nudge` with `waitOver`, or `resume` with
 //   `GO_ON_AFTER_OVERLOADED` for overloaded retrying waits).
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
+  let _ = poll_mid_turn_waits(db, owner, now_mono_ms)
   let mut freed = owner.cmft.settle(w, now_mono_ms)
   for rkey in owner.cmft.take_reopen() { cmft_reopen(owner, rkey) }
   if cmft_turns_tick(w, db, owner, now_mono_ms) { freed = true }

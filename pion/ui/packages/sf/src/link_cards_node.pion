@@ -42,7 +42,7 @@ pub struct LinkCard {
 pub fn link_cards_node(v : view::View, layer : TipLayer, words : view::View, links : ui::RunsLinks, shown : () -> Array[(String, String, Int)], card_of : (LinkOf) -> Option[LinkCard], loc~ : String = "") -> collections::OrderedMap[Int, HoverHand] {
   let hands : collections::OrderedMap[Int, HoverHand] = collections::ordered_map_new()
   v.box(made_for=loc, fn(h) {
-    h.over(.Is(true), loc="src/controls/link_cards_node.mbt:48:5-48:21@ui") |> ignore
+    h.over(.Is(true), loc="src/controls/link_cards_node.pion@ui") |> ignore
     h.each(shown, fn(l) { LinkCardKey::{ first: l.2, href: l.0 } }, fn(row, l) {
       let (href, _, first) = l.untracked()
       let pointed = fn() { links.pointed.get() == first }
@@ -56,13 +56,13 @@ pub fn link_cards_node(v : view::View, layer : TipLayer, words : view::View, lin
         reading: fn() { pointed() || made.get() },
       }
       guard card_of(link) is Some(card) else { return }
-      let hand = hover_card_node(layer, words, card.body, tile=card.tile, piece=ui::runs_link_piece(words, first, href), pointed=pointed, owner=row, loc="src/controls/link_cards_node.mbt:62:18-70:8@ui")
+      let hand = hover_card_node(layer, words, card.body, tile=card.tile, piece=ui::runs_link_piece(words, first, href), pointed=pointed, owner=row, loc="src/controls/link_cards_node.pion@ui")
       row.reacts(fn() { (hand.card)() is Some(_) }, fn(m) { made.set(m) })
       hands.set(first, hand)
       row.owns(fn() { if collections::opt_map(collections::ordered_map_get_mapkey(hands, first), fn(x) { physical_equal(x, hand) }).unwrap_or(false) { hands.remove(first) } })
       |> ignore
-    }, loc="src/controls/link_cards_node.mbt:49:5-75:7@ui")
-  }, loc="src/controls/link_cards_node.mbt:47:3-76:5@ui")
+    }, loc="src/controls/link_cards_node.pion@ui")
+  }, loc="src/controls/link_cards_node.pion@ui")
   |> ignore
   hands
 }

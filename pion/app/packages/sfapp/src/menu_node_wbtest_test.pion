@@ -532,8 +532,8 @@ test "大屏, keyboard and mouse: an item that asks more first (further): its ch
   let end_of_long = t.sources_at(lx + lw - 24.0, ly + lh / 2.0)
   let (wx, _, ww, _) = collections::opt_unwrap(t.rect_of("分享"))
   if !(sw == lw) { panic("assertion failed at menu_node_wbtest.mbt:545: \{dmath::format_double_shortest(sw)} \{dmath::format_double_shortest(lw)}") }
-  if !(end_of_share.contains("tool_node.mbt")) { panic("assertion failed at menu_node_wbtest.mbt:546: " + end_of_share) }
-  if !(!end_of_long.contains("tool_node.mbt")) { panic("assertion failed at menu_node_wbtest.mbt:547: " + end_of_long) }
+  if !(end_of_share.contains("tool_node.pion")) { panic("assertion failed at menu_node_wbtest.mbt:546: " + end_of_share) }
+  if !(!end_of_long.contains("tool_node.pion")) { panic("assertion failed at menu_node_wbtest.mbt:547: " + end_of_long) }
   // (its words where they were: the chevron is not right after them)
   if !(sx + sw - 24.0 > wx + ww + 40.0) { panic("assertion failed at menu_node_wbtest.mbt:549: \{dmath::format_double_shortest(wx)} \{dmath::format_double_shortest(ww)} \{dmath::format_double_shortest(sx)} \{dmath::format_double_shortest(sw)}") }
 }

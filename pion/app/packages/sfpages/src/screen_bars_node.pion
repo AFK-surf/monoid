@@ -30,8 +30,8 @@ fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, 
     let pane = in_bar && pg.tab_pads is Some(_) && side == round_side
     let side = if pane { round_bar_side } else { side }
     v
-    .width(.Is(Some(side)), loc="src/sfpages/screen_bars_node.mbt:26:5-27:27@stillfail")
-    .height(.Is(Some(side)), loc="src/sfpages/screen_bars_node.mbt:26:5-28:28@stillfail")
+    .width(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+    .height(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")
     .radius(if pane {
       .By(fn() {
         match sf::bar_keys_link() {
@@ -41,16 +41,16 @@ fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, 
       })
     } else {
       .Is(side / 2.0)
-    }, loc="src/sfpages/screen_bars_node.mbt:26:5-40:6@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:26:5-41:32@stillfail")
-    .lies_along(.Is(.Middle), loc="src/sfpages/screen_bars_node.mbt:26:5-42:28@stillfail")
-    .ground(.By(fn() { if lit() { sf::alpha(ui::tree_theme().color(.Fg), 0.1) } else { 0L } }), loc="src/sfpages/screen_bars_node.mbt:26:5-43:94@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/screen_bars_node.pion@stillfail")
+    .ground(.By(fn() { if lit() { sf::alpha(ui::tree_theme().color(.Fg), 0.1) } else { 0L } }), loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
     sf::hover_ground_node(v, lit=Some(fn() { v.pointed() || v.press_shown() || v.focus_shown() }))
-    sf::icon_node(v, "", if pane { round_bar_icon } else { round_icon }, .By(fn() { ui::tree_theme().color(.Fg) }), name_now=icon, loc="src/sfpages/screen_bars_node.mbt:46:5-46:129@stillfail")
+    sf::icon_node(v, "", if pane { round_bar_icon } else { round_icon }, .By(fn() { ui::tree_theme().color(.Fg) }), name_now=icon, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
     sf::tip_node(pg.tips, v, label) |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:23:3-49:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -61,7 +61,7 @@ fn screen_asked(from : view::View, pg : ScreenPage, keys : Array[String], open :
   from.reacts(fn() { u.asked_panel.get() }, fn(asked) {
     if keys.contains(asked) {
       u.asked_panel.set("")
-      from.at_moment(from.cause_at(), fn() { open(asked) }, loc="src/sfpages/screen_bars_node.mbt:60:7-60:60@stillfail") |> ignore
+      from.at_moment(from.cause_at(), fn() { open(asked) }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     }
   })
 }
@@ -75,7 +75,7 @@ fn center_button_node(parent : view::View, pg : ScreenPage, in_bar? : Bool) -> U
   let b = screen_round_node(parent, pg, fn() { "sliders" }, fn() { sf::t("web-pages.screen.panel") }, fn(b) {
     center_open(pg, .Node(b), "center")
   }, in_bar=in_bar)
-  screen_asked(b, pg, ["center", "logs", "apps"], fn(asked) { center_open(pg, .Node(b), asked) })
+  screen_asked(b, pg, ["center", "logs", "apps", "display"], fn(asked) { center_open(pg, .Node(b), asked) })
 }
 
 ///|
@@ -89,6 +89,11 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   if asked == "apps" {
     debug_apps_open(s, u, from)
+    return
+  }
+  // (a fixture's 受控端显示, as 控制中心's row opens it)
+  if asked == "display" {
+    host_display_panel_open(s, u, from)
     return
   }
   let open = fn() {
@@ -141,7 +146,7 @@ fn keys_button_node(parent : view::View, pg : ScreenPage) -> Unit {
       screen_panel_on_now(u, "keys")
     })
     screen_asked(b, pg, ["keys"], fn(_) { keys_open(s, u, .Node(b)) })
-  }, loc="src/sfpages/screen_bars_node.mbt:134:3-141:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -158,7 +163,7 @@ fn mic_button_node(parent : view::View, pg : ScreenPage, along_row? : Bool, in_b
       s.mic_on.get()
     }, in_bar=in_bar)
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:150:3-155:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -174,7 +179,7 @@ fn mode_button_node(parent : view::View, pg : ScreenPage) -> Unit {
   parent.show(at_once=true, fn() { s.said.get() |> ignore; s.choosable() }, fn(k) {
     screen_round_node(k, pg, fn() { if on() { "cursor" } else { "eye" } }, fn() { sf::t(if on() { "android-misc.screen.drive" } else { "android-misc.screen.look" }) }, fn(_) { control_chosen(s, u, !s.controlling()) }, lit=on)
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:168:3-178:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -188,7 +193,7 @@ fn paste_button_node(parent : view::View, pg : ScreenPage) -> Unit {
       s.pasting.get()
     })
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:187:3-192:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -200,7 +205,7 @@ fn keyboard_button_node(parent : view::View, pg : ScreenPage) -> Unit {
       pg.catching()
     })
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:199:3-204:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -231,21 +236,21 @@ fn close_button_node(parent : view::View, pg : ScreenPage) -> Unit {
 fn screen_bar_words_node(parent : view::View, pg : ScreenPage, named : Bool) -> Unit {
   let s = pg.s
   parent.box(fn(w) {
-    sf::style_node(w, fn() { screen_bar_words }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:242:5-242:62@stillfail")
-    w.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:243:5-243:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:243:5-243:47@stillfail") |> ignore
+    sf::style_node(w, fn() { screen_bar_words }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    w.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     if named {
-      sf::words_node(w, fn() { pg.said_title() }, fn() { screen_title_words }, loc="src/sfpages/screen_bars_node.mbt:245:7-245:79@stillfail") |> ignore
+      sf::words_node(w, fn() { pg.said_title() }, fn() { screen_title_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     }
     let line = fn() {
       let st = s.state_now()
       if s.open_said() && !s.can_take_over() {
-        settings::text(st, "line")
+        curtain_line(s, settings::text(st, "line"))
       } else {
         ""
       }
     }
-    w.show(at_once=true, fn() { line() != "" }, fn(l) { sf::words_node(l, line, fn() { screen_line_words }, loc="src/sfpages/screen_bars_node.mbt:255:57-255:108@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.mbt:255:5-255:121@stillfail")
-  }, loc="src/sfpages/screen_bars_node.mbt:241:3-256:5@stillfail")
+    w.show(at_once=true, fn() { line() != "" }, fn(l) { sf::words_node(l, line, fn() { screen_line_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
 
@@ -257,7 +262,7 @@ fn tabs_count_node(parent : view::View, pg : ScreenPage) -> Unit {
   parent.show(at_once=true, fn() {
     s.said.get() |> ignore
     !view_tabs(s).0.is_empty()
-  }, fn(k) { tabs_button_node(k, pg) }, loc="src/sfpages/screen_bars_node.mbt:265:3-268:40@stillfail")
+  }, fn(k) { tabs_button_node(k, pg) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -276,18 +281,18 @@ fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         Some(own) => own()
         Option::None => if pg.in_tab { screen_bar_in_tabs } else { screen_bar }
       }
-    }, loc="src/sfpages/screen_bars_node.mbt:282:5-287:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     if !pg.in_tab {
       close_button_node(bar, pg)
     }
     bar.pick(at_once=true, fn() { browser_shown_now(s) }, fn(m, browser) {
-      m.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:292:7-292:22@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:292:7-292:49@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:292:7-292:63@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:292:7-292:79@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:292:7-292:104@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.mbt:292:7-292:132@stillfail") |> ignore
+      m.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
       if browser {
         browser_seen(s)
         m.box(fn(t) {
-          sf::style_node(t, fn() { screen_bar_tools }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:296:11-296:68@stillfail")
+          sf::style_node(t, fn() { screen_bar_tools }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
           browser_tools_node(t, pg, narrow=fn() { true })
-        }, loc="src/sfpages/screen_bars_node.mbt:295:9-298:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         |> ignore
       } else {
         // (among a panel's tabs, the tab in front names it)
@@ -299,17 +304,19 @@ fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
             sf::t(if s.pad(s.src) { "web-pages.remote.touchPadShort" } else { "web-pages.remote.touchDirectShort" })
           }, fn(_) { pad_chosen(s, u, !s.pad(s.src)) }, lit=fn() { s.pad(s.src) }, in_bar=true)
           |> ignore
-        }, loc="src/sfpages/screen_bars_node.mbt:305:9-310:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       }
-    }, loc="src/sfpages/screen_bars_node.mbt:291:5-312:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     mic_button_node(bar, pg, along_row=true, in_bar=true)
-    bar.show(at_once=true, fn() { s.open_said() }, fn(k) { center_button_node(k, pg, in_bar=true) }, loc="src/sfpages/screen_bars_node.mbt:314:5-314:101@stillfail")
+    // (the Mac black to whoever sits at it: said lit, a press away from taking it down)
+    curtain_button_node(bar, pg, along_row=true, in_bar=true)
+    bar.show(at_once=true, fn() { s.open_said() }, fn(k) { center_button_node(k, pg, in_bar=true) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     // (a panel's bar of its own: the panel's close at its end, beside what it closes, where the system has bars too:
     // among the chat's actions in them it read as another thing's; the user, 2026-11-06)
     if pg.own_bar is Some(_) {
       close_button_node(bar, pg)
     }
-  }, loc="src/sfpages/screen_bars_node.mbt:281:3-320:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
 
@@ -369,37 +376,37 @@ fn sim_title_parts(pg : ScreenPage) -> (String, String) {
 fn sim_bar_title_node(parent : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   parent.box(fn(w) {
-    sf::style_node(w, fn() { screen_bar_words }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:380:5-380:62@stillfail")
-    w.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:381:5-381:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:381:5-381:47@stillfail") |> ignore
+    sf::style_node(w, fn() { screen_bar_words }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    w.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     w.box(fn(row) {
-      sf::style_node(row, fn() { sim_title_line }, loc="src/sfpages/screen_bars_node.mbt:383:7-383:51@stillfail")
-      row.min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:384:7-384:35@stillfail") |> ignore
-      let title = sf::words_node(row, fn() { sim_title_parts(pg).0 }, fn() { screen_title_words }, loc="src/sfpages/screen_bars_node.mbt:385:19-385:99@stillfail")
-      title.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:386:7-386:28@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:386:7-386:53@stillfail") |> ignore
+      sf::style_node(row, fn() { sim_title_line }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      row.min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+      let title = sf::words_node(row, fn() { sim_title_parts(pg).0 }, fn() { screen_title_words }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      title.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
       row.show(at_once=true, fn() { s.open_said() }, fn(slot) {
-        slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.mbt:388:9-388:29@stillfail") |> ignore
+        slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
         slot.box(fn(pill) {
           let on = fn() {
             s.said.get() |> ignore
             s.controlling()
           }
-          sf::style_node(pill, fn() { sim_status_pill }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:394:11-394:70@stillfail")
-          pill.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.mbt:395:11-395:31@stillfail").ground(.By(fn() { if on() { sf::theme().p.green_bg } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/screen_bars_node.mbt:395:11-395:121@stillfail") |> ignore
+          sf::style_node(pill, fn() { sim_status_pill }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          pill.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail").ground(.By(fn() { if on() { sf::theme().p.green_bg } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           pill.show(at_once=true, on, fn(d) {
-            sf::style_node(d, fn() { sim_status_dot }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:397:13-397:68@stillfail")
-            d.ground(.By(fn() { sf::theme().p.online }), loc="src/sfpages/screen_bars_node.mbt:398:13-398:56@stillfail") |> ignore
-          }, loc="src/sfpages/screen_bars_node.mbt:396:11-399:13@stillfail")
-          let label = sf::words_node(pill, fn() { sf::t(if on() { "core-views.screen.control" } else { "core-views.screen.watch" }) }, fn() { sim_status_words }, loc="src/sfpages/screen_bars_node.mbt:400:23-404:12@stillfail")
-          label.ink(.By(fn() { if on() { sf::theme().p.green_ink } else { sf::theme().p.text } }), loc="src/sfpages/screen_bars_node.mbt:405:11-405:98@stillfail") |> ignore
-        }, loc="src/sfpages/screen_bars_node.mbt:389:9-406:11@stillfail")
+            sf::style_node(d, fn() { sim_status_dot }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            d.ground(.By(fn() { sf::theme().p.online }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          let label = sf::words_node(pill, fn() { sf::t(if on() { "core-views.screen.control" } else { "core-views.screen.watch" }) }, fn() { sim_status_words }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          label.ink(.By(fn() { if on() { sf::theme().p.green_ink } else { sf::theme().p.text } }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/screen_bars_node.mbt:387:7-408:9@stillfail")
-    }, loc="src/sfpages/screen_bars_node.mbt:382:5-409:7@stillfail")
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
     w.show(at_once=true, fn() { sim_title_parts(pg).1 != "" }, fn(l) {
-      sf::words_node(l, fn() { sim_title_parts(pg).1 }, fn() { screen_line_words }, loc="src/sfpages/screen_bars_node.mbt:412:7-412:84@stillfail") |> ignore
-    }, loc="src/sfpages/screen_bars_node.mbt:411:5-413:7@stillfail")
-  }, loc="src/sfpages/screen_bars_node.mbt:379:3-414:5@stillfail")
+      sf::words_node(l, fn() { sim_title_parts(pg).1 }, fn() { screen_line_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
 
@@ -426,44 +433,45 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
       (None, Some(pads)) => {
         bar.pick(at_once=true, fn() { s.said.get() |> ignore; s.simulator() }, fn(slot, sim) {
           if sim {
-            sf::style_node(slot, fn() { sim_bar_wrap }, loc="src/sfpages/screen_bars_node.mbt:441:13-441:56@stillfail")
-            slot.height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/screen_bars_node.mbt:442:13-442:75@stillfail") |> ignore
+            sf::style_node(slot, fn() { sim_bar_wrap }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            slot.height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
             slot.box(fn(row) {
-              sf::style_node(row, fn() { sim_bar_row }, loc="src/sfpages/screen_bars_node.mbt:444:15-444:56@stillfail")
+              sf::style_node(row, fn() { sim_bar_row }, loc="src/sfpages/screen_bars_node.pion@stillfail")
               row
-              .grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:445:15-446:29@stillfail")
-              .padding(.By(fn() { ((pads.start)(), (pads.over)(), (pads.end)(), 0.0) }), loc="src/sfpages/screen_bars_node.mbt:445:15-447:88@stillfail")
+              .grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail")
+              .padding(.By(fn() { ((pads.start)(), (pads.over)(), (pads.end)(), 0.0) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
               .moves_window(.By(ui::window_inset_now))
               |> ignore
               let wide = fn() { pg.sim_wide(row) }
               row.box(fn(left) {
-                left.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:452:17-452:35@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:452:17-452:62@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:452:17-452:76@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:452:17-452:92@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:452:17-452:117@stillfail") |> ignore
+                left.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
                 sim_bar_title_node(left, pg)
-              }, loc="src/sfpages/screen_bars_node.mbt:451:15-454:17@stillfail")
+              }, loc="src/sfpages/screen_bars_node.pion@stillfail")
               |> ignore
               row.show(at_once=true, wide, fn(mid) {
-                mid.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:457:17-457:34@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:457:17-457:61@stillfail").shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.mbt:457:17-457:77@stillfail") |> ignore
+                mid.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
                 sim_bar_tools_node(mid, pg)
-              }, loc="src/sfpages/screen_bars_node.mbt:456:15-459:17@stillfail")
+              }, loc="src/sfpages/screen_bars_node.pion@stillfail")
               row.box(fn(end) {
                 end
-                .row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:461:17-462:31@stillfail")
-                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:461:17-463:44@stillfail")
-                .gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.mbt:461:17-464:45@stillfail")
-                .grow(.By(fn() { if wide() { 1.0 } else { 0.0 } }), loc="src/sfpages/screen_bars_node.mbt:461:17-465:67@stillfail")
-                .shrink(.By(fn() { if wide() { 1.0 } else { 0.0 } }), loc="src/sfpages/screen_bars_node.mbt:461:17-466:69@stillfail")
-                .min_width(.By(fn() { if wide() { Some(0.0) } else { Option::None } }), loc="src/sfpages/screen_bars_node.mbt:461:17-467:79@stillfail")
+                .row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+                .gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail")
+                .grow(.By(fn() { if wide() { 1.0 } else { 0.0 } }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+                .shrink(.By(fn() { if wide() { 1.0 } else { 0.0 } }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+                .min_width(.By(fn() { if wide() { Some(0.0) } else { Option::None } }), loc="src/sfpages/screen_bars_node.pion@stillfail")
                 |> ignore
-                end.show(at_once=true, wide, fn(sp) { sp.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:469:55-469:71@stillfail").shrink(.Is(10000.0), loc="src/sfpages/screen_bars_node.mbt:469:55-469:91@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.mbt:469:17-469:104@stillfail")
+                end.show(at_once=true, wide, fn(sp) { sp.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(10000.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail")
                 end.show(at_once=true, fn() { wide() && settings::flag(s.state_now(), "debug") }, fn(k) {
-                  k.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.mbt:471:19-471:36@stillfail") |> ignore
+                  k.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
                   sim_debug_toggle_node(k, pg)
-                }, loc="src/sfpages/screen_bars_node.mbt:470:17-473:19@stillfail")
+                }, loc="src/sfpages/screen_bars_node.pion@stillfail")
                 mic_button_node(end, pg, along_row=true, in_bar=true)
+                curtain_button_node(end, pg, along_row=true, in_bar=true)
                 if pg.on_window is Some(handed) {
                   let page = fn() -> Option[sfbase::Page] { collections::opt_map(u.at, fn(at) { .Screen(at) }) }
                   end.show(at_once=true, fn() { collections::opt_map_or(page(), false, sfbase::window_opens_for) }, fn(k) {
-                    k.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.mbt:478:21-478:38@stillfail") |> ignore
+                    k.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
                     screen_round_node(k, pg, fn() { "external" }, fn() { sf::t("web-pages.chat.openInWindow") }, fn(_) {
                       match page() {
                         Some(p) => if sfbase::open_window(p) { handed() }
@@ -471,48 +479,48 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
                       }
                     }, in_bar=true)
                     |> ignore
-                  }, loc="src/sfpages/screen_bars_node.mbt:477:19-486:21@stillfail")
+                  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
                 }
                 end.show(at_once=true, fn() { s.open_said() }, fn(k) {
-                  k.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.mbt:489:19-489:36@stillfail") |> ignore
+                  k.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
                   center_button_node(k, pg, in_bar=true)
-                }, loc="src/sfpages/screen_bars_node.mbt:488:17-491:19@stillfail")
+                }, loc="src/sfpages/screen_bars_node.pion@stillfail")
                 end.show(at_once=true, fn() { wide() && s.taking_over_now() }, fn(k) {
-                  k.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.mbt:493:19-493:36@stillfail") |> ignore
+                  k.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
                   take_over_node(k, pg, in_bar=true, placed=false)
-                }, loc="src/sfpages/screen_bars_node.mbt:492:17-495:19@stillfail")
-              }, loc="src/sfpages/screen_bars_node.mbt:460:15-496:17@stillfail")
+                }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+              }, loc="src/sfpages/screen_bars_node.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/screen_bars_node.mbt:443:13-498:15@stillfail")
+            }, loc="src/sfpages/screen_bars_node.pion@stillfail")
             |> ignore
             slot.box(fn(rule) {
-              sf::style_node(rule, fn() { sim_bar_hairline }, loc="src/sfpages/screen_bars_node.mbt:501:15-501:62@stillfail")
-              rule.ground(.By(sf::rule_color), loc="src/sfpages/screen_bars_node.mbt:502:15-502:46@stillfail") |> ignore
-            }, loc="src/sfpages/screen_bars_node.mbt:500:13-503:15@stillfail")
+              sf::style_node(rule, fn() { sim_bar_hairline }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+              rule.ground(.By(sf::rule_color), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/screen_bars_node.pion@stillfail")
             |> ignore
             return
           }
           // (the pane's own bar (远程's) for desktops and browser tabs: a page's height, its line's room under it,
           // its keys as far in as the pane says, its empty part dragging the window)
-          sf::style_node(slot, fn() { screen_pane_bar }, loc="src/sfpages/screen_bars_node.mbt:509:11-509:57@stillfail")
+          sf::style_node(slot, fn() { screen_pane_bar }, loc="src/sfpages/screen_bars_node.pion@stillfail")
           slot
-          .height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/screen_bars_node.mbt:510:11-511:69@stillfail")
-          .padding(.By(fn() { ((pads.start)(), (pads.over)(), (pads.end)(), 1.0) }), loc="src/sfpages/screen_bars_node.mbt:510:11-512:84@stillfail")
+          .height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+          .padding(.By(fn() { ((pads.start)(), (pads.over)(), (pads.end)(), 1.0) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
           .moves_window(.By(ui::window_inset_now))
           |> ignore
           screen_tab_bar_inner(slot, pg, narrow)
-        }, loc="src/sfpages/screen_bars_node.mbt:439:9-516:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       }
       (Some(own), _) => {
-        sf::style_node(bar, own, loc="src/sfpages/screen_bars_node.mbt:519:9-519:33@stillfail")
+        sf::style_node(bar, own, loc="src/sfpages/screen_bars_node.pion@stillfail")
         screen_tab_bar_inner(bar, pg, narrow)
       }
       (None, None) => {
-        sf::style_node(bar, fn() { if browser_shown_now(s) { screen_tab_browser_bar } else { screen_tab_status_bar } }, loc="src/sfpages/screen_bars_node.mbt:523:9-523:120@stillfail")
+        sf::style_node(bar, fn() { if browser_shown_now(s) { screen_tab_browser_bar } else { screen_tab_status_bar } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         screen_tab_bar_inner(bar, pg, narrow)
       }
     }
-  }, loc="src/sfpages/screen_bars_node.mbt:436:3-527:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -521,13 +529,13 @@ fn screen_tab_bar_inner(bar : view::View, pg : ScreenPage, narrow : () -> Bool) 
   let s = pg.s
   let u = pg.u
   bar.pick(at_once=true, fn() { browser_shown_now(s) }, fn(m, browser) {
-    m.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:536:5-536:20@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:536:5-536:47@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:536:5-536:61@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:536:5-536:77@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:536:5-536:102@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.mbt:536:5-536:130@stillfail") |> ignore
+    m.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     if browser {
       browser_seen(s)
       m.box(fn(t) {
-        sf::style_node(t, fn() { screen_bar_tools }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:540:9-540:66@stillfail")
+        sf::style_node(t, fn() { screen_bar_tools }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
         browser_tools_node(t, pg, narrow=narrow)
-      }, loc="src/sfpages/screen_bars_node.mbt:539:7-542:9@stillfail")
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       |> ignore
     } else {
       screen_bar_words_node(m, pg, pg.own_bar is Some(_))
@@ -540,10 +548,11 @@ fn screen_tab_bar_inner(bar : view::View, pg : ScreenPage, narrow : () -> Bool) 
           screen_panel_on_now(u, "keys")
         }, in_bar=true)
         ignore(b)
-      }, loc="src/sfpages/screen_bars_node.mbt:548:7-555:9@stillfail")
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     }
-  }, loc="src/sfpages/screen_bars_node.mbt:535:3-557:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   mic_button_node(bar, pg, along_row=true, in_bar=true)
+  curtain_button_node(bar, pg, along_row=true, in_bar=true)
   // (a window of its own, where one takes it: beside 控制中心, as a chat's bar has it)
   if pg.on_window is Some(handed) {
     let page = fn() -> Option[sfbase::Page] { collections::opt_map(u.at, fn(at) { .Screen(at) }) }
@@ -555,9 +564,9 @@ fn screen_tab_bar_inner(bar : view::View, pg : ScreenPage, narrow : () -> Bool) 
         }
       }, in_bar=true)
       |> ignore
-    }, loc="src/sfpages/screen_bars_node.mbt:562:5-570:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   }
-  bar.show(at_once=true, fn() { s.open_said() }, fn(k) { center_button_node(k, pg, in_bar=true) }, loc="src/sfpages/screen_bars_node.mbt:572:3-572:99@stillfail")
+  bar.show(at_once=true, fn() { s.open_said() }, fn(k) { center_button_node(k, pg, in_bar=true) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   if pg.own_bar is Some(_) {
     close_button_node(bar, pg)
   }
@@ -598,7 +607,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         base
       }
     } else {
-      settings::text(st, "line")
+      curtain_line(s, settings::text(st, "line"))
     }
   }
   let tabs_shown = fn() {
@@ -610,39 +619,44 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
   let ink = fn() { sf::page_viewer_ink() }
   let wid = ui::current_window_id()
   p.box(fn(room) {
-    room.height(.By(fn() { Some(sf::viewer_bar_h_now()) }), loc="src/sfpages/screen_bars_node.mbt:624:5-624:59@stillfail") |> ignore
+    room.height(.By(fn() { Some(sf::viewer_bar_h_now()) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     sf::viewer_bar_node(room, // (alone in a window of its own, nowhere to go back to: its window's close and 控制中心's 断开 close it)
       fn() { if pg.lone { "" } else { sf::t("common.back") } }, fn() { pg.said_title() }, line, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { 0.0 }, fn() { p.window_w() }, ink, fn(r, corner) {
         // how the view goes, while the link is poor
-        r.show(at_once=true, fn() { s.phase_now() == "live" && net_poor(s) }, fn(k) { net_chip_node(k, pg) }, loc="src/sfpages/screen_bars_node.mbt:639:9-639:110@stillfail")
+        r.show(at_once=true, fn() { s.phase_now() == "live" && net_poor(s) }, fn(k) { net_chip_node(k, pg) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // narrow, the tabs folded into the button counting them (a browser's is by its address bar)
-        r.show(at_once=true, fn() { narrow() && !browser_shown_now(s) && !view_tabs(s).0.is_empty() }, fn(k) { tabs_button_node(k, pg, side=sf::tool_side) }, loc="src/sfpages/screen_bars_node.mbt:641:9-641:158@stillfail")
+        r.show(at_once=true, fn() { narrow() && !browser_shown_now(s) && !view_tabs(s).0.is_empty() }, fn(k) { tabs_button_node(k, pg, side=sf::tool_side) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // 调试 drawer toggle for a wide simulator
-        r.show(at_once=true, fn() { sim_wide() && settings::flag(s.state_now(), "debug") }, fn(k) { sim_debug_toggle_node(k, pg, corner=corner) }, loc="src/sfpages/screen_bars_node.mbt:643:9-643:131@stillfail")
+        r.show(at_once=true, fn() { sim_wide() && settings::flag(s.state_now(), "debug") }, fn(k) { sim_debug_toggle_node(k, pg, corner=corner) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // (组合键 while driving: the keyboard has the rest)
         r.show(at_once=true, fn() { s.driving_now() && !s.simulator() }, fn(k) {
-          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "keycap", label: sf::t("web-pages.screen.combos"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.mbt:646:19-646:170@stillfail")
+          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "keycap", label: sf::t("web-pages.screen.combos"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
           t.on_press(fn() { keys_open(s, u, .Node(t), combos_only=true) }) |> ignore
-        }, loc="src/sfpages/screen_bars_node.mbt:645:9-648:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // (whole window or a window of its own: another of the station's screens, its browser or a terminal of it, in
         // its place)
         r.show(at_once=true, fn() {
           !pg.in_tab && s.open_said() && terminals_here() && signals::untracked(fn() { (s.src.asks_terminals)() })
         }, fn(k) {
-          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "terminal", label: sf::t("web-pages.remote.switchSession"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.mbt:654:19-654:179@stillfail")
+          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "terminal", label: sf::t("web-pages.remote.switchSession"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
           t.on_press(fn() { station_sessions_open(pg, t) }) |> ignore
-        }, loc="src/sfpages/screen_bars_node.mbt:651:9-656:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // (麦克风 while something on the screen records it, or this device's is shared: ScreenSess::mic_bar_shown)
         r.show(along_row=true, fn() { s.mic_bar_shown() }, fn(k) {
-          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: s.mic_icon(), label: s.mic_label(), on: s.mic_on.get(), disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.mbt:659:19-659:164@stillfail")
+          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: s.mic_icon(), label: s.mic_label(), on: s.mic_on.get(), disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
           t.on_press(fn() { s.toggle_mic() }) |> ignore
-        }, loc="src/sfpages/screen_bars_node.mbt:658:9-661:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        // (隐私幕布 up: the Mac black to whoever sits at it, said lit, a press taking it down)
+        r.show(along_row=true, fn() { s.curtain_now() == Some(true) }, fn(k) {
+          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "shield-check", label: sf::t("web-pages.screen.curtainOff"), on: true, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion:viewer-curtain")
+          t.on_press(fn() { curtain_toggled(s) }) |> ignore
+        }, loc="src/sfpages/screen_bars_node.pion:viewer-curtain-show")
         r.show(at_once=true, fn() { s.open_said() }, fn(k) {
-          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "sliders", label: sf::t("web-pages.screen.panel"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.mbt:663:19-663:170@stillfail")
+          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "sliders", label: sf::t("web-pages.screen.panel"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
           t.on_press(fn() { center_open(pg, .Node(t), "center") }) |> ignore
           screen_asked(t, pg, ["center", "logs", "apps"], fn(asked) { center_open(pg, .Node(t), asked) })
-        }, loc="src/sfpages/screen_bars_node.mbt:662:9-666:11@stillfail")
-        r.show(at_once=true, fn() { s.taking_over_now() }, fn(k) { take_over_node(k, pg, in_bar=true, placed=false) }, loc="src/sfpages/screen_bars_node.mbt:667:9-667:119@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        r.show(at_once=true, fn() { s.taking_over_now() }, fn(k) { take_over_node(k, pg, in_bar=true, placed=false) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // (alone in a window of this run beside the first: 移回主窗口, the screen back on top there, its view as it is)
         // (none where the window's own buttons are the app's: it is among them, sf's window_keys_node's `dock`)
         if pg.lone && wid > 0 {
@@ -655,23 +669,23 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         }
       }, fn() { (pg.close)() }, pg.tips, middle=fn(m) {
         m.pick(at_once=true, sim_wide, fn(slot, is_sim) {
-          slot.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:673:11-673:29@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:673:11-673:56@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:673:11-673:70@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:673:11-673:86@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:673:11-673:111@stillfail") |> ignore
+          slot.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           if is_sim {
-            slot.height(.Is(Some(sf::viewer_bar_h - 1.0)), loc="src/sfpages/screen_bars_node.mbt:675:13-675:58@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.mbt:675:13-675:86@stillfail").padding(.Is((ui::Space::S1.px(), 0.0, ui::Space::S1.px(), 0.0)), loc="src/sfpages/screen_bars_node.mbt:675:13-675:150@stillfail") |> ignore
+            slot.height(.Is(Some(sf::viewer_bar_h - 1.0)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.pion@stillfail").padding(.Is((ui::Space::S1.px(), 0.0, ui::Space::S1.px(), 0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
             slot.box(fn(left) {
-              left.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:677:15-677:33@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:677:15-677:60@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:677:15-677:74@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:677:15-677:90@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:677:15-677:115@stillfail") |> ignore
+              left.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
               sim_bar_title_node(left, pg)
-            }, loc="src/sfpages/screen_bars_node.mbt:676:13-679:15@stillfail")
+            }, loc="src/sfpages/screen_bars_node.pion@stillfail")
             |> ignore
             sim_bar_tools_node(slot, pg)
-            slot.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:682:31-682:47@stillfail").shrink(.Is(10000.0), loc="src/sfpages/screen_bars_node.mbt:682:31-682:67@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.mbt:682:13-682:80@stillfail") |> ignore
+            slot.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(10000.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           } else {
             tabs_row_node(slot, pg)
           }
-        }, loc="src/sfpages/screen_bars_node.mbt:672:9-686:11@stillfail")
-      }, middle_shown=middle_shown, loc="src/sfpages/screen_bars_node.mbt:625:5-689:6@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      }, middle_shown=middle_shown, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:623:3-691:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
 
@@ -682,15 +696,15 @@ fn net_chip_node(parent : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   let b = sf::action_box_node(parent, fn() { sf::t("web-pages.screen.stats") }, fn(b) { net_panel_open(s, u, .Node(b)) }, fn(b) {
-    sf::style_node(b, fn() { net_chip_box }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:702:5-702:58@stillfail")
+    sf::style_node(b, fn() { net_chip_box }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
     sf::hover_ground_node(b)
     b.box(fn(t) {
-      sf::style_node(t, fn() { net_mark_tile }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:705:7-705:61@stillfail")
+      sf::style_node(t, fn() { net_mark_tile }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
       signal_bars_node(t, fn() { screen_link_level(s.state_now(), screen_net(s)) })
-    }, loc="src/sfpages/screen_bars_node.mbt:704:5-707:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
-    sf::words_node(b, fn() { seen_for(u) }, fn() { screen_time_words }, loc="src/sfpages/screen_bars_node.mbt:709:5-709:72@stillfail") |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:701:11-710:5@stillfail")
+    sf::words_node(b, fn() { seen_for(u) }, fn() { screen_time_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   // (asked from elsewhere, a fixture's: opened as this is made)
   screen_asked(b, pg, ["net"], fn(_) { net_panel_open(s, u, .Node(b)) })
 }
@@ -716,7 +730,7 @@ fn afloat_new() -> Afloat {
 /// opened longer); a press on it that does not move is a tap of what is under it. The window turned or resized: back
 /// to its corner.
 fn afloat_node(cap : view::View, f : Afloat) -> Unit {
-  cap.offset(.By(fn() { f.moved.get() }), loc="src/sfpages/screen_bars_node.mbt:738:3-738:41@stillfail") |> ignore
+  cap.offset(.By(fn() { f.moved.get() }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
   cap.reacts(fn() { cap.window() }, fn(_) { f.moved.set((0.0, 0.0)) }, at_start=false)
   cap
   .claims(fn(dx, dy) { dx * dx + dy * dy > screen_slop * screen_slop })
@@ -755,10 +769,10 @@ fn full_tools_node(fill : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   fill.box(fn(place) {
-    place.over(.Is(true), loc="src/sfpages/screen_bars_node.mbt:777:5-777:25@stillfail") |> ignore
-    sf::style_node(place, fn() { screen_corner_end(screen_top_end, top=true) }, loc="src/sfpages/screen_bars_node.mbt:778:5-778:80@stillfail")
+    place.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+    sf::style_node(place, fn() { screen_corner_end(screen_top_end, top=true) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     place.box(fn(cap) {
-      sf::style_node(cap, fn() { full_tools_box }, loc="src/sfpages/screen_bars_node.mbt:780:7-780:51@stillfail")
+      sf::style_node(cap, fn() { full_tools_box }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       floats_capsule_node(cap, trigger=true)
       // a round button 4 in from the capsule's edge: its corner 20 + 4
       let open = fn() { u.tools_open.get() }
@@ -766,19 +780,20 @@ fn full_tools_node(fill : view::View, pg : ScreenPage) -> Unit {
       ignore(b)
       afloat_node(cap, u.tools_moved)
       cap.show(open, fn(t) {
-        t.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:795:9-795:37@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.mbt:795:9-795:65@stillfail") |> ignore
+        t.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
         mode_button_node(t, pg)
         keys_button_node(t, pg)
         paste_button_node(t, pg)
         keyboard_button_node(t, pg)
         mic_button_node(t, pg)
+        curtain_button_node(t, pg)
         center_button_node(t, pg)
         full_button_node(t, pg)
-      }, loc="src/sfpages/screen_bars_node.mbt:794:7-803:9@stillfail")
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       ignore(s)
-    }, loc="src/sfpages/screen_bars_node.mbt:779:5-805:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:776:3-807:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
 
@@ -790,41 +805,42 @@ fn screen_rail_node(p : view::View, pg : ScreenPage) -> (() -> Unit, () -> Bool)
   let s = pg.s
   let said = signals::ref_new((fn() { }, fn() { false }))
   p.box(fn(rail) {
-    sf::style_node(rail, fn() { rail_box }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:819:5-819:57@stillfail")
+    sf::style_node(rail, fn() { rail_box }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
     said.v = rail.holds_for(rail_say_ms, later=true)
     let (say, saying) = said.v
     if !pg.in_tab {
       close_button_node(rail, pg)
     }
-    rail.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:825:22-825:37@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.mbt:825:5-825:50@stillfail") |> ignore
+    rail.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     let others = fn() { settings::items(s.state_now(), "others").length() }
     rail.show(at_once=true, fn() { settings::text(s.state_now(), "line") != "" && s.open_said() && others() > 0 }, fn(people) {
       let b = screen_round_node(people, pg, fn() { "users" }, fn() { sf::t("android-misc.screen.people") }, fn(_) { say() }, lit=saying)
       ignore(b)
       // the count of the others on it: over the button's top right, 4 out and 2 up
       people.box(fn(place) {
-        sf::style_node(place, fn() { rail_badge_place }, loc="src/sfpages/screen_bars_node.mbt:832:9-832:57@stillfail")
-        place.over(.Is(true), loc="src/sfpages/screen_bars_node.mbt:833:9-833:29@stillfail") |> ignore
+        sf::style_node(place, fn() { rail_badge_place }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        place.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
         place.box(fn(badge) {
-          sf::style_node(badge, fn() { rail_badge }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:835:11-835:66@stillfail")
-          badge.offset(.Is((rail_badge_out, -rail_badge_up)), loc="src/sfpages/screen_bars_node.mbt:836:11-836:61@stillfail") |> ignore
-          sf::mark_words_node(badge, fn() { "\{others()}" }, fn() { rail_badge_words }, loc="src/sfpages/screen_bars_node.mbt:837:11-837:88@stillfail") |> ignore
-        }, loc="src/sfpages/screen_bars_node.mbt:834:9-838:11@stillfail")
+          sf::style_node(badge, fn() { rail_badge }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          badge.offset(.Is((rail_badge_out, -rail_badge_up)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+          sf::mark_words_node(badge, fn() { "\{others()}" }, fn() { rail_badge_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/screen_bars_node.mbt:831:7-840:9@stillfail")
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/screen_bars_node.mbt:827:5-842:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     mode_button_node(rail, pg)
     keys_button_node(rail, pg)
     paste_button_node(rail, pg)
     keyboard_button_node(rail, pg)
     mic_button_node(rail, pg)
+    curtain_button_node(rail, pg)
     rail.show(at_once=true, fn() { s.open_said() }, fn(k) {
-      k.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.mbt:849:7-849:35@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.mbt:849:7-849:63@stillfail") |> ignore
+      k.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
       center_button_node(k, pg)
       full_button_node(k, pg)
-    }, loc="src/sfpages/screen_bars_node.mbt:848:5-852:7@stillfail")
-  }, loc="src/sfpages/screen_bars_node.mbt:818:3-853:5@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
   said.v
 }
@@ -843,18 +859,18 @@ fn rail_said_node(p : view::View, pg : ScreenPage, said : (() -> Unit, () -> Boo
   let s = pg.s
   let (_, saying) = said
   p.show(at_once=true, fn() { saying() && s.state_now() is Some(_) }, fn(o) {
-    o.over(.Is(true), loc="src/sfpages/screen_bars_node.mbt:872:5-872:21@stillfail") |> ignore
+    o.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     o.box(fn(place) {
-      sf::style_node(place, fn() { rail_say_place }, loc="src/sfpages/screen_bars_node.mbt:874:7-874:53@stillfail")
+      sf::style_node(place, fn() { rail_say_place }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       place.box(fn(b) {
-        sf::style_node(b, fn() { rail_say_box }, loc="src/sfpages/screen_bars_node.mbt:876:9-876:49@stillfail")
+        sf::style_node(b, fn() { rail_say_box }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         floats_panel_node(b)
-        sf::words_node(b, fn() { settings::text(s.state_now(), "line") }, fn() { rail_say_words }, loc="src/sfpages/screen_bars_node.mbt:878:9-878:89@stillfail") |> ignore
-      }, loc="src/sfpages/screen_bars_node.mbt:875:7-879:9@stillfail")
+        sf::words_node(b, fn() { settings::text(s.state_now(), "line") }, fn() { rail_say_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/screen_bars_node.mbt:873:5-881:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:871:3-883:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -869,14 +885,14 @@ fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
   f.pick(at_once=true, fn() { pg.catching() || u.typing.get() }, fn(slot, typing) {
     if typing {
       slot.box(fn(row) {
-        sf::style_node(row, fn() { screen_foot }, loc="src/sfpages/screen_bars_node.mbt:898:9-898:50@stillfail")
+        sf::style_node(row, fn() { screen_foot }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // (按键 first: what the row and the keyboard have not, 组合键 and F1–F12)
         keys_button_node(row, pg)
         row.box(fn(k) {
-          sf::style_node(k, fn() { screen_fill_w }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:902:11-902:65@stillfail")
-          k.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:903:11-903:26@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:903:11-903:42@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:903:11-903:67@stillfail") |> ignore
+          sf::style_node(k, fn() { screen_fill_w }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          k.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           keys_row_node(k, pg, mouse=false)
-        }, loc="src/sfpages/screen_bars_node.mbt:901:9-905:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         |> ignore
         // the keyboard put away, and the row with it (already down, the system's own: the row alone)
         screen_round_node(row, pg, fn() { "keyboard" }, fn() { sf::t("android-misc.screen.keyboard") }, fn(_) {
@@ -888,38 +904,38 @@ fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
           u.typing.set(false)
         }, lit=fn() { true })
         |> ignore
-      }, loc="src/sfpages/screen_bars_node.mbt:897:7-917:9@stillfail")
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       |> ignore
     } else {
       slot.box(fn(row) {
-        sf::style_node(row, fn() { screen_foot_actions }, loc="src/sfpages/screen_bars_node.mbt:921:9-921:58@stillfail")
+        sf::style_node(row, fn() { screen_foot_actions }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         foot_action_node(row, pg, "keyboard", fn() { sf::t("android-misc.screen.keyboard") }, fn() { sf::t("android-misc.screen.keyboard") }, fn(_) {
           keyboard_toggled(pg)
         })
         |> ignore
         row.show(at_once=true, fn() { s.said.get() |> ignore; s.pastes() }, fn(k) {
           // (its share of the row, as each action's)
-          k.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:928:11-928:26@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:928:11-928:40@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:928:11-928:61@stillfail") |> ignore
+          k.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           foot_action_node(k, pg, "paste", fn() { sf::t("web-pages.screen.paste") }, fn() { sf::t("android-misc.screen.paste") }, lit=fn() {
             s.pasting.get()
           }, fn(_) { paste_asked(s, u) })
           |> ignore
-        }, loc="src/sfpages/screen_bars_node.mbt:926:9-933:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         row.show(at_once=true, fn() { s.said.get() |> ignore; !s.simulator() }, fn(kk) {
-          kk.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:935:11-935:27@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:935:11-935:41@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:935:11-935:62@stillfail") |> ignore
+          kk.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           let k = foot_action_node(kk, pg, "keycap", fn() { sf::t("web-pages.screen.keysPanel") }, fn() { sf::t("web-pages.screen.keysPanel") }, lit=fn() {
             screen_panel_on_now(u, "keys")
           }, fn(b) { keys_open(s, u, .Node(b)) })
           // (a fixture's, asked as it is made)
           screen_asked(k, pg, ["keys"], fn(_) { keys_open(s, u, .Node(k)) })
-        }, loc="src/sfpages/screen_bars_node.mbt:934:9-941:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         row.show(at_once=true, fn() { !(mouse_shown_now(s) && s.pad(s.src)) && s.driving_now() && !s.simulator() }, fn(m) {
-          m.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:943:11-943:26@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.mbt:943:11-943:40@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:943:11-943:61@stillfail") |> ignore
+          m.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           let words = fn() { sf::t("web-pages.remote.touchPadShort") }
           foot_action_node(m, pg, "trackpad", words, words, fn(_) { pad_chosen(s, u, true) }) |> ignore
-        }, loc="src/sfpages/screen_bars_node.mbt:942:9-946:11@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         row.show(at_once=true, fn() { mouse_shown_now(s) && s.pad(s.src) }, fn(m) {
-          m.row(.Is(true), loc="src/sfpages/screen_bars_node.mbt:948:11-948:26@stillfail").grow(.Is(2.0), loc="src/sfpages/screen_bars_node.mbt:948:11-948:40@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.mbt:948:11-948:61@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.mbt:948:11-948:89@stillfail") |> ignore
+          m.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(2.0), loc="src/sfpages/screen_bars_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           let left = sf::t("android-misc.screen.key.mouseLeft")
           let right = sf::t("android-misc.screen.key.mouseRight")
           let took = signals::ref_new(false)
@@ -931,11 +947,11 @@ fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
             button_clicked(s, u, btn_secondary)
           })
           |> ignore
-        }, loc="src/sfpages/screen_bars_node.mbt:947:9-960:11@stillfail")
-      }, loc="src/sfpages/screen_bars_node.mbt:920:7-961:9@stillfail")
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       |> ignore
     }
-  }, loc="src/sfpages/screen_bars_node.mbt:895:3-964:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -948,15 +964,15 @@ fn foot_action_node(parent : view::View, pg : ScreenPage, icon : String, words :
 
   ignore(pg)
   sf::action_box_node(parent, label, on=lit, press, fn(v) {
-    sf::style_node(v, fn() { foot_action_box }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:983:5-983:61@stillfail")
-    v.ground(.By(fn() { if lit() { sf::alpha(ui::tree_theme().color(.Fg), 0.1) } else { 0L } }), loc="src/sfpages/screen_bars_node.mbt:984:5-984:95@stillfail") |> ignore
+    sf::style_node(v, fn() { foot_action_box }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    v.ground(.By(fn() { if lit() { sf::alpha(ui::tree_theme().color(.Fg), 0.1) } else { 0L } }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     sf::hover_ground_node(v, lit=Some(fn() { v.press_shown() }))
-    sf::icon_node(v, icon, round_icon, .By(fn() { ui::tree_theme().color(.Fg) }), loc="src/sfpages/screen_bars_node.mbt:986:5-986:80@stillfail") |> ignore
-    sf::words_node(v, words, fn() { foot_action_words }, loc="src/sfpages/screen_bars_node.mbt:987:5-987:57@stillfail") |> ignore
+    sf::icon_node(v, icon, round_icon, .By(fn() { ui::tree_theme().color(.Fg) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+    sf::words_node(v, words, fn() { foot_action_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     if felt != 0 {
       button_felt_node(v, felt)
     }
-  }, loc="src/sfpages/screen_bars_node.mbt:982:3-991:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -1041,7 +1057,7 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
     }
   })
 
-  sf::key_pad_row_node(parent, keys, u.keys_turned, look=fn() { keys_row_box }, loc="src/sfpages/screen_bars_node.mbt:1087:3-1087:80@stillfail") |> ignore
+  sf::key_pad_row_node(parent, keys, u.keys_turned, look=fn() { keys_row_box }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
 }
 
 ///|
@@ -1219,19 +1235,19 @@ fn mouse_float_node(row : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   row.box(fn(end) {
-    sf::style_node(end, fn() { mouse_pair_end }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:1218:5-1218:62@stillfail")
+    sf::style_node(end, fn() { mouse_pair_end }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
     end.box(fn(cap) {
-      sf::style_node(cap, fn() { mouse_pair_box }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:1220:7-1220:64@stillfail")
+      sf::style_node(cap, fn() { mouse_pair_box }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
       u.mouse_pair = Some(cap)
       mouse_left_round_node(cap, s, u)
       sf::tool_round_node(cap, "mouse-right", fn() { sf::t("android-misc.screen.key.mouseRight") }, fn() {
         button_clicked(s, u, btn_secondary)
-      }, look=.Floating, felt?=button_felt(btn_secondary), loc="src/sfpages/screen_bars_node.mbt:1223:7-1225:58@stillfail")
+      }, look=.Floating, felt?=button_felt(btn_secondary), loc="src/sfpages/screen_bars_node.pion@stillfail")
       |> ignore
       afloat_node(cap, u.mouse_moved)
-    }, loc="src/sfpages/screen_bars_node.mbt:1219:5-1228:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:1217:3-1230:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
 
@@ -1245,14 +1261,14 @@ fn mouse_left_round_node(cap : view::View, s : ScreenSess, u : ScreenUi) -> Unit
   let took = signals::ref_new(false)
   let label = fn() { sf::t("android-misc.screen.key.mouseLeft") }
   let key = sf::action_box_node(cap, label, on=held, fn(_) { left_pressed_on(s, u, took) }, fn(v) {
-    sf::style_node(v, fn() { mouse_round }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:1244:5-1244:57@stillfail")
+    sf::style_node(v, fn() { mouse_round }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
     sf::glass_capsule_node(v, min_height=Some(44.0), radius=Some(22.0), sharing=true, interactive=true, panel=true, active=fn() { !held() })
     |> ignore
-    v.ground(.By(fn() { if held() { ui::tree_theme().color(.Fg) } else { 0L } }), loc="src/sfpages/screen_bars_node.mbt:1255:5-1255:80@stillfail") |> ignore
+    v.ground(.By(fn() { if held() { ui::tree_theme().color(.Fg) } else { 0L } }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     sf::hover_ground_node(v, lit=Some(fn() { v.press_shown() && !held() }))
-    sf::icon_node(v, "mouse-left", round_icon, .By(fn() { ui::tree_theme().color(if held() { .Bg } else { .Fg }) }), loc="src/sfpages/screen_bars_node.mbt:1257:5-1257:114@stillfail") |> ignore
+    sf::icon_node(v, "mouse-left", round_icon, .By(fn() { ui::tree_theme().color(if held() { .Bg } else { .Fg }) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     button_felt_node(v, btn_primary)
-  }, loc="src/sfpages/screen_bars_node.mbt:1243:13-1259:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   left_hold_node(key, s, u, took)
 }
 
@@ -1263,29 +1279,29 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
   let s = pg.s
   let u = pg.u
   fill.show(at_once=true, fn() { s.driving_now() && typing_now(fill) }, fn(o) {
-    o.over(.Is(true), loc="src/sfpages/screen_bars_node.mbt:1269:5-1269:21@stillfail") |> ignore
+    o.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     // (over the stage's foot while it is there: the picture's foot may be panned clear of it)
     u.keys_over.set(true)
     o.owns(fn() { u.keys_over.set(false) }) |> ignore
     let beside = fn() { minimap_beside_keys(u, u.keys_cap) == Some(true) }
     let over_row = fn() { minimap_beside_keys(u, u.keys_cap) == Some(false) }
     o.box(fn(place) {
-      sf::style_node(place, fn() { if sides { screen_foot_center.then(sf::sides_clear(ui::Space::S2.px())) } else { screen_foot_center } }, loc="src/sfpages/screen_bars_node.mbt:1271:7-1271:140@stillfail")
+      sf::style_node(place, fn() { if sides { screen_foot_center.then(sf::sides_clear(ui::Space::S2.px())) } else { screen_foot_center } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       // (the screen's map while only part of the picture is in sight: in the stage's foot corner where the row, centred
       // and never moved for it, leaves it the room (sideways); else over the row's end)
       screen_minimap_node(place, pg, row=false, lifted=true, under=keys_over_clear + ui::Space::S2.px(), shown=over_row)
       place.box(fn(cap) {
-        sf::style_node(cap, fn() { keys_capsule_box }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:1273:9-1273:68@stillfail")
+        sf::style_node(cap, fn() { keys_capsule_box }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
         u.keys_cap = Some(cap)
         floats_capsule_node(cap)
         keys_row_node(cap, pg)
-      }, loc="src/sfpages/screen_bars_node.mbt:1272:7-1276:9@stillfail")
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/screen_bars_node.mbt:1270:5-1278:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
     // (made after the row, whose width it is shown by)
     screen_minimap_corner_node(o, pg, sides=sides, beside=beside)
-  }, loc="src/sfpages/screen_bars_node.mbt:1268:3-1280:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -1294,13 +1310,13 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
 fn take_over_over_node(fill : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   fill.show(at_once=true, fn() { s.taking_over_now() }, fn(o) {
-    o.over(.Is(true), loc="src/sfpages/screen_bars_node.mbt:1289:5-1289:21@stillfail") |> ignore
+    o.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     o.box(fn(place) {
-      sf::style_node(place, fn() { screen_top_center }, loc="src/sfpages/screen_bars_node.mbt:1291:7-1291:56@stillfail")
+      sf::style_node(place, fn() { screen_top_center }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       take_over_node(place, pg, in_bar=false, placed=false)
-    }, loc="src/sfpages/screen_bars_node.mbt:1290:5-1293:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:1288:3-1295:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|
@@ -1334,9 +1350,9 @@ fn take_over_node(parent : view::View, pg : ScreenPage, in_bar~ : Bool, placed~ 
   let made = fn(at : view::View) { take_over_capsule_node(at, pg, in_bar, placed) }
   if placed {
     parent.box(fn(p) {
-      sf::style_node(p, fn() { take_over_place }, loc="src/sfpages/screen_bars_node.mbt:1329:7-1329:50@stillfail")
+      sf::style_node(p, fn() { take_over_place }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       made(p)
-    }, loc="src/sfpages/screen_bars_node.mbt:1328:5-1331:7@stillfail")
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
   } else {
     made(parent)
@@ -1351,7 +1367,7 @@ fn take_over_capsule_node(at : view::View, pg : ScreenPage, in_bar : Bool, place
   ignore(placed)
   at.box(fn(b) {
     // a capsule round a 32 high button 6 in from its edge: its corner 6 + 16
-    sf::style_node(b, fn() { if in_bar { take_over_bar_row } else { take_over_box } }, loc="src/sfpages/screen_bars_node.mbt:1346:5-1346:87@stillfail")
+    sf::style_node(b, fn() { if in_bar { take_over_bar_row } else { take_over_box } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     let shake : signals::Ref[Option[motion::ShakeWay]] = signals::ref_new(Option::None)
     b.reacts(fn() { u.held_nudge.get() }, at_start=false, fn(_) {
       ui::haptic(.Reject)
@@ -1363,29 +1379,29 @@ fn take_over_capsule_node(at : view::View, pg : ScreenPage, in_bar : Bool, place
         Option::None => {
           let w = motion::ShakeWay::new(amplitude=sf::refused_reach, duration_ms=sf::refused_ms, cycles=1.5)
           shake.v = Some(w)
-          w.shakes(b, loc="src/sfpages/screen_bars_node.mbt:1358:11-1358:22@stillfail") |> ignore
+          w.shakes(b, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           w
         }
       }
-      way.shake(at=b.cause_at(), loc="src/sfpages/screen_bars_node.mbt:1362:7-1362:33@stillfail")
+      way.shake(at=b.cause_at(), loc="src/sfpages/screen_bars_node.pion@stillfail")
     })
     if !in_bar {
       floats_capsule_node(b)
-      sf::first_line_node(b, .Ui, fn(l) { l.box(fn(d) { sf::style_node(d, fn() { take_over_dot }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:1366:56-1366:110@stillfail") }, loc="src/sfpages/screen_bars_node.mbt:1366:42-1366:113@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.mbt:1366:7-1366:126@stillfail") |> ignore
+      sf::first_line_node(b, .Ui, fn(l) { l.box(fn(d) { sf::style_node(d, fn() { take_over_dot }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail") }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
       b.box(fn(w) {
-        sf::style_node(w, fn() { take_over_words_box }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:1368:9-1368:69@stillfail")
-        sf::words_node(w, fn() { s.said.get() |> ignore; drives_words(s) }, fn() { take_over_words }, loc="src/sfpages/screen_bars_node.mbt:1369:9-1369:102@stillfail") |> ignore
-      }, loc="src/sfpages/screen_bars_node.mbt:1367:7-1370:9@stillfail")
+        sf::style_node(w, fn() { take_over_words_box }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        sf::words_node(w, fn() { s.said.get() |> ignore; drives_words(s) }, fn() { take_over_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       |> ignore
     }
     // the main solid button, as the web's primary (dark in the light theme, light in the dark one), not the accent
     // (whole, what says who drives cut short beside it)
     let button = sf::action_box_node(b, fn() { sf::t("android-misc.screen.takeOver") }, fn(_) { control_chosen(s, u, true) }, fn(v) {
-      sf::style_node(v, fn() { take_over_button }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:1376:7-1376:64@stillfail")
-      v.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.mbt:1377:7-1377:24@stillfail") |> ignore
+      sf::style_node(v, fn() { take_over_button }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      v.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
       sf::hover_ground_node(v)
-      sf::words_node(v, fn() { sf::t("android-misc.screen.takeOver") }, fn() { take_over_button_words }, loc="src/sfpages/screen_bars_node.mbt:1379:7-1379:105@stillfail") |> ignore
-    }, loc="src/sfpages/screen_bars_node.mbt:1375:18-1380:7@stillfail")
+      sf::words_node(v, fn() { sf::t("android-misc.screen.takeOver") }, fn() { take_over_button_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     // what it does: their input waits while this person drives
     sf::tip_node(pg.tips, button, fn() {
       s.said.get() |> ignore
@@ -1394,7 +1410,7 @@ fn take_over_capsule_node(at : view::View, pg : ScreenPage, in_bar : Bool, place
       sf::t("web-pages.screen.takeOverTip", args=[("names", names)])
     })
     |> ignore
-  }, loc="src/sfpages/screen_bars_node.mbt:1344:3-1389:5@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
 
@@ -1584,20 +1600,20 @@ fn remote_new_session_rows_node(parent : view::View, can_term : () -> Bool, can_
         done()
         open_browser()
       }))], from=beside, title=sf::t("web-pages.remote.newSession"), along=.End)
-    }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.mbt:1597:5-1623:6@stillfail")
-  }, loc="src/sfpages/screen_bars_node.mbt:1596:3-1624:5@stillfail")
+    }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   parent.show(fn() { can_term() && !can_browser() }, fn(n) {
     sf::panel_row_node(n, fn() { sf::t("web-pages.terminal.new") }, fn() {
       done()
       open_terminal()
-    }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.mbt:1626:5-1634:6@stillfail")
-  }, loc="src/sfpages/screen_bars_node.mbt:1625:3-1635:5@stillfail")
+    }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   parent.show(fn() { !can_term() && can_browser() }, fn(n) {
     sf::panel_row_node(n, fn() { sf::t("web-pages.remote.newBrowser") }, fn() {
       done()
       open_browser()
-    }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.mbt:1637:5-1645:6@stillfail")
-  }, loc="src/sfpages/screen_bars_node.mbt:1636:3-1646:5@stillfail")
+    }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
 
 ///|

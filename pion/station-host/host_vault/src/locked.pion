@@ -25,6 +25,10 @@ pub struct Lease {
   username : String
   once : Bool
   idle_sec : Int64
+  run_on : String
+  run_on_name : String
+  at : Int64
+  exp : Int64
 }
 pub enum Held {
   Pending(String, Int64)
@@ -109,8 +113,9 @@ fn cross_item(tx : sql_db::Db, ws : String, session : String, v : String, id : S
   })
 }
 
-pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : String, v : String, q : UseRequest, now : Int64, listing_visible : (String, String, String) -> Bool, cross : Option[(String, String, String)] = None, cross_owner : String = "") -> Result[String, GrantError] {
+pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : String, v : String, q : UseRequest, now : Int64, listing_visible : (String, String, String) -> Bool, cross : Option[(String, String, String)] = None, cross_owner : String = "", run_on : Option[(String, String)] = None) -> Result[String, GrantError] {
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[String, GrantError] {
+    self.handover_frozen_err()?
     expire_held(entries, now)
     let private_key = match entropy(32) {
       Ok(b) => b
@@ -133,7 +138,7 @@ pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : Str
           local
         }
       }
-      insert_request(tx, ws, session, v, item, q, pk, now, cross=cross)
+      insert_request(tx, ws, session, v, item, q, pk, now, cross=cross, run_on=run_on)
     }, storage)?
     entries.set(held_key(caller.workspace, q.id), Held::Pending(private_key.to_string(), now + 86400L))
     Ok(pk)
@@ -214,18 +219,26 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
   let id = field(g, "request")
   let v = field(g, "vault")
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Unit, GrantError] {
+    self.handover_frozen_err()?
     let key = held_key(ws, id)
     let box = match entries.get(key) {
       Some(Pending(b, until)) if until > now => b.to_bytes()
       _ => return Err(Refused(409, "ask for a new request"))
     }
-    let (grant, members, cross_ws, cross_owner) = db.tx_err(fn(tx : sql_db::Db) -> Result[(station_vault::GrantRecord, Array[String], String, String), GrantError] {
+    let (grant, members, cross_ws, cross_owner, run_on_id, run_on_name) = db.tx_err(fn(tx : sql_db::Db) -> Result[(station_vault::GrantRecord, Array[String], String, String, String, String), GrantError] {
       let row = match tx.first("SELECT r.body FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws", [text(ws), text(id), text(home)]) {
         Ok(Some(r)) => r
         Ok(None) => return Err(Refused(409, "request ended"))
         Err(_) => return Err(Storage)
       }
       let r = from_row(row, "body")?
+      let (r_on_id, r_on_name) = match base_codec::json_get(r, "runOn") {
+        Some(Obj(rfs)) => {
+          let ro = base_codec::json_obj(rfs)
+          (field(ro, "id"), field(ro, "name"))
+        }
+        _ => ("", "")
+      }
       let cws = match base_codec::json_get(r, "cross") {
         Some(Obj(fs)) => field(base_codec::json_obj(fs), "workspace")
         _ => ""
@@ -247,7 +260,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
         let item = cross_item(tx, ws, field(r, "session"), v, field(r, "item"), cws, req_owner)?
         let checked = verify_grant(g, r, box, item, now)?
         match write_request(tx, "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
-          Ok(1) => Ok((checked, owner_members, cws, req_owner))
+          Ok(1) => Ok((checked, owner_members, cws, req_owner, r_on_id, r_on_name))
           _ => Err(Storage)
         }
       } else {
@@ -261,7 +274,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
           consume_browser_renewal(tx,ws,field(g,"item"),r,checked.secret.value().unwrap_or(""))?
         }
         match write_request(tx, "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
-          Ok(1) => Ok((checked, members, "", ""))
+          Ok(1) => Ok((checked, members, "", "", r_on_id, r_on_name))
           _ => Err(Storage)
         }
       }
@@ -269,9 +282,9 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
     let sign_key = field(base_codec::json_get(g,"sig").unwrap_or(base_codec::json_null()),"key")
     let (signer,device) = match member_signer_of(lock,members,sign_key,viewer=Some(viewer)) { Some(pair) => pair; None => return Err(Refused(403,"signer no longer available")) }
     let lease = Lease::{signer:signer,device:device,sign_key:sign_key,
-      vault: v, item: field(g, "item"), cross_ws: cross_ws, cross_owner: cross_owner, scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec
+      vault: v, item: field(g, "item"), cross_ws: cross_ws, cross_owner: cross_owner, scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec, run_on: run_on_id, run_on_name: run_on_name, at: integer(g, "at").unwrap_or(0L), exp: integer(g, "exp").unwrap_or(grant.expires_sec)
     }
-    entries.set(key, Held::Granted(lease, grant.expires_sec, 0))
+    self.store_held_grant(entries, key, lease, grant.expires_sec, 0)
     Ok(())
   })
 }

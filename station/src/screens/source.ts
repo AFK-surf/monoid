@@ -308,7 +308,9 @@ export function resolutionOf(told: any): ScreenResolution | null {
 
 /// The privacy curtain on a machine a person drives from afar (still.fail Helper's Curtain.swift): its displays black
 /// to whoever sits at it, its keyboard and mouse held, its speakers silent, the view capturing the desktop under it.
-export type ScreenCurtain = { on: boolean; reason?: "escape" | "ended" };
+/// `reason`, said with it down: `escape` (the Mac's Esc twice), `ended` (its helper's last view), `refused` (asked up, its
+/// helper would not: an app taking secure input, no output it could silence…).
+export type ScreenCurtain = { on: boolean; reason?: "escape" | "ended" | "refused" };
 
 /// Whether a source can be seen and driven now, for one that may not be (the desktop: macOS's grants, a machine it is
 /// not supported on). `app` and `path`: what a person turns on in System Settings for it; `asking`: a window on the
@@ -385,10 +387,12 @@ export interface ScreenSource {
   /// locked first), and the machine's own person may take it away (`watchCurtain`).
   setCurtain?(on: boolean, owner: object): Promise<ScreenCurtain>;
   /// Takes it away, the screen locked first, where `owner` holds it (its view only watches now, or ended); never one
-  /// another view put up since.
-  dropCurtain?(owner: object): void;
-  /// Hears the curtain going by itself (`reason`: the machine's Esc twice, its last view's end); the returned function
-  /// stops it.
+  /// another view put up since. Where `heir`, asked in turn with the curtain's other changes, names a view (the same
+  /// person's next view of it, opened in its place as 画质 or 帧率 changes), the hold goes to it instead: nothing taken
+  /// away, nothing locked.
+  dropCurtain?(owner: object, heir?: () => object | null): void;
+  /// Hears the curtain going down (by itself, `reason`: the machine's Esc twice, its last view's end; or taken away by a
+  /// view, its own or as it ends), so every view driving it says so; the returned function stops it.
   watchCurtain?(listener: (curtain: ScreenCurtain) => void): () => void;
   /// Its apps' accessibility trees (screens/ui.ts): one agent-desktop command run with `args` where its apps are (the
   /// desktop's: still.fail Helper on macOS, the station on Windows), its JSON envelope; none: no trees.

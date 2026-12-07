@@ -524,8 +524,8 @@ test "what a person wrote with files, made once as nodes: the viewer's between w
       let t = said_new_row(w, fn() { m })
       t.run_for(ui::move_most_ms)
       let now = head_drawn(t)
-      // (a file's card says its name's stem and its kind apart: message_file_card_node's)
-      if !(now.contains("notes@") && now.contains(".pdf@")) { panic("assertion failed at message_words_node_wbtest.mbt:573: " + at + ": draws its file") }
+      // (a file's card draws its name as one middle-truncating node: file_name_node)
+      if !(now.contains("notes.pdf@")) { panic("assertion failed at message_words_node_wbtest.mbt:573: " + at + ": draws its file") }
       let faults = said_audit(t, 0)
       if !(faults.is_empty()) { panic("assertion failed at message_words_node_wbtest.mbt:575: " + at + ": " + faults.join(" | ")) }
     }
@@ -596,7 +596,7 @@ test "the viewer's bubble in the colour theme's hue: still.fail's orange's warm 
   one_in(0xEAE8E4FFL, "orange again")
   sf::set_dark(Some(true))
   t.draw()
-  one_in(0x292A2EFFL, "orange by night as it was")
+  one_in(0x272A32FFL, "orange by night as it was")
   sf::set_dark(Option::None)
 }
 

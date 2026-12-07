@@ -87,7 +87,7 @@ fn FakeHelperRig::backend(self : FakeHelperRig) -> HelperBackend {
       Some((top, grant)) => {
         let st = self.grants.get(grant).unwrap_or("unknown")
         if st != "granted" {
-          return Err(HelperRefusal::{ message: "no grant", code: "grant", grant, state: st, top, pid: 0L })
+          return Err(HelperRefusal::{ message: "no grant", code: "grant", grant, state: st, top, pid: 0L, on: None })
         }
       }
       None => ()
@@ -127,7 +127,7 @@ fn FakeHelperRig::backend(self : FakeHelperRig) -> HelperBackend {
     if self.restart_once && op != "files.access" && op != "status" {
       self.restart_once = false
       let was = self.pid
-      return Err(HelperRefusal::{ message: "starting again", code: "restart", grant: "", state: "", top: "", pid: was })
+      return Err(HelperRefusal::{ message: "starting again", code: "restart", grant: "", state: "", top: "", pid: was, on: None })
     }
     if op == "files.access" {
       let out : Array[base_codec::Json] = []
@@ -270,7 +270,7 @@ fn FakeHelperRig::backend(self : FakeHelperRig) -> HelperBackend {
     if self.restart_once {
       self.restart_once = false
       let was = self.pid
-      return Err(HelperRefusal::{ message: "starting again", code: "restart", grant: "", state: "", top: "", pid: was })
+      return Err(HelperRefusal::{ message: "starting again", code: "restart", grant: "", state: "", top: "", pid: was, on: None })
     }
     let at = check_path(ask, "path", false)?
     let off = station_common::json_int64_field(ask, "offset").unwrap_or(0L)

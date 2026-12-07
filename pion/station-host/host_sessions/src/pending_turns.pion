@@ -631,7 +631,7 @@ fn deliver_pending_with(
   on_files_wait : (Map[String, base_codec::Json]) -> Option[String],
   on_idle_ready : (Map[String, base_codec::Json], String, String, String, Bool) -> Bool,
   on_widget_prep : (Array[Int64]) -> Unit,
-  on_start_turn : (InputBatch, Map[String, base_codec::Json], String, base_codec::Json, Option[String], String, PendingInput, String) -> Result[Unit, String],
+  on_start_turn : (InputBatch, Map[String, base_codec::Json], String, base_codec::Json, Option[String], String, PendingInput, String) -> Result[Bool, String],
 ) -> Result[Unit, String] {
   let batches = deliver_pending_prepare(db, owner, on_legacy_prep)?
   for batch in batches {
@@ -672,14 +672,41 @@ fn deliver_pending_with(
       }
       Err(_) => ()
     }
-    let prompt = user_line(prefix + batch.messages.join("\n") + widget_suffix)
+    let isolated = cmft_host_isolated(db, key)
+    let comma_managed = owner.data != "" && host_connects::comma_memory_by_session(owner.data + "/comma-tasks.json", key).is_some()
+    let home_ws_res = home_workspace_from_disk(owner.data)
+    let (projects_prefix, proj_names, proj_tags) = if !comma_managed && !isolated {
+      match format_workspace_projects_delta(db, owner, key, row_ws, home_ws_res) {
+        Some((hdr, ns, ts)) => (hdr + "\n\n", ns, ts)
+        None => ("", [], [])
+      }
+    } else {
+      ("", [], [])
+    }
+    let (notes_text, next_told) = match prepare_turn_notes_and_instructions(db, owner, row, isolated, home_ws_res) {
+      Ok(pair) => pair
+      Err(_) => continue
+    }
+    let notes_prefix = if notes_text == "" { "" } else { notes_text + "\n\n" }
+    let prompt = user_line(notes_prefix + projects_prefix + prefix + batch.messages.join("\n") + widget_suffix)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, newest: newest }
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
-        if r.input.send(prompt) { r.pending = Some(pending); r.unread = true }
+        if r.input.send(prompt) {
+          commit_turn_notes(db, key, next_told)
+          mark_workspace_projects_told(owner, key, proj_names, proj_tags)
+          r.pending = Some(pending)
+          r.unread = true
+        }
       }
-      None => on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)?
+      None => {
+        let delivered = on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)?
+        if delivered {
+          commit_turn_notes(db, key, next_told)
+          mark_workspace_projects_told(owner, key, proj_names, proj_tags)
+        }
+      }
     }
   }
   Ok(())
@@ -693,7 +720,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
       start_legacy_edits_prep(w, s, db_path, stop, box)
     },
-    fn(key : String) -> Bool { cmft_ready(w, db, owner, key, clock_monotonic_us() / 1000L) },
+    fn(key : String) -> Bool { cmft_ready(db, owner, key, clock_monotonic_us() / 1000L) },
     fn(row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
     fn(row : Map[String, base_codec::Json], key : String, rt : String, prof_in : String, pinned : Bool) -> Bool {
       let mut prof_id = prof_in
@@ -716,9 +743,9 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       true
     },
     fn(tids : Array[Int64]) -> Unit { start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box) },
-    fn(batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Unit, String] {
+    fn(batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Bool, String] {
       let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, clock_monotonic_us() / 1000L) {
-        Err(err) => { io_eprintln(w, "cmft: deferring turn start (" + key + "): " + err); return Ok(()) }
+        Err(err) => { io_eprintln(w, "cmft: deferring turn start (" + key + "): " + err); return Ok(false) }
         Ok(p) => p
       }
       let turn = new_id(w)
@@ -749,6 +776,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           owner.borrow.sync_local_active(owner)
           owner.failed_input.set(key, newest)
           finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live)?
+          return Ok(false)
         }
         Ok(_) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
@@ -759,7 +787,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, tid_live, "working", trigger_ts=trig_ts, data=owner.data, remote_live=owner.remote_live)
         }
       }
-      Ok(())
+      Ok(true)
     },
   )
 }

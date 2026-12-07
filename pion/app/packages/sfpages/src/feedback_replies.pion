@@ -56,7 +56,7 @@ fn report_dismissed(report : codec::Json) -> Bool {
 ///|
 fn feedback_reset() -> Unit {
   feedback_fields.clear()
-  feedback_dismissed.clear(loc="src/sfpages/feedback_replies.mbt:50:3-50:29@stillfail")
+  feedback_dismissed.clear(loc="src/sfpages/feedback_replies.pion@stillfail")
 }
 
 ///|
@@ -101,7 +101,7 @@ pub fn open_feedback(src : sfbase::Source, r : sfbase::ChatRef, id : String) -> 
   }
   sf::panel_nodes(sf::t("web-main.feedback.detailTitle"), fn(v, close) {
     if summary != "" {
-      sf::dialog_facts_card_node(v, [("", summary)], loc="src/sfpages/feedback_replies.mbt:97:9-97:55@stillfail")
+      sf::dialog_facts_card_node(v, [("", summary)], loc="src/sfpages/feedback_replies.pion@stillfail")
     }
     feedback_body(v, src, r, report, close)
   }, from=.Unanchored, description=sf::t("web-main.feedback.lead"), foot=fn(v, _) { feedback_foot(v, src, r, id, report) }, tall=0.8, hugs=true)
@@ -113,34 +113,34 @@ pub fn open_feedback(src : sfbase::Source, r : sfbase::ChatRef, id : String) -> 
 fn feedback_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, report : () -> Option[codec::Json], close : () -> Unit) -> Unit {
   v.box(fn(list) {
     // (in from a sheet's edges as its words are: a dialog's body has its own)
-    sf::style_node(list, fn() { feedback_list.then(sf::panel_words_in_node(list)) }, loc="src/sfpages/feedback_replies.mbt:115:5-115:85@stillfail")
+    sf::style_node(list, fn() { feedback_list.then(sf::panel_words_in_node(list)) }, loc="src/sfpages/feedback_replies.pion@stillfail")
     list.each(fn() { settings::items(report(), "replies") }, fn(x) { settings::text(Some(x), "id") }, fn(row, x) {
       let said = fn(k : String) { settings::text(Some(x.get()), k) }
       let team = said("from") == "team"
       row.box(fn(item) {
-        sf::style_node(item, fn() { if team { feedback_team } else { feedback_reply } }, loc="src/sfpages/feedback_replies.mbt:120:9-120:89@stillfail")
+        sf::style_node(item, fn() { if team { feedback_team } else { feedback_reply } }, loc="src/sfpages/feedback_replies.pion@stillfail")
         item.box(fn(head) {
-          sf::style_node(head, fn() { feedback_head }, in_row=true, loc="src/sfpages/feedback_replies.mbt:122:11-122:68@stillfail")
-          sf::words_node(head, fn() { said("who") }, fn() { if team { feedback_who_team } else { feedback_who } }, loc="src/sfpages/feedback_replies.mbt:123:11-123:115@stillfail") |> ignore
-          sf::words_node(head, fn() { said("when") }, fn() { feedback_when }, loc="src/sfpages/feedback_replies.mbt:124:11-124:78@stillfail") |> ignore
-        }, loc="src/sfpages/feedback_replies.mbt:121:9-125:11@stillfail")
+          sf::style_node(head, fn() { feedback_head }, in_row=true, loc="src/sfpages/feedback_replies.pion@stillfail")
+          sf::words_node(head, fn() { said("who") }, fn() { if team { feedback_who_team } else { feedback_who } }, loc="src/sfpages/feedback_replies.pion@stillfail") |> ignore
+          sf::words_node(head, fn() { said("when") }, fn() { feedback_when }, loc="src/sfpages/feedback_replies.pion@stillfail") |> ignore
+        }, loc="src/sfpages/feedback_replies.pion@stillfail")
         |> ignore
-        sf::words_node(item, fn() { said("text") }, fn() { feedback_text }, loc="src/sfpages/feedback_replies.mbt:127:9-127:76@stillfail") |> ignore
+        sf::words_node(item, fn() { said("text") }, fn() { feedback_text }, loc="src/sfpages/feedback_replies.pion@stillfail") |> ignore
         if team {
           item.box(fn(acts) {
-            sf::style_node(acts, fn() { feedback_acts }, in_row=true, loc="src/sfpages/feedback_replies.mbt:130:13-130:70@stillfail")
+            sf::style_node(acts, fn() { feedback_acts }, in_row=true, loc="src/sfpages/feedback_replies.pion@stillfail")
             sf::button_node(acts, fn() { sf::t("web-main.feedback.handOn") }, fn() {
               feedback_hand_on(src, r, report(), x.get())
               close()
-            }, tone=.Ghost, icon="quote", loc="src/sfpages/feedback_replies.mbt:131:13-140:14@stillfail")
+            }, tone=.Ghost, icon="quote", loc="src/sfpages/feedback_replies.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/feedback_replies.mbt:129:11-142:13@stillfail")
+          }, loc="src/sfpages/feedback_replies.pion@stillfail")
           |> ignore
         }
-      }, loc="src/sfpages/feedback_replies.mbt:119:7-145:9@stillfail")
+      }, loc="src/sfpages/feedback_replies.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/feedback_replies.mbt:116:5-147:7@stillfail")
-  }, loc="src/sfpages/feedback_replies.mbt:113:3-148:5@stillfail")
+    }, loc="src/sfpages/feedback_replies.pion@stillfail")
+  }, loc="src/sfpages/feedback_replies.pion@stillfail")
   |> ignore
 }
 
@@ -160,10 +160,10 @@ fn feedback_foot(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
   let f = feedback_field(id)
   let words = signals::signal(f.text())
   v.box(fn(col) {
-    sf::style_node(col, fn() { feedback_foot_col }, loc="src/sfpages/feedback_replies.mbt:171:5-171:52@stillfail")
+    sf::style_node(col, fn() { feedback_foot_col }, loc="src/sfpages/feedback_replies.pion@stillfail")
     sf::textarea_node(col, f, rows=2, most=8, placeholder=sf::t("web-main.feedback.placeholder"), edited=fn(t) { words.set(t) }) |> ignore
     col.box(fn(acts) {
-      sf::style_node(acts, fn() { feedback_foot_acts }, in_row=true, loc="src/sfpages/feedback_replies.mbt:174:7-174:69@stillfail")
+      sf::style_node(acts, fn() { feedback_foot_acts }, in_row=true, loc="src/sfpages/feedback_replies.pion@stillfail")
       sf::button_node(acts, fn() { sf::t("web-main.feedback.send") }, fn() {
         let said = f.text().trim()
         guard said != "" else { return }
@@ -173,11 +173,11 @@ fn feedback_foot(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
           f.set("")
           words.set("")
         })
-      }, tone=.Primary, busy=fn() { sfbase::doing(feedback_doing(id)) }, disabled=fn() { words.get().trim() == "" || report() is Option::None }, loc="src/sfpages/feedback_replies.mbt:175:7-196:8@stillfail")
+      }, tone=.Primary, busy=fn() { sfbase::doing(feedback_doing(id)) }, disabled=fn() { words.get().trim() == "" || report() is Option::None }, loc="src/sfpages/feedback_replies.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/feedback_replies.mbt:173:5-198:7@stillfail")
+    }, loc="src/sfpages/feedback_replies.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/feedback_replies.mbt:170:3-200:5@stillfail")
+  }, loc="src/sfpages/feedback_replies.pion@stillfail")
   |> ignore
 }
 

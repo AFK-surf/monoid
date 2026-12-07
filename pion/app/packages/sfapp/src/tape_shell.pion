@@ -25,7 +25,7 @@ import "view"
 /// The tape's shell (above), in node `v`.
 fn taped_shell(v : view::View, src : sfbase::Source) -> Unit {
   // (on the tape's ground, the sidebar's, as the old frame's tape was: what no panel covers shows it)
-  v.ground(.By(fn() { sf::theme().p.sidebar }), loc="src/sfapp/tape_shell.mbt:21:3-21:47@stillfail") |> ignore
+  v.ground(.By(fn() { sf::theme().p.sidebar }), loc="src/sfapp/tape_shell.pion@stillfail") |> ignore
   wide_top_node(v)
   // a page opened in the page's panel shows once the core has given what it shows, the one before staying till then
   // (page_local_ms at most), as a page pushed on a phone slides in then
@@ -56,7 +56,7 @@ fn taped_shell(v : view::View, src : sfbase::Source) -> Unit {
 /// tier under all of it, the page and the block (sfdesk's pane_view.mbt), what opens over them (as taped_shell's).
 fn paned_shell(v : view::View, src : sfbase::Source) -> Unit {
   // (on the page's ground, as the old frame's row was: what nothing covers shows it)
-  v.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/tape_shell.mbt:52:3-52:42@stillfail") |> ignore
+  v.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/tape_shell.pion@stillfail") |> ignore
   wide_top_node(v)
   // a page opened in the pane shows once the core has given what it shows (page_local_ms at most: pane_page_wait, pane_pages)
   sfdesk::pane_view(v, src, ready=fn(p) { pane_ready(src, p) }, most=page_local_ms)
@@ -99,7 +99,7 @@ enum WideTop {
 /// `@sf.fullscreen_overlay_node` without binding Escape (so Escape inside Terminal or Screen stays
 /// theirs), wiring system Back (`takes_back`) separately to `close`.
 fn wide_page_overlay(n : view::View, close : () -> Unit) -> Unit {
-  sf::fullscreen_overlay_node(n, close, dismiss_on_escape=false, loc="src/sfapp/tape_shell.mbt:93:3-93:65@stillfail") |> ignore
+  sf::fullscreen_overlay_node(n, close, dismiss_on_escape=false, loc="src/sfapp/tape_shell.pion@stillfail") |> ignore
   n.takes_back(close) |> ignore
 }
 
@@ -122,7 +122,7 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
       Some(Scr(at)) => {
         // (back as the page has it: in 全屏 out of it first, its own back key's; else closed, as the stack's)
         wide_page_overlay(n, fn() { sfbase::close_page(.Screen(at)) |> ignore })
-        sfpages::screen_node(n, src, at, fn() { system_frame_at(n.window_w()) }, loc="src/sfapp/tape_shell.mbt:118:11-118:83@stillfail")
+        sfpages::screen_node(n, src, at, fn() { system_frame_at(n.window_w()) }, loc="src/sfapp/tape_shell.pion@stillfail")
       }
       Some(Term(at)) => {
         wide_page_overlay(n, fn() { sfbase::close_page(.Terminal(at)) |> ignore })
@@ -150,7 +150,7 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
       }
       None => ()
     }
-  }, loc="src/sfapp/tape_shell.mbt:102:3-148:4@stillfail")
+  }, loc="src/sfapp/tape_shell.pion@stillfail")
 }
 
 ///|
@@ -172,12 +172,12 @@ fn wide_viewer(v : view::View, src : sfbase::Source) -> Unit {
 /// (sfdesk's closed_bar_top, title_row's), whichever is taller.
 fn wide_top_node(v : view::View) -> Unit {
   v.show(fn() { ui::window_inset_now() }, fn(o) {
-    o.over(.Is(true), loc="src/sfapp/tape_shell.mbt:170:5-170:21@stillfail") |> ignore
+    o.over(.Is(true), loc="src/sfapp/tape_shell.pion@stillfail") |> ignore
     o.box(fn(b) {
-      b.height(.By(fn() { Some(sf::dmax(window_band_now(), sfdesk::closed_bar_top)) }), loc="src/sfapp/tape_shell.mbt:172:7-172:83@stillfail").moves_window(.Is(true)) |> ignore
-    }, loc="src/sfapp/tape_shell.mbt:171:5-173:7@stillfail")
+      b.height(.By(fn() { Some(sf::dmax(window_band_now(), sfdesk::closed_bar_top)) }), loc="src/sfapp/tape_shell.pion@stillfail").moves_window(.Is(true)) |> ignore
+    }, loc="src/sfapp/tape_shell.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/tape_shell.mbt:169:3-175:5@stillfail")
+  }, loc="src/sfapp/tape_shell.pion@stillfail")
 }
 
 ///|
@@ -185,6 +185,6 @@ fn wide_top_node(v : view::View) -> Unit {
 /// panels, under what opens over them): while words are picked, with a workspace in view.
 fn pick_back_node(v : view::View, src : sfbase::Source) -> Unit {
   v.show(at_once=true, fn() { sfbase::workspace_in_view(src).0 is Some(_) && sfbase::picked.get().ts != "" }, fn(b) {
-    b.over(.Is(true), loc="src/sfapp/tape_shell.mbt:183:5-183:21@stillfail").takes_back(fn() { sfbase::pick_clear() }) |> ignore
-  }, loc="src/sfapp/tape_shell.mbt:182:3-184:5@stillfail")
+    b.over(.Is(true), loc="src/sfapp/tape_shell.pion@stillfail").takes_back(fn() { sfbase::pick_clear() }) |> ignore
+  }, loc="src/sfapp/tape_shell.pion@stillfail")
 }

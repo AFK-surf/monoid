@@ -308,8 +308,8 @@ fn memory_virtual_row_node(b : view::View, core : settings::Core, address : () -
       Some(r) => r
       Option::None => collections::opt_unwrap_or_else(prev, empty_memory_row)
     }
-  }, loc="src/sfpages/memory.mbt:310:13-315:5@stillfail")
-  b.grow(.Is(1.0), loc="src/sfpages/memory.mbt:316:3-316:18@stillfail") |> ignore
+  }, loc="src/sfpages/memory.pion@stillfail")
+  b.grow(.Is(1.0), loc="src/sfpages/memory.pion@stillfail") |> ignore
   let press = fn() {
     let r = signals::untracked(fn() { row.get() })
     (core.push)(.MemoryDoc(signals::untracked(address), r.skill, r.section_idx))
@@ -320,7 +320,7 @@ fn memory_virtual_row_node(b : view::View, core : settings::Core, address : () -
     } else {
       memory_row_node(card, fn() { row.get().title }, fn() { row.get().sub }, fn() { row.get().value }, changed=fn() { row.get().changed }, press)
     }
-  }, loc="src/sfpages/memory.mbt:321:3-342:5@stillfail")
+  }, loc="src/sfpages/memory.pion@stillfail")
 }
 
 ///|
@@ -328,7 +328,7 @@ fn memory_virtual_row_node(b : view::View, core : settings::Core, address : () -
 /// row (`@sf.card_piece_node`), with off-screen row block reuse (`reused` / `make_reused`) so workspaces with dozens
 /// of skills and inline diffs open in O(viewport) time instead of laying out every skill synchronously.
 fn memory_page_node(v : view::View, core : settings::Core, title : () -> String, address : () -> String, read : () -> settings::MemoryRead, error : () -> String, writable : () -> Bool, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, lead? : () -> String, about? : () -> String, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  let parsed = signals::computed(fn(_) { parse_memory_value(read().value) }, loc="src/sfpages/memory.mbt:365:16-365:77@stillfail")
+  let parsed = signals::computed(fn(_) { parse_memory_value(read().value) }, loc="src/sfpages/memory.pion@stillfail")
   let model = signals::computed(fn(_) {
     let p = parsed.get()
     let open = if p.loaded && !p.builtin_skills.is_empty() {
@@ -337,11 +337,11 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
       false
     }
     build_memory_page_model(p, open)
-  }, loc="src/sfpages/memory.mbt:366:15-374:5@stillfail")
+  }, loc="src/sfpages/memory.pion@stillfail")
   sf::page_node(v, title, on_back=on_back, frame=frame, lead?=lead, about?=about, said?=said, width?=width, tips?=tips, fn() { model.get().keys }, fn(b, key) {
     match key {
       "waiting" =>
-      sf::waiting_node(b, fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { Some(memory_sample()) }) }, error=error, loc="src/sfpages/memory.mbt:389:11-393:12@stillfail")
+      sf::waiting_node(b, fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { Some(memory_sample()) }) }, error=error, loc="src/sfpages/memory.pion@stillfail")
       // (none yet: who may write it starts it here, its page opening to be written)
       // (none yet: who may write it starts it here, its page opening to be written)
       "global_empty" =>
@@ -353,24 +353,24 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
                 let a = signals::untracked(address)
                 memory_edit_on_open.v = Some("memory-doc/" + a + "/")
                 (core.push)(.MemoryDoc(a, "", 0))
-              }, loc="src/sfpages/memory.mbt:404:21-408:23@stillfail")
-            }, loc="src/sfpages/memory.mbt:403:19-409:21@stillfail")
+              }, loc="src/sfpages/memory.pion@stillfail")
+            }, loc="src/sfpages/memory.pion@stillfail")
           } else {
-            sf::section_none_node(w, fn() { sf::t("web-main.memory.empty") }, loc="src/sfpages/memory.mbt:411:19-411:84@stillfail")
+            sf::section_none_node(w, fn() { sf::t("web-main.memory.empty") }, loc="src/sfpages/memory.pion@stillfail")
           }
-        }, loc="src/sfpages/memory.mbt:401:15-413:17@stillfail")
-      }, loc="src/sfpages/memory.mbt:396:11-415:12@stillfail")
+        }, loc="src/sfpages/memory.pion@stillfail")
+      }, loc="src/sfpages/memory.pion@stillfail")
       "global_head" =>
-      sf::section_heading_node(b, fn() { sf::t("web-main.memory.global") }, note=fn() { settings::join([sf::t("web-main.memory.global.when"), parsed.get().global_size], " · ") }, loc="src/sfpages/memory.mbt:417:11-421:12@stillfail")
+      sf::section_heading_node(b, fn() { sf::t("web-main.memory.global") }, note=fn() { settings::join([sf::t("web-main.memory.global.when"), parsed.get().global_size], " · ") }, loc="src/sfpages/memory.pion@stillfail")
       "projects_empty" =>
-      sf::section_node(b, fn() { sf::t("web-main.memory.projects") }, note=fn() { sf::t("web-main.memory.projects.when") }, fn(s) { sf::section_none_node(s, fn() { sf::t("web-main.memory.projects.none") }, loc="src/sfpages/memory.mbt:427:21-427:94@stillfail") }, loc="src/sfpages/memory.mbt:423:11-428:12@stillfail")
+      sf::section_node(b, fn() { sf::t("web-main.memory.projects") }, note=fn() { sf::t("web-main.memory.projects.when") }, fn(s) { sf::section_none_node(s, fn() { sf::t("web-main.memory.projects.none") }, loc="src/sfpages/memory.pion@stillfail") }, loc="src/sfpages/memory.pion@stillfail")
       "projects_head" =>
-      sf::section_heading_node(b, fn() { sf::t("web-main.memory.projects") }, note=fn() { sf::t("web-main.memory.projects.when") }, loc="src/sfpages/memory.mbt:430:11-434:12@stillfail")
+      sf::section_heading_node(b, fn() { sf::t("web-main.memory.projects") }, note=fn() { sf::t("web-main.memory.projects.when") }, loc="src/sfpages/memory.pion@stillfail")
       "others_head" =>
-      sf::section_heading_node(b, fn() { sf::t("web-main.memory.others") }, note=fn() { sf::t("web-main.memory.others.when") }, loc="src/sfpages/memory.mbt:436:11-440:12@stillfail")
+      sf::section_heading_node(b, fn() { sf::t("web-main.memory.others") }, note=fn() { sf::t("web-main.memory.others.when") }, loc="src/sfpages/memory.pion@stillfail")
       "builtin_fold" => {
         let open = fn() { settings::builtin_open_of(address()) }
-        b.grow(.Is(1.0), loc="src/sfpages/memory.mbt:443:11-443:26@stillfail") |> ignore
+        b.grow(.Is(1.0), loc="src/sfpages/memory.pion@stillfail") |> ignore
         sf::card_piece_node(b, fn() { model.get().builtin_fold_piece }, wide_group=true, fn(card) {
           memory_row_node(card, fn() { sf::t("web-main.memory.builtin") }, fn() {
             if open() {
@@ -381,7 +381,7 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
           }, fn() {
             sf::t("web-main.memory.count", args=[("n", parsed.get().builtin_skills.length().to_string())])
           }, folds=open, fn() { settings::builtin_turn(signals::untracked(address)) })
-        }, loc="src/sfpages/memory.mbt:444:11-461:13@stillfail")
+        }, loc="src/sfpages/memory.pion@stillfail")
       }
       _ => memory_virtual_row_node(b, core, address, model, fn() { key }, memory_is_reused_row(key) == Some(1))
     }
@@ -459,7 +459,7 @@ fn memory_body_node(v : view::View, core : settings::Core, address : () -> Strin
     g.each(group, fn(k) { settings::text(Some(k), "name") }, fn(row, k) {
       let kv = fn() { Some(k.get()) }
       memory_row_node(row, fn() { settings::text(kv(), "name") }, fn() { settings::text(kv(), "line") }, fn() { settings::text(kv(), "size") }, fn() { (core.push)(.MemoryDoc(signals::untracked(address), settings::text(kv(), "name"), 0)) })
-    }, loc="src/sfpages/memory.mbt:589:5-598:7@stillfail")
+    }, loc="src/sfpages/memory.pion@stillfail")
   }
   let global = fn() { settings::field(m(), "global") }
   sf::section_node(v, fn() { sf::t("web-main.memory.global") }, note=fn() { settings::join([sf::t("web-main.memory.global.when"), settings::text(global(), "size")], " · ") }, fn(s) {
@@ -467,15 +467,15 @@ fn memory_body_node(v : view::View, core : settings::Core, address : () -> Strin
       g.each(fn() { collections::arr_mapi(settings::sections_of(m()), fn(i, x) { (i, x) }) }, fn(x) { x.0.to_string() }, fn(row, x) {
         let i = signals::untracked(fn() { x.get().0 })
         memory_row_node(row, fn() { x.get().1 .0 }, fn() { section_line(x.get().1 .1) }, fn() { x.get().1 .2 }, fn() { (core.push)(.MemoryDoc(signals::untracked(address), "", i)) })
-      }, loc="src/sfpages/memory.mbt:607:9-616:11@stillfail")
-    }, loc="src/sfpages/memory.mbt:606:7-617:9@stillfail")
-  }, loc="src/sfpages/memory.mbt:601:3-619:4@stillfail")
+      }, loc="src/sfpages/memory.pion@stillfail")
+    }, loc="src/sfpages/memory.pion@stillfail")
+  }, loc="src/sfpages/memory.pion@stillfail")
   sf::section_node(v, fn() { sf::t("web-main.memory.projects") }, note=fn() { sf::t("web-main.memory.projects.when") }, fn(s) {
-    sf::group_node(s, fn(g) { skill_rows(g, fn() { skills("project") }) }, loc="src/sfpages/memory.mbt:623:5-623:75@stillfail")
-  }, loc="src/sfpages/memory.mbt:620:3-624:5@stillfail")
+    sf::group_node(s, fn(g) { skill_rows(g, fn() { skills("project") }) }, loc="src/sfpages/memory.pion@stillfail")
+  }, loc="src/sfpages/memory.pion@stillfail")
   sf::section_node(v, fn() { sf::t("web-main.memory.others") }, note=fn() { sf::t("web-main.memory.others.when") }, fn(s) {
-    sf::group_node(s, fn(g) { skill_rows(g, fn() { skills("skill") }) }, loc="src/sfpages/memory.mbt:628:5-628:73@stillfail")
-  }, loc="src/sfpages/memory.mbt:625:3-629:5@stillfail")
+    sf::group_node(s, fn(g) { skill_rows(g, fn() { skills("skill") }) }, loc="src/sfpages/memory.pion@stillfail")
+  }, loc="src/sfpages/memory.pion@stillfail")
 }
 
 ///|
@@ -500,13 +500,13 @@ fn section_line(words : String) -> String {
 fn memory_diff_below_node(parent : view::View, diff : () -> Array[MemoryDiffLine]) -> Unit {
   parent.box(fn(col) {
     col
-    .grow(.Is(1.0), loc="src/sfpages/memory.mbt:653:5-654:19@stillfail")
-    .shrink(.Is(1.0), loc="src/sfpages/memory.mbt:653:5-655:21@stillfail")
-    .min_width(.Is(Some(0.0)), loc="src/sfpages/memory.mbt:653:5-656:30@stillfail")
-    .margin(.Is(sf::row_below_inset(parent)), loc="src/sfpages/memory.mbt:653:5-657:45@stillfail")
+    .grow(.Is(1.0), loc="src/sfpages/memory.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/memory.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/memory.pion@stillfail")
+    .margin(.Is(sf::row_below_inset(parent)), loc="src/sfpages/memory.pion@stillfail")
     |> ignore
     memory_diff_node(col, diff)
-  }, loc="src/sfpages/memory.mbt:652:3-660:5@stillfail")
+  }, loc="src/sfpages/memory.pion@stillfail")
   |> ignore
 }
 
@@ -533,7 +533,7 @@ fn memory_diff_node(v : view::View, diff : () -> Array[MemoryDiffLine]) -> Unit 
   let mark_w = sf::diff_line_in.px() - sf::diff_mark_in.px()
   steps_box_node(v, memory_diff_box, fn(d) {
     d.each(diff, fn(x) { x.index }, fn(l, entry) {
-      l.margin(.Is((-8.0, 0.0, -8.0, 0.0)), loc="src/sfpages/memory.mbt:687:7-687:43@stillfail") |> ignore
+      l.margin(.Is((-8.0, 0.0, -8.0, 0.0)), loc="src/sfpages/memory.pion@stillfail") |> ignore
       sf::style_node(l, fn() {
         let e = entry.get()
         let base = match e.mark {
@@ -544,10 +544,10 @@ fn memory_diff_node(v : view::View, diff : () -> Array[MemoryDiffLine]) -> Unit 
         }
         let with_top = if e.is_first { base.then(tool_diff_row_top) } else { base }
         if e.is_last { with_top.then(tool_diff_row_bot) } else { with_top }
-      }, loc="src/sfpages/memory.mbt:688:7-698:9@stillfail")
+      }, loc="src/sfpages/memory.pion@stillfail")
       l.box(fn(m) {
         m
-        .width(.Is(Some(mark_w)), loc="src/sfpages/memory.mbt:700:9-701:33@stillfail")
+        .width(.Is(Some(mark_w)), loc="src/sfpages/memory.pion@stillfail")
         .words_runs(.By(fn() {
           let mk = entry.get().mark
           if mk == "-" {
@@ -557,10 +557,10 @@ fn memory_diff_node(v : view::View, diff : () -> Array[MemoryDiffLine]) -> Unit 
           } else {
             []
           }
-        }), loc="src/sfpages/memory.mbt:700:9-713:10@stillfail")
-        .words_look(.By(fn() { ui::style_words(tool_mono) }), loc="src/sfpages/memory.mbt:700:9-714:61@stillfail")
+        }), loc="src/sfpages/memory.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(tool_mono) }), loc="src/sfpages/memory.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/memory.mbt:699:7-716:9@stillfail")
+      }, loc="src/sfpages/memory.pion@stillfail")
       |> ignore
       l.box(fn(w) {
         let style = fn() {
@@ -571,18 +571,18 @@ fn memory_diff_node(v : view::View, diff : () -> Array[MemoryDiffLine]) -> Unit 
           }
         }
         w
-        .grow(.Is(1.0), loc="src/sfpages/memory.mbt:726:9-727:23@stillfail")
-        .basis(.Is(Some(0.0)), loc="src/sfpages/memory.mbt:726:9-728:30@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/memory.mbt:726:9-729:34@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/memory.pion@stillfail")
+        .basis(.Is(Some(0.0)), loc="src/sfpages/memory.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/memory.pion@stillfail")
         .words_runs(.By(fn() {
           let line = entry.get().line
           [text::span(if line == "" { " " } else { line }, mono=true, color=ui::style_ink(style()))]
-        }), loc="src/sfpages/memory.mbt:726:9-735:10@stillfail")
-        .words_look(.By(fn() { ui::style_words(style()) }), loc="src/sfpages/memory.mbt:726:9-736:59@stillfail")
+        }), loc="src/sfpages/memory.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(style()) }), loc="src/sfpages/memory.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/memory.mbt:718:7-738:9@stillfail")
+      }, loc="src/sfpages/memory.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/memory.mbt:686:5-740:7@stillfail")
+    }, loc="src/sfpages/memory.pion@stillfail")
   })
 }
 
@@ -593,7 +593,7 @@ fn memory_row_node(parent : view::View, title : () -> String, sub : () -> String
   match (changed, diff) {
     (Some(ch), Some(df)) =>
     sf::row_box_node(parent, title, press=press, fn(r) {
-      r.title(after=fn(a) { sf::row_tag_node(a, ch, loc="src/sfpages/memory.mbt:760:31-760:54@stillfail") }, after_shown=fn() { ch() != "" }, after_baseline=true)
+      r.title(after=fn(a) { sf::row_tag_node(a, ch, loc="src/sfpages/memory.pion@stillfail") }, after_shown=fn() { ch() != "" }, after_baseline=true)
       r.value(value)
       r.note(sub, cut=true)
       r.below(fn(b) { memory_diff_below_node(b, df) }, open=fn() { if df().length() > 0 { 1.0 } else { 0.0 } })
@@ -601,19 +601,19 @@ fn memory_row_node(parent : view::View, title : () -> String, sub : () -> String
         Some(open) => r.chevron(kind=.ChevronFold(open))
         Option::None => r.chevron()
       }
-    }, loc="src/sfpages/memory.mbt:759:7-768:9@stillfail")
+    }, loc="src/sfpages/memory.pion@stillfail")
     (Some(ch), None) =>
     sf::row_box_node(parent, title, press=press, fn(r) {
-      r.title(after=fn(a) { sf::row_tag_node(a, ch, loc="src/sfpages/memory.mbt:771:31-771:54@stillfail") }, after_shown=fn() { ch() != "" }, after_baseline=true)
+      r.title(after=fn(a) { sf::row_tag_node(a, ch, loc="src/sfpages/memory.pion@stillfail") }, after_shown=fn() { ch() != "" }, after_baseline=true)
       r.value(value)
       r.note(sub, cut=true)
       match folds {
         Some(open) => r.chevron(kind=.ChevronFold(open))
         Option::None => r.chevron()
       }
-    }, loc="src/sfpages/memory.mbt:770:7-778:9@stillfail")
+    }, loc="src/sfpages/memory.pion@stillfail")
     _ =>
-    sf::link_row_node(parent, title, press, value=value, note=sub, note_cut=true, folds?=folds, loc="src/sfpages/memory.mbt:780:7-788:8@stillfail")
+    sf::link_row_node(parent, title, press, value=value, note=sub, note_cut=true, folds?=folds, loc="src/sfpages/memory.pion@stillfail")
   }
 }
 

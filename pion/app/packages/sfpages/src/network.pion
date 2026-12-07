@@ -26,13 +26,13 @@ pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit
   sf::page_node(v, fn() { sf::t("web-pages.settings.nav.network") }, on_back=on_back, frame=frame, said?=said, width?=width, blocks, fn(b, key) {
     // (each a section of its own, its title shown on a wide page alone: heads=false)
     let section = fn(title : String, body : (view::View) -> Unit) {
-      sf::section_node(b, fn() { sf::t(title) }, heads=false, body, loc="src/sfpages/network.mbt:31:7-31:68@stillfail")
+      sf::section_node(b, fn() { sf::t(title) }, heads=false, body, loc="src/sfpages/network.pion@stillfail")
     }
     let turned = fn(s : view::View, name : String, title : String, note : String) {
       // (a group as 后台下载's beside it, whose pressed row's corner follows it: every card of the page alike)
       sf::group_node(s, fn(g) {
-        sf::switch_row_node(g, fn() { sf::t(title) }, fn() { settings::pref(core, name) != "off" }, fn(on) { settings::set_pref(core, name, if on { "" } else { "off" }) }, note=fn() { sf::t(note) }, loc="src/sfpages/network.mbt:36:9-42:10@stillfail")
-      }, loc="src/sfpages/network.mbt:35:7-43:9@stillfail")
+        sf::switch_row_node(g, fn() { sf::t(title) }, fn() { settings::pref(core, name) != "off" }, fn(on) { settings::set_pref(core, name, if on { "" } else { "off" }) }, note=fn() { sf::t(note) }, loc="src/sfpages/network.pion@stillfail")
+      }, loc="src/sfpages/network.pion@stillfail")
     }
     match key {
       "sync" =>

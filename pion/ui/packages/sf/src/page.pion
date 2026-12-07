@@ -737,9 +737,9 @@ pub fn rows_head_node(parent : view::View, body : (view::View) -> Unit, first? :
         .Narrow => if first { rows_head_narrow_first } else { rows_head_narrow }
         Look::Wide => if first { rows_head_wide_first } else { rows_head_wide }
       }
-    }, loc="src/controls/page.mbt:737:5-742:7@ui")
+    }, loc="src/controls/page.pion@ui")
     body(h)
-  }, loc="src/controls/page.mbt:736:3-744:5@ui")
+  }, loc="src/controls/page.pion@ui")
   |> ignore
 }
 
@@ -752,16 +752,16 @@ pub fn rows_head_node(parent : view::View, body : (view::View) -> Unit, first? :
 
 pub fn by_look_node(parent : view::View, width : () -> Double, wide : (view::View) -> Unit, narrow : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(b) {
-    b.grow(.Is(1.0), loc="src/controls/page.mbt:763:5-763:20@ui").shrink(.Is(1.0), loc="src/controls/page.mbt:763:5-763:36@ui").basis(.Is(Some(0.0)), loc="src/controls/page.mbt:763:5-763:57@ui").min_height(.Is(Some(0.0)), loc="src/controls/page.mbt:763:5-763:83@ui").min_width(.Is(Some(0.0)), loc="src/controls/page.mbt:763:5-763:108@ui") |> ignore
+    b.grow(.Is(1.0), loc="src/controls/page.pion@ui").shrink(.Is(1.0), loc="src/controls/page.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/page.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/page.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page.pion@ui") |> ignore
     b.pick(fn() { look_for(width()) }, at_once=true, fn(p, look) {
-      p.grow(.Is(1.0), loc="src/controls/page.mbt:765:7-765:22@ui").shrink(.Is(1.0), loc="src/controls/page.mbt:765:7-765:38@ui").basis(.Is(Some(0.0)), loc="src/controls/page.mbt:765:7-765:59@ui").min_height(.Is(Some(0.0)), loc="src/controls/page.mbt:765:7-765:85@ui").min_width(.Is(Some(0.0)), loc="src/controls/page.mbt:765:7-765:110@ui") |> ignore
+      p.grow(.Is(1.0), loc="src/controls/page.pion@ui").shrink(.Is(1.0), loc="src/controls/page.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/page.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/page.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page.pion@ui") |> ignore
       look_lent(p, look)
       match look {
         Look::Wide => wide(p)
         .Narrow => narrow(p)
       }
-    }, loc="src/controls/page.mbt:764:5-771:7@ui")
-  }, loc="src/controls/page.mbt:762:3-772:5@ui")
+    }, loc="src/controls/page.pion@ui")
+  }, loc="src/controls/page.pion@ui")
   |> ignore
 }
 

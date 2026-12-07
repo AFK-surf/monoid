@@ -95,8 +95,8 @@ pub fn keeps_frame(c : ui::Ctx) -> Unit {
       c.tell("keep-then/\{i}/\{k.name}", fn() { (k.then)(kept) })
     }
   }, None => break } } }
-  keepings.clear(loc="src/sfbase/drive_keep.mbt:88:3-88:19@stillfail")
-  keepings.push_iter(collections::arr_iter(left), loc="src/sfbase/drive_keep.mbt:89:3-89:34@stillfail")
+  keepings.clear(loc="src/sfbase/drive_keep.pion@stillfail")
+  keepings.push_iter(collections::arr_iter(left), loc="src/sfbase/drive_keep.pion@stillfail")
 }
 
 ///|
@@ -137,7 +137,7 @@ pub fn keep_bytes_now(name : String, mime : String, bytes : Bytes, way? : hostap
   let way = way.unwrap_or(keep_way_of(name))
   let (saved, failed) = keep_words(way)
   match ui::keep(name, mime, bytes, way=way) {
-    Some(k) => keepings.push(Keeping::{ keep: k, name: name, saved: saved, failed: failed, then: fn(_) { } }, loc="src/sfbase/drive_keep.mbt:130:16-130:81@stillfail")
+    Some(k) => keepings.push(Keeping::{ keep: k, name: name, saved: saved, failed: failed, then: fn(_) { } }, loc="src/sfbase/drive_keep.pion@stillfail")
     Option::None => toast_later(failed)
   }
 }
@@ -180,7 +180,7 @@ fn keep_now_with(name : String, mime : String, bytes : Bytes, on_kept : (String)
           _ => ()
         }
       },
-    }, loc="src/sfbase/drive_keep.mbt:210:7-221:9@stillfail")
+    }, loc="src/sfbase/drive_keep.pion@stillfail")
     Option::None => toast_later(failed)
   }
 }
@@ -205,14 +205,14 @@ fn drive_fetch_next(done : (Option[codec::Json]) -> Unit, got : signals::Ref[Int
         })
         let wanted = bytes.length() == 0 || part(bytes)
         if !wanted || bytes.length() == 0 || got.v >= total {
-          dv_fetches.remove(key, loc="src/sfbase/drive_keep.mbt:180:13-180:35@stillfail")
+          dv_fetches.remove(key, loc="src/sfbase/drive_keep.pion@stillfail")
           done(Option::None)
         } else {
           drive_fetch_next(done, got, key, listed, part, path, root, src, station)
         }
       }
       Err(e) => {
-        dv_fetches.remove(key, loc="src/sfbase/drive_keep.mbt:187:11-187:33@stillfail")
+        dv_fetches.remove(key, loc="src/sfbase/drive_keep.pion@stillfail")
         done(Some(e))
       }
     }

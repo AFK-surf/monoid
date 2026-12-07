@@ -60,12 +60,12 @@ pub fn inline_rename_node(parent : view::View, field : ui::Field, was : String, 
       ie.set_draft(words)
       ie.commit()
     })
-    typed.grow(.Is(1.0), loc="src/controls/inline_rename_node.mbt:81:5-81:24@ui").basis(.Is(Some(0.0)), loc="src/controls/inline_rename_node.mbt:81:5-81:45@ui").shrink(.Is(1.0), loc="src/controls/inline_rename_node.mbt:81:5-81:61@ui").min_width(.Is(Some(0.0)), loc="src/controls/inline_rename_node.mbt:81:5-81:86@ui") |> ignore
+    typed.grow(.Is(1.0), loc="src/controls/inline_rename_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/inline_rename_node.pion@ui").shrink(.Is(1.0), loc="src/controls/inline_rename_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/inline_rename_node.pion@ui") |> ignore
     typed.reacts(fn() { field.text() }, fn(words) { ie.set_draft(words) })
     ie.editor(typed)
     b.focus_opens(typed) |> ignore
     made.v = Some(typed)
-  }, loc="src/controls/inline_rename_node.mbt:65:3-86:5@ui")
+  }, loc="src/controls/inline_rename_node.pion@ui")
   |> ignore
   collections::opt_unwrap(made.v)
 }

@@ -350,7 +350,7 @@ test "wide switch budget (dim 1 & 2): rail hot switches build 0 nodes within lay
     let total_timelines = tree.due_count()
     if !(total_timelines == mounted_timelines) { panic("assert_eq failed at wide_switch_budget_test.mbt:372: \{label}: parked subtrees must own 0 timeline entries (total=\{total_timelines}, mounted=\{mounted_timelines})") }
     for by in t.subtree_timeline_bys(tree.root()) {
-      if (by.contains("station_node") || by.contains("profile") || by.contains("places.mbt")) { panic("assertion failed at wide_switch_budget_test.mbt:378: \{label}: parked place/station/profile timer leaked on timeline: \{by}") }
+      if (by.contains("station_node") || by.contains("profile") || by.contains("places.pion")) { panic("assertion failed at wide_switch_budget_test.mbt:378: \{label}: parked place/station/profile timer leaked on timeline: \{by}") }
     }
   }
   // Medium (600x900, tape layout): hot full-pane switches (connects <-> usage) and in-place profile/station hot switches build 0 nodes.
@@ -493,7 +493,7 @@ test "wide switch budget (dim 5): stations hot-returns within 4 quota, evicts 5t
   let tree = collections::opt_unwrap(ui::view_tree())
   // Positive control: active local station (ws/maple) owns a live `station_node.mbt` poller on Tree::timeline.
   let active_bys = t.subtree_timeline_bys(tree.root())
-  if !(collections::arr_iter(active_bys).any(fn(b) { b.contains("station_node.mbt") })) { panic("assertion failed at wide_switch_budget_test.mbt:538: active local station ws/maple must own while_active_every poller, got \{repr_array(collections::arr_map(active_bys, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(collections::arr_iter(active_bys).any(fn(b) { b.contains("station_node.pion") })) { panic("assertion failed at wide_switch_budget_test.mbt:538: active local station ws/maple must own while_active_every poller, got \{repr_array(collections::arr_map(active_bys, fn(x) { utf16::debug_quote(x) }))}") }
   let active_due = tree.due_count()
   if !(active_due == t.subtree_timeline_count(tree.root())) { panic("assert_eq failed at wide_switch_budget_test.mbt:543: no parked timers on initial stations open") }
   // Switch to S2 (ws1/st2): S1 is parked (parent == -1); whole-tree due_count must still equal mounted count
@@ -510,14 +510,14 @@ test "wide switch budget (dim 5): stations hot-returns within 4 quota, evicts 5t
   let away_bys = t.subtree_timeline_bys(tree.root())
   if !(away_due == away_mounted) { panic("assert_eq failed at wide_switch_budget_test.mbt:560: parked stations place must own 0 entries in Tree::timeline") }
   if !(away_due == (active_due - 1)) { panic("assert_eq failed at wide_switch_budget_test.mbt:561: parking stations place must drop whole-tree due_count by 1") }
-  if collections::arr_iter(away_bys).any(fn(b) { b.contains("station_node.mbt") }) { panic("assertion failed at wide_switch_budget_test.mbt:562: no station_node poller may remain when stations place is parked: \{repr_array(collections::arr_map(away_bys, fn(x) { utf16::debug_quote(x) }))}") }
+  if collections::arr_iter(away_bys).any(fn(b) { b.contains("station_node.pion") }) { panic("assertion failed at wide_switch_budget_test.mbt:562: no station_node poller may remain when stations place is parked: \{repr_array(collections::arr_map(away_bys, fn(x) { utf16::debug_quote(x) }))}") }
   // Return to stations place, then hot-return to S1 (ws1/st1): 0 nodes made/dropped, ahead-read released, poller resumes.
   wide_go_place(t, "stations", chat_ref) |> ignore
   let h1 = wide_pick_station(t, src, ws, stations[0])
   if !((h1.0, h1.1) == (0, 0)) { panic("assert_eq failed at wide_switch_budget_test.mbt:569: S1 hot return must build/drop 0 nodes") }
   if !(t.unasked_faults() == []) { panic("assert_eq failed at wide_switch_budget_test.mbt:570: no parked raw read faults on S1 hot return") }
   if !(tree.due_count() == active_due) { panic("assert_eq failed at wide_switch_budget_test.mbt:571: woken ws1/st1 must resume its while_active_every poller") }
-  if !(collections::arr_iter(t.subtree_timeline_bys(tree.root())).any(fn(b) { b.contains("station_node.mbt") })) { panic("assertion failed at wide_switch_budget_test.mbt:572: woken ws1/st1 poller must reappear on Tree::timeline") }
+  if !(collections::arr_iter(t.subtree_timeline_bys(tree.root())).any(fn(b) { b.contains("station_node.pion") })) { panic("assertion failed at wide_switch_budget_test.mbt:572: woken ws1/st1 poller must reappear on Tree::timeline") }
   // Visit S3 and S4 (4 stations total: S2, S1, S3, S4 -> all within keeps_max=4).
   let c3 = wide_pick_station(t, src, ws, stations[2])
   let c4 = wide_pick_station(t, src, ws, stations[3])

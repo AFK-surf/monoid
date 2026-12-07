@@ -619,7 +619,7 @@ fn chat_agent_of(here : MessageNodeHere, m : sfbase::Message) -> Option[sfbase::
 fn chat_turn_out(v : view::View, here : MessageNodeHere, turns : ChatTurnsOut, m : sfbase::Message) -> Unit {
   guard chat_agent_of(here, m) is Some(a) && a.last_turn != "" else { return }
   // (a live cause: its line going and its answer taking its place go their way, @view.transition)
-  v.at_moment(v.cause_at(), fn() { view::transition(within=v, fn() { turns.answered.put(a.key, a.last_turn) }) }, loc="src/sfpages/chat_body_node.mbt:616:3-616:111@stillfail") |> ignore
+  v.at_moment(v.cause_at(), fn() { view::transition(within=v, fn() { turns.answered.put(a.key, a.last_turn) }) }, loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
 }
 
 ///|
@@ -818,7 +818,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     done
   }, fn(done) {
     for k in done {
-      turns.answered.remove(k, loc="src/sfpages/chat_body_node.mbt:833:9-833:33@stillfail")
+      turns.answered.remove(k, loc="src/sfpages/chat_body_node.pion@stillfail")
     }
   })
   // (worked out once as the view, its entries or what is on its way change, from what was worked out last where only
@@ -835,7 +835,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     made_last.v = Some(ChatBodyMade::{ view: view, all: all, sending: !on_way.is_empty(), rows: rs })
     made_whole.v += 1
     rs
-  }, same=fn(_, _) { false }, loc="src/sfpages/chat_body_node.mbt:843:14-851:30@stillfail")
+  }, same=fn(_, _) { false }, loc="src/sfpages/chat_body_node.pion@stillfail")
   // (by key where the chat's messages are kept so (chat_body_keyed: a message's change reads that message's rows alone,
   // what is sent from here and the outbox too); else made whole of its entries, chat_body_rows')
   // (the messages by key as `msgs` comes to give them: a chat a new chat became reads its entries whole till the core's
@@ -860,12 +860,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
       (None, None) => n
     }
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.mbt:861:19-879:4@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
   let keyed_now = fn() { keyed_gen.get() > 0 }
   let era = signals::computed(fn(_) {
     // (both only counting up: another as either does)
     keyed_gen.get() + made_whole.v
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.mbt:881:13-887:4@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
   let chat_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
   let by_key_of = fn(m : sfbase::ChatMessages) {
     // (the last card that words sent from here answer, answered: sfbase's chat_sent_here; found of the messages and
@@ -876,8 +876,8 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         (Some((ka, ma)), Some((kb, mb))) => ka == kb && physical_equal(ma, mb)
         _ => false
       }
-    }, loc="src/sfpages/chat_body_node.mbt:892:19-898:7@stillfail")
-    let card = signals::computed(fn(_) { collections::opt_map(card_of.get(), fn(c) { (c.0, sfbase::chat_card_answered(c.1)) }) }, loc="src/sfpages/chat_body_node.mbt:899:16-899:112@stillfail")
+    }, loc="src/sfpages/chat_body_node.pion@stillfail")
+    let card = signals::computed(fn(_) { collections::opt_map(card_of.get(), fn(c) { (c.0, sfbase::chat_card_answered(c.1)) }) }, loc="src/sfpages/chat_body_node.pion@stillfail")
     chat_body_keyed(kept, era, here.view, m, sending=sending, card=fn() { card.get() }, turns=turns)
   }
   // (made as the messages by key are given, read only once they are)
@@ -1024,11 +1024,11 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
               _ => ()
             }
             { let got = face.last; got.v = (None) }
-            face.away.set(false, loc="src/sfpages/chat_body_node.mbt:1127:13-1127:33@stillfail")
+            face.away.set(false, loc="src/sfpages/chat_body_node.pion@stillfail")
             // det-ok(motion-length): emit.mbt's Return, the ring returning as its answer is let in at once
-            face.ring_alpha.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out), at=v.cause_at(), loc="src/sfpages/chat_body_node.mbt:1129:13-1129:105@stillfail")
+            face.ring_alpha.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out), at=v.cause_at(), loc="src/sfpages/chat_body_node.pion@stillfail")
             // det-ok(motion-length): emit.mbt's Return, the line unfolding as its answer is let in at once
-            face.fold.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out), at=v.cause_at(), loc="src/sfpages/chat_body_node.mbt:1131:13-1131:99@stillfail")
+            face.fold.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out), at=v.cause_at(), loc="src/sfpages/chat_body_node.pion@stillfail")
           }
           Option::None => ()
         }
@@ -1180,17 +1180,17 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             face.last.v = Option::None
             face.away.set(false)
             // det-ok(motion-length): emit.mbt's Return, restoring ring and line if held message was dropped during Fold
-            face.ring_alpha.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out), at=now, loc="src/sfpages/chat_body_node.mbt:1286:13-1286:96@stillfail")
-            face.fold.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out), at=now, loc="src/sfpages/chat_body_node.mbt:1287:13-1287:90@stillfail")
+            face.ring_alpha.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out), at=now, loc="src/sfpages/chat_body_node.pion@stillfail")
+            face.fold.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out), at=now, loc="src/sfpages/chat_body_node.pion@stillfail")
           }
           for pf in pending_faces {
             let (pk, face, plan) = pf
             if plan.folds {
               // det-ok(motion-length): emit.mbt's Fold, the line folding to its picture from the plan's start
-              face.fold.go(0.0, motion::tween(sfbase::Pose::Fold.ms(), ease=.Out, delay=plan.came - now), at=now, loc="src/sfpages/chat_body_node.mbt:1293:15-1293:113@stillfail")
+              face.fold.go(0.0, motion::tween(sfbase::Pose::Fold.ms(), ease=.Out, delay=plan.came - now), at=now, loc="src/sfpages/chat_body_node.pion@stillfail")
               (face.bind_ring)()
               // det-ok(motion-length): emit.mbt's Fold, fading the spinning ring out smoothly with the line
-              face.ring_alpha.go(0.0, motion::tween(sfbase::Pose::Fold.ms(), ease=.Out, delay=plan.came - now), at=now, loc="src/sfpages/chat_body_node.mbt:1296:15-1296:119@stillfail")
+              face.ring_alpha.go(0.0, motion::tween(sfbase::Pose::Fold.ms(), ease=.Out, delay=plan.came - now), at=now, loc="src/sfpages/chat_body_node.pion@stillfail")
             }
             v.at_moment(plan.spit_end, fn() {
               guard !stage.is_flushed(pk) else { return }
@@ -1200,7 +1200,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
                 _ => true
               }
               agent_out_return(face, plan, ending)
-            }, loc="src/sfpages/chat_body_node.mbt:1298:13-1306:15@stillfail")
+            }, loc="src/sfpages/chat_body_node.pion@stillfail")
             |> ignore
           }
           chat_body_node_arm_stage_due(answered_lingers, due_at, due_cancel, due_token, held_by, held_told, linger_rows_, out_plans_, recompute_bridged_pairs_, stage_, turns_, v_)
@@ -1217,7 +1217,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       Some(prev) if physical_equal(prev, ks) || prev == ks => prev
       _ => ks
     }
-  }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/chat_body_node.mbt:1317:14-1326:4@stillfail")
+  }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
   // (what was sent from here not among the list's keys a while after it was sent, by the key it was sent as or as the
   // core's row of the viewer's own said after it: told as a fault (on a device a ui_fault report, chat_sent_unseen_said),
   // saying which step lost it, never its words)
@@ -1307,7 +1307,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       sent_watched.insert(k)
       sent_looked_for.push((k, on_way[i].newest, on_way[i].before, sent_discard_now()))
       cancel_sent_check()
-      sent_check_cancel.v = Some(v.at_moment_active(v.cause_at() + chat_sent_unseen_ms, check_sent_looked_for, later=true, while_covered=false, loc="src/sfpages/chat_body_node.mbt:1416:9-1416:119@stillfail"),)
+      sent_check_cancel.v = Some(v.at_moment_active(v.cause_at() + chat_sent_unseen_ms, check_sent_looked_for, later=true, while_covered=false, loc="src/sfpages/chat_body_node.pion@stillfail"),)
     }
   })
   let (list_keys_index, clear_list_keys_index) = chat_keys_index_cache()
@@ -1362,7 +1362,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     // (what was sent from here is taken over as the rows are worked out: chat_body_rows and chat_body_keyed write it)
     (list.taken)() |> ignore
     kept.sent_as.length()
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.mbt:1467:20-1471:31@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
   // (as its page is put by at rest, and once as it is let go: what nothing follows of what the list worked out, read
   // untracked as it was laid out and told what is in sight, let go of what it read; View::on_rest)
   rest_body.v = fn() {
@@ -1455,7 +1455,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       m.set(ks[i - 1], ks[i])
     }
     m
-  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/chat_body_node.mbt:1618:20-1629:4@stillfail")
+  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/chat_body_node.pion@stillfail")
   let under = fn(k : String) { collections::ordered_map_get_mapkey(under_keys.get(), k) }
   // (a row's picture held under the bar as a long one scrolls past (message_others_node's `stick_top`, the old view's
   // c.stick at avatar_held_at): as far under what covers the list's top as that is under the bar's foot, a bar of two
@@ -1496,7 +1496,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       physical_equal(k1, k2) && a1 == a2 && as1 == as2 && b1 == b2 && bs1 == bs2
       _ => false
     }
-  }, loc="src/sfpages/chat_body_node.mbt:1646:59-1673:4@stillfail")
+  }, loc="src/sfpages/chat_body_node.pion@stillfail")
   rest_sight.v = fn() {
     if !sight_window.watched() {
       sight_window.dispose()
@@ -1555,7 +1555,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     jump.put.set(1)
   }
   v.box(fn(o) {
-    o.grow(.Is(1.0), loc="src/sfpages/chat_body_node.mbt:1732:5-1732:20@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_body_node.mbt:1732:5-1732:36@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_body_node.mbt:1732:5-1732:57@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_node.mbt:1732:5-1732:83@stillfail") |> ignore
+    o.grow(.Is(1.0), loc="src/sfpages/chat_body_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_body_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_body_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
     let bands = chat_body_bands(o, list, under, jump, here)
     // (its column laid out anew at another width as the page sets off on its way to it (a side panel sliding in or out
     // beside it: @sfbase.column_sets_off, told at that way's cause): its rows' heights and places going there on the
@@ -1569,9 +1569,9 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           match head_v.v {
             Some(h) if h.alive() =>
             if over > 0.0 {
-              h.resizes(spec=(ui::move_ms(over), fn(p) { ui::Ease::Move.at(p) }), loc="src/sfpages/chat_body_node.mbt:1746:17-1746:84@stillfail") |> ignore
+              h.resizes(spec=(ui::move_ms(over), fn(p) { ui::Ease::Move.at(p) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
             } else {
-              h.resizes(loc="src/sfpages/chat_body_node.mbt:1748:17-1748:28@stillfail") |> ignore
+              h.resizes(loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
             }
             _ => ()
           }
@@ -1587,7 +1587,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       let f = scroll.foot_hides_now()
       (cover() + ui::scroll_bar_clear, if f > 0.0 { f + ui::scroll_bar_clear } else { 0.0 })
     }, head=fn(h) {
-      h.height(.By(fn() { Some(top()) }), loc="src/sfpages/chat_body_node.mbt:1782:9-1782:43@stillfail") |> ignore
+      h.height(.By(fn() { Some(top()) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
       head_v.v = Some(h)
       made("top", h)
     }, foot=fn(f) {
@@ -1597,7 +1597,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         Some(r) => chat_rail_node(f, src, r, jump, here.view, width, top, o, here.tips, here.stint, scroll=scroll, room=foot, bar=cover)
         Option::None => ()
       }
-      f.box(fn(g) { g.height(.By(fn() { Some(foot()) }), loc="src/sfpages/chat_body_node.mbt:1792:23-1792:58@stillfail") |> ignore }, loc="src/sfpages/chat_body_node.mbt:1792:9-1792:71@stillfail") |> ignore
+      f.box(fn(g) { g.height(.By(fn() { Some(foot()) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore }, loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
       // (the round buttons standing on the composer's top, float_lift over what it shows there (told by it as it is
       // made: composer_floats_drop_lent), as the old page's float_box: after the room under the last row, not on its
       // top, which stood them that room (list_foot, and the bell's ask_clear) higher, over the last message)
@@ -1686,11 +1686,11 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     // there, the composer's ＋ and send gone from it as the panel set off)
     // (cut at rest, bound to the way only once a column has first set off on one, at that cause)
     let chat_k = here.station + "\u{1}" + here.session
-    let bind = fn() { o.clips(.By(fn() { sfbase::column_laid(chat_k, o).by <= 0.0 }), loc="src/sfpages/chat_body_node.mbt:1914:23-1914:85@stillfail") |> ignore }
+    let bind = fn() { o.clips(.By(fn() { sfbase::column_laid(chat_k, o).by <= 0.0 }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore }
     if signals::untracked(fn() { sfbase::column_set_off_count() > 0 }) {
       bind()
     } else {
-      o.clips(.Is(true), loc="src/sfpages/chat_body_node.mbt:1918:7-1918:24@stillfail") |> ignore
+      o.clips(.Is(true), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
       let bound = signals::ref_new(false)
       o.reacts(fn() { sfbase::column_set_off_count() > 0 }, at_start=false, fn(going) {
         if going && !bound.v && o.alive() {
@@ -1699,7 +1699,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       })
     }
-  }, loc="src/sfpages/chat_body_node.mbt:1731:3-1927:5@stillfail")
+  }, loc="src/sfpages/chat_body_node.pion@stillfail")
   |> ignore
   if opened is Some((k, slice, at)) && !collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) {
     chat_stand(jump, place, k, at, signals::untracked(cover), slice=slice)
@@ -1974,11 +1974,11 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       }
       Option::None => last.v
     }
-  }, same=chat_body_row_same, loc="src/sfpages/chat_body_node.mbt:2249:13-2257:30@stillfail")
+  }, same=chat_body_row_same, loc="src/sfpages/chat_body_node.pion@stillfail")
   let row = fn() { now.get() }
   let entry = fn() { row().entry }
   // (which of its blocks this slice of it draws, as it is now: none, all of it; the room over it its first slice's)
-  let piece = signals::computed(fn(_) { chat_body_piece(entry(), slice()) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.mbt:2261:15-2261:103@stillfail")
+  let piece = signals::computed(fn(_) { chat_body_piece(entry(), slice()) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
   let piece_now = fn() { piece.get() }
   let top = fn() { if slice() > 0 { 0.0 } else { chat_body_gap_room(row().gap, (here.width)()) } }
   slot.owns(fn() { piece.dispose() }) |> ignore
@@ -2048,11 +2048,11 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     if with_notes {
       p.lends(sf::md_lits, fn() { intent_note_lits(notes_of, whole_key()) }) |> ignore
       let note_room = fn() { intent_note_room(notes_of, (here.width)()) }
-      p.padding(.By(fn() { (0.0, 0.0, note_room(), 0.0) }), loc="src/sfpages/chat_body_node.mbt:2331:7-2331:59@stillfail") |> ignore
+      p.padding(.By(fn() { (0.0, 0.0, note_room(), 0.0) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
     }
     let frame = fn(body : (view::View) -> Unit) { message_row_frame_node(p, key, side, top, body) |> ignore }
     match kind {
-      KTop => p.box(fn(b) { b.height(.By(fn() { Some(list_top()) }), loc="src/sfpages/chat_body_node.mbt:2335:29-2335:68@stillfail") |> ignore }, loc="src/sfpages/chat_body_node.mbt:2335:15-2335:81@stillfail") |> ignore
+      KTop => p.box(fn(b) { b.height(.By(fn() { Some(list_top()) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore }, loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
       KOlder => frame(fn(b) { pages_coming_node(b, fn() { true }) |> ignore })
       KOlderFailed =>
       frame(fn(b) {
@@ -2093,7 +2093,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
         p.offset_snapped(.By(fn() {
           let c = sfbase::column_laid(chat, p)
           (c.by - 2.0 * c.across, 0.0)
-        }), loc="src/sfpages/chat_body_node.mbt:2373:9-2376:12@stillfail")
+        }), loc="src/sfpages/chat_body_node.pion@stillfail")
         |> ignore
         let since = signals::signal(0.0)
         if signals::untracked(fn() { out() is Some(_) }) {
@@ -2117,7 +2117,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
         p.offset_snapped(.By(fn() {
           let c = sfbase::column_laid(chat, p)
           (c.by / 2.0 - c.across, 0.0)
-        }), loc="src/sfpages/chat_body_node.mbt:2397:9-2400:12@stillfail")
+        }), loc="src/sfpages/chat_body_node.pion@stillfail")
         |> ignore
         notice_said_node(p, src, here, key, side, top, m, keeps.opened, keeps.copied) |> ignore
       }
@@ -2191,7 +2191,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     if with_notes {
       intent_notes_node(p, src, here, m, notes_of, whole_key, slice, top)
     }
-  }, loc="src/sfpages/chat_body_node.mbt:2292:3-2486:5@stillfail")
+  }, loc="src/sfpages/chat_body_node.pion@stillfail")
 }
 
 ///|
@@ -2380,7 +2380,7 @@ fn chat_body_node_arm_stage_due(answered_lingers : collections::OrderedMap[Strin
                     Some(a) if a.last_turn != "" => turns.answered.put(a.key, a.last_turn)
                     _ => ()
                   }
-                  face.away.set(true, loc="src/sfpages/chat_body_node.mbt:1092:21-1092:40@stillfail")
+                  face.away.set(true, loc="src/sfpages/chat_body_node.pion@stillfail")
                 }
                 Option::None => ()
               }
@@ -2396,7 +2396,7 @@ fn chat_body_node_arm_stage_due(answered_lingers : collections::OrderedMap[Strin
             chat_body_node_arm_stage_due(answered_lingers, due_at, due_cancel, due_token, held_by, held_told, linger_rows, out_plans, recompute_bridged_pairs, stage, turns, v_)
           }
         }
-      }, loc="src/sfpages/chat_body_node.mbt:1052:22-1108:11@stillfail")
+      }, loc="src/sfpages/chat_body_node.pion@stillfail")
       due_cancel.v = Some(cancel)
     }
   }
@@ -2426,7 +2426,7 @@ fn chat_body_node_ask_older(asked_from : signals::Ref[Option[Double]], here : Me
         if signals::untracked(wants_older) {
           chat_body_node_ask_older(asked_from, here, older_fails, src, to, v_, wants_older, grow)
         }
-      }, loc="src/sfpages/chat_body_node.mbt:1568:9-1572:11@stillfail")
+      }, loc="src/sfpages/chat_body_node.pion@stillfail")
       |> ignore
       older_fails.v += 1
     } else {
@@ -2455,7 +2455,7 @@ fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : M
         if signals::untracked(wants_newer) {
           chat_body_node_ask_newer(asked_after, here, newer_fails, src, to, v_, wants_newer)
         }
-      }, loc="src/sfpages/chat_body_node.mbt:1604:9-1608:11@stillfail")
+      }, loc="src/sfpages/chat_body_node.pion@stillfail")
       |> ignore
       newer_fails.v += 1
     } else {

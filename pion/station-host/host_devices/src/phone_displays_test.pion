@@ -408,24 +408,29 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
   let done_flag = dir + "/stream_done"
 
   // Video socket server streams 256 KiB of frames (proving continuous drain) then closes peer socket (EOF).
-  let phone_port = hd_free_loopback_port()
-  debug_assert(phone_port > 0, "free drain port")
+  // Bind port 0 and announce the bound port via a ready file instead of TCP-probing, so no spurious probe
+  // socket triggers the 80 ms frame timer or emits an unhandled EPIPE that kills the server mid-test.
+  let port_file = dir + "/phone_port"
   let node_code =
   "const fs=require('node:fs'),net=require('node:net');" +
   "const srv=net.createServer((s)=>{" +
+  "  s.on('error',()=>{});" +
   "  s.write(Buffer.from([0]));" +
-  "  setTimeout(()=>{" +
+  "  const t=setTimeout(()=>{" +
+  "    if(s.destroyed)return;" +
   "    const chunk=Buffer.alloc(32768, 0x41);" +
   "    for(let i=0;i<8;i++) s.write(chunk);" +
   "    s.end(()=>fs.writeFileSync(process.argv[2],'ok'));" +
   "  }, 80);" +
+  "  s.on('close',()=>clearTimeout(t));" +
   "});" +
-  "srv.listen(Number(process.argv[1]),'127.0.0.1');"
+  "srv.on('error',()=>{});" +
+  "srv.listen(0,'127.0.0.1',()=>fs.writeFileSync(process.argv[1],String(srv.address().port)));"
   let phone_srv = match station_sys::proc_spawn(
     921001L,
     station_sys::SpawnOptions::{
       program: "node",
-      args: ["-e", node_code, phone_port.to_string(), done_flag],
+      args: ["-e", node_code, port_file, done_flag],
       env: None,
       cwd: "",
       new_pgid: false,
@@ -438,14 +443,20 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
     Ok(c) => c
     Err(e) => panic("spawn drain phone server: " + e)
   }
-  let mut ready = false
+  let mut phone_port = 0
   let mut wt = 0
   while wt < 100 {
-    if probe_loopback_ready(phone_port) { ready = true; break }
+    match station_sys::read_file_strict(port_file) {
+      Ok(bs) => {
+        let p = base_codec::parse_int64_str(bs.to_string().trim()).unwrap_or(0L).to_int()
+        if p > 0 { phone_port = p; break }
+      }
+      Err(_) => ()
+    }
     hd_sleep_ms(20)
     wt = wt + 1
   }
-  debug_assert(ready, "drain phone server ready")
+  debug_assert(phone_port > 0, "drain phone server ready")
 
   let script =
   "#!/bin/sh\n" +
@@ -620,6 +631,7 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
   store.close()
   let _ = phone_srv.kill(9, false)
   let _ = phone_srv.close()
+  let _ = station_sys::unlink(port_file)
   let _ = station_sys::unlink(done_flag)
   let _ = station_sys::unlink(adb)
   let _ = station_sys::rmdir(dir)
@@ -637,7 +649,7 @@ test "parity(adb-displays): revoke cleanup runs am stack remove over station adb
   debug_assert(video_port > 0, "free video port")
 
   let srv_js = "const net=require('node:net'),fs=require('node:fs');" +
-  "const s=net.createServer(c=>{c.write(Buffer.from([0]));c.on('close',()=>{fs.appendFileSync(process.argv[2],'STREAM_CLOSED\\n');s.close();process.exit(0);});});" +
+  "const s=net.createServer(c=>{c.on('error',()=>{});c.write(Buffer.from([0]));c.on('close',()=>{fs.appendFileSync(process.argv[2],'STREAM_CLOSED\\n');s.close();process.exit(0);});});" +
   "s.listen(Number(process.argv[1]),'127.0.0.1',()=>fs.writeFileSync(process.argv[3],'ok'));"
   let phone_srv = match station_sys::proc_spawn(
     921501L,

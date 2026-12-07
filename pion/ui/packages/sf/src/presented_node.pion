@@ -81,7 +81,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = TipLayer::new(fn() { tips_at.v })
   // (the reader's layout's panel, laid over it: under what is presented, which stands in the window's stack of layers)
-  reader_layout_nodes(root, loc="src/controls/presented_node.mbt:79:3-79:28@ui")
+  reader_layout_nodes(root, loc="src/controls/presented_node.pion@ui")
   // (page-level transient hover layer: created lazily on first hover so screens without hover pay zero node overhead)
   window_hover_root.v = Some((root, loc))
   window_hover_at.v = Option::None
@@ -126,7 +126,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
     if isolated {
       row.transitions_only() |> ignore
     }
-    row.over(.Is(true), loc="src/controls/presented_node.mbt:134:7-134:25@ui").stacked(.Is(serial), loc="src/controls/presented_node.mbt:134:7-134:45@ui") |> ignore
+    row.over(.Is(true), loc="src/controls/presented_node.pion@ui").stacked(.Is(serial), loc="src/controls/presented_node.pion@ui") |> ignore
     // (what opened it, for every kind it is drawn as: the focus given back to that as it goes, where it still takes
     // it, not to what had the focus as it opened: View::opened_by)
     match p.from {
@@ -254,8 +254,8 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
       }
       _ => panic("unreachable")
     }
-  }, loc="src/controls/presented_node.mbt:103:3-409:4@ui")
-  tips_at.v = Some(root.box(made_for=loc, fn(l) { l.over(.Is(true), loc="src/controls/presented_node.mbt:410:53-410:69@ui").over_all(.Is(true)) |> ignore }, loc="src/controls/presented_node.mbt:410:22-410:101@ui"))
+  }, loc="src/controls/presented_node.pion@ui")
+  tips_at.v = Some(root.box(made_for=loc, fn(l) { l.over(.Is(true), loc="src/controls/presented_node.pion@ui").over_all(.Is(true)) |> ignore }, loc="src/controls/presented_node.pion@ui"))
   window_tips_at.v = tips_at.v
 }
 
@@ -298,8 +298,8 @@ fn menu_anchor_now(from : Anchor) -> ((view::View) -> view::View, Bool, Double, 
       (fn(_) { v }, by_key, panel_offset, keep && !by_key)
     }
     Anchor::At(x, y, w, h) =>
-    (fn(layer) { fixed_anchor(layer, (x, y, w, h), loc="src/controls/presented_node.mbt:453:21-453:54@ui") }, false, if w == 0.0 && h == 0.0 { 0.0 } else { panel_offset }, keep)
-    .Unanchored => (fn(layer) { fixed_anchor(layer, middle, loc="src/controls/presented_node.mbt:458:32-458:59@ui") }, false, panel_offset, keep)
+    (fn(layer) { fixed_anchor(layer, (x, y, w, h), loc="src/controls/presented_node.pion@ui") }, false, if w == 0.0 && h == 0.0 { 0.0 } else { panel_offset }, keep)
+    .Unanchored => (fn(layer) { fixed_anchor(layer, middle, loc="src/controls/presented_node.pion@ui") }, false, panel_offset, keep)
   }
 }
 
@@ -413,7 +413,7 @@ fn panel_clear_at_node(v : view::View) -> Double {
 /// room left between them; at a sheet's foot, a share of it as each button's (foot_fills: the old spacer's Fill there).
 
 pub fn foot_spacer_node(parent : view::View, loc~ : String = "") -> Unit {
-  parent.box(made_for=loc, fn(s) { s.grow(.Is(1.0), loc="src/controls/presented_node.mbt:561:36-561:51@ui").basis(.Is(Some(0.0)), loc="src/controls/presented_node.mbt:561:36-561:72@ui") |> ignore }, loc="src/controls/presented_node.mbt:561:3-561:85@ui") |> ignore
+  parent.box(made_for=loc, fn(s) { s.grow(.Is(1.0), loc="src/controls/presented_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/presented_node.pion@ui") |> ignore }, loc="src/controls/presented_node.pion@ui") |> ignore
 }
 
 ///|
