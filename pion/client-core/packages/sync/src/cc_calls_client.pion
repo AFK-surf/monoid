@@ -37,12 +37,14 @@ struct ClientReports {
   mut send_seq : Int
   backs : Map[String, StationBackTrace]
   fresh : FreshWatch
+  /// Each station's first round under way (`station_first_round.pion`).
+  first_rounds : Map[String, OpenFirstRound]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
   started_at : Int64
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, calls: Map::new(), file_spans: Map::new(), station_traces: Map::new(), enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), started_at: clock.now() }
+  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, calls: Map::new(), file_spans: Map::new(), station_traces: Map::new(), enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), first_rounds: Map::new(), started_at: clock.now() }
 }
 
 fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {

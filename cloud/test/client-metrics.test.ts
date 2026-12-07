@@ -78,6 +78,20 @@ test("extraction counts reported events and takes latency only from successful s
   assert.equal(extractClientMetrics(resources([span("bar.switch", { duration_ms: 40 })]), null), null);
 });
 
+test("a station's first round is summed: rounds, those resumed or cut, their answers, unchanged ones and bytes", () => {
+  const delta = extractClientMetrics(resources([
+    span("station.first_round", { resumed: false, "round.requests": 9, "round.bytes": 48_000, "round.unchanged": 0, "round.events_bytes": 1200, "round.overview.bytes": 900 }),
+    span("station.first_round", { resumed: true, "round.requests": 4, "round.bytes": 300, "round.unchanged": 3, "round.events_bytes": 5000 }),
+    span("station.first_round", { resumed: true, cut: true, "round.requests": 1, "round.bytes": 0, "round.unchanged": 1, "round.events_bytes": 0 }),
+    // Not a round's: no bytes said.
+    span("station.first_round", { resumed: true }),
+  ]), null)!;
+  assert.deepEqual(delta.metrics.counts, {
+    round_samples: 3, round_resumed: 2, round_cut: 1, round_requests: 14, round_unchanged: 4,
+    round_bytes: 48_300, round_resumed_bytes: 300, round_events_bytes: 6200,
+  });
+});
+
 test("extraction allowlists dimensions, takes only the Worker's carrier, and drops identifiers and text", () => {
   const fields = { "os.type": "win32", "service.version": "lin@example.com", "stillfail.net.country": "ZZ", "stillfail.net.org": "Fake ISP" };
   const data = resources([
