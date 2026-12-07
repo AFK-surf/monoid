@@ -31,7 +31,7 @@ import {
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
-import { OWNED_WS_SQL, activeConversationMembers, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
+import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
 import { ARCHIVE_POLICY, LEGACY_ARCHIVE_POLICY, hasLegacyArchivePolicy, installArchivePolicyIndex } from "./archive-policy-index.ts";
@@ -4700,16 +4700,12 @@ export class Store {
     });
   }
 
-  /// Copies default_hidden, hidden_chats and shown_chats from a conversation's origin thread onto its new home chat thread.
+  /// Copies default_hidden, hidden_chats and shown_chats from a conversation's immutable external birth thread onto its new home chat thread.
   carryHiddenFromOrigin(targetThread: number, anchor: string): void {
-    const origin = this.#one(
-      "SELECT t.id, t.default_hidden FROM thread_sessions ts JOIN threads t ON t.id = ts.thread LEFT JOIN thread_state s ON s.thread = t.id LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message' WHERE ts.session = ? AND t.surface != ? ORDER BY COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC LIMIT 1",
-      anchor,
-      STILLFAIL_SURFACE,
-    ) as { id: number; default_hidden: number } | undefined;
-    if (!origin) return;
+    const origin = birthExternalThreadOf(this.db, anchor);
+    if (origin === null) return;
     this.#with(() => {
-      if (origin.default_hidden !== 0) {
+      if (origin.defaultHidden !== 0) {
         this.#run("UPDATE threads SET default_hidden = 1 WHERE id = ?", targetThread);
       }
       this.#run("INSERT OR IGNORE INTO hidden_chats (viewer, thread) SELECT viewer, ? FROM hidden_chats WHERE thread = ?", targetThread, origin.id);

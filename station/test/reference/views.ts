@@ -150,7 +150,7 @@ function isMine(api: Api, viewer: Viewer): (person: Json | null) => boolean {
 function origin(t: Pick<ThreadSummary, "thread" | "sessions">): Json {
   const connect = slackConnectOf(t);
   const s = currentStore!;
-  return { thread: t.thread.id, teamName: connect === null ? null : teamName(s, connect), channel: t.thread.channel, channelName: knownChannel(s, connect, t.thread.channel), threadTs: t.thread.threadTs, surface: t.thread.surface };
+  return { teamName: connect === null ? null : teamName(s, connect), channel: t.thread.channel, channelName: knownChannel(s, connect, t.thread.channel), threadTs: t.thread.threadTs, surface: t.thread.surface };
 }
 
 // ---- messages ----
@@ -896,7 +896,8 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     });
     const x = shown.get(anchor) ?? all.get(anchor) ?? shown.get(ms[0]!)!;
     const from = origins.get(anchor) ?? ms.map((k) => origins.get(k)).find((o) => o !== undefined) ?? null;
-    const origin_ = from === null ? null : origin(from);
+    const birthId = from === null ? null : store.birthExternalThread(s, anchor);
+    const origin_ = from === null ? null : (birthId === null ? origin(from) : { thread: birthId, ...origin(from) });
     const own = x.title === null ? "" : trim(x.title);
     const named = own !== "" ? { thread: { surface: STILLFAIL_SURFACE, title: own } } : from !== null && origin_ !== null ? { thread: from.thread, firstText: nameText(from), channelName: origin_.channelName } : { thread: { surface: STILLFAIL_SURFACE } };
     const starter = creator(x.createdBy);
