@@ -601,6 +601,9 @@ let errorsNext = 0;
 /// said; one a program from before codes gives with none (or none valid) still the station's words, said as they were.
 export function errorBack(error: Json): Error {
   const message = typeof error?.message === "string" ? error.message : String(error);
+  if (error?.modelUnsupported === true) {
+    return new ModelUnsupportedError(message, typeof error?.modelUnsupportedProfile === "string" ? error.modelUnsupportedProfile : null);
+  }
   if (error?.said !== true) return new Error(message);
   return validCode(error.code) ? new Said(error.code, undefined, message) : new Said(null, undefined, message);
 }
