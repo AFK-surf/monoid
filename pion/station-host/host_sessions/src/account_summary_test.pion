@@ -475,7 +475,21 @@ test "a full account that takes any model but one it turned off is refused for t
   sched_must(base_codec::json_stringify(prop(own[1], "models")) == "[\"model-x\"]" && base_codec::json_get(own[1], "disabledModels").is_none(), "one that lists its models says those it runs alone: " + base_codec::json_stringify(own[1]))
   // As every enabled profile is listed with nothing known of its sessions (explain with no world given).
   let listed = values(prop(sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true}")], cfg, "station-a", "w1", Some("w1")), "accounts"))
-  sched_must(base_codec::json_stringify(prop(listed[0], "disabledModels")) == "[\"model-also-off\",\"model-off\"]" && base_codec::json_get(listed[1], "disabledModels").is_none(), "the same of config.json's profiles as they are: " + base_codec::json_stringify(base_codec::json_arr(listed)))
+  // (one that lists its models says those it turned off beside them: what it turned off wins over what it lists)
+  sched_must(base_codec::json_stringify(prop(listed[0], "disabledModels")) == "[\"model-also-off\",\"model-off\"]" && base_codec::json_stringify(prop(listed[1], "disabledModels")) == "[\"model-off\"]", "the same of config.json's profiles as they are: " + base_codec::json_stringify(base_codec::json_arr(listed)))
+  // So a placement over config.json's profiles (`/scheduling/explain` with no world given) refuses a chat of a
+  // context variant listed whose base the account turned off, as the pick does, and takes it where none is off.
+  let main = connect_row("station-a", wire_described("{\"labels\":{\"role\":\"main\"}}", "normal", 0), "station-a", 0)
+  let placed = fn(off : String, model : String) -> String {
+    let one = sched_j("{\"profiles\":[{\"id\":\"acct-v\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"model-x[1m]\"]" + off + "}]}")
+    let input = sched_j(base_codec::json_stringify(sched_world_input([main], one, "station-a", "w1", Some("w1"))))
+    let request = sched_j("{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"key\":\"new:v1\",\"model\":\"" + model + "\"}")
+    let decision = prop(sched_of(sched_place_answer(sched_kept(WIRE_MAIN_POLICY), sched_projected(input, runtime="claude"), request, SCHED_PLACE_T_NOW)), "decision")
+    field(decision, "action") + " " + field(prop(decision, "selected"), "targetId")
+  }
+  sched_must(placed("", "model-x[1m]") == "admit_now station-a", "listed, none off: taken, " + placed("", "model-x[1m]"))
+  sched_must(placed(",\"disabledModels\":[\"model-x\"]", "model-x[1m]") == "reject ", "its base turned off: refused, " + placed(",\"disabledModels\":[\"model-x\"]", "model-x[1m]"))
+  sched_must(placed(",\"disabledModels\":[\"model-x[1m]\"]", "model-x[1m]") == "reject ", "itself turned off: refused")
   // The pick on this station leaves both to its own reading of an account's models: neither word reaches it.
   let prof = match parse_profile_config(cfg, owner.data, "acct-a", "claude") { Ok(p) => p; Err(e) => panic(e) }
   let routed = sched_route_account(values(prop(cfg, "profiles"))[0], prof, "station-a", "claude", None, wire_signals(db, Map::new()), false)

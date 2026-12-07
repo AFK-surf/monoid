@@ -871,6 +871,7 @@ export class AccountDb {
   heldChat(station: string, id: string): J { return this.#chats.heldChat(station, id); }
   chat(station: string, id: string): J { return this.#chats.chat(station, id); }
   chatOfThread(station: string, thread: number): J { return this.#chats.chatOfThread(station, thread); }
+  chatsOfOriginThread(station: string, thread: number): J[] { return this.#chats.chatsOfOriginThread(station, thread); }
   chatsOf(station: string, of: { thread: number } | { session: string }): J[] { return this.#chats.chatsOf(station, of); }
   chatOfSession(station: string, session: string): J { return this.#chats.chatOfSession(station, session); }
   chatOfAgent(station: string, session: string): J { return this.#chats.chatOfAgent(station, session); }

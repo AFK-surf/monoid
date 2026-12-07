@@ -132,7 +132,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "rig.setOpen" => return self.call_rig(id, call_name, params)
     "rig.setMode" => return self.call_rig(id, call_name, params)
     "rig.vouch" => return self.call_rig(id, call_name, params)
-    "plugin.setEnabled" | "plugin.uninstall" | "plugin.resignHead" | "plugin.clearQuarantine" | "plugin.inspectAsk" | "plugin.approveInstall" | "plugin.rejectInstall" => return self.call_plugin(id, call_name, params)
+    "plugin.setEnabled" | "plugin.uninstall" | "plugin.resignHead" | "plugin.clearQuarantine" | "plugin.inspectAsk" | "plugin.approveInstall" | "plugin.rejectInstall" | "plugin.module" => return self.call_plugin(id, call_name, params)
     "password.state" => return self.call_passwords(id, call_name, params)
     "password.setEnabled" => return self.call_passwords(id, call_name, params)
     "password.connect" => return self.call_passwords(id, call_name, params)
@@ -336,6 +336,17 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
     match self.archive_local_chat(id, with_lang) {
       Some(answer) => return Some(Some(answer))
       None => ()
+    }
+    // (taken out again before its archive was asked of its station, held for it: taken back here alone, nothing sent:
+    // local_outbox_held.pion)
+    if !j_bool(with_lang, "archived") {
+      match self.call_station_param(with_lang) {
+        Ok(st) =>
+        if self.local_outbox.unhold_archive(st, proto_str(with_lang, "session").unwrap_or(""), proto_int(with_lang, "thread")) {
+          return Some(Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None)))
+        }
+        Err(_) => ()
+      }
     }
   }
   let op_probe = ops_request(call_name, with_lang)

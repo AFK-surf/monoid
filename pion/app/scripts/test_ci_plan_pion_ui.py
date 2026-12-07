@@ -201,6 +201,7 @@ class PlanPionUiTest(unittest.TestCase):
             "client/core-ts/src/titles.ts",
             "client/core-ts/src/whitespace.ts",
             "client/core-ts/src/work.ts",
+            "client/core-ts/src/views/plugin-module.ts",
         ):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             res = plan_paths([p])

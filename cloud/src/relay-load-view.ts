@@ -104,10 +104,15 @@ export type RelayMinute = {
  */
 export type RelayMinuteBuckets = Partial<Record<`closed_${keyof ClosedCounts}` | `recv_${keyof SizeCounts}`, number>>;
 
-/** What each of two samples' counters of a kind grew by, named `<prefix><counter>`; none unless both have them. */
-function grewAll(prefix: string, a: Record<string, number> | undefined, b: Record<string, number> | undefined): Record<string, number> {
+/**
+ * What each of two samples' counters of a kind grew by, named `<prefix><counter>`; none unless both have them. The kind's
+ * counters start over together: where the relay started again between them (`restarted`, or any of them fell), each is
+ * what it says now, never what it grew by on its own (a sparse one that rose past its old count anyway would count short).
+ */
+function grewAll(prefix: string, a: Record<string, number> | undefined, b: Record<string, number> | undefined, restarted: boolean): Record<string, number> {
   if (!a || !b) return {};
-  return Object.fromEntries(Object.keys(b).map((k) => [`${prefix}${k}`, grew(a[k], b[k])]));
+  const over = restarted || Object.keys(b).some((k) => a[k] !== undefined && b[k]! < a[k]!);
+  return Object.fromEntries(Object.keys(b).map((k) => [`${prefix}${k}`, over ? b[k]! : grew(a[k], b[k])]));
 }
 
 export function relayMinute(before: Sample | null, after: Sample): RelayMinute | null {
@@ -134,8 +139,9 @@ export function relayMinute(before: Sample | null, after: Sample): RelayMinute |
           token_denied: grew(a.load.tokens.denied, b.load.tokens.denied),
         }
       : {}),
-    ...grewAll("closed_", a.load.closed, b.load.closed),
-    ...grewAll("recv_", a.load.sizes, b.load.sizes),
+    // (a relay started again: its connections closed fell, whatever its buckets say)
+    ...grewAll("closed_", a.load.closed, b.load.closed, b.load.disconnects < a.load.disconnects),
+    ...grewAll("recv_", a.load.sizes, b.load.sizes, b.load.disconnects < a.load.disconnects),
   };
 }
 

@@ -63,6 +63,8 @@ export type RowColumns = {
   archivedAt: number | null;
   /// Project classification: null unclassified, "" cross-project, non-empty project name.
   project: string | null;
+  /// External connect's origin thread id (`origin.thread`), when present.
+  originThread: number | null;
 };
 
 /// A read's key: its station, then what else it is found by.
@@ -132,6 +134,7 @@ export function rowColumns(record: J): RowColumns {
     archivedMark: mark,
     archivedAt: !mark ? null : at === undefined || at === null ? num(record?.lastActiveAt) : num(at),
     project: str(record?.project),
+    originThread: isObject(record?.origin) ? u64(record.origin.thread) : null,
   };
 }
 
@@ -182,6 +185,14 @@ export const CHAT_READS = {
     params: (p: { station: string; thread: number }) => [p.station, p.thread],
     keys: (p: { station: string; thread: number }): ReadKey[] => [[p.station, p.thread]],
     of: (c: ChatKeys): ReadKey[] => (listed(c) && c.thread !== null ? [[c.station, c.thread]] : []),
+  } satisfies ChatRead<{ station: string; thread: number }>,
+  /// Listed external-connect chats without a home thread (`thread IS NULL`), by their `origin.thread`.
+  originThread: {
+    name: "$chat-origin-thread", bound: "one", records: true,
+    sql: "SELECT station, archived, id FROM chat WHERE station = ? AND archived = 0 AND thread IS NULL AND origin_thread = ? ORDER BY ord, id",
+    params: (p: { station: string; thread: number }) => [p.station, p.thread],
+    keys: (p: { station: string; thread: number }): ReadKey[] => [[p.station, p.thread]],
+    of: (c: ChatKeys): ReadKey[] => (listed(c) && c.thread === null && c.originThread !== null ? [[c.station, c.originThread]] : []),
   } satisfies ChatRead<{ station: string; thread: number }>,
   /// A listed chat by the key it was asked for here by (views/local.ts).
   client: {

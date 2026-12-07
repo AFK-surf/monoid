@@ -779,6 +779,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.local_outbox.on_archive_changed = fn(_st : String) -> Unit { () }
   self.local_outbox.on_pending_made = fn(_st : String, _ckey : String) -> Unit { () }
   self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit { () }
+  self.local_outbox.on_held_refused = fn(_st : String, _session : String, _why : String) -> Unit { () }
   self.local_outbox.on_restore_done = fn(_st : String, _op_id : Int) -> Unit { () }
   self.composers.resolve_alias = fn(_st : String, _sess : String) -> Option[(String, String)] { None }
   self.composers.kept_station_of = fn(_ws : String) -> String { "" }

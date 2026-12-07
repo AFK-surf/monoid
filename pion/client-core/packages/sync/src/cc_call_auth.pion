@@ -219,12 +219,12 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     let read_only = name == "lock.state" || name == "lock.prompts"
     return call_target(!read_only, ca_str(params, "workspace"))
   }
-  // (a workspace's plugins: every `plugin.*` call but an ask read writes, held to the workspace it names:
+  // (a workspace's plugins: every `plugin.*` call but an ask read and a module read writes, held to the workspace it names:
   // `views/plugins.ts`)
   if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" || name == "plugin.approveInstall" || name == "plugin.rejectInstall" {
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
   }
-  if name == "plugin.inspectAsk" {
+  if name == "plugin.inspectAsk" || name == "plugin.module" {
     return call_target(false, Some(ca_str(params, "workspace").unwrap_or("")))
   }
   if name == "auth.signOut" || name == "auth.deleteAccount" {

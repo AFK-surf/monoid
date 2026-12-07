@@ -3,7 +3,10 @@
 // `install.pion`), it reaches B by `plugin.*`, and B's `POST /scheduling/explain` runs it (its score in the trace,
 // the VN station chosen). Refused: a member who is no owner or admin (403), an epoch read before (409), the same copy
 // again (409). A module changed by a byte on B's disk is left out and the explain answers as without it (fail-open);
-// its traps quarantine it on B alone, and `POST /plugins/clear-quarantine` lifts that with no epoch spent. Safe mode's
+// its traps quarantine it on B alone, and `POST /plugins/clear-quarantine` lifts that with no epoch spent. Under a
+// policy in force, B's `POST /scheduling/place` (the placement members' cores ask for a new chat) runs it too: the
+// station placed first, once it says it is draining, is left out by the plugin's filter and the chat placed on the
+// other; with the module broken on B the placement is the one without the plugin again (the label alone moves nothing). Safe mode's
 // signatures (403 with nothing kept, an owner's head signed again at the same epoch) are host_plugins' install_test.
 // Then an agent's asks (host_plugins `asks.pion`): a chat's `plugin_install` posts its card and stages the package, any
 // member reads the ask, its manifest and its module a piece at a time, an owner installs it by the ask alone (no
@@ -89,8 +92,11 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     await given("the hub welcomed both", () => hub.hubs.size === 2, detail);
     hub.push(a.id, b.id);
     for (const s of [a, b]) await given("its peers' addresses", () => readJson(join(s.data, "mesh", "cloud.json"))?.peers?.every((x: any) => x.ips.length === 1), detail);
+    const held: unknown[] = [];
     const member = async (station: string, port: number, role: string, sub: string) => {
       const ep = await device();
+      // (held for the test's length: an endpoint let go of is collected, and its connections dropped with it)
+      held.push(ep);
       const c = await openAdminConn(ep, station, `127.0.0.1:${port}`, signMemberJwt(WS, ep.id(), role, { sub, email: `${sub}@example.com` }));
       assert.ok(c.helloReply.ok, JSON.stringify(c.helloReply));
       return async (method: string, path: string, body?: unknown) => {
@@ -133,11 +139,30 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.ok(ex.text.includes(`"plugin:${ID}/vn-connect-affinity":80`), ex.text);
     console.log(`explain on B with the plugin: ${ms.toFixed(1)} ms over the member door`);
 
+    // ⑤ a real placement: B's policy in force, the plugin's filter moves where a new chat goes
+    const enforce = await ownerB("PUT", "/scheduling/policy", { policy: { version: 1, mode: "enforce", pools: [], rules: [] } });
+    assert.equal(enforce.status, 200, enforce.text);
+    const placedOn = async () => {
+      const r = await ownerB("POST", "/scheduling/place", { request: { kind: "chat", runtime: "claude" } });
+      assert.equal(r.status, 200, r.text);
+      return (r.json.decision?.selected?.targetId ?? null) as string | null;
+    };
+    const first = await given("a placement on B", placedOn, detail);
+    assert.ok(first === a.id || first === b.id, first);
+    const other = first === a.id ? b.id : a.id;
+    const drain = await (first === a.id ? ownerA : ownerB)("PUT", "/scheduling/station", { scheduling: { labels: { drain: "true" } } });
+    assert.equal(drain.status, 200, drain.text);
+    await given("placed by the plugin away from the draining station", async () => (await placedOn()) === other, detail);
+    const p0 = performance.now();
+    assert.equal(await placedOn(), other);
+    console.log(`place on B with the plugin: ${(performance.now() - p0).toFixed(1)} ms over the member door (the stations listed live)`);
+
     // ① a byte changed on B's disk: B answers as without the plugin, and its traps quarantine it there alone
     const good = readFileSync(blobOnB);
     const bad = Buffer.from(good);
     bad[bad.length - 1] ^= 1;
     writeFileSync(blobOnB, bad);
+    assert.equal(await placedOn(), first, "the placement without the plugin: the draining label alone moves nothing");
     for (let i = 0; i < 3; i++) {
       const open = await ownerB("POST", "/scheduling/explain", explainBody());
       assert.equal(open.status, 200, open.text);
@@ -160,6 +185,9 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.equal(after.json.plugins[0].state, "ready", after.text);
     assert.equal(after.json.registry, registryText(1));
     assert.ok((await ownerB("POST", "/scheduling/explain", explainBody())).text.includes(`"plugin:${ID}/vn-connect-affinity":80`));
+    assert.equal(await placedOn(), other, "the plugin places again once its module is put right");
+    const policyOff = await ownerB("PUT", "/scheduling/policy", { policy: { version: 1, mode: "off", pools: [], rules: [] }, expectedEpoch: 1 });
+    assert.equal(policyOff.status, 200, policyOff.text);
 
     // ---- an agent asks, a person answers ----
     const agentOf = async (station: typeof a, owner: typeof ownerA) => {

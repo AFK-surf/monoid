@@ -982,6 +982,103 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     ])))
   }
 
+  // ── An archive asked while its station is not reached (`chat.archive`): held for it (`changing`'s `held`), kept across
+  // a restart, asked of it once as its link comes up; refused, its row back and why told; taken back before it went,
+  // gone with nothing sent (`local_outbox_held.pion`; `views/local.ts` `held`, `views/calls.ts` `stationBack`) ──
+  if op == "l5real.archiveHeld" {
+    let rt = effect::Runtime::new()
+    let sh = make_real_sqlite_shell(rt, world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    }
+    let st_a = j_s(args, "stationA")
+    let st_b = j_s(args, "stationB")
+    let status = j_i(args, "status")
+    let requests : Array[base_codec::Json] = []
+    let rows_of = fn() -> Array[base_codec::Json] {
+      let out : Array[base_codec::Json] = []
+      match store::list_changing_for_station(db, st_b) {
+        sql::SqlResult::Ok(rs) => {
+          for r in rs {
+            match base_codec::json_parse(r.json) {
+              base_codec::JsonParseResult::Ok(j) => out.push(j)
+              base_codec::JsonParseResult::Err(_) => ()
+            }
+          }
+        }
+        sql::SqlResult::Err(_) => ()
+      }
+      out
+    }
+    // (`tsHeld`: the archive was held by the TypeScript core, its record already in the database)
+    if !j_b(args, "tsHeld") {
+      let first = sync::ClientCore::new("ws-1", st_a, rt, db, make_noop_transport(), fn() -> Unit {})
+      first.set_online(true)
+      let call = "{\"id\":1,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st_b + "\",\"session\":\"s-1\",\"thread\":7,\"archived\":true}}"
+      let _ = first.handle_wire(call)
+      rt.advance(50)
+    }
+    let held_after_call = rows_of()
+    // (`stop`: left held, for the TypeScript core to read)
+    if j_b(args, "stop") {
+      return Some(ok_resp(base_codec::json_obj([("heldAfterCall", base_codec::json_arr(held_after_call))])))
+    }
+    // (started again on the same database: what was held is held still)
+    let again = sync::ClientCore::new("ws-1", st_a, rt, db, make_noop_transport(), fn() -> Unit {})
+    again.set_online(true)
+    let held_now = again.local_outbox.held_archives(st_b)
+    let held_after_restart = held_now.length()
+    let held_overlays : Array[base_codec::Json] = []
+    for ov in held_now {
+      held_overlays.push(base_codec::json_obj([
+        ("kind", base_codec::json_str(ov.op_kind)),
+        ("method", base_codec::json_str(ov.http_method)),
+        ("path", base_codec::json_str(ov.http_path)),
+        ("session", match ov.resolved_session { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
+        ("thread", match ov.resolved_thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() }),
+      ]))
+    }
+    let mut undo_answer = base_codec::json_null()
+    if j_b(args, "undo") {
+      let undo = "{\"id\":2,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st_b + "\",\"session\":\"s-1\",\"thread\":7,\"archived\":false}}"
+      undo_answer = match again.handle_wire(undo) {
+        Some((said, _)) => base_codec::json_str(said)
+        None => base_codec::json_null()
+      }
+      rt.advance(50)
+    }
+    // (its link comes up)
+    again.register_station_transport(st_b, sync::StationTransport::{
+      request_k: fn(method_name : String, path : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+        requests.push(base_codec::json_obj([("method", base_codec::json_str(method_name)), ("path", base_codec::json_str(path))]))
+        let body = if status >= 200 && status < 300 { "{}" } else { "{\"error\":\"not yours to archive\"}" }
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status, headers: [], body: body.to_bytes() }))
+      },
+      stream_k: fn(_p : String, _h : Array[(String, String)], _on : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        k(effect::Exit::Succeeded(()))
+      },
+    })
+    again.local_outbox.flush_station_offline(rt, st_b)
+    rt.advance(50)
+    let failed : Array[base_codec::Json] = []
+    for e in again.doing.entries_snapshot() {
+      match e.failed {
+        Some(why) => if e.call == "chat.archive" { failed.push(base_codec::json_str(why)) }
+        None => ()
+      }
+    }
+    return Some(ok_resp(base_codec::json_obj([
+      ("heldAfterCall", base_codec::json_arr(held_after_call)),
+      ("heldAfterRestart", base_codec::json_int(held_after_restart)),
+      ("heldOverlays", base_codec::json_arr(held_overlays)),
+      ("undoAnswer", undo_answer),
+      ("requests", base_codec::json_arr(requests)),
+      ("rowsAfter", base_codec::json_arr(rows_of())),
+      ("failed", base_codec::json_arr(failed)),
+    ])))
+  }
+
   // ── P1-3 Strict FIFO Head-of-Line Blocking on 503 & Exit::Failed ──
   if op == "l5real.outboxFifoHeadOfLineBlock" {
     let rt = effect::Runtime::new()

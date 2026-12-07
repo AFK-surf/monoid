@@ -140,29 +140,36 @@ pub fn StationEvents::burst_max_queue_len(self : StationEvents) -> Int {
   self.woke.burst_max_queue_len
 }
 
+/// Whether an SSE event carries valid JSON belonging to this station's workspace.
+/// Single source of truth shared by `prepare_sse_chunk` and `apply_sse_batch`:
+/// a `session` summary names its working directory in `workspace`, never a workspace ID.
+fn StationEvents::sse_event_valid_for_ws(self : StationEvents, ev : wire::Event) -> Bool {
+  if ev.name == "workload" { return true }
+  if ev.data.length() == 0 { return false }
+  match base_codec::json_parse(ev.data) {
+    base_codec::JsonParseResult::Err(_) => false
+    base_codec::JsonParseResult::Ok(j) => {
+      if ev.name == "session" { return true }
+      match j_opt_str(j, "workspace") {
+        Some(ws) => ws.length() == 0 || ws == self.workspace
+        None => true
+      }
+    }
+  }
+}
+
 /// Validate JSON & workspace before coalescing each non-`lock` run of an incoming SSE chunk (`link.ts:1132-1155`).
 /// Preserves exact per-index cursor `id` ordering so cross-slice yields never advance `last_event_id` past
 /// events still queued in later slices, and invalid/cross-workspace events never clobber valid events.
 fn StationEvents::prepare_sse_chunk(self : StationEvents, raw_evs : Array[wire::Event]) -> Array[wire::Event] {
   let evs : Array[wire::Event] = []
   let seg : Array[wire::Event] = []
-  let is_valid_for_ws = fn(ev : wire::Event) -> Bool {
-    if ev.name == "workload" { return true }
-    if ev.data.length() == 0 { return false }
-    match base_codec::json_parse(ev.data) {
-      base_codec::JsonParseResult::Err(_) => false
-      base_codec::JsonParseResult::Ok(j) => match j_opt_str(j, "workspace") {
-        Some(ws) => ws.length() == 0 || ws == self.workspace
-        None => true
-      }
-    }
-  }
   let flush_seg = fn() -> Unit {
     if seg.length() == 0 { return }
     let valid_seg : Array[wire::Event] = []
     let valid_idx : Array[Int] = []
     for ci in 0..<seg.length() {
-      if is_valid_for_ws(seg[ci]) {
+      if self.sse_event_valid_for_ws(seg[ci]) {
         valid_seg.push(seg[ci])
         valid_idx.push(ci)
       }

@@ -777,7 +777,9 @@ pub fn project_chat(
   }
   let waiting_seqs : Map[Int, Bool] = Map::new()
   let mut waiting_count = 0
-  for a in agy_agents {
+  // Match `views.ts:5786`: read `pending` from the live session summaries (`chat_agents_raw`),
+  // updated immediately by `session-pending`/`session`, rather than waiting for delayed `chat-shared`.
+  for a in chat_agents_raw {
     let waiting = j_opt_int(a, "pending").unwrap_or(0)
     if waiting > waiting_count { waiting_count = waiting }
   }

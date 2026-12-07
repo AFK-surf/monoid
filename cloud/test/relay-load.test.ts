@@ -334,6 +334,16 @@ test("a relay that buckets its connections and datagrams says them each minute; 
   // A restart counts from zero: what the counter says after it is what grew.
   const restarted = relayMinute({ at: 1_800_000_000, load: after }, { at: 1_800_000_060, load: before })!;
   assert.equal(restarted.closed_lt1s_fwd, 1);
+  // A kind's counters start over together: one of them that rose past its old count anyway is what it says, not what
+  // it rose by; and where the relay's connections closed fell (it started again), all of them are.
+  const sparse = { ...after, closed: { ...after.closed!, ge60s_fwd: 2 } };
+  const again = { ...before, closed: { ...before.closed!, ge60s_fwd: 5 } };
+  const sparseAgain = relayMinute({ at: 1_800_000_000, load: sparse }, { at: 1_800_000_060, load: again })!;
+  assert.equal(sparseAgain.closed_ge60s_fwd, 5);
+  assert.equal(sparseAgain.closed_lt1s_idle, 5);
+  const fell = relayMinute({ at: 1_800_000_000, load: { ...before, disconnects: before.disconnects + 100 } }, { at: 1_800_000_060, load: after })!;
+  assert.equal(fell.closed_lt1s_idle, 15);
+  assert.equal(fell.recv_bytes_gt1200, 12000);
   // Rates and the view never read them.
   const view = relayLoadView("https://r.example", [{ at: 1_800_000_000, load: before }, { at: 1_800_000_060, load: after }], 1_800_000_060);
   assert.deepEqual(view.now, { sent: 0, recv: 0, dropped: null, rx: null, tx: null });

@@ -73,7 +73,29 @@ export type Change = {
   /// Done: how often its station's rows had changed when it answered (`undefined`: not answered); shown so until they
   /// change again.
   done?: { rev: number };
+  /// An archive its station was not reached for: kept as it is (a restart keeps it too, forgetUnanswered) and asked of
+  /// the station as it is reached again (calls.ts `stationBack`), until it answers.
+  held?: true;
 };
+
+/// A `changing` record as it was kept, by either core: pion/client-core's (`local_outbox_changing.pion`) names its id
+/// `opId` (its row's key is the same), and keeps no `row`, and no `thread` or `session` where it had none. Read as a
+/// Change, so it is let go of, sent and removed by the key it is kept under; null where no id can be read of it.
+function keptChange(station: string, key: string, kept: Record<string, unknown>): Change | null {
+  const id = typeof kept.id === "number" ? kept.id : typeof kept.opId === "number" ? kept.opId : Number(key);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const c = kept as unknown as Change;
+  if (c.id === id && typeof c.station === "string" && isObject(c.row) && c.thread !== undefined && typeof c.session === "string" && c.archived !== undefined) return c;
+  return {
+    ...(kept as object),
+    id,
+    station: typeof kept.station === "string" ? kept.station : station,
+    thread: typeof kept.thread === "number" ? kept.thread : null,
+    session: typeof kept.session === "string" ? kept.session : typeof kept.chat === "string" ? kept.chat : "",
+    row: isObject(kept.row) ? (kept.row as Record<string, unknown>) : {},
+    archived: typeof kept.archived === "boolean" ? kept.archived : null,
+  } as Change;
+}
 
 /// What changed here: what read it is made again.
 type LocalChange =
@@ -173,8 +195,9 @@ export class Local {
       if (f.making) firsts.push([station, key]);
     }
     const changing: [string, number][] = [];
-    for (const [, , change] of db.locals(CHANGING)) if (isObject(change)) {
-      const c = change as unknown as Change;
+    for (const [station, key, change] of db.locals(CHANGING)) if (isObject(change)) {
+      const c = keptChange(station, key, change);
+      if (c === null) continue;
       changing.push([c.station, c.id]);
       if (!this.#changing.some((x) => x.station === c.station && x.id === c.id)) this.#changing.push(c);
     }
@@ -868,6 +891,7 @@ export class Local {
     if (i < 0) return;
     const change = this.#changing[i];
     if (ok) {
+      delete change.held;
       change.done = { rev };
       this.#data.putLocal(CHANGING, change.station, String(id), change);
       return;
@@ -966,7 +990,14 @@ export class Local {
   static #matchesRow(c: Change, station: string, row: J): boolean {
     if (c.station !== station) return false;
     const thread = typeof get(row, "thread") === "number" ? (row.thread as number) : null;
-    if (c.thread !== null) return thread === c.thread;
+    if (c.thread !== null) {
+      if (thread === c.thread) return true;
+      if (thread === null) {
+        const origin = get(row, "origin");
+        return typeof get(origin, "thread") === "number" && (get(origin, "thread") as number) === c.thread;
+      }
+      return false;
+    }
     return get(row, "session") === c.session || get(row, "id") === c.session;
   }
 
@@ -1035,11 +1066,55 @@ export class Local {
     return { threads, sessions };
   }
 
-  /// Changes not answered when the core last stopped: their answers will not come; refused, as they were.
+  /// An archive whose station was not reached: held for it (Change `held`), the row out of the lists meanwhile.
+  hold(id: number): void {
+    const c = this.#changing.find((x) => x.id === id);
+    if (c === undefined || c.held) return;
+    c.held = true;
+    this.#data.putLocal(CHANGING, c.station, String(id), c);
+  }
+
+  /// The archives held for a station (`hold`), oldest first.
+  held(station: string): Change[] {
+    return this.#changing.filter((c) => c.station === station && c.held === true && c.done === undefined);
+  }
+
+  /// The stations with archives held for them among what `db` kept (`opened`, until `clearOpenedFor`).
+  heldStationsFor(db: AccountDb): string[] {
+    const stations = new Set<string>();
+    for (const [station] of this.#openedRows.get(db)?.changing ?? []) if (this.held(station).length > 0) stations.add(station);
+    return [...stations];
+  }
+
+  /// An undo of an archive held for its station and not being asked of it now (`asking`): it goes here alone, as if it
+  /// was never done, its station never told. Whether there was one.
+  unhold(station: string, thread: number | null, session: string, asking: (id: number) => boolean): boolean {
+    for (let i = this.#changing.length - 1; i >= 0; i--) {
+      const c = this.#changing[i];
+      if (c.station !== station || !c.held || c.done !== undefined || c.archived !== true || asking(c.id)) continue;
+      if (!((thread !== null && c.thread === thread) || (session !== "" && c.session === session))) continue;
+      this.#changing.splice(i, 1);
+      this.#data.putLocal(CHANGING, station, String(c.id), undefined);
+      this.#changed({ kind: "changing", station });
+      return true;
+    }
+    return false;
+  }
+
+  /// A station no longer of its workspace (data.ts `retain`, which drops its rows of every table): what was done here
+  /// to its chats goes, held archives too.
+  forgetStation(station: string): void {
+    const before = this.#changing.length;
+    for (let i = this.#changing.length - 1; i >= 0; i--) if (this.#changing[i].station === station) this.#changing.splice(i, 1);
+    if (this.#changing.length !== before) this.#changed({ kind: "changing", station });
+  }
+
+  /// Changes not answered when the core last stopped: their answers will not come; refused, as they were. An archive
+  /// held for its station stays held (`hold`).
   forgetUnanswered(): void {
     for (let i = this.#changing.length - 1; i >= 0; i--) {
       const c = this.#changing[i];
-      if (c.done !== undefined) continue;
+      if (c.done !== undefined || c.held) continue;
       this.#changing.splice(i, 1);
       this.#data.putLocal(CHANGING, c.station, String(c.id), undefined);
     }
@@ -1057,7 +1132,7 @@ export class Local {
     if (keys.size === 0) return;
     for (let i = this.#changing.length - 1; i >= 0; i--) {
       const c = this.#changing[i];
-      if (c.done !== undefined || !keys.has(`${c.station}${SEP}${c.id}`)) continue;
+      if (c.done !== undefined || c.held || !keys.has(`${c.station}${SEP}${c.id}`)) continue;
       this.#changing.splice(i, 1);
       db.putLocal(CHANGING, c.station, String(c.id), undefined);
     }

@@ -136,7 +136,7 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
   let app = dev.core.device_kind == "app"
   dev.slots.station_mesh_gen += 1
   let gen = dev.slots.station_mesh_gen
-  let sm = sync::StationMesh::new(dev.sh, runtime_mesh_store(dev), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder(), trace=dev.core.client_mesh_trace())
+  let sm = sync::StationMesh::new(dev.sh, runtime_mesh_store(dev), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder(), trace=dev.core.client_mesh_trace(), backup_timing=sync::channel_backup_timing())
   sm.set_on_made(fn(m : mesh::Mesh) -> Unit {
     let d = slot_dev(dev)
     // (its id is this device's base key: known now even before a station is linked)

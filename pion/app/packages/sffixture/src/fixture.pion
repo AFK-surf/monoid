@@ -1440,6 +1440,8 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
       }
       Some(diag.unwrap_or(codec::Json::Null))
     }
+    // (the workspace as a member sees it, where its plugins are shown so: plugins_fixture.pion)
+    "workspace" => fixture_plugins_workspace(f.mode, value)
     _ => value
   }
   // (chat-plugin-unchecked: its station's plugins could not be read)
@@ -1567,6 +1569,9 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "workspace" | "plugins" if plugin_mode(f.mode) && fixture_plugin_topic(f.mode, name) is Some(_) => fixture_plugin_topic(f.mode, name)
     "rigs" if f.mode.starts_with("chat-rig") =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("app", (if (f.mode != "chat-rig-web") { codec::Json::True } else { codec::Json::False })), ("personal", if f.mode == "chat-rig-outside" { codec::Json::String("outside") } else { codec::Json::String("member") }), ("rigs", codec::Json::Array([]))])))
+    // the workspace's own plugins on its station (plugins_fixture.pion)
+    "plugins" => fixture_plugins_topic(f.mode, params)
+    "plugin" => fixture_plugin_topic(f.mode, params)
     "passwords" => {
       // (chat-signin-bitwarden…: a site's sign-in card with the plugin on and connected here)
       let signin_bitwarden = f.mode.starts_with("chat-signin-bitwarden")
@@ -2230,6 +2235,9 @@ fn fixture_experimental_items_json(test_channel : Bool, on : collections::Ordere
 fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
     ({ let pairs : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(pairs) })
+  } else if fix_plugins_on(mode) {
+    // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
+    ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
   } else {
     collections::ordered_map_new()
   }

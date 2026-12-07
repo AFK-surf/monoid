@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { Fibers, liveClock } from "../src/ops/fibers.ts";
 import { log } from "../src/ops/log.ts";
 import type { Connection, Traffic } from "../src/mesh/native.ts";
-import { KeepaliveMinute, MINUTE_MS, STORM_CODE, STORM_SECONDS, Storms } from "../src/mesh/storms.ts";
+import { KeepaliveMinute, MINUTE_MS, PING_ONLY_DATA, STORM_CODE, STORM_SECONDS, Storms } from "../src/mesh/storms.ts";
 
 /// A part's clock that stands where it is set and never wakes a wait: each second is a `look()` of the test's.
 function standing() {
@@ -111,19 +111,23 @@ test("a busy connection carrying data, a short burst, and an addon without packe
   }
 });
 
-test("each minute the looks are summed into one line: packets of each kind, connections, and those that carried no data", async () => {
+test("each minute the looks are summed into one line: packets of each kind, connections, those closed, idle and kept up by pings alone", async () => {
   const { fibers, move } = standing();
   const storms = new Storms(fibers);
   const kept = connection();
   const busy = connection();
   const gone = connection();
-  for (const c of [kept, busy, gone]) storms.watch(c.conn);
+  const pinged = connection();
+  for (const c of [kept, busy, gone, pinged]) storms.watch(c.conn);
   const { lines, restore } = logged();
   try {
     for (let s = 1; s <= MINUTE_MS / 1000; s++) {
       // Kept up by pings and ACKs alone.
       kept.second(2, 1);
       busy.second(50, 20, 30);
+      // The app's control stream's ping, each 5 s: stream data, nothing else.
+      pinged.second(2, 1, s % 5 === 0 ? 1 : 0);
+      // Closed in the minute, having carried nothing: counted as closed, never as idle.
       if (s === 10) gone.state.closed = [0, "done"];
       move(1000);
       storms.look();
@@ -132,9 +136,9 @@ test("each minute the looks are summed into one line: packets of each kind, conn
     const said = lines.filter((l) => l.msg === "mesh keepalive minute");
     assert.equal(said.length, 1);
     assert.deepEqual(said[0]!.fields, {
-      secs: 60, conns: 3, idle: 2,
-      rxPackets: 60 * 52, txPackets: 60 * 21, rxPings: 60 * 52, txPings: 0, rxAckRequests: 60 * 52, txAckRequests: 0,
-      rxAcks: 0, txAcks: 60 * 21, rxData: 60 * 30, txData: 0,
+      secs: 60, conns: 4, idle: 1, pingOnly: 1, closed: 1,
+      rxPackets: 60 * 54, txPackets: 60 * 22, rxPings: 60 * 54, txPings: 0, rxAckRequests: 60 * 54, txAckRequests: 0,
+      rxAcks: 0, txAcks: 60 * 22, rxData: 60 * 30 + 12, txData: 0,
     });
     // Only what was counted: nothing closed, no storm said.
     assert.equal(kept.state.closed, null);
@@ -148,8 +152,10 @@ test("each minute the looks are summed into one line: packets of each kind, conn
     }
     const next = lines.filter((l) => l.msg === "mesh keepalive minute");
     assert.equal(next.length, 2);
-    assert.equal(next[1]!.fields.conns, 2);
-    assert.equal(next[1]!.fields.idle, 2);
+    assert.equal(next[1]!.fields.conns, 3);
+    assert.equal(next[1]!.fields.idle, 3);
+    assert.equal(next[1]!.fields.pingOnly, 0);
+    assert.equal(next[1]!.fields.closed, 0);
     assert.equal(next[1]!.fields.rxPackets, 60);
   } finally {
     restore();
@@ -164,5 +170,17 @@ test("a minute with no connection looked at says nothing", () => {
   assert.equal(m.take(MINUTE_MS), null);
   m.ended(0);
   assert.equal(m.take(MINUTE_MS + 1), null, "a new minute began at the take before");
-  assert.deepEqual(m.take(2 * MINUTE_MS), { secs: 60, conns: 1, idle: 1, rxPackets: 0, txPackets: 0, rxPings: 0, txPings: 0, rxAckRequests: 0, txAckRequests: 0, rxAcks: 0, txAcks: 0, rxData: 0, txData: 0 });
+  assert.deepEqual(m.take(2 * MINUTE_MS), { secs: 60, conns: 1, idle: 1, pingOnly: 0, closed: 0, rxPackets: 0, txPackets: 0, rxPings: 0, txPings: 0, rxAckRequests: 0, txAckRequests: 0, rxAcks: 0, txAcks: 0, rxData: 0, txData: 0 });
+});
+
+test("a connection is idle with no data packet in its minute, kept up by pings with no more than PING_ONLY_DATA, and closed apart", () => {
+  const m = new KeepaliveMinute(0);
+  m.ended(0);
+  m.ended(1);
+  m.ended(PING_ONLY_DATA);
+  m.ended(PING_ONLY_DATA + 1);
+  m.ended(0, true);
+  m.ended(500, true);
+  const line = m.take(MINUTE_MS)!;
+  assert.deepEqual([line.conns, line.idle, line.pingOnly, line.closed], [6, 1, 2, 2]);
 });

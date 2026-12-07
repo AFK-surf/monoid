@@ -213,7 +213,7 @@ test "web page: its address goes as typed (a bare site over https), refuses othe
     t.type_text("app.still.fail/w/ws1")
     t.enter()
     wpt_settle(t)
-    wpt_check(t.opened().contains("https://app.still.fail/w/ws1"), at + ": the system's: " + t.opened().join(","))
+    wpt_check(t.opened().contains("https://app.youdid.wtf/w/ws1?web=1"), at + ": the system's: " + t.opened().join(","))
     wpt_check(collections::arr_filter(t.views(), fn(v) { v.starts_with("site load") && v.contains("still.fail") }).is_empty(), at + ": never loaded here: " + collections::arr_filter(t.views(), fn(v) { v.contains("still.fail") }).join(" | "))
     // its title, as its page says it: the window of its own's
     t.click(.Button, label=sf::t("web-pages.screen.window"))
@@ -748,6 +748,83 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     wpt_settle(t)
     wpt_check(t.windows_beside() == [] && sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": back on top, its window closed")
     wpt_check(wpt_view_id() == id && !t.views().contains("close \{id}"), at + ": the same view")
+  }
+}
+
+///|
+test "web page: inline browser close button sits beside window controls (left on macOS/fullscreen, right on Windows/Linux) and closes only the web page (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let at = "\{fps}fps"
+    let close_lbl = sf::t("common.close")
+    // macOS: traffic lights on the left -> inline browser close key sits at bar start (left of reload),
+    // and stays at bar start when entering full screen (window_inset=false)
+    sfapp::new_run()
+    wpt_last.v = Option::None
+    let src_mac = sffixture::fixture("chat-info")
+    wpt_src.v = Some(src_mac)
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t_mac = ui::Tester::new(fn(c) { sfapp::view(c, src_mac) }, tree=sfapp::app_tree(src_mac), w=1440.0, h=900.0, platform=1)
+    t_mac.set_frame_period(1000.0 / fps)
+    t_mac.set_window_inset(true)
+    t_mac.run_for(ui::move_most_ms)
+    wpt_owned(t_mac)
+    sfbase::open_link(wpt_url)
+    wpt_settle(t_mac)
+    wpt_took()
+    match (t_mac.query(.Button, label=close_lbl), t_mac.query(.Button, label=sf::t("web-main.preview.reload"))) {
+      (Some(close_btn), Some(reload_btn)) =>
+      wpt_check(close_btn.rect.0 < reload_btn.rect.0, at + ": macOS close key sits left of reload (\{close_btn.rect.0} vs \{reload_btn.rect.0})")
+      _ => wpt_check(false, at + ": macOS close/reload button missing")
+    }
+    t_mac.set_window_inset(false)
+    wpt_settle(t_mac)
+    match (t_mac.query(.Button, label=close_lbl), t_mac.query(.Button, label=sf::t("web-main.preview.reload"))) {
+      (Some(close_btn), Some(reload_btn)) =>
+      wpt_check(close_btn.rect.0 < reload_btn.rect.0, at + ": macOS fullscreen close key stays left of reload (\{close_btn.rect.0} vs \{reload_btn.rect.0})")
+      _ => wpt_check(false, at + ": macOS fullscreen close/reload button missing")
+    }
+    t_mac.click(.Button, label=close_lbl)
+    wpt_settle(t_mac)
+    wpt_check(!(sfbase::app.nav.top() is sfbase::Page::WebPage(_)), at + ": macOS close key returns from inline browser")
+
+    // Windows & Linux: window keys pill on the right -> inline browser close key sits at bar end, directly left of minimize
+    for plat in [(3, "Windows"), (5, "Linux")] {
+      let (p_id, p_name) = plat
+      sfapp::new_run()
+      wpt_last.v = Option::None
+      let src_win = sffixture::fixture("chat-info")
+      wpt_src.v = Some(src_win)
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      let t_win = ui::Tester::new(fn(c) { sfapp::view(c, src_win) }, tree=sfapp::app_tree(src_win), w=1440.0, h=900.0, platform=p_id)
+      t_win.set_frame_period(1000.0 / fps)
+      t_win.set_window_inset(true)
+      t_win.set_window_opens(true)
+      t_win.set_windows_in_process(true)
+      t_win.run_for(ui::move_most_ms)
+      wpt_owned(t_win)
+      sfbase::open_link(wpt_url)
+      wpt_settle(t_win)
+      wpt_took()
+      let faults = t_win.window_keys_faults()
+      wpt_check(faults == [], at + ": \{p_name} inline browser window_keys_faults: " + faults.join("; "))
+      match (
+        t_win.query(.Button, label=sf::t("web-pages.screen.window")),
+        t_win.query(.Button, label=close_lbl),
+        t_win.query(.Button, label=sf::t("desktop.menu.minimize")),
+        t_win.query(.Button, label=sf::t("desktop.menu.close")),
+      ) {
+        (Some(pop_btn), Some(close_btn), Some(min_btn), Some(_win_close)) => {
+          wpt_check(close_btn.rect.0 > pop_btn.rect.0, at + ": \{p_name} close key sits right of pop-out (\{close_btn.rect.0} vs \{pop_btn.rect.0})")
+          wpt_check(close_btn.rect.0 + close_btn.rect.2 < min_btn.rect.0, at + ": \{p_name} close key clears window keys pill (\{close_btn.rect.0 + close_btn.rect.2} vs \{min_btn.rect.0})")
+        }
+        _ => wpt_check(false, at + ": \{p_name} inline browser bar or window keys missing")
+      }
+      let acts_before = t_win.window_acts().length()
+      t_win.click(.Button, label=close_lbl)
+      wpt_settle(t_win)
+      wpt_check(!(sfbase::app.nav.top() is sfbase::Page::WebPage(_)), at + ": \{p_name} close key closes inline browser")
+      wpt_check(t_win.window_acts().length() == acts_before, at + ": \{p_name} close key does not trigger app window close")
+    }
   }
 }
 

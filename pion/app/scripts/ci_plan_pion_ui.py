@@ -81,6 +81,8 @@ CONTRACT_EXACT = frozenset({
     "client/core-ts/src/util.ts",
     "client/core-ts/src/whitespace.ts",
     "client/core-ts/src/work.ts",
+    # (the TypeScript core's plugin module request, pinned beside the Pion core's)
+    "client/core-ts/src/views/plugin-module.ts",
 })
 
 

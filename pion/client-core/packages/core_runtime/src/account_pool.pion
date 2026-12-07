@@ -288,6 +288,9 @@ fn pool_forget_db(sess : RuntimeSession, sub : String) -> Unit {
     return
   }
   sess.pool.pending_delete.set(sub, true)
+  // (every way an account leaves the device comes here, a sign-out and a session the cloud refused alike: what the
+  // device keeps of its plugins' modules goes with it, `Data.onSignedOut`'s `forgetAccount`)
+  slot_dev(sess).core.plugin_modules_signed_out(sub)
   pool_reconcile(sess)
 }
 

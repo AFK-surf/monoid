@@ -261,6 +261,16 @@ pub fn main(w : World) -> Int {
     ("legacy-store-live-retry", suite_legacy_store_live_retry),
     ("messages-page-legacy-live", suite_messages_page_legacy_live),
     ("notice-bounded-live", suite_notice_bounded_live),
+    ("wave6-memory-builder", suite_wave6_memory_builder),
+    ("wave6-card-posts-live", suite_wave6_card_posts_live),
+    ("wave6-reclaim-rebuildable-orphans", suite_wave6_reclaim_rebuildable_orphans),
+    ("wave6-reclaim-storage", suite_wave6_reclaim_storage),
+    ("wave6-repo-branch-cleanup", suite_wave6_repo_branch_cleanup),
+    ("wave6-resources-watch-follower", suite_wave6_resources_watch_follower),
+    ("wave6-review-pending-card-reader", suite_wave6_review_pending_card_reader),
+    ("wave6-clone-excl-race", suite_wave6_clone_excl_race),
+    ("wave6-context-lower-cap", suite_wave6_context_lower_cap),
+    ("wave6-agent-start-errors-steer", suite_wave6_agent_start_errors_steer),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0

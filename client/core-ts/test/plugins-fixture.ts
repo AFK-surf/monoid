@@ -1,7 +1,9 @@
 // Registries and station answers of `GET /plugins` as the plugins' tests and pion/client-core/scripts/gen-plugins-parity.mjs
 // make them: every value made up (`lin@example.com`'s workspace), each one a station could serve (ids, versions and
 // hashes as `pion/plugin_registry` `parse_registry` takes them).
+import { Effect } from "effect";
 import { type InstalledPlugin, type PluginRegistry, canonicalJson } from "../src/plugin-registry.ts";
+import type { PluginsEnv } from "../src/views/plugins.ts";
 
 export const WS = "ws-plugins";
 export const SUB = "sub-lin";
@@ -63,3 +65,10 @@ export function answerOf(reg: PluginRegistry, o: { headOk?: boolean; states?: Re
     },
   };
 }
+
+/// What an env that reads no module holds of one (`plugin.module`'s, plugin-module.test.ts has its own).
+export const NO_MODULES: Pick<PluginsEnv, "held" | "hold" | "modules"> = {
+  held: () => null,
+  hold: () => {},
+  modules: { get: () => Effect.succeed(null), put: () => Effect.succeed({ kept: false, path: null }), forget: () => Effect.void, touch: () => Effect.void },
+};

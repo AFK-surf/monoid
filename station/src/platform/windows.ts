@@ -9,7 +9,7 @@ import { createConnection } from "node:net";
 import { access, copyFile, link as hardLink, lstat, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { holder, osCpuTicks, pidAlive, runnerBinary } from "./processes.ts";
+import { holder, installWinJobCommand, osCpuTicks, pidAlive, runnerBinary } from "./processes.ts";
 import { loadMesh } from "../mesh/native.ts";
 import type { Env, Found, Host, Platform, ProcessInfo } from "./index.ts";
 import { cmdlineUsesProfile, pressureOfAvailable, trim } from "./text.ts";
@@ -675,6 +675,20 @@ export const windows: Platform = {
     // %~dp0 is cmd's to expand (any path); the shell's is named as a .cmd can (cmdPath).
     writeFileSync(`${path}.cmd`, noop ? "@exit /b 0\r\n" : `@"${cmdPath(posixShell())}" "%~dp0${name}" %*\r\n`);
     return `${path}.cmd`;
+  },
+  installJobCommand(binDir, name, script, onNativeError) {
+    const path = join(binDir, name);
+    // Keep extensionless POSIX `stillfail-job` for Git Bash (avoids MSYS2 path rewriting when invoking a native `.exe`),
+    // while installing native `stillfail-job.exe` (and removing `.cmd`) for CreateProcess, cmd.exe, and PowerShell.
+    writeFileSync(path, script); // sync: once, as Jobs is made, before the station serves
+    if (name === "stillfail-job") {
+      try {
+        if (installWinJobCommand(binDir)) return `${path}.exe`;
+      } catch (error) {
+        onNativeError?.(error);
+      }
+    }
+    return windows.makeCommand(path, script);
   },
   async makeCommandSoon(path, script, noop) {
     const name = path.slice(Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1);

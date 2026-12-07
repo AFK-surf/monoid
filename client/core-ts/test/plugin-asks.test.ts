@@ -18,7 +18,7 @@ import { hex, sha256, utf8 } from "../src/util.ts";
 import { type PluginsEnv, runPlugin, totalOf } from "../src/views/plugins.ts";
 import { callAuthTarget } from "../src/core.ts";
 import { parseCall } from "../src/core/calls.ts";
-import { SUB, WS, answerOf, entryOf, registryOf } from "./plugins-fixture.ts";
+import { NO_MODULES, SUB, WS, answerOf, entryOf, registryOf } from "./plugins-fixture.ts";
 
 holdLanguage();
 
@@ -123,6 +123,7 @@ function envOf(st: Station, o: { locked?: boolean; manages?: boolean; owner?: bo
     ask: (reason) => Effect.sync(() => void asked.push(reason)),
     signer: () => Effect.succeed({ id: KEY, signBytes: (b: Uint8Array) => (signed++, hex(ed25519.sign(b, SEED))) }),
     changed: () => {},
+    ...NO_MODULES,
   };
   stations.set(env, st);
   return { env, asked, signedCount: () => signed, bump: () => void gen++ };

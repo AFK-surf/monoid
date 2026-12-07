@@ -610,6 +610,8 @@ export class Data {
   onNote: () => void = () => {};
   /// Told of an account signed out, with its last `/v1/me`, before its database goes.
   onSignedOut: (sub: string, me: unknown) => void = () => {};
+  /// What is held of workspace `ws` of account `sub` went (the workspace gone, or the account left it).
+  onWorkspaceDropped: (sub: string, ws: string) => void = () => {};
   /// A database is within its room again after it was past it with nothing left to let go (`transcriptOverBudget`):
   /// told whether a station is kept in it, so the transcripts left as they were are read again (station/sync.ts).
   onRoomAgain: (kept: (station: string) => boolean) => void = () => {};
@@ -618,6 +620,8 @@ export class Data {
   onOpened: (db: AccountDb) => Effect.Effect<void> = () => Effect.void;
   /// Told once an opened database is published in `#dbs` and readable by views.
   onPublished: (db: AccountDb) => void = () => {};
+  /// Told once what was held of a station is gone (`retain`), so what is kept of it in memory goes too.
+  onForgotten: (station: string) => void = () => {};
   /// Told when a deferred account clears without publishing a DB (unrecoverable open failure) so callers can re-verify owners.
   onDeferredCleared: (sub: string) => void = () => {};
   /// Told after an account database settles a commit without being full (used to retry unpersisted `#liveMe`).
@@ -1957,7 +1961,11 @@ export class Data {
 
   /// What is held of a workspace goes (it is gone, or the account left it).
   dropWorkspace(id: string): void {
-    for (const db of this.#dbs.values()) if (db.workspace(id) !== undefined) db.dropWorkspace(id);
+    for (const db of this.#dbs.values()) {
+      if (db.workspace(id) === undefined) continue;
+      db.dropWorkspace(id);
+      this.onWorkspaceDropped(db.sub, id);
+    }
   }
 
   /// Every account's `me`, by account (in signed-in order).
@@ -1973,10 +1981,18 @@ export class Data {
   retain(keep: (station: string) => boolean, workspaces: Set<string> | null): void {
     for (const [sub, db] of this.#dbs) {
       if (db.readOnly) continue;
-      for (const id of db.workspaceIds()) if ((workspaces !== null && !workspaces.has(id)) || (this.#owner(id) !== null && this.#owner(id) !== sub)) db.dropWorkspace(id);
+      for (const id of db.workspaceIds()) {
+        if ((workspaces !== null && !workspaces.has(id)) || (this.#owner(id) !== null && this.#owner(id) !== sub)) {
+          db.dropWorkspace(id);
+          this.onWorkspaceDropped(sub, id);
+        }
+      }
       for (const station of db.stations()) {
         const owner = this.#owner(workspaceOf(station));
-        if (!keep(station) || (owner !== null && owner !== sub)) db.forgetStation(station);
+        if (!keep(station) || (owner !== null && owner !== sub)) {
+          db.forgetStation(station);
+          this.onForgotten(station);
+        }
       }
     }
   }
@@ -2410,6 +2426,11 @@ export class Data {
     void this.listed(station, "chats");
     this.#readQuery(readTopic(CHAT_READS.thread.name, [station, thread]));
     return this.of(station)?.chatOfThread(station, thread);
+  }
+
+  chatsOfOriginThread(station: string, thread: number): unknown[] {
+    if (!Number.isInteger(thread)) return [];
+    return this.of(station)?.chatsOfOriginThread(station, thread) ?? [];
   }
 
   /// The sidebar rows a thread's or a session's changes touch (account.ts `chatsOf`), for what the station's stream tells.

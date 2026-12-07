@@ -1,24 +1,96 @@
-// A workspace's schedule plugins as one evaluation runs them (`POST /scheduling/explain`, `/scheduling/simulate`),
-// on the thread that decides (a wait pool's), never kept past it nor handed to another thread: each evaluation reads
-// the policy (`policy_of`) and the registry now, loads each plugin ready here that contributes schedule hooks through
-// `load_plugin` (every byte hashed again, its quarantine and approval asked now), compiles and starts it, and lets
-// every instance's memory go when it is done. A plugin that fails to load, compile or start is left out and every
-// fault it makes as it runs is no opinion (`sched_plugin`): the decision goes on as without it, at worst
-// `decide_json`'s own bytes. Only a module that fails as it loads while it is still the one installed and ready here
-// is recorded as a trap through the box (`install.pion`); what a plugin does as it runs is said in the answer alone
+// A workspace's schedule plugins as one decision runs them (`POST /scheduling/explain`, `/simulate`, `/place`, a
+// `station_task` placed, a connect's new chat), on the thread that decides (a wait pool's), never kept past it nor
+// handed to another thread: each decision reads the policy (`policy_of`) and the registry once (`reckon`), takes each
+// plugin usable here that the workspace granted its schedule hooks, and starts it in a clean instance, letting every
+// instance's memory go when it is done (`done`). What is compiled is kept (`CompiledSchedCache`, read-only, by the
+// module's and the manifest's SHA-256, `SCHED_CACHE_MOST` of them): a module is read, checked (`load_entry`) and
+// compiled once while it stays the one a reckoning finds usable and `lstat` says its file is unchanged, never again
+// for each decision; whether it may run is asked of every reckoning all the same. A plugin that fails to load, compile or start is left out and every fault
+// it makes as it runs is no opinion (`sched_plugin`): the decision goes on as without it, at worst `decide_json`'s
+// own bytes. Only a module that fails as it loads while it is still the one installed and usable here is recorded as
+// a trap through the box (`install.pion`); what a plugin does as it runs is said in the answer alone
 // (`pluginFaults`), so no member's evaluation, whatever world it gives, can quarantine a sound plugin.
+//
+// The same reckoning says whose schedule signals a live decision reads (`soft`: plugins usable here and granted
+// `sched.signal`, signals.pion).
 
 import "form"
 import "plugin_registry" as reg
 import "sched_plugin"
+import "station_sys"
+
+/// Most compiled schedule modules a thread keeps, the least lately used let go first.
+pub let SCHED_CACHE_MOST : Int = 32
+
+/// A deciding thread's own compiled schedule modules (a compiled module is not `Send`: each wait pool thread keeps
+/// its own, made on that thread and never handed to another).
+pub struct CompiledSchedCache {
+  held : Array[(String, sched_plugin::CompiledSchedPlugin)]
+  mut compiles : Int
+}
+
+pub fn CompiledSchedCache::new() -> CompiledSchedCache {
+  CompiledSchedCache::{ held: [], compiles: 0 }
+}
+
+fn CompiledSchedCache::get(self : CompiledSchedCache, key : String) -> Option[sched_plugin::CompiledSchedPlugin] {
+  let mut at = -1
+  for i, x in self.held {
+    if x.0 == key {
+      at = i
+      break
+    }
+  }
+  if at < 0 {
+    return None
+  }
+  // (the latest used last)
+  let hit = self.held[at]
+  for i in at..<(self.held.length() - 1) {
+    self.held[i] = self.held[i + 1]
+  }
+  self.held[self.held.length() - 1] = hit
+  Some(hit.1)
+}
+
+fn CompiledSchedCache::put(self : CompiledSchedCache, key : String, c : sched_plugin::CompiledSchedPlugin) -> Unit {
+  self.compiles = self.compiles + 1
+  let kept : Array[(String, sched_plugin::CompiledSchedPlugin)] = []
+  for x in self.held {
+    if x.0 != key {
+      kept.push(x)
+    }
+  }
+  let drop = if kept.length() >= SCHED_CACHE_MOST { kept.length() - SCHED_CACHE_MOST + 1 } else { 0 }
+  self.held.clear()
+  for i in drop..<kept.length() {
+    self.held.push(kept[i])
+  }
+  self.held.push((key, c))
+}
+
+/// How many modules were compiled into the cache, and how many it keeps now.
+pub fn CompiledSchedCache::counts(self : CompiledSchedCache) -> (Int, Int) {
+  (self.compiles, self.held.length())
+}
 
 pub struct SchedPlugins {
   rt : sched_plugin::SchedPluginRuntime
+  /// The live schedule signals of the plugins that may signal now (signals.pion), for a live decision alone.
+  pub soft : Array[SoftTaint]
 }
 
-/// The schedule plugins of workspace `ws` ready here, loaded and started for one evaluation.
-pub fn PluginTools::sched_plugins(self : PluginTools, w : World, ws : String) -> SchedPlugins {
-  sched_plugins_with(self.data, ws, policy_of(store_of(w, self.data), ws, now_secs()), fn(id, sha, why) { self.trap(ws, id, sha, why) })
+/// The schedule plugins of workspace `ws` usable here, started for one decision; compiled modules kept in `cache`,
+/// the deciding thread's own.
+pub fn PluginTools::sched_plugins(self : PluginTools, w : World, ws : String, cache : CompiledSchedCache) -> SchedPlugins {
+  self.sched_plugins_at(ws, policy_of(store_of(w, self.data), ws, now_secs()), host_shim::wall_ms(), cache)
+}
+
+/// `sched_plugins` under `policy` at `now_ms` (what lives of the signals then).
+pub fn PluginTools::sched_plugins_at(self : PluginTools, ws : String, policy : reg::SafeModePolicy, now_ms : Int64, cache : CompiledSchedCache) -> SchedPlugins {
+  let mut signalling : Array[String] = []
+  let sp = sched_plugins_with(self.data, ws, policy, fn(id, sha, why) { self.trap(ws, id, sha, why) }, cache=Some(cache), tally=Some(self.tally), seen=fn(rk) { signalling = rk.signalling() })
+  SchedPlugins::{ ..sp, soft: if signalling.length() == 0 { [] } else { self.signals.live(ws, now_ms, of=Some(signalling)) } }
 }
 
 /// Whether `e` schedules as the workspace granted it (`effective_manifest`: no `sched.hooks` granted, no hooks).
@@ -29,53 +101,88 @@ fn sched_granted(ws : String, e : reg::InstalledPlugin) -> Bool {
   }
 }
 
-/// The plugins ready here that schedule as granted, with their modules' SHA-256.
-fn ready_sched(data : String, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  let (states, r) = match (plugin_states(data, ws, policy), load_registry(data, ws)) {
-    (Ok(states), Ok(r)) => (states, r)
-    _ => return out
-  }
-  for s in states {
-    match reg::find_entry(r, s.0) {
-      Some(e) if s.1 == "ready" && sched_granted(ws, e) => out.push((e.id, e.wasm_sha256))
-      _ => ()
+/// Whether plugin `id`'s module `sha` is still the one installed and usable, as the disk says now.
+fn still_usable(data : String, ws : String, policy : reg::SafeModePolicy, id : String, sha : String) -> Bool {
+  match reckon(data, ws, policy) {
+    Ok(rk) =>
+    match rk.usable(id) {
+      Ok(e) => e.wasm_sha256 == sha && sched_granted(ws, e)
+      Err(_) => false
     }
+    Err(_) => false
   }
-  out
 }
 
-/// `sched_plugins` under `policy`, each module that fails as it loads handed to `trap` (plugin id, module, why).
-pub fn sched_plugins_with(data : String, ws : String, policy : reg::SafeModePolicy, trap : (String, String, String) -> Unit) -> SchedPlugins {
+/// `sched_plugins` under `policy` from one reckoning (handed to `seen`), each module that fails as it loads handed to
+/// `trap` (plugin id, module, why); compiled modules taken from and kept in `cache` where given.
+pub fn sched_plugins_with(
+  data : String,
+  ws : String,
+  policy : reg::SafeModePolicy,
+  trap : (String, String, String) -> Unit,
+  cache~ : Option[CompiledSchedCache] = None,
+  tally~ : Option[DiskTally] = None,
+  seen~ : (Reckoning) -> Unit = fn(_rk) { () },
+) -> SchedPlugins {
   let compiled : Array[sched_plugin::CompiledSchedPlugin] = []
-  for p in ready_sched(data, ws, policy) {
-    let failed = match load_plugin(data, ws, p.0, policy) {
-      // (the entry as it was checked to load: one no longer granted its hooks is left out, no trap)
-      Ok((e, _)) if !sched_granted(ws, e) => None
-      Ok((e, bytes)) =>
-      match sched_plugin::compile_sched_plugin(e.manifest_json, bytes) {
-        Ok(c) => {
-          compiled.push(c)
-          None
+  match reckon(data, ws, policy, tally~) {
+    Ok(rk) => {
+      seen(rk)
+      for entry in rk.registry.entries {
+        let e = match rk.usable(entry.id) {
+          Ok(e) if sched_granted(ws, e) => e
+          _ => continue
         }
-        Err(why) => Some(why)
+        // (a module is taken from the cache only while `lstat` says its file is as it was compiled from: one changed on
+        // disk is read and checked again, as `BlobCache` serves one)
+        let seen = match station_sys::lstat_raw(blob_path(data, ws, e.wasm_sha256)) {
+          Some(st) if st.starts_with("file|") => st
+          _ => ""
+        }
+        let key = e.wasm_sha256 + ":" + reg::sha256_text(e.manifest_json) + ":" + seen
+        match cache {
+          Some(c) if seen != "" =>
+          match c.get(key) {
+            Some(p) => {
+              compiled.push(p)
+              continue
+            }
+            None => ()
+          }
+          _ => ()
+        }
+        let failed = match load_entry(data, rk, e.id) {
+          Ok((_, bytes)) =>
+          match sched_plugin::compile_sched_plugin(e.manifest_json, bytes) {
+            Ok(p) => {
+              match cache {
+                Some(c) if seen != "" && station_sys::lstat_raw(blob_path(data, ws, e.wasm_sha256)) == Some(seen) => c.put(key, p)
+                _ => ()
+              }
+              compiled.push(p)
+              None
+            }
+            Err(why) => Some(why)
+          }
+          Err(why) => Some(why)
+        }
+        match failed {
+          // (disabled, removed, upgraded or no longer approved meanwhile: a change of state, not a module failing)
+          Some(why) if still_usable(data, ws, policy, e.id, e.wasm_sha256) => trap(e.id, e.wasm_sha256, why)
+          _ => ()
+        }
       }
-      Err(why) => Some(why)
     }
-    match failed {
-      // (disabled, removed, upgraded or no longer approved meanwhile: a change of state, not a module failing)
-      Some(why) if ready_sched(data, ws, policy).contains(p) => trap(p.0, p.1, why)
-      _ => ()
-    }
+    Err(_) => ()
   }
   let rt = match sched_plugin::SchedPluginRuntime::new(compiled) {
     Ok(rt) => rt
     Err(_) => sched_plugin::SchedPluginRuntime::empty()
   }
-  SchedPlugins::{ rt }
+  SchedPlugins::{ rt, soft: [] }
 }
 
-/// The ids of the plugins this evaluation runs.
+/// The ids of the plugins this decision runs.
 pub fn SchedPlugins::ids(self : SchedPlugins) -> Array[String] {
   self.rt.ids()
 }

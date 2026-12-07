@@ -216,6 +216,11 @@ export class Requests {
   readonly #driveParts: FileRanges<{ type: string; total: number; mtime: number | null }>;
   /// Told of a station that answered a request whole and well (2xx): it is reached, whatever its stream found.
   onAnswered: (station: StationAddr, requests?: number, bytes?: number) => void = () => {};
+  /// Told of each answer whose body was read whole (any status), its body's bytes as they came over the link, and the
+  /// bytes its request sent (`first-round.ts`).
+  onReplied: (station: StationAddr, path: string, status: number, bytes: number, sent: number) => void = () => {};
+  /// Told of the bytes a stream brought as they come (`first-round.ts`).
+  onStreamed: (station: StationAddr, path: string, bytes: number) => void = () => {};
   /// Told of a station's answer that the chat asked of went to another station (`409 {error, moved}`: station/src/api/
   /// routes/hub.ts `Moved`), before the request fails (`chat_moved`), so what fails of it is aimed there (views/moved.ts).
   onMoved: (station: StationAddr, moved: unknown) => void = () => {};
@@ -350,6 +355,7 @@ export class Requests {
             );
             span.set("http.response.body.size", came);
             if (came !== loaded) span.set("stillfail.body.decompressed", loaded);
+            this.onReplied(station, path, reply.status, came, body.length);
             if (recording(this.#core.host)) recordInbound(this.#core.host, `${stationTag(station.toString())} req:${route(path)}`, loaded || came, 1);
             const parsed = json ? timed("reply.parse", () => parseJson(bytes)) : undefined;
             if (json && parsed === undefined && reply.status >= 200 && reply.status < 300 && reply.status !== 204 && reply.status !== 205) {
@@ -488,6 +494,7 @@ export class Requests {
               for (const a of answers) yield* take(asItem(a));
             }
             span.set("http.response.body.size", came);
+            this.onReplied(station, "/batch", reply.status, came, bytes.length);
             if (recording(this.#core.host)) recordInbound(this.#core.host, `${stationTag(station.toString())} req:/batch`, loaded || came, gets.length);
             if (index !== gets.length) return yield* Effect.fail(bad());
             this.onAnswered(station, gets.length, came);
@@ -543,7 +550,7 @@ export class Requests {
       }
       // What comes on it is no longer waited on, only counted (as it came over the link: `came`), and decompressed.
       const came = { bytes: 0 };
-      const body = { take: Effect.tap(reply.body.take, (chunk) => Effect.sync(() => chunk && (status.received(null, chunk.length), (came.bytes += chunk.length)))) };
+      const body = { take: Effect.tap(reply.body.take, (chunk) => Effect.sync(() => chunk && (status.received(null, chunk.length), (came.bytes += chunk.length), this.onStreamed(station, path, chunk.length)))) };
       // An older station may answer a stream request with finite JSON; it still has to end its compression frame.
       const finiteJson = (replyHeader(reply, "content-type") ?? "").startsWith("application/json");
       return { ...reply, body: yield* plain(this.#core.host, { ...reply, body }, !finiteJson), came };

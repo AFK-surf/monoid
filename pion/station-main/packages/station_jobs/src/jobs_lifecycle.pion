@@ -254,6 +254,7 @@ pub fn JobManager::relaunch(
       }
     }
   }
+  self.load_screen_claims()
   JobRelaunchReport::{
     adopted: adopted,
     finished: finished,
@@ -457,6 +458,9 @@ pub fn JobManager::poll_followed(self : JobManager, now_ms : Int64) -> Array[Str
 /// Restarts any web-service jobs whose backoff pause has elapsed.
 /// On spawn failure, `next_restart_at` is cleared so it never spin-loops.
 pub fn JobManager::tick_restarts(self : JobManager, now_ms : Int64) -> Array[String] {
+  if self.fence_pending && !self.fence_resolved {
+    return []
+  }
   let restarted : Array[String] = []
   for i in 0..<self.job_ids.length() {
     match self.jobs.get(self.job_ids[i]) {

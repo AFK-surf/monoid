@@ -22,7 +22,7 @@ export async function checkDeclaredReads(db, pion) {
   const row = { id: "a", session: "s1", clientKey: "client-a", thread: 7, title: "First", mine: true,
     lastActiveAt: 100, project: "p", tags: ["red"], unread: true, agents: [{ key: "s1", process: "running" }] };
   const changes = [
-    {title: "Another"}, {thread: 17}, {session: "s2"}, {clientKey: "new"}, {ord: 12},
+    {title: "Another"}, {thread: 17}, {thread: null, origin: {thread: 7}}, {session: "s2"}, {clientKey: "new"}, {ord: 12},
     {lastActiveAt: 999}, {pinned: 20}, {mine: false}, {hidden: true}, {opener: {led: true}},
     {project: null, hidden: false}, {tags: ["blue"]}, {unread: false}, {tone: "wait"}, {asks: 1},
     {agents: [{key: "s2", process: "cold", watch: {names: ["watch"]}}]},

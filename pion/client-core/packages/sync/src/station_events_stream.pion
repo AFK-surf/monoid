@@ -383,25 +383,8 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       None => ()
     }
-    if ev.name == "workload" {
-      valid_events.push(ev)
+    if !self.sse_event_valid_for_ws(ev) {
       continue
-    }
-    if ev.data.length() == 0 {
-      continue
-    }
-    let payload = match base_codec::json_parse(ev.data) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => continue
-    }
-    // (a session's summary names where it works, its `workspace` a directory, not the workspace it is of)
-    match j_opt_str(payload, "workspace") {
-      Some(ws) => {
-        if ws.length() > 0 && ws != self.workspace && ev.name != "session" {
-          continue
-        }
-      }
-      None => ()
     }
     valid_events.push(ev)
   }
