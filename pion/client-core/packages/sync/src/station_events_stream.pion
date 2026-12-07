@@ -1172,6 +1172,11 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
               self.clear_handover()
               let _ = done_sig.succeed(false)
             } else {
+              if !self.woke.sql_failed_in_stream {
+                // Reopen immediately under the new workspace capability (`authGen` rotation or serving link swap),
+                // without flickering `reconnecting` or accumulating `brief_streak` backoff (up to 8s).
+                ended[0] = ENDED_REPLACED
+              }
               let _ = done_sig.succeed(true)
             }
           }

@@ -459,3 +459,88 @@ test "b6c2a syncing [1], [2], [3]: reports syncing through tally and remaining c
   b6c2a_bls_must(core.history_syncing([st]).is_none(), "[1]&[2]&[3] syncing clears to None once remaining reachable chats finish")
   core.stop()
 }
+
+test "sse authGen rotation while admitted reopens immediately without brief_streak backoff or reconnecting flicker" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "sse-authgen-reopen") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db: " + e.to_string())
+  }
+  let st = "ws/s1"
+  let dial_count : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      dial_count[0] += 1
+      on_chunk_box[0] = Some(on_chunk)
+      on_chunk(": ok\n\n".to_bytes())
+    },
+  }
+  let core = ClientCore::new("ws", st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let ws_json = "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true}]}"
+  let _ = store::upsert_workspace(db, "ws", ws_json, confirmed=Some(1000L))
+  core.attach_station_transport(st, tr, workspace="ws")
+
+  let lock_events : Array[Int] = [0]
+  core.events.set_lock_apply_hook(fn(_j : base_codec::Json) -> Result[Unit, String] {
+    lock_events[0] += 1
+    Ok(())
+  })
+
+  core.start()
+  b6c2a_bls_pump(rt, 10)
+  b6c2a_bls_must(dial_count[0] == 1 && core.events.link.state == "online", "initial stream connected")
+
+  // Simulate 4 rapid teammate lock changes (each bumping authGen while this device stays admitted & < STREAM_HELD_MS).
+  // Previously, each stale-cap abort incremented `brief_streak` and entered 2s -> 4s -> 8s reconnect backoff!
+  for round in 1..<5 {
+    let _ = core.auth.bump_workspace("ws")
+    let send_chunk = match on_chunk_box[0] {
+      Some(f) => f
+      None => panic("missing live stream chunk handler at round " + round.to_string())
+    }
+    let chunk = "id: r." + round.to_string() + "\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n"
+    send_chunk(chunk.to_bytes())
+    // Only pump ready tasks (0 ms clock advance!): stream must reopen immediately with 0 backoff!
+    let _ = rt.run_ready()
+    b6c2a_bls_must(
+      dial_count[0] == round + 1,
+      "round " + round.to_string() + " must reopen immediately without reconnect backoff (dials=" + dial_count[0].to_string() + ")",
+    )
+    b6c2a_bls_must(
+      core.events.woke.brief_streak == 0,
+      "authGen capability rotation must not accumulate brief_streak (got " + core.events.woke.brief_streak.to_string() + ")",
+    )
+    b6c2a_bls_must(
+      core.events.link.state == "online",
+      "authGen capability rotation must not flicker link state to reconnecting (got " + core.events.link.state + ")",
+    )
+  }
+
+  // Verify the immediately-reopened stream receives a follow-up `event: lock` with 0 delay!
+  let latest_chunk = match on_chunk_box[0] {
+    Some(f) => f
+    None => panic("missing reopened stream")
+  }
+  latest_chunk("id: r.5\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":{\"seq\":10,\"hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  b6c2a_bls_must(lock_events[0] == 1, "reopened stream immediately receives follow-up event: lock")
+
+  // Verify downgrade (`!is_admitted_for_current_auth`) STILL pauses cleanly with 0 extra reconnects.
+  let req_ep = core.membership.bump_cred_epoch("ws")
+  let next_ag = (core.auth.workspace_auth_gen("ws") + 1).to_int64()
+  let _ = core.membership.install_pending_auth_confirm("ws", next_ag, req_ep)
+  let _ = core.auth.bump_workspace("ws")
+  latest_chunk("id: r.6\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n".to_bytes())
+  b6c2a_bls_pump(rt, 100)
+  b6c2a_bls_must(core.events.paused_for_admission && dial_count[0] == 5, "unadmitted downgrade still pauses cleanly with 0 reconnects")
+  core.stop()
+  let _ = rt.run_ready()
+}
