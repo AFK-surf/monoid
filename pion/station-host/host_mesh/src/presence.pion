@@ -660,7 +660,7 @@ fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : I
 }
 
 fn Plane::dispatch_shell_done(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Unit {
-  if !self.dispatch_endpoint_done(d, now, secs) && !self.member_completed(w, d, now, secs) {
+  if !self.tools_alpn_completed(Some(w), d, now) && !self.dispatch_endpoint_done(d, now, secs) && !self.member_completed(w, d, now, secs) {
     self.completed(Some(w), d, now, secs)
   }
 }
@@ -725,6 +725,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.sync_ways_tick(now,secs)
     p.mesh_tick(w,now)
     p.enroll_tick(now)
+    p.tools_alpn_tick(now)
     p.relay_look(now)
     p.roster_grace_tick(now)
     p.tick(w,now,secs)
@@ -823,24 +824,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         let res = p.handle_switch_origin(origin, now, secs)
         let _ = reply.send(res)
       }
-      Ok(Some(ToolResult(call_id, req_ws_gen, resp_json))) => {
-        let _ = p.take_tool_result(call_id, req_ws_gen, resp_json, now, secs)
-      }
-      Ok(Some(ToolProcessStarted(call_id, req_ws_gen, tok, err_json))) => {
-        let kept_opt = p.tools.take_pending_proc(tok)
-        if req_ws_gen != p.tools.ws_gen || p.client.ws_handle.is_none() {
-          match kept_opt {
-            Some(kept) => stop_kept_proc(kept)
-            None => ()
-          }
-        } else {
-          let resp_json = match kept_opt {
-            Some(kept) => base_codec::json_stringify(p.tools.register_started_proc(kept))
-            None => if err_json.length() > 0 { err_json } else { base_codec::json_stringify(station_devices::dt_err("failed", "process failed to start")) }
-          }
-          let _ = p.take_tool_result(call_id, req_ws_gen, resp_json, now, secs)
-        }
-      }
+      Ok(Some(ToolResult(call_id, req_ws_gen, resp_json))) => p.handle_tool_result_msg(call_id, req_ws_gen, resp_json, now, secs)
+      Ok(Some(ToolProcessStarted(call_id, req_ws_gen, tok, err_json))) => p.handle_tool_proc_started_msg(call_id, req_ws_gen, tok, err_json, now, secs)
       Ok(Some(ToolMemberAsk(viewer, method, path, body, reply))) => {
         match p.members.sink {
           None => { let _ = reply.send((0, "")) }
@@ -916,6 +901,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.rescue_stop_all(clock_now_ms(w)/1000L)
   for line in p.said { io_eprintln(w,line) }
   p.said.clear()
+  p.tools_alpn_close_all()
   p.tools.stop_all(w)
   for token in p.members.tool_asks.keys() {
     match p.members.tool_asks.get(token) {
