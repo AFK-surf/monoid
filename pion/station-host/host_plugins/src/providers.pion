@@ -26,10 +26,11 @@ pub let CRED_VALUE_MOST : Int = 4096
 /// The shortest timer of a signal provider: what it looks at has no push of its own, and a signal lives up to an hour.
 pub let SIGNAL_TIMER_MS : Int64 = 5000L
 
-/// Plugin `e` as provider of `kind` where the workspace granted it.
+/// Plugin `e` as provider of `kind` where the workspace granted it and this station speaks the version it says (another is
+/// passed over before its module is read, never a trap).
 fn provider_of(e : reg::InstalledPlugin, kind : String) -> Option[proto::Manifest] {
   match effective_of(e) {
-    Some(m) if m.contributes.provider == Some(kind) => Some(m)
+    Some(m) if m.contributes.provider == Some(kind) && api_refusal(m, "provider." + kind) == "" => Some(m)
     _ => None
   }
 }
@@ -122,7 +123,7 @@ fn still_provides(data : String, ws : String, policy_now : () -> Option[reg::Saf
 
 /// Whether plugin manifest `m` (effective) runs as a signal provider here.
 fn signals_alone(m : proto::Manifest) -> Bool {
-  m.contributes.provider == Some("signal") && m.contributes.connect.is_none() && m.capabilities.sched_signal_prefix.is_some()
+  m.contributes.provider == Some("signal") && m.contributes.connect.is_none() && m.capabilities.sched_signal_prefix.is_some() && api_refusal(m, "provider.signal") == ""
 }
 
 /// Whether plugin manifest `m` (effective) may take its external users for members who claimed them.

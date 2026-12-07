@@ -564,6 +564,7 @@ pub fn ConnectDriver::drain(self : ConnectDriver) -> Unit {
     (self.wire.close)(c)
   }
   self.conns.clear()
+  self.pinned.clear()
 }
 
 fn ConnectDriver::take(self : ConnectDriver, it : InboxItem) -> Unit {
@@ -654,7 +655,7 @@ fn driven(m : proto::Manifest) -> Bool {
 }
 
 /// Plugin `id` of `ws` as its driver runs it here: its effective manifest, its module's hash and the module, read and
-/// checked (`load_entry`); one of a connect API this station does not speak is refused before its module is read, never a
+/// checked (`load_entry`); one of a connect or signal API this station does not speak is refused before its module is read, never a
 /// trap.
 pub fn PluginTools::connect_module(self : PluginTools, ws : String, policy : reg::SafeModePolicy, id : String) -> Result[(proto::Manifest, String, Bytes), String] {
   let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
@@ -662,7 +663,7 @@ pub fn PluginTools::connect_module(self : PluginTools, ws : String, policy : reg
     Some(e) =>
     match effective_of(e) {
       Some(m) => {
-        let api = api_refusal(m, "connect")
+        let api = api_refusal(m, if m.contributes.connect.is_some() { "connect" } else { "provider.signal" })
         if api != "" {
           return Err(id + " cannot run here: " + api)
         }

@@ -72,7 +72,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   order across events is kept: a plugin orders them by `atMs`. `chat.created` is a manifest's to name but is not fed
   yet, nor Comma's silent close of a card by a reply, nor what a restart's take-up (`adopt_turn`) or a failover's
   recheck writes to the store directly.
-- A tool, hook, connect or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of
+- A tool, hook, connect, provider or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of
   the effective manifest before a module is read): one of another is refused for that surface alone, never a trap (a
   connect of another is not listed to run, so this station never claims it from one that runs it), and `GET /plugins`
   says why (`apiIssues`); an agent's package none of whose surfaces runs here is not asked, before its module is

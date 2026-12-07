@@ -84,12 +84,12 @@ fn alpha(major : Int64, pre : Int64) -> SurfaceApiSupport {
 }
 
 /// What a host of this build speaks at `point` (empty: no such point, or one no host of this build runs yet:
-/// `views.message_card`, `views.settings_panel`, `provider.*`). `sched` is `SCHED_PROTOCOL`.
+/// `views.message_card`, `views.settings_panel`). `sched` is `SCHED_PROTOCOL`.
 pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
   match point {
     "sched" => [ga(SCHED_PROTOCOL, 0L)]
     "tools" | "hooks" => [ga(1L, 0L)]
-    "views.sidebar_applet" | "connect" => [alpha(1L, 1L)]
+    "views.sidebar_applet" | "connect" | "provider.credentials" | "provider.signal" => [alpha(1L, 1L)]
     _ => []
   }
 }

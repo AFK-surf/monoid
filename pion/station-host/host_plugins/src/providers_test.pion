@@ -330,3 +330,40 @@ test "claimed identities: only under a lock, for the members it names that may w
   ck(!open_to("sub_lin"), "a lock being taken up claims nobody")
   remove_tree(data)
 }
+
+test "providers and claims: one built for an API this station does not speak is not run, its module unread, and no trap" {
+  let c = TestClock::{ now: 1000L }
+  let says = fn(manifest : String, point : String) -> String {
+    let at = manifest.index_of("\"apiVersions\": {")
+    let end = manifest.index_of("}")
+    manifest.slice(0, at) + "\"apiVersions\": { \"" + point + "\": \"v2.0\" " + manifest.slice(end, manifest.length())
+  }
+  let box = SyncBox::new()
+  let none_trapped = fn(what : String) { ck(box.claim_traps() is None, what + ": no trap") }
+  let d = temp_data("api-cred")
+  install_tools(d, says(cred_manifest(), "provider.credentials"), cred_wasm(), fn(_k) { true })
+  let tools = PluginTools::new(d, box)
+  let asked : Array[String] = []
+  let said : Array[String] = []
+  ck(tools.provider_secret(WS, fn() { Some(locked()) }, ECHO_ID, "bot_token", "echo.example.com", broker_env(broker_net(MINTED), asked, c), fn(s) { said.push(s) }) is None, "gives nothing")
+  ck(asked.length() == 0 && said.length() == 0 && tallied(tools) == "1 1 0", "never run, its module unread: " + tallied(tools))
+  none_trapped("credentials")
+  remove_tree(d)
+  let ds = temp_data("api-signal")
+  install_tools(ds, says(signal_provider_manifest(), "provider.signal"), cred_wasm(), fn(_k) { true })
+  let sig = PluginTools::new(ds, box)
+  ck(sig.connect_plugins(WS, locked()).length() == 0, "a signal provider is not listed to run")
+  refused(sig.connect_module(WS, locked(), CRED), "api_host_too_old", "nor handed to be")
+  ck(tallied(sig) == "2 2 0", "its module unread: " + tallied(sig))
+  none_trapped("signal")
+  remove_tree(ds)
+  let dc = temp_data("api-claims")
+  install_tools(dc, says(claimed_manifest("claimed"), "connect"), echo_wasm(), fn(_k) { true })
+  ck(must(reckon(dc, WS, locked()), "reckon").claiming().length() == 0, "a connect that does not run claims nobody")
+  remove_tree(dc)
+  // (each surface by its own version: another's says nothing of it)
+  let dx = temp_data("api-other")
+  install_tools(dx, says(claimed_manifest("claimed"), "provider.signal"), echo_wasm(), fn(_k) { true })
+  ck(must(reckon(dx, WS, locked()), "reckon").claiming() == [ECHO_ID], "a connect is judged by the connect's")
+  remove_tree(dx)
+}

@@ -10,6 +10,7 @@ let MANIFEST : String =
 #|  "name": "Credential broker",
 #|  "summary": "Gives other plugins short-lived tokens minted by a credential broker.",
 #|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "provider.credentials": "v1alpha1" },
 #|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
 #|  "contributes": { "provider": { "kind": "credentials" } },
 #|  "capabilities": {

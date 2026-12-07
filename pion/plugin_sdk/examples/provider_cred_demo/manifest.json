@@ -5,6 +5,7 @@
   "name": "Credential broker",
   "summary": "Gives other plugins short-lived tokens minted by a credential broker.",
   "abi": "monoid-plugin-v1",
+  "apiVersions": { "provider.credentials": "v1alpha1" },
   "wasm": { "file": "plugin.wasm", "sha256": "2cf40231f315cda9fb7b333c26f339b7fe03324dd776f9b551132d9a29bfdafa", "profile": "core1+bulk+signext" },
   "contributes": { "provider": { "kind": "credentials" } },
   "capabilities": {
