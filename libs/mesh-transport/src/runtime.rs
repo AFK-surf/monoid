@@ -91,6 +91,53 @@ struct Outbound {
     control: mpsc::Sender<Control>,
 }
 
+enum Selected<A> {
+    Event(Option<Event>),
+    Probe((Node, u64, Control)),
+    Heartbeat,
+    Data((Node, u64, Control)),
+    Outgoing(Option<Packet>),
+    Control((Node, u64, Control)),
+    Accepted(A),
+    WorkerDone,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn select_next<FH, FA, FW, A>(
+    receive: &mut mpsc::Receiver<Event>,
+    inbound_probe_rx: &mut mpsc::Receiver<(Node, u64, Control)>,
+    heartbeat_enabled: bool,
+    heartbeat_fut: FH,
+    inbound_data_rx: &mut mpsc::Receiver<(Node, u64, Control)>,
+    outgoing: &mut mpsc::Receiver<Packet>,
+    inbound_control_rx: &mut mpsc::Receiver<(Node, u64, Control)>,
+    accept_enabled: bool,
+    accept_fut: FA,
+    workers_enabled: bool,
+    worker_fut: FW,
+) -> Selected<A>
+where
+    FH: std::future::Future<Output = ()>,
+    FA: std::future::Future<Output = A>,
+    FW: std::future::Future<Output = Option<()>>,
+{
+    tokio::select! {
+        biased;
+        event = receive.recv() => Selected::Event(event),
+        Some(item) = inbound_probe_rx.recv() => Selected::Probe(item),
+        _ = heartbeat_fut, if heartbeat_enabled => Selected::Heartbeat,
+        bulk = async {
+            tokio::select! {
+                Some(item) = inbound_data_rx.recv() => Selected::Data(item),
+                packet = outgoing.recv() => Selected::Outgoing(packet),
+                Some(item) = inbound_control_rx.recv() => Selected::Control(item),
+                accepted = accept_fut, if accept_enabled => Selected::Accepted(accepted),
+                Some(_) = worker_fut, if workers_enabled => Selected::WorkerDone,
+            }
+        } => bulk,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Peer {
     pub node: Node,
@@ -305,12 +352,33 @@ async fn actor(
     let mut automatic_attempts = 0;
     let mut last_attempt = None;
     let mut attempt_window = 0;
+    let mut throttled_controls: u64 = 0;
     let mut heartbeat = n0_future::time::interval(Duration::from_millis(250));
     heartbeat.set_missed_tick_behavior(n0_future::time::MissedTickBehavior::Skip);
     loop {
         let mut roles_dirty = false;
-        let actions = tokio::select! {
-            _ = heartbeat.tick(), if router.is_active() || router.needs_links() || proof_mode.public.is_some() || proof_mode.leaves.all().next().is_some() => {
+        let heartbeat_enabled = router.is_active()
+            || router.needs_links()
+            || proof_mode.public.is_some()
+            || proof_mode.leaves.all().next().is_some();
+        let selected = select_next(
+            &mut receive,
+            &mut inbound_probe_rx,
+            heartbeat_enabled,
+            async {
+                heartbeat.tick().await;
+            },
+            &mut inbound_data_rx,
+            &mut outgoing,
+            &mut inbound_control_rx,
+            workers.len() < MAX_LINKS,
+            endpoint.accept(),
+            !workers.is_empty(),
+            async { workers.join_next().await.map(|_| ()) },
+        )
+        .await;
+        let actions = match selected {
+            Selected::Heartbeat => {
                 let now = start.elapsed().as_millis() as u64;
                 if let Some(public) = proof_mode.public.as_mut() {
                     if public.expire(now) { let _ = router.directory_roles(public.roles(),true); }
@@ -321,8 +389,8 @@ async fn actor(
                     roles_dirty = true;
                 }
                 router.tick(now)
-            },
-            accepted = endpoint.accept(), if workers.len() < MAX_LINKS => {
+            }
+            Selected::Accepted(accepted) => {
                 let Some(accepted) = accepted else { break };
                 generation += 1;
                 let gen_id = generation;
@@ -337,22 +405,17 @@ async fn actor(
                 });
                 vec![]
             }
-            Some(_) = workers.join_next(), if !workers.is_empty() => { vec![] }
-            Some((peer, gen_id, control)) = inbound_probe_rx.recv() => {
+            Selected::WorkerDone => { vec![] }
+            Selected::Probe((peer, gen_id, control))
+            | Selected::Data((peer, gen_id, control))
+            | Selected::Control((peer, gen_id, control)) => {
                 handle_received(peer, gen_id, control, &links, &mut router, &mut proof_mode, &directory, &start, trace_routing, &activity, &mut roles_dirty)
             }
-            Some((peer, gen_id, control)) = inbound_data_rx.recv() => {
-                handle_received(peer, gen_id, control, &links, &mut router, &mut proof_mode, &directory, &start, trace_routing, &activity, &mut roles_dirty)
-            }
-            Some((peer, gen_id, control)) = inbound_control_rx.recv() => {
-                handle_received(peer, gen_id, control, &links, &mut router, &mut proof_mode, &directory, &start, trace_routing, &activity, &mut roles_dirty)
-            }
-            packet = outgoing.recv() => {
+            Selected::Outgoing(packet) => {
                 let Some(packet) = packet else { break };
-                let actions=router.packet_on(packet.peer, packet.bytes, packet.circuit, start.elapsed().as_millis() as u64);
-                actions
+                router.packet_on(packet.peer, packet.bytes, packet.circuit, start.elapsed().as_millis() as u64)
             }
-            event = receive.recv() => {
+            Selected::Event(event) => {
                 let Some(event) = event else { break };
                 match event {
                     Event::Stop => break,
@@ -433,12 +496,13 @@ async fn actor(
                                 }
                                 keep
                             });
-                            // Reset automatic dial backoff when a peer's advertised address changes.
+                            // Reset dial and routing backoff when a peer is newly added or its address changes.
                             for (peer, new_p) in &next {
-                                if directory.get(peer).is_none_or(|old_p| old_p.address != new_p.address)
-                                    && retry_after.get(peer).is_some_and(|(until, _)| *until != u64::MAX)
-                                {
-                                    retry_after.remove(peer);
+                                if directory.get(peer).is_none_or(|old_p| old_p.address != new_p.address) {
+                                    router.clear_backoff(*peer);
+                                    if retry_after.get(peer).is_some_and(|(until, _)| *until != u64::MAX) {
+                                        retry_after.remove(peer);
+                                    }
                                 }
                             }
                             retry_after.retain(|peer, (until, _)| *until == u64::MAX || next.contains_key(peer));
@@ -446,6 +510,7 @@ async fn actor(
                             for a in proof_mode.leaves.all() {if mode.leaves.get(&a.id).is_none() {router.detach_path_endpoints(a.leaf.endpoint,a.target);}}
                             proof_mode = mode;
                             transport.retain_peers(directory.keys().copied());
+                            roles_dirty = true;
                             Ok(())
                         })();
                         let _ = answer.send(result);
@@ -559,6 +624,8 @@ async fn actor(
         }
         transport.update_routes(router.route_preferences());
         let now = start.elapsed().as_millis() as u64;
+        let mut attempted_origin_discovers = std::collections::BTreeSet::new();
+        let mut sent_origin_discovers = std::collections::BTreeSet::new();
         for action in actions {
             match action {
                 Action::Send(to, frame) => {
@@ -580,6 +647,13 @@ async fn actor(
                                 let _ = link.send_data.try_send(control);
                             }
                             Message::Discover { .. } | Message::Offer { .. } | Message::Broken { .. } => {
+                                let origin_target = match &frame.message {
+                                    Message::Discover { target, path, .. } if path.len() == 1 => {
+                                        attempted_origin_discovers.insert(*target);
+                                        Some(*target)
+                                    }
+                                    _ => None,
+                                };
                                 let is_discover = matches!(frame.message, Message::Discover { .. });
                                 if link.control_bucket.can_take(now, is_discover)
                                     && node_control_bucket.can_take(now, is_discover)
@@ -588,6 +662,16 @@ async fn actor(
                                     if link.send_control.try_send(control).is_ok() {
                                         link.control_bucket.take();
                                         node_control_bucket.take();
+                                        if let Some(target) = origin_target {
+                                            sent_origin_discovers.insert(target);
+                                        }
+                                    } else {
+                                        throttled_controls = throttled_controls.saturating_add(1);
+                                    }
+                                } else {
+                                    throttled_controls = throttled_controls.saturating_add(1);
+                                    if trace_routing && throttled_controls.is_power_of_two() {
+                                        eprintln!("MESH_DIAG control_throttled now={now} total={throttled_controls}");
                                     }
                                 }
                             }
@@ -601,6 +685,11 @@ async fn actor(
                         circuit,
                     });
                 }
+            }
+        }
+        for target in attempted_origin_discovers {
+            if !sent_origin_discovers.contains(&target) {
+                router.cancel_throttled_search(target);
             }
         }
         if now >= attempt_window {
@@ -1178,6 +1267,158 @@ mod policy_tests {
             rx_probe.try_recv().unwrap().frame.message,
             Message::Probe { request: 9, .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn ready_event_and_probes_always_precede_simultaneous_inbound_control_frames() {
+        let scope = [141; 32];
+        let (ev_tx, mut ev_rx) = mpsc::channel::<Event>(QUEUE);
+        let (probe_tx, mut probe_rx) = mpsc::channel::<(Node, u64, Control)>(PROBE_QUEUE);
+        let (data_tx, mut data_rx) = mpsc::channel::<(Node, u64, Control)>(QUEUE);
+        let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<(Node, u64, Control)>(CONTROL_QUEUE);
+        let (_out_tx, mut out_rx) = mpsc::channel::<Packet>(QUEUE);
+
+        let discover = Control {
+            frame: Frame {
+                scope,
+                message: Message::Discover {
+                    request: 1,
+                    target: [2; 32],
+                    path: vec![[1; 32]],
+                },
+            },
+            leaf: None,
+            attachment: None,
+            proofs: vec![],
+        };
+        let probe = Control {
+            frame: Frame {
+                scope,
+                message: Message::Probe {
+                    path: vec![[1; 32], [2; 32]],
+                    cursor: 1,
+                    request: 2,
+                    reply: false,
+                },
+            },
+            leaf: None,
+            attachment: None,
+            proofs: vec![],
+        };
+
+        // Repeat 100 times to ensure deterministic priority (not random select luck).
+        for _ in 0..100 {
+            ev_tx.try_send(Event::Stop).unwrap();
+            probe_tx.try_send(([1; 32], 1, probe.clone())).unwrap();
+            ctrl_tx.try_send(([1; 32], 1, discover.clone())).unwrap();
+            // 1. Lifecycle events (Ready/Stop/...) MUST beat Probe and Control.
+            let first = select_next(
+                &mut ev_rx,
+                &mut probe_rx,
+                false,
+                std::future::pending::<()>(),
+                &mut data_rx,
+                &mut out_rx,
+                &mut ctrl_rx,
+                false,
+                std::future::pending::<()>(),
+                false,
+                std::future::pending::<Option<()>>(),
+            )
+            .await;
+            assert!(matches!(first, Selected::Event(Some(Event::Stop))));
+            // 2. Probes MUST beat simultaneous Control frames.
+            let second = select_next(
+                &mut ev_rx,
+                &mut probe_rx,
+                false,
+                std::future::pending::<()>(),
+                &mut data_rx,
+                &mut out_rx,
+                &mut ctrl_rx,
+                false,
+                std::future::pending::<()>(),
+                false,
+                std::future::pending::<Option<()>>(),
+            )
+            .await;
+            assert!(matches!(second, Selected::Probe(_)));
+            // 3. Control frame is still delivered next, never dropped.
+            let third = select_next(
+                &mut ev_rx,
+                &mut probe_rx,
+                false,
+                std::future::pending::<()>(),
+                &mut data_rx,
+                &mut out_rx,
+                &mut ctrl_rx,
+                false,
+                std::future::pending::<()>(),
+                false,
+                std::future::pending::<Option<()>>(),
+            )
+            .await;
+            assert!(matches!(third, Selected::Control(_)));
+        }
+
+        // 4. Verify data bursts do not starve inbound control (fair inner select).
+        let data = Control {
+            frame: Frame {
+                scope,
+                message: Message::Data {
+                    path: vec![[1; 32], [2; 32]],
+                    cursor: 1,
+                    packet: vec![9],
+                },
+            },
+            leaf: None,
+            attachment: None,
+            proofs: vec![],
+        };
+        for _ in 0..40 {
+            data_tx.try_send(([1; 32], 1, data.clone())).unwrap();
+            ctrl_tx.try_send(([1; 32], 1, discover.clone())).unwrap();
+        }
+        let mut saw_data = false;
+        let mut saw_ctrl = false;
+        for _ in 0..40 {
+            match select_next(
+                &mut ev_rx,
+                &mut probe_rx,
+                false,
+                std::future::pending::<()>(),
+                &mut data_rx,
+                &mut out_rx,
+                &mut ctrl_rx,
+                false,
+                std::future::pending::<()>(),
+                false,
+                std::future::pending::<Option<()>>(),
+            )
+            .await
+            {
+                Selected::Data(_) => saw_data = true,
+                Selected::Control(_) => saw_ctrl = true,
+                _ => panic!("unexpected branch"),
+            }
+        }
+        assert!(saw_data && saw_ctrl, "inner select must serve both data and control fairly");
+    }
+
+    #[test]
+    fn throttled_origin_discover_cancels_search_without_entering_backoff() {
+        let mut r = Router::new([0; 32], [99; 32], [98; 32]);
+        r.directory_roles([([1; 32], true), ([2; 32], true)], true).unwrap();
+        r.link_up([1; 32]);
+        let actions = r.discover([2; 32], 0);
+        assert_eq!(actions.len(), 1);
+        // Simulate all outgoing Discover frames being shed by local token bucket:
+        r.cancel_throttled_search([2; 32]);
+        // Must not be stuck in in-flight search or unreachable backoff at t=1 or t=3001.
+        assert_eq!(r.discover([2; 32], 100).len(), 1);
+        r.cancel_throttled_search([2; 32]);
+        r.expire(5_000);
+        assert_eq!(r.discover([2; 32], 5_000).len(), 1);
     }
 }
 impl ProofMode {

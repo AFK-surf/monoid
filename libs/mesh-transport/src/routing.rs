@@ -114,10 +114,11 @@ struct Seen {
     until: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Backoff {
     until: u64,
     step_ms: u64,
+    tried_neighbors: BTreeSet<Node>,
 }
 
 #[derive(Debug)]
@@ -131,6 +132,7 @@ pub struct Router {
     routes: BTreeMap<Node, Vec<Route>>,
     searches: BTreeMap<Node, Search>,
     backoff: BTreeMap<Node, Backoff>,
+    direct_dead_until: BTreeMap<Node, u64>,
     seen: BTreeMap<(Node, u64), Seen>,
     forward: BTreeMap<(Node, u64), (Message, u64)>,
     next_request: u64,
@@ -152,6 +154,7 @@ impl Router {
             routes: BTreeMap::new(),
             searches: BTreeMap::new(),
             backoff: BTreeMap::new(),
+            direct_dead_until: BTreeMap::new(),
             seen: BTreeMap::new(),
             forward: BTreeMap::new(),
             next_request: 1,
@@ -196,6 +199,7 @@ impl Router {
         });
         self.searches.retain(|n, _| self.allowed.contains(n));
         self.backoff.retain(|n, _| self.allowed.contains(n));
+        self.direct_dead_until.retain(|n, _| self.allowed.contains(n));
         self.active.retain(|n, _| self.allowed.contains(n));
         self.optimize_after.retain(|n, _| self.allowed.contains(n));
         self.search_after.retain(|n, _| self.allowed.contains(n));
@@ -210,8 +214,21 @@ impl Router {
         self.routes.retain(|_,routes| {routes.retain(|r|!pair(r.path.first(),r.path.last()));!routes.is_empty()});
         self.forward.retain(|_,(message,_)|!matches!(message,Message::Discover {path,target,..} if pair(path.first(),Some(target))));
         if let Some(peer)=if self.me==leaf {Some(target)} else if self.me==target {Some(leaf)} else {None} {
-            self.searches.remove(&peer);self.backoff.remove(&peer);self.active.remove(&peer);self.optimize_after.remove(&peer);
+            self.searches.remove(&peer);self.backoff.remove(&peer);self.direct_dead_until.remove(&peer);self.active.remove(&peer);self.optimize_after.remove(&peer);
             self.search_after.remove(&peer);self.bootstrap_after.remove(&peer);
+        }
+    }
+
+    /// Clear unreachable backoff for a peer whose directory entry or address changed.
+    pub fn clear_backoff(&mut self, peer: Node) {
+        self.backoff.remove(&peer);
+    }
+
+    /// Undo an origin search whose Discover frames were all shed by local rate limiting,
+    /// so a reachable target is not falsely placed into unreachable backoff.
+    pub(crate) fn cancel_throttled_search(&mut self, target: Node) {
+        if self.searches.get(&target).is_some_and(|s| !s.satisfied) {
+            self.searches.remove(&target);
         }
     }
 
@@ -296,12 +313,18 @@ impl Router {
 
     /// Replay only pending discoveries when a new authenticated neighbor opens.
     /// This lets a bridge be found without preconnecting the whole directory.
+    /// Also sends one single probe Discover to a genuinely new neighbor for any
+    /// active target currently in unreachable backoff so recovery does not wait
+    /// up to 60 s, without allowing flapping neighbors to bypass backoff.
     pub fn neighbor_ready(&mut self, node: Node, now: u64) -> Vec<Action> {
         self.expire(now);
         let mut actions = vec![];
         for (&target, s) in &self.searches {
             if s.satisfied { continue; }
-            if self.routes(&target).is_empty() && self.neighbors.contains(&target) && node != target {
+            let direct_shortcut = self.routes(&target).is_empty()
+                && self.neighbors.contains(&target)
+                && !self.direct_dead_until.get(&target).is_some_and(|until| now < *until);
+            if direct_shortcut && node != target {
                 continue;
             }
             if node == target && self.routes(&target).iter().any(|r| r.path == [self.me, target]) {
@@ -311,6 +334,45 @@ impl Router {
                 node,
                 Message::Discover {
                     request: s.request,
+                    target,
+                    path: vec![self.me],
+                },
+            ));
+        }
+        // Wake active targets in backoff via a genuinely new neighbor (1 frame per
+        // unseen neighbor, never re-triggering if the same neighbor flaps).
+        let wake_targets: Vec<Node> = self
+            .backoff
+            .iter()
+            .filter(|(target, b)| {
+                self.active.contains_key(*target)
+                    && self.routes(*target).is_empty()
+                    && !self.searches.contains_key(*target)
+                    && !b.tried_neighbors.contains(&node)
+            })
+            .map(|(target, _)| *target)
+            .collect();
+        for target in wake_targets {
+            if self.searches.len() >= MAX_SEARCHES {
+                break;
+            }
+            if let Some(b) = self.backoff.get_mut(&target) {
+                b.tried_neighbors.insert(node);
+            }
+            let request = self.next_request;
+            self.next_request = self.next_request.wrapping_add(1);
+            self.searches.insert(
+                target,
+                Search {
+                    satisfied: false,
+                    request,
+                    started: now,
+                },
+            );
+            actions.push(self.send(
+                node,
+                Message::Discover {
+                    request,
                     target,
                     path: vec![self.me],
                 },
@@ -354,23 +416,36 @@ impl Router {
         for (target, satisfied) in expired {
             self.searches.remove(&target);
             if !satisfied && self.routes(&target).is_empty() {
-                let step_ms = match self.backoff.get(&target) {
-                    Some(prev) => prev.step_ms.saturating_mul(2).min(BACKOFF_MAX_MS),
-                    None => BACKOFF_BASE_MS,
-                };
-                self.backoff.insert(
-                    target,
-                    Backoff {
-                        until: now.saturating_add(step_ms),
-                        step_ms,
-                    },
-                );
+                match self.backoff.get_mut(&target) {
+                    Some(prev) if now < prev.until => {
+                        // A single-neighbor bridge probe timed out while the
+                        // existing backoff window is still active; keep the
+                        // existing backoff deadline without double-escalating.
+                    }
+                    Some(prev) => {
+                        let step_ms = prev.step_ms.saturating_mul(2).min(BACKOFF_MAX_MS);
+                        prev.until = now.saturating_add(step_ms);
+                        prev.step_ms = step_ms;
+                        prev.tried_neighbors.extend(self.neighbors.iter().copied());
+                    }
+                    None => {
+                        self.backoff.insert(
+                            target,
+                            Backoff {
+                                until: now.saturating_add(BACKOFF_BASE_MS),
+                                step_ms: BACKOFF_BASE_MS,
+                                tried_neighbors: self.neighbors.clone(),
+                            },
+                        );
+                    }
+                }
             }
         }
         self.seen.retain(|_, s| s.until > now);
         self.active.retain(|_, until| *until > now);
         self.backoff
             .retain(|n, b| now < b.until || self.active.contains_key(n));
+        self.direct_dead_until.retain(|_, until| *until > now);
         self.bootstrap_after
             .retain(|n, _| self.active.contains_key(n));
         self.optimize_after
@@ -452,8 +527,13 @@ impl Router {
             },
         );
         // Cold discovery to a direct neighbor shortcuts straight to that neighbor
-        // instead of flooding every other neighbor.
-        if self.routes(&target).is_empty() && self.neighbors.contains(&target) {
+        // instead of flooding every other neighbor, unless the direct path recently
+        // failed liveness probes (e.g. working control stream but blackholed datagrams).
+        let direct_blackholed = self
+            .direct_dead_until
+            .get(&target)
+            .is_some_and(|until| now < *until);
+        if self.routes(&target).is_empty() && self.neighbors.contains(&target) && !direct_blackholed {
             return vec![self.send(
                 target,
                 Message::Discover {
@@ -561,7 +641,18 @@ impl Router {
         let mut actions = vec![];
         for target in self.active.keys().copied().collect::<Vec<_>>() {
             if let Some(routes) = self.routes.get_mut(&target) {
-                routes.retain(|r| now.saturating_sub(r.last_good) < DEAD_MS);
+                let mut direct_died = false;
+                routes.retain(|r| {
+                    let alive = now.saturating_sub(r.last_good) < DEAD_MS;
+                    if !alive && r.path.len() == 2 {
+                        direct_died = true;
+                    }
+                    alive
+                });
+                if direct_died {
+                    self.direct_dead_until
+                        .insert(target, now.saturating_add(IDLE_MS));
+                }
                 for r in routes.iter_mut() {
                     if now < r.next_probe {
                         continue;
@@ -897,6 +988,9 @@ impl Router {
                                         r.rtt_ms.saturating_mul(3).saturating_add(sample) / 4
                                     };
                                     r.last_good = now;
+                                    if path.len() == 2 {
+                                        self.direct_dead_until.remove(&target);
+                                    }
                                     r.baseline_ms = r.baseline_ms.min(sample);
                                     if sample > r.baseline_ms.saturating_mul(3).saturating_add(100)
                                     {
@@ -1688,6 +1782,80 @@ mod tests {
         assert!(
             bridge.needs_links(),
             "dead-end 1-link bridge must still dial next hop during cold discovery"
+        );
+    }
+
+    #[test]
+    fn new_bridge_neighbor_and_directory_update_wake_backed_off_target_without_flap_bypass() {
+        // 0 is connected to 1 and 2; target 9 is unreachable initially.
+        let mut nodes: Vec<_> = (0..=4u8)
+            .map(|i| {
+                let mut r = Router::new(n(i), n(99), n(98));
+                r.directory([n(0), n(1), n(2), n(3), n(4)]).unwrap();
+                r
+            })
+            .collect();
+        for &(a, b) in &[(0u8, 1u8), (0, 2)] {
+            nodes[a as usize].link_up(n(b));
+            nodes[b as usize].link_up(n(a));
+        }
+        // Fail initial search for node 4 -> enters backoff [3000, 6000).
+        let actions = nodes[0].packet(n(4), vec![1], 0);
+        run_counted(&mut nodes, 0, actions, 0);
+        nodes[0].expire(3_000);
+        assert!(nodes[0].discover(n(4), 3_500).is_empty());
+
+        // Flapping an already-tried neighbor (node 1) must NOT wake the backed-off target.
+        nodes[0].link_down(n(1));
+        nodes[0].link_up(n(1));
+        assert!(
+            nodes[0].neighbor_ready(n(1), 3_600).is_empty(),
+            "reconnecting an already-tried neighbor must not bypass backoff"
+        );
+
+        // A genuinely new bridge neighbor (node 3, linked to target 4) opens during backoff:
+        // neighbor_ready sends 1 Discover to node 3 and recovers route [0, 3, 4] within 1 RTT.
+        nodes[3].link_up(n(4));
+        nodes[4].link_up(n(3));
+        nodes[0].link_up(n(3));
+        nodes[3].link_up(n(0));
+        let wake = nodes[0].neighbor_ready(n(3), 3_700);
+        assert_eq!(wake.len(), 1, "new bridge must send exactly 1 Discover for backed-off target");
+        run_counted(&mut nodes, 0, wake, 3_710);
+        assert_eq!(
+            nodes[0].routes(&n(4))[0].path,
+            vec![n(0), n(3), n(4)],
+            "target must recover via new bridge without waiting for 60s backoff"
+        );
+
+        // Also verify clear_backoff (used by Directory address change) immediately allows discovery.
+        nodes[0].link_down(n(3));
+        nodes[0].discover(n(4), 4_000);
+        nodes[0].expire(7_000);
+        assert!(nodes[0].discover(n(4), 7_100).is_empty());
+        nodes[0].clear_backoff(n(4));
+        assert!(!nodes[0].discover(n(4), 7_101).is_empty());
+    }
+
+    #[test]
+    fn dead_direct_route_bypasses_shortcut_to_find_multihop_alternate() {
+        let mut w = world(&[(0, 3), (0, 1), (1, 2), (2, 3)]);
+        // Cold discovery takes the direct shortcut [0, 3].
+        let actions = w[0].discover(n(3), 0);
+        let (total, _, _) = run_counted(&mut w, 0, actions, 1);
+        assert_eq!(total, 2);
+        assert_eq!(w[0].routes(&n(3))[0].path, vec![n(0), n(3)]);
+        // Activate traffic, then simulate datagram blackhole on direct (0, 3) until DEAD_MS.
+        let _ = w[0].packet(n(3), vec![1], 2);
+        let rediscover = w[0].tick(1 + DEAD_MS);
+        assert!(
+            rediscover.len() >= 2,
+            "after direct route dies from missed probes, rediscovery must not only retry direct"
+        );
+        run_counted(&mut w, 0, rediscover, 1 + DEAD_MS + 10);
+        assert!(
+            w[0].routes(&n(3)).iter().any(|r| r.path == vec![n(0), n(1), n(2), n(3)]),
+            "must discover multi-hop bypass when direct datagrams are blackholed"
         );
     }
 }
