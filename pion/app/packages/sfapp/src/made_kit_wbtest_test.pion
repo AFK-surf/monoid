@@ -12,6 +12,11 @@ test "fixture modes that need no made-up core open with none linked" {
     open_mode(mode)
     open_drive_fixture(mode)
   }
+  // (a new chat's sheet asked, the stations' pinned folders: nothing of the made-up core's read)
+  open_mode("newchat-station")
+  open_mode("newchat-preset")
+  open_drive_fixture("drive-roots")
+  open_drive_fixture("files")
   sfbase::made_kit.v = kit
   new_run()
 }

@@ -214,7 +214,7 @@ pub fn open_drive_fixture(mode : String) -> Unit {
     // a station's folders pinned, as a member sees them (its drive's page with no folder asked; chat_fixture.mbt)
     "drive-roots" => {
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs(), root: Option::None }))
+      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ station: "ws1/st1", root: Option::None, path: "" }))
     }
     "drive" | "drive-loading" | "drive-failed" | "drive-upload" | "drive-download" | "drive-motion" => {
       sfbase::app.nav.push(.Files)
@@ -672,8 +672,10 @@ pub fn fixture_json_app(json : String) -> sfbase::Source {
 pub fn open_mode(mode : String) -> Unit {
   // (what it sets of a new chat in the made-up core, before its sheets are asked: a connect's model borrowed, a preset
   // picked, the models its panel lists and stars, the stations, the presets: the made-up core's new_fix)
-  if mode == "settings-connect-borrow" || mode.starts_with("newchat") {
-    (sfbase::made().new_fix)(mode)
+  // (none where no made-up core is linked: then there is no new chat of its to set)
+  match sfbase::made_kit.v {
+    Some(kit) => (kit.new_fix)(mode)
+    Option::None => ()
   }
   if mode.starts_with("newchat") {
     match mode {
