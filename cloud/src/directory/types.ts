@@ -153,7 +153,7 @@ FAMILIES.relaysNow = "broadcast";
 FAMILIES.relayQuarantineState = "broadcast";
 FAMILIES.relaySetQuarantined = "broadcast";
 /** What it runs for itself rather than being called for. */
-export const UNCOUNTED = new Set(["constructor", "handOff", "migrateStationMembers", "migrateFreePlan", "send", "settled", "sweep"]);
+export const UNCOUNTED = new Set(["constructor", "handOff", "migrateStationMembers", "migrateFreePlan", "migrateStationCapFloor", "send", "settled", "sweep"]);
 
 export function cleanName(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -188,7 +188,7 @@ export function emailsOf(value: unknown): string[] {
 }
 
 /** The largest member and full station limits a workspace of its own may have. */
-export const LIMITS_MAX = { members: 1000, stations: 256 } as const;
+export const LIMITS_MAX = { members: 1000, stations: STATIONS_PER_WORKSPACE } as const;
 
 /** A workspace's own member and full station limits (its rigs keep RIGS_PER_WORKSPACE). */
 export function limitsOf(input: { members?: unknown; stations?: unknown }): { members: number; stations: number } {

@@ -1,10 +1,11 @@
+import { STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
 import { nowSeconds } from "../auth";
 import { MESH_RELAY_TABLES } from "../mesh-relay-registry";
 import { RELAY_TABLES } from "../relay-registry";
 import type { DirectoryDb } from "./db";
 
 /** Sets up Durable Object SQLite tables and forward-only column migrations. */
-export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void }): void {
+export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }): void {
   db.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER);
       CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -126,6 +127,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   )`);
   runMigrations.freePlan();
   runMigrations.stationMembers();
+  runMigrations.stationCapFloor();
   // A rig (a station that only runs tasks, 2026-11-10): a machine that only runs what the workspace's stations send it, its person's (the one
   // who added it: `enrolled_by`). `rig` is 1 on its row and on the enrollment that makes one; absent before them.
   for (const table of ["station_members", "enrollments"]) {
@@ -168,5 +170,18 @@ export function migrateFreePlan(db: DirectoryDb): void {
     db.run(`UPDATE users SET admitted = 'granted' WHERE sub IN (SELECT created_by FROM workspaces)
       AND (admitted IS NULL OR admitted NOT IN ('code', 'granted')) AND NOT (admitted IS NULL AND sub IN (SELECT sub FROM members))`);
     db.run("INSERT INTO migrations (name, at) VALUES ('free-plan', ?)", nowSeconds());
+  });
+}
+
+/**
+ * While every workspace shared one station cap, a company's max_stations was kept but not read, and the console wrote
+ * other values into it. Now that it is read, each is set to the cap it had in practice (STATIONS_PER_WORKSPACE, also
+ * the most a limit may be now), once; one the admin sets after this stands.
+ */
+export function migrateStationCapFloor(db: DirectoryDb): void {
+  if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'station-cap-floor'")) return;
+  db.ctx.storage.transactionSync(() => {
+    db.run("UPDATE workspaces SET max_stations = ? WHERE max_members IS NOT NULL AND max_stations IS NOT NULL AND max_stations <> ?", STATIONS_PER_WORKSPACE, STATIONS_PER_WORKSPACE);
+    db.run("INSERT INTO migrations (name, at) VALUES ('station-cap-floor', ?)", nowSeconds());
   });
 }

@@ -415,6 +415,17 @@ export class Directory extends ProductionDirectory {
     this.ctx.storage.sql.exec("UPDATE users SET admitted = NULL WHERE sub = ?", sub);
   }
   /** An account that created its workspaces before the free plan, admitted as `admitted` then; the plan's change runs again. */
+  /** A company's station limit as the console wrote it while every workspace shared one cap; the floor's migration runs again. */
+  beforeStationCapFloor(workspace: string, stations: number) {
+    this.ctx.storage.sql.exec("UPDATE workspaces SET max_stations = ? WHERE id = ?", stations, workspace);
+    this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'station-cap-floor'");
+    this.migrateStationCapFloor();
+  }
+  /** The migrations as a restart runs them (each done once). */
+  restartMigrations() {
+    this.migrateFreePlan();
+    this.migrateStationCapFloor();
+  }
   beforeFreePlan(sub: string, admitted: string | null) {
     this.ctx.storage.sql.exec("UPDATE users SET admitted = ? WHERE sub = ?", admitted, sub);
     this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'free-plan'");

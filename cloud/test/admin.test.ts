@@ -356,6 +356,39 @@ test("plans cap people, full stations and rigs: free 2/3/3, standard 5/10/10, a 
   }
 });
 
+test("a company's station limit written while every workspace shared one cap is set to that cap once; one set after stands", async () => {
+  const h = await harness();
+  try {
+    const aliceAdmin = h.as(await h.login("alice"), "admin");
+    const directory = (await h.object("DIRECTORY", "primary")) as { beforeStationCapFloor(workspace: string, stations: number): Promise<void>; restartMigrations(): Promise<void> };
+    const listed = async (id: string) => ((await (await aliceAdmin("GET", "/v1/admin/workspaces")).json()) as any).workspaces.find((w: any) => w.id === id);
+    const enroll = async (workspace: string) => {
+      const made = await aliceAdmin("POST", `/v1/admin/workspaces/${workspace}/enrollments`, { name: "s" });
+      if (!made.ok) return [made.status, ((await made.json()) as any).error];
+      const { token } = (await made.json()) as any;
+      const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+      const station = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+      const signature = hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(`stillfail-station-enroll-v1:${h.origin}:${token}:${station}`)));
+      return (await h.fetch("/v1/stations/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, station, signature, version: "0.3.1" }) })).status;
+    };
+    const small = ((await (await aliceAdmin("POST", "/v1/admin/workspaces", { name: "Small", owners: ["boss@example.test"], members: 20, stations: 5 })).json()) as any).id;
+    const large = ((await (await aliceAdmin("POST", "/v1/admin/workspaces", { name: "Large", owners: ["chief@example.test"], members: 20, stations: 5 })).json()) as any).id;
+    await directory.beforeStationCapFloor(small, 2);
+    assert.equal((await listed(small)).station_seats, 64, "a small one from before is raised to the cap it had");
+    await directory.beforeStationCapFloor(large, 256);
+    assert.deepEqual([(await listed(small)).station_seats, (await listed(large)).station_seats], [64, 64], "a larger one from before comes down to the most a limit may be");
+    for (let n = 0; n < 3; n++) assert.equal(await enroll(small), 200, `station ${n + 1}`);
+    // Set by the admin after it: it stands, a restart's migrations leave it.
+    assert.deepEqual(await (await aliceAdmin("POST", `/v1/admin/workspaces/${small}/limits`, { members: 20, stations: 2 })).json(), { members: 20, stations: 2 });
+    await directory.restartMigrations();
+    assert.equal((await listed(small)).station_seats, 2);
+    assert.deepEqual(await enroll(small), [429, "too_many_stations"]);
+    assert.equal((await listed(small)).stations.length, 3, "those already in stay");
+  } finally {
+    await h.close();
+  }
+});
+
 test("those who created a workspace before the free plan keep creating, as the admin's say", async () => {
   const h = await harness();
   try {
@@ -529,7 +562,7 @@ test("the admin makes a workspace for a company: its owners by email, limits of 
     const acme = { name: "Acme", owners: ["Boss@example.test", " boss@example.test"], members: 3, stations: 1 };
     assert.equal((await bobAdmin("POST", "/v1/admin/workspaces", acme)).status, 404);
     assert.equal((await alice("POST", "/v1/admin/workspaces", acme)).status, 404);
-    for (const wrong of [{ name: "" }, { owners: [] }, { owners: ["nobody"] }, { members: 0 }, { members: 1001 }, { members: "3" }, { stations: 257 }, { stations: 1.5 }, { owners: ["a@example.test", "b@example.test", "c@example.test", "d@example.test"] }]) {
+    for (const wrong of [{ name: "" }, { owners: [] }, { owners: ["nobody"] }, { members: 0 }, { members: 1001 }, { members: "3" }, { stations: 65 }, { stations: 1.5 }, { owners: ["a@example.test", "b@example.test", "c@example.test", "d@example.test"] }]) {
       assert.ok([400, 429].includes((await aliceAdmin("POST", "/v1/admin/workspaces", { ...acme, ...wrong })).status), JSON.stringify(wrong));
     }
     const made = await (await aliceAdmin("POST", "/v1/admin/workspaces", acme)).json() as any;

@@ -132,7 +132,7 @@ const emailsIn = (text: string) => text.split(/[\s,，;；]+/).filter(Boolean); 
 
 /** Whole numbers from 1 to the most the cloud takes (directory.ts LIMITS_MAX), or null. */
 const limit = (text: string, max: number): number | null => (/^[0-9]{1,4}$/.test(text.trim()) && Number(text) >= 1 && Number(text) <= max ? Number(text) : null);
-const MAX = { members: 1000, stations: 256 };
+const MAX = { members: 1000, stations: STATIONS_PER_WORKSPACE };
 
 function LimitFields({ members, setMembers, stations, setStations, submit }: { members: string; setMembers(v: string): void; stations: string; setStations(v: string): void; submit(): void }) {
   const enter = (e: React.KeyboardEvent<HTMLElement>) => { if (e.key === "Enter" && !e.isComposing) submit(); };

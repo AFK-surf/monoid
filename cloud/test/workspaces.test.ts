@@ -478,7 +478,7 @@ test("initSchema creates indexes for hot Directory lookups and stays idempotent"
       },
     };
     const db = new DirectoryDb({ storage: { sql } } as unknown as DurableObjectState, {} as Env);
-    const migrations = { freePlan() {}, stationMembers() {} };
+    const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
     initSchema(db, migrations);
     initSchema(db, migrations);
 
