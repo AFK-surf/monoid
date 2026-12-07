@@ -407,7 +407,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Infer(job)) => job.run(w)
           Some(McpList(job)) => job.run(w)
           Some(McpCall(job)) => job.run(w)
-          Some(PluginCall(job)) => job.run(w)
+          Some(PluginCall(job)) => job.run(w, stop_tok)
           Some(MemoryEdit(job)) => job.run()
           Some(AirplayInstall(job)) => job.run(w)
           Some(DeviceScan(job)) => job.run(w)

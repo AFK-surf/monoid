@@ -7,6 +7,7 @@
 
 import "host_native"
 import "host_plugins"
+import "host_runtime"
 import "plugin_proto" as proto
 import "plugin_registry" as reg
 import "station_sys"
@@ -68,18 +69,19 @@ fn run(world : World) -> Result[String, String] {
   let seen : Mutex[Array[String]] = Mutex::new([])
   let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
   let get = host_plugins::tool_name("monoid.example.tool-linear", "linear_get_issue")
-  let secret = fn(plugin : String, key : String, host : String) -> Result[String, proto::PolicyError] {
-    if plugin == "monoid.example.tool-linear" && key == "api_token" && host == "api.linear.app" { Ok(TOKEN) } else { Err(proto::policy_err("secret_unset", key)) }
+  let secret = fn(plugin : String, key : String, host : String) -> Result[host_plugins::Secret, proto::PolicyError] {
+    if plugin == "monoid.example.tool-linear" && key == "api_token" && host == "api.linear.app" { Ok(host_plugins::Secret::{ value: TOKEN, active: fn() { true } }) } else { Err(proto::policy_err("secret_unset", key)) }
   }
   let dialed : Array[String] = []
+  let env = fn(ca : String) { host_plugins::CallEnv::{ secret, net: net_to(port, ca, dialed), stop: host_runtime::CancelToken::new(), now_ms: now } }
   let mut ok = host_plugins::ToolAnswer::{ text: "", is_error: true }
   let mut untrusted = ok
   scope(world, fn(s : Scope) -> Unit {
     let (sv, cert, key) = (seen, leaf.cert_pem(), leaf.key_pem())
     spawn(s, fn() -> Unit { serve(listener, cert, key, 2, sv) })
-    ok = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-7\"}", secret, net_to(port, ca.cert_pem(), dialed), now)
+    ok = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-7\"}", env(ca.cert_pem()))
     // (a certificate no root here signed: refused before anything is sent)
-    untrusted = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-8\"}", secret, net_to(port, "", dialed), now)
+    untrusted = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-8\"}", env(""))
     host_native::sock_listen_close(listener)
   })
   let heard = seen.lock()

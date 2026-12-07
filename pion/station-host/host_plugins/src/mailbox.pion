@@ -176,9 +176,16 @@ pub fn SyncBox::trap(self : SyncBox, ws : String, t : TrapRec) -> Bool {
   for k in under(st, "t:") {
     waiting = waiting + traps_of(st, k).length()
   }
-  let kept = waiting < MAX_PENDING_TRAPS
+  let recs = traps_of(st, ws).to_array()
+  // (a clean run waiting after the plugin's last one says nothing more)
+  let mut last_ok = false
+  for r in recs {
+    if r.id == t.id {
+      last_ok = r.ok
+    }
+  }
+  let kept = waiting < MAX_PENDING_TRAPS && !(t.ok && last_ok)
   if kept {
-    let recs = traps_of(st, ws).to_array()
     recs.push(t)
     st.set("t:" + ws, Item::Traps(recs.to_imm()))
   }

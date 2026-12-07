@@ -7,15 +7,19 @@ import "plugin_proto" as proto
 import "plugin_registry" as reg
 import "station_sys"
 
+// What a store may be on disk: what `kv_load` reads back, checked the same way before it is written.
+let KV_FILE_MOST : Int64 = 33619968L
+let KV_NODES_MOST : Int = 65536
+
 fn kv_path(data : String, ws : String, id : String) -> String {
   data + "/workspaces/" + ws + "/plugin-kv/" + reg::sha256_text(id) + ".json"
 }
 
 fn kv_load(data : String, ws : String, id : String) -> Result[Map[String, String], String] {
   let out : Map[String, String] = Map::new()
-  match station_sys::read_file_strict_capped(kv_path(data, ws, id), proto::MAX_KV_BYTES * 2L + 65536L) {
+  match station_sys::read_file_strict_capped(kv_path(data, ws, id), KV_FILE_MOST) {
     Ok(b) =>
-    match proto::parse_json_limited(b.to_string(), proto::JSON_MAX_NODES * 4) {
+    match proto::parse_json_limited(b.to_string(), KV_NODES_MOST) {
       Ok(proto::Json::Obj(fs)) => {
         for f in fs {
           match f.1 {
@@ -32,16 +36,20 @@ fn kv_load(data : String, ws : String, id : String) -> Result[Map[String, String
   Ok(out)
 }
 
-fn kv_save(data : String, ws : String, id : String, kv : Map[String, String]) -> Result[Unit, String] {
+fn kv_save(data : String, ws : String, id : String, kv : Map[String, String]) -> Result[Unit, (String, String)] {
   let fs : Array[(String, proto::Json)] = []
   for k in kv.keys() {
     fs.push((k, proto::js(kv.get(k).unwrap_or(""))))
   }
+  let text = proto::json_text(proto::Json::Obj(fs))
+  if text.to_bytes().length().to_int64() > KV_FILE_MOST || proto::parse_json_limited(text, KV_NODES_MOST) is Err(_) {
+    return Err(("kv_quota", "the store would be larger than this station reads back"))
+  }
   let dir = data + "/workspaces/" + ws + "/plugin-kv"
-  if station_sys::mkdir_p(dir) && station_sys::write_file_atomic(kv_path(data, ws, id), proto::json_text(proto::Json::Obj(fs)).to_bytes(), mode=384) {
+  if station_sys::mkdir_p(dir) && station_sys::write_file_atomic(kv_path(data, ws, id), text.to_bytes(), mode=384) {
     Ok(())
   } else {
-    Err("the plugin's store cannot be written")
+    Err(("kv_unavailable", "the plugin's store cannot be written"))
   }
 }
 
@@ -80,6 +88,6 @@ fn kv_apply(data : String, ws : String, m : proto::Manifest, e : proto::Effect) 
   }
   match kv_save(data, ws, m.id, kv) {
     Ok(_) => proto::AsyncResult::Ack(id)
-    Err(why) => proto::AsyncResult::Failed(id, "kv_unavailable", why)
+    Err((code, why)) => proto::AsyncResult::Failed(id, code, why)
   }
 }

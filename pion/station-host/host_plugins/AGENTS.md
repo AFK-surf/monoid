@@ -26,6 +26,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - A plugin's tool is listed and called from one reckoning (`load_plugin`, not quarantined, `tool:<name>` granted), and
   every policy check of a call is given the effective manifest (`plugin_registry::effective_manifest`) alone, never
   the manifest the plugin asked with. A call runs off the sessions actor in an instance of its own, let go of as it
-  ends whatever happened.
+  ends whatever happened, holding its own plugin's module alone, within a whole-call deadline and the station's stop
+  (its token's wake given to every socket).
 - A plugin's request is made to an address checked after resolving, TLS verified for the name; nothing is exempt for
   loopback or tests (they inject `Net`). Its secret is added by the host and nothing echoing one reaches the plugin.
