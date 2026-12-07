@@ -49,7 +49,7 @@ struct RunAsk {
 
 enum GrantJob {
   List(host_vault::Caller,String,String,String,host_http::Pending)
-  Run(RunAsk,String,host_http::Pending)
+  Run(RunAsk,host_runtime::Mailbox[Request],RoomUses,String,host_http::Pending)
   // A command another station sent: its peer, workspace, request and the directory it runs in.
   Incoming(IncomingGrant)
   // secret_use: the caller, home workspace, arguments.
@@ -69,7 +69,7 @@ enum GrantJob {
 fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
   match self {
     List(_,_,_,rid,done) => answer(rid,Err(why),done)
-    Run(_,rid,done) => answer(rid,Err(why),done)
+    Run(ask,box,rooms,rid,done) => { release_room(box,rooms,ask.session); answer(rid,Err(why),done) }
     Ask(_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
     Mutate(_,_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
     Cancel(_,_,_,rid,done) => answer(rid,Err(why),done)
@@ -83,13 +83,13 @@ fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
 fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
   match job {
     List(caller,home,person,rid,done) => answer(rid,self.door.list(w,caller,home,person),done)
-    Run(ask,rid,done) => {
+    Run(ask,box,rooms,rid,done) => {
       let ran = match self.door.run(w,ask.caller,ask.home,ask.grant,ask.command,ask.cwd,ask.under,ask.station,ask.env,ask.seconds,station_environment(),stop=Some(self.door.stop)) {
         Err(e) => Err(e)
         Ok(Here(text)) => Ok(text)
         Ok(Elsewhere(remote)) => self.elsewhere(w,ask.caller.workspace,ask.session,ask.seconds,remote)
       }
-      self.rooms.end(ask.session)
+      release_room(box,rooms,ask.session)
       answer(rid,ran,done)
     }
     Incoming(job) => run_incoming_vault(w,self.plane,self.sent,job,self.door.stop,Some(self.door))
@@ -305,7 +305,7 @@ fn post_system_card(w : World, db : sql_db::Db, session : String, text : String,
 
 // secret_list, secret_use, secret_cancel, secret_run (vault/tool.ts):
 // checked here; short requests run on waits' pool, commands (which may run an hour) on grants'.
-fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending, connects : Option[host_connects::ConnectsHandle] = None) -> Result[Unit,String] {
+fn vault_command(w : World,waits : WaitPool,pool : WaitPool,box : host_runtime::Mailbox[Request],rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending, connects : Option[host_connects::ConnectsHandle] = None) -> Result[Unit,String] {
   let home = home_workspace(w,data).unwrap_or("")
   let ws = workspace.unwrap_or(home)
   let rid = base_codec::json_stringify(id)
@@ -359,7 +359,7 @@ fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,nam
   }
   let ask = RunAsk::{caller:caller,home:home,session:session,grant:field(args,"grant"),command:field(args,"command"),cwd:cwd,under:if cwd == root { "" } else { cwd.slice(root.length()+1,cwd.length()) },station:field(args,"station"),env:field(args,"env"),seconds:seconds}
   if !rooms.start(session,false) { return Err("workspace maintenance in progress") }
-  if !pool.submit(Grant(Run(ask,rid,done))) { rooms.end(session); return Err("the station is busy with grant commands; ask again shortly") }
+  if !pool.submit(Grant(Run(ask,box,rooms,rid,done))) { rooms.end(session); return Err("the station is busy with grant commands; ask again shortly") }
   Ok(())
 }
 

@@ -249,3 +249,52 @@ test "parity(farview): host.json validation, target id format, tab events, and c
     _ => panic("expected first line")
   }
 }
+
+test "parity(browser-signin-revocation): BrowserGrantLedger CAS save conflict, ws-change context reset, forget_chrome_context, and browser_grant_site" {
+  let dir = station_sys::tmpdir() + "/sf-bsr-cas-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir + "/browser"), "mkdir bsr-cas")
+  let l1 = match browser_grant_ledger(dir) { Ok(l) => l; Err(e) => panic("l1: " + e) }
+  let l2 = match browser_grant_ledger(dir) { Ok(l) => l; Err(e) => panic("l2: " + e) }
+
+  let row1 = base_codec::json_obj([
+    input_word("request", "req-1"),
+    input_word("workspace", "ws-1"),
+    input_word("engine", "chrome"),
+    ("until", base_codec::json_int64(1900000000L)),
+    ("sites", base_codec::json_arr([base_codec::json_str("github.com")])),
+  ])
+  l1.chrome_context("s1", "ws://127.0.0.1:9222/devtools/browser/old", "ctx-1")
+  l1.change("s1", "req-1", "chrome", Some(row1))
+  debug_assert(l1.save(dir).is_ok(), "first CAS save succeeds")
+
+  // Stale concurrent writer l2 must fail closed with conflict (no silent overwrite).
+  l2.change("s1", "req-2", "chrome", Some(row1))
+  match l2.save(dir) {
+    Err(e) => debug_assert(e.contains("changed"), "stale CAS save refused: " + e)
+    Ok(_) => panic("stale CAS save must fail closed")
+  }
+
+  // Reloading sees inherited_contexts for old ws, empty for new ws; chrome_context on new ws resets old contexts WITHOUT calling forget_chrome_context first, while preserving signedIn rows.
+  let l3 = match browser_grant_ledger(dir) { Ok(l) => l; Err(e) => panic("l3: " + e) }
+  debug_assert(l3.inherited_contexts("ws://127.0.0.1:9222/devtools/browser/old").length() == 1, "old ws inherits ctx-1")
+  debug_assert(l3.inherited_contexts("ws://127.0.0.1:9222/devtools/browser/new").length() == 0, "new ws inherits no old contexts")
+  l3.chrome_context("s2", "ws://127.0.0.1:9222/devtools/browser/new", "ctx-2")
+  let new_ctxs = l3.inherited_contexts("ws://127.0.0.1:9222/devtools/browser/new")
+  debug_assert(new_ctxs.length() == 1 && new_ctxs[0].0 == "s2", "ws change itself drops s1 context and keeps only s2")
+  debug_assert(l3.inherited_contexts("ws://127.0.0.1:9222/devtools/browser/old").length() == 0, "old ws no longer matches after ws change")
+  debug_assert(l3.session_rows("s1").length() == 1, "ws change preserves s1 grant records until rechecked")
+  l3.forget_chrome_context("s2", "ws://127.0.0.1:9222/devtools/browser/new")
+  debug_assert(l3.inherited_contexts("ws://127.0.0.1:9222/devtools/browser/new").length() == 0, "forget_chrome_context clears s2")
+  debug_assert(l3.save(dir).is_ok(), "fresh save succeeds")
+
+  // Site matching & deliberate input guard.
+  debug_assert(browser_grant_site("api.github.com", ["github.com"].to_imm()), "subdomain matches grant site")
+  debug_assert(!browser_grant_site("evil-github.com", ["github.com"].to_imm()), "unrelated domain rejected")
+  debug_assert(deliberate_browser_input(base_codec::json_obj([input_word("t", "text")])), "text is deliberate")
+  debug_assert(deliberate_browser_input(base_codec::json_obj([input_word("t", "key"), input_word("kind", "down")])), "key down is deliberate")
+  debug_assert(!deliberate_browser_input(base_codec::json_obj([input_word("t", "pointer"), input_word("kind", "move")])), "pointer move is not deliberate")
+
+  let _ = station_sys::unlink(dir + "/browser/contexts.json")
+  let _ = station_sys::rmdir(dir + "/browser")
+  let _ = station_sys::rmdir(dir)
+}

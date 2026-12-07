@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_common"
 import "host_connects"
 import "host_devices"
 import "host_http"
@@ -191,13 +192,7 @@ fn call_devices_or_connects_tool(
         let attached = match registered_devices(db,ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e,true))) }
         text_result("{\"devices\":"+attached+",\"phones\":" + phones + ",\"rigs\":" + rigs + "}", false)
       }
-      "device_use" => {
-        let requester = session_created_by(db, session)
-        match svc.ask_phone_grant_mcp_json(session, ws, requester, base_codec::json_stringify(args), clock_now_ms(w)) {
-          Ok(v) => text_result(v, false)
-          Err(e) => text_result(e, true)
-        }
-      }
+      "device_use" => handle_phone_use_mcp(w, db, svc, session, ws, args)
       "station_use" => {
         let target = field(args, "station").trim()
         let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
@@ -439,52 +434,53 @@ fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64) -> In
   closed
 }
 
-// Single canonical ADB approval card format matching host_devices/src/phone_card_outbox.pion:605 (`adb.request`).
-fn build_phone_reask_card_json(req_id : String, owner : String, reason : String) -> String {
-  let opts = base_codec::json_arr([
-    base_codec::json_obj([("label", base_codec::json_str("1 小时")), ("detail", base_codec::json_str("最多 1 小时")), ("action", base_codec::json_str("reply"))]),
-    base_codec::json_obj([("label", base_codec::json_str("8 小时")), ("detail", base_codec::json_str("最多 8 小时")), ("action", base_codec::json_str("reply"))]),
-    base_codec::json_obj([("label", base_codec::json_str("本次对话")), ("detail", base_codec::json_str("直到对话归档")), ("action", base_codec::json_str("reply"))]),
-    base_codec::json_obj([("label", base_codec::json_str("闲置 1 小时失效")), ("detail", base_codec::json_str("1 小时不用自动结束")), ("action", base_codec::json_str("reply")), ("recommended", base_codec::json_bool(true))]),
-    base_codec::json_obj([("label", base_codec::json_str("拒绝")), ("detail", base_codec::json_str("不授权此手机")), ("action", base_codec::json_str("reply"))]),
-  ])
-  let adb_obj = base_codec::json_obj([
-    ("request", base_codec::json_str(req_id)),
-    ("reason", base_codec::json_str(reason)),
-    ("lasts", base_codec::json_str("chat")),
-  ])
-  base_codec::json_stringify(base_codec::json_obj([
-    ("type", base_codec::json_str("options")),
-    ("options", opts),
-    ("assignee", base_codec::json_str(owner)),
-    ("adb", adb_obj),
-  ]))
-}
-
 // P1-5 R3: Reuse host_devices' single `adb.request` card format (never post a second card on fresh ask)
-// and NEVER swallow `revoke_phone_grant` failures on `done`.
+// and NEVER swallow `release_phone_grants` failures on `done`.
 fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json) -> base_codec::Json {
   let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
   let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
   let now = clock_now_ms(w)
   if is_done {
-    let mut released = 0
-    match db.all("SELECT id, owner FROM adb_requests WHERE session=?1 AND status IN ('pending','granted')", [base_codec::json_str(session)]) {
-      Ok(rows) => {
-        for r in rows {
-          let rid = text_column(r, "id")
-          let owner = text_column(r, "owner")
-          if rid != "" {
-            match svc.revoke_phone_grant(rid, owner, ws) {
-              Ok(_) => { released = released + 1 }
-              Err(e) => return text_result("failed to revoke phone grant " + rid + ": " + e, true)
+    let owner_arg = field(args, "owner").trim()
+    let dev_arg = field(args, "device").trim()
+    let owner_filter : Option[String] = if owner_arg != "" {
+      Some(owner_arg)
+    } else if dev_arg != "" {
+      // Match Node `station/src/devices/module.ts:231,303`: collect ALL matches;
+      // refuse ambiguous (>1) or unknown (0) device names without releasing any owner.
+      let matches : Array[String] = []
+      let dev_lc = station_common::ascii_lower(dev_arg)
+      match base_codec::json_parse(svc.list_phones_for_workspace_json(ws)) {
+        Ok(Arr(phones)) => {
+          for ph in phones {
+            let serial = station_common::ascii_lower(field(ph, "serial"))
+            let dname = station_common::ascii_lower(field(ph, "device"))
+            let oemail = station_common::ascii_lower(field(prop(ph, "owner"), "email"))
+            if dname == dev_lc || serial == dev_lc || (oemail != "" && oemail == dev_lc) {
+              if oemail != "" { matches.push(oemail) }
             }
           }
         }
+        _ => ()
       }
-      Err(e) => return text_result("failed to read phone grants: " + e.message, true)
+      if matches.length() > 1 {
+        return text_result("Multiple devices named " + dev_arg + " in this workspace: specify the device serial/id from device_list.", true)
+      }
+      if matches.length() == 1 {
+        Some(matches[0])
+      } else if dev_arg.contains("@") {
+        Some(dev_arg)
+      } else {
+        return text_result("No device named " + dev_arg + " in this workspace: call device_list first.", true)
+      }
+    } else {
+      None
     }
-    let closed = close_session_adb_cards(db, session, now)
+    let released = match svc.release_phone_grants(session, owner_filter, now) {
+      Ok(n) => n
+      Err(e) => return text_result("failed to release phone grants: " + e, true)
+    }
+    let closed = if owner_filter.is_none() { close_session_adb_cards(db, session, now) } else { 0 }
     if released == 0 && closed == 0 {
       return text_result("This chat holds no phone grant or request: nothing to hand back.", false)
     }
@@ -496,30 +492,16 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
   let reason = field(args, "reason").trim()
   let assignee = session_created_by(db, session)
   if reask {
-    let mut existing_id = ""
-    let mut existing_owner = assignee
-    let mut existing_reason = reason
-    match db.first("SELECT id, owner, body FROM adb_requests WHERE session=?1 AND status='pending' ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(session)]) {
+    let mut reask_owner = assignee
+    match db.first("SELECT owner FROM adb_requests WHERE session=?1 AND status='pending' ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(session)]) {
       Ok(Some(r)) => {
-        existing_id = text_column(r, "id")
         let ro = text_column(r, "owner")
-        if ro != "" { existing_owner = ro }
-        if existing_reason == "" {
-          match base_codec::json_parse(text_column(r, "body")) {
-            Ok(b) => { let br = field(b, "reason").trim(); if br != "" { existing_reason = br } }
-            Err(_) => ()
-          }
-        }
+        if ro != "" { reask_owner = ro }
       }
       _ => ()
     }
-    if existing_id == "" {
-      return text_result("No pending phone request to reask: call phone_use with a reason first.", true)
-    }
-    let _ = close_session_adb_cards(db, session, now)
-    let card_json = build_phone_reask_card_json(existing_id, existing_owner, existing_reason)
-    return match post_system_card(w, db, session, if existing_reason != "" { existing_reason } else { "Request phone access" }, card_json) {
-      Ok(ts) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(ts)) + ",\"request\":" + base_codec::json_stringify(base_codec::json_str(existing_id)) + ",\"status\":\"pending\",\"reask\":true}", false)
+    return match svc.reask_phone_grant(session, reask_owner, reason, now) {
+      Ok(rec) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(rec.card_ts.unwrap_or(""))) + ",\"request\":" + base_codec::json_stringify(base_codec::json_str(rec.id)) + ",\"status\":\"pending\",\"reask\":true}", false)
       Err(e) => text_result(e, true)
     }
   }

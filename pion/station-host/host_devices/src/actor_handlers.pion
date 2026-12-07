@@ -78,7 +78,8 @@ fn handle_command(
     DeviceCommand::SetStationId(sid) => { store.station_id = sid }
     DeviceCommand::TouchPhoneGrant(gid) => { let _ = store.touch_phone_grant(gid, now_ms) }
     DeviceCommand::ThreadChanged(tid) => { notify_phone_title_changes(store, event_subs, tid) }
-    DeviceCommand::SessionArchived(session) => {
+    DeviceCommand::SessionArchived(session, ws_opt) => {
+      end_session_phone_grants_on_archive(store, doors, phones, Some(phone_displays), Some(grant_servers), event_subs, session, now_ms, workspace=ws_opt)
       handle_session_archived_with(store, rig_reqs, session, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
     DeviceCommand::ReleaseDoorTunnel(gid, tok) => {
@@ -204,9 +205,12 @@ fn handle_command(
       let _ = reply.send(sb.to_string())
     }
     DeviceCommand::ListPhoneGrantsJson(owner_email, workspace, reply) => {
+      let _ = expire_owner_grants(store, owner_email, now_ms, event_subs)
       let body = store.list_owner_grants_and_revokes_json(owner_email, workspace, now_ms).unwrap_or("{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}")
       let _ = reply.send(body)
     }
+    DeviceCommand::ReleasePhoneGrants(session, owner_filter, at_ms, reply) => { let _ = reply.send(match release_session_phone_grants(store, session, owner_filter, at_ms, event_subs, doors=Some(doors), phones=Some(phones), phone_displays=Some(phone_displays), grant_servers=Some(grant_servers)) { Ok(xs) => Ok(xs.length()); Err(e) => Err(e) }) }
+    DeviceCommand::ReaskPhoneGrant(session, owner_email, reason, at_ms, reply) => { let _ = reply.send(match store.reask_phone_request_with_card(session, owner_email, reason, at_ms) { Ok(r) => Ok(r.to_json()); Err(e) => Err(e) }) }
     DeviceCommand::AskPhoneGrantForMcp(session, workspace, requester, device, reason, at_ms, reply) => {
       handle_ask_phone_grant_for_mcp(w, s, actor_mailbox, actor_token, store, doors, grant_server_pids, grant_servers, phone_displays, phones, event_subs, seq, session, workspace, requester, device, reason, at_ms, reply)
     }
@@ -215,34 +219,17 @@ fn handle_command(
         Ok(r) => r
         Err(e) => { let _ = reply.send(Err(e)); return }
       }
-      let pending_req = grant_proto::PhoneRequestRecord::{
-        id: req.id,
-        session: req.session,
-        chat: req.chat,
-        owner: req.owner,
-        reason: req.reason,
-        at: req.at,
-        status: grant_proto::GrantStatus::Pending,
-        grant_scope: req.grant_scope,
-        exp: None,
-        thread: req.thread,
-        card_ts: req.card_ts,
-        why: None,
-        last_used_at: None,
-        signed: req.signed,
-        link: req.link,
-        told_link: req.told_link,
-      }
+      let pending_req = grant_proto::PhoneRequestRecord::{ ..req, status: grant_proto::GrantStatus::Pending, exp: None, why: None, last_used_at: None }
       match store.create_phone_request(pending_req) {
         Ok(_) => { let _ = reply.send(Ok(pending_req.to_json())) }
         Err(e) => { let _ = reply.send(Err(e)) }
       }
     }
     DeviceCommand::DecidePhoneGrant(dec, reply) => {
-      handle_decide_phone_grant(store, now_ms, now_secs, dec, reply)
+      handle_decide_phone_grant(store, now_ms, now_secs, dec, reply, event_subs=event_subs)
     }
     DeviceCommand::RevokePhoneGrant(id, email, workspace, reply) => {
-      handle_revoke_phone_grant(store, doors, phones, now_ms, now_secs, id, email, workspace, reply, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
+      handle_revoke_phone_grant(store, doors, phones, now_ms, now_secs, id, email, workspace, reply, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers), event_subs=event_subs)
     }
     DeviceCommand::RegisterGrantServerPid(grant_id, pid, reply) => {
       let m = grant_server_pids.lock()
@@ -642,6 +629,7 @@ fn handle_decide_phone_grant(
   now_secs : Int64,
   dec : grant_proto::PhoneDecideRequest,
   reply : Channel[Result[String, String]],
+  event_subs : Array[DeviceEventsQueue] = [],
 ) -> Unit {
   let existing = match store.get_phone_request(dec.request_id) {
     Ok(Some(r)) => r
@@ -652,17 +640,22 @@ fn handle_decide_phone_grant(
     grant_proto::GrantStatus::Pending => ()
     _ => { let _ = reply.send(Err("the request is no longer pending")); return }
   }
-  let ws = match store.session_workspace(existing.session) {
-    Ok(Some(v)) => v
+  let sess = match store.get_session_info(existing.session) {
+    Ok(Some(s)) => s
     Ok(None) => { let _ = reply.send(Err("no such session")); return }
     Err(e) => { let _ = reply.send(Err(e)); return }
   }
+  let ws = sess.ws.unwrap_or(store.home_workspace)
   if ws != dec.workspace {
     let _ = reply.send(Err("cross-workspace decision denied"))
     return
   }
-  if existing.owner != dec.email {
+  if ascii_lower(existing.owner) != ascii_lower(dec.email) {
     let _ = reply.send(Err("only the owner may decide this request"))
+    return
+  }
+  if dec.grant_scope.is_some() && sess.archived_at.is_some() {
+    let _ = reply.send(Err("the chat is archived"))
     return
   }
   let updated = match dec.grant_scope {
@@ -697,19 +690,26 @@ fn handle_decide_phone_grant(
       thread: existing.thread,
       card_ts: existing.card_ts,
       why: None,
-      last_used_at: Some(now_ms),
+      last_used_at: match sc { grant_proto::GrantScope::Idle => Some(now_ms); _ => None },
       signed: existing.signed,
       link: existing.link,
       told_link: existing.told_link,
     }
   }
   let card = match (dec.thread, dec.card_n) {
-    (Some(th), Some(cn)) => Some(ClosedCard::{ thread: th, n: cn, viewer: dec.email, at: now_ms })
+    (Some(th), Some(cn)) => Some(ClosedCard::{ thread: th, n: cn, viewer: ascii_lower(dec.email), at: now_ms })
     _ => None
   }
-  match store.settle_phone_request_atomic(updated, true, true, dec.email, now_ms, card) {
+  match store.settle_phone_request_atomic(updated, true, true, ascii_lower(dec.email), now_ms, card) {
     Ok(_) => {
       let _ = store.replay_card_outcomes(now_ms)
+      emit_device_event(event_subs, DeviceEvent::{
+        name: "adb-grant",
+        data_json: phone_request_shown_json(store, updated),
+        workspace: ws,
+        email: ascii_lower(updated.owner),
+        key: "adb-grant\u{0}" + updated.id,
+      })
       let _ = reply.send(Ok(updated.to_json()))
     }
     Err(e) => { let _ = reply.send(Err(e)) }
@@ -729,6 +729,7 @@ fn handle_revoke_phone_grant(
   phone_displays : Option[PhoneDisplays] = None,
   grant_servers : Option[GrantServers] = None,
   on_revoked : () -> Unit = fn() -> Unit { () },
+  event_subs : Array[DeviceEventsQueue] = [],
 ) -> Unit {
   let existing = match store.get_phone_request(id) {
     Ok(Some(r)) => r
@@ -744,7 +745,7 @@ fn handle_revoke_phone_grant(
     let _ = reply.send(Err("cross-workspace revoke denied"))
     return
   }
-  if existing.owner != email {
+  if ascii_lower(existing.owner) != ascii_lower(email) {
     let _ = reply.send(Err("only its owner takes a grant back"))
     return
   }
@@ -772,6 +773,13 @@ fn handle_revoke_phone_grant(
       let _ = store.replay_card_outcomes(now_ms)
       on_revoked()
       let _ = revoke_grant_teardown(phone_displays, grant_servers, doors, phones, id, ascii_lower(email), workspace)
+      emit_device_event(event_subs, DeviceEvent::{
+        name: "adb-grant",
+        data_json: phone_request_shown_json(store, ended),
+        workspace: ws,
+        email: ascii_lower(ended.owner),
+        key: "adb-grant\u{0}" + ended.id,
+      })
       let _ = reply.send(Ok(()))
     }
   }
