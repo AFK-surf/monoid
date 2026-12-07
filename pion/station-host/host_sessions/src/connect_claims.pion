@@ -23,9 +23,12 @@ let RETRY_MOST_MS : Int64 = 300000L
 
 // The full stations of `ws` (neither task-only nor a rig, someone's own machine lent for tasks): the only ones that
 // claim a connect, are told claims or asked a directory.
-fn full_stations_in(plane : host_mesh::PlaneInbox, ws : String) -> Array[String] {
+fn full_stations_in(plane : host_mesh::PlaneInbox, ws : String) -> Array[String] { full_station_ids(plane_answer(plane,true,ws)) }
+
+// The full stations a workspace's roster (`PlaneInbox::roster_to`'s answer) names.
+fn full_station_ids(roster : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
-  match base_codec::json_get(plane_answer(plane,true,ws),"stations") {
+  match base_codec::json_get(roster,"stations") {
     Some(Arr(xs)) => {
       for x in xs {
         let rig = match base_codec::json_get(x,"rig") { Some(Null) | None => false; _ => true }

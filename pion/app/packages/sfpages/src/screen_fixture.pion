@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -46,6 +47,10 @@ import "utf16"
 //                                       on the bars, this device's not shared yet
 //   screen-center-mic (-dark)           screen-center's desktop with a virtual microphone recorded: 控制中心 open, its
 //                                       麦克风 tile among 快捷操作
+//   screen-mac, -curtain (-dark)        a Mac's desktop driven, its helper's curtain down; up (the bars saying so)
+//   screen-mac-center, -curtain-center  the same, 控制中心 open: its 隐私幕布 tile, down; up (lit)
+//     (-dark)
+//   screen-mac-display (-dark)          the same, 受控端显示 open: 自动匹配本机屏幕 on, what it does under it
 
 ///|
 /// The fixture's screen mode ("" none), its dark taken off.
@@ -92,6 +97,25 @@ pub fn screen_fix_others(others : Array[String]) -> Unit {
 }
 
 ///|
+/// What the fixture's core does with the view's input (`screen.input`): a Mac's curtain put up or down said back as its
+/// station would (its state again, the curtain as asked); nothing else.
+pub fn screen_fixture_input(params : codec::Json) -> Unit {
+  let input = settings::field(Some(params), "input")
+  if settings::text(input, "t") != "curtain" {
+    return
+  }
+  match (screen_fix_heard.v, screen_fix_mac_state.v) {
+    (Some(said), Some(st)) => {
+      let next = st.copy()
+      next.set("curtain", codec::Json::Object(collections::ordered_map_from_array([("on", if settings::flag(input, "on") { codec::Json::True } else { codec::Json::False })])))
+      screen_fix_mac_state.v = Some(next)
+      said(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(next))])), Option::None)
+    }
+    _ => ()
+  }
+}
+
+///|
 /// The fixture's screen, as Android's test has it.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: screen_fix_at
@@ -122,7 +146,7 @@ pub fn open_screen_fixture(mode : String) -> Unit {
     mode
   }
   screen_fix_mode.v = m
-  let at = if m == "screen-windows" || m == "screen-window" || m == "screen-mic-active" {
+  let at = if m == "screen-windows" || m == "screen-window" || m == "screen-mic-active" || m.starts_with("screen-mac") {
     sfbase::ScreenAt::{ ..screen_fix_at, screen: "desktop", title: "Willow 的屏幕" }
   } else if m == "screen-user-pages" || m == "screen-user-tabs" {
     sfbase::ScreenAt::{ ..screen_fix_at, screen: "browser:u_mail", title: "收件箱 - Proton Mail" }
@@ -150,7 +174,8 @@ pub fn open_screen_fixture(mode : String) -> Unit {
       u.full.set(true)
       u.tools_open.set(true)
     }
-    "screen-center" | "screen-center-mic" => u.asked_panel.set("center")
+    "screen-center" | "screen-center-mic" | "screen-mac-center" | "screen-mac-curtain-center" => u.asked_panel.set("center")
+    "screen-mac-display" => u.asked_panel.set("display")
     "screen-user-tabs" => u.asked_panel.set("tabs")
     "screen-keys" => u.asked_panel.set("keys")
     "screen-stats" => u.asked_panel.set("net")
@@ -282,6 +307,31 @@ pub fn screen_fixture_stream(params : codec::Json, on_value : (codec::Json, Opti
       if m == "screen-center-mic" {
         st.set("mic", screen_fix_mic)
       }
+      on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
+    }
+    "screen-mac" | "screen-mac-curtain" | "screen-mac-center" | "screen-mac-curtain-center" | "screen-mac-display" => {
+      live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
+      let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop)) {
+        codec::Json::Object(o) => o.copy()
+        _ => collections::ordered_map_new()
+      }
+      let size = fn(w : Int, h : Int) {
+        codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(w.to_double(), Option::None)), ("height", codec::Json::Number(h.to_double(), Option::None))]))
+      }
+      st.set("title", codec::Json::String("Willow 的屏幕"))
+      st.set("kind", codec::Json::String("desktop"))
+      st.set("resolution", codec::Json::Object(collections::ordered_map_from_array([("width", codec::Json::Number(1470.0, Option::None)), ("height", codec::Json::Number(956.0, Option::None)), ("modes", codec::Json::Array([size(1710, 1112), size(1470, 956), size(1280, 832), size(1024, 665)]))])))
+      st.set("mic", screen_fix_mic)
+      let up = m == "screen-mac-curtain" || m == "screen-mac-curtain-center"
+      st.set("curtain", codec::Json::Object(collections::ordered_map_from_array([("on", if up { codec::Json::True } else { codec::Json::False })])))
+      // (自动匹配本机屏幕 on, as this device keeps it)
+      if m == "screen-mac-display" {
+        match collections::ordered_map_get_mapkey(screens_open, screen_key(screen_fix_at.station, "desktop")) {
+          Some(sess) => sess.auto_fit_set.set(Some(true))
+          Option::None => ()
+        }
+      }
+      screen_fix_mac_state.v = Some(st)
       on_value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(st))])), Option::None)
     }
     "screen-simulator" | "screen-simulator-center" | "screen-simulator-logs" | "screen-simulator-apps" | "screen-simulator-device" => {

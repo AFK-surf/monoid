@@ -23,6 +23,7 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
     tiers: TierWaits::new(),
     told: told,
     connect_bots: Map::new(),
+    projects_told: Map::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,

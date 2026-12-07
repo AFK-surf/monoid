@@ -263,12 +263,13 @@
     "bugs_fixed": [
       "Added outbound RemoteMetaSurface metadata lookup cache (userName/userEmail/userOf/channelName) with NameBook pre-check, bounded FIFO cache, PeerGone degradation without negative caching, cache invalidation on connect learn/forget, and safe author ID fallback in choices",
       "pion/station-host/host_sessions/src/pending_turns.pion: InputBatch::add_delivery now formats person from=\"<author>\" fallback and agent from=\"<author>\" bot attributes without failing delivery on unresolved names",
-      "Wired off-actor WaitPool async userName plane lookup (Job::RemoteMetaLookup + remote_meta_prepare_choices + thread-safe cache) into pending_turns.pion and actor.pion without blocking the sessions actor or negatively caching PeerGone"
+      "Wired off-actor WaitPool async userName plane lookup (Job::RemoteMetaLookup + remote_meta_prepare_choices + thread-safe cache) into pending_turns.pion and actor.pion without blocking the sessions actor or negatively caching PeerGone",
+      "host_sessions/src/remote_meta.pion: verified route_ws == want_ws before checking REMOTE_META_CACHES so cross-workspace cache hits cannot occur"
     ],
     "missing_assertions": [
-      "cross-call in-memory surface cache for userEmail/userOf/channelName (userName WaitPool cache closed; station/test/remote-username-resilience.test.ts:55-100)"
+      "cross-call in-memory surface cache and production RemoteMetaLookupJob callers for userEmail/userOf/channelName (userName WaitPool cache closed; station/test/remote-username-resilience.test.ts:55-100)"
     ],
-    "notes": "Off-actor WaitPool async userName lookup wired through deliver_pending -> prepare_and_format_choices with zero actor disk I/O, in-memory route set (including non-@ migrated connects), remote_connect_moved_locked generation invalidation, batch-level settled consumption (no duplicate-viewer offline loop), and full-mailbox redeliver latch; cross-call in-memory surface cache for userEmail/userOf/channelName (:55-100) remains partial."
+    "notes": "Off-actor WaitPool async userName lookup wired through deliver_pending -> prepare_and_format_choices with workspace-before-cache validation; userEmail/userOf/channelName production callers remain partial."
   },
   {
     "ts_file": "station/test/remote-windows-paths.test.ts",

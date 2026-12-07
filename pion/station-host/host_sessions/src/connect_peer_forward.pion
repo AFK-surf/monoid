@@ -267,9 +267,20 @@ fn build_forward_connect_event(
     ])
   } else if ev.kind == "group-stop" || ev.kind == "slack-stop" {
     let local_at_json = if ev.kind == "slack-stop" {
-      match host_connects::slack_stop_local_at_ms(ev.connect_id, ev.message_ts) {
-        Some(ms) => base_codec::json_int64(ms)
-        None => base_codec::json_null()
+      let from_text = if ev.text.trim() != "" {
+        match base_codec::parse_int64_str(ev.text.trim()) {
+          Some(ms) if ms > 0L => Some(ms)
+          _ => None
+        }
+      } else {
+        None
+      }
+      match from_text {
+        Some(ms) => sql_db::int64_to_json(ms)
+        None => match host_connects::slack_stop_local_at_ms(ev.connect_id, ev.message_ts) {
+          Some(ms) => base_codec::json_int64(ms)
+          None => base_codec::json_null()
+        }
       }
     } else {
       base_codec::json_null()
@@ -308,7 +319,8 @@ fn build_forward_connect_event(
         _ => ()
       }
     }
-    if quoted != "" { msg_fields.push(("quoted", base_codec::json_str(quoted))) }
+    let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
+    if eff_quoted != "" { msg_fields.push(("quoted", base_codec::json_str(eff_quoted))) }
     if quoted_text != "" { msg_fields.push(("quotedText", base_codec::json_str(quoted_text))) }
     if quoted_files_json != "" {
       match base_codec::json_parse(quoted_files_json) {
@@ -520,7 +532,7 @@ fn dispatch_connect_inbound_with_cb(
       None
     }
   }
-  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
+  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=ev.quoted) {
     Handled => false
     ForwardFailed => {
       match cb { Some(f) => f(w, false); None => () }

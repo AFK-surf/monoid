@@ -213,15 +213,15 @@ fn remote_connect_meta_lookup_with(
   ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
   expected_gen : Option[Int64] = None,
 ) -> Option[String] {
+  let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
+  let route_ws = field(d, "workspace")
+  if route_ws == "" || want_ws == "" || route_ws != want_ws { return None }
   if op == "userName" {
     match remote_meta_cache_get_user_name(local, arg) {
       Some(hit) => return Some(hit)
       None => ()
     }
   }
-  let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
-  let route_ws = field(d, "workspace")
-  if route_ws == "" || want_ws == "" || route_ws != want_ws { return None }
   let here = field(remote_connects_here(data), "station")
   let (known_id, known_origin) = connect_known_of(local, here)
   let surface = RemoteMetaSurface::{

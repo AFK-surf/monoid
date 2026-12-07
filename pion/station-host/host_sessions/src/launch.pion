@@ -481,14 +481,21 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
     return Ok(if extra == "" { rules } else { rules + "\n\n" + extra })
   }
   let workspace = optional(text_column(row, "ws"))
-  let agent = station_sessions::workspace_agent_home_path(agent_root(data)?, workspace, home)?
-  let mem_path = agent + "/MEMORY.md"
-  let raw = match station_sys::read_file_strict(mem_path) { Ok(b) => b.to_string(); Err(_) => "" }
   let comma = match host_connects::comma_memory_by_session(data + "/comma-tasks.json", key) { Some(cm) => Some(cm.content); None => None }
   let person = if comma.is_some() { "" } else { session_person(db, row) }
-  let machine = launch_memory_entry(agent, "skills/machines", station_drivers::station_tag(own_name))
-  let personal = launch_memory_entry(agent, "skills/people", station_drivers::person_tag(person))
-  let memory = station_drivers::read_memory(mem_path, raw, launch_skills_beside(agent), own_name, machine, person, personal, "/")
+  // When a session specifies an explicit workspace but the station's home workspace is unknown (`home` is `None`),
+  // never fall back to the station's default agent home or leak its MEMORY/machine/person instructions.
+  let (mem_path, memory) = if workspace.is_some() && home.is_none() {
+    ("", "")
+  } else {
+    let agent = station_sessions::workspace_agent_home_path(agent_root(data)?, workspace, home)?
+    let mp = agent + "/MEMORY.md"
+    let raw = match station_sys::read_file_strict(mp) { Ok(b) => b.to_string(); Err(_) => "" }
+    let machine = launch_memory_entry(agent, "skills/machines", station_drivers::station_tag(own_name))
+    let personal = launch_memory_entry(agent, "skills/people", station_drivers::person_tag(person))
+    let mem = station_drivers::read_memory(mp, raw, launch_skills_beside(agent), own_name, machine, person, personal, "/")
+    (mp, mem)
+  }
   let instructions = station_drivers::session_instructions(room, project, repos, mem_path, memory, site, own_name, true, true, person, comma_memory=comma)
   let preset = if project.is_none() {
     match station_sys::read_file_strict(cwd + "/.stillfail-preset.json") { Ok(b) => preset_copy_instructions(b.to_string()); Err(_) => "" }

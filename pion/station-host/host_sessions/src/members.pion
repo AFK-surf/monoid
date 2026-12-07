@@ -37,14 +37,17 @@ fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::Me
   }
 }
 
-// The reads a client sends what it holds with (admin.ts `READS`: a list's changes, routes/changed.ts, and `batch`).
+// The reads a client sends what it holds with (admin.ts `READS`: a list's changes, routes/changed.ts, and `batch`), and
+// the scheduler's explain and simulate.
 fn reads_posted(path : String) -> Bool {
   if path.ends_with("/") { return false }
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
   match parts.length() {
     1 => parts[0] == "batch"
-    2 => parts[0] == "changed" && (parts[1] == "chats" || parts[1] == "threads" || parts[1] == "sessions" || parts[1] == "shared")
+    2 => parts[0] == "changed" && (parts[1] == "chats" || parts[1] == "threads" || parts[1] == "sessions" || parts[1] == "shared") ||
+    // (what the scheduler would decide, changing nothing: scheduling_door.pion)
+    (parts[0] == "scheduling" && (parts[1] == "explain" || parts[1] == "simulate"))
     _ => false
   }
 }
@@ -114,6 +117,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   match remoting.personal_records(pool,ask,path) { Some(r) => return r; None => () }
   match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers) { Some(r) => return Some(r); None => () }
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
+  match remoting.scheduling_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
   if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {

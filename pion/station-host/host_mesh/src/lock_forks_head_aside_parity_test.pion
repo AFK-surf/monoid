@@ -277,14 +277,16 @@ test "lock-forks: independent keeper model batched delivery full-chain compariso
   let mut branched = 0
   for wi in 0..<worlds.length() {
     let entries_with_seq = worlds[wi]
-    // Independent keeper model: compute canonical winning chain from full set at once.
-    let ref_fs = FaultFs::new()
-    ref_fs.files.set("/ref/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}"))
-    let ref_store = station_cloud::CloudStore::open("/ref", ref_fs.as_fs())
+    // Independent keeper model (separate from CloudStore::keep_lock): compute canonical winning chain
+    // directly via lock::lock_chain over the full set at once.
     let all_entries : Array[form::Json] = [g]
     for item in entries_with_seq { all_entries.push(item.1) }
-    match ref_store.keep_lock(all_entries, Some(now_d), ws=None, fork=true) { Ok(_) => (); Err(e) => panic("ref keep_lock: " + e) }
-    let expected_chain = lf_chain_hashes(ref_store)
+    let crypto_ref = mesh_lock_crypto()
+    let g_hash = match lock::entry_hash(g, crypto_ref) { Ok(h) => h; Err(_) => panic("genesis entry_hash failed") }
+    let expected_chain = match lock::lock_chain(all_entries, g_hash, lock::Votes::Roles, Some(now_d), crypto_ref) {
+      Ok(ch) => ch.hashes
+      Err(_) => panic("independent lock_chain failed")
+    }
     debug_assert(expected_chain.length() < all_entries.length(), "world must contain off-chain fork entries")
 
     // Deliver seq > 0 entries in topological order (parents before children) with randomized permutation & batch sizes 1..8.

@@ -79,6 +79,12 @@ extern "C" fn host_clear_watch(fd : Int) -> Unit
 extern "C" fn host_owner_fd(pid : Int) -> Int
 extern "C" fn host_file_id(path : Ptr) -> Int64
 
+struct VaultHandoverHooks {
+  export_carried : () -> Option[base_codec::Json]
+  import_carried : (base_codec::Json) -> Unit
+  finish : () -> Unit
+}
+
 struct Launcher {
   fd : Int
   carries : Bool
@@ -99,6 +105,7 @@ struct Launcher {
   shown_mcp : Int
   shown_admin : Int
   mut passwords : Option[host_passwords::PasswordsService]
+  mut vault : Option[VaultHandoverHooks]
   // The updates, which answer what `stillfail-station channel` and `replace --wait` ask (updates.ts `answerChannelAsk`).
   mut updates : Option[host_upkeep::UpdatesDoor]
 }
@@ -142,19 +149,50 @@ fn default_carried() -> json::JsonValue {
   ])
 }
 
-/// P2-1: Strip the `"passwords"` field from the launcher's carried object once imported so
-/// decrypted grant secrets and box private keys are never retained in `self.carried`.
-fn strip_passwords_field(v : json::JsonValue) -> json::JsonValue {
+fn strip_carried_field(v : json::JsonValue, key : String) -> json::JsonValue {
   match v {
     JObj(fs) => {
       let kept : Array[json::JsonField] = []
       for f in fs {
-        if f.key != "passwords" { kept.push(f) }
+        if f.key != key { kept.push(f) }
       }
       obj(kept)
     }
     _ => v
   }
+}
+
+/// P2-1: Strip the `"passwords"` field from the launcher's carried object once imported so
+/// decrypted grant secrets and box private keys are never retained in `self.carried`.
+fn strip_passwords_field(v : json::JsonValue) -> json::JsonValue {
+  strip_carried_field(v, "passwords")
+}
+
+fn apply_carried_vault_with(carried : json::JsonValue, apply : (base_codec::Json) -> Unit) -> Unit {
+  match field_value(carried, "vault") {
+    JObj(fs) if fs.length() > 0 => match base_codec::json_parse(json::stringify(obj(fs))) {
+      Ok(bj) => apply(bj)
+      Err(_) => ()
+    }
+    _ => ()
+  }
+}
+
+fn Launcher::attach_vault_hooks(self : Launcher, hooks : VaultHandoverHooks) -> Unit {
+  self.vault = Some(hooks)
+  let cur = self.carried.lock()
+  apply_carried_vault_with(cur, hooks.import_carried)
+  self.carried.set(strip_carried_field(cur, "vault"))
+  self.carried.unlock()
+  (hooks.finish)()
+}
+
+fn Launcher::attach_vault(self : Launcher, w : World, door : host_vault::VaultDoor) -> Unit {
+  self.attach_vault_hooks(VaultHandoverHooks::{
+    export_carried: fn() -> Option[base_codec::Json] { door.actor.carried_json() },
+    import_carried: fn(bj : base_codec::Json) -> Unit { door.carry_handover(w, bj) },
+    finish: fn() -> Unit { door.finish_handover(w) },
+  })
 }
 
 fn apply_carried_passwords(w : World, pw : host_passwords::PasswordsService, carried : json::JsonValue) -> Unit {
@@ -206,13 +244,29 @@ fn Launcher::handle_control_line(
     "handover" => {
       if self.carries {
         let cur = self.carried.lock()
-        let out_val = match (on_freeze_passwords(), cur) {
-          (Some(pv), JObj(fs)) => {
+        let out_val = match cur {
+          JObj(fs) => {
             let merged : Array[json::JsonField] = []
             for f in fs {
-              if f.key != "passwords" { merged.push(f) }
+              if f.key == "passwords" { continue }
+              if f.key == "vault" && self.vault.is_some() { continue }
+              merged.push(f)
             }
-            merged.push(json::field("passwords", pv))
+            match on_freeze_passwords() {
+              Some(pv) => merged.push(json::field("passwords", pv))
+              None => ()
+            }
+            // Export live vault boxes, attributed grants, and unsaved secrets; omit `"vault"` when empty.
+            match self.vault {
+              Some(v) => match (v.export_carried)() {
+                Some(vj) => match json::parse(base_codec::json_stringify(vj)) {
+                  Ok(vv) => merged.push(json::field("vault", vv))
+                  Err(_) => ()
+                }
+                None => ()
+              }
+              None => ()
+            }
             obj(merged)
           }
           _ => cur
@@ -227,10 +281,18 @@ fn Launcher::handle_control_line(
     "drain" => on_say("{\"drained\":\"idle\"}")?
     "carried" => match field_value(m, "carried") {
       JObj(fs) => {
-        let carried_obj = obj(fs)
+        let mut next_carried = obj(fs)
         let _ = self.carried.lock()
-        on_apply_passwords(carried_obj)
-        self.carried.set(match self.passwords { Some(_) => strip_passwords_field(carried_obj); None => carried_obj })
+        on_apply_passwords(next_carried)
+        if self.passwords.is_some() { next_carried = strip_passwords_field(next_carried) }
+        match self.vault {
+          Some(v) => {
+            apply_carried_vault_with(next_carried, v.import_carried)
+            next_carried = strip_carried_field(next_carried, "vault")
+          }
+          None => ()
+        }
+        self.carried.set(next_carried)
         self.carried.unlock()
         self.handed_over.store(1)
       }

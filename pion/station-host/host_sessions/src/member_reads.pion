@@ -8,8 +8,10 @@ import "http"
 import "builders_index"
 import "builders_legacy"
 import "builders_requested"
+import "builders_stateful"
 import "readops_chats"
 import "readops_local"
+import "readops_usage"
 import "readops_views"
 import "reader_data"
 import "reader_serve"
@@ -119,6 +121,63 @@ pub fn answer_read_at_with_cancel(
     })
     match got {
       Err(readops_core::ReadError::Refused(503, m)) => match bring_on(db, m, cancel=bring_cancel) { Ok(true) => continue; Ok(false) => break; Err(e) => { got = Err(readops_core::ReadError::Refused(503, e)); break } }
+      Err(readops_core::ReadError::Refused(500, m)) if m == readops_core::RECENT_CHAT_PENDING => {
+        let mut ws_opt : Option[String] = None
+        let mut home_opt : Option[String] = None
+        for f in fields {
+          if f.0 == "ws" { match f.1 { Str(s) => ws_opt = Some(s); _ => () } }
+          else if f.0 == "home" { match f.1 { Str(s) => home_opt = Some(s); _ => () } }
+        }
+        let path = db_main_file_path(db)
+        match active_read_index_builder_for(path) {
+          Some(b) => match b.prepare_recent_chat(ws_opt, home_opt, cancel) {
+            Ok(_) => continue
+            Err(e) if e == "read cancelled" => return said(503, "read cancelled")
+            Err(e) => { got = Err(readops_core::ReadError::Refused(503, e)); break }
+          }
+          None => {
+            if !legacy_edits_handover_ready() { got = Err(readops_core::ReadError::Refused(503, m)); break }
+            let mut ready = false
+            for _ in 0..<4096 {
+              if host_runtime::cancelled(cancel) { return said(503, "read cancelled") }
+              match step_recent_chat_key(db, recent_chat_scope_key(ws_opt, home_opt).slice(KEY_RECENT_CHAT_PREFIX.length(), recent_chat_scope_key(ws_opt, home_opt).length())) {
+                Ok(true) => { ready = true; break }
+                Ok(false) => ()
+                Err(e) => { got = Err(readops_core::ReadError::Refused(500, step_err(e))); break }
+              }
+            }
+            if ready { continue } else { break }
+          }
+        }
+      }
+      Err(readops_core::ReadError::App(m)) if m == readops_usage::OUTFLOW_CHATS_PENDING => {
+        let scopes = outflow_scopes_from_fields(fields)
+        let path = db_main_file_path(db)
+        match active_read_index_builder_for(path) {
+          Some(b) => match b.prepare_outflow_chats(scopes, cancel) {
+            Ok(_) => continue
+            Err(e) if e == "read cancelled" => return said(503, "read cancelled")
+            Err(e) => { got = Err(readops_core::ReadError::App(e)); break }
+          }
+          None => {
+            if !legacy_edits_handover_ready() { got = Err(readops_core::ReadError::Refused(503, m)); break }
+            let mut all_ready = true
+            for sc in scopes {
+              let mut ready = false
+              for _ in 0..<4096 {
+                if host_runtime::cancelled(cancel) { return said(503, "read cancelled") }
+                match step_outflow_chats(db, sc) {
+                  Ok(true) => { ready = true; break }
+                  Ok(false) => ()
+                  Err(e) => { got = Err(readops_core::ReadError::App(step_err(e))); all_ready = false; break }
+                }
+              }
+              if !ready { all_ready = false; break }
+            }
+            if all_ready { continue } else { break }
+          }
+        }
+      }
       Err(readops_core::ReadError::App(m)) if m == "session list index is still being prepared" || m == "session binding index is still being prepared" => {
         match active_read_index_builder() {
           Some(b) => {
@@ -507,8 +566,125 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
     }
     None => ()
   }
-  match listed(readops_chats::CLOSED_CARDS_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::closed_cards_step(db, thread(t), limit=64) }); None => () }
-  match listed(readops_chats::PEOPLE_TIME_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::people_since_step(db, thread(t), limit=64) }); None => () }
+  if refused == readops_core::LEGACY_SAID_PENDING {
+    let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+    if host_runtime::cancelled(tok) { return Err("read cancelled") }
+    let path = db_main_file_path(db)
+    match active_read_index_builder_for(path) {
+      Some(b) => { b.prepare_legacy_said(tok)?; return Ok(true) }
+      None => ()
+    }
+    if !legacy_edits_handover_ready() { return Err(refused) }
+    for _ in 0..<4096 {
+      if host_runtime::cancelled(tok) { return Err("read cancelled") }
+      match step_legacy_said(db) { Ok(true) => return Ok(true); Ok(false) => (); Err(e) => return Err(step_err(e)) }
+    }
+    return Err("legacy said preparation did not finish")
+  }
+  match parse_pending_int64_list(refused, readops_core::PAGE_LETTER_PENDING) {
+    Some(threads) => {
+      let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => { b.prepare_page_letters(threads, tok)?; return Ok(true) }
+        None => ()
+      }
+      if host_runtime::cancelled(tok) { return Err("read cancelled") }
+      if !legacy_edits_handover_ready() { return Err(refused) }
+      let letters = builders_stateful::Letters::new(db)
+      for tid in threads {
+        for _ in 0..<4096 {
+          if host_runtime::cancelled(tok) { return Err("read cancelled") }
+          match letters.step(tid, limit=64) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) }
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
+  match parse_pending_int64_list(refused, readops_chats::LAST_MESSAGE_PENDING) {
+    Some(threads) => {
+      let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+      if host_runtime::cancelled(tok) { return Err("read cancelled") }
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => { b.prepare_archive_last(threads, tok)?; return Ok(true) }
+        None => ()
+      }
+      if !legacy_edits_handover_ready() { return Err(refused) }
+      let arch = builders_stateful::Archive::new(db)
+      for tid in threads {
+        for _ in 0..<4096 {
+          if host_runtime::cancelled(tok) { return Err("read cancelled") }
+          match arch.step(tid, limit=64) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) }
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
+  match parse_pending_string_list(refused, readops_views::TURN_COUNT_PENDING) {
+    Some(sessions) => {
+      let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+      if host_runtime::cancelled(tok) { return Err("read cancelled") }
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => { b.prepare_turn_counts(sessions, tok)?; return Ok(true) }
+        None => ()
+      }
+      if !legacy_edits_handover_ready() { return Err(refused) }
+      for sess in sessions {
+        let mut scan : Option[builders_requested::TurnScan] = None
+        for _ in 0..<4096 {
+          if host_runtime::cancelled(tok) { return Err("read cancelled") }
+          let tstr = next_fallback_said_token()
+          match builders_requested::turn_counts_step(db, sess, scan, fn() -> String { tstr }, fn() -> Bool { true }, limit=builders_requested::TURN_BATCH) {
+            Ok((true, _)) => break
+            Ok((false, next_scan)) => scan = next_scan
+            Err(e) => return Err(step_err(e))
+          }
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
+  match parse_pending_int64_list(refused, readops_chats::CLOSED_CARDS_PENDING) {
+    Some(threads) => {
+      let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+      if host_runtime::cancelled(tok) { return Err("read cancelled") }
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => { b.prepare_closed_cards(threads, tok)?; return Ok(true) }
+        None => ()
+      }
+      for tid in threads {
+        for _ in 0..<4096 {
+          match builders_core::closed_cards_step(db, tid, limit=64) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) }
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
+  match parse_pending_int64_list(refused, readops_chats::PEOPLE_TIME_PENDING) {
+    Some(threads) => {
+      let tok = match cancel { Some(t) => t; None => active_read_cancel() }
+      if host_runtime::cancelled(tok) { return Err("read cancelled") }
+      let path = db_main_file_path(db)
+      match active_read_index_builder_for(path) {
+        Some(b) => { b.prepare_people_since(threads, tok)?; return Ok(true) }
+        None => ()
+      }
+      for tid in threads {
+        for _ in 0..<4096 {
+          match builders_core::people_since_step(db, tid, limit=64) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) }
+        }
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
   match listed(readops_views::CC_SESSIONS_PENDING) {
     Some(ks) => {
       let cc = builders_requested::Cc::new()

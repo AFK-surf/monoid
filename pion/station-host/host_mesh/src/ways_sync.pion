@@ -44,6 +44,8 @@ struct WaysSyncState {
   // The relays the endpoint was last told to keep (`iroh.keep`) and took, apart from those bound: their answers come
   // apart.
   mut kept : Array[String]
+  // Canonical key of `relay_entries` last applied via `iroh.setRelayEntries`.
+  mut entries_key : String
   relay_calls : Map[Int64, (String, String)]
   mut relay_failed : Bool
   mut relay_retry : Int64
@@ -69,6 +71,7 @@ fn WaysSyncState::new() -> WaysSyncState {
     said: Map::new(),
     bound: [],
     kept: [],
+    entries_key: "",
     relay_calls: Map::new(),
     relay_failed: false,
     relay_retry: 0L,

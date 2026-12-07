@@ -89,18 +89,81 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
   station_drivers::pick_profile(candidates,model,signals,strict)
 }
 
+fn ended_failover_reason(owner : TurnOwner, key : String, turn : String, error : Option[String]) -> Option[String] {
+  if owner.stopping.get(key) == Some(turn) { return None }
+  match error {
+    Some("model_unsupported") => Some("model_unsupported")
+    Some(e) if e == "rate_limit" || e.starts_with("rate_limit:") || e.contains("rate_limit_error") || parse_claude::classify_result(e) == "rate_limit" => Some("rate_limit")
+    _ => None
+  }
+}
+
 fn switch_unsupported(w : World, group : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
+  switch_on_failure(w, group, engine, db, owner, key, run, "model_unsupported")
+}
+
+fn apply_account_switch(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  run : Running,
+  next : String,
+  now_ms : Int64,
+) -> Option[(Map[String, base_codec::Json], String)] {
+  let target = base_codec::json_str(key)
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[(Map[String, base_codec::Json], Option[String]), sql_db::SqlError] {
+    let row = match t.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL AND profile_pinned=0", [target])? {
+      Some(r) => r
+      None => return Err(sql_db::SqlError::{ code: 0, message: "not_eligible" })
+    }
+    let leaving_id = text_column(row, "runtime_session_id")
+    let row_runtime = text_column(row, "runtime")
+    let afresh_note = if leaving_id == "" {
+      None
+    } else {
+      let _ = t.run(
+        "INSERT INTO runtime_sessions (session_key,id,profile,at,runtime) VALUES (?1,?2,?3,?4,?5) ON CONFLICT (session_key,id) DO NOTHING",
+        [target, base_codec::json_str(leaving_id), base_codec::json_str(run.profile), sql_db::int64_to_json(now_ms), base_codec::json_str(row_runtime)],
+      )?
+      starts_afresh_for(t, key, leaving_id, row_runtime, next, Some(run.profile))
+    }
+    let changed = t.run(
+      "UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",
+      [base_codec::json_str(next), target, base_codec::json_str(run.profile)],
+    )?
+    if changed != 1 {
+      return Err(sql_db::SqlError::{ code: 0, message: "not_changed" })
+    }
+    Ok((row, afresh_note))
+  })
+  let (row, afresh_note) = match tx_res {
+    Ok(v) => v
+    Err(_) => return None
+  }
+  told_session(owner, key)
+  row.set("profile", base_codec::json_str(next))
+  row.set("runtime_session_id", base_codec::json_null())
+  let next_prompt = match afresh_note { Some(note) => noted_prompt(run.prompt, note); None => run.prompt }
+  Some((row, next_prompt))
+}
+
+fn switch_on_failure(w : World, group : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, run : Running, reason : String) -> Bool {
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL AND profile_pinned=0",[target]) { Ok(Some(r)) => r; _ => return false }
   let next = match fallback_profile(w,db,owner,row,run) { Some(id) => id; None => return false }
   // (a borrowed login is lent first: asked now; this turn ends as it is, the next one goes on it once lent)
   if owner.borrow.waits(w,owner,next,text_column(row,"runtime"),text_column(row,"ws")) { return false }
-  let changed = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",[base_codec::json_str(next),target,base_codec::json_str(run.profile)])
-  match changed { Ok(1) => told_session(owner,key); _ => return false }
-  row.set("profile",base_codec::json_str(next))
-  row.set("runtime_session_id",base_codec::json_null())
-  let _ = turn_notice(w,db,key,run.turn,"The account does not support this model. Retrying on "+next+".")
-  match start_runner(w,group,engine,db,owner,row,key,run.turn,run.prompt,false,run.tried) {
+  let (next_row, next_prompt) = match apply_account_switch(db, owner, key, run, next, clock_now_ms(w)) {
+    Some(pair) => pair
+    None => return false
+  }
+  let notice_text = if reason == "rate_limit" {
+    "The account hit a rate limit. Retrying on " + next + "."
+  } else {
+    "The account does not support this model. Retrying on " + next + "."
+  }
+  let _ = turn_notice(w,db,key,run.turn,notice_text)
+  match start_runner(w,group,engine,db,owner,next_row,key,run.turn,next_prompt,false,run.tried) {
     Ok(_) => true
     Err(err) => { let _=turn_notice(w,db,key,run.turn,err); false }
   }
