@@ -71,6 +71,7 @@ fn run_cursor_bridge_turn(
   stop : host_runtime::CancelToken,
   input : RunnerInput,
   label : String,
+  fail_kind : Array[TurnFailKind] = [],
 ) -> Result[Unit, String] {
   let initial_text = bridge_prompt_text(prompt)?
   let setup_json = spec.setup_json.unwrap_or("{}")
@@ -162,7 +163,7 @@ fn run_cursor_bridge_turn(
                 match bridge_emit_events(input, said.events, redact)? {
                   // (one that ends without a state is nudged by the sessions actor, in a turn of its own: nudge.pion)
                   Some(BridgeTurnOutcome::Completed) => return Ok(())
-                  Some(other) => return bridge_outcome_to_result(other, label, redact)
+                  Some(other) => return bridge_finish_outcome(other, label, redact, fail_kind=fail_kind)
                   None => ()
                 }
               }
