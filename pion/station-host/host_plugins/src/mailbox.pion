@@ -18,6 +18,10 @@ pub let MAX_PENDING_BYTES : Int = 8388608
 pub let WORKERS : Int = 3
 /// Member writes and traps waiting a workspace.
 pub let MAX_LOCALS : Int = 64
+/// Members' reads (`GET /plugins`) waiting a workspace, apart from its writes: reads never crowd an install out.
+pub let MAX_READS : Int = 16
+/// What a waiting `Local` is counted beside its text.
+let LOCAL_OVERHEAD : Int = 256
 let RETRY_FIRST_MS : Int64 = 5000L
 let RETRY_MOST_MS : Int64 = 600000L
 
@@ -54,15 +58,16 @@ pub enum Local {
   Install(String, String, Int64, host_mesh::MemberAsk)
   /// `POST /plugins/clear-quarantine`: the plugin's id.
   Clear(String, host_mesh::MemberAsk)
-  /// A schedule plugin that failed here as it loaded or ran: its id and why.
-  Trap(String, String)
+  /// A schedule plugin whose module failed here as it loaded: its id, its module's SHA-256 and why.
+  Trap(String, String, String)
 }
 
 fn local_bytes(l : Local) -> Int {
-  match l {
+  LOCAL_OVERHEAD + match l {
     Local::Install(text, blobs, _, _) => text.length() + blobs.length()
-    Local::Trap(id, why) => id.length() + why.length()
-    _ => 0
+    Local::Clear(id, _) => id.length()
+    Local::Trap(id, sha, why) => id.length() + sha.length() + why.length()
+    Local::Read(_) => 0
   }
 }
 
@@ -223,9 +228,17 @@ pub fn SyncBox::offer(self : SyncBox, ws : String, p : Pending) -> Bool {
 /// Keeps `l` after what waits for workspace `ws`; false (nothing kept) once closed or past the bounds.
 pub fn SyncBox::local(self : SyncBox, ws : String, l : Local) -> Bool {
   let st = self.state.lock()
-  let have = under(st, "l:" + ws + "\n").length()
-  let room = have > 0 || local_workspaces(st).length() < MAX_PENDING_WORKSPACES
-  let kept = self.closed.load() == 0 && room && have < MAX_LOCALS && bytes_of(st) + local_bytes(l) <= MAX_PENDING_BYTES
+  let waiting = locals_of(st, ws, false)
+  let mut reads = 0
+  for x in waiting {
+    if x is Local::Read(_) {
+      reads = reads + 1
+    }
+  }
+  let have = if l is Local::Read(_) { reads } else { waiting.length() - reads }
+  let room = waiting.length() > 0 || local_workspaces(st).length() < MAX_PENDING_WORKSPACES
+  let most = if l is Local::Read(_) { MAX_READS } else { MAX_LOCALS }
+  let kept = self.closed.load() == 0 && room && have < most && bytes_of(st) + local_bytes(l) <= MAX_PENDING_BYTES
   if kept {
     st.set("l:" + ws + "\n" + (1000000000 + self.seq.fetch_add(1) % 1000000000).to_string(), Item::Waiting(l))
   }

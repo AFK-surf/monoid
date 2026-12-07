@@ -237,6 +237,8 @@ fn sched_answer_with(decide : (form::Json) -> form::Json, simulate : Bool, polic
     for l in sched_core::explain_lines(station_rules_bridge::base_to_form(out)) { lines.push(base_codec::json_str(l)) }
     let ok = prop(out,"ok") is Bool(true)
     let fields : Array[(String,base_codec::Json)] = [("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]
+    // (what the workspace's plugins did wrong in it: said here alone, never a trap of theirs)
+    match prop(out,"pluginFaults") { Null => (); f => fields.push(("pluginFaults",f)) }
     if !ok {
       fields.push(("error",prop(out,"error")))
       match prop(out,"errors") { Null => (); e => fields.push(("errors",e)) }
@@ -269,6 +271,7 @@ fn sched_answer_with(decide : (form::Json) -> form::Json, simulate : Bool, polic
       ("why",prop(decision,"why")),("matchedRuleId",prop(trace,"matchedRuleId")),("spilled",base_codec::json_bool(spilled)),
     ]
     if !ok { row.push(("error",prop(out,"error"))) }
+    match prop(out,"pluginFaults") { Arr(fs) if fs.length() > 0 => row.push(("pluginFaults",prop(out,"pluginFaults"))); _ => () }
     results.push(base_codec::json_obj(row))
   }
   sched_reply(200,[

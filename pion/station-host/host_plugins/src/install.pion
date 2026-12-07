@@ -10,7 +10,8 @@
 //   at `expectedEpoch`, or a copy as good is here already, is 409, never a silent 200.
 // - `POST /plugins/clear-quarantine`: this station's quarantine of a plugin lifted (`local-state.json` alone, no
 //   epoch).
-// - A trap: a schedule plugin that failed as it loaded or ran here (`sched.pion`), counted towards a quarantine.
+// - A trap: a schedule plugin's module that failed here as it loaded (`sched.pion`), counted towards a quarantine
+//   while that module is still the one installed.
 
 import "base_codec"
 import "host_mesh"
@@ -21,7 +22,7 @@ import "station_cloud"
 fn ask_of(l : Local) -> Option[host_mesh::MemberAsk] {
   match l {
     Local::Read(a) | Local::Install(_, _, _, a) | Local::Clear(_, a) => Some(a)
-    Local::Trap(_, _) => None
+    Local::Trap(_, _, _) => None
   }
 }
 
@@ -123,7 +124,19 @@ pub fn install_here(
   match commit_from(data, ws, theirs, policy_now, admitted_now, cache, ask) {
     Ok(Some(r)) => Ok(r)
     Ok(None) => Err((409, "a copy as good as this one is here already: read the plugins again"))
-    Err(e) => Err((400, e))
+    Err(e) => Err((commit_status(e), e))
+  }
+}
+
+/// The status of a copy `commit_from` refused: safe mode or the stations' places changed before the write (403), the
+/// disk here (500), else what was given (400).
+fn commit_status(why : String) -> Int {
+  if why.starts_with("safe mode changed") || why.starts_with("the stations' places changed") {
+    403
+  } else if why.contains("cannot be read") || why.contains("cannot write") || why.contains("cannot create") {
+    500
+  } else {
+    400
   }
 }
 
@@ -166,13 +179,22 @@ fn take_local(
         Err(e) => tell_error(a, if e.ends_with("is not quarantined on this station") { 409 } else { 500 }, e)
       }
     }
-    Local::Trap(id, why) =>
-    match load_local(data, ws) {
-      Ok(st) => {
+    Local::Trap(id, sha, why) => record_trap_here(data, ws, id, sha, why)
+  }
+}
+
+/// Records a trap of plugin `id`'s module `sha` only while the registry here still installs that module (a trap of a
+/// module upgraded or removed since is let go).
+pub fn record_trap_here(data : String, ws : String, id : String, sha : String, why : String) -> Unit {
+  match (load_registry(data, ws), load_local(data, ws)) {
+    (Ok(r), Ok(st)) =>
+    match reg::find_entry(r, id) {
+      Some(e) if e.wasm_sha256 == sha => {
         let _ = save_local(data, reg::record_trap(st, id, host_shim::wall_ms(), why))
       }
-      Err(_) => ()
+      _ => ()
     }
+    _ => ()
   }
 }
 
@@ -191,7 +213,7 @@ pub fn PluginsHandle::clear_quarantine(self : PluginsHandle, ws : String, id : S
   self.box.local(ws, Local::Clear(id, ask))
 }
 
-/// Records a trap of plugin `id` here, once the box has room (else let go).
-pub fn PluginsHandle::trap(self : PluginsHandle, ws : String, id : String, why : String) -> Unit {
-  let _ = self.box.local(ws, Local::Trap(id, why))
+/// Records a trap of plugin `id`'s module `sha` here, once the box has room (else let go).
+pub fn PluginsHandle::trap(self : PluginsHandle, ws : String, id : String, sha : String, why : String) -> Unit {
+  let _ = self.box.local(ws, Local::Trap(id, sha, why))
 }

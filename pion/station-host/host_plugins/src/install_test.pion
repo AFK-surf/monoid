@@ -4,6 +4,7 @@
 import "base_codec"
 import "crypto"
 import "form"
+import "host_mesh"
 import "plugin_registry" as reg
 import "sched_core"
 import "station_sys"
@@ -122,7 +123,10 @@ test "sched: the workspace's schedule plugin runs in the decision and lets its m
   let r = next_registry(d, m, w, 0, "")
   ck(status_of(install_here(d, WS, reg::canonical_json(r), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
   let traps : Array[String] = []
-  let trap = fn(id : String, why : String) { traps.push(id + ": " + why) }
+  let trap = fn(id : String, sha : String, why : String) {
+    traps.push(id + ": " + why)
+    record_trap_here(d, WS, id, sha, why)
+  }
   let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, trap)
   ck(sp.ids() == [VN], "loaded")
   let out = form::json_stringify(sp.decide(vn_input()))
@@ -136,12 +140,74 @@ test "sched: the workspace's schedule plugin runs in the decision and lets its m
   let sp2 = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, trap)
   ck(sp2.ids().length() == 0 && traps.length() == 1 && traps[0].starts_with(VN), "a trap: " + traps.length().to_string())
   ck(form::json_stringify(sp2.decide(vn_input())) == form::json_stringify(sched_core::decide_json(vn_input())), "fail-open")
+  ck(must(load_local(d, WS), "local").plugins.length() == 1, "the trap kept")
+  // a trap of a module no longer the one installed is let go
+  let before = reg::local_json(must(load_local(d, WS), "local"))
+  record_trap_here(d, WS, VN, rep("0", 64), "old module")
+  ck(reg::local_json(must(load_local(d, WS), "local")) == before, "a stale trap changes nothing")
+  remove_tree(d)
+}
+
+/// `vn_input` over a world of `n` stations (the asia world's, each copied under new ids).
+fn wide_input(n : Int) -> form::Json {
+  let input = vn_input()
+  let world = sched_core::jfield(input, "world")
+  let given = match sched_core::jfield(world, "targets") {
+    form::Json::Arr(ts) => ts
+    _ => panic("targets")
+  }
+  let targets : Array[form::Json] = []
+  for i in 0..<n {
+    let fields : Array[(String, form::Json)] = []
+    let fs = match given[i % given.length()] {
+      form::Json::Obj(fs) => fs
+      _ => panic("target")
+    }
+    for kv in fs {
+      fields.push(if kv.0 == "id" { ("id", form::Json::Str("t" + i.to_string())) } else { kv })
+    }
+    targets.push(form::Json::Obj(fields))
+  }
+  form::Json::Obj([
+    ("policy", sched_core::jfield(input, "policy")),
+    ("world", form::Json::Obj([("targets", form::Json::Arr(targets)), ("accounts", sched_core::jfield(world, "accounts"))])),
+    ("request", sched_core::jfield(input, "request")),
+    ("nowMs", sched_core::jfield(input, "nowMs")),
+  ])
+}
+
+test "sched: whatever a member's world makes a sound plugin do as it runs, it is said in the answer, never a trap" {
+  let d = temp_data("sw")
+  let w = repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm")
+  let m = repo_file("pion/plugin_sdk/examples/sched_vn_affinity/manifest.json").to_string()
+  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, m, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
+  let before = reg::local_json(must(load_local(d, WS), "local"))
+  let traps : Array[String] = []
+  // three explains over 200 stations, and a simulation of three requests in one evaluation
+  for _ in 0..<3 {
+    let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, fn(id, _sha, why) { traps.push(id + why) })
+    let _ = sp.decide(wide_input(200))
+    let _ = sp.done()
+  }
+  let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, fn(id, _sha, why) { traps.push(id + why) })
+  let mut faults = 0
+  for _ in 0..<3 {
+    match sched_core::jfield(sp.decide(wide_input(200)), "pluginFaults") {
+      form::Json::Arr(fs) => faults = faults + fs.length()
+      _ => ()
+    }
+  }
+  ck(traps.length() == 0, "no trap")
+  ck(faults > 0, "the plugin faulted as it ran")
+  ck(reg::local_json(must(load_local(d, WS), "local")) == before, "local-state.json untouched")
+  ck(must(plugin_states(d, WS, reg::SafeModePolicy::Open), "states")[0].1 == "ready", "still ready")
   remove_tree(d)
 }
 
 test "mailbox: Locals wait in order per workspace, bounded, and are claimed off the mesh apart from the exchanges" {
   let box = SyncBox::new()
-  ck(box.local("w1", Local::Trap("a", "1")) && box.local("w1", Local::Trap("b", "2")), "kept")
+  ck(box.local("w1", Local::Trap("a", "s", "1")) && box.local("w1", Local::Trap("b", "s", "2")), "kept")
+  ck(box.pending().1 == 2 * 256 + 6, "each counted with its fields")
   box.mark_dirty(["w1", "w2"])
   ck(box.wait_ms(false, 0L) == 0L, "a Local is due off the mesh")
   let job = match box.claim_on(0L, false) {
@@ -150,15 +216,46 @@ test "mailbox: Locals wait in order per workspace, bounded, and are claimed off 
   }
   ck(job.ws == "w1" && !job.all && job.locals.length() == 2, "only the Locals")
   match (job.locals[0], job.locals[1]) {
-    (Local::Trap("a", _), Local::Trap("b", _)) => ()
+    (Local::Trap("a", _, _), Local::Trap("b", _, _)) => ()
     _ => panic("in order")
   }
   box.release("w1")
   ck(box.claim_on(0L, false) is None, "the exchanges wait for the mesh")
   for i in 0..<MAX_LOCALS {
-    ck(box.local("w3", Local::Trap("t", i.to_string())), "within the bound")
+    ck(box.local("w3", Local::Trap("t", "s", i.to_string())), "within the bound")
   }
-  ck(!box.local("w3", Local::Trap("t", "over")), "past MAX_LOCALS")
+  ck(!box.local("w3", Local::Trap("t", "s", "over")), "past MAX_LOCALS")
   box.close()
-  ck(!box.local("w4", Local::Trap("t", "closed")), "closed")
+  ck(!box.local("w4", Local::Trap("t", "s", "closed")), "closed")
+}
+
+fn an_ask(body : String) -> host_mesh::MemberAsk {
+  let v = host_mesh::Viewer::{ sub: "u", email: "u@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  host_mesh::MemberAsk::new(v, "POST", "/plugins/install", "{\"x\":\"" + body + "\"}", body, 1L, host_mesh::PlaneInbox::new())
+}
+
+test "mailbox: members' reads have room of their own, never crowding a write out; a kept ask holds no body" {
+  let box = SyncBox::new()
+  let bare = an_ask(rep("x", 4096)).bare()
+  ck(bare.body == "" && bare.headers == "", "the ask kept bare")
+  for _ in 0..<MAX_READS {
+    ck(box.local("w1", Local::Read(bare)), "a read")
+  }
+  ck(!box.local("w1", Local::Read(bare)), "past MAX_READS")
+  ck(box.local("w1", Local::Install("{}", "{}", 0L, bare)) && box.local("w1", Local::Clear("p", bare)), "writes still kept")
+  ck(box.pending().1 == (MAX_READS + 2) * 256 + 4 + 1, "reads, the install's text and the id counted")
+}
+
+test "install: safe mode changing before the write is 403, the disk as it was" {
+  let d = temp_data("ic")
+  let w = plugin_module("vn", 64)
+  let r1 = next_registry(d, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1, sub_of(1))
+  let mut calls = 0
+  let flips = fn() -> reg::SafeModePolicy {
+    calls = calls + 1
+    if calls <= 2 { locked() } else { reg::SafeModePolicy::Locked([]) }
+  }
+  ck(status_of(install_here(d, WS, reg::canonical_json(r1), blobs_of([w]), 0L, flips, admitted(), BlobCache::new())) == 403, "403")
+  ck(blob_files(d) == 0 && station_sys::lstat_raw(registry_path(d, WS)).is_none(), "nothing kept")
+  remove_tree(d)
 }

@@ -13,7 +13,11 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   through `commit_from` (`policy_of` deciding) at `expectedEpoch + 1` or as the same body signed again, and answers
   409 for anything else that is not a refusal (an epoch moved on meanwhile, a copy as good here), never a silent 200.
 - Schedule plugins are loaded through `load_plugin` for each evaluation on its own thread and their memory let go
-  after it; no instance is kept or handed to another thread. A failure to load or run one is a trap and fail-open.
+  after it; no instance is kept or handed to another thread. Every failure is fail-open; only a module failing as it
+  loads while still the one installed and ready is a trap (kept only while that module is still installed): what a
+  plugin does as it runs on a member's world is said in the answer alone, or any member could quarantine it.
+- A member's ask waits in the box without its body or headers, every `Local` counted in its bytes, and reads have a
+  bound of their own so they never crowd a write out.
 - A copy is committed only once its modules were read back and checked, the safe-mode policy (a pending lock
   approves nothing) and the stations' places asked again right before the write; whatever fails after a
   module was written, the modules the registry on disk does not name are removed (and as the station starts).
