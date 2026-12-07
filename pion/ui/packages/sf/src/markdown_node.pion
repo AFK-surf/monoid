@@ -1514,11 +1514,13 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
       pressed_node(k, fn() {
-        ui::clipboard_set(signals::untracked(code))
-        // (pressed again while it says so: from then)
-        (copied_off.v)()
-        copied.set(true)
-        copied_off.v = k.at_moment(k.logic_at() + copied_ms, fn() { copied.set(false) }, loc="src/controls/markdown_node.pion@ui")
+        // (said copied only where the system took it; pressed again while it says so: from then)
+        ui::clipboard_set_then(signals::untracked(code), fn(ok : Bool) {
+          guard ok else { return }
+          (copied_off.v)()
+          copied.set(true)
+          copied_off.v = k.at_moment(k.logic_at() + copied_ms, fn() { copied.set(false) }, loc="src/controls/markdown_node.pion@ui")
+        })
       }, .Is(code_key_h / 2.0), .Button, fn() { md_copy_words(copied.get()) }, loc="src/controls/markdown_node.pion@ui")
       icon_node(k, "copy", 12.0, .By(fn() { web().muted }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc="src/controls/markdown_node.pion@ui") |> ignore
       k.box(fn(n) {
@@ -1642,10 +1644,12 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
         }
         key("wrap", fn() { md_wrap_words(wrapped.get()) }, fn() { wrapped.set(!wrapped.get()) }, fn() { "wrap" }, fn() { wrapped.get() })
         key("copy", fn() { md_copy_words(copied.get()) }, fn() {
-          ui::clipboard_set(signals::untracked(code))
-          (copied_off.v)()
-          copied.set(true)
-          copied_off.v = p.at_moment(p.logic_at() + copied_ms, fn() { copied.set(false) }, loc="src/controls/markdown_node.pion@ui")
+          ui::clipboard_set_then(signals::untracked(code), fn(ok : Bool) {
+            guard ok else { return }
+            (copied_off.v)()
+            copied.set(true)
+            copied_off.v = p.at_moment(p.logic_at() + copied_ms, fn() { copied.set(false) }, loc="src/controls/markdown_node.pion@ui")
+          })
         }, fn() { if copied.get() { "check" } else { "copy" } }, fn() { false })
       }, loc="src/controls/markdown_node.pion@ui")
     }, loc="src/controls/markdown_node.pion@ui")
@@ -1917,10 +1921,12 @@ pub fn command_tabs_node(
     |> ignore
     let copy_button = fn(v : view::View) {
       action_box_node(v, fn() { md_copy_words(copied.get()) }, fn(_) {
-        ui::clipboard_set(signals::untracked(current_cmd))
-        (copied_off.v)()
-        copied.set(true)
-        copied_off.v = v.at_moment(v.logic_at() + copied_ms, fn() { copied.set(false) }, loc=l)
+        ui::clipboard_set_then(signals::untracked(current_cmd), fn(ok : Bool) {
+          guard ok else { return }
+          (copied_off.v)()
+          copied.set(true)
+          copied_off.v = v.at_moment(v.logic_at() + copied_ms, fn() { copied.set(false) }, loc=l)
+        })
       }, fn(k) {
         k
         .row(.Is(true), loc=l)

@@ -751,8 +751,7 @@ fn table_copy_button_node(slot : view::View, keeps : view::View, key : String, t
         let closed = fn() { menu_open.set(false) }
         let words = fn(s : String) {
           closed()
-          ui::clipboard_set(s)
-          said()
+          ui::clipboard_set_then(s, fn(ok : Bool) { if ok { said() } })
         }
         let items : Array[Option[MenuItem]] = []
         if tb.md != "" {

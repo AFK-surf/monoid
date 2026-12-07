@@ -573,9 +573,10 @@ fn vault_kept_node(b : view::View, core : settings::Core, here : () -> settings:
       sf::link_row_node(lc, fn() { sf::t("web-pages.vault.lockCodeTitle") }, fn() {
         let code = settings::text(signals::untracked(v), "thisLockCode")
         if code != "" {
-          ui::clipboard_set(code)
-          ui::haptic(.KeyboardTap)
-          (core.say)(sf::t("web-pages.vault.lockCodeCopied"))
+          sfbase::copy_then(code, fn() {
+            ui::haptic(.KeyboardTap)
+            (core.say)(sf::t("web-pages.vault.lockCodeCopied"))
+          })
         }
       }, note=fn() { sf::t("web-pages.vault.lockCodeNote") }, value=fn() { settings::text(v(), "thisLockCode") }, chevron=false, loc="src/sfpages/vault.pion@stillfail")
     }, loc="src/sfpages/vault.pion@stillfail")

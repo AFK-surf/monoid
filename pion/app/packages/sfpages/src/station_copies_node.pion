@@ -1378,8 +1378,8 @@ fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, Stri
     |> ignore
   }, fn(v, shut) {
     sf::button_node(v, fn() { sf::t("web-pages.stations.copies.keyCopy") }, fn() {
-      ui::clipboard_set(first_key)
-      (core.say)(sf::t("web-pages.stations.copies.keyCopied"))
+      // (said copied only where the system took it, else that it could not be)
+      ui::clipboard_set_then(first_key, fn(ok : Bool) { (core.say)(sf::t(if ok { "web-pages.stations.copies.keyCopied" } else { "common.copyFailed" })) })
     }, tone=.Ghost, loc="src/sfpages/station_copies_node.pion@stillfail")
     |> ignore
     sf::button_node(v, fn() { sf::t("web-pages.stations.copies.keyDone") }, shut, tone=.Primary, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
