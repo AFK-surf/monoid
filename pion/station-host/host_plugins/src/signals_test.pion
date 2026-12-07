@@ -301,7 +301,7 @@ test "signals: a run's emits are bounded; a tool may emit, a manifest without sc
     Err(_) => panic("manifest")
   }
   let tools = PluginTools::new(temp_data("sig-run"), SyncBox::new())
-  let run = Run::{ tools, ws: WS, id: SIG, m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env: signal_env(0L), given: [], deadline: 60000L, signalled: 0 }
+  let run = Run::{ tools, ws: WS, id: SIG, m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env: signal_env(0L), given: [], deadline: 60000L, signalled: 0, fx: None }
   let effects : Array[proto::Effect] = []
   for i in 0..<17 {
     effects.push(proto::Effect::EmitSchedSignal((i + 1).to_int64(), "station:s" + i.to_string(), sig_key("k"), "1", 1000L))
@@ -311,7 +311,7 @@ test "signals: a run's emits are bounded; a tool may emit, a manifest without sc
   ck(failed_as(rs[16], 17L, "signal_quota"), "the 17th refused")
   ck(tools.signals.size() == 16, "16 kept")
   // (a continuation's effects count with the step's before it: the run's 16 are spent)
-  let fresh = Run::{ ..run, signalled: 0 }
+  let fresh = Run::{ ..run, signalled: 0, fx: None }
   let ten : Array[proto::Effect] = []
   for i in 0..<10 {
     ten.push(proto::Effect::EmitSchedSignal((i + 1).to_int64(), "station:c" + i.to_string(), sig_key("k"), "1", 1000L))
@@ -330,7 +330,7 @@ test "signals: a run's emits are bounded; a tool may emit, a manifest without sc
     }
   }
   ck(acks == 16 && failed_as(step2[6], 7L, "signal_quota") && failed_as(step2[9], 10L, "signal_quota"), "16 across the steps: " + acks.to_string())
-  let bare = Run::{ ..run, m: proto::Manifest::{ ..m, capabilities: proto::Capabilities::{ ..m.capabilities, sched_signal_prefix: None } }, signalled: 0 }
+  let bare = Run::{ ..run, m: proto::Manifest::{ ..m, capabilities: proto::Capabilities::{ ..m.capabilities, sched_signal_prefix: None } }, signalled: 0, fx: None }
   let r2 = bare.perform_all([proto::Effect::EmitSchedSignal(1L, "station:x", sig_key("k"), "1", 1000L)])
   ck(failed_as(r2[0], 1L, "capability_missing"), "no schedSignal, none")
 }

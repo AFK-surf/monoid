@@ -150,6 +150,24 @@ fn directory_get(w : World, data : String, ws : String, id : String, origin : St
   None
 }
 
+// A connect plugin's claim in `ws` (`known` its plugin id under origin `plugin`, kind `plugin`): whether this station
+// holds it, and the claim made here where none was (to be told the workspace's other stations). The first station to
+// claim it holds it, in the directory's one order like any connect's: two that claimed at once settle by the claims'
+// hashes as they exchange, and nothing is taken because a station went quiet.
+pub fn plugin_connect_claim(w : World, data : String, here : String, ws : String, id : String) -> Result[(Bool,Option[base_codec::Json]),String] {
+  let held = fn(c : base_codec::Json) -> Bool { !jtrue(c,"removed") && jstr(c,"holder") == here }
+  match directory_get(w,data,ws,id,"plugin") {
+    Some(c) => return Ok((held(c),None))
+    None => ()
+  }
+  let made = claim_made(id,"plugin",ws,"plugin","",id,"","","multi-session",[],here,1L,false)
+  let won = directory_merge(w,data,[made])?
+  match directory_get(w,data,ws,id,"plugin") {
+    Some(c) => Ok((held(c),if won.length() > 0 { Some(made) } else { None }))
+    None => Err("the connect directory kept no claim of plugin " + id)
+  }
+}
+
 // The directory of `ws` as the overview shows it (`connectDirectory`): none removed, no hash of a secret nor of a term.
 pub fn directory_view(w : World, data : String, ws : String, here : String) -> base_codec::Json {
   let out : Array[base_codec::Json] = []

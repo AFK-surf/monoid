@@ -222,6 +222,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         None => ()
       }
       connects_door.start_registrar(w,s)
+      // (the workspaces' connect plugins: plugin_connects.pion)
+      match (plugins, plane) { (Some(t), Some(p)) => spawn(s, fn() -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound) }); _ => () }
       if traces.enabled {
         spawn(s, fn() -> Unit {
           while true {
@@ -1155,6 +1157,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       hooks_pool.stop()
       owner.cmft.stop_all()
       match status_procs { Some(sp) => sp.mark_handing_over(); None => () }
+      // (no frame taken from a connect plugin after this: each drained, its sockets closed, before the turns are settled)
+      drain_plugin_connects(w)
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box)
       hand_over(w,data,db,owner,left_turns,told)
       profile_logins.close()

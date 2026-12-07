@@ -319,6 +319,7 @@ struct ConnectPostJob {
   is_comma : Bool
   is_group : Bool
   is_weixin : Bool
+  is_plugin : Bool
   session_workspace : String
   channel : String
   reply_ts_opt : Option[String]
@@ -638,6 +639,18 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   if self.name == "relays" { return relays_tool(w,self,home,params) }
   if self.name == "station_rescue" { return rescue_tool(w,self,home,params) }
   if self.name == "skill_read" {
+    // (an external user's chat reads no member's people skill, here or on another station: plugin_external.pion)
+    if skill_refused_external(params) {
+      let external = match sql_db::Db::attach(self.data + "/stillfail.db") {
+        Ok(db) => {
+          let x = is_external_plugin_session(db, self.session)
+          db.close()
+          x
+        }
+        Err(_) => true
+      }
+      if external { return Err(PLUGIN_EXTERNAL_REFUSAL) }
+    }
     let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     let ws = self.workspace.unwrap_or(home.unwrap_or(""))
     let stations = collect_workspace_stations(self.plane, ws, cloud)

@@ -17,3 +17,9 @@
   nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
+- A connect plugin's external user (`plugin:<id>:<uid>`) is no member, whatever the uid looks like: a chat one began
+  or that is in such a connect's thread gets no person, people skill or Git identity, and none of the tools reaching a
+  member's secrets, passwords, devices, sign-ins or stations (`plugin_external.pion`), refused both where tools are
+  listed and called and where each is served. Connect plugins run from `plugin_connects.pion`, never config.json's
+  `connects`, held by the station whose claim the connect directory keeps, and drained before a hand-over's turns are
+  settled.

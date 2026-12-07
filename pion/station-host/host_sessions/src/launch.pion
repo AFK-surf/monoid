@@ -525,7 +525,13 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
     let raw = match station_sys::read_file_strict(mp) { Ok(b) => b.to_string(); Err(_) => "" }
     let machine = launch_memory_entry(agent, "skills/machines", station_drivers::station_tag(own_name))
     let personal = launch_memory_entry(agent, "skills/people", station_drivers::person_tag(person))
-    let mem = station_drivers::read_memory(mp, raw, launch_skills_beside(agent), own_name, machine, person, personal, "/")
+    // (an external user's chat is not shown the people skill: members' own memory)
+    let external = is_external_plugin_session(db, key)
+    let beside : Array[(String, String)] = []
+    for sk in launch_skills_beside(agent) {
+      if !(external && sk.0 == "skills/people/SKILL.md") { beside.push(sk) }
+    }
+    let mem = station_drivers::read_memory(mp, raw, beside, own_name, machine, person, personal, "/")
     (mp, mem)
   }
   let instructions = station_drivers::session_instructions(room, project, repos, mem_path, memory, site, own_name, true, true, person, comma_memory=comma)
@@ -538,6 +544,10 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
 // Whom a session works for (actor.ts `personOf`): its starter's email, a platform starter's as the station knows it.
 fn session_person(db : sql_db::Db, row : Map[String, base_codec::Json]) -> String {
   let creator = text_column(row, "created_by").trim()
+  // (an external user's chat through a plugin's connect works for no member: plugin_external.pion)
+  if jscase::lower(creator).starts_with("plugin:") || is_external_plugin_session(db, text_column(row, "key")) {
+    return ""
+  }
   let candidate = if !creator.starts_with("slack:") {
     creator
   } else {

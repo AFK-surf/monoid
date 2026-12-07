@@ -82,7 +82,9 @@ pub fn save_registry(data : String, r : reg::PluginRegistry) -> Result[Unit, Str
   if text.length() > reg::MAX_REGISTRY_BYTES {
     return Err("the plugin registry would be larger than 2 MiB")
   }
-  write_whole(plugins_dir(data, r.workspace), registry_path(data, r.workspace), text.to_bytes())
+  let out = write_whole(plugins_dir(data, r.workspace), registry_path(data, r.workspace), text.to_bytes())
+  connects_changed()
+  out
 }
 
 /// This station's own state of the workspace's plugins (none yet: empty).
@@ -106,7 +108,9 @@ pub fn save_local(data : String, st : reg::LocalState) -> Result[Unit, String] {
   if !reg::is_workspace_id(st.workspace) {
     return Err("not a workspace id")
   }
-  write_whole(plugins_dir(data, st.workspace), local_path(data, st.workspace), reg::local_json(st).to_bytes())
+  let out = write_whole(plugins_dir(data, st.workspace), local_path(data, st.workspace), reg::local_json(st).to_bytes())
+  connects_changed()
+  out
 }
 
 /// A module's bytes as they are on disk (unchecked; None when there is none or it is over 4 MiB).

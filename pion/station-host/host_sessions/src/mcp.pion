@@ -28,12 +28,13 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp_tool_hidden_for_session(isolated : Bool, name : String) -> Bool {
-  isolated && station_tools::host_chat_tools().contains(name)
+// (`external`: an external user's chat through a plugin's connect, plugin_external.pion)
+fn mcp_tool_hidden_for_session(isolated : Bool, name : String, external : Bool = false) -> Bool {
+  (isolated && station_tools::host_chat_tools().contains(name)) || (external && plugin_external_refused(name))
 }
 
-fn mcp_indirect_decl(isolated : Bool, target : String, feedback : Bool = true) -> Result[station_tools::ToolDecl, String] {
-  if mcp_tool_hidden_for_session(isolated, target) { return Err("unknown tool " + target) }
+fn mcp_indirect_decl(isolated : Bool, target : String, feedback : Bool = true, external : Bool = false) -> Result[station_tools::ToolDecl, String] {
+  if mcp_tool_hidden_for_session(isolated, target, external=external) { return Err("unknown tool " + target) }
   if !feedback && (target == "feedback_send" || target == "feedback_reply") { return Err("unknown tool: " + target) }
   match find_tool_decl(target) {
     Some(d) => Ok(d)
@@ -164,7 +165,9 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
   let id = match req.id { Some(v) => v; None => return Some(reply(202,"")) }
   // (a CMFT `mcp_only` session is told none of the host's chat tools, and its own servers' tools beside: cmft_state.pion)
   let isolated = cmft_host_isolated(db,session)
-  let no_plugins = isolated || cmft_plugins_refused(db,session)
+  // (an external user's chat: none of a member's tools, nor any server's or plugin's beside the station's own)
+  let external = is_external_plugin_session(db,session)
+  let no_plugins = isolated || external || cmft_plugins_refused(db,session)
   let params = req.params.unwrap_or(base_codec::json_obj([]))
   let result = match req.method {
     "ping" => base_codec::json_obj([])
@@ -179,17 +182,17 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
     "tools/list" => {
       let visible : Array[station_tools::ToolDecl] = []
       for d in mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback, managed=owner.mcp.is_some()) {
-        if !mcp_tool_hidden_for_session(isolated, d.name) { visible.push(d) }
+        if !mcp_tool_hidden_for_session(isolated, d.name, external=external) { visible.push(d) }
       }
       let cmft_tools = owner.cmft.tools(session)
       if cmft_tools.length() == 0 { owner.cmft.note_empty_list(session) } else { owner.cmft.clear_empty_list(session) }
       match owner.mcp {
         // (what other stations of the chat's workspace share is asked for off the actor: agents.ts `dynamicTools`)
-        Some(m) => {
+        Some(m) if !external => {
           if cmft_tools.length() == 0 && m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!no_plugins) { return None }
           for d in m.managed.exposed() { visible.push(d) }
         }
-        None => ()
+        _ => ()
       }
       let listed = listed_tools(visible, runtime)
       if cmft_tools.length() > 0 {
@@ -212,13 +215,13 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, target, Some(base_codec::json_obj(fs)), id, done)
             (Some(m), None) | (Some(m), Some(Null)) if !no_plugins && find_tool_decl(target).is_none() && is_plugin_tool(w, target) && m.plugins.is_some() =>
             return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, target, None, id, done)
-            (Some(m), Some(Obj(fs))) if find_tool_decl(target).is_none() && target.contains("__") => {
+            (Some(m), Some(Obj(fs))) if !external && find_tool_decl(target).is_none() && target.contains("__") => {
               if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
             }
             _ => ()
           }
-          let decl = match mcp_indirect_decl(isolated, target, feedback=remoting.feedback) {
+          let decl = match mcp_indirect_decl(isolated, target, feedback=remoting.feedback, external=external) {
             Ok(d) => d
             Err(why) => return Some(failure(id, -32602, why))
           }
@@ -232,7 +235,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
           }
         }
-        if mcp_tool_hidden_for_session(isolated, call_name) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
+        if mcp_tool_hidden_for_session(isolated, call_name, external=external) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
+        if external && call_name == "skill_read" && skill_refused_external(call_args) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(PLUGIN_EXTERNAL_REFUSAL,true)}.to_json())) }
         if owner.cmft.has_tool(session,call_name) && !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
         match cmft_call(db, owner, session, base_codec::json_stringify(id), call_name, call_args, done) { Some(Some(r)) => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:r}.to_json())); Some(None) => return None; None => () }
         let decl = match find_tool_decl(call_name) {
@@ -240,7 +244,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           None => match owner.mcp {
             Some(m) if !no_plugins && is_plugin_tool(w, call_name) && m.plugins.is_some() =>
             return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, call_name, Some(call_args), id, done)
-            Some(m) if call_name.contains("__") => {
+            Some(m) if !external && call_name.contains("__") => {
               if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
             }

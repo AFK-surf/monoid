@@ -60,7 +60,10 @@ pub fn authenticate(db : sql_db::Db, caller : Caller, home : String) -> Result[S
   if caller.token == "" || caller.token.starts_with("revoked:") {
     return Err(Refused(401, "session token required"))
   }
-  match db.first("SELECT key FROM sessions WHERE token=? AND COALESCE(ws,?)=? AND archived_at IS NULL", [text(caller.token), text(home), text(caller.workspace)]) {
+  // (an external user's chat through a plugin's connect reaches no secret: its starter `plugin:<id>:<uid>`; a member's
+  // chat in such a connect's thread is refused its tools by host_sessions plugin_external.pion)
+  match db.first("SELECT key, COALESCE(created_by,'') AS created_by FROM sessions WHERE token=? AND COALESCE(ws,?)=? AND archived_at IS NULL", [text(caller.token), text(home), text(caller.workspace)]) {
+    Ok(Some(row)) if jscase::lower(row_text(row, "created_by").trim()).starts_with("plugin:") => Err(Refused(403, "a chat begun outside the workspace through a plugin's connect uses no secret"))
     Ok(Some(row)) => Ok(row_text(row, "key"))
     Ok(None) => Err(Refused(401, "session token is no longer valid"))
     Err(_) => Err(Storage)
