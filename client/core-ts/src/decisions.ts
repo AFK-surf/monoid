@@ -123,6 +123,9 @@ export function cardShown(card: J): J {
   // An agent's request for a rig of the workspace: which, why, for how long, and once its person decided, how.
   const rig = rigAsk(get(card, "rig"));
   if (rig !== null) v.rigAsk = rig;
+  // An agent's ask to install a plugin, or to have one approved again: which, and once decided, how.
+  const plugin = pluginAsk(get(card, "plugin"));
+  if (plugin !== null) v.pluginAsk = plugin;
   if (kind(card) === "options") v.options = optionsShown(get(card, "options"), card);
   else if (kind(card) === "text") {
     const p = trimmed(get(card, "placeholder"));
@@ -138,7 +141,7 @@ export function cardShown(card: J): J {
 }
 
 /// A card's fields that stand for an ask living beyond its post (inMessages: one card on screen for each).
-const LIVE_ASK_FIELDS = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk"];
+const LIVE_ASK_FIELDS = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk"];
 
 /// Which ask living beyond its post a shown card is (cardShown's), or null: the same one twice is one ask.
 function liveAsk(s: J): string | null {
@@ -148,6 +151,7 @@ function liveAsk(s: J): string | null {
   if (s.signinAsk !== undefined) return `signin ${s.signinAsk.id}`;
   if (s.phoneAsk !== undefined) return `phone ${s.phoneAsk.request}`;
   if (s.rigAsk !== undefined) return `rig ${s.rigAsk.request}`;
+  if (s.pluginAsk !== undefined) return `plugin ${s.pluginAsk.request}`;
   return null;
 }
 
@@ -329,6 +333,34 @@ function rigAsk(v: J): J | null {
     out.grantedKind = str(get(granted, "kind"));
     out.grantedSeconds = seconds(granted);
   }
+  return out;
+}
+
+/// How a plugin ask ended (pion/station-host host_plugins `plugin_asks.status` but `pending`).
+const PLUGIN_ASK_ENDS = ["approved", "rejected", "expired", "withdrawn"];
+
+/// UTF-8 bytes of `s`.
+const bytesOf = (s: string): number => new TextEncoder().encode(s).length;
+
+/// An agent's ask to install a plugin as its card says it (pion/station-host host_plugins `asks_store.pion`
+/// `ask_card`): its id, workspace, kind, plugin, version, name and module's size, and once it ended, how (its
+/// `outcome.status`, else its own `status`). Nothing of what the plugin may do: a device reads that of the manifest
+/// (`plugin.inspectAsk`). Null where it names no ask, or names one at more bytes than any ask has; a name longer than
+/// the card's 64 bytes is left empty.
+function pluginAsk(v: J): J | null {
+  const request = trimmed(get(v, "request"));
+  const pluginId = str(get(v, "pluginId")) ?? "";
+  const version = str(get(v, "version")) ?? "";
+  const ws = str(get(v, "ws")) ?? "";
+  if (request === null || bytesOf(request) > 64 || pluginId === "" || bytesOf(pluginId) > 64 || bytesOf(version) > 64 || bytesOf(ws) > 128) return null;
+  const name = str(get(v, "name")) ?? "";
+  const size = get(v, "wasmSize");
+  const out: J = {
+    request, ws, kind: get(v, "kind") === "reapprove" ? "reapprove" : "install", pluginId, version,
+    name: bytesOf(name) > 64 ? "" : name, wasmSize: typeof size === "number" && Number.isSafeInteger(size) && size >= 0 && size <= 4194304 ? size : 0,
+  };
+  const status = trimmed(get(get(v, "outcome"), "status")) ?? trimmed(get(v, "status"));
+  if (status !== null && PLUGIN_ASK_ENDS.includes(status)) out.status = status;
   return out;
 }
 

@@ -365,7 +365,7 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
           served = if status < 0 {
             Err("cannot open status socket")
           } else if role == "rig" {
-            serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station")
+            serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station", app=app_dir)
           } else {
             if station_sys::os_name() != "win32" {
               let mcp_path = dir + "/mcp.sock"
@@ -554,6 +554,18 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (the workspaces' installed plugins kept level with their other full stations: host_plugins, `plugin.*`)
     let plugins = host_plugins::PluginsHandle::start(w,owners,data,plane)
     let plugin_tools = plugins.tools
+    // (an agent's plugin asks settled off the sessions actor: their cards closed on devices, their agents woken)
+    spawn(owners, fn() -> Unit {
+      while true {
+        match plugins.settled_told() {
+          Some((settled,lost)) => {
+            if lost > 0 { io_eprintln(w, "plugins: " + lost.to_string() + " settled asks not told one by one (too many at once): every chat's deliveries looked at again") }
+            host_sessions::plugin_asks_settled(sessions,settled,lost=lost)
+          }
+          None => break
+        }
+      }
+    })
     // (a workspace's PROJECTS.jsonl changed: its members' devices told `projects`, events.ts `projectsChanged`)
     spawn(owners, fn() -> Unit {
       while true {
@@ -634,7 +646,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let yield_on_became_rig = env_get(w, "STILLFAIL_PION_WHOLE_DAEMON") != Some("1")
       spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=yield_on_became_rig) })
       let sleep_host = host_mesh::hub_sleep_host(control.fd, control.sleep_capable, token, control.sleep_exit)
-      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane,sleep_host=sleep_host) })
+      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane,sleep_host=sleep_host,app=app) })
       let _ = upkeep.start_forewarn_patrol(w, owners, data, fn() -> Bool { plane.has_relay_conflict() }, fn(warn : host_upkeep::ForewarnWarning) -> Unit {
         host_upkeep::station_log_warn(w, warn.at, warn.message, host_upkeep::forewarn_warning_fields(warn))
       }, stop=Some(token))

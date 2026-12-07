@@ -208,7 +208,7 @@ test "b3b1: behind the workspace in view until it had its first round, OTHER_WOR
   rt.advance(1)
   b3_must(went[0] == 1, "once")
   // reached but not knowing what it is behind on yet: waits until it does
-  core.history_catching_from(st)
+  core.history_catching_from(st, false)
   core.behind_in_view_k(Some("ws-2"), views::OTHER_WORKSPACE_MOST_MS, fn() { went[0] = went[0] + 1 })
   b3_must(went[0] == 1, "waits while its station's catching is not tallied")
   match core.history.links.get(st) {

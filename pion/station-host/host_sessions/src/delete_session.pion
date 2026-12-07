@@ -5,6 +5,7 @@ import "host_connects"
 import "host_devices"
 import "host_http"
 import "host_passwords"
+import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
@@ -400,6 +401,8 @@ fn finish_delete_local_session_at(
     }
     _ => None
   }
+  // (its plugin asks withdrawn with their cards first, as an archive's are: none left holding the quotas for a day)
+  match host_plugins::withdraw_asks(db,owner.data,key,now) { Ok(settled) => plugin_asks_settled(owner.box,settled); Err(_) => () }
   match (removed_of(db,key), delete_session_locked_at(w,now,db,jobs,owner,key)) {
     (gone,Ok(outcome)) => {
       owner.notices.clear(key)

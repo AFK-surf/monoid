@@ -78,6 +78,21 @@ test("extraction counts reported events and takes latency only from successful s
   assert.equal(extractClientMetrics(resources([span("bar.switch", { duration_ms: 40 })]), null), null);
 });
 
+test("a station's first round is summed: whole rounds, those resumed, their answers, unchanged ones and bytes both ways; cut ones apart", () => {
+  const delta = extractClientMetrics(resources([
+    span("station.first_round", { resumed: false, "round.requests": 9, "round.bytes": 48_000, "round.sent_bytes": 400, "round.unchanged": 0, "round.events_bytes": 1200, "round.overview.bytes": 900 }),
+    span("station.first_round", { resumed: true, "round.requests": 4, "round.bytes": 300, "round.sent_bytes": 2048, "round.unchanged": 3, "round.events_bytes": 5000 }),
+    // Cut short: counted apart, none of it in the whole rounds' sums.
+    span("station.first_round", { resumed: true, cut: true, "round.requests": 1, "round.bytes": 700, "round.sent_bytes": 90, "round.unchanged": 1, "round.events_bytes": 30 }),
+    // Not a round's: no bytes said.
+    span("station.first_round", { resumed: true }),
+  ]), null)!;
+  assert.deepEqual(delta.metrics.counts, {
+    round_samples: 3, round_cut: 1, round_cut_bytes: 700, round_resumed: 1, round_requests: 13, round_unchanged: 3,
+    round_bytes: 48_300, round_sent_bytes: 2448, round_resumed_bytes: 300, round_events_bytes: 6200,
+  });
+});
+
 test("extraction allowlists dimensions, takes only the Worker's carrier, and drops identifiers and text", () => {
   const fields = { "os.type": "win32", "service.version": "lin@example.com", "stillfail.net.country": "ZZ", "stillfail.net.org": "Fake ISP" };
   const data = resources([
@@ -246,4 +261,43 @@ test("private custom relays collapse to custom, wall-clock back jumps are droppe
   // Without smoothing, the last slot alone would report 29,500 ms; with trailing rolling window (width=18, 8 samples),
   // the single outlier is smoothed with the 7 fast slots to 26,000 ms.
   assert.equal(smoothed.day.series.back_contact?.at(-1), 26_000);
+});
+
+test("app.fresh, station.fresh, and chat_open fresh_at_open aggregate without leaking station IDs", () => {
+  const delta = extractClientMetrics(resources([
+    span("ui.chat_open", { duration_ms: 20, fresh_at_open: true }),
+    span("ui.chat_open", { duration_ms: 25, fresh_at_open: false }),
+    span("app.fresh", { "fresh.trigger": "cold", "fresh.outcome": "fresh", "fresh.online_ms": 2600, "fresh.fresh_ms": 3800, "fresh.stale_ms": 3800 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "foreground", "fresh.outcome": "held", "fresh.verified_ms": 180, "fresh.stale_ms": 180 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "foreground", "fresh.outcome": "left", "fresh.stage": "catch", "fresh.stale_ms": 12_000 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "foreground", "fresh.outcome": "left", "fresh.stage": "connect", "fresh.stale_ms": 1_500 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "foreground", "fresh.outcome": "timeout", "fresh.stage": "connect", "fresh.stale_ms": 120_000 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "cold", "fresh.outcome": "fresh", "fresh.fresh_ms": 2000, "fresh.stale_ms": 2000, "fresh.frozen": true }, 1, 0),
+    span("station.fresh", {
+      station: "secret-station-id", "fresh.trigger": "cold", "fresh.end": "fresh",
+      "fresh.online_ms": 2600, "fresh.fresh_ms": 3800, "fresh.stale_ms": 3800,
+      "fresh.tries": 3, "fresh.backoff_ms": 6000, "fresh.seldom": true, "fresh.presumed_off": true,
+    }, 1, 0),
+  ]), null)!;
+  assert.equal(JSON.stringify(delta).includes("secret-station-id"), false);
+  assert.equal(delta.metrics.counts.chat_open_fresh, 1);
+  assert.equal(delta.metrics.counts.chat_open_stale, 1);
+  assert.equal(delta.metrics.counts.looks, 6);
+  assert.equal(delta.metrics.counts.looks_fresh, 1);
+  assert.equal(delta.metrics.counts.looks_held, 1);
+  assert.equal(delta.metrics.counts.looks_left, 1);
+  assert.equal(delta.metrics.counts.looks_brief, 1);
+  assert.equal(delta.metrics.counts.looks_timeout, 1);
+  assert.equal(delta.metrics.counts.looks_frozen, 1);
+  assert.equal(delta.metrics.counts.looks_over_3s, 3);
+  assert.equal(delta.metrics.counts.looks_over_10s, 2);
+  assert.equal(delta.metrics.counts.looks_over_30s, 1);
+  assert.equal(delta.metrics.counts.link_tries, 3);
+  assert.equal(delta.metrics.counts.link_backoff_ms, 6000);
+  assert.equal(delta.metrics.counts.link_seldom, 1);
+  assert.equal(delta.metrics.counts.link_presumed_off_recovered, 1);
+  assert.equal(delta.metrics.histograms.look_warm?.at(-1), 1);
+  assert.ok((delta.metrics.histograms.look_cold?.reduce((a, b) => a + b, 0) ?? 0) === 1);
+  assert.ok((delta.metrics.histograms.link_connect?.reduce((a, b) => a + b, 0) ?? 0) === 1);
+  assert.ok((delta.metrics.histograms.link_catch?.reduce((a, b) => a + b, 0) ?? 0) === 1);
 });

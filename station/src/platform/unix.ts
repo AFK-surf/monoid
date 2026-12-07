@@ -604,6 +604,9 @@ export const unix: Platform = {
     chmodSync(path, 0o755);
     return path;
   },
+  installJobCommand(binDir, name, script) {
+    return unix.makeCommand(join(binDir, name), script);
+  },
   async makeCommandSoon(path, script) {
     // (one there already as it is to be kept: a command running it may hold it)
     const [had, st] = await Promise.all([readFile(path, "utf8").catch(() => null), stat(path).catch(() => null)]);

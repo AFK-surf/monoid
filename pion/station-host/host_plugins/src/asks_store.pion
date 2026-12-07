@@ -8,9 +8,13 @@
 // Every change of state is one transaction with the card it closes: the row leaves `pending` only where exactly one
 // row was changed, and the card's `closed_cards` row is written beside it (by the person who decided, or by the
 // asking session itself for one expired or withdrawn, as every card the station closes for no person). The card's
-// entry is never rewritten: entries are append-only, and the ask's state is its row's. An ask is
-// pending for `ASK_TTL_SECS` and is read as expired after that (`expire_due`), never by a timer. What an ask stages on
-// disk is `asks.pion`'s: staged before its row is written, removed only after the row left `pending`.
+// entry is never rewritten: entries are append-only, and the ask's state is its row's; what came of it is queued in the
+// same transaction for the card (`card_outbox`, field `plugin`: an edit entry carrying `plugin.outcome`), and a person's
+// word, or an ask let go at its time, is told the asking chat by a station message delivered to it, kept with the rest
+// (so a restart or a hand-over loses none). An ask is pending for `ASK_TTL_SECS`: read as expired after that
+// (`expire_due`), and let go at its time by the station's system cards' clock (`host_sessions` `system_cards.pion`).
+// What an ask stages on disk is `asks.pion`'s: staged before its row is written, removed only after the row left
+// `pending`.
 
 import "base_codec"
 import "sql_db"
@@ -198,30 +202,41 @@ pub fn ask_card(a : PluginAsk, name : String) -> String {
       ("version", base_codec::json_str(a.version)),
       ("name", base_codec::json_str(utf8_head(name, 64))),
       ("wasmSize", base_codec::json_int64(a.wasm_size)),
-      ("status", base_codec::json_str("pending")),
     ])),
   ]))
 }
 
+/// The card an ask posted, as its chat's devices are told it: the entry's thread, number, ts, text and card.
+pub struct OpenedAsk {
+  pub thread : Int64
+  pub n : Int64
+  pub ts : String
+  pub text : String
+  pub card_json : String
+  pub at : Int64
+}
+
 /// Keeps a new pending ask and posts its card in the asking chat, in one transaction: refused whole where
 /// `ask_room` refuses it.
-pub fn open_ask(db : sql_db::Db, a : PluginAsk, name : String, now_ms : Int64) -> Result[Unit, String] {
+pub fn open_ask(db : sql_db::Db, a : PluginAsk, name : String, now_ms : Int64) -> Result[OpenedAsk, String] {
   db.tx_err(
-    fn(t : sql_db::Db) -> Result[Unit, String] {
+    fn(t : sql_db::Db) -> Result[OpenedAsk, String] {
       let thread = ask_room(t, a)?
       let words = if a.kind == "install" { "Plugin install request: " } else { "Plugin approval request: " }
+      let text = words + name + " " + a.version + " (" + a.plugin_id + "). " + a.reason
+      let card_json = ask_card(a, name)
       let msg = station_store::NewMessage::{
         thread,
         ts: None,
         author_kind: "agent",
         author: a.session,
         agent_identity: None,
-        text: Some(words + name + " " + a.version + " (" + a.plugin_id + "). " + a.reason),
+        text: Some(text),
         attachments: None,
         quotes: None,
         declared: None,
         client: None,
-        card: Some(ask_card(a, name)),
+        card: Some(card_json),
         options: None,
         proposal: None,
         at: now_ms,
@@ -246,64 +261,154 @@ pub fn open_ask(db : sql_db::Db, a : PluginAsk, name : String, now_ms : Int64) -
           sql_db::int64_to_json(n),
         ],
       ))?
-      Ok(())
+      Ok(OpenedAsk::{ thread, n, ts: station_store::format_message_ts(now_ms, n), text, card_json, at: now_ms })
     },
     fn(e : sql_db::SqlError) -> String { e.message },
   )
 }
 
-/// Takes ask `id` out of `pending` into `status` and closes its card, inside the caller's transaction; false (nothing
+/// An ask taken out of `pending` and what its chat's devices and agent are told of it: the card closed (`thread`, `n`;
+/// 0 where no card's entry is here) and whether a station message to the asking session was kept with it (`told`).
+pub struct SettledAsk {
+  pub ask : PluginAsk
+  pub status : String
+  pub by : String
+  pub thread : Int64
+  pub n : Int64
+  pub told : Bool
+}
+
+/// What the asking agent is told of an ask that left `pending` (in its words: notices to agents are not translated);
+/// none for one withdrawn (its chat archived).
+fn settled_notice(a : PluginAsk, status : String, by : String) -> Option[String] {
+  let what = "Your plugin request " + a.id + " (" + a.plugin_id + " " + a.version + ")"
+  match status {
+    "approved" => Some(what + " was approved by " + by + ": the plugin is installed in this workspace. Go on with what you needed it for.")
+    "rejected" => Some(what + " was rejected by " + by + ". Do not ask again unless a person asks you to.")
+    "expired" => Some(what + " expired: nobody answered its card within a day. Ask again, with a new request, only if it is still needed.")
+    _ => None
+  }
+}
+
+/// Takes ask `id` out of `pending` into `status` and closes its card, inside the caller's transaction; None (nothing
 /// changed) where it was no longer pending. The card is closed by `by`, the person who decided; with none (expired,
-/// withdrawn) by the asking session, the card's own author, so it never counts as answered by a person.
-fn settle_in_tx(t : sql_db::Db, id : String, status : String, by : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+/// withdrawn) by the asking session, the card's own author, so it never counts as answered by a person. Its outcome is
+/// queued for the card, and with `tell` (not for one withdrawn) the asking session, while live in the card's thread, is
+/// told by a station message.
+fn settle_in_tx(t : sql_db::Db, id : String, status : String, by : String, now_ms : Int64, tell : Bool) -> Result[Option[SettledAsk], sql_db::SqlError] {
   let n = t.run(
     "UPDATE plugin_asks SET status = ?2, decided_at = ?3, decided_by = ?4 WHERE id = ?1 AND status = 'pending'",
     [base_codec::json_str(id), base_codec::json_str(status), sql_db::int64_to_json(now_ms / 1000L), base_codec::json_str(by)],
   )?
   if n != 1 {
-    return Ok(false)
+    return Ok(None)
   }
-  let _ = t.run(
-    "INSERT OR IGNORE INTO closed_cards(thread, n, viewer, at) SELECT card_thread, card_n, CASE WHEN ?3 = '' THEN session_key ELSE ?3 END, ?2 FROM plugin_asks WHERE id = ?1 AND card_thread IS NOT NULL",
-    [base_codec::json_str(id), sql_db::int64_to_json(now_ms), base_codec::json_str(by)],
-  )?
-  Ok(true)
+  let row = match t.first("SELECT " + ASK_COLUMNS + ", COALESCE(card_thread, 0) AS card_thread, COALESCE(card_n, 0) AS card_n FROM plugin_asks WHERE id = ?1", [base_codec::json_str(id)])? {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  let a = ask_of_row(row)
+  let thread = int_of(row, "card_thread")
+  let card_n = int_of(row, "card_n")
+  let mut closed_n = 0L
+  let mut told = false
+  // (the card's entry by its key: one row, never a scan of the chat)
+  match t.first("SELECT ts FROM entries WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(card_n)])? {
+    Some(e) => {
+      let _ = t.run(
+        "INSERT OR IGNORE INTO closed_cards(thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+        [sql_db::int64_to_json(thread), sql_db::int64_to_json(card_n), base_codec::json_str(if by == "" { a.session } else { by }), sql_db::int64_to_json(now_ms)],
+      )?
+      let fields = [("status", base_codec::json_str(status))]
+      if by != "" {
+        fields.push(("by", base_codec::json_str(by)))
+      }
+      station_store::install_card_outbox(t)?
+      let _ = station_store::enqueue_card_outcome(t, thread, text_of(e, "ts"), a.session, "plugin", true, base_codec::json_stringify(base_codec::json_obj(fields)))?
+      closed_n = card_n
+      // (told only while the asking chat is live in the card's thread: none for one archived or gone from it,
+      // managed_mcp_door.pion `notify_session`)
+      let live = tell && t.first(
+        "SELECT 1 AS x FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND m.session = ?2 AND m.left_at IS NULL AND s.archived_at IS NULL LIMIT 1",
+        [sql_db::int64_to_json(thread), base_codec::json_str(a.session)],
+      )?.is_some()
+      match settled_notice(a, status, by) {
+        Some(text) if live => {
+          let msg = station_store::NewMessage::{
+            thread,
+            ts: None,
+            author_kind: "station",
+            author: "station",
+            agent_identity: None,
+            text: Some(text),
+            attachments: None,
+            quotes: None,
+            declared: None,
+            client: None,
+            card: None,
+            options: None,
+            proposal: None,
+            at: now_ms,
+          }
+          let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[a.session])?
+          told = true
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  Ok(Some(SettledAsk::{ ask: a, status, by, thread, n: closed_n, told }))
 }
 
-/// A person's (or the station's) word on ask `id`: `approved` or `rejected` by `by`. True only for the one call that
-/// took it out of `pending`.
-pub fn settle_ask(db : sql_db::Db, id : String, status : String, by : String, now_ms : Int64) -> Result[Bool, String] {
+/// A person's word on ask `id`: `approved` or `rejected` by `by` (their email, else their id), the asking chat told.
+/// Some only for the one call that took it out of `pending`.
+pub fn settle_ask(db : sql_db::Db, id : String, status : String, by : String, now_ms : Int64) -> Result[Option[SettledAsk], String] {
   if by == "" {
     return Err("a plugin request is decided by a person")
   }
-  sql_err(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { settle_in_tx(t, id, status, by, now_ms) }))
+  sql_err(db.tx(fn(t : sql_db::Db) -> Result[Option[SettledAsk], sql_db::SqlError] { settle_in_tx(t, id, status, by, now_ms, true) }))
 }
 
-fn settle_where(db : sql_db::Db, cond : String, params : Array[base_codec::Json], status : String, now_ms : Int64) -> Result[Array[PluginAsk], String] {
+fn settle_where(db : sql_db::Db, cond : String, params : Array[base_codec::Json], status : String, now_ms : Int64, tell : Bool) -> Result[Array[SettledAsk], String] {
   // (most often none: no write transaction is opened for nothing)
   if sql_err(db.first("SELECT 1 AS x FROM plugin_asks WHERE status = 'pending' AND " + cond + " LIMIT 1", params))? is None {
     return Ok([])
   }
-  sql_err(db.tx(fn(t : sql_db::Db) -> Result[Array[PluginAsk], sql_db::SqlError] {
-    let out : Array[PluginAsk] = []
-    for row in t.all("SELECT " + ASK_COLUMNS + " FROM plugin_asks WHERE status = 'pending' AND " + cond, params)? {
-      let a = ask_of_row(row)
-      if settle_in_tx(t, a.id, status, "", now_ms)? {
-        out.push(a)
+  sql_err(db.tx(fn(t : sql_db::Db) -> Result[Array[SettledAsk], sql_db::SqlError] {
+    let out : Array[SettledAsk] = []
+    for row in t.all("SELECT id FROM plugin_asks WHERE status = 'pending' AND " + cond, params)? {
+      match settle_in_tx(t, text_of(row, "id"), status, "", now_ms, tell)? {
+        Some(s) => out.push(s)
+        None => ()
       }
     }
     Ok(out)
   }))
 }
 
-/// Every pending ask past its time made `expired`, its card closed: the asks whose staged bytes the caller removes.
-pub fn expire_due(db : sql_db::Db, now_ms : Int64) -> Result[Array[PluginAsk], String] {
-  settle_where(db, "expires_at <= ?1", [sql_db::int64_to_json(now_ms / 1000L)], "expired", now_ms)
+/// Every pending ask past its time made `expired`, its card closed, its chat told unless `quiet` (as the station
+/// starts: what was left a day or more ago is no one's to answer now): the asks whose staged bytes the caller removes.
+pub fn expire_due(db : sql_db::Db, now_ms : Int64, quiet : Bool = false) -> Result[Array[SettledAsk], String] {
+  settle_where(db, "expires_at <= ?1", [sql_db::int64_to_json(now_ms / 1000L)], "expired", now_ms, !quiet)
 }
 
-/// An archived chat's pending asks made `withdrawn`, their cards closed (as `expire_due`).
-pub fn withdraw_session(db : sql_db::Db, session : String, now_ms : Int64) -> Result[Array[PluginAsk], String] {
-  settle_where(db, "session_key = ?1", [base_codec::json_str(session)], "withdrawn", now_ms)
+/// Pending ask `id` made `expired` once past its time (as `expire_due`, of that one).
+pub fn expire_due_one(db : sql_db::Db, id : String, now_ms : Int64, quiet : Bool = false) -> Result[Array[SettledAsk], String] {
+  settle_where(db, "id = ?1 AND expires_at <= ?2", [base_codec::json_str(id), sql_db::int64_to_json(now_ms / 1000L)], "expired", now_ms, !quiet)
+}
+
+/// An archived chat's pending asks made `withdrawn`, their cards closed (as `expire_due`), no one told.
+pub fn withdraw_session(db : sql_db::Db, session : String, now_ms : Int64) -> Result[Array[SettledAsk], String] {
+  settle_where(db, "session_key = ?1", [base_codec::json_str(session)], "withdrawn", now_ms, false)
+}
+
+/// Where ask `id` stands in the station's database: its state and when it lapses (seconds); None for no such ask.
+pub fn ask_standing(db : sql_db::Db, id : String) -> Result[Option[(String, Int64)], String] {
+  match sql_err(db.first("SELECT status, expires_at FROM plugin_asks WHERE id = ?1", [base_codec::json_str(id)]))? {
+    Some(r) => Ok(Some((text_of(r, "status"), int_of(r, "expires_at"))))
+    None => Ok(None)
+  }
 }
 
 /// The ids of every pending ask of workspace `ws` (what may keep bytes staged there).

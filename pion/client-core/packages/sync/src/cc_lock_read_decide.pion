@@ -344,7 +344,10 @@ fn ClientCore::lock_read_decide_k(
     None => ()
   }
   let stay_cloud_only = head.is_some() && confirmed.length() == 0 && was.cloud_only
-  let (err, held_ok) = match self.lock_read_hold(ws, was, head, entries, parted, stay_cloud_only) {
+  // (a chain of the root held moving in this read, what it is made of read with it: held with it in one write, its
+  // state in force made of that from the first, never `waiting` meanwhile, `readLockOnce`'s `givenOf` before `hold`)
+  let moving_kept = if !is_moved_was && head.is_some() && mv_has_moved(entries) { self.moved_kept_of(ws, served) } else { None }
+  let (err, held_ok) = match self.lock_read_hold(ws, was, head, entries, parted, stay_cloud_only, kept=moving_kept) {
     Ok(b) => (None, b)
     Err(e) => (Some(e), false)
   }
@@ -450,6 +453,7 @@ fn ClientCore::lock_read_hold(
   entries : Array[form::Json],
   parted : Array[form::Json],
   stay_cloud_only : Bool,
+  kept : Option[MovedKept] = None,
 ) -> Result[Bool, String] {
   let h = match head {
     Some(h) => h
@@ -464,7 +468,7 @@ fn ClientCore::lock_read_hold(
     for i in 0..<parted.length() {
       all.push(parted[i])
     }
-    match self.apply_lock_chain_for_workspace(ws, all, h.genesis, cloud_only=stay_cloud_only, from_station=!stay_cloud_only) {
+    match self.apply_lock_chain_for_workspace(ws, all, h.genesis, cloud_only=stay_cloud_only, from_station=!stay_cloud_only, kept=kept) {
       Ok(_) => ()
       Err(msg) => {
         if msg.contains("failed to persist lock state") || msg.contains("persisted lock state unreadable") {
@@ -490,6 +494,45 @@ fn ClientCore::lock_read_hold(
     self.clear_reset_genesis(ws)
   }
   Ok(true)
+}
+
+/// The person logs and bodies a read's stations gave, taken with those kept (`keepLogs`, `keepBodies` as they would
+/// take them, nothing written): what a chain moving in that read is held with in the same write. None where none was
+/// given, or what is kept could not be read (then the chain is held alone, and what was given taken after it).
+fn ClientCore::moved_kept_of(self : ClientCore, ws : String, served : Array[LockServed]) -> Option[MovedKept] {
+  let logs : Array[base_codec::Json] = []
+  let bodies : Array[base_codec::Json] = []
+  for i in 0..<served.length() {
+    for j in 0..<served[i].logs.length() {
+      logs.push(served[i].logs[j])
+    }
+    for j in 0..<served[i].bodies.length() {
+      bodies.push(served[i].bodies[j])
+    }
+  }
+  if logs.length() == 0 && bodies.length() == 0 {
+    return None
+  }
+  let next_logs = match self.moved_logs_next(ws, logs) {
+    Ok(l) => l
+    Err(_) => return None
+  }
+  let all_logs = match next_logs {
+    Some(l) => l
+    None => match self.moved_logs_held(ws) {
+      Ok(l) => l
+      Err(_) => return None
+    }
+  }
+  let all_bodies = match self.moved_bodies_next(ws, bodies, next_logs) {
+    Ok(Some(b)) => b
+    Ok(None) => match self.moved_bodies_held(ws) {
+      Ok(b) => b
+      Err(_) => return None
+    }
+    Err(_) => return None
+  }
+  Some(MovedKept::{ logs: all_logs, bodies: all_bodies })
 }
 
 /// The devices that came, as `read_seen_k` read them, written beside the lock record kept where they changed (`seen`):

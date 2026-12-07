@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_mesh"
+import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 import "station_common"
@@ -322,8 +323,10 @@ fn decide_fresh_fallback(auto_mode : Bool, pool : Array[String], here : String) 
   }
 }
 
-fn away_key_of(connect_id : String, channel : String, thread_ts : String) -> String {
-  connect_id + "\u{0}" + channel + "\u{0}" + thread_ts
+// A thread's away notice is told once by its workspace, connect, channel and thread: a connect id or channel alike in
+// two workspaces never stands for the other's.
+fn away_key_of(ws : String, connect_id : String, channel : String, thread_ts : String) -> String {
+  ws + "\u{0}" + connect_id + "\u{0}" + channel + "\u{0}" + thread_ts
 }
 
 fn away_told_clear(key : String) -> Unit {
@@ -533,6 +536,8 @@ struct PeerConnectRouteJob {
   // is run again for it (connect_peer_sched.pion), so the policy is asked with this station full or left out, and
   // the chat is not handed to it a second time.
   here_refused : String
+  // The station's plugins, whose schedule plugins and signals a placement by the policy reads (none: none here).
+  plugins : Option[host_plugins::PluginTools]
 }
 
 fn PeerConnectRouteJob::settle(
@@ -559,7 +564,7 @@ fn PeerConnectRouteJob::settle(
   }
 }
 
-fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World) -> Unit {
+fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
   if host_runtime::cancelled(self.stop) {
     match self.on_done { Some(cb) => cb(w, false); None => () }
     self.settle(None, None, None)
@@ -571,7 +576,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World) -> Unit {
     let act = decide_existing_route_action(self.existing_target, self.here, ws_stations, self.is_message, self.is_mention)
     match act {
       Forward(dest) => {
-        let akey = away_key_of(self.connect_id, self.ev.channel, self.ev.thread_ts)
+        let akey = away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)
         let ok = if dest == station_mesh::HUB_PEER {
           self.plane.connector_ask(self.stop, self.ws, "connect.call", self.request).is_ok()
         } else {
@@ -596,7 +601,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World) -> Unit {
         return
       }
       GoneDrop | GoneReopen => {
-        away_told_clear(away_key_of(self.connect_id, self.ev.channel, self.ev.thread_ts))
+        away_told_clear(away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts))
         drop_old = Some((self.connect_id, self.ev.channel, self.ev.thread_ts))
         if self.is_message {
           let words = host_upkeep::config_lang(w, self.data)
@@ -635,7 +640,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World) -> Unit {
   // Where the workspace's scheduling policy is in force it places the chat among these stations (connect_peer_sched.pion);
   // with none, or one that is off or only shadowed, everything below goes as before.
   match self.policy.enforced() {
-    Some(policy) => { self.place_by_policy(w, policy, raw_pool, pool, drop_old); return }
+    Some(policy) => { self.place_by_policy(w, policy, raw_pool, pool, drop_old, cache); return }
     None => ()
   }
   // 1. Single-station manual allowlist (`workspace.ts:1110-1127`).

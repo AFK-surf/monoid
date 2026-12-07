@@ -475,22 +475,6 @@ fn XShares::has_inflight_host(self : XShares, key : String) -> Bool {
   false
 }
 
-fn XShares::has_any_inflight_round_ask(self : XShares) -> Bool {
-  for token in self.asks.keys() {
-    match self.asks.get(token) {
-      Some(XTell(_, _, _, _)) | Some(XList(_, _)) | Some(XRoster(_, _)) => return true
-      _ => ()
-    }
-  }
-  for id in self.trusts.keys() {
-    match self.trusts.get(id) {
-      Some(t) => match t.then { XListAfter(_, _, _, _) => return true; _ => () }
-      None => ()
-    }
-  }
-  false
-}
-
 fn XShares::ask(self : XShares, station : String, ws : String, request : base_codec::Json, what : XAsk) -> Unit {
   self.next += 1L
   let round_ask = match what { XTell(_, _, _, _) | XList(_, _) | XRoster(_, _) => true; _ => false }

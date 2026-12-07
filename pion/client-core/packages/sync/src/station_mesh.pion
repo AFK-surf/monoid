@@ -9,6 +9,7 @@ import "base_codec"
 import "effect"
 import "mesh"
 import "shell"
+import "store"
 
 pub struct StationMesh {
   sh : shell::Shell
@@ -43,6 +44,7 @@ pub struct StationMesh {
   mut keying : Option[effect::Deferred[Bytes]]
   // no page in view (`client.focus`): the mesh's idle on-demand links let go of at its background limit
   mut background : Bool
+  backup_timing : Option[mesh::BackupTiming]
 }
 
 /// This device's identity on the mesh without its endpoint (`identity_k`): its id and what signs as it, its base key
@@ -58,7 +60,16 @@ pub fn StationIdentity::sign(self : StationIdentity, message : Bytes) -> (Bytes,
   f(message)
 }
 
-pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[String] = [], recorder : mesh::Recorder = mesh::Recorder::none(), trace : mesh::Trace = mesh::Trace::none()) -> StationMesh {
+/// Whether slow Backup timing is enabled on the active channel (`backupSlowTiming`, beta channel only).
+pub fn channel_backup_timing() -> Option[mesh::BackupTiming] {
+  if store::feature_enabled("backupSlowTiming", base_codec::Json::Null, cloud_channel_is_beta()) {
+    Some(mesh::BackupTiming::default())
+  } else {
+    None
+  }
+}
+
+pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[String] = [], recorder : mesh::Recorder = mesh::Recorder::none(), trace : mesh::Trace = mesh::Trace::none(), backup_timing : Option[mesh::BackupTiming] = Some(mesh::BackupTiming::default())) -> StationMesh {
   StationMesh::{
     sh: sh,
     store: store,
@@ -81,6 +92,7 @@ pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[St
     shown_cell: [None],
     keying: None,
     background: false,
+    backup_timing: backup_timing,
   }
 }
 
@@ -322,6 +334,7 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
   let leaf = self.leaf
   let activity = self.activity
   let shown = self.shown_cell
+  let backup_timing = self.backup_timing
   // (the clock of the session's runtime: `idle` is asked outside any task too, as `client.focus` comes)
   let rt = self.sh.rt
   let _ = self.sh.rt.fork_quiet_named("station-mesh", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -343,6 +356,7 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
       // (every client's, the web's too: an idle station on fewer relays, pinged every `mesh::idle_tick_ms`)
       idle_hot_relays=mesh::idle_hot_relays_default,
       idle=Some(fn(addr : String) -> Bool { station_idle_of(activity, shown, addr, rt.now()) }),
+      backup_timing=backup_timing,
     )
     // (its base key read or drawn once with any identity asked meanwhile, then the mesh made on it)
     self.seed_k(fn(sex : effect::Exit[Bytes]) -> Unit {

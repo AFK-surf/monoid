@@ -24,7 +24,10 @@ import {
 } from "./collection.ts";
 import type { SharedSidecar } from "../chat-row.ts";
 import { KEPT } from "./kept.ts";
-import { type SchemaSnapshot, ensureMoved, ensureSharedSidecar } from "./schema.ts";
+import { type SchemaSnapshot, ensureMoved, ensureSharedSidecar, ensureSyncTag } from "./schema.ts";
+import type { SyncTagRecord } from "./docs.ts";
+
+export type SharedSyncTags = { shared?: SyncTagRecord | null; marks?: SyncTagRecord | null };
 
 /// Per-station identity, language, mark-capability, and verified build no-route metadata paired with `shared_sidecar`.
 export type SharedMeta = { me: string; selves: string[]; lang: string; hiddenKnown: boolean; mutedKnown: boolean; noRouteBuild: string | null };
@@ -83,6 +86,7 @@ export class ChatsStore {
   openSharedSidecar(snapshot?: SchemaSnapshot): void {
     try {
       ensureSharedSidecar(this.#env.sql, snapshot);
+      ensureSyncTag(this.#env.sql, snapshot);
       this.#sharedSidecarMade = true;
     } catch {
       // No room to make it: shared chats fall back to whole reads.
@@ -99,6 +103,7 @@ export class ChatsStore {
       this.#env.run("DELETE FROM shared_sidecar WHERE station = ?", [station]);
       this.#env.run("DELETE FROM shared_meta WHERE station = ?", [station]);
       this.#env.run("DELETE FROM shared_mark WHERE station = ?", [station]);
+      this.#env.run("DELETE FROM sync_tag WHERE station = ?", [station]);
     }
   }
 
@@ -485,6 +490,7 @@ export class ChatsStore {
     this.#env.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", [station, archived, id]);
     if (archived === 0 && this.#sharedSidecarMade) {
       this.#env.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", [station, id]);
+      this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'shared'", [station]);
     }
     this.#chatsHeld.get(K(archived ? "archived" : "chats", station))?.delete(id);
     this.#env.cache.delete(K("chat", station, archived, id));
@@ -870,6 +876,28 @@ export class ChatsStore {
     });
   }
 
+  sharedMarksSnapshot(station: string): {
+    reads: Map<number, number>;
+    pins: Map<string, number>;
+    kept: Set<number>;
+    hidden: Set<number>;
+    muted: Set<number>;
+    dismissed: Set<string>;
+  } {
+    return this.#readSharedMarks(station);
+  }
+
+  #writeSyncTagsInTx(station: string, tags?: SharedSyncTags): void {
+    if (!this.#sharedSidecarMade || !tags) return;
+    const putOrDel = (kind: "shared" | "marks", rec: SyncTagRecord | null | undefined) => {
+      if (rec === undefined) return;
+      if (rec === null) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", [station, kind]);
+      else this.#env.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", [station, kind, rec.etag, rec.scope]);
+    };
+    putOrDel("shared", tags.shared);
+    putOrDel("marks", tags.marks);
+  }
+
   #readSharedMarks(station: string): {
     reads: Map<number, number>;
     pins: Map<string, number>;
@@ -1025,12 +1053,13 @@ export class ChatsStore {
       this.#env.run("DELETE FROM shared_sidecar WHERE station = ?", [station]);
       this.#env.run("DELETE FROM shared_meta WHERE station = ?", [station]);
       this.#env.run("DELETE FROM shared_mark WHERE station = ?", [station]);
+      this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind IN ('shared', 'marks')", [station]);
     });
   }
 
   /// Atomically writes the whole shared chat list along with its minimal sidecars, keyed viewer marks, and viewer/lang
   /// metadata in one transaction.
-  setSharedChats(station: string, rows: J[], confirmed: number | null, places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta): void {
+  setSharedChats(station: string, rows: J[], confirmed: number | null, places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta, tags?: SharedSyncTags): void {
     this.#env.write(() => {
       this.setChats(station, false, rows, confirmed, places);
       if (!this.#sharedSidecarMade) return;
@@ -1048,6 +1077,7 @@ export class ChatsStore {
       }
       this.#replaceSharedMarks(station, marks);
       this.#putSharedMeta(station, meta);
+      this.#writeSyncTagsInTx(station, tags);
     });
   }
 
@@ -1062,6 +1092,7 @@ export class ChatsStore {
       }
       this.putChat(station, row, place);
       if (sidecar !== null) this.#putSidecarRow(station, id, sidecar);
+      if (this.#sharedSidecarMade) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'shared'", [station]);
     });
   }
 
@@ -1125,6 +1156,8 @@ export class ChatsStore {
           }
         }
       }
+      if (updates.length > 0 || drops.length > 0) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'shared'", [station]);
+      if (markUpdates.length > 0 || scopedMarks !== null) this.#env.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'marks'", [station]);
     });
   }
 
@@ -1143,6 +1176,7 @@ export class ChatsStore {
     confirmed: number | null,
     meta: SharedMeta,
     extraReproject?: { ids?: Iterable<string>; threads?: Iterable<number> },
+    tags?: SharedSyncTags,
   ): void {
     this.#env.write(() => {
       let anyChanged = false;
@@ -1252,6 +1286,7 @@ export class ChatsStore {
         }
       }
       this.#putSharedMeta(station, meta);
+      this.#writeSyncTagsInTx(station, tags);
       this.#env.markListed(station, "chats", confirmed, anyChanged);
     });
   }

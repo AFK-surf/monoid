@@ -445,5 +445,34 @@ test "xshare: unresponsive peer in flight never head-of-line blocks other peers 
   ])), plane)
   x.notice_trusted(req, "w1", "w-other", None)
   debug_assert(x.state.borrowed.has("w1/st-peer/w-other/c-rem"), "notice_trusted accepted host trusted while ask_trust was in flight")
+
+  // Non-round XTrusts from an inbound XNotice settling during an active round must NOT decrement `outstanding`
+  // or trigger `round_done()` prematurely.
+  x.world.peers.set("w1", [("st-here", "Here"), ("st-vouch", "Vouch")])
+  let out_before = x.outstanding
+  debug_assert(x.round && out_before == 3, "active round has 3 outstanding round asks (st-c, st-x, notice XList)")
+  let req2 = host_mesh::PeerRequest::local("w1", "st-new", base_codec::json_stringify(base_codec::json_obj([
+    ("method", base_codec::json_str("xshare.changed")), ("chat", base_codec::json_str("c-rem2")), ("version", sql_db::int64_to_json(1L)),
+    ("title", base_codec::json_str("Remote2")), ("link", base_codec::json_str("https://app.still.fail/o/w-ext2/st-new/c-rem2")),
+    ("write", base_codec::json_bool(false)), ("from", base_codec::json_str("w-ext2")), ("fromName", base_codec::json_str("Ext2")),
+  ])), plane)
+  x.ask_trust("st-new", "w1", "w-ext2", XNotice(req2, "w1", "w-ext2"))
+  debug_assert(x.outstanding == out_before, "XNotice XTrusts must not increment round outstanding")
+  let mut tok_trust = -1L
+  for tok in x.asks.keys() {
+    match x.asks.get(tok) {
+      Some(XTrusts(_)) => tok_trust = tok
+      _ => ()
+    }
+  }
+  debug_assert(tok_trust > 0L, "XNotice dispatched XTrusts ask")
+  match x.asks.get(tok_trust) {
+    Some(a) => {
+      let _ = x.asks.remove(tok_trust)
+      x.answered(a, host_mesh::PeerReply::{ token: tok_trust, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("trusted", base_codec::json_bool(false))]), None)), unreached: false, stopped: false })
+    }
+    None => panic("missing XTrusts ask")
+  }
+  debug_assert(x.round && x.outstanding == out_before, "XNotice XTrusts reply must leave active round and outstanding untouched")
   x.db.close()
 }

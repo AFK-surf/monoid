@@ -438,6 +438,41 @@ async function slack() {
 }
 
 // The main station first; its chats spill to the standby where its accounts are full or it is away, and for nothing else.
+test("a policy in shadow places nothing: a chat asked of a station is made where it was to be made, and what the policy would have done there is counted and its last divergences said by GET /scheduling/policy", { skip, timeout: 90_000 }, async () => {
+  const w = await workspace(true, [stationOf("main", "acct-main"), stationOf("standby", "acct-standby")]);
+  try {
+    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
+    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    assert.equal((await write(toA, { ...mainFirst, mode: "shadow" })).status, 200);
+    await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
+    const place = async (conn: Connection) => {
+      const r = await adminCall(conn, "POST", "/scheduling/place", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ request: { kind: "chat", runtime: "claude" } })));
+      assert.equal(r.status, 200, r.body);
+      return JSON.parse(r.body) as { mode: string; decision?: { selected: null | { targetId: string } } };
+    };
+    type Stats = { evaluated: number; diverged: number; lastDivergences: { kind: string; atMs: number; actualStation: string; shadowStation: string; reason: string }[] };
+    const stats = async (conn: Connection) => ((await kept(conn)) as unknown as { shadowStats: Stats }).shadowStats;
+    // Asked of the standby: the chat is made there (the core keeps its station in shadow), the policy would have put
+    // it on the main station once it says its accounts.
+    await given("the policy would put it on the main station", async () => (await place(toB)).decision?.selected?.targetId === w.a.id, w.detail);
+    const onB = await stats(toB);
+    const last = onB.lastDivergences.at(-1)!;
+    assert.ok(onB.evaluated >= 1 && onB.diverged >= 1 && onB.lastDivergences.length <= 20, JSON.stringify(onB));
+    assert.deepEqual([last.kind, last.actualStation, last.shadowStation], ["chat", w.b.id, w.a.id], JSON.stringify(last));
+    assert.ok(last.atMs > 0 && last.reason !== "", JSON.stringify(last));
+    // Asked of the main station itself: where the policy would put it, counted and kept as no divergence.
+    const before = await stats(toA);
+    assert.equal((await place(toA)).decision?.selected?.targetId, w.a.id);
+    const after = await stats(toA);
+    assert.deepEqual([after.evaluated - before.evaluated, after.diverged - before.diverged], [1, 0]);
+    // Nothing made anywhere, nothing of who asked kept.
+    for (const s of [w.a, w.b]) assert.equal(rows<{ n: number }>(s.data, "SELECT COUNT(*) AS n FROM sessions")[0]!.n, 0);
+    assert.ok(!JSON.stringify(onB).includes("@"), "no person in what is kept");
+  } finally {
+    await w.stopAll();
+  }
+});
+
 const mainFirstStrict = { ...mainFirst, rules: [{ ...mainFirst.rules[0]!, spilloverOn: ["offline", "capacity"] }] };
 const account = (id: string, egressGroup: string) => ({ id, name: id, runtime: "claude", home: `homes/${id}`, access: { kind: "subscription" }, maxConcurrentSessions: 8, egressGroup });
 
@@ -523,8 +558,9 @@ test("a connect's mentions are begun as real chats where the policy places them,
 test("a connect on the main station itself keeps its chats there to the eighth session and hands the next to the standby: two threads at once on the last free session, then a full station said as capacity, never as no station, and a chat of a model its full account turned off refused, not spilled", { skip, timeout: 120_000 }, async () => {
   const chat = await slack();
   // The connect is the main station's own: its chats begin there with no hand-off, and the ones past its accounts'
-  // sessions are handed to the standby (`connect.event`), which picks its own account for them.
-  const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude" } };
+  // sessions are handed to the standby (`connect.event`), which picks its own account for them. It binds a model,
+  // which each chat runs on whichever station begins it.
+  const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude", model: "claude-sonnet-5-5" } };
   // The main station's account of the east lists no models and turned one off: it takes any model but that one
   // (and runs its own for a chat that names none).
   const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east" }, profiles: [account("acct-main-west", "egress-west"), { ...account("acct-main", "egress-east"), model: "claude-opus-5-5", disabledModels: ["model-off-here"] }], connects: [connect] };
@@ -567,6 +603,8 @@ test("a connect on the main station itself keeps its chats there to the eighth s
     await given("ten processes took their first message", () => started().length === 10, state);
     assert.deepEqual(started().sort(), [...Array(8).fill("a acct-main"), "b acct-standby", "b acct-standby"].sort());
     assert.deepEqual(chat.said(tenth).filter((t) => /can't be reached/.test(t)), [], "the full station is not said to be away");
+    const runs = (data: string) => rows<{ profile: string; model: string | null }>(data, "SELECT profile, model FROM sessions ORDER BY created_at, key").map((r) => [r.profile, r.model]);
+    assert.deepEqual([runs(w.a.data), runs(w.b.data)], [Array(8).fill(["acct-main", "claude-sonnet-5-5"]), Array(2).fill(["acct-standby", "claude-sonnet-5-5"])], "each chat on the model its connect binds, those handed to the standby too, never the account's own");
     // A message that names the model the main station's account turned off, with that account at 8 of 8: the main
     // station has no account for it at all, which is not being full, and the rule spills over on capacity and
     // offline alone. The chat is begun nowhere (never on the standby as though a session were short) and its thread

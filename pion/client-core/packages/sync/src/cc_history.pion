@@ -256,16 +256,20 @@ fn ClientCore::history_told(self : ClientCore, station : String = "") -> Unit {
     self.emit_wire_out(j,bytes=b)
   }
   self.outbox.tell(CoreEvent::OverlayApplied(if station == "" { self.station } else { station }, "", "history_catching"))
-  // (how far a station caught up moved: the workspace in view's first round may be had, `#inViewFirst`)
+  // (how far a station caught up moved: the workspace in view's first round may be had, `#inViewFirst`, and its
+  // own first round said, `#roundOver`)
   self.links_moved()
+  self.first_round_over(if station == "" { self.station } else { station })
 }
 
 /// `#catchingFrom`: the station's stream opened after the device was away from it: what changed meanwhile is being
 /// caught up on, not yet known.
-fn ClientCore::history_catching_from(self : ClientCore, st : String) -> Unit {
+fn ClientCore::history_catching_from(self : ClientCore, st : String, resumed : Bool) -> Unit {
+  self.client_reports.first_round_begins(st, resumed)
   let link = self.history_link(st)
   link.catching_epoch += 1
   link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, behind: Map::new(), boosted: Map::new() })
+  self.fresh_link(st)
   self.history_told(station=st)
 }
 
@@ -294,6 +298,7 @@ fn ClientCore::history_tally(self : ClientCore, st : String) -> Unit {
     }
     link.catching = Some(HistoryCatching::{ epoch: c.epoch, tallied: true, behind: m, boosted: c.boosted })
   }
+  self.fresh_link(st)
   self.history_told(station=st)
 }
 
@@ -305,6 +310,7 @@ pub fn ClientCore::history_lull(self : ClientCore, st : String) -> Unit {
       match link.catching {
         Some(c) => if c.tallied {
           link.catching = None
+          self.fresh_link(st)
           self.history_told(station=st)
         }
         None => ()
@@ -338,6 +344,7 @@ pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, g
   if c.behind.length() == 0 {
     link.catching = None
   }
+  self.fresh_link(st)
   self.history_told(station=st)
 }
 
@@ -357,7 +364,7 @@ pub fn ClientCore::history_stream_resumed(
     Some(sy) => sy.lane.on_idle(fn() -> Unit { self.history_lull(st) })
     None => return
   }
-  self.history_catching_from(st)
+  self.history_catching_from(st, true)
   if restored {
     self.history_start(st)
   }
@@ -374,7 +381,7 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
     Some(sy) => sy.lane.on_idle(fn() -> Unit { self.history_lull(st) })
     None => return
   }
-  self.history_catching_from(st)
+  self.history_catching_from(st, false)
   let link = self.history_link(st)
   link.lists_turn += 1
   let turn = link.lists_turn

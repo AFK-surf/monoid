@@ -190,7 +190,7 @@ function plainBy(z: Unzstd, reply: WireReply, partial: boolean): Pull<Uint8Array
 }
 
 /// A reply head's header `name` (lower case), if it has it.
-function headerOf(headers: [string, string][], name: string): string | undefined {
+export function headerOf(headers: [string, string][], name: string): string | undefined {
   return headers.find(([k]) => k.toLowerCase() === name)?.[1];
 }
 
@@ -216,6 +216,11 @@ export class Requests {
   readonly #driveParts: FileRanges<{ type: string; total: number; mtime: number | null }>;
   /// Told of a station that answered a request whole and well (2xx): it is reached, whatever its stream found.
   onAnswered: (station: StationAddr, requests?: number, bytes?: number) => void = () => {};
+  /// Told of each answer whose body was read whole (any status), its body's bytes as they came over the link, and the
+  /// bytes its request sent (`first-round.ts`).
+  onReplied: (station: StationAddr, path: string, status: number, bytes: number, sent: number) => void = () => {};
+  /// Told of the bytes a stream brought as they come (`first-round.ts`).
+  onStreamed: (station: StationAddr, path: string, bytes: number) => void = () => {};
   /// Told of a station's answer that the chat asked of went to another station (`409 {error, moved}`: station/src/api/
   /// routes/hub.ts `Moved`), before the request fails (`chat_moved`), so what fails of it is aimed there (views/moved.ts).
   onMoved: (station: StationAddr, moved: unknown) => void = () => {};
@@ -269,9 +274,11 @@ export class Requests {
   /// comes, in pieces of at least STREAM_STEP (the last smaller), not kept (the body given is empty); `onHead`: the reply's status
   /// and head as they come, before its body. `json`: validate finite compression/JSON and bound each idle wait.
   /// `flushCut`: hand the last short batch to the sink on failure or cancellation, for a download keeping its bytes.
+  /// `most`: the bytes its body may have at most, decompressed (more: the read stops there, `too_large`); such a body
+  /// is finite, so a compressed one must end its frame.
   /// Not `quiet`, it is in a person's sight: the station's background waits while it is under way, and what is idle
   /// there gives way (scheduler.ts `foregroundBegin`).
-  exchange(station: StationAddr, method: string, path: string, headers: [string, string][], body: Uint8Array, quiet: boolean, ctx: SpanContext | null, heard?: (loaded: number) => void, wrote?: (sent: number) => void, sink?: (piece: Uint8Array) => void, onHead?: (status: number, headers: [string, string][]) => void, json = false, flushCut = false, guard?: () => boolean): Effect.Effect<{ status: number; headers: [string, string][]; body: Uint8Array; json?: unknown }, CoreError> {
+  exchange(station: StationAddr, method: string, path: string, headers: [string, string][], body: Uint8Array, quiet: boolean, ctx: SpanContext | null, heard?: (loaded: number) => void, wrote?: (sent: number) => void, sink?: (piece: Uint8Array) => void, onHead?: (status: number, headers: [string, string][]) => void, json = false, flushCut = false, guard?: () => boolean, most?: number): Effect.Effect<{ status: number; headers: [string, string][]; body: Uint8Array; json?: unknown }, CoreError> {
     const isRead = (method.toUpperCase() === "GET" || method.toUpperCase() === "HEAD") && !path.startsWith("/preview/");
     const headIdleMs = json ? JSON_IDLE_MS : isRead ? BODY_IDLE_MS : 0;
     const bodyIdleMs = json ? JSON_IDLE_MS : BODY_IDLE_MS;
@@ -322,16 +329,33 @@ export class Requests {
               held.length = 0;
               heldBytes = 0;
             };
-            const bytes = yield* readAll(yield* plain(this.#core.host, counted, !json), (chunk) => {
+            const source = yield* plain(this.#core.host, counted, !json && most === undefined);
+            // (a body held to `most`: read no further than one byte past it)
+            let over = false;
+            let read = 0;
+            const pull: Pull<Uint8Array> = most === undefined ? source : {
+              take: Effect.flatMap(source.take, (chunk) => {
+                if (chunk !== null && (read += chunk.length) > most) {
+                  over = true;
+                  return Effect.fail(HostError.said(t("station.core.invalidReply")));
+                }
+                return Effect.succeed(chunk);
+              }),
+            };
+            const bytes = yield* readAll(pull, (chunk) => {
               loaded += chunk.length;
               if (heard && loaded - told >= PART_STEP) heard((told = loaded));
               if (give) {
                 held.push(chunk);
                 if ((heldBytes += chunk.length) >= STREAM_STEP) hand();
               }
-            }, give === undefined).pipe(Effect.onExit((exit) => Effect.sync(() => { if (exit._tag === "Success" || flushCut) hand(); })));
+            }, give === undefined).pipe(
+              Effect.mapError((e) => (over ? new CoreError("too_large", t("station.core.invalidReply")) : e)),
+              Effect.onExit((exit) => Effect.sync(() => { if (exit._tag === "Success" || flushCut) hand(); })),
+            );
             span.set("http.response.body.size", came);
             if (came !== loaded) span.set("stillfail.body.decompressed", loaded);
+            this.onReplied(station, path, reply.status, came, body.length);
             if (recording(this.#core.host)) recordInbound(this.#core.host, `${stationTag(station.toString())} req:${route(path)}`, loaded || came, 1);
             const parsed = json ? timed("reply.parse", () => parseJson(bytes)) : undefined;
             if (json && parsed === undefined && reply.status >= 200 && reply.status < 300 && reply.status !== 204 && reply.status !== 205) {
@@ -470,6 +494,7 @@ export class Requests {
               for (const a of answers) yield* take(asItem(a));
             }
             span.set("http.response.body.size", came);
+            this.onReplied(station, "/batch", reply.status, came, bytes.length);
             if (recording(this.#core.host)) recordInbound(this.#core.host, `${stationTag(station.toString())} req:/batch`, loaded || came, gets.length);
             if (index !== gets.length) return yield* Effect.fail(bad());
             this.onAnswered(station, gets.length, came);
@@ -525,7 +550,7 @@ export class Requests {
       }
       // What comes on it is no longer waited on, only counted (as it came over the link: `came`), and decompressed.
       const came = { bytes: 0 };
-      const body = { take: Effect.tap(reply.body.take, (chunk) => Effect.sync(() => chunk && (status.received(null, chunk.length), (came.bytes += chunk.length)))) };
+      const body = { take: Effect.tap(reply.body.take, (chunk) => Effect.sync(() => chunk && (status.received(null, chunk.length), (came.bytes += chunk.length), this.onStreamed(station, path, chunk.length)))) };
       // An older station may answer a stream request with finite JSON; it still has to end its compression frame.
       const finiteJson = (replyHeader(reply, "content-type") ?? "").startsWith("application/json");
       return { ...reply, body: yield* plain(this.#core.host, { ...reply, body }, !finiteJson), came };

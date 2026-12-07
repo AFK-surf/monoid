@@ -88,6 +88,7 @@ import * as pairing from "./views/pair.ts";
 import * as vaultCalls from "./views/vault.ts";
 import * as passwordCalls from "./views/passwords.ts";
 import * as pluginCalls from "./views/plugins.ts";
+import * as pluginModules from "./views/plugin-module.ts";
 import * as waysCalls from "./views/ways-stations.ts";
 import * as stationMarkCalls from "./views/station-marks.ts";
 import * as presetCalls from "./views/presets.ts";
@@ -408,7 +409,11 @@ export class Core {
         importFormer(inner.host, inner.runner, inner.data, inner.accounts.list().map((a) => a.sub), db);
       // What was done here and kept in it goes on once the database is published (opened after the start: deferred or signed in).
       inner.data.onPublished = (db) => inner.views?.local.opened(db);
-      inner.data.onSignedOut = (sub, me) => inner.cloudSync?.signedOut(sub, me);
+      inner.data.onSignedOut = (sub, me) => {
+        inner.cloudSync?.signedOut(sub, me);
+        pluginModules.forgetAccount(inner, sub);
+      };
+      inner.data.onWorkspaceDropped = (sub, ws) => pluginModules.forgetWorkspace(inner, sub, ws);
       inner.data.onNote = () => inner.status.setDb(inner.data.notes);
       inner.data.onRoomAgain = (kept) => inner.stations?.roomAgain(kept);
       inner.data.onReplay = (affected) => inner.stations?.replayWrites(affected);
@@ -1435,7 +1440,7 @@ export function entryTargetsOf(me: unknown): Record<string, string> {
 
 /// Resolves the authoritative authorization target (`account`, `workspace`, `vault`) and whether a parsed
 /// `Call` is a protected write RPC that must carry matching `CallAuth` on a handshaked connection.
-function callAuthTarget(
+export function callAuthTarget(
   inner: Inner,
   client: ClientId,
   call: Call,
@@ -1455,8 +1460,8 @@ function callAuthTarget(
       };
     }
     case "plugin":
-      // (every `plugin.*` call writes, held to the workspace it names: views/plugins.ts)
-      return { protectedWrite: true, workspace: call.call.workspace };
+      // (every `plugin.*` call but an ask read and a module read writes, held to the workspace it names: views/plugins.ts)
+      return { protectedWrite: call.call.kind !== "inspectAsk" && call.call.kind !== "module", workspace: call.call.workspace };
     case "lock": {
       const action = call.name;
       const readOnly = action === "state" || action === "prompts";

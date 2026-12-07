@@ -912,6 +912,10 @@ pub fn StationEvents::new(
 /// Clear all in-memory overview comparison baselines so the next write fails open
 /// (called on `reset_state()`, SQL rollback, or any out-of-band overview write bypassing `write_overview`).
 pub fn StationEvents::clear_overview_baselines(self : StationEvents) -> Unit {
+  self.woke.overview_dirty_gen += 1
+  if self.db.verified_tables.contains("sync_tag") {
+    let _ = self.db.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'overview'", params=[base_codec::json_str(self.station)])
+  }
   self.last_model_overview = None
   self.last_agent_overview = None
   self.last_profiled_overview = None

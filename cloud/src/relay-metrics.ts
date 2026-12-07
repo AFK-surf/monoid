@@ -48,7 +48,8 @@ export type Load = {
   closed?: ClosedCounts;
   /**
    * The datagram frames it received to relay since it started, and their bytes, by the size of one datagram in each
-   * (control below 128 bytes, full QUIC packets above 1200). Absent from an iroh-relay from before them
+   * (control below 128 bytes; a full QUIC packet at QUIC's least, 1200 bytes, in `le1200`, and only one whose path
+   * MTU was raised past it in `gt1200`). Absent from an iroh-relay from before them
    * (zzj3720/iroh `recv_frames_*`, `recv_bytes_*`).
    */
   sizes?: SizeCounts;

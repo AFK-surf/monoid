@@ -300,7 +300,7 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
   match warm_start(w,s,owner,row,bin,spec,owner.read_back.contains(key),WarmTurn::{input:input,prompt:"",warm_only:true}) {
     Err(e) => { inbox.release(w); Err(e) }
     Ok(_) => {
-      match owner.warm.get(key) { Some(r) => r.idle_at = clock_monotonic_us() / 1000L; None => () }
+      match owner.warm.get(key) { Some(r) => r.idle_at = owner.mono_ms(); None => () }
       Ok(())
     }
   }
