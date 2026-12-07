@@ -132,7 +132,8 @@ fn read_json_bounded(path: &Path, max_bytes: u64) -> Option<Value> {
         return None;
     }
     let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    // (PowerShell 5.1 writes UTF-8 with a BOM: windows.json, a config written by hand)
+    serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()
 }
 
 fn tail_file(path: &Path, max_bytes: usize) -> Option<String> {
@@ -975,12 +976,11 @@ fn launcher_ask_line(op: &str) -> String {
     format!("{}\n", json!({ "op": op }))
 }
 
-/// Whether a process image is the station's launcher (`stillfail-station.exe`, or `stillfail-station-w.exe` that
-/// runs it with no window: launcher/src/hidden.rs), as `station/src/platform/windows.ts` `isLauncher` takes it.
+/// Whether a process image is the station's launcher, the one that serves `control_pipe` (`stillfail-station.exe`;
+/// `stillfail-station-w.exe`, which only runs it with no window, launcher/src/hidden.rs, serves none).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn is_launcher_image(path: &str) -> bool {
-    let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
-    matches!(name.as_str(), "stillfail-station.exe" | "stillfail-station-w.exe")
+    path.rsplit(['\\', '/']).next().unwrap_or(path).eq_ignore_ascii_case("stillfail-station.exe")
 }
 
 /// The launcher's pid run/station.json names (`launcher/src/data.rs` `station_json`): a positive one not this process.
@@ -997,6 +997,74 @@ fn windows_launcher_in(data_dir: &Path) -> PathBuf {
     data_dir.join("app").join("mesh").join("target").join("release").join("stillfail-station-w.exe")
 }
 
+/// A path as Windows compares it: case and either slash alike, no trailing slash.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_path_key(path: &str) -> String {
+    path.trim().trim_matches('"').replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// `--data <dir>` in a command line's arguments (quoted or not).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn data_argument(args: &str) -> Option<String> {
+    let rest = &args[args.find("--data")? + "--data".len()..];
+    let rest = rest.trim_start_matches([' ', '=']);
+    if let Some(quoted) = rest.strip_prefix('"') {
+        Some(quoted[..quoted.find('"')?].to_string())
+    } else {
+        Some(rest.split_whitespace().next()?.to_string())
+    }
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// Whether the logon task (`schtasks /Query /XML`) is this station's: one of its actions runs the launcher
+/// (`stillfail-station(-w).exe`) with `--data` this data directory (as `install-windows.ts` checks the task it keeps).
+/// A task of the same name for another data directory (another station on this machine) is never ended or run.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn task_runs_data(xml: &str, data_dir: &Path) -> Result<(), String> {
+    let want = windows_path_key(&data_dir.to_string_lossy());
+    let mut seen = vec![];
+    for exec in xml.split("<Exec>").skip(1) {
+        let exec = &exec[..exec.find("</Exec>").unwrap_or(exec.len())];
+        let field = |tag: &str| {
+            let open = format!("<{tag}>");
+            let start = exec.find(&open)? + open.len();
+            let end = exec[start..].find(&format!("</{tag}>"))? + start;
+            Some(xml_unescape(&exec[start..end]))
+        };
+        let command = field("Command").unwrap_or_default();
+        let args = field("Arguments").unwrap_or_default();
+        let program = command.trim().trim_matches('"');
+        let name = program.rsplit(['\\', '/']).next().unwrap_or(program);
+        let launcher = name.eq_ignore_ascii_case("stillfail-station-w.exe") || name.eq_ignore_ascii_case("stillfail-station.exe");
+        if launcher && data_argument(&args).is_some_and(|d| windows_path_key(&d) == want) {
+            return Ok(());
+        }
+        seen.push(format!("{command} {args}").trim().to_string());
+    }
+    if seen.is_empty() {
+        Err("its definition names no program".to_string())
+    } else {
+        Err(format!("it runs {} rather than this station's launcher for {}", seen.join("; "), data_dir.display()))
+    }
+}
+
+/// What a console program wrote: UTF-16 where it says so (a BOM, or every other byte NUL, as `schtasks /XML` may
+/// write), else UTF-8 (lossy).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn console_text(bytes: &[u8]) -> String {
+    let utf16 = bytes.starts_with(&[0xFF, 0xFE]) || (bytes.len() >= 4 && bytes.len().is_multiple_of(2) && bytes.iter().skip(1).step_by(2).take(64).all(|b| *b == 0));
+    if utf16 {
+        let body = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
+        let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}').to_string()
+    }
+}
+
 /// Whether the station's launcher runs, as run/station.json and the process of its pid say.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -1005,7 +1073,7 @@ enum LauncherSeen {
     Running(u32),
     /// None runs (no station.json, its pid gone or another program's now): one may be started.
     NotRunning(String),
-    /// Cannot be told (its image unreadable): neither asked nor started.
+    /// Cannot be told (its process not opened, its image unreadable): neither asked nor started.
     Unknown(String),
 }
 
@@ -1013,61 +1081,76 @@ enum LauncherSeen {
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 trait WindowsStation {
     fn launcher(&self) -> LauncherSeen;
-    /// `line` written on the launcher's pipe (`launcher_pipe`), within a short deadline.
+    /// `line` written on the launcher's pipe (`launcher_pipe`), the pipe's server checked to be `pid`, within a short
+    /// deadline.
     async fn ask_launcher(&self, pid: u32, line: &str) -> Result<(), String>;
+    /// Whether the logon task is this station's (`task_runs_data`).
+    async fn task_is_ours(&self) -> Result<(), String>;
     /// `schtasks <sub> /TN <task>`: its exit code, stdout and stderr.
     async fn schtasks(&self, sub: &str) -> Result<(Option<i32>, String, String), String>;
     /// The release's windowless launcher started (`windows_launcher_in`): its pid and program.
     fn start_launcher(&self) -> Result<(u32, String), String>;
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn schtasks_said(sub: &str, task: &str, out: &(Option<i32>, String, String)) -> String {
+    let (code, stdout, stderr) = out;
+    let said = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+    format!("schtasks {sub} /TN \"{task}\": exit {}: {said}", code.map_or("none".to_string(), |c| c.to_string()))
+}
+
 /// `control.service restart` on Windows, whichever way the station runs (the logon task, started by the app, by hand):
 /// 1. the launcher run/station.json names, checked to run and to be the launcher, asked to hand over on its own pipe
 ///    (a new station started beside the one serving, which goes once it is up: as an update hands over);
-/// 2. else the logon task ended and run again (the way from before);
-/// 3. else, only where no launcher runs at all, the release's own started as the task would start it.
+/// 2. else the logon task ended and run again (the way from before), only where it is this station's;
+/// 3. else, only where no launcher runs at all (looked at again: step 2 may have ended it), the release's own started
+///    as the task would start it.
 ///
 /// A launcher that runs but neither hears its pipe nor is the task's is never ended here (what started it, to start
 /// it again, is not known): every way tried and why it failed is said instead.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 async fn windows_restart<S: WindowsStation>(station: &S, task: &str) -> Result<Value, String> {
     let mut tried: Vec<String> = vec![];
-    let seen = station.launcher();
-    match &seen {
-        LauncherSeen::Running(pid) => match station.ask_launcher(*pid, &launcher_ask_line("handover")).await {
+    match station.launcher() {
+        LauncherSeen::Running(pid) => match station.ask_launcher(pid, &launcher_ask_line("handover")).await {
             Ok(()) => {
                 return Ok(json!({
                     "backend": "windows-launcher-pipe",
                     "action": "restart",
                     "op": "handover",
                     "pid": pid,
-                    "pipe": launcher_pipe(*pid),
+                    "pipe": launcher_pipe(pid),
                 }));
             }
-            Err(e) => tried.push(format!("launcher pipe {}: {e}", launcher_pipe(*pid))),
+            Err(e) => tried.push(format!("launcher pipe {}: {e}", launcher_pipe(pid))),
         },
         LauncherSeen::NotRunning(why) | LauncherSeen::Unknown(why) => tried.push(format!("launcher: {why}")),
     }
-    let _ = station.schtasks("/End").await;
-    match station.schtasks("/Run").await {
-        Ok((Some(0), stdout, stderr)) => {
-            return Ok(json!({
-                "backend": "windows-schtasks",
-                "task": task,
-                "action": "restart",
-                "exitCode": 0,
-                "stdout": stdout,
-                "stderr": stderr,
-                "tried": tried,
-            }));
+    match station.task_is_ours().await {
+        Err(why) => tried.push(format!("logon task \"{task}\" neither ended nor run: {why}")),
+        Ok(()) => {
+            match station.schtasks("/End").await {
+                Ok(out) => tried.push(schtasks_said("/End", task, &out)),
+                Err(e) => tried.push(e),
+            }
+            match station.schtasks("/Run").await {
+                Ok((Some(0), stdout, stderr)) => {
+                    return Ok(json!({
+                        "backend": "windows-schtasks",
+                        "task": task,
+                        "action": "restart",
+                        "exitCode": 0,
+                        "stdout": stdout,
+                        "stderr": stderr,
+                        "tried": tried,
+                    }));
+                }
+                Ok(out) => tried.push(schtasks_said("/Run", task, &out)),
+                Err(e) => tried.push(e),
+            }
         }
-        Ok((code, stdout, stderr)) => {
-            let said = if stderr.trim().is_empty() { stdout.trim().to_string() } else { stderr.trim().to_string() };
-            tried.push(format!("schtasks /Run /TN \"{task}\": exit {}: {said}", code.map_or("none".to_string(), |c| c.to_string())));
-        }
-        Err(e) => tried.push(e),
     }
-    match &seen {
+    match station.launcher() {
         LauncherSeen::NotRunning(_) => match station.start_launcher() {
             Ok((pid, program)) => {
                 return Ok(json!({
@@ -1081,7 +1164,7 @@ async fn windows_restart<S: WindowsStation>(station: &S, task: &str) -> Result<V
             Err(e) => tried.push(format!("launcher start: {e}")),
         },
         LauncherSeen::Running(pid) => tried.push(format!("launcher pid {pid} still runs: not ended here, as what started it is not known")),
-        LauncherSeen::Unknown(_) => tried.push("whether a launcher runs is not known: none started here".to_string()),
+        LauncherSeen::Unknown(why) => tried.push(format!("whether a launcher runs is not known ({why}): none started here")),
     }
     Err(format!("station not restarted: {}", tried.join("; ")))
 }
@@ -1095,37 +1178,157 @@ struct RealWindowsStation {
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// How long the launcher's pipe may take to be opened and written (it reads on a thread of its own: run_windows.rs
-/// `take_asks`); one that does not is taken for gone.
+/// How long the launcher's pipe may take to be opened (busy with another asker: `WaitNamedPipeW`) and written (it reads
+/// on a thread of its own: run_windows.rs `take_asks`); one that does not is taken for gone.
 #[cfg(target_os = "windows")]
 const LAUNCHER_ASK_WITHIN: Duration = Duration::from_secs(2);
 
-/// The image of process `pid` (`QueryFullProcessImageNameW`).
 #[cfg(target_os = "windows")]
-fn process_image(pid: u32) -> Result<String, String> {
-    type Handle = *mut std::ffi::c_void;
+mod win {
+    //! The few Win32 calls the Windows restart makes (no windows-sys here: the rescue keeps its crates few).
+    use std::ffi::c_void;
+    use std::time::{Duration, Instant};
+
+    pub type Handle = *mut c_void;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const WAIT_OBJECT_0: u32 = 0;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+    const ERROR_PIPE_BUSY: u32 = 231;
+    const ERROR_IO_PENDING: u32 = 997;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    /// The pipe's server may only identify this client, never act as it.
+    const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+
+    #[repr(C)]
+    pub struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: Handle,
+    }
+
     unsafe extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
         fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, size: *mut u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
         fn GetLastError() -> u32;
+        fn CreateFileW(name: *const u16, access: u32, share: u32, security: *mut c_void, disposition: u32, flags: u32, template: Handle) -> Handle;
+        fn WaitNamedPipeW(name: *const u16, ms: u32) -> i32;
+        fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> i32;
+        fn CreateEventW(security: *mut c_void, manual: i32, initial: i32, name: *const u16) -> Handle;
+        fn WriteFile(file: Handle, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut Overlapped) -> i32;
+        fn GetOverlappedResult(file: Handle, overlapped: *mut Overlapped, done: *mut u32, wait: i32) -> i32;
+        fn CancelIoEx(file: Handle, overlapped: *mut Overlapped) -> i32;
     }
-    // SAFETY: a handle opened here, read into a buffer of the size given, closed before return.
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return Err(format!("cannot open pid {pid} (error {})", GetLastError()));
+
+    /// A handle closed as it goes.
+    struct Owned(Handle);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: a handle this module opened, closed once.
+            unsafe { CloseHandle(self.0) };
         }
-        let mut buf = vec![0u16; 32768];
-        let mut size = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size);
-        let err = GetLastError();
-        CloseHandle(h);
-        if ok == 0 {
-            return Err(format!("cannot read the image of pid {pid} (error {err})"));
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Process `pid`, opened once (no pid reused between the looks): whether it runs and its image. `Err(true)`: it
+    /// does not run (none of that pid); `Err(false)`: it cannot be told.
+    pub fn process(pid: u32) -> Result<String, (bool, String)> {
+        // SAFETY: a handle opened here, read into a buffer of the size given, closed by `Owned`.
+        unsafe {
+            let h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                let err = GetLastError();
+                return Err(match err {
+                    ERROR_INVALID_PARAMETER => (true, format!("pid {pid} is not running")),
+                    ERROR_ACCESS_DENIED => (false, format!("pid {pid} cannot be opened (access denied)")),
+                    _ => (false, format!("pid {pid} cannot be opened (error {err})")),
+                });
+            }
+            let h = Owned(h);
+            if WaitForSingleObject(h.0, 0) != WAIT_TIMEOUT {
+                return Err((true, format!("pid {pid} has ended")));
+            }
+            let mut buf = vec![0u16; 32768];
+            let mut size = buf.len() as u32;
+            if QueryFullProcessImageNameW(h.0, 0, buf.as_mut_ptr(), &mut size) == 0 {
+                return Err((false, format!("the image of pid {pid} cannot be read (error {})", GetLastError())));
+            }
+            Ok(String::from_utf16_lossy(&buf[..size as usize]))
         }
-        Ok(String::from_utf16_lossy(&buf[..size as usize]))
+    }
+
+    /// `line` written on pipe `name`, whose server must be `pid`, all within `within`: a busy pipe (another asker on
+    /// it, the launcher taking one at a time) waited for, a write not taken in time cancelled, nothing left running.
+    pub fn ask_pipe(name: &str, pid: u32, line: &str, within: Duration) -> Result<(), String> {
+        let until = Instant::now() + within;
+        let left_ms = || until.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX)) as u32;
+        let wname = wide(name);
+        // SAFETY: every handle opened here is closed by `Owned`; the write's buffer and OVERLAPPED outlive it (its
+        // cancel waited for before they go).
+        unsafe {
+            let pipe = loop {
+                let h = CreateFileW(wname.as_ptr(), GENERIC_WRITE, 0, std::ptr::null_mut(), OPEN_EXISTING, FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, std::ptr::null_mut());
+                if h != INVALID_HANDLE_VALUE {
+                    break Owned(h);
+                }
+                let err = GetLastError();
+                if err != ERROR_PIPE_BUSY {
+                    return Err(std::io::Error::from_raw_os_error(err as i32).to_string());
+                }
+                let ms = left_ms();
+                if ms == 0 {
+                    return Err(format!("busy with another asker for {} ms", within.as_millis()));
+                }
+                WaitNamedPipeW(wname.as_ptr(), ms.min(500));
+            };
+            let mut server = 0u32;
+            if GetNamedPipeServerProcessId(pipe.0, &mut server) == 0 {
+                return Err(format!("its server cannot be told (error {})", GetLastError()));
+            }
+            if server != pid {
+                return Err(format!("served by pid {server}, not the launcher's {pid}"));
+            }
+            let event = CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null());
+            if event.is_null() {
+                return Err(format!("no event (error {})", GetLastError()));
+            }
+            let event = Owned(event);
+            let bytes = line.as_bytes();
+            let mut ov = Overlapped { internal: 0, internal_high: 0, offset: 0, offset_high: 0, event: event.0 };
+            if WriteFile(pipe.0, bytes.as_ptr(), bytes.len() as u32, std::ptr::null_mut(), &mut ov) == 0 {
+                let err = GetLastError();
+                if err != ERROR_IO_PENDING {
+                    return Err(std::io::Error::from_raw_os_error(err as i32).to_string());
+                }
+                if WaitForSingleObject(event.0, left_ms()) != WAIT_OBJECT_0 {
+                    CancelIoEx(pipe.0, &mut ov);
+                    let mut done = 0u32;
+                    GetOverlappedResult(pipe.0, &mut ov, &mut done, 1);
+                    return Err(format!("not read within {} ms", within.as_millis()));
+                }
+            }
+            let mut done = 0u32;
+            if GetOverlappedResult(pipe.0, &mut ov, &mut done, 0) == 0 {
+                return Err(std::io::Error::from_raw_os_error(GetLastError() as i32).to_string());
+            }
+            if done as usize != bytes.len() {
+                return Err(format!("{done} of {} bytes written", bytes.len()));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1136,30 +1339,33 @@ impl WindowsStation for RealWindowsStation {
         let Some(pid) = launcher_pid_in(station.as_ref()) else {
             return LauncherSeen::NotRunning("no launcher pid in run/station.json".to_string());
         };
-        if !pid_alive(pid as i32) {
-            return LauncherSeen::NotRunning(format!("pid {pid} of run/station.json is not running"));
-        }
-        match process_image(pid) {
+        match win::process(pid) {
             Ok(image) if is_launcher_image(&image) => LauncherSeen::Running(pid),
             Ok(image) => LauncherSeen::NotRunning(format!("pid {pid} of run/station.json is {image} now, not the launcher")),
-            Err(e) => LauncherSeen::Unknown(e),
+            Err((true, why)) => LauncherSeen::NotRunning(why),
+            Err((false, why)) => LauncherSeen::Unknown(why),
         }
     }
 
     async fn ask_launcher(&self, pid: u32, line: &str) -> Result<(), String> {
-        let pipe = launcher_pipe(pid);
-        let line = line.to_string();
-        let asked = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            let mut f = OpenOptions::new().write(true).open(&pipe)?;
-            f.write_all(line.as_bytes())?;
-            f.flush()
-        });
-        match tokio::time::timeout(LAUNCHER_ASK_WITHIN, asked).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(e))) => Err(e.to_string()),
-            Ok(Err(e)) => Err(format!("ask failed: {e}")),
-            Err(_) => Err(format!("not answered within {} s", LAUNCHER_ASK_WITHIN.as_secs())),
+        let (pipe, line) = (launcher_pipe(pid), line.to_string());
+        // (bounded by LAUNCHER_ASK_WITHIN inside, its handles closed: the thread ends with it)
+        tokio::task::spawn_blocking(move || win::ask_pipe(&pipe, pid, &line, LAUNCHER_ASK_WITHIN))
+            .await
+            .map_err(|e| format!("ask failed: {e}"))?
+    }
+
+    async fn task_is_ours(&self) -> Result<(), String> {
+        let out = Command::new("schtasks")
+            .args(["/Query", "/TN", &self.task, "/XML"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .await
+            .map_err(|e| format!("schtasks /Query failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("schtasks /Query: exit {}: {}", out.status.code().map_or("none".to_string(), |c| c.to_string()), console_text(&out.stderr).trim()));
         }
+        task_runs_data(&console_text(&out.stdout), &self.data_dir)
     }
 
     async fn schtasks(&self, sub: &str) -> Result<(Option<i32>, String, String), String> {
@@ -1169,32 +1375,52 @@ impl WindowsStation for RealWindowsStation {
             .output()
             .await
             .map_err(|e| format!("schtasks {sub} failed: {e}"))?;
-        Ok((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
+        Ok((out.status.code(), console_text(&out.stdout), console_text(&out.stderr)))
     }
 
     fn start_launcher(&self) -> Result<(u32, String), String> {
+        use std::os::windows::fs::MetadataExt;
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
         let program = windows_launcher_in(&self.data_dir);
-        // (a file of the release's, never a link or a reparse point another put there)
-        match fs::symlink_metadata(&program) {
-            Ok(m) if m.is_file() => {}
-            Ok(_) => return Err(format!("{} is not a plain file", program.display())),
-            Err(e) => return Err(format!("{}: {e}", program.display())),
+        // (the release's own file, reached through no link or reparse point another put there: the program and each
+        // directory from <data>\app down to it)
+        let mut at = program.clone();
+        loop {
+            let m = fs::symlink_metadata(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+            if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(format!("{} is a link or reparse point", at.display()));
+            }
+            if at == program && !m.is_file() {
+                return Err(format!("{} is not a plain file", program.display()));
+            }
+            if at == self.data_dir.join("app") {
+                break;
+            }
+            if !at.pop() {
+                break;
+            }
         }
-        let child = std::process::Command::new(&program)
-            .arg("run")
-            .arg("--app")
-            .arg(self.data_dir.join("app"))
-            .arg("--data")
-            .arg(&self.data_dir)
-            .current_dir(&self.data_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
-            .spawn()
-            .map_err(|e| format!("{}: {e}", program.display()))?;
+        let spawn = |flags: u32| {
+            std::process::Command::new(&program)
+                .arg("run")
+                .arg("--app")
+                .arg(self.data_dir.join("app"))
+                .arg("--data")
+                .arg(&self.data_dir)
+                .current_dir(&self.data_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(flags)
+                .spawn()
+        };
+        // Out of the rescue's own job where it may leave it (its scheduled task's): ending the rescue then never ends
+        // the station; where it may not, in it.
+        let base = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+        let child = spawn(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(base)).map_err(|e| format!("{}: {e}", program.display()))?;
         Ok((child.id(), program.display().to_string()))
     }
 }
@@ -1874,8 +2100,10 @@ mod tests {
 
     /// A Windows machine as a restart finds it (`windows_restart`), and what was done to it.
     struct FakeWindows {
-        seen: LauncherSeen,
+        /// What each look at the launcher finds, in turn (the last one again after).
+        seen: std::sync::Mutex<Vec<LauncherSeen>>,
         pipe: Result<(), String>,
+        ours: Result<(), String>,
         run: Result<(Option<i32>, String, String), String>,
         start: Result<(u32, String), String>,
         did: std::sync::Mutex<Vec<String>>,
@@ -1884,12 +2112,18 @@ mod tests {
     impl FakeWindows {
         fn new(seen: LauncherSeen) -> FakeWindows {
             FakeWindows {
-                seen,
+                seen: std::sync::Mutex::new(vec![seen]),
                 pipe: Ok(()),
+                ours: Ok(()),
                 run: Ok((Some(0), "SUCCESS".into(), String::new())),
                 start: Ok((4242, r"C:\Users\a\.stillfail\app\mesh\target\release\stillfail-station-w.exe".into())),
                 did: std::sync::Mutex::new(vec![]),
             }
+        }
+        /// After the first look, the launcher found so.
+        fn then(self, seen: LauncherSeen) -> FakeWindows {
+            self.seen.lock().unwrap().push(seen);
+            self
         }
         fn did(&self) -> Vec<String> {
             self.did.lock().unwrap().clone()
@@ -1898,16 +2132,22 @@ mod tests {
 
     impl WindowsStation for FakeWindows {
         fn launcher(&self) -> LauncherSeen {
-            self.seen.clone()
+            self.did.lock().unwrap().push("look".into());
+            let mut seen = self.seen.lock().unwrap();
+            if seen.len() > 1 { seen.remove(0) } else { seen[0].clone() }
         }
         async fn ask_launcher(&self, pid: u32, line: &str) -> Result<(), String> {
             self.did.lock().unwrap().push(format!("pipe {} {}", launcher_pipe(pid), line.trim_end()));
             assert!(line.ends_with('\n'), "one line");
             self.pipe.clone()
         }
+        async fn task_is_ours(&self) -> Result<(), String> {
+            self.did.lock().unwrap().push("query".into());
+            self.ours.clone()
+        }
         async fn schtasks(&self, sub: &str) -> Result<(Option<i32>, String, String), String> {
             self.did.lock().unwrap().push(format!("schtasks {sub}"));
-            if sub == "/Run" { self.run.clone() } else { Ok((Some(0), String::new(), String::new())) }
+            if sub == "/Run" { self.run.clone() } else { Ok((Some(0), "SUCCESS: terminated".into(), String::new())) }
         }
         fn start_launcher(&self) -> Result<(u32, String), String> {
             self.did.lock().unwrap().push("start".into());
@@ -1920,7 +2160,8 @@ mod tests {
         assert_eq!(launcher_pipe(46180), r"\\.\pipe\stillfail-launcher-46180");
         assert_eq!(launcher_ask_line("handover"), "{\"op\":\"handover\"}\n");
         assert!(is_launcher_image(r"C:\Users\a\.stillfail\app\mesh\target\release\stillfail-station.exe"));
-        assert!(is_launcher_image(r"C:\X\STILLFAIL-STATION-W.EXE"));
+        assert!(is_launcher_image(r"C:\X\STILLFAIL-STATION.EXE"));
+        assert!(!is_launcher_image(r"C:\X\stillfail-station-w.exe"), "the windowless one serves no pipe");
         assert!(!is_launcher_image(r"C:\Program Files\nodejs\node.exe"));
         assert!(!is_launcher_image(r"C:\X\stillfail-station-pion.exe"));
         assert!(!is_launcher_image(r"C:\stillfail-station.exe\evil.exe"));
@@ -1931,8 +2172,47 @@ mod tests {
         assert_eq!(launcher_pid_in(Some(&json!({ "pid": u64::from(u32::MAX) + 1 }))), None);
         assert_eq!(launcher_pid_in(Some(&json!({ "pid": std::process::id() }))), None, "never this process");
         assert_eq!(launcher_pid_in(None), None);
-        let data = Path::new("/d");
-        assert_eq!(windows_launcher_in(data), Path::new("/d/app/mesh/target/release/stillfail-station-w.exe"));
+        assert_eq!(windows_launcher_in(Path::new("/d")), Path::new("/d/app/mesh/target/release/stillfail-station-w.exe"));
+    }
+
+    #[test]
+    fn a_json_file_powershell_wrote_with_a_bom_is_read() {
+        let dir = std::env::temp_dir().join(format!("rescue-bom-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("windows.json"), "\u{feff}{\"task\":\"monoid station (work)\"}").unwrap();
+        assert_eq!(resolve_windows_station_task(&dir), "monoid station (work)", "not the default name, another station's task");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_logon_task_is_ours_only_where_it_runs_our_launcher_for_our_data() {
+        let data = Path::new(r"C:\Users\a\.stillfail");
+        let task = |command: &str, args: &str| format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task><Actions Context=\"Author\"><Exec><Command>{command}</Command><Arguments>{args}</Arguments><WorkingDirectory>C:\\x</WorkingDirectory></Exec></Actions></Task>"
+        );
+        let ours = task(r"C:\Users\a\.stillfail\app\mesh\target\release\stillfail-station-w.exe", r#"run --app &quot;C:\Users\a\.stillfail\app&quot; --data &quot;C:\Users\a\.stillfail&quot;"#);
+        assert_eq!(task_runs_data(&ours, data), Ok(()));
+        assert_eq!(task_runs_data(&ours, Path::new(r"c:/users/A/.stillfail/")), Ok(()), "case and slashes alike");
+        let unquoted = task("\"C:\\x\\stillfail-station.exe\"", r"run --data C:\Users\a\.stillfail");
+        assert_eq!(task_runs_data(&unquoted, data), Ok(()));
+        // Another station's on this machine (another data directory), or another program: never ended.
+        let other = task(r"C:\Users\a\.monoid\app\mesh\target\release\stillfail-station-w.exe", r#"run --app &quot;C:\Users\a\.monoid\app&quot; --data &quot;C:\Users\a\.monoid&quot;"#);
+        assert!(task_runs_data(&other, data).unwrap_err().contains(r"C:\Users\a\.monoid"));
+        let prefix = task(r"C:\x\stillfail-station-w.exe", r#"run --data &quot;C:\Users\a\.stillfail-2&quot;"#);
+        assert!(task_runs_data(&prefix, data).is_err(), "a longer path is another");
+        assert!(task_runs_data(&task(r"C:\Windows\notepad.exe", r"--data C:\Users\a\.stillfail"), data).is_err());
+        assert!(task_runs_data("<Task></Task>", data).unwrap_err().contains("names no program"));
+        // schtasks /XML as it may come: UTF-16 with a BOM, or UTF-8.
+        let mut utf16 = vec![0xFF, 0xFE];
+        for u in ours.encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(console_text(&utf16), ours);
+        assert_eq!(console_text(ours.as_bytes()), ours);
+        assert_eq!(console_text("\u{feff}ok".as_bytes()), "ok");
+        assert_eq!(data_argument(r#"run --data "C:\a b\c" --x"#).as_deref(), Some(r"C:\a b\c"));
+        assert_eq!(data_argument(r"run --data=C:\a"), Some(r"C:\a".to_string()));
+        assert_eq!(data_argument("run"), None);
     }
 
     #[tokio::test]
@@ -1941,17 +2221,30 @@ mod tests {
         let out = windows_restart(&w, "still.fail station").await.unwrap();
         assert_eq!(out["backend"], "windows-launcher-pipe");
         assert_eq!((out["pid"].as_u64(), out["op"].as_str()), (Some(46180), Some("handover")));
-        assert_eq!(w.did(), [r#"pipe \\.\pipe\stillfail-launcher-46180 {"op":"handover"}"#]);
+        assert_eq!(w.did(), ["look", r#"pipe \\.\pipe\stillfail-launcher-46180 {"op":"handover"}"#]);
     }
 
     #[tokio::test]
-    async fn a_launcher_that_does_not_hear_falls_back_to_the_logon_task() {
+    async fn a_launcher_that_does_not_hear_falls_back_to_its_logon_task() {
         let mut w = FakeWindows::new(LauncherSeen::Running(46180));
-        w.pipe = Err("All pipe instances are busy. (os error 231)".into());
+        w.pipe = Err("busy with another asker for 2000 ms".into());
         let out = windows_restart(&w, "still.fail station").await.unwrap();
         assert_eq!((out["backend"].as_str(), out["exitCode"].as_i64()), (Some("windows-schtasks"), Some(0)));
-        assert!(out["tried"][0].as_str().unwrap().contains("os error 231"));
-        assert_eq!(&w.did()[1..], ["schtasks /End", "schtasks /Run"]);
+        let tried: Vec<&str> = out["tried"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+        assert!(tried[0].contains("busy with another asker"), "{tried:?}");
+        assert!(tried[1].starts_with("schtasks /End /TN \"still.fail station\": exit 0"), "the /End said: {tried:?}");
+        assert_eq!(&w.did()[2..], ["query", "schtasks /End", "schtasks /Run"]);
+    }
+
+    #[tokio::test]
+    async fn another_stations_logon_task_is_neither_ended_nor_run() {
+        let mut w = FakeWindows::new(LauncherSeen::Running(46180));
+        w.pipe = Err("The system cannot find the file specified. (os error 2)".into());
+        w.ours = Err(r"it runs C:\b\stillfail-station-w.exe run --data C:\b rather than this station's launcher".into());
+        let err = windows_restart(&w, "still.fail station").await.unwrap_err();
+        assert!(!w.did().iter().any(|d| d.starts_with("schtasks")), "{:?}", w.did());
+        assert!(err.contains("logon task \"still.fail station\" neither ended nor run") && err.contains(r"C:\b"), "{err}");
+        assert!(err.contains("launcher pid 46180 still runs"), "{err}");
     }
 
     #[tokio::test]
@@ -1961,19 +2254,31 @@ mod tests {
         w.run = Ok((Some(1), String::new(), "ERROR: The system cannot find the file specified.\r\n".into()));
         let err = windows_restart(&w, "still.fail station").await.unwrap_err();
         assert!(err.contains(r"launcher pipe \\.\pipe\stillfail-launcher-46180: The system cannot find the file specified. (os error 2)"), "{err}");
+        assert!(err.contains("schtasks /End /TN \"still.fail station\": exit 0"), "{err}");
         assert!(err.contains("schtasks /Run /TN \"still.fail station\": exit 1: ERROR: The system cannot find the file specified."), "{err}");
         assert!(err.contains("launcher pid 46180 still runs"), "{err}");
         assert!(!w.did().contains(&"start".to_string()), "no second launcher beside one that runs");
     }
 
     #[tokio::test]
+    async fn a_launcher_the_task_ended_whose_run_failed_is_started_again_not_left_stopped() {
+        // Looked at again after /End: the launcher seen running before is gone now, and /Run failed.
+        let mut w = FakeWindows::new(LauncherSeen::Running(46180)).then(LauncherSeen::NotRunning("pid 46180 has ended".into()));
+        w.pipe = Err("not read within 2000 ms".into());
+        w.run = Ok((Some(1), String::new(), "ERROR: Access is denied.".into()));
+        let out = windows_restart(&w, "t").await.unwrap();
+        assert_eq!(out["backend"], "windows-launcher-start");
+        assert_eq!(w.did(), ["look", r#"pipe \\.\pipe\stillfail-launcher-46180 {"op":"handover"}"#, "query", "schtasks /End", "schtasks /Run", "look", "start"]);
+    }
+
+    #[tokio::test]
     async fn with_no_launcher_and_no_task_the_releases_own_is_started() {
-        let mut w = FakeWindows::new(LauncherSeen::NotRunning("pid 46180 of run/station.json is not running".into()));
-        w.run = Err("schtasks /Run failed: program not found".into());
+        let mut w = FakeWindows::new(LauncherSeen::NotRunning("pid 46180 has ended".into()));
+        w.ours = Err("schtasks /Query: exit 1: ERROR: The system cannot find the file specified.".into());
         let out = windows_restart(&w, "still.fail station").await.unwrap();
         assert_eq!((out["backend"].as_str(), out["pid"].as_u64()), (Some("windows-launcher-start"), Some(4242)));
         assert_eq!(out["tried"].as_array().unwrap().len(), 2);
-        assert_eq!(w.did(), ["schtasks /End", "schtasks /Run", "start"], "no pipe asked of a launcher that is not there");
+        assert_eq!(w.did(), ["look", "query", "look", "start"], "no pipe asked of a launcher that is not there");
         // The task there: it starts the station, nothing started here.
         let w = FakeWindows::new(LauncherSeen::NotRunning("no launcher pid in run/station.json".into()));
         assert_eq!(windows_restart(&w, "t").await.unwrap()["backend"], "windows-schtasks");
@@ -1982,16 +2287,96 @@ mod tests {
 
     #[tokio::test]
     async fn a_launcher_that_cannot_be_told_is_neither_asked_nor_started_beside() {
-        let mut w = FakeWindows::new(LauncherSeen::Unknown("cannot open pid 46180 (error 5)".into()));
+        let mut w = FakeWindows::new(LauncherSeen::Unknown("pid 46180 cannot be opened (access denied)".into()));
         w.run = Ok((Some(1), "".into(), "ERROR: Access is denied.".into()));
         let err = windows_restart(&w, "t").await.unwrap_err();
-        assert!(err.contains("launcher: cannot open pid 46180 (error 5)") && err.contains("Access is denied") && err.contains("none started here"), "{err}");
-        assert_eq!(w.did(), ["schtasks /End", "schtasks /Run"]);
+        assert!(err.contains("launcher: pid 46180 cannot be opened") && err.contains("Access is denied") && err.contains("none started here"), "{err}");
+        assert_eq!(w.did(), ["look", "query", "schtasks /End", "schtasks /Run", "look"]);
         let mut w = FakeWindows::new(LauncherSeen::NotRunning("gone".into()));
         w.run = Ok((None, "".into(), "".into()));
         w.start = Err(r"C:\d\app\mesh\target\release\stillfail-station-w.exe: not found".into());
         let err = windows_restart(&w, "t").await.unwrap_err();
         assert!(err.contains("exit none") && err.contains("launcher start: ") && err.contains("not found"), "{err}");
+    }
+
+    /// A launcher's pipe served here (one instance, as run_windows.rs makes it), for `win::ask_pipe`.
+    #[cfg(target_os = "windows")]
+    mod real_pipe {
+        use super::super::win;
+        use std::ffi::c_void;
+        use std::time::{Duration, Instant};
+
+        type Handle = *mut c_void;
+        unsafe extern "system" {
+            fn CreateNamedPipeW(name: *const u16, mode: u32, pipe_mode: u32, instances: u32, out: u32, inb: u32, timeout: u32, sa: *mut c_void) -> Handle;
+            fn ConnectNamedPipe(pipe: Handle, ov: *mut c_void) -> i32;
+            fn ReadFile(file: Handle, buf: *mut u8, len: u32, read: *mut u32, ov: *mut c_void) -> i32;
+            fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *mut c_void, disposition: u32, flags: u32, template: Handle) -> Handle;
+            fn CloseHandle(h: Handle) -> i32;
+        }
+        const PIPE_ACCESS_INBOUND: u32 = 1;
+
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        fn serve(name: &str) -> Handle {
+            // SAFETY: a pipe made for the test, closed by it.
+            let h = unsafe { CreateNamedPipeW(wide(name).as_ptr(), PIPE_ACCESS_INBOUND, 0, 1, 1024, 1024, 0, std::ptr::null_mut()) };
+            assert_ne!(h as isize, -1, "pipe made");
+            h
+        }
+
+        #[test]
+        fn the_line_is_written_to_a_launcher_pipe_this_pid_serves() {
+            let name = format!(r"\\.\pipe\stillfail-rescue-test-ok-{}", std::process::id());
+            let h = serve(&name) as usize;
+            let server = std::thread::spawn(move || {
+                let h = h as Handle;
+                let mut buf = [0u8; 64];
+                let mut n = 0u32;
+                // SAFETY: the test's pipe; read once, closed.
+                unsafe {
+                    ConnectNamedPipe(h, std::ptr::null_mut());
+                    ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut());
+                    CloseHandle(h);
+                }
+                String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+            });
+            win::ask_pipe(&name, std::process::id(), "{\"op\":\"handover\"}\n", Duration::from_secs(2)).unwrap();
+            assert_eq!(server.join().unwrap(), "{\"op\":\"handover\"}\n");
+        }
+
+        #[test]
+        fn a_pipe_served_by_another_pid_is_not_written() {
+            let name = format!(r"\\.\pipe\stillfail-rescue-test-pid-{}", std::process::id());
+            let h = serve(&name);
+            let err = win::ask_pipe(&name, std::process::id() + 1, "x\n", Duration::from_secs(2)).unwrap_err();
+            assert!(err.contains("served by pid"), "{err}");
+            // SAFETY: the test's pipe.
+            unsafe { CloseHandle(h) };
+        }
+
+        #[test]
+        fn a_pipe_busy_with_another_asker_is_given_up_in_time_and_one_not_there_at_once() {
+            let name = format!(r"\\.\pipe\stillfail-rescue-test-busy-{}", std::process::id());
+            let h = serve(&name);
+            // Another asker holds its one instance.
+            // SAFETY: a client of the test's pipe, closed by the test.
+            let other = unsafe { CreateFileW(wide(&name).as_ptr(), 0x4000_0000, 0, std::ptr::null_mut(), 3, 0, std::ptr::null_mut()) };
+            assert_ne!(other as isize, -1);
+            let at = Instant::now();
+            let err = win::ask_pipe(&name, std::process::id(), "x\n", Duration::from_millis(300)).unwrap_err();
+            assert!(err.contains("busy"), "{err}");
+            assert!(at.elapsed() < Duration::from_secs(2), "bounded by its deadline");
+            // SAFETY: the test's handles.
+            unsafe {
+                CloseHandle(other);
+                CloseHandle(h);
+            }
+            let gone = format!(r"\\.\pipe\stillfail-rescue-test-none-{}", std::process::id());
+            assert!(win::ask_pipe(&gone, 1, "x\n", Duration::from_secs(2)).is_err());
+        }
     }
 
 }

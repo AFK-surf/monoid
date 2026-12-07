@@ -375,6 +375,8 @@ pub fn run_mesh_actor(
     let batch = match reactor.wait(w, 5000) {
       Ok(b) => b
       Err(e) => {
+        // (stopped as it ends: an ask after it is refused, never left waiting for an answer none gives)
+        handle.stop()
         reactor.close(w)
         return Err(e)
       }

@@ -72,8 +72,8 @@ pub struct Times {
     /// station/src/ops/previous.ts PREVIOUS_LIMIT_MS).
     pub kill_grace: Duration,
     /// The Node serving, taken over and saying it is alive, says in its health.json (station/src/ops/health.ts) that it
-    /// is off its mesh endpoint (`frontAttached: false`, `front: "reconnecting"`) while it hears the cloud, for this
-    /// long: it is mended (`watch_mesh`). Zero: never.
+    /// is off its mesh endpoint (`frontAttached: false`, `front: "reconnecting"`) in a workspace, for this long: it
+    /// is mended (`watch_mesh`). Zero: never.
     pub mesh_unready: Duration,
 }
 
@@ -515,22 +515,25 @@ const HEALTH_FRESH_MS: u64 = 60_000;
 enum MeshSaid {
     /// On its endpoint (the front's or its own).
     Ready,
-    /// Off it on this machine: `frontAttached: false` or `front: "reconnecting"`, while it hears the cloud.
+    /// Off it on this machine: `frontAttached: false` or `front: "reconnecting"`, in a workspace. Not the cloud's word:
+    /// the presence socket starts only once the endpoint is bound (station/src/mesh/mesh.ts), so a Node whose bind
+    /// fails never hears it; and with the network out the endpoint binds and attaches all the same (a local socket),
+    /// so off it is this process's own fault either way.
     Unready,
-    /// Nothing to go by: no health.json of this pid, an old one, one from a release (or the Pion station) that does not
-    /// say it, or the cloud not heard (not enrolled yet, or the machine's network out: a new process mends neither).
-    /// A peer's `describe` failing (`peerProbe`, `meshReachable`) or a relay held for another of its id
-    /// (`relayConflict`) is another station's or another machine's, never mended here.
+    /// Nothing to go by: health.json of another pid, an old one, one from a release that does not say it, or a machine
+    /// in no workspace (its mesh not started yet). A peer's `describe` failing (`peerProbe`, `meshReachable`) or a
+    /// relay held for another of its id (`relayConflict`) is another station's or another machine's, never mended here.
     Unknown,
 }
 
-/// `health` (health.json, read at `now_ms`) of the Node of `pid`.
-fn mesh_said(health: &Value, pid: u32, now_ms: u64) -> MeshSaid {
-    if health["pid"].as_u64() != Some(u64::from(pid)) {
+/// `health` (health.json, read at `now_ms`) of the Node of `pid`; `enrolled`: the machine is in a workspace
+/// (`data::is_enrolled`).
+fn mesh_said(health: &Value, pid: u32, now_ms: u64, enrolled: bool) -> MeshSaid {
+    if !enrolled || health["pid"].as_u64() != Some(u64::from(pid)) {
         return MeshSaid::Unknown;
     }
     let Some(updated) = health["updatedAt"].as_f64().filter(|u| u.is_finite() && *u >= 0.0) else { return MeshSaid::Unknown };
-    if now_ms.saturating_sub(updated as u64) > HEALTH_FRESH_MS || health["presenceOnline"] != true {
+    if now_ms.saturating_sub(updated as u64) > HEALTH_FRESH_MS {
         return MeshSaid::Unknown;
     }
     let front = health["front"].as_str();
@@ -1444,7 +1447,7 @@ impl<O: Os> Lifecycle<O> {
     }
 
     /// At a heartbeat of the Node serving: what its health.json says of its mesh. A Node that runs (it says it is alive)
-    /// but stays off its endpoint while it hears the cloud (`mesh_unready`) is mended, as a station left so was only
+    /// but stays off its endpoint in a workspace (`mesh_unready`) is mended, as a station left so was only
     /// mended by hand (2026-12-07: a Windows station started again after a memory spike, `station mesh is not ready` for
     /// good): where it is linked to a front, the front started again and the Node handed over to one linked to the new
     /// one; else (Windows, a Node binding the endpoint itself), or when that did not mend it, a handover to a new Node.
@@ -1466,8 +1469,11 @@ impl<O: Os> Lifecycle<O> {
             self.mesh.unready_since = None;
             self.mesh.ready_since = None;
         }
-        let health = std::fs::read_to_string(self.run.join("health.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
-        match mesh_said(&health, pid, now_ms()) {
+        // (one not read whole now, being written over on Windows (`renameRetrying`) or half there: this heartbeat says
+        // nothing, the counts as they were)
+        let Some(health) = std::fs::read_to_string(self.run.join("health.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
+        let enrolled = self.run.parent().is_some_and(data::is_enrolled);
+        match mesh_said(&health, pid, now_ms(), enrolled) {
             MeshSaid::Unknown => {
                 self.mesh.unready_since = None;
                 self.mesh.ready_since = None;
@@ -1495,7 +1501,7 @@ impl<O: Os> Lifecycle<O> {
     /// The Node serving (`pid`) has been off its mesh for `off`: mended (`watch_mesh`).
     fn heal_mesh(&mut self, pid: u32, linked_front: bool, off: Duration) {
         let now = self.os.now();
-        self.mesh.heals += 1;
+        self.mesh.heals = self.mesh.heals.saturating_add(1);
         let heals = self.mesh.heals;
         let wait = self.times.mesh_unready.saturating_mul(1 << heals.min(16)).min(MESH_HEAL_MOST.max(self.times.mesh_unready));
         self.mesh.heal_floor = Some(now + wait);
@@ -1503,7 +1509,7 @@ impl<O: Os> Lifecycle<O> {
         // (the front first, then a new Node by itself: each mend the other)
         let via_front = linked_front && self.os.has_front() && heals % 2 == 1;
         let action = if via_front { "the front started again" } else { "a handover" };
-        log::error(&format!("Node {pid} has been off its mesh for {} s while it hears the cloud: {action} (mend {heals}; the next no sooner than {} s)", off.as_secs(), wait.as_secs()));
+        log::error(&format!("Node {pid} has been off its mesh for {} s: {action} (mend {heals}; the next no sooner than {} s)", off.as_secs(), wait.as_secs()));
         let reason = format!("off its mesh for {} s: {action}; next mend no sooner than {} s", off.as_secs(), wait.as_secs());
         self.record("mesh_unready_recover", serde_json::json!({ "pid": pid, "retries": heals, "reason": reason }), true);
         if via_front {
@@ -4511,6 +4517,17 @@ mod tests {
     impl Lifecycle<Fake> {
         /// The Node serving writes its health.json as main.ts does (`front: "direct"` where it binds the endpoint itself),
         /// then says its heartbeat.
+        /// The machine in a workspace (`<data>/mesh/cloud.json`), or in none.
+        fn enrolled(&mut self, yes: bool) {
+            let mesh = self.run.parent().unwrap().join("mesh");
+            std::fs::create_dir_all(&mesh).unwrap();
+            if yes {
+                std::fs::write(mesh.join("cloud.json"), json!({ "workspace": "w1", "station": "s1" }).to_string()).unwrap();
+            } else {
+                let _ = std::fs::remove_file(mesh.join("cloud.json"));
+            }
+        }
+
         fn says_mesh(&mut self, attached: bool, presence: bool) {
             let pid = self.serving();
             let front = if self.current.as_ref().unwrap().linked_front { if attached { "ok" } else { "reconnecting" } } else { "direct" };
@@ -4544,9 +4561,9 @@ mod tests {
     }
 
     #[test]
-    fn mesh_said_goes_by_this_nodes_fresh_health_and_the_cloud_heard() {
+    fn mesh_said_goes_by_this_nodes_fresh_health_in_a_workspace() {
         let now = 10_000_000;
-        let h = |v: Value| mesh_said(&v, 7, now);
+        let h = |v: Value| mesh_said(&v, 7, now, true);
         let base = json!({ "pid": 7, "updatedAt": now, "presenceOnline": true, "front": "direct", "frontAttached": true });
         assert_eq!(h(base.clone()), MeshSaid::Ready);
         let mut off = base.clone();
@@ -4555,29 +4572,32 @@ mod tests {
         let mut reconnecting = base.clone();
         reconnecting["front"] = "reconnecting".into();
         assert_eq!(h(reconnecting), MeshSaid::Unready);
+        // Its bind failing at its start: the presence socket never opened (it opens after the bind), off all the same.
+        let mut never_bound = off.clone();
+        never_bound["presenceOnline"] = false.into();
+        assert_eq!(h(never_bound), MeshSaid::Unready);
         // A peer's describe failing, a relay held for another of its id: another's, never mended here.
         let mut peer = base.clone();
         peer["meshReachable"] = false.into();
         peer["peerProbe"] = json!({ "ok": false, "at": now, "targets": 1, "reachable": 0 });
         peer["relayConflict"] = true.into();
         assert_eq!(h(peer), MeshSaid::Ready);
-        // Nothing to go by: another pid's, an old one, the cloud not heard, a health.json that does not say it (Pion's).
+        // Nothing to go by: another pid's, an old one, a health.json that does not say it, a machine in no workspace.
         let mut other = off.clone();
         other["pid"] = 8.into();
         assert_eq!(h(other), MeshSaid::Unknown);
         let mut old = off.clone();
         old["updatedAt"] = (now - HEALTH_FRESH_MS - 1).into();
         assert_eq!(h(old), MeshSaid::Unknown);
-        let mut offline = off.clone();
-        offline["presenceOnline"] = false.into();
-        assert_eq!(h(offline), MeshSaid::Unknown);
-        assert_eq!(h(json!({ "pid": 7, "updatedAt": now, "presenceOnline": true, "relayConflict": false })), MeshSaid::Unknown);
+        assert_eq!(h(json!({ "pid": 7, "updatedAt": now, "relayConflict": false })), MeshSaid::Unknown);
         assert_eq!(h(Value::Null), MeshSaid::Unknown);
+        assert_eq!(mesh_said(&off, 7, now, false), MeshSaid::Unknown, "in no workspace its mesh has not started");
     }
 
     #[test]
     fn a_node_on_its_mesh_or_with_a_peer_down_is_never_mended() {
         let mut station = station("mesh-healthy", false);
+        station.enrolled(true);
         let first = station.last();
         station.up(Slot::Current, "0.1.0", 5000);
         station.said(Slot::Current, heartbeat());
@@ -4596,15 +4616,17 @@ mod tests {
     }
 
     #[test]
-    fn a_node_off_its_mesh_while_offline_or_unenrolled_or_saying_nothing_of_it_is_left_alone() {
-        let mut station = station("mesh-offline", false);
+    fn a_node_in_no_workspace_or_saying_nothing_of_its_mesh_is_left_alone() {
+        let mut station = station("mesh-unenrolled", false);
         let first = station.last();
         station.up(Slot::Current, "0.1.0", 5000);
+        station.enrolled(false);
         for _ in 0..60 {
             station.pass(s(10));
             station.says_mesh(false, false);
         }
-        // The Pion station's health.json (no front, no frontAttached).
+        // In a workspace, the Pion station's health.json from before it said its mesh (no front, no frontAttached).
+        station.enrolled(true);
         let pid = station.serving();
         for _ in 0..60 {
             station.pass(s(10));
@@ -4616,8 +4638,48 @@ mod tests {
     }
 
     #[test]
+    fn a_node_whose_bind_fails_at_its_start_is_mended_though_it_never_heard_the_cloud() {
+        // 2026-12-07: started again after a memory spike, its endpoint never bound: `presenceOnline` false (the presence
+        // socket opens only after the bind), `frontAttached` false, heartbeats on.
+        let mut station = station("mesh-never-bound", false);
+        station.enrolled(true);
+        let first = station.last();
+        station.up(Slot::Current, "0.1.0", 5000);
+        station.says_mesh(false, false);
+        for _ in 0..9 {
+            station.pass(s(10));
+            station.says_mesh(false, false);
+        }
+        assert_ne!(station.last(), first, "handed over");
+        assert_eq!(station.mesh_events().len(), 1);
+    }
+
+    #[test]
+    fn a_health_json_caught_half_written_or_gone_for_a_heartbeat_keeps_the_count() {
+        let mut station = station("mesh-torn", false);
+        station.enrolled(true);
+        let first = station.last();
+        station.up(Slot::Current, "0.1.0", 5000);
+        station.says_mesh(false, true);
+        station.beats(s(40), false);
+        // Being written over (Windows `renameRetrying`): torn, then not there, at a heartbeat each.
+        station.pass(s(10));
+        std::fs::write(station.run.join("health.json"), "{\"pid\": 10").unwrap();
+        station.said(Slot::Current, heartbeat());
+        station.pass(s(10));
+        let _ = std::fs::remove_file(station.run.join("health.json"));
+        station.said(Slot::Current, heartbeat());
+        assert!(station.mesh.unready_since.is_some(), "the count kept");
+        station.beats(s(20), false);
+        assert_eq!(station.last(), first, "80 s off");
+        station.beats(s(10), false);
+        assert_ne!(station.last(), first, "90 s off, the heartbeats it could not read counted in");
+    }
+
+    #[test]
     fn a_node_binding_its_endpoint_itself_off_its_mesh_past_the_limit_is_handed_over() {
         let mut station = station("mesh-direct", false);
+        station.enrolled(true);
         let first = station.last();
         station.up(Slot::Current, "0.1.0", 5000);
         station.says_mesh(false, true);
@@ -4648,6 +4710,7 @@ mod tests {
     #[test]
     fn a_node_linked_to_a_front_gets_the_front_started_again_first_then_a_handover_with_a_backoff() {
         let mut station = station("mesh-front", false);
+        station.enrolled(true);
         station.os.front = true;
         station.current.as_mut().unwrap().linked_front = true;
         let first = station.last();
@@ -4685,6 +4748,7 @@ mod tests {
     #[test]
     fn mends_of_a_machine_off_the_mesh_for_good_end_at_one_an_hour() {
         let mut station = station("mesh-storm", false);
+        station.enrolled(true);
         station.up(Slot::Current, "0.1.0", 5000);
         station.says_mesh(false, true);
         let mut base = 6000;
@@ -4714,6 +4778,7 @@ mod tests {
     #[test]
     fn off_the_mesh_is_counted_again_after_a_wake_and_not_at_all_when_turned_off() {
         let mut woke = station("mesh-wake", false);
+        woke.enrolled(true);
         let first = woke.last();
         woke.up(Slot::Current, "0.1.0", 5000);
         woke.says_mesh(false, true);
@@ -4725,6 +4790,7 @@ mod tests {
         assert_ne!(woke.last(), first);
 
         let mut off = station("mesh-off", false);
+        off.enrolled(true);
         off.times.mesh_unready = Duration::ZERO;
         let first = off.last();
         off.up(Slot::Current, "0.1.0", 5000);
