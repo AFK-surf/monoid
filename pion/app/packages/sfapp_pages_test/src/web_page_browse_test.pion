@@ -206,7 +206,8 @@ test "web page: beside a chat, its page's new window a tab beside the one it cam
 
 ///|
 test "web page: a window of its own's tabs: its page's new window a tab of it, ⌘T one more, ⌘⇧] ⌘⇧[ between them, ⌘W the one in front and the window with its last, 移到侧边 the one in front back beside its chat; its account signed out closes it (60 fps)" {
-  let t = wpt_side_desk(60.0)
+  // (a Mac's window, its buttons over its top row)
+  let t = wpt_side_desk(60.0, inset=true)
   sfbase::open_link(wpt_url)
   wpt_settle(t)
   let _ = wpt_tab_took()
@@ -228,6 +229,15 @@ test "web page: a window of its own's tabs: its page's new window a tab of it, �
   let audit_in : signals::Ref[Array[String]] = signals::ref_new([])
   t.in_window(wid, fn() { audit_in.v = t.audit() })
   wpt_check(audit_in.v == [], "its window's audit " + audit_in.v.join("; "))
+  // (its bar under the tabs, which keep clear of the window's buttons: ← at its left, none of their room again)
+  let back_x = signals::ref_new(-1.0)
+  t.in_window(wid, fn() {
+    match t.query(.Button, label=sf::t("web-main.keymap.nav.back")) {
+      Some(b) => back_x.v = b.rect.0
+      Option::None => ()
+    }
+  })
+  wpt_check(back_x.v >= 0.0 && back_x.v < 32.0, "← at its bar's left under the tabs: \{back_x.v}")
   t.in_window(wid, fn() { t.key(ui::key_of_char('t'), mods=ui::mod_cmd) })
   wpt_settle(t)
   wpt_check(tabs_in() == 3, "⌘T: \{tabs_in()}")

@@ -35,7 +35,9 @@ pub enum WebPageIn {
 /// What the place a page of the open web is drawn in offers on its bar besides the browser's own: × (`close`), 全屏
 /// (`full`), 在新窗口打开 (`window`: shown while its first says it can), 移到侧边 (`beside`), 移回主窗口
 /// (`back_to_main`: among the window's own buttons instead where they are the app's), 引用到对话 (`quote`: the chat it
-/// goes to's draft), where its new windows open (`open_tab`; none: a page of its own on the stack).
+/// goes to's draft), where its new windows open (`open_tab`; none: a page of its own on the stack), whether its bar
+/// stands under the window's top row (`under_top`: a window of its own's tab strip over it, which keeps clear of the
+/// window's buttons itself; none: its bar is that row).
 pub struct WebKeys {
   close : Option[() -> Unit]
   full : Option[() -> Unit]
@@ -44,12 +46,13 @@ pub struct WebKeys {
   back_to_main : Option[() -> Unit]
   quote : Option[(sfbase::WebSession) -> Unit]
   open_tab : Option[(String) -> Unit]
+  under_top : Option[() -> Bool]
 }
 
 ///|
 /// None of them.
 pub fn web_keys() -> WebKeys {
-  WebKeys::{ close: Option::None, full: Option::None, window: Option::None, beside: Option::None, back_to_main: Option::None, quote: Option::None, open_tab: Option::None }
+  WebKeys::{ close: Option::None, full: Option::None, window: Option::None, beside: Option::None, back_to_main: Option::None, quote: Option::None, open_tab: Option::None, under_top: Option::None }
 }
 
 ///|
@@ -181,19 +184,27 @@ pub fn web_window_back(p : sfbase::Page) -> Unit {
 /// The bar's row in `parent` where it is the window's top row (`Wide`, `Lone`): a bar's height, what of it takes no press
 /// moving the window, clear of its buttons (the system's at its left, a Mac's; the app's at its right, Windows' and
 /// Linux's) as a web service's window's bar is (service_page_bar_node's `beside`). Else `parent` itself.
-fn web_bar_row(parent : view::View, way : WebPageIn) -> view::View {
+fn web_bar_row(parent : view::View, way : WebPageIn, keys : WebKeys) -> view::View {
   if way == WebPageIn::Narrow || way == WebPageIn::Side {
     return parent
+  }
+  // (under the window's top row: clear of nothing, as a panel's bar is)
+  let under = match keys.under_top {
+    Some(f) => f
+    Option::None => fn() { false }
   }
   parent.box(fn(w) {
     w
     .row(.Is(true))
     .lines_up(.Is(Some(view::Along::Middle)))
-    .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }))
+    .height(.By(fn() { Some(sf::wide_bar_h + (if under() { 0.0 } else { sf::window_keys_bar_over_now() })) }))
     .shrink(.Is(0.0))
-    .moves_window(.By(ui::window_inset_now))
+    .moves_window(.By(fn() { ui::window_inset_now() && !under() }))
     .padding(.By(fn() {
       let pad = ui::Space::px(ui::Space::S2)
+      if under() {
+        return (sf::dmax(0.0, window_bar_in - pad), 0.0, sf::dmax(0.0, window_bar_in - pad), 1.0)
+      }
       let start = if ui::window_keys_left_now() { window_bar_buttons_in } else { window_bar_in }
       let roots = ui::tree_corner_roots_now()
       let end = if ui::window_keys_own_now() {
@@ -370,7 +381,7 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
     // (on a phone nothing over the page: it goes on under the status bar as Safari's does, the system's web view
     // keeping its words clear of it by the window's safe area)
     if way != WebPageIn::Narrow {
-      web_top_bar_node(web_bar_row(col, way), s, way, keys, tips)
+      web_top_bar_node(web_bar_row(col, way, keys), s, way, keys, tips)
     }
     col.box(fn(st) {
       st.grow(.Is(1.0)).min_height(.Is(Some(0.0))).clips(.Is(true)) |> ignore
@@ -806,7 +817,7 @@ fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPage
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   parent.owns(fn() { tips_at.v = Option::None }) |> ignore
   if way == WebPageIn::Wide || way == WebPageIn::Lone {
-    let row_at = web_bar_row(parent, way)
+    let row_at = web_bar_row(parent, way, keys)
     sf::page_bar_node(row_at, fn(row) {
       row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
       web_close_key(row, way, keys.close, tips, true)

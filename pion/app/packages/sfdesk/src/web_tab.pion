@@ -307,7 +307,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
         }
       }
       // (⌘W: the one in front closed, the window with its last)
-      let keys = sfpages::WebKeys::{ ..sfpages::web_keys(), close: Some(fn() { close_tab(tab) }), beside: Some(beside), quote: Some(fn(s) { sfbase::web_quote(s, r) }), open_tab: Some(open_here) }
+      let keys = sfpages::WebKeys::{ ..sfpages::web_keys(), close: Some(fn() { close_tab(tab) }), beside: Some(beside), quote: Some(fn(s) { sfbase::web_quote(s, r) }), open_tab: Some(open_here), under_top: Some(fn() { w.tabs.get().length() > 1 }) }
       web_tab_page_node(b, src, r, tab, sfpages::WebPageIn::Lone, beside, fn() { close_tab(tab) }, keys=keys)
     })
   })
