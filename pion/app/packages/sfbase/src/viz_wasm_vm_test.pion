@@ -239,11 +239,11 @@ test "a mini-program that put its functions in an imported table is let go of as
   viz_vm_must(given.length() == 1 && viz_vm_holds(given), "the imported table names the instance")
   viz_vm_must(viz_vm_i32(inst, "via", []) == 7, "called through the table")
   viz_vm_must(inst.vm.memory_size() == 65536L, "one page")
-  viz_wasm_release_memory(inst)
+  viz_vm_must(viz_wasm_release_memory(inst), "let go of")
   viz_vm_must(!viz_vm_holds(given), "nothing left in the table")
   viz_vm_must(inst.vm.memory_size() == 0L, "the memory dropped")
   viz_vm_must(viz_vm_trap(inst, "via", [], 1000) == "instance memory was released; call reset() first", "no call after")
-  viz_wasm_release_memory(inst)
+  viz_vm_must(viz_wasm_release_memory(inst), "let go of twice")
   // never started: its element segments ran before its start function trapped
   let left : Array[wasm_vm::Table] = []
   viz_vm_must(viz_wasm_open(viz_vm_module(viz_vm_table_boom_hex), collections::ordered_map_new(), 64, left) is Err(_), "the start function trapped")
@@ -265,6 +265,9 @@ test "a mini-program that put its functions in an imported table is let go of as
     signals: collections::ordered_map_new(),
     synced_raw: codec::Json::Null,
     wasm: Some(kept),
+    wasm_bytes: Option::None,
+    released: false,
+    mounts: 0,
     gas_limit: viz_wasm_default_gas,
     root_sig: signals::signal(codec::Json::Null),
     title_sig: signals::signal(""),
@@ -275,4 +278,128 @@ test "a mini-program that put its functions in an imported table is let go of as
   })
   viz_mbui_states_clear()
   viz_vm_must(kept.vm.memory_size() == 0L && !viz_vm_holds(kept.given_tables), "cleared with the stores")
+}
+
+// (module
+//   (import "mbui" "log" (func $log))
+//   (import "env" "__indirect_function_table" (table 2 funcref))
+//   (type $r (func (result i32)))
+//   (memory (export "memory") 1)
+//   (func $f (result i32) (i32.const 7))
+//   (elem (i32.const 0) $f)
+//   (func (export "mid") (result i32) (call $log) (call_indirect (type $r) (i32.const 0))))
+let viz_vm_mid_hex : String = "0061736d010000000108026000017f600000022e02046d627569036c6f67000103656e76195f5f696e6469726563745f66756e6374696f6e5f7461626c650170000203030200000503010001071002066d656d6f72790200036d696400020907010041000b01010a1002040041070b0900100041001100000b"
+
+fn viz_vm_hears() -> VizHears {
+  VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
+}
+
+fn viz_vm_widget(bytes : Option[Bytes]) -> VizMbuiWidget {
+  VizMbuiWidget::{
+    title: "",
+    subtitle: "",
+    icon: "sparks",
+    init_state: collections::ordered_map_from_array([("n", codec::Json::Number(0.0, Option::None))]),
+    root: codec::Json::Null,
+    wasm_bytes: bytes,
+    gas_limit: viz_wasm_default_gas,
+  }
+}
+
+fn viz_vm_num(store : VizMbuiStore, key : String) -> Double {
+  match viz_state_get(store, key) {
+    codec::Json::Number(n, _) => n
+    other => panic("\{key} is \{other.stringify()}")
+  }
+}
+
+test "a mini-program in the middle of a call is not let go of: its memory and tables stay and the call goes on" {
+  viz_mbui_states_clear()
+  let store = viz_store_of("test:viz-vm:mid", viz_vm_widget(Some(viz_vm_module(viz_vm_mid_hex))), codec::Json::Null)
+  // the same module linked so that its `mbui.log` asks for the memory back, as it runs
+  let table = wasm_vm::Table::new(2L, -1L)
+  let linker = wasm_vm::HostLinker::new()
+  linker.define("env", "__indirect_function_table", wasm_vm::Extern::Tbl(table))
+  let asked : signals::Ref[Int] = signals::ref_new(0)
+  linker.define_func("mbui", "log", [], [], fn(_, _) {
+    asked.v += 1
+    viz_mbui_release_idle(true)
+    Ok([])
+  })
+  let cfg = wasm_vm::WasmConfig::sandbox_4mib()
+  let vm = match wasm_vm::compile(viz_vm_module(viz_vm_mid_hex), cfg) {
+    Ok(m) => match wasm_vm::instantiate(m, linker, cfg) {
+      Ok(vm) => vm
+      Err(e) => panic(e)
+    }
+    Err(e) => panic(e)
+  }
+  let host = match store.wasm {
+    Some(made) => made.host
+    Option::None => panic("not started: " + store.wasm_error.untracked())
+  }
+  let inst = VizWasmInstance::{ vm: vm, given_tables: [table], host: host }
+  store.wasm = Some(inst)
+  viz_vm_must(viz_vm_i32(inst, "mid", []) == 7, "called through the table after the memory was asked for")
+  viz_vm_must(asked.v == 1, "asked for in the middle of the call")
+  viz_vm_must(store.wasm is Some(_) && !store.released, "not marked let go of")
+  viz_vm_must(vm.memory_size() == 65536L && viz_vm_holds([table]), "its memory and its table as they were")
+  // the call over: let go of
+  viz_mbui_release_idle(true)
+  viz_vm_must(store.wasm is None && store.released, "let go of after the call")
+  viz_vm_must(vm.memory_size() == 0L && !viz_vm_holds([table]), "nothing left of it")
+  viz_mbui_states_clear()
+}
+
+// (module
+//   (import "mbui" "set_tree" (func $tree (param i32 i32)))
+//   (memory (export "memory") 1)
+//   (data (i32.const 0) "{\"type\":\"text\",\"text\":\"fresh\"}")
+//   (global $n (export "n") (mut i32) (i32.const 0))
+//   (func (export "mbui_init") (global.set $n (i32.const 0)) (call $tree (i32.const 0) (i32.const 30)))
+//   (func (export "mbui_event") (global.set $n (i32.add (global.get $n) (i32.const 1)))))
+let viz_vm_count_hex : String = "0061736d0100000001090260000060027f7f00021101046d627569087365745f747265650001030302000005030100010606017f0141000b072704066d656d6f72790200016e0300096d6275695f696e697400010a6d6275695f6576656e7400020a18020c00410024004100411e10000b0900230041016a24000b0b24010041000b1e7b2274797065223a2274657874222c2274657874223a226672657368227d"
+
+test "a mini-program let go of begins again as it is next called, from the state and the tree the widget has" {
+  viz_mbui_states_clear()
+  let hears = viz_vm_hears()
+  let widget = viz_vm_widget(Some(viz_vm_module(viz_vm_count_hex)))
+  let store = viz_store_of("test:viz-vm:count", widget, codec::Json::Null)
+  viz_vm_must(store.root_sig.untracked().stringify().contains("fresh"), "the tree mbui_init gave")
+  viz_notify_wasm_event(store, hears, codec::Json::Null)
+  viz_notify_wasm_event(store, hears, codec::Json::Null)
+  viz_vm_must(viz_vm_num(store, "n") == 2.0, "two events")
+  let later = codec::Json::String("a later tree")
+  store.root_sig.set(later)
+  let first = collections::opt_unwrap(store.wasm)
+  viz_mbui_release_idle(false)
+  viz_vm_must(first.vm.memory_size() == 0L && store.released, "shown by no node: let go of")
+  // its mbui_init sets n to 0 and gives its first tree: neither is taken
+  viz_notify_wasm_event(store, hears, codec::Json::Null)
+  viz_vm_must(viz_vm_num(store, "n") == 3.0, "counted on from 2")
+  viz_vm_must(store.root_sig.untracked() == later, "the tree shown stays")
+  viz_vm_must(store.wasm is Some(_) && !store.released && store.wasm_error.untracked() == "", "running again")
+  // an action with nothing but a label reaches it too, and so does a `wasm_call`
+  let press : (Array[(String, codec::Json)]) -> Unit = fn(of) { viz_run_action(store, hears, collections::ordered_map_from_array(of)) }
+  viz_mbui_release_idle(true)
+  press([("label", codec::Json::String("+1"))])
+  viz_vm_must(viz_vm_num(store, "n") == 4.0, "an action's event")
+  viz_mbui_release_idle(true)
+  press([("wasm_call", codec::Json::String("mbui_event"))])
+  viz_vm_must(viz_vm_num(store, "n") == 5.0 && store.wasm_error.untracked() == "", "a wasm_call")
+  // a state from outside while it is let go of is what it goes on from
+  viz_mbui_release_idle(true)
+  let same = viz_store_of("test:viz-vm:count", widget, codec::Json::Object(collections::ordered_map_from_array([("n", codec::Json::Number(40.0, Option::None))])))
+  viz_vm_must(physical_equal(same, store), "the same store")
+  viz_notify_wasm_event(store, hears, codec::Json::Null)
+  viz_vm_must(viz_vm_num(store, "n") == 41.0, "counted on from outside's 40")
+  // a widget of JSON alone has nothing to let go of, and nothing to begin
+  let json = viz_store_of("test:viz-vm:json", viz_vm_widget(Option::None), codec::Json::Null)
+  viz_mbui_release_idle(true)
+  viz_notify_wasm_event(json, hears, codec::Json::Null)
+  viz_vm_must(!json.released && json.wasm is None && json.wasm_error.untracked() == "", "no mini-program")
+  // cleared with the stores, it does not begin again
+  viz_mbui_states_clear()
+  viz_notify_wasm_event(store, hears, codec::Json::Null)
+  viz_vm_must(store.wasm is None && viz_vm_num(store, "n") == 41.0, "cleared for good")
 }
