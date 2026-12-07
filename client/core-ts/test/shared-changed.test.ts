@@ -720,3 +720,53 @@ test("controlled interleavings: marks->read->delta, whole marks vs queued write,
     s.core.close();
   }
 });
+
+test("sharedDigests omits orphaned sidecars and blank-title chat rows so POST /changed/shared self-heals them", async () => {
+  const r1 = sharedRow("k1", 10, { title: "Missing Chat", lastActiveAt: 2000 });
+  const r2 = sharedRow("k2", 11, { title: "Blank Title Chat", lastActiveAt: 1500 });
+  const r3 = sharedRow("k3", 12, { title: "Healthy Chat", lastActiveAt: 1000 });
+  const answers: Record<string, unknown> = {
+    ...base(),
+    "GET /chats?marks=1": { ...MARKS, reads: { "10": 5, "11": 5, "12": 5 } },
+    "GET /chats?shared=1": [r1, r2, r3],
+  };
+  const s = await started(answers);
+  let cold: Core | undefined;
+  try {
+    Queue.offerUnsafe(s.streams.at(-1)!.queue, new TextEncoder().encode("id: abcdef.1\nevent: overview\ndata: {}\n\n"));
+    await s.host.settle();
+    await run(s.core.inner.data.written);
+
+    // Simulate legacy Pion Core leaving an orphaned shared_sidecar for k1 (chat deleted without deleting sidecar)
+    // and a corrupted blank-title chat row for k2 (title = '').
+    const db = s.core.inner.data.of(ST)!;
+    db.sql.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", [ST, "k1"]);
+    const k2Row = db.sql.all("SELECT json FROM chat WHERE station = ? AND archived = 0 AND id = ?", [ST, "k2"])[0];
+    const k2Blank = JSON.stringify({ ...JSON.parse(String(k2Row![0])), title: "" });
+    db.sql.run("UPDATE chat SET json = ?, title = '' WHERE station = ? AND archived = 0 AND id = ?", [k2Blank, ST, "k2"]);
+
+    // sharedDigests must report ONLY healthy k3 (omitting orphan k1 and blank-title k2).
+    const digestsBefore = db.sharedDigests(ST);
+    assert.deepEqual([...digestsBefore.keys()], ["k3"]);
+
+    s.core.close();
+    await s.host.settle();
+    s.gate.resumes = true;
+    const beforeCold = s.host.requests.length;
+    cold = await Core.create(s.host, { clock: s.host.time.clock, sample: 0, wire: () => new HostWire(s.host) });
+    await s.host.time.pass(1_000, 50);
+    await run(cold.inner.data.written);
+
+    const coldReqs = s.host.requests.slice(beforeCold).map((r) => `${r.method} ${r.url.replace("https://stillfail.test/admin/api", "")}`);
+    assert.ok(coldReqs.includes("POST /changed/shared"), `expected POST /changed/shared: ${JSON.stringify(coldReqs)}`);
+    const rows = cold.inner.data.get({ topic: "chatRows", station: ST }) as J[];
+    assert.deepEqual(
+      rows.map((r) => [r.id, r.title]),
+      [["k1", "Missing Chat"], ["k2", "Blank Title Chat"], ["k3", "Healthy Chat"]],
+      "orphaned chat k1 and blank-title chat k2 must self-heal on next POST /changed/shared",
+    );
+  } finally {
+    cold?.close();
+    s.core.close();
+  }
+});

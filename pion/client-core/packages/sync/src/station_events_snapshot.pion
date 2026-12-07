@@ -755,29 +755,18 @@ pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base
   }
 }
 
-/// Collect local baseline `{ id -> digest }` from SQLite `shared_sidecar` for `POST /changed/shared`.
+/// Collect local baseline `{ id -> digest }` from SQLite `shared_sidecar` joined with live
+/// non-archived `chat` rows (excluding orphaned sidecars and rows with blank titles so
+/// `POST /changed/shared` automatically self-heals them).
 pub fn StationEvents::read_shared_baseline_digests(self : StationEvents) -> Array[(String, base_codec::Json)] {
   let out : Array[(String, base_codec::Json)] = []
   match self.db.all(
-    "SELECT id, digest FROM shared_sidecar WHERE station = ? ORDER BY id",
+    "SELECT s.id, s.digest FROM shared_sidecar s INNER JOIN chat c ON c.station = s.station AND c.id = s.id AND c.archived = 0 WHERE s.station = ? AND coalesce(c.title, '') != '' ORDER BY s.id",
     params=[base_codec::json_str(self.station)],
-  ) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-      for i in 0..<rows.length() {
-        out.push((sql::col_text(rows[i], 0), base_codec::json_str(sql::col_text(rows[i], 1))))
-      }
-      return out
-    }
-    _ => ()
-  }
-  match self.db.all(
-    "SELECT id FROM shared_sidecar WHERE station = ? AND id NOT IN (SELECT value FROM json_each(?))",
-    params=[base_codec::json_str(self.station), base_codec::json_str("[]")],
   ) {
     sql::SqlResult::Ok(rows) => {
       for i in 0..<rows.length() {
-        let id = sql::col_text(rows[i], 0)
-        out.push((id, base_codec::json_str(id)))
+        out.push((sql::col_text(rows[i], 0), base_codec::json_str(sql::col_text(rows[i], 1))))
       }
     }
     sql::SqlResult::Err(_) => ()

@@ -305,6 +305,36 @@ fn StationEvents::apply_sse_session_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  let sidecar_ids : Array[String] = []
+  let sidecar_seen : Map[String, Bool] = Map::new()
+  match b.all("SELECT id FROM chat WHERE station = ? AND (id = ? OR session = ?)", params=[
+    base_codec::json_str(self.station),
+    base_codec::json_str(key),
+    base_codec::json_str(key),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(crows) => {
+      for ci in 0..<crows.length() {
+        let cid = sql::col_text(crows[ci], 0)
+        if cid.length() > 0 && sidecar_seen.get(cid).is_none() {
+          sidecar_seen.set(cid, true)
+          sidecar_ids.push(cid)
+        }
+      }
+    }
+  }
+  if sidecar_seen.get(key).is_none() {
+    sidecar_ids.push(key)
+  }
+  for ci in 0..<sidecar_ids.length() {
+    match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
+      base_codec::json_str(self.station),
+      base_codec::json_str(sidecar_ids[ci]),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
   match self.tell_rows_gone(b, "(id = ? OR session = ?)", [base_codec::json_str(key), base_codec::json_str(key)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
@@ -372,7 +402,17 @@ fn StationEvents::apply_sse_thread_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(crows) => {
       for ci in 0..<crows.length() {
-        changed_chats.push(sql::col_text(crows[ci], 0))
+        let cid = sql::col_text(crows[ci], 0)
+        changed_chats.push(cid)
+        if cid.length() > 0 {
+          match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
+            base_codec::json_str(self.station),
+            base_codec::json_str(cid),
+          ]) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
       }
     }
   }
