@@ -651,6 +651,12 @@ let move_chosen : sf::LiveMap[String, String] = sf::LiveMap::new()
 // origin: move_fixture.mbt:28:1:29:29
 let fx_move : MoveFixture = MoveFixture::{ offered: false, stage: "", targets: true, off: false, refused: Option::None, stopping: false }
 
+// origin: fixture_profile_move.pion
+let fx_pm : ProfileMoveFixture = ProfileMoveFixture::{ held: false, staged: false, old: false, collide: false, fails: false, id: "", source: "", target: false, answer: Option::None }
+
+// origin: fixture_profile_move.pion
+let fx_pm_on : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: move_fixture.mbt:32:5:54:69
 pub let fixture_move_asked : Array[(String, codec::Json)] = []
 

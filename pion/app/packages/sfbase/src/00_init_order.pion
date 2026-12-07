@@ -4228,6 +4228,12 @@ pub let restart_interrupted_gone : sf::LiveMap[String, Bool] = sf::LiveMap::new(
 // origin: pages.mbt:1879:5:61:61
 pub let place_pick : sf::LiveMap[String, settings::Route] = sf::LiveMap::new()
 
+// origin: profile_move.pion
+pub let profile_moves : signals::Signal[Array[ProfileMove]] = signals::signal([], same=fn(a, b) { a == b })
+
+// origin: profile_move.pion
+let profile_move_seq : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: pages.mbt:1899:1:39:51
 let kept_left_global_gen : signals::Ref[Int] = signals::ref_new(0)
 

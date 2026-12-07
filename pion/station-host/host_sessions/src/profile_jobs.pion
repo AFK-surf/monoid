@@ -81,6 +81,8 @@ pub enum ProfileDone {
   HostSaid(Int64,String,Bool,String,String)
   // Profile `id` shared or not, as its share actor answered.
   Shared(Int64,String)
+  // A profile moved, as its share actor answered: the id it has on the station it went to (`movedId`).
+  ProfileMoved(Int64,String)
   // A skill shared or not, as the share actor answered.
   SkillShared(Int64)
   // Refused: why, in a request's words.
@@ -201,7 +203,7 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
         }
         None => Err("profiles are not shared on this station")
       }
-      match res { Ok(_) => self.told(Shared(self.ask,id)); Err(e) => self.told(Refused(self.ask,409,e)) }
+      match res { Ok((there,_)) => self.told(ProfileMoved(self.ask,there)); Err(e) => self.told(Refused(self.ask,409,e)) }
     }
     PushLoginNotices(batches) => {
       match post_profile_login_notices(w,self.stop,self.data,batches) {

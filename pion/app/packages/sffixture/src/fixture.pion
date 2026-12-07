@@ -2631,6 +2631,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
         fix_handoff_call(f.mode, params, done)
         return
       }
+      // an account moved to Maple, its answer held where a test says so (the settings' fixture_profile_move.pion)
+      if name == "profile.move" {
+        settings::profile_move_fixture_call(params, done)
+        return
+      }
       match settings::fixture_call(name, params) {
         Some(r) => {
           done(r)

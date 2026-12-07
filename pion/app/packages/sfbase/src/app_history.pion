@@ -381,3 +381,22 @@ fn history_closed() -> Unit {
     _ => ()
   }
 }
+
+///|
+/// Page `old` become `next` in place (replace_page): every entry that had it has `next` there, so back never lands on
+/// a page that is no more.
+fn history_page_replaced(old : Page, next : Page) -> Unit {
+  let swap = fn(s : Spot) {
+    for k in 0..<s.pages.length() {
+      if s.pages[k] == old {
+        s.pages[k] = next
+      }
+    }
+  }
+  for s in history_back { swap(s) }
+  for s in history_forward { swap(s) }
+  match history_now.v {
+    Some(s) => swap(s)
+    Option::None => ()
+  }
+}
