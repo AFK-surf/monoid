@@ -954,6 +954,17 @@ fn StationEvents::write_overview(
         self.last_profiled_overview = Some(next_profiled)
         chg
       }
+      let borrow_changed = if !profiled_changed && self.last_borrow_overview.is_some() {
+        false
+      } else {
+        let next_borrow = project_borrow_overview(value)
+        let chg = match self.last_borrow_overview {
+          Some(prev) => !present::cj_eq(prev, next_borrow)
+          None => true
+        }
+        self.last_borrow_overview = Some(next_borrow)
+        chg
+      }
       let settings_changed = if after.length() > 0 {
         let chg = before.get("settings").is_none() || before.get("settings") != after.get("settings")
         if chg || self.last_settings_overview.is_none() {
@@ -995,6 +1006,7 @@ fn StationEvents::write_overview(
         agent_changed,
         fit_changed: if fit_known { fit_changed } else { true },
         profiled_changed,
+        borrow_changed,
         settings_changed,
         row_changed,
         connects_changed,
@@ -1050,6 +1062,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     self.last_model_overview = Some(project_model_overview(prev_obj))
     self.last_agent_overview = Some(project_agent_overview(prev_obj))
     self.last_profiled_overview = Some(project_overview_profiled(prev_obj))
+    self.last_borrow_overview = Some(project_borrow_overview(prev_obj))
     self.last_settings_overview = Some(project_settings_overview(prev_obj))
     self.last_row_overview = Some(project_row_overview(prev_obj))
     self.last_connects_overview = Some(project_connects_overview(prev_obj))
