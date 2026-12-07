@@ -387,7 +387,7 @@ if part ts; then
   fi
   # Every CI job may take 5 minutes at most (only scripts/ci-timeouts.py's LONGER 10), and says so (timeout-minutes).
   if touches '^\.github/workflows/|^scripts/ci-(timeouts|needs)\.py$'; then
-    step "CI jobs: 5 minutes at most" python3 scripts/ci-timeouts.py
+    step "CI jobs: 5 minutes at most" sh -c 'python3 scripts/ci-timeouts.py --self-test && python3 scripts/ci-timeouts.py'
     step "CI jobs: every needs.<job> read is a job named in needs" sh -c 'python3 scripts/ci-needs.py --self-test && python3 scripts/ci-needs.py'
   fi
   # A CI step's limit to the second (its own timeout-minutes is whole minutes).
