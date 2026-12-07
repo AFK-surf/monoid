@@ -254,6 +254,7 @@ pub fn JobManager::relaunch(
       }
     }
   }
+  self.load_screen_claims()
   JobRelaunchReport::{
     adopted: adopted,
     finished: finished,

@@ -124,3 +124,6 @@ test("hub-rig(wave6-reclaim-storage): exact worktree removal preserving sibling,
 test("hub-rig(wave6-repo-branch-cleanup): stale >14d unpushed branch bundling, process-only cleanup, and relieve_repos_now eviction vs counterexamples", () => runSuite("wave6-repo-branch-cleanup"));
 test("hub-rig(wave6-resources-watch-follower): live ProcessWatchHandle::follow receives samples and stops on unfollow", () => runSuite("wave6-resources-watch-follower"));
 test("hub-rig(wave6-review-pending-card-reader): live WaitPool ReviewDecisionsGather attaches separate reader and sends edited pendingCard to Jev", () => runSuite("wave6-review-pending-card-reader"));
+test("hub-rig(wave6-clone-excl-race): 8-way concurrent OS-thread clone_file excl=true race yields 1 winner, 7 EEXIST, 0 .clone-* leftovers", () => runSuite("wave6-clone-excl-race"));
+test("hub-rig(wave6-context-lower-cap): lowering context cap on idle and running over-cap sessions triggers compaction and preserves context_before", () => runSuite("wave6-context-lower-cap"));
+test("hub-rig(wave6-agent-start-errors-steer): launch failure persists failed turn & notice and follow-up steers into active turn", () => runSuite("wave6-agent-start-errors-steer"));

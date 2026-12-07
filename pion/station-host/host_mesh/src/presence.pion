@@ -406,6 +406,8 @@ fn Plane::handle_switch_origin(self : Plane, origin : String, now : Int64, secs 
       if self.opening != 0L { self.stale_open = true }
       if self.client.ws_handle.is_some() { self.disconnect(None, "cloud origin changed", now, secs) }
       store.reached = false
+      self.client.clear_roster_grace()
+      self.rosters_changed()
       self.next = now
     }
     _ => ()
@@ -452,10 +454,22 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.tools.ws_gen = self.tools.ws_gen + 1L
   self.synced_person_roots=Map::new()
   self.person_lock_retries.clear()
-  self.client.store.reached=false
   self.next=match phase { BackingOff(delay) => now+delay; _ => now+station_cloud::BACKOFF_MAX_MS }
-  if phase is station_cloud::PresencePhase::Removed { self.members_changed(secs) }
-  self.rosters_changed()
+  if phase is station_cloud::PresencePhase::Removed {
+    self.client.clear_roster_grace()
+    self.client.store.peers_current = false
+    self.client.store.reached = false
+    self.members_changed(secs)
+    self.rosters_changed()
+  } else if self.client.arm_roster_grace(now) {
+    self.rosters_changed()
+  }
+}
+
+fn Plane::roster_grace_tick(self : Plane, now : Int64) -> Unit {
+  if self.client.tick_roster_grace(now) {
+    self.rosters_changed()
+  }
 }
 
 fn Plane::send_next(self : Plane,id : Int) -> Unit {
@@ -698,6 +712,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       if p.client.ws_handle.is_some() { p.disconnect(None,"membership changed",now,secs) }
       store.reached=false
       store.peers_current=false
+      p.client.clear_roster_grace()
       p.next=now
     }
     let relocked=store.reload_lock_if_changed(secs.to_double())
@@ -711,6 +726,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.mesh_tick(w,now)
     p.enroll_tick(now)
     p.relay_look(now)
+    p.roster_grace_tick(now)
     p.tick(w,now,secs)
     p.hub_tick(clock_monotonic_us()/1000L,secs)
     p.rescue_tick(now,secs)
@@ -861,7 +877,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
           p.members_changed(secs); p.hub_on_change(clock_monotonic_us()/1000L,secs); p.rosters_changed(); p.mark_lock_sync_dirty(); p.ways_cloud_changed(now, secs)
           if p.opening != 0L { p.stale_open = true }
           if p.client.ws_handle.is_some() { p.disconnect(None, "membership changed", now, secs) }
-          store.reached = false; p.next = now
+          store.reached = false; p.client.clear_roster_grace(); p.next = now
         }
         let _ = reply.send(())
       }

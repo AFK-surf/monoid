@@ -268,6 +268,9 @@ pub fn main(w : World) -> Int {
     ("wave6-repo-branch-cleanup", suite_wave6_repo_branch_cleanup),
     ("wave6-resources-watch-follower", suite_wave6_resources_watch_follower),
     ("wave6-review-pending-card-reader", suite_wave6_review_pending_card_reader),
+    ("wave6-clone-excl-race", suite_wave6_clone_excl_race),
+    ("wave6-context-lower-cap", suite_wave6_context_lower_cap),
+    ("wave6-agent-start-errors-steer", suite_wave6_agent_start_errors_steer),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0
