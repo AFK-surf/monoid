@@ -325,16 +325,40 @@ fn turn_afresh_plan(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_c
   }
 }
 
-fn build_turn_prompt(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, given : String, compact : Bool) -> (Option[String], String, Map[String,base_codec::Json], String) {
+fn session_has_prior_turns(db : sql_db::Db, key : String, current_turn : String) -> Bool {
+  if current_turn == "" {
+    match db.first("SELECT 1 FROM turns WHERE session_key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(_)) => true
+      _ => false
+    }
+  } else {
+    match db.first("SELECT 1 FROM turns WHERE session_key = ?1 AND id != ?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(current_turn)]) {
+      Ok(Some(_)) => true
+      _ => false
+    }
+  }
+}
+
+fn build_turn_prompt(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, given : String, compact : Bool, turn~ : String = "") -> (Option[String], String, Map[String,base_codec::Json], String) {
   let (afresh_note, resume_id, plan_row) = turn_afresh_plan(db, owner, row, key, compact)
   let base_prompt = match afresh_note { Some(note) => noted_prompt(given,note); None => given }
-  let prompt = if !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key) && !base_prompt.contains("This chat is long") {
+  let after_long = if !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key) && !base_prompt.contains("This chat is long") {
     match told_long_chat(db, key) {
       Some(long_note) => noted_prompt(base_prompt, long_note)
       None => base_prompt
     }
   } else {
     base_prompt
+  }
+  let cwd_str = text_column(row, "cwd")
+  let prompt = if !compact && cwd_str != "" && !cmft_host_isolated(db, key) && !session_has_prior_turns(db, key, turn) {
+    let home = if owner.data == "" { None } else { home_workspace_from_disk(owner.data).unwrap_or(None) }
+    match launch_instructions(db, owner.data, row, cwd_str, home, owner.site_instructions, for_continued=true) {
+      Ok(instr) if instr != "" => noted_prompt(after_long, station_drivers::continued_here(instr))
+      _ => after_long
+    }
+  } else {
+    after_long
   }
   (afresh_note, resume_id, plan_row, prompt)
 }
@@ -343,20 +367,9 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   cancel_waiting(owner,key)
   let profile_id = text_column(row,"profile")
   // (a conversation begun anew after its context was cleared or its runtime/profile changed is told so first: session_context.pion)
-  let (afresh_note, resume_id, plan_row) = turn_afresh_plan(db, owner, row, key, compact)
+  let (afresh_note, resume_id, plan_row, prompt) = build_turn_prompt(db, owner, row, key, given, compact, turn=turn)
   // Do NOT clear `long_chat_pending` until `Request::Written(key, turn)` confirms delivery (and never consume it on explicit `/compact`).
   let pending_long = !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key)
-  let prompt = match afresh_note {
-    Some(note) => noted_prompt(given, note)
-    None => if pending_long {
-      match told_long_chat(db, key) {
-        Some(long) => noted_prompt(given, long)
-        None => given
-      }
-    } else {
-      given
-    }
-  }
   owner.borrow.take_slot(key,profile_id)?
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
   let (spec,home,instructions) = match preplanned {

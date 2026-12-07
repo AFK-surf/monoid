@@ -599,30 +599,6 @@ fn deliver_pending_cmft_prepare(db : sql_db::Db, owner : TurnOwner, key : String
   }
 }
 
-fn prepare_and_format_choices(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  keyarg : base_codec::Json,
-  row_connect : String,
-  row_ws : String,
-) -> Result[Option[(String, Array[Map[String, base_codec::Json]])], String] {
-  if owner.data != "" && row_connect != "" {
-    if remote_meta_prepare_choices(db, keyarg, owner.stop, owner.data, row_ws, row_connect, owner.box) {
-      return Ok(None)
-    }
-  }
-  // Pure in-memory cache lookup on the sessions actor (zero disk or network I/O).
-  let choice_lookup : Option[(String) -> Result[Option[String], String]] = if owner.data != "" && row_connect != "" {
-    Some(fn(u : String) -> Result[Option[String], String] {
-      Ok(remote_meta_cache_get_user_name(row_connect, u))
-    })
-  } else {
-    None
-  }
-  let res = choices(db, keyarg, resolve_author=choice_lookup)?
-  Ok(Some(res))
-}
-
 fn deliver_pending_with(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -633,6 +609,7 @@ fn deliver_pending_with(
   on_idle_ready : (Map[String, base_codec::Json], String, String, String, Bool) -> Bool,
   on_widget_prep : (Array[Int64]) -> Unit,
   on_start_turn : (InputBatch, Map[String, base_codec::Json], String, base_codec::Json, Option[String], String, PendingInput, String) -> Result[Bool, String],
+  now_ms : Int64,
 ) -> Result[Unit, String] {
   let batches = deliver_pending_prepare(db, owner, on_legacy_prep)?
   for batch in batches {
@@ -654,7 +631,7 @@ fn deliver_pending_with(
     let keyarg = base_codec::json_str(key)
     let row_connect = text_column(row, "connect")
     let row_ws = text_column(row, "ws")
-    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws)? {
+    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws, now_ms)? {
       Some(pair) => pair
       None => continue
     }
@@ -689,7 +666,9 @@ fn deliver_pending_with(
       Err(_) => continue
     }
     let notes_prefix = if notes_text == "" { "" } else { notes_text + "\n\n" }
-    let prompt = user_line(notes_prefix + projects_prefix + prefix + batch.messages.join("\n") + widget_suffix)
+    let body_text = batch.messages.join("\n")
+    let choices_prefix = if prefix == "" { "" } else if body_text == "" { prefix } else { prefix + "\n\n" }
+    let prompt = user_line(notes_prefix + projects_prefix + choices_prefix + body_text + widget_suffix)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, newest: newest }
     match running {
       Some(r) => {
@@ -812,5 +791,6 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       }
       Ok(true)
     },
+    owner.wall_ms(w),
   )
 }

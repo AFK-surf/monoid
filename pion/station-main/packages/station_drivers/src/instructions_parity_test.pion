@@ -138,3 +138,92 @@ test "parity(instructions): person_tag reserved names, 80-char boundary, and col
     panic("invalid person emails must return empty")
   }
 }
+
+test "parity(instructions): format_card_choices, ago_words, recalled_question Unicode 200-cp truncation, resume_lost, and continued_here" {
+  // 1) Empty choices -> empty string
+  if format_card_choices([], 0L) != "" {
+    panic("empty choices must return empty string")
+  }
+
+  // 2) Exact byte-for-byte parity with station/test/instructions.test.ts:134-151
+  let base_at = 1700000000000L
+  let c1 = CardChoiceInput::{
+    where: Some(("CHAT", "1700000000.000001")),
+    ts: Some("1700000000.000100"),
+    question: Some("要部署吗？\n\n第二段"),
+    by: "Ada (ada@example.com)",
+    option: "不需要部署",
+    at: base_at,
+  }
+  let c2 = CardChoiceInput::{
+    where: None,
+    ts: None,
+    question: None,
+    by: "Ada (ada@example.com)",
+    option: "不需要部署",
+    at: base_at + 3600000L,
+  }
+  let now = base_at + 26L * 3600000L + 5L * 60000L
+  let said = format_card_choices([c1, c2], now)
+  let expected_head = "[Earlier choices on your cards, told to you now. Each closed its card when it was made (at, ago) without sending you a message, so this is the first you hear of it. They are settled and not new: what you are handed after them is not about them unless it says so. Do not answer a choice by itself or ask it again.]"
+  let expected_body = "<card-choice thread=\"CHAT/1700000000.000001\" card=\"1700000000.000100\" by=\"Ada (ada@example.com)\" at=\"1700000000.000000\" ago=\"1 d 2 h\">\nAsked: 要部署吗？ 第二段\nChosen: 不需要部署\n</card-choice>\n<card-choice by=\"Ada (ada@example.com)\" at=\"1700003600.000000\" ago=\"1 d 1 h\">\nChosen: 不需要部署\n</card-choice>"
+  if said != expected_head + "\n" + expected_body {
+    panic("format_card_choices mismatch:\n" + said)
+  }
+
+  // 3) All 7 ago_words boundaries from instructions.test.ts:150
+  let ago_cases : Array[(Int64, String)] = [
+    (0L, "less than a minute"),
+    (59999L, "less than a minute"),
+    (60000L, "1 min"),
+    (59L * 60000L, "59 min"),
+    (60L * 60000L, "1 h"),
+    (61L * 60000L, "1 h 1 min"),
+    (24L * 60L * 60000L, "1 d"),
+  ]
+  for pair in ago_cases {
+    if ago_words(pair.0) != pair.1 {
+      panic("ago_words(" + pair.0.to_string() + ") = " + ago_words(pair.0) + ", want " + pair.1)
+    }
+  }
+
+  // 4) recalled_question: Unicode \s folding (ASCII + U+00A0 + U+3000 full-width space + U+FEFF) and 200-codepoint boundary
+  let folded = recalled_question(" \u{3000}\t第一行\u{00A0}\u{3000}\n\n第二行\u{FEFF}  第三行\u{3000} ")
+  if folded != "第一行 第二行 第三行" {
+    panic("recalled_question Unicode whitespace fold mismatch: " + folded)
+  }
+  if recalled_question(" \u{3000}\n\t ") != "" {
+    panic("whitespace-only recalled_question must be empty")
+  }
+  let exact_cjk = ip_repeat("中", 200)
+  if recalled_question(exact_cjk) != exact_cjk {
+    panic("200-cp CJK must not truncate")
+  }
+  let over_cjk = ip_repeat("中", 201)
+  if recalled_question(over_cjk) != exact_cjk + "…" {
+    panic("201-cp CJK must truncate to 200 codepoints + ellipsis")
+  }
+  let exact_emoji = ip_repeat("🚀", 200)
+  if recalled_question(exact_emoji) != exact_emoji {
+    panic("200-cp 4-byte emoji must not truncate")
+  }
+  let over_emoji = ip_repeat("🚀", 201)
+  let trunc_emoji = recalled_question(over_emoji)
+  if trunc_emoji != exact_emoji + "…" {
+    panic("201-cp 4-byte emoji must truncate cleanly at 200 codepoints without splitting UTF-8")
+  }
+
+  // 5) resume_lost & continued_here parity with instructions.test.ts:100-101
+  let rl = resume_lost("k", ["C1/1.0"])
+  if !rl.contains("session_history with chat k") || !rl.contains("chat_history for C1/1.0") {
+    panic("resume_lost mismatch: " + rl)
+  }
+  let rl_term = resume_lost("k", ["C1/1.0"], terminal=Some("/tmp/term.jsonl"))
+  if !rl_term.contains("this session began in a terminal, and what was said there is in /tmp/term.jsonl") {
+    panic("resume_lost terminal clause mismatch: " + rl_term)
+  }
+  let ch = continued_here("X")
+  if !ch.ends_with("<stillfail-instructions>\nX\n</stillfail-instructions>") {
+    panic("continued_here mismatch: " + ch)
+  }
+}
