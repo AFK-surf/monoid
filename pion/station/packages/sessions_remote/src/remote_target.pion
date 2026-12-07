@@ -2312,7 +2312,7 @@ pub fn RemoteCtx::mirrors_of_k(
   let ended : Map[String, Double] = Map::new()
   self.tasks_of_k(workspace, peer, session, fn(tex : effect::Exit[Array[IncomingTask]]) -> Unit {
     bind_k(tex, k, fn(tasks) {
-      self.jobs_ends_map_k(self.task_job_ids(tasks), fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
+      self.jobs_ends_map_k(self.task_job_ids(tasks), false, fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
         bind_k(eex, k, fn(ends) {
           for i in 0..<tasks.length() {
             let t = tasks[i]
@@ -3525,29 +3525,60 @@ pub fn RemoteCtx::revoke_k(
         },
         fn(fex : effect::Exit[Unit]) -> Unit {
           bind_k(fex, k, fn(_) {
-            self.jobs_ends_map_k(unauth_ids, fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
-              bind_k(eex, k, fn(ends) {
-                let to_stop : Array[String] = []
-                for i in 0..<unauth_ids.length() {
-                  let id = unauth_ids[i]
-                  if opt_str_eq(sessions_core::str_of(sessions_core::jget(job_end_or_null(ends, id), "state")), "running") {
-                    to_stop.push(id)
-                  }
+            let unique_ids : Array[String] = []
+            let seen_ids : Map[String, Bool] = Map::new()
+            for i in 0..<unauth_ids.length() {
+              let id = unauth_ids[i]
+              if id != "" && !seen_ids.contains(id) {
+                seen_ids.set(id, true)
+                unique_ids.push(id)
+              }
+            }
+            let mut offset = 0
+            sessions_core::iter_sync_k(
+              fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
+                if offset >= unique_ids.length() {
+                  sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
+                  return
                 }
-                for_each_k(
-                  to_stop,
-                  fn(_i : Int, id : String, sk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                    (self.dispatch.jobs_called_k)("stop", [sessions_core::jstr(id)], fn(sex : effect::Exit[base_codec::Json]) -> Unit {
-                      match sex {
-                        effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                        _ => sk(effect::Exit::Succeeded(()))
+                let end = if offset + EXPIRE_BATCH_SIZE < unique_ids.length() {
+                  offset + EXPIRE_BATCH_SIZE
+                } else {
+                  unique_ids.length()
+                }
+                let chunk : Array[String] = []
+                for i in offset..<end {
+                  chunk.push(unique_ids[i])
+                }
+                offset = end
+                self.jobs_ends_map_k(chunk, false, fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
+                  bind_k(eex, sk, fn(ends) {
+                    let to_stop : Array[String] = []
+                    for i in 0..<chunk.length() {
+                      let id = chunk[i]
+                      if opt_str_eq(sessions_core::str_of(sessions_core::jget(job_end_or_null(ends, id), "state")), "running") {
+                        to_stop.push(id)
                       }
-                    })
-                  },
-                  k,
-                )
-              })
-            })
+                    }
+                    for_each_k(
+                      to_stop,
+                      fn(_i : Int, id : String, stop_k : (effect::Exit[Unit]) -> Unit) -> Unit {
+                        (self.dispatch.jobs_called_k)("stop", [sessions_core::jstr(id)], fn(sex : effect::Exit[base_codec::Json]) -> Unit {
+                          match sex {
+                            effect::Exit::Interrupted => stop_k(effect::Exit::Interrupted)
+                            _ => stop_k(effect::Exit::Succeeded(()))
+                          }
+                        })
+                      },
+                      fn(stop_ex : effect::Exit[Unit]) -> Unit {
+                        bind_k(stop_ex, sk, fn(_) { sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue)) })
+                      },
+                    )
+                  })
+                })
+              },
+              k,
+            )
           })
         },
       )

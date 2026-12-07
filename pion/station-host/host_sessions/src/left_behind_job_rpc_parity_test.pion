@@ -3,9 +3,12 @@
 // `station_store::update_job_state` observing `processes` VM steps invariance across 40 vs 400 rows.
 
 import "base_codec"
+import "host_runtime"
 import "sql_db"
 import "station_jobs"
+import "station_sessions_host"
 import "station_store"
+import "station_sys"
 
 test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and endLeftBehind stay O(1) across 40 vs 400 processes" {
   let vm_by_scale : Array[Int] = []
@@ -165,4 +168,120 @@ test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedA
   // Closed DB surfaces Err instead of fabricating an empty map.
   let _ = sdb.close()
   debug_assert(remote_store_jobs_ends(sdb, jobs, asked).is_err(), "closed DB must return Err")
+}
+
+test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to WaitPool without blocking actor mailbox and overlays live jobs on return" {
+  let dir = "/tmp/sf-rje-offactor-" + station_sys::random_hex(6).unwrap_or("test")
+  let _ = station_sys::mkdir_p(dir)
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(station_store::core_schema_ddl())?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-db-1','t1','s1','exited','d','','',100,777,'')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-live','t2','s1','running','l','','',100,NULL,'')", [])?
+    Ok(())
+  })
+  let jobs = abp_jobs(dir)
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r {
+    Ok(b) => b
+    Err(e) => panic("mailbox: " + e)
+  }
+  let waits = WaitPool::new(1, 4)
+  let desk = RemoteJobsEndsDesk::new()
+  desk.waits = Some(waits)
+
+  // 1. desk.start submits to WaitPool and returns immediately without replying yet.
+  let mut replied : Option[Result[base_codec::Json, station_sessions_host::RpcError]] = None
+  desk.start(
+    dir,
+    db,
+    jobs,
+    box,
+    [base_codec::json_arr([base_codec::json_str("j-db-1"), base_codec::json_str("j-live")])],
+    fn(res) { replied = Some(res) },
+  )
+  debug_assert(replied.is_none(), "start_jobs_ends must not reply synchronously while WaitPool job is queued")
+
+  // 2. While the jobsEnds WaitPool job is still unexecuted, the actor mailbox stays responsive to other messages.
+  debug_assert(box.try_send(Request::PublishOverview), "actor mailbox accepts concurrent request")
+  match box.receive() {
+    Some(Request::PublishOverview) => ()
+    _ => panic("actor must handle unrelated mailbox message while jobsEnds read is in flight")
+  }
+
+  // 3. Mutate in-memory live job state while the off-actor DB read is pending; actor overlay on finish must reflect it.
+  let j_live = station_jobs::JobRecord::{
+    id: "j-live",
+    session: "s1",
+    name: "l",
+    command: "",
+    cwd: "",
+    port: None,
+    token: "t2",
+    state: station_jobs::JobState::Exited,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: Some(0),
+    started_at: 100L,
+    ended_at: Some(999L),
+    restarts: 0,
+    log_path: "",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    next_restart_at: None,
+    stop_deadline_at: None,
+    notices: [],
+  }
+  jobs.jobs.set("j-live", j_live)
+
+  // 4. Execute the queued WaitPool job against the real read-only SQLite connection -> posts RemoteJobsEndsDone.
+  let queued_job = match waits.queue.try_recv() {
+    Ok(Some(Job::RemoteJobsEnds(j))) => j
+    _ => panic("expected RemoteJobsEnds job queued in WaitPool")
+  }
+  queued_job.run()
+  match box.receive() {
+    Some(Request::RemoteJobsEndsDone(req_id, res)) => desk.finish(jobs, req_id, res)
+    _ => panic("expected RemoteJobsEndsDone on actor mailbox")
+  }
+  match replied {
+    Some(Ok(v)) => {
+      let e1 = base_codec::json_get(v, "j-db-1").unwrap_or(base_codec::json_null())
+      debug_assert(field(e1, "state") == "exited", "read-only DB row returned")
+      let e2 = base_codec::json_get(v, "j-live").unwrap_or(base_codec::json_null())
+      debug_assert(field(e2, "state") == "exited", "in-flight live JobManager state overlaid on actor")
+      match base_codec::json_get(e2, "endedAt") {
+        Some(base_codec::Json::Num(n, _)) => debug_assert(n == 999.0, "in-flight endedAt overlaid == 999")
+        _ => panic("expected overlaid endedAt")
+      }
+    }
+    Some(Err(e)) => panic("unexpected error from off-actor jobsEnds: " + e.message)
+    None => panic("finish_jobs_ends must invoke reply")
+  }
+
+  // 5. Saturated WaitPool refuses fail-closed instead of blocking the actor synchronously.
+  let full_pool = WaitPool::new(1, 1)
+  desk.waits = Some(full_pool)
+  let mut first_replied = false
+  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-db-1")])], fn(_res) { first_replied = true })
+  debug_assert(!first_replied, "first job fills capacity-1 WaitPool without replying synchronously")
+  let mut busy_err : Option[String] = None
+  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-db-1")])], fn(res) {
+    match res {
+      Err(e) => busy_err = Some(e.message)
+      Ok(_) => panic("saturated WaitPool must refuse, not fall back to actor DB read")
+    }
+  })
+  debug_assert(busy_err.is_some(), "expected busy refusal when WaitPool is full")
+
+  desk.close()
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

@@ -268,6 +268,7 @@ pub fn RemoteCtx::write_slot_k(self : RemoteCtx, room : String, mirror : String,
 pub fn RemoteCtx::jobs_ends_map_k(
   self : RemoteCtx,
   ids : Array[String],
+  interactive : Bool,
   k : (effect::Exit[Map[String, base_codec::Json]]) -> Unit,
 ) -> Unit {
   let unique : Array[String] = []
@@ -301,7 +302,12 @@ pub fn RemoteCtx::jobs_ends_map_k(
         chunk.push(sessions_core::jstr(unique[i]))
       }
       offset = end
-      self.rstore_k("jobsEnds", [base_codec::json_arr(chunk)], fn(eex : effect::Exit[base_codec::Json]) -> Unit {
+      let rpc_args : Array[base_codec::Json] = if interactive {
+        [base_codec::json_arr(chunk), sessions_core::jbool(true)]
+      } else {
+        [base_codec::json_arr(chunk)]
+      }
+      self.rstore_k("jobsEnds", rpc_args, fn(eex : effect::Exit[base_codec::Json]) -> Unit {
         bind_k(eex, sk, fn(ends) {
           match ends {
             base_codec::Json::Obj(pairs) => {
@@ -310,7 +316,10 @@ pub fn RemoteCtx::jobs_ends_map_k(
                 out.set(id, v)
               }
             }
-            _ => ()
+            _ => {
+              sk(effect::Exit::Failed(refusal("store.jobsEnds returned non-object")))
+              return
+            }
           }
           sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
         })
@@ -440,7 +449,7 @@ pub fn RemoteCtx::slot_busy_reason_k(
 ) -> Unit {
   self.tasks_of_k(workspace, room_peer, session, fn(tex) {
     bind_k(tex, k, fn(tasks) {
-      self.jobs_ends_map_k(self.task_job_ids(tasks), fn(eex) {
+      self.jobs_ends_map_k(self.task_job_ids(tasks), true, fn(eex) {
         bind_k(eex, k, fn(ends) {
           self.slot_busy_reason_with_k(workspace, room_peer, session, mirror, requester_key, requester_dir, now, for_prepare, tasks, ends, k)
         })
@@ -460,7 +469,7 @@ pub fn RemoteCtx::room_has_exclusive_lease_k(
   let room = self.room(workspace, room_peer, session)
   self.tasks_of_k(workspace, room_peer, session, fn(tex) {
     bind_k(tex, k, fn(tasks) {
-      self.jobs_ends_map_k(self.task_job_ids(tasks), fn(eex) {
+      self.jobs_ends_map_k(self.task_job_ids(tasks), false, fn(eex) {
         bind_k(eex, k, fn(ends) {
           let tasks_by_key : Map[String, IncomingTask] = Map::new()
           let mut busy = false
@@ -749,7 +758,7 @@ pub fn RemoteCtx::select_pool_mirror_k(
                               cont(Map::new())
                               return
                             }
-                            self.jobs_ends_map_k(self.task_job_ids(tasks), fn(eex) {
+                            self.jobs_ends_map_k(self.task_job_ids(tasks), true, fn(eex) {
                               bind_k(eex, k, fn(ends) { cont(ends) })
                             })
                           }
