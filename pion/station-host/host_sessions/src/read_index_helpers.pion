@@ -197,6 +197,13 @@ pub fn enqueue_session_directory() -> Unit {
   }
 }
 
+pub fn enqueue_process_jobs() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_PROCESS_JOBS])
+    None => ()
+  }
+}
+
 let KEY_LATEST_THREAD_PREFIX : String = "lt:"
 
 let LATEST_THREAD_REQUESTER_SLOT : Mutex[Array[(Int, (String) -> Unit)]] = Mutex::new([])

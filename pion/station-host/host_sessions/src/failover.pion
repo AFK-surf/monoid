@@ -404,14 +404,19 @@ fn maybe_failover_before_turn_with_config(
 ) -> (String, String) {
   if pinned { return (rt, prof_id) }
   let model = optional(text_column(row, "model"))
+  let listed = parse_session_profiles(row)
+  let ws = optional(text_column(row, "ws"))
+  match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws) {
+    Some(back_id) => return (rt, back_id)
+    None => ()
+  }
   if !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model) {
     return (rt, prof_id)
   }
-  let listed = parse_session_profiles(row)
-  let ws = optional(text_column(row, "ws"))
+  let (eff_listed, strict) = resolve_pool_scope(w_opt, cfg, owner.data, rt, model, listed, ws, home)
   let next_res = match w_opt {
-    Some(w) => select_profile_across(w, db, owner, rt, model, ws, listed, [prof_id], true)
-    None => select_profile_across_with_config(db, owner, cfg, home, now_ms, rt, model, ws, listed, [prof_id], true)
+    Some(w) => select_profile_across(w, db, owner, rt, model, ws, eff_listed, [prof_id], strict)
+    None => select_profile_across_with_config(db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict)
   }
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
@@ -546,8 +551,8 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   if all_tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return None }
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
-  let strict = if model != "" { any_profile_serves_model(w, owner.data, runtime, model) } else { true }
-  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, listed, all_tried, strict, now_ms) {
+  let (eff_listed, strict) = resolve_pool_scope(w, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data))
+  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms) {
     Ok(p) => p.id
     Err(_) => return None
   }
@@ -679,8 +684,9 @@ fn spend_profile_commit(
   }
   if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) { return (Exhausted, None) }
   let listed = parse_session_profiles(row)
+  let (eff_listed, strict) = resolve_pool_scope(w, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data))
   let from_label = profile_label_in_cfg(cfg, failed_profile)
-  match select_profile_at(w, db, owner, runtime, model, ws, listed, [failed_profile], true, now_ms) {
+  match select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms) {
     Ok(next) => {
       match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms) {
         Some((updated, afresh_note)) => {
