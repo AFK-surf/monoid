@@ -69,3 +69,37 @@ test "place: shadow and enforce decided over the stations, what the body says of
 test "place is a read a read-only member may post" {
   sched_must(reads_posted("/scheduling/place") && !reads_posted("/scheduling/place/"), "a read")
 }
+
+// The world a placement is decided over is pion/sched's projection of the stations as they say they are
+// (`sched_world_input`, as `sched_live_input` makes it, then `sched_projected` on the pool): each station's accounts
+// by the summary it says of them, this station's own in full.
+fn sched_place_live(kept : SchedPolicy, rows : Array[base_codec::Json], request : base_codec::Json) -> base_codec::Json {
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"office-codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}]}")
+  let input = sched_world_input(rows, cfg, "station-office", "w1", Some("w1"))
+  // (as the pool takes it: the input as text, projected for the request's runtime)
+  let carried = sched_j(base_codec::json_stringify(input))
+  sched_of(sched_place_answer(kept, sched_projected(carried, runtime=field(request, "runtime")), request, SCHED_PLACE_T_NOW))
+}
+
+test "place over the stations' real projection: each its own accounts, the main station until its accounts are full, then the standby" {
+  let kept = sched_kept(WIRE_MAIN_POLICY)
+  let main_says = "{\"labels\":{\"role\":\"main\"},\"egressGroup\":\"egress-east\"}"
+  let standby_says = "{\"labels\":{\"role\":\"standby\"},\"egressGroup\":\"egress-east\"}"
+  let standby = connect_row("station-standby", wire_described(standby_says, "normal", 0, summary=Some([wire_subscription("egress-east", 0)])), "station-office", 0)
+  let main_with = fn(active : Int, turns : Int) -> base_codec::Json { connect_row("station-main", wire_described(main_says, "normal", turns, summary=Some([wire_subscription("egress-east", active)])), "station-office", 0) }
+  // (the station asked: on neither pool, with an account of another runtime alone, never where a chat of Claude goes)
+  let office = connect_row("station-office", wire_described("{\"labels\":{\"role\":\"office\"}}", "normal", 0), "station-office", 0)
+  let member = viewer_of("w1", true, "member")
+  let request = match sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\",\"key\":\"new:k1\"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  let target = fn(out : base_codec::Json) -> String { field(prop(prop(out, "decision"), "selected"), "targetId") }
+  // 7 of 8 sessions of the main station's account taken: it keeps the chat, the busier though it is
+  let seven = sched_place_live(kept, [office, main_with(7, 7), standby], request)
+  sched_must(field(seven, "mode") == "enforce" && field(prop(seven, "decision"), "action") == "admit_now" && target(seven) == "station-main", "7 of 8: " + base_codec::json_stringify(prop(seven, "decision")))
+  // 8 of 8 (one turn of its own, the rest on the stations sharing the account): full, the standby
+  let eight = sched_place_live(kept, [office, main_with(8, 1), standby], request)
+  sched_must(target(eight) == "station-standby", "8 of 8: " + base_codec::json_stringify(prop(eight, "decision")))
+  // the standby's account full too: none to run it, refused, never the office for want of another
+  let full_standby = connect_row("station-standby", wire_described(standby_says, "normal", 0, summary=Some([wire_subscription("egress-east", 8)])), "station-office", 0)
+  let none = sched_place_live(kept, [office, main_with(8, 1), full_standby], request)
+  sched_must(field(prop(none, "decision"), "action") == "reject" && target(none) == "", "both full: refused: " + base_codec::json_stringify(prop(none, "decision")))
+}

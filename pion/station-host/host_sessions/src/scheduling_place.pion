@@ -79,19 +79,20 @@ fn sched_place_answer(kept : SchedPolicy, world : base_codec::Json, request : ba
   sched_place_kept(kept,field(policy,"mode"),[("decision",prop(out,"decision"))])
 }
 
-fn Remoting::sched_place(self : Remoting, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk) -> SettingsRouted {
+fn Remoting::sched_place(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk) -> SettingsRouted {
   let (kept,request) = match sched_place_asked(self.db,ask.viewer,ask.body) {
     PlaceNow(r) => return SettingsAnswered(r)
     PlaceDecide(p,r) => (p,r)
   }
-  let data = owner.data
   let ws = ask.viewer.workspace
   self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
     match rows {
       Err(e) => { let r = sched_reply(503,[("ok",base_codec::json_bool(false)),("error",base_codec::json_str("the workspace's stations could not be listed: " + e))]); ask.answer(r.status,"application/json",r.body) }
       Ok(rs) => {
-        // (the rows as text: nothing of the actor's crosses to the pool, which makes the world of them and config.json)
-        let job = SchedPlaceJob::{ask:ask,kept:kept,data:data,ws:ws,rows:base_codec::json_stringify(base_codec::json_arr(rs)),request:base_codec::json_stringify(request),now_ms:host_shim::wall_ms()}
+        // (what the world is projected of, as /scheduling/explain's: the stations' rows and this station's accounts with
+        // their sessions now, read on the actor that keeps them; projected and decided on the pool, as text)
+        let input = sched_live_input(w,self.db,owner,ws,rs)
+        let job = SchedPlaceJob::{ask:ask,kept:kept,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:host_shim::wall_ms()}
         if !pool.submit(SchedPlace(job)) { ask.answer(503,"application/json",said(503,"the station is busy; try again shortly").body) }
       }
     }
@@ -100,20 +101,18 @@ fn Remoting::sched_place(self : Remoting, owner : TurnOwner, pool : WaitPool, as
 }
 
 // A placement on the wait pool, everything it needs as text (nothing of the actor's crosses to its thread): the world
-// made there, of the stations' rows and config.json, never on the actor.
+// projected there (`sched_projected`, pion/sched's `project_world_json`) and decided over.
 struct SchedPlaceJob {
   ask : host_mesh::MemberAsk
   kept : SchedPolicy
-  data : String
-  ws : String
-  rows : String
+  input : String
   request : String
   now_ms : Int64
 }
 
-fn SchedPlaceJob::run(self : SchedPlaceJob, w : World) -> Unit {
+fn SchedPlaceJob::run(self : SchedPlaceJob) -> Unit {
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
-  let world = sched_world(w,self.data,self.ws,values(j(self.rows)))
-  let r = sched_place_answer(self.kept,world,j(self.request),self.now_ms)
+  let request = j(self.request)
+  let r = sched_place_answer(self.kept,sched_projected(j(self.input),runtime=field(request,"runtime")),request,self.now_ms)
   self.ask.answer(r.status,"application/json",r.body)
 }
