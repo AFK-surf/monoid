@@ -89,7 +89,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
       let last = pc.last
       let row = message_row_frame_node(v, key, side, top, fn(r) {
         r.box(fn(col) {
-          sf::style_node(col, fn() { msg_main }, loc="src/sfpages/message_agent_node.mbt:90:11-90:49@stillfail")
+          sf::style_node(col, fn() { msg_main }, loc="src/sfpages/message_agent_node.pion@stillfail")
           // (pointed at as its first slice is, the first's ⋯ shown while the pointer is on any of them (the list's
           // View::list_item_pointed); a right click on it offers what one on the first does)
           match share {
@@ -103,17 +103,17 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
           }
           col.box(fn(p) {
             picked_of_by(p, key)
-            sf::style_node(p, fn() { agent_prose_piece }, loc="src/sfpages/message_agent_node.mbt:104:13-104:58@stillfail")
+            sf::style_node(p, fn() { agent_prose_piece }, loc="src/sfpages/message_agent_node.pion@stillfail")
             // (a slice of a message coming out of its agent's picture: its words revealed as the first's, on the same
             // clock and across all its slices as one (View::list_item_span), not there whole while the first's come)
             let reveal = collections::opt_map(out_of, fn(o) { agent_out_reveal(o, signals::untracked(m)) })
             agent_prose_node(p, src, here, m, found=found, found_at=found_at, lit=lit, code=code, screens=screens.unwrap_or(agent_screens(src, here, m)), shown?=shown, reveal=reveal, piece=Some(pc), piece_by=piece_by, across_of=across_of, tracks_of=tracks_of, files_too=last, share=share)
-          }, loc="src/sfpages/message_agent_node.mbt:102:11-109:13@stillfail")
+          }, loc="src/sfpages/message_agent_node.pion@stillfail")
           |> ignore
           if last {
             agent_asks_node(col, src, here, m, core, sought=ask_sought)
           }
-        }, loc="src/sfpages/message_agent_node.mbt:89:9-114:11@stillfail")
+        }, loc="src/sfpages/message_agent_node.pion@stillfail")
         |> ignore
       })
       return row
@@ -189,13 +189,13 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
         if words {
           // (its words and its files one piece, none apart, as the old list holds them to be picked: pickable's
           // pick_fill; a letter's, drawn by the old view alone, has them 4 apart)
-          sf::style_node(p, fn() { agent_prose_piece }, loc="src/sfpages/message_agent_node.mbt:207:13-207:58@stillfail")
+          sf::style_node(p, fn() { agent_prose_piece }, loc="src/sfpages/message_agent_node.pion@stillfail")
           let piece = signals::untracked(piece_now)
           agent_prose_node(p, src, here, m, found=found, found_at=found_at, lit=lit, code=code, screens=screens.unwrap_or(agent_screens(src, here, m)), shown?=shown, reveal=reveal, piece=piece, piece_by=piece_by, across_of=across_of, tracks_of=tracks_of, files_too=collections::opt_map_or(piece, true, fn(pc) { pc.last }), share=share)
         } else {
           message_card_node(p, here, core, m)
         }
-      }, loc="src/sfpages/message_agent_node.mbt:187:9-213:11@stillfail")
+      }, loc="src/sfpages/message_agent_node.pion@stillfail")
       // (what it asks under it: its last piece's; of one arrived live, while it is that)
       if live_said {
         agent_asks_node(b, src, here, m, core, sought=ask_sought, only_while=last_now)
@@ -234,14 +234,14 @@ fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere,
       d.show(has_ask, at_once=true, fn(ad) {
         ad.sought(fn() { if sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
         message_decision_node(ad, src, here, m, core=core)
-      }, loc="src/sfpages/message_agent_node.mbt:259:9-262:11@stillfail")
+      }, loc="src/sfpages/message_agent_node.pion@stillfail")
       agent_proposal_node(d, src, here, m)
     } else {
       // (the bell gone to it: it, whole, what the go-to brings before the eyes (View::sought), not the post's top)
       d.sought(fn() { if sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
       message_decision_node(d, src, here, m, core=core)
     }
-  }, loc="src/sfpages/message_agent_node.mbt:252:3-270:4@stillfail")
+  }, loc="src/sfpages/message_agent_node.pion@stillfail")
 }
 
 ///|
@@ -322,7 +322,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     // Spit), then each thing in it at its turn down what shows, all its slices read as one: the paint's, nothing of its
     // words made again for it (View::spatial_reveal))
     match reveal {
-      Some((at, salt)) => w.spatial_reveal(.Is(at), salt=.Is(salt), span=fn() { w.list_item_span() }, loc="src/sfpages/message_agent_node.mbt:358:27-358:100@stillfail") |> ignore
+      Some((at, salt)) => w.spatial_reveal(.Is(at), salt=.Is(salt), span=fn() { w.list_item_span() }, loc="src/sfpages/message_agent_node.pion@stillfail") |> ignore
       Option::None => ()
     }
     sf::markdown_node(w, fn() { m().text }, tree=fn() { m().md }, size=fn() { if in_poke { sf::theme().t.meta } else { body_size } }, one_line=preview, ink=fn() { if preview { sf::theme().p.muted } else { sf::theme().p.text } }, typography=fn() {
@@ -374,7 +374,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         })
         Option::None => Option::None
       }
-    }, code=code, screens?=screens, piece=piece, piece_by?=piece_by, across_of=across_of, tracks_of=tracks_of, loc="src/sfpages/message_agent_node.mbt:361:5-443:6@stillfail")
+    }, code=code, screens?=screens, piece=piece, piece_by?=piece_by, across_of=across_of, tracks_of=tracks_of, loc="src/sfpages/message_agent_node.pion@stillfail")
     |> ignore
     // (prefix-preserving in-place edits by the core, each extending the text it had answered: where they come out
     // another height (a line more), that height makes its way, the list's (in a page's list its set-out, those over it
@@ -389,10 +389,10 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       let (was_ts, was) = prev_text.v
       prev_text.v = now
       if ts == was_ts && utf16::len(text) > utf16::len(was) && text.starts_with(was) {
-        w.resizes(loc="src/sfpages/message_agent_node.mbt:458:9-458:20@stillfail") |> ignore
+        w.resizes(loc="src/sfpages/message_agent_node.pion@stillfail") |> ignore
       }
     }, at_start=false)
-  }, loc="src/sfpages/message_agent_node.mbt:353:3-461:5@stillfail")
+  }, loc="src/sfpages/message_agent_node.pion@stillfail")
   // (the rest of its files under its words: under its last piece's, where it is in pieces)
   if files_too {
     message_files_node(v, src, here.tips, place, rest, fn() { false }, by, at, over=fn() { if m().text != "" { files_under_words } else { 0.0 } })
@@ -519,7 +519,7 @@ fn agent_out_steps(plan : AgentOutPlan) -> AgentOut {
   // det-ok(motion-length): emit.mbt's Spit, its head sliding out of its picture as its words begin
   // (an answer following its agent's own last one, no line to fold first: out once the list's flip has given it its room)
   let delay = if !plan.folds && plan.float_ms > 0.0 { sf::dmax(plan.float_ms, 300.0) } else { plan.float_ms }
-  head_out.go(1.0, motion::tween(sfbase::emit_head_ms, ease=.Linear, delay=delay), at=plan.float_at, loc="src/sfpages/message_agent_node.mbt:598:3-598:95@stillfail")
+  head_out.go(1.0, motion::tween(sfbase::emit_head_ms, ease=.Linear, delay=delay), at=plan.float_at, loc="src/sfpages/message_agent_node.pion@stillfail")
   AgentOut::{
     avatar: fn(av) {
       plan.av.v = Some(av)
@@ -527,7 +527,7 @@ fn agent_out_steps(plan : AgentOutPlan) -> AgentOut {
       // picture at work to come out of, there at once)
       // (from within the list to within it: drawn among its rows, under its foot and what flies from that foot)
       if plan.has_face {
-        av.flies_in(after(sf::dmax(plan.float_at - av.cause_at(), 0.0), plan.float_ms), fn(_) { Some(collections::opt_unwrap_or_else(plan.face_at.v, plan.from)) }, in_list=true, bare_from=plan.folds, loc="src/sfpages/message_agent_node.mbt:606:9-611:10@stillfail")
+        av.flies_in(after(sf::dmax(plan.float_at - av.cause_at(), 0.0), plan.float_ms), fn(_) { Some(collections::opt_unwrap_or_else(plan.face_at.v, plan.from)) }, in_list=true, bare_from=plan.folds, loc="src/sfpages/message_agent_node.pion@stillfail")
         |> ignore
       }
     },
@@ -535,7 +535,7 @@ fn agent_out_steps(plan : AgentOutPlan) -> AgentOut {
       // (fading in as it slides out from emit_out_slide in under its picture (emit_out's): drawn off, not its offset,
       // which carries it across as the page goes to another width (message_inline_way))
       let k = fn() { ui::Ease::Out.at(head_out.shown_on(h)) }
-      h.alpha(.By(k), loc="src/sfpages/message_agent_node.mbt:619:7-619:21@stillfail").drawn_off(.By(fn() { (-sfbase::emit_out_slide * (1.0 - k()), 0.0) }), loc="src/sfpages/message_agent_node.mbt:619:7-619:90@stillfail") |> ignore
+      h.alpha(.By(k), loc="src/sfpages/message_agent_node.pion@stillfail").drawn_off(.By(fn() { (-sfbase::emit_out_slide * (1.0 - k()), 0.0) }), loc="src/sfpages/message_agent_node.pion@stillfail") |> ignore
     },
   }
 }
@@ -564,7 +564,7 @@ fn agent_out_return(face : AgentFace, plan : AgentOutPlan, ending : Bool) -> Uni
       let home = agent_face_at(face)
       // (its own picture home from where the message's is now, in this change: View::flies_in)
       match face.pic.v {
-        Some(own) if own.alive() => own.flies_in(agent_home_flight, fn(_) { Some(from) }, in_list=true, loc="src/sfpages/message_agent_node.mbt:648:37-648:104@stillfail") |> ignore
+        Some(own) if own.alive() => own.flies_in(agent_home_flight, fn(_) { Some(from) }, in_list=true, loc="src/sfpages/message_agent_node.pion@stillfail") |> ignore
         _ => ()
       }
       agent_home_ms(from, home)
@@ -572,11 +572,11 @@ fn agent_out_return(face : AgentFace, plan : AgentOutPlan, ending : Bool) -> Uni
     _ => 0.0
   }
   face.away.set(false)
-  face.ring_alpha.put(0.0, loc="src/sfpages/message_agent_node.mbt:656:3-656:27@stillfail")
+  face.ring_alpha.put(0.0, loc="src/sfpages/message_agent_node.pion@stillfail")
   // det-ok(motion-length): emit.mbt's Return, the ring returning as its picture lands home
-  face.ring_alpha.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out, delay=back_ms), at=plan.spit_end, loc="src/sfpages/message_agent_node.mbt:658:3-658:111@stillfail")
+  face.ring_alpha.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out, delay=back_ms), at=plan.spit_end, loc="src/sfpages/message_agent_node.pion@stillfail")
   // det-ok(motion-length): emit.mbt's Return, the line unfolding once its picture is home
-  face.fold.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out, delay=back_ms), at=plan.spit_end, loc="src/sfpages/message_agent_node.mbt:660:3-660:105@stillfail")
+  face.fold.go(1.0, motion::tween(sfbase::Pose::Return.ms(), ease=.Out, delay=back_ms), at=plan.spit_end, loc="src/sfpages/message_agent_node.pion@stillfail")
 }
 
 ///|

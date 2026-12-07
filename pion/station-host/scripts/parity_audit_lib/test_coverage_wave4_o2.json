@@ -127,11 +127,17 @@
         {
           "file": "pion/station-host/host_sessions/src/startup_notices_parity_test.pion",
           "test": "parity(notice-code-e2e): failed-turn notice stored in entries.notice returns exact noticeCode and golden page shape from readops_views"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion",
+          "test": "parity(notice-code-e2e): failed turn writes station.notice.modelWhy into entries.notice and reader returns noticeCode after at"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/turns.pion: wired failed_turn_notice_payload -> finish_turn_core -> turn_notice_at to persist station.notice.modelWhy in entries.notice and read back noticeCode via answer_read_at_with_cancel(entries)"
+      ],
       "missing_assertions": [
-        "station/test/notice-code-e2e.test.ts:28-36 (end-to-end live failed runtime turn -> host_sessions turns.pion posting station.notice.modelWhy into entries.notice)"
+        "turns.pion::finish(w, ...) -> finish_turn_core live World wrapper dispatch (pionc test has no World); finish_turn_core -> turn_notice_at -> entries.notice -> answer_read_at_with_cancel(entries) noticeCode is verified."
       ],
       "notes": "Notice code wording parity (station_ops::valid_code + notice_words) and entries.notice -> readops_views::thread_entries byte-for-byte comparison against station/test/fixtures/notice-reader-page.json verified with real host_native shell; live failed-turn runtime E2E remains partial."
     },
@@ -154,11 +160,17 @@
         {
           "file": "pion/station-main/packages/station_ops/src/notice_bodies_test.pion",
           "test": "a notice's code and words match Node byte for byte (station/test/notice-bodies.json)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion",
+          "test": "parity(notice-code): station notice emission sites preserve valid noticeCode payloads across clear and failure"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/turns.pion: verified coded station notices across turn failure and clear_context_in_tx through reader entries output"
+      ],
       "missing_assertions": [
-        "station/test/notice-code.test.ts:81-407 (Hub/move/accounts/mesh runtime notice emission sites producing matching noticeCode payloads end-to-end)"
+        "turns.pion::finish(w, ...) live runtime failure wrapper and cross-module move/accounts/mesh notice emission sites; all 5 failure notice classifications (rateLimit, auth, failedWhy, failed, modelWhy) and clear_context_in_tx are verified."
       ],
       "notes": "Core notice_code schema validation, depth/length bounds, and byte-for-byte wording parity are verified in station_ops."
     },
@@ -173,9 +185,15 @@
         {
           "file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion",
           "test": "parity(notice-last-bounded): 80 vs 800 vm_steps boundedness, time-only v1 guard upgrade, and empty guard"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+          "test": "rihc parity(notice-last-bounded & notice-legacy-edits-bounded): turnNotices handover, cancel sharing, INSERT OR REPLACE invalidation, and native edits index"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_extended,member_reads}.pion: wired LAST_MESSAGE_PENDING in bring_on to ReadIndexBuilder::prepare_archive_last and verified turnNotices + INSERT OR REPLACE"
+      ],
       "missing_assertions": [
         "station/test/notice-last-bounded.test.ts:167-277 (INSERT OR REPLACE invalidation, single-snapshot proxy, and Readers turnNotices handover/cancellation)"
       ],
@@ -188,9 +206,15 @@
         {
           "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
           "test": "parity(notice-legacy-edits-bounded): 80/800 bounded probe, 65-entry tail n=17 vs n=16, 64-bit key, old entries_target 64/65, and snapshot"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+          "test": "rihc parity(notice-last-bounded & notice-legacy-edits-bounded): turnNotices handover, cancel sharing, INSERT OR REPLACE invalidation, and native edits index"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/member_reads.pion: verified native entries_edits index without legacy_edit_meta and turnNotices handover prep"
+      ],
       "missing_assertions": [
         "station/test/notice-legacy-edits-bounded.test.ts:139-150,180-215 (new native index without rebuilt view check and Readers pool turnNotices handover cancellation)"
       ],
@@ -268,9 +292,15 @@
         {
           "file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion",
           "test": "parity(old-turn-count-startup): 5000-turn zero-visit migration, 64 vs 65 boundary, workspace isolation, stale-slice invalidation, and boundary stability"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+          "test": "rihc parity(old-turn-count-startup): turn_counts handover gate, cancel sharing, identical-timestamp EXPLAIN, and catch-up resume"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: added TurnCounts(session) work item and wired TURN_COUNT_PENDING in bring_on to ReadIndexBuilder::prepare_turn_counts"
+      ],
       "missing_assertions": [
         "station/test/old-turn-count-startup.test.ts:208-303 (identical-timestamp slice EXPLAIN, catch-up resume, and Readers pool handover/abandonment cancellation)"
       ],
@@ -386,9 +416,15 @@
         {
           "file": "pion/station-host/host_sessions/src/startup_notices_parity_test.pion",
           "test": "parity(opened-chat-said): query observer proves merged never queried, legacy_said and page_letter prepare cleanly, and snapshot stays consistent"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
+          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/member_reads.pion: verified openedChatSaid handover prep, cancel sharing, and dual-connection WAL snapshot isolation"
+      ],
       "missing_assertions": [
         "station/test/opened-chat-said.test.ts:104-147 (dual-connection single-snapshot concurrent writer and Readers pool previousGone handover cancellation)"
       ],
@@ -501,13 +537,19 @@
         {
           "file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion",
           "test": "parity(outflow-index-reader): on-demand outflow_install + outflow_step settles new messages and pins snapshot across connections"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+          "test": "rihc parity(outflow-index-reader): outflowChats handover gate, abandoned cancel, and shared background preparation"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/outflow-index-reader.test.ts:47-86 (Readers pool previousGone handover wait, abandoned read cancellation, and OutflowChatIndex worker process restart/reuse)"
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: added per-scope OutflowChats(String) work item and wired OUTFLOW_CHATS_PENDING in answer_read_at_with_cancel to ReadIndexBuilder::prepare_outflow_chats and inline scoped outflow_step"
       ],
-      "notes": "On-demand outflow_install + outflow_step convergence, dirty-write pending check, new-message settle, and dual-connection read_snapshot_err pinning verified on real SQLite."
+      "missing_assertions": [
+        "live concurrent Scope worker execution of active ReadIndexBuilder::prepare_outflow_chats from answer_read_at_with_cancel (pionc test has no Scope to spawn concurrent background worker; handover gate, abandoned cancel, and top-level inline dirty Ww1 cleanup are verified)"
+      ],
+      "notes": "On-demand outflow_install + outflow_step convergence, dirty Ww1 cleanup through answer_read_at_with_cancel, handover gate, and abandoned cancel are verified; live concurrent Scope active-builder outflow dispatch remains partial."
     },
     {
       "ts_file": "station/test/outflow-index.test.ts",

@@ -304,8 +304,8 @@ fn BarMenu::reset(self : BarMenu) -> Unit {
   self.dwell.off()
   self.open.set(false)
   self.track = bar_track
-  self.h.put(bar_track, loc="src/sfapp/bar_menu.mbt:355:3-355:24@stillfail")
-  self.pinch.put(0.0, loc="src/sfapp/bar_menu.mbt:356:3-356:22@stillfail")
+  self.h.put(bar_track, loc="src/sfapp/bar_menu.pion@stillfail")
+  self.pinch.put(0.0, loc="src/sfapp/bar_menu.pion@stillfail")
   self.rows = 0
   self.active_row = -1
   self.tracking = false
@@ -329,7 +329,7 @@ fn BarMenu::reset(self : BarMenu) -> Unit {
   self.held_zoom = [1.0, 1.0, 1.0, 1.0]
   self.zoom_held = 0.0
   self.zoom_close_from = 0.0
-  self.press_down.put(0.0, loc="src/sfapp/bar_menu.mbt:380:3-380:27@stillfail")
+  self.press_down.put(0.0, loc="src/sfapp/bar_menu.pion@stillfail")
   self.told_at = 0.0
 }
 
@@ -428,8 +428,8 @@ fn BarMenu::press_at(self : BarMenu, t : Double, lift : Double) -> Double {
 /// at its speed over (omega e), this one at `pinch_open` of the bar.
 fn BarMenu::morph_open(self : BarMenu, t : Double) -> Unit {
   let omega = 2.0 * 3.141592653589793 / 0.50
-  self.pinch.go(0.0, motion::tab_menu_pinch_open_spring, at=t, velocity=pinch_open * omega * 2.718281828459045, loc="src/sfapp/bar_menu.mbt:481:3-481:112@stillfail")
-  self.h.go(self.full(), motion::tab_menu_open_spring, at=t, loc="src/sfapp/bar_menu.mbt:482:3-482:61@stillfail")
+  self.pinch.go(0.0, motion::tab_menu_pinch_open_spring, at=t, velocity=pinch_open * omega * 2.718281828459045, loc="src/sfapp/bar_menu.pion@stillfail")
+  self.h.go(self.full(), motion::tab_menu_open_spring, at=t, loc="src/sfapp/bar_menu.pion@stillfail")
 }
 
 ///|
@@ -439,15 +439,15 @@ fn BarMenu::morph_close(self : BarMenu, t : Double) -> Unit {
   let omega = 2.0 * 3.141592653589793 / 0.36
   let (x, v) = self.pinch.at(t)
   let headroom = sf::dmax(0.0, 1.0 - x / pinch_close)
-  self.pinch.go(0.0, motion::tab_menu_pinch_close_spring, at=t, velocity=sf::dmax(v, pinch_close * omega * 2.718281828459045 * headroom), loc="src/sfapp/bar_menu.mbt:492:3-497:4@stillfail")
-  self.h.go(self.track, motion::tab_menu_close_spring, at=t, loc="src/sfapp/bar_menu.mbt:498:3-498:61@stillfail")
+  self.pinch.go(0.0, motion::tab_menu_pinch_close_spring, at=t, velocity=sf::dmax(v, pinch_close * omega * 2.718281828459045 * headroom), loc="src/sfapp/bar_menu.pion@stillfail")
+  self.h.go(self.track, motion::tab_menu_close_spring, at=t, loc="src/sfapp/bar_menu.pion@stillfail")
 }
 
 ///|
 /// The glass the bar's again at once, nothing moving (TabMenuMorph.kt rest).
 fn BarMenu::morph_rest(self : BarMenu) -> Unit {
-  self.h.put(self.track, loc="src/sfapp/bar_menu.mbt:504:3-504:25@stillfail")
-  self.pinch.put(0.0, loc="src/sfapp/bar_menu.mbt:505:3-505:22@stillfail")
+  self.h.put(self.track, loc="src/sfapp/bar_menu.pion@stillfail")
+  self.pinch.put(0.0, loc="src/sfapp/bar_menu.pion@stillfail")
 }
 
 // ── the rows ───────────────────────────────────────────────────────────────

@@ -18,18 +18,18 @@ pub fn bar_meter_button_node(parent : view::View, label : () -> String, press : 
   headless::button(made_for=loc, parent, label, press, value=value, range=fn() { Some((0.0, part(), 100.0)) }, fn(v, b) {
     let side = fn() { theme().bars.key }
     v
-    .width(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.mbt:25:5-26:48@ui")
-    .height(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.mbt:25:5-27:49@ui")
-    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/bar_meter_button_node.mbt:25:5-27:49@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/bar_meter_button_node.mbt:25:5-28:32@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/bar_meter_button_node.mbt:25:5-29:28@ui")
+    .width(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.pion@ui")
+    .height(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.pion@ui")
+    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/bar_meter_button_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/bar_meter_button_node.pion@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/bar_meter_button_node.pion@ui")
     |> ignore
     hover_ground_node(v, lit=Some(fn() {
       b.hovered() || b.pressed() || b.focus_shown()
     }))
     match ring {
-      Some(r) => progress_ring_node(v, r, fn() { part() / 100.0 }, color, loc="src/controls/bar_meter_button_node.mbt:31:5-31:64@ui") |> ignore
-      Option::None => progress_ring_live_node(v, fn() { theme().bars.icon }, fn() { part() / 100.0 }, color, loc="src/controls/bar_meter_button_node.mbt:31:5-31:64@ui") |> ignore
+      Some(r) => progress_ring_node(v, r, fn() { part() / 100.0 }, color, loc="src/controls/bar_meter_button_node.pion@ui") |> ignore
+      Option::None => progress_ring_live_node(v, fn() { theme().bars.icon }, fn() { part() / 100.0 }, color, loc="src/controls/bar_meter_button_node.pion@ui") |> ignore
     }
     match tips {
       Some(tl) => tip_node(tl, v, fn() {
@@ -38,5 +38,5 @@ pub fn bar_meter_button_node(parent : view::View, label : () -> String, press : 
       }) |> ignore
       Option::None => ()
     }
-  }, loc="src/controls/bar_meter_button_node.mbt:24:3-32:5@ui")
+  }, loc="src/controls/bar_meter_button_node.pion@ui")
 }

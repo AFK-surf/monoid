@@ -83,13 +83,13 @@ fn share_looks_pick_node(v : view::View, src : sfbase::Source, w : sfbase::Works
     }
   }
   v.box(fn(all) {
-    sf::style_node(all, fn() { groups_and_looks }, loc="src/sfpages/share_looks.mbt:117:5-117:51@stillfail")
-    sf::share_tabs_node(all, fn() { sf::t("web-main.stations.shareLook") }, share_groups, fn(group) { sf::t("web-main.stations.shareGroup." + group) }, shown, fn(g) { share_group_shown.set(g) }, loc="src/sfpages/share_looks.mbt:118:5-125:6@stillfail")
+    sf::style_node(all, fn() { groups_and_looks }, loc="src/sfpages/share_looks.pion@stillfail")
+    sf::share_tabs_node(all, fn() { sf::t("web-main.stations.shareLook") }, share_groups, fn(group) { sf::t("web-main.stations.shareGroup." + group) }, shown, fn(g) { share_group_shown.set(g) }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
     // (as wide as the picture is laid out: more looks than that has the room for scrolled in it, not the stage made as
     // wide as all of them; no bar under it (one strip): the stage as tall as with four)
-    all.pick(at_once=true, shown, fn(strip, group) { share_looks_strip(strip, src, w, group) }, loc="src/sfpages/share_looks.mbt:129:5-129:96@stillfail")
-  }, loc="src/sfpages/share_looks.mbt:116:3-130:5@stillfail")
+    all.pick(at_once=true, shown, fn(strip, group) { share_looks_strip(strip, src, w, group) }, loc="src/sfpages/share_looks.pion@stillfail")
+  }, loc="src/sfpages/share_looks.pion@stillfail")
   |> ignore
 }
 
@@ -103,15 +103,15 @@ fn share_looks_strip(v : view::View, src : sfbase::Source, w : sfbase::Workspace
   senren_asked(src, collections::arr_map(collections::arr_filter(looks, fn(l) { l.art != "" }), fn(l) { look_tile_file(l) }))
   let s = view::Scroll::across()
   v.box(fn(room) {
-    room.width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.mbt:144:5-144:43@stillfail").max_width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.mbt:144:5-144:81@stillfail") |> ignore
+    room.width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.pion@stillfail").max_width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
     room.scrolls(s, slop=ui::touch_slop(), fn(row) {
-      sf::style_node(row, fn() { looks_row }, loc="src/sfpages/share_looks.mbt:146:7-146:46@stillfail")
+      sf::style_node(row, fn() { looks_row }, loc="src/sfpages/share_looks.pion@stillfail")
       for look in looks {
         share_look_item(row, src, w, look)
       }
     })
     |> ignore
-  }, loc="src/sfpages/share_looks.mbt:143:3-152:5@stillfail")
+  }, loc="src/sfpages/share_looks.pion@stillfail")
   |> ignore
   // (the chosen one in view: as far along as it is, less what the strip shows past it)
   let now = share_look(src).key
@@ -139,18 +139,18 @@ fn share_look_item(v : view::View, src : sfbase::Source, w : sfbase::Workspace, 
       (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("shareLook", codec::Json::String(look.key))])), sfbase::answer_unread)
     }
   }, fn(item) {
-    sf::style_node(item, fn() { looks_item }, loc="src/sfpages/share_looks.mbt:180:5-180:46@stillfail")
+    sf::style_node(item, fn() { looks_item }, loc="src/sfpages/share_looks.pion@stillfail")
     item.box(fn(ring) {
-      sf::style_node(ring, fn() { if on() { looks_ring_on } else { looks_ring } }, loc="src/sfpages/share_looks.mbt:182:7-182:83@stillfail")
+      sf::style_node(ring, fn() { if on() { looks_ring_on } else { looks_ring } }, loc="src/sfpages/share_looks.pion@stillfail")
       look_tile_node(ring, src, look, w)
-    }, loc="src/sfpages/share_looks.mbt:181:5-184:7@stillfail")
+    }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
     item.box(fn(n) {
       let st = fn() { if on() || item.pointed() || item.focus_shown() { looks_name_on } else { looks_name } }
-      n.words(.By(name), loc="src/sfpages/share_looks.mbt:188:7-188:24@stillfail").words_look(.By(fn() { ui::style_words(st()) }), loc="src/sfpages/share_looks.mbt:188:7-188:71@stillfail").ink(.By(fn() { ui::style_ink(st()) }), loc="src/sfpages/share_looks.mbt:188:7-188:109@stillfail") |> ignore
-    }, loc="src/sfpages/share_looks.mbt:186:5-189:7@stillfail")
+      n.words(.By(name), loc="src/sfpages/share_looks.pion@stillfail").words_look(.By(fn() { ui::style_words(st()) }), loc="src/sfpages/share_looks.pion@stillfail").ink(.By(fn() { ui::style_ink(st()) }), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
+    }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/share_looks.mbt:175:3-191:5@stillfail")
+  }, loc="src/sfpages/share_looks.pion@stillfail")
   |> ignore
 }
 
@@ -164,13 +164,13 @@ fn share_look_item(v : view::View, src : sfbase::Source, w : sfbase::Workspace, 
 fn look_tile_node(v : view::View, src : sfbase::Source, look : ShareLook, w : sfbase::Workspace) -> Unit {
   let k = sf::share_look_tile_w / sf::share_w_most
   v.box(fn(tile) {
-    sf::style_node(tile, fn() { sf::share_look_tile }, loc="src/sfpages/share_looks.mbt:205:5-205:55@stillfail")
-    tile.hides(.Is(true), loc="src/sfpages/share_looks.mbt:206:5-206:25@stillfail") |> ignore
+    sf::style_node(tile, fn() { sf::share_look_tile }, loc="src/sfpages/share_looks.pion@stillfail")
+    tile.hides(.Is(true), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
     tile.box(fn(whole) {
       whole
-      .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/share_looks.mbt:208:7-209:64@stillfail")
-      .width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.mbt:208:7-210:41@stillfail")
-      .scale(.Is(k), about=.At(0.0, 0.0), loc="src/sfpages/share_looks.mbt:208:7-211:40@stillfail")
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/share_looks.pion@stillfail")
+      .width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.pion@stillfail")
+      .scale(.Is(k), about=.At(0.0, 0.0), loc="src/sfpages/share_looks.pion@stillfail")
       |> ignore
       if look.art != "" {
         senren_tile(Pen::of(whole), look.art) |> ignore
@@ -179,7 +179,7 @@ fn look_tile_node(v : view::View, src : sfbase::Source, look : ShareLook, w : sf
         let said = signals::untracked(share_fleet(src, w))
         (look.draw)(Pen::of(whole), fn() { said }, true) |> ignore
       }
-    }, loc="src/sfpages/share_looks.mbt:207:5-220:7@stillfail")
+    }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
     let needs = if look.art != "" { [look_tile_file(look)] } else { [] }
     let coming = fn() {
@@ -191,12 +191,12 @@ fn look_tile_node(v : view::View, src : sfbase::Source, look : ShareLook, w : sf
     // (seen only while they come: made once, how far they are and whether it shows its look alone, so what comes of each
     // file lays out nothing; whole once they are here, turning no more)
     tile.box(fn(wait) {
-      wait.over(.Is(true), loc="src/sfpages/share_looks.mbt:232:7-232:26@stillfail").alpha(.By(fn() { if coming() is Some(_) { 1.0 } else { 0.0 } }), loc="src/sfpages/share_looks.mbt:232:7-232:90@stillfail") |> ignore
-      sf::style_node(wait, fn() { tile_waiting }, loc="src/sfpages/share_looks.mbt:233:7-233:50@stillfail")
-      sf::progress_spinner_node(wait, fn() { coming().unwrap_or(Some(1.0)) }, size=sf::theme().round.glyph, loc="src/sfpages/share_looks.mbt:234:7-234:108@stillfail") |> ignore
-    }, loc="src/sfpages/share_looks.mbt:231:5-235:7@stillfail")
+      wait.over(.Is(true), loc="src/sfpages/share_looks.pion@stillfail").alpha(.By(fn() { if coming() is Some(_) { 1.0 } else { 0.0 } }), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
+      sf::style_node(wait, fn() { tile_waiting }, loc="src/sfpages/share_looks.pion@stillfail")
+      sf::progress_spinner_node(wait, fn() { coming().unwrap_or(Some(1.0)) }, size=sf::theme().round.glyph, loc="src/sfpages/share_looks.pion@stillfail") |> ignore
+    }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/share_looks.mbt:204:3-237:5@stillfail")
+  }, loc="src/sfpages/share_looks.pion@stillfail")
   |> ignore
 }
 
@@ -538,7 +538,7 @@ fn terminal_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen
     |> ignore
     prompt(c, sf::product() + " fetch")
     c.box(style=term_who, fn(c) {
-      sf::drawable_node(c.v, "stillfail_mark_dark", term_mark, loc="src/sfpages/share_looks.mbt:585:7-585:63@stillfail") |> ignore
+      sf::drawable_node(c.v, "stillfail_mark_dark", term_mark, loc="src/sfpages/share_looks.pion@stillfail") |> ignore
       c.box(style=term_who_words, fn(c) {
         c.rich([text::span("agents", mono=true, color=sf::share_orange), text::span("@", mono=true), text::span(sf::product(), mono=true, color=sf::share_orange)], style=term_line_bold)
         |> ignore

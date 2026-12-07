@@ -57,15 +57,15 @@ fn rove_ink(c : Int64, seen : Double) -> Int64 {
 pub fn roving_hover_node(rove : RovingHover, item : view::View, lit : () -> Bool, color : () -> Int64, radius : view::Live[Double], finger : () -> Bool, loc~ : String = "") -> view::View {
   // (how much of it is seen, 0 to 1; put out at once as another takes it over)
   let seen = motion::Way::new(0.0)
-  let part = rove.hands.part(fn(at) { seen.value_at(at) }, gave=fn() { seen.put(0.0, loc="src/controls/roving_hover_node.mbt:63:72-63:85@ui") })
+  let part = rove.hands.part(fn(at) { seen.value_at(at) }, gave=fn() { seen.put(0.0, loc="src/controls/roving_hover_node.pion@ui") })
   let cover = item.box(made_for=loc, fn(c) {
     c
-    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/roving_hover_node.mbt:65:5-66:72@ui")
-    .radius(radius, loc="src/controls/roving_hover_node.mbt:65:5-67:20@ui")
-    .ground(.By(fn() { rove_ink(color(), seen.shown_on(c)) }), loc="src/controls/roving_hover_node.mbt:65:5-68:62@ui")
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/roving_hover_node.pion@ui")
+    .radius(radius, loc="src/controls/roving_hover_node.pion@ui")
+    .ground(.By(fn() { rove_ink(color(), seen.shown_on(c)) }), loc="src/controls/roving_hover_node.pion@ui")
     |> ignore
     part.draws(c)
-  }, loc="src/controls/roving_hover_node.mbt:64:15-71:5@ui")
+  }, loc="src/controls/roving_hover_node.pion@ui")
   // (lit by a finger's press: put out at once as it goes)
   let by_finger = signals::ref_new(false)
   item.reacts(lit, fn(on) {
@@ -75,7 +75,7 @@ pub fn roving_hover_node(rove : RovingHover, item : view::View, lit : () -> Bool
         // (a finger's: there at once, from nowhere)
         by_finger.v = true
         part.came(at, motion::snappy_damped, takes=false) |> ignore
-        seen.put(1.0, loc="src/controls/roving_hover_node.mbt:81:9-81:22@ui")
+        seen.put(1.0, loc="src/controls/roving_hover_node.pion@ui")
         return
       }
       by_finger.v = false
@@ -83,22 +83,22 @@ pub fn roving_hover_node(rove : RovingHover, item : view::View, lit : () -> Bool
         // (from where the one before is drawn, as fast as it goes there, as much of it seen)
         // (from where the one before is drawn, as fast as it goes there, as much of it seen)
         Some(s) => {
-          seen.put(s, loc="src/controls/roving_hover_node.mbt:88:11-88:22@ui")
-          seen.go(1.0, motion::tween(rove_in_ms, ease=.Out), at=at, loc="src/controls/roving_hover_node.mbt:89:11-89:65@ui")
+          seen.put(s, loc="src/controls/roving_hover_node.pion@ui")
+          seen.go(1.0, motion::tween(rove_in_ms, ease=.Out), at=at, loc="src/controls/roving_hover_node.pion@ui")
         }
         // (none lit a moment ago, or this one fading out: faded in where it is, from as much as is seen)
         // (none lit a moment ago, or this one fading out: faded in where it is, from as much as is seen)
-        Option::None => seen.go(1.0, motion::tween(rove_in_ms, ease=.Out), at=at, loc="src/controls/roving_hover_node.mbt:92:17-92:71@ui")
+        Option::None => seen.go(1.0, motion::tween(rove_in_ms, ease=.Out), at=at, loc="src/controls/roving_hover_node.pion@ui")
       }
     } else if part.is_last() && !by_finger.v {
       // (the one lit last: faded out where it is, its way going on, for the next to take over from)
       part.left(at)
-      seen.go(0.0, motion::tween(rove_out_ms, ease=.Leave), at=at, loc="src/controls/roving_hover_node.mbt:97:7-97:64@ui")
+      seen.go(0.0, motion::tween(rove_out_ms, ease=.Leave), at=at, loc="src/controls/roving_hover_node.pion@ui")
       by_finger.v = false
     } else {
       // (taken over by another, or a finger's: out at once)
       part.left(at)
-      seen.put(0.0, loc="src/controls/roving_hover_node.mbt:102:7-102:20@ui")
+      seen.put(0.0, loc="src/controls/roving_hover_node.pion@ui")
       part.still()
       by_finger.v = false
     }

@@ -224,7 +224,7 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
         let taken = settings::number(Some(e), "status") == 409.0 || settings::text(Some(e), "code") == "exists"
         if taken && d.tried.length() < drop_tries {
           // a name taken there: the next one beside it, from the first one asked, as the station keeps both (putFree)
-          d.tried.push(d.name.get(), loc="src/sfpages/screen_drops.mbt:234:11-234:37@stillfail")
+          d.tried.push(d.name.get(), loc="src/sfpages/screen_drops.pion@stillfail")
           sfbase::dv_beside_name(self.src, self.station, d.folder, "", d.tried.at(0), d.tried.copy(), fn(r) {
             if !self.still_going(d) {
               return

@@ -230,12 +230,78 @@ fn status_of(db : sql_db::Db, id : String) -> (Option[base_codec::Json],Option[b
   (parsed("check_json"),parsed("quota_json"))
 }
 
+fn check_without_checked_at(v : base_codec::Json) -> String {
+  match v {
+    Obj(fs) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        if kv.0 != "checkedAt" { kept.push(kv) }
+      }
+      base_codec::json_stringify(base_codec::json_obj(kept))
+    }
+    _ => base_codec::json_stringify(v)
+  }
+}
+
+fn same_check_ignoring_at(before : Option[base_codec::Json], next : base_codec::Json) -> Bool {
+  match before {
+    Some(prev) => check_without_checked_at(prev) == check_without_checked_at(next)
+    None => false
+  }
+}
+
 fn keep_check(w : World, db : sql_db::Db, id : String, check : base_codec::Json) -> Unit {
   let _ = db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(check)),sql_db::int64_to_json(clock_now_ms(w))])
 }
 
 fn keep_quota(w : World, db : sql_db::Db, id : String, quota : base_codec::Json) -> Unit {
   let _ = db.run("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[base_codec::json_str(id),base_codec::json_str(base_codec::json_stringify(quota)),sql_db::int64_to_json(clock_now_ms(w))])
+}
+
+// Keep a borrowed profile's check and/or quota in at most one SQLite write, skipping unchanged columns.
+// Returns Ok(true) when either stored value changed, Ok(false) when unchanged, or Err on SQLite write failure.
+fn keep_check_and_quota_at(db : sql_db::Db, id : String, check : Option[base_codec::Json], quota : Option[base_codec::Json], now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let (prev_check, prev_quota) = status_of(db, id)
+  let next_check = match check {
+    Some(c) if !same_check_ignoring_at(prev_check, c) => Some(c)
+    _ => None
+  }
+  let next_quota = match quota {
+    Some(q) => match prev_quota {
+      Some(pq) if base_codec::json_stringify(pq) == base_codec::json_stringify(q) => None
+      _ => Some(q)
+    }
+    None => None
+  }
+  let now = sql_db::int64_to_json(now_ms)
+  match (next_check, next_quota) {
+    (Some(c), Some(q)) => match db.run(
+      "INSERT INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,?3,?4,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at,quota_json=excluded.quota_json,quota_at=excluded.quota_at",
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(c)), now, base_codec::json_str(base_codec::json_stringify(q))],
+    ) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(e)
+    }
+    (Some(c), None) => match db.run(
+      "INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at",
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(c)), now],
+    ) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(e)
+    }
+    (None, Some(q)) => match db.run(
+      "INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(q)), now],
+    ) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(e)
+    }
+    (None, None) => Ok(false)
+  }
+}
+
+fn keep_check_and_quota(w : World, db : sql_db::Db, id : String, check : Option[base_codec::Json], quota : Option[base_codec::Json]) -> Result[Bool, sql_db::SqlError] {
+  keep_check_and_quota_at(db, id, check, quota, clock_now_ms(w))
 }
 
 // Whether an allowance kept anew changed what its copies on other stations go by (accounts/index.ts `#keepTold`):
@@ -809,10 +875,19 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       match if why == "" { Ok(text) } else { Err(why) } {
         Ok(text) => {
           let said = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
-          match prop(said,"check") { Obj(f) => keep_check(w,db,id,base_codec::json_obj(f)); _ => () }
-          match prop(said,"quota") { Obj(f) => keep_quota(w,db,id,base_codec::json_obj(f)); _ => () }
-          answer_json(ask,prop(said,if as_check { "check" } else { "quota" }))
-          true
+          let check = match prop(said,"check") { Obj(f) => Some(base_codec::json_obj(f)); _ => None }
+          let quota = match prop(said,"quota") { Obj(f) => Some(base_codec::json_obj(f)); _ => None }
+          match keep_check_and_quota(w, db, id, check, quota) {
+            Ok(changed) => {
+              answer_json(ask, prop(said, if as_check { "check" } else { "quota" }))
+              changed
+            }
+            Err(e) => {
+              io_eprintln(w, "profiles: failed to persist borrowed status for " + id + ": " + e.message)
+              answer_refused(ask, 500, "failed to persist profile status: " + e.message)
+              false
+            }
+          }
         }
         Err(e) => { io_eprintln(w,"profiles: the host of copy " + id + " did not say what it knows of its account: " + e); answer_refused(ask,502,e); false }
       }

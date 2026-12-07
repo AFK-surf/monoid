@@ -688,7 +688,7 @@ test "cache cold sits below need card with zero audit faults across sizes, font 
     t_wide.draw()
     t_wide.run_for(ui::move_most_ms)
     let faults_wide = collections::arr_filter(t_wide
-      .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.mbt:")) })
+      .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.pion")) })
 
     if !(faults_wide == []) { panic("assert_eq failed at composer_parts_wbtest.mbt:680: zero audit faults at 1280x800 (1.0x): \{repr_array(collections::arr_map(faults_wide, fn(x) { utf16::debug_quote(x) }))}") }
     // English locale
@@ -869,7 +869,7 @@ test "offline and updating chats show status in station capsule and composer pla
     if !(t_wide.find(off_ph) is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:856: wide: placeholder shows offline") }
     if !(hint_shown_at(t_wide, off_ph) is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:857: wide: offline placeholder is visibly drawn while focused and empty") }
     let faults_wide = collections::arr_filter(t_wide
-      .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.mbt:")) })
+      .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.pion")) })
 
     if !(faults_wide == []) { panic("assert_eq failed at composer_parts_wbtest.mbt:861: wide offline chat zero audit faults: \{repr_array(collections::arr_map(faults_wide, fn(x) { utf16::debug_quote(x) }))}") }
     t_wide.type_text("签名")

@@ -29,39 +29,39 @@ pub fn chip_node(parent : view::View, label : () -> String, press : () -> Unit, 
   }, fn(_) { press() }, disabled=disabled, fn(v, b) {
     let lit = fn() { !disabled() && (b.focus_shown() || b.hovered() || b.pressed()) }
     let hand = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
-    v.reacts(lit, at_start=false, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.mbt:37:30-37:79@ui") })
+    v.reacts(lit, at_start=false, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.pion@ui") })
     let off_w = motion::NodeWay::new(if signals::untracked(disabled) { chip_off } else { 1.0 })
-    v.reacts(disabled, at_start=false, fn(off) { off_w.go_ms(v, if off { chip_off } else { 1.0 }, dur_ms, loc="src/controls/chip_node.mbt:38:7-48:67@ui") })
+    v.reacts(disabled, at_start=false, fn(off) { off_w.go_ms(v, if off { chip_off } else { 1.0 }, dur_ms, loc="src/controls/chip_node.pion@ui") })
     v
-    .focus_ring_theme(loc="src/controls/chip_node.mbt:38:7-39:26@ui")
-    .row(.Is(true), loc="src/controls/chip_node.mbt:38:7-40:21@ui")
-    .min_height(.Is(Some(30.0)), loc="src/controls/chip_node.mbt:38:7-41:34@ui")
-    .min_width(.Is(Some(30.0)), loc="src/controls/chip_node.mbt:38:7-42:33@ui")
-    .padding(.By(fn() { if label() == "" { (0.0, 0.0, 0.0, 0.0) } else { (10.0, 2.0, 10.0, 2.0) } }), loc="src/controls/chip_node.mbt:38:7-43:103@ui")
-    .gap(.Is(2.0), loc="src/controls/chip_node.mbt:38:7-44:20@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/chip_node.mbt:38:7-45:34@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/chip_node.mbt:38:7-46:30@ui")
-    .ground(.By(fn() { alpha(ink(), 0.07 + 0.05 * hand.shown(v)) }), loc="src/controls/chip_node.mbt:38:7-47:70@ui")
-    .alpha(.By(fn() { off_w.shown(v) }), loc="src/controls/chip_node.mbt:38:7-48:67@ui")
-    .bone_whole(.Is(true), loc="src/controls/chip_node.mbt:38:7-49:28@ui")
+    .focus_ring_theme(loc="src/controls/chip_node.pion@ui")
+    .row(.Is(true), loc="src/controls/chip_node.pion@ui")
+    .min_height(.Is(Some(30.0)), loc="src/controls/chip_node.pion@ui")
+    .min_width(.Is(Some(30.0)), loc="src/controls/chip_node.pion@ui")
+    .padding(.By(fn() { if label() == "" { (0.0, 0.0, 0.0, 0.0) } else { (10.0, 2.0, 10.0, 2.0) } }), loc="src/controls/chip_node.pion@ui")
+    .gap(.Is(2.0), loc="src/controls/chip_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/chip_node.pion@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/chip_node.pion@ui")
+    .ground(.By(fn() { alpha(ink(), 0.07 + 0.05 * hand.shown(v)) }), loc="src/controls/chip_node.pion@ui")
+    .alpha(.By(fn() { off_w.shown(v) }), loc="src/controls/chip_node.pion@ui")
+    .bone_whole(.Is(true), loc="src/controls/chip_node.pion@ui")
     |> ignore
-    motion::press_feel(v, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.mbt:38:7-49:28@ui") |> ignore
-    v.radius(.Is(1.0e6), loc="src/controls/chip_node.mbt:51:7-51:26@ui") |> ignore
+    motion::press_feel(v, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.pion@ui") |> ignore
+    v.radius(.Is(1.0e6), loc="src/controls/chip_node.pion@ui") |> ignore
     if icon != "" {
-      icon_node(v, icon, 16.0, .By(ink), loc="src/controls/chip_node.mbt:53:9-53:42@ui") |> ignore
+      icon_node(v, icon, 16.0, .By(ink), loc="src/controls/chip_node.pion@ui") |> ignore
     }
     v.show(fn() { label() != "" }, fn(w) {
       w
-      .words(.By(label), loc="src/controls/chip_node.mbt:56:9-57:26@ui")
-      .words_look(.By(fn() { view::WordsLook::{ size: theme().t.meta, weight: 400, line: 18.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/controls/chip_node.mbt:56:9-58:156@ui")
-      .ink(.By(ink), loc="src/controls/chip_node.mbt:56:9-59:22@ui")
+      .words(.By(label), loc="src/controls/chip_node.pion@ui")
+      .words_look(.By(fn() { view::WordsLook::{ size: theme().t.meta, weight: 400, line: 18.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/controls/chip_node.pion@ui")
+      .ink(.By(ink), loc="src/controls/chip_node.pion@ui")
       |> ignore
-    }, loc="src/controls/chip_node.mbt:55:7-61:9@ui")
+    }, loc="src/controls/chip_node.pion@ui")
     match tips {
       Some(t) => tip_node(t, v, said) |> ignore
       Option::None => ()
     }
-  }, loc="src/controls/chip_node.mbt:21:3-67:4@ui")
+  }, loc="src/controls/chip_node.pion@ui")
 }
 
 ///|
@@ -96,12 +96,12 @@ pub fn pill_node(parent : view::View, words : () -> String, tone? : PillTone, ic
   let colours = fn() { tone_colours(tone) }
   parent.box(made_for=loc, fn(b) {
     let lead = if icon != "" {
-      Some(fn(l : view::View) { icon_node(l, icon, pill_icon, .By(fn() { colours().1 }), loc="src/controls/chip_node.mbt:105:33-105:88@ui") |> ignore })
+      Some(fn(l : view::View) { icon_node(l, icon, pill_icon, .By(fn() { colours().1 }), loc="src/controls/chip_node.pion@ui") |> ignore })
     } else {
       None
     }
-    static_tag_in(b, pill_kind, words, fn() { colours().1 }, ground=fn() { colours().0 }, lead?=lead, cuts=true, read=read, loc="src/controls/chip_node.mbt:109:5-109:115@ui")
-  }, loc="src/controls/chip_node.mbt:103:3-110:5@ui")
+    static_tag_in(b, pill_kind, words, fn() { colours().1 }, ground=fn() { colours().0 }, lead?=lead, cuts=true, read=read, loc="src/controls/chip_node.pion@ui")
+  }, loc="src/controls/chip_node.pion@ui")
 }
 
 ///|
@@ -114,8 +114,8 @@ pub fn badge_node(parent : view::View, words : () -> String, tone? : PillTone, l
 
   let colours = fn() { tone_colours(tone) }
   parent.box(made_for=loc, fn(b) {
-    static_tag_in(b, badge_kind, words, fn() { colours().1 }, ground=fn() { colours().0 }, in_row=true, loc="src/controls/chip_node.mbt:126:5-126:104@ui")
-  }, loc="src/controls/chip_node.mbt:125:3-127:5@ui")
+    static_tag_in(b, badge_kind, words, fn() { colours().1 }, ground=fn() { colours().0 }, in_row=true, loc="src/controls/chip_node.pion@ui")
+  }, loc="src/controls/chip_node.pion@ui")
 }
 
 ///|
@@ -129,7 +129,7 @@ pub fn toggle_chip_node(parent : view::View, label : () -> String, active : () -
 
   headless::toggle(made_for=loc, parent, .Button, label, active, fn(_) { press() }, fn(b, _) {
     capsule_chip_look(label, active, fn() { false }, icon, chevron)(b)
-  }, loc="src/controls/chip_node.mbt:144:3-146:5@ui")
+  }, loc="src/controls/chip_node.pion@ui")
 }
 
 ///|
@@ -144,9 +144,9 @@ pub fn press_chip_node(parent : view::View, label : () -> String, press : () -> 
   headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled=disabled, fn(v, _) {
     capsule_chip_look(label, fn() { false }, disabled, icon, false)(v)
     let off_w = motion::NodeWay::new(if signals::untracked(disabled) { chip_off } else { 1.0 })
-    v.reacts(disabled, at_start=false, fn(off) { off_w.go_ms(v, if off { chip_off } else { 1.0 }, dur_ms, loc="src/controls/chip_node.mbt:164:5-164:66@ui") })
-    v.alpha(.By(fn() { off_w.shown(v) }), loc="src/controls/chip_node.mbt:164:5-164:66@ui") |> ignore
-  }, loc="src/controls/chip_node.mbt:162:3-165:5@ui")
+    v.reacts(disabled, at_start=false, fn(off) { off_w.go_ms(v, if off { chip_off } else { 1.0 }, dur_ms, loc="src/controls/chip_node.pion@ui") })
+    v.alpha(.By(fn() { off_w.shown(v) }), loc="src/controls/chip_node.pion@ui") |> ignore
+  }, loc="src/controls/chip_node.pion@ui")
 }
 
 ///|
@@ -156,9 +156,9 @@ fn capsule_chip_look(label : () -> String, active : () -> Bool, disabled : () ->
   fn(b) {
     let lit = fn() { !disabled() && lit_node(b) }
     let hand = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
-    b.reacts(lit, at_start=false, fn(on) { hand.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.mbt:179:45-179:94@ui") })
+    b.reacts(lit, at_start=false, fn(on) { hand.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.pion@ui") })
     let on_w = motion::NodeWay::new(if signals::untracked(active) { 1.0 } else { 0.0 })
-    b.reacts(active, at_start=false, fn(on) { on_w.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.mbt:179:45-179:94@ui") })
+    b.reacts(active, at_start=false, fn(on) { on_w.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.pion@ui") })
     let ink = fn() {
       let p = theme().p
       let k = on_w.shown(b)
@@ -183,31 +183,31 @@ fn capsule_chip_look(label : () -> String, active : () -> Bool, disabled : () ->
       over(base, alpha(p.hover, hand.shown(b)))
     }
     b
-    .row(.Is(true), loc="src/controls/chip_node.mbt:189:5-190:19@ui")
-    .min_height(.Is(Some(toggle_chip_h)), loc="src/controls/chip_node.mbt:189:5-191:41@ui")
-    .padding(.Is((10.0, 2.0, 10.0, 2.0)), loc="src/controls/chip_node.mbt:189:5-192:41@ui")
-    .gap(.Is(4.0), loc="src/controls/chip_node.mbt:189:5-193:18@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/chip_node.mbt:189:5-194:32@ui")
-    .radius(.Is(1.0e6), loc="src/controls/chip_node.mbt:189:5-195:23@ui")
-    .ground(.By(ground), loc="src/controls/chip_node.mbt:189:5-196:24@ui")
-    .shrink(.Is(0.0), loc="src/controls/chip_node.mbt:189:5-197:21@ui")
-    .bone_whole(.Is(true), loc="src/controls/chip_node.mbt:189:5-198:26@ui")
+    .row(.Is(true), loc="src/controls/chip_node.pion@ui")
+    .min_height(.Is(Some(toggle_chip_h)), loc="src/controls/chip_node.pion@ui")
+    .padding(.Is((10.0, 2.0, 10.0, 2.0)), loc="src/controls/chip_node.pion@ui")
+    .gap(.Is(4.0), loc="src/controls/chip_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/chip_node.pion@ui")
+    .radius(.Is(1.0e6), loc="src/controls/chip_node.pion@ui")
+    .ground(.By(ground), loc="src/controls/chip_node.pion@ui")
+    .shrink(.Is(0.0), loc="src/controls/chip_node.pion@ui")
+    .bone_whole(.Is(true), loc="src/controls/chip_node.pion@ui")
     |> ignore
-    motion::press_feel(b, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.mbt:189:5-198:26@ui") |> ignore
+    motion::press_feel(b, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.pion@ui") |> ignore
     if icon != "" {
-      icon_node(b, icon, toggle_chip_icon, .By(ink), loc="src/controls/chip_node.mbt:201:7-201:52@ui") |> ignore
+      icon_node(b, icon, toggle_chip_icon, .By(ink), loc="src/controls/chip_node.pion@ui") |> ignore
     }
     b.box(fn(w) {
       w
-      .words(.By(label), loc="src/controls/chip_node.mbt:204:7-205:24@ui")
-      .words_look(.By(fn() { ui::style_words(toggle_chip_words) }), loc="src/controls/chip_node.mbt:204:7-206:67@ui")
-      .ink(.By(ink), loc="src/controls/chip_node.mbt:204:7-207:20@ui")
+      .words(.By(label), loc="src/controls/chip_node.pion@ui")
+      .words_look(.By(fn() { ui::style_words(toggle_chip_words) }), loc="src/controls/chip_node.pion@ui")
+      .ink(.By(ink), loc="src/controls/chip_node.pion@ui")
       |> ignore
-    }, loc="src/controls/chip_node.mbt:203:5-209:7@ui")
+    }, loc="src/controls/chip_node.pion@ui")
     |> ignore
     if chevron {
-      icon_node(b, "chevron-down", toggle_chip_chevron, .By(ink), loc="src/controls/chip_node.mbt:213:9-213:101@ui")
-      .turn(.By(fn() { on_w.shown(b) * accordion_pi }), loc="src/controls/chip_node.mbt:213:9-213:101@ui")
+      icon_node(b, "chevron-down", toggle_chip_chevron, .By(ink), loc="src/controls/chip_node.pion@ui")
+      .turn(.By(fn() { on_w.shown(b) * accordion_pi }), loc="src/controls/chip_node.pion@ui")
       |> ignore
     }
   }
@@ -236,7 +236,7 @@ pub fn check_chip_node(parent : view::View, label : () -> String, on : () -> Boo
 
   headless::toggle(made_for=loc, parent, .Checkbox, label, on, turn, disabled=disabled, fn(v, _) {
     select_chip_look(v, on, disabled, content)
-  }, loc="src/controls/chip_node.mbt:246:3-248:5@ui")
+  }, loc="src/controls/chip_node.pion@ui")
 }
 
 ///|
@@ -246,7 +246,7 @@ pub fn check_chip_node(parent : view::View, label : () -> String, on : () -> Boo
 pub fn radio_chip_group[K : Eq](parent : view::View, label : () -> String, chosen : () -> K, choose : (K) -> Unit, look : (view::View, headless::RadioGroup[K]) -> Unit, disabled? : () -> Bool, loc~ : String = "") -> view::View {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
-  headless::radio_group(made_for=loc, parent, label, chosen, choose, look, kind=.Radio, axis=.Horizontal, disabled=disabled, loc="src/controls/chip_node.mbt:264:3-264:115@ui")
+  headless::radio_group(made_for=loc, parent, label, chosen, choose, look, kind=.Radio, axis=.Horizontal, disabled=disabled, loc="src/controls/chip_node.pion@ui")
 }
 
 ///|
@@ -258,7 +258,7 @@ pub fn radio_chip_item[K : Eq](group : headless::RadioGroup[K], parent : view::V
 
   group.item(made_for=loc, parent, key, label, disabled=disabled, fn(v, it) {
     select_chip_look(v, fn() { it.chosen() }, fn() { it.disabled() }, content)
-  }, loc="src/controls/chip_node.mbt:280:3-282:5@ui")
+  }, loc="src/controls/chip_node.pion@ui")
 }
 
 ///|
@@ -267,23 +267,23 @@ fn select_chip_look(v : view::View, on : () -> Bool, disabled : () -> Bool, cont
   let lit = fn() { !disabled() && (v.pointed() || v.press_shown() || v.focus_shown()) }
   let hand = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
   v.reacts(lit, at_start=false, fn(h) {
-    hand.go_ms(v, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.mbt:295:5-295:55@ui")
+    hand.go_ms(v, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.pion@ui")
   })
   let on_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
   v.reacts(on, at_start=false, fn(now) {
-    on_w.go_ms(v, if now { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.mbt:295:5-295:55@ui")
+    on_w.go_ms(v, if now { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.pion@ui")
   })
   let off_w = motion::NodeWay::new(if signals::untracked(disabled) { chip_off } else { 1.0 })
   v.reacts(disabled, at_start=false, fn(off) {
-    off_w.go_ms(v, if off { chip_off } else { 1.0 }, dur_ms, loc="src/controls/chip_node.mbt:319:63@ui")
+    off_w.go_ms(v, if off { chip_off } else { 1.0 }, dur_ms, loc="src/controls/chip_node.pion@ui")
   })
   v
-  .row(.Is(true), loc="src/controls/chip_node.mbt:297:3-298:17@ui")
-  .min_height(.Is(Some(select_chip_h)), loc="src/controls/chip_node.mbt:297:3-299:39@ui")
-  .padding(.Is((select_chip_pad_x, 0.0, select_chip_pad_x, 0.0)), loc="src/controls/chip_node.mbt:297:3-300:65@ui")
-  .gap(.Is(select_chip_gap), loc="src/controls/chip_node.mbt:297:3-301:28@ui")
-  .lines_up(.Is(Some(.Middle)), loc="src/controls/chip_node.mbt:297:3-302:30@ui")
-  .radius(.Is(1.0e6), loc="src/controls/chip_node.mbt:297:3-303:21@ui")
+  .row(.Is(true), loc="src/controls/chip_node.pion@ui")
+  .min_height(.Is(Some(select_chip_h)), loc="src/controls/chip_node.pion@ui")
+  .padding(.Is((select_chip_pad_x, 0.0, select_chip_pad_x, 0.0)), loc="src/controls/chip_node.pion@ui")
+  .gap(.Is(select_chip_gap), loc="src/controls/chip_node.pion@ui")
+  .lines_up(.Is(Some(.Middle)), loc="src/controls/chip_node.pion@ui")
+  .radius(.Is(1.0e6), loc="src/controls/chip_node.pion@ui")
   .ground(.By(fn() {
     let t = ui::tree_theme()
     let p = dmax(on_w.shown(v), hand.shown(v))
@@ -294,17 +294,17 @@ fn select_chip_look(v : view::View, on : () -> Bool, disabled : () -> Bool, cont
     } else {
       mix_seen(t.color(.TintStrong), p, t.color(.Tint))
     }
-  }), loc="src/controls/chip_node.mbt:297:3-318:6@ui")
-  .alpha(.By(fn() { off_w.shown(v) }), loc="src/controls/chip_node.mbt:297:3-319:63@ui")
-  .shrink(.Is(0.0), loc="src/controls/chip_node.mbt:297:3-320:19@ui")
-  .bone_whole(.Is(true), loc="src/controls/chip_node.mbt:297:3-321:24@ui")
+  }), loc="src/controls/chip_node.pion@ui")
+  .alpha(.By(fn() { off_w.shown(v) }), loc="src/controls/chip_node.pion@ui")
+  .shrink(.Is(0.0), loc="src/controls/chip_node.pion@ui")
+  .bone_whole(.Is(true), loc="src/controls/chip_node.pion@ui")
   |> ignore
-  motion::press_feel(v, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.mbt:323:3-323:65@ui") |> ignore
+  motion::press_feel(v, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.pion@ui") |> ignore
   focus_ring_node(v)
   content(v)
   v.show(along_row=true, on, fn(t) {
-    icon_node(t, "check", select_chip_tick, .By(fn() { theme().p.accent_text }), loc="src/controls/chip_node.mbt:327:5-327:80@ui") |> ignore
-  }, loc="src/controls/chip_node.mbt:326:3-328:5@ui")
+    icon_node(t, "check", select_chip_tick, .By(fn() { theme().p.accent_text }), loc="src/controls/chip_node.pion@ui") |> ignore
+  }, loc="src/controls/chip_node.pion@ui")
 }
 
 ///|

@@ -394,7 +394,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
       }
     }
     (keys, rows)
-  }, same=fn(a, b) { rows_table_same(a, b, fn(x, y) { x == y }) }, loc="src/sfpages/outline.mbt:403:77-436:67@stillfail")
+  }, same=fn(a, b) { rows_table_same(a, b, fn(x, y) { x == y }) }, loc="src/sfpages/outline.pion@stillfail")
   // (the rows the keys go along: those of messages whose words have come, in order)
   let goes = fn() {
     let held = at.held.get()
@@ -513,7 +513,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
       at.lit.set(current_key(at))
       place.centre(current_key(at))
     } else {
-      due.v = v.at_moment(v.cause_at() + find_typing_ms, fn() { ask(q) }, loc="src/sfpages/outline.mbt:562:17-562:76@stillfail")
+      due.v = v.at_moment(v.cause_at() + find_typing_ms, fn() { ask(q) }, loc="src/sfpages/outline.pion@stillfail")
     }
   }
   // ↓ ↑ move the row the keys are at (the keymap's `Outline`'s, the field leaving them to it), the list keeping it in
@@ -547,9 +547,9 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
   // the field, its count at its end
   v.box(fn(fb) {
     // (where the library stands a field over a panel's rows: a pick's search's line in a small panel, a sheet's words')
-    sf::style_node(fb, fn() { outline_field_at.then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/outline.mbt:596:5-596:84@stillfail")
+    sf::style_node(fb, fn() { outline_field_at.then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/outline.pion@stillfail")
     let f = sf::input_node(fb, at.field, placeholder=sf::t("web-main.outline.placeholder"), small=true, leaves=[ui::key_code_down, ui::key_code_up], submitted=fn(_) { go_key(at.lit.untracked()) }, edited=typed, end=fn(e) {
-      sf::words_node(e, fn() { outline_count(at, searching()) }, fn() { outline_count_words }, loc="src/sfpages/outline.mbt:606:9-606:97@stillfail") |> ignore
+      sf::words_node(e, fn() { outline_count(at, searching()) }, fn() { outline_count_words }, loc="src/sfpages/outline.pion@stillfail") |> ignore
     })
     // (the keys as it opens from ⌘G and the rail, however it is shown, the input method up; from the round button a
     // search at hand: the keys where the panel is beside it, not on a sheet, where the rows are what is read; in a
@@ -565,7 +565,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
       Some(set_held) => set_held(fn() { f.focused() || at.query.get() != "" })
       Option::None => ()
     }
-  }, loc="src/sfpages/outline.mbt:594:3-623:5@stillfail")
+  }, loc="src/sfpages/outline.pion@stillfail")
   |> ignore
   // while not all of the chat is on the device (the outline's, or what is found's), said so over the rows, as the
   // chat's find says it at its bar
@@ -579,7 +579,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
       value() is Some(_) && !settings::flag(value(), "whole")
     }
   }
-  v.show(bringing, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-main.outline.bringing") }, loc="src/sfpages/outline.mbt:637:28-637:95@stillfail") }, loc="src/sfpages/outline.mbt:637:3-637:98@stillfail")
+  v.show(bringing, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-main.outline.bringing") }, loc="src/sfpages/outline.pion@stillfail") }, loc="src/sfpages/outline.pion@stillfail")
   // (more found than are listed, the newest fifty: how many older are not, over the rows)
   let more = fn() {
     match at.found.get() {
@@ -588,8 +588,8 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
     }
   }
   v.show(fn() { more() > 0 }, fn(n) {
-    sf::panel_note_node(n, fn() { sf::t("web-main.outline.more", args=[("n", more().to_string())]) }, loc="src/sfpages/outline.mbt:646:5-646:102@stillfail")
-  }, loc="src/sfpages/outline.mbt:645:3-647:5@stillfail")
+    sf::panel_note_node(n, fn() { sf::t("web-main.outline.more", args=[("n", more().to_string())]) }, loc="src/sfpages/outline.pion@stillfail")
+  }, loc="src/sfpages/outline.pion@stillfail")
   // its rows, the hovered tick's (when opened as a hover panel) or the reader's in the middle as it opens, the chunk
   // it is in asked for then; what its field holds as it opens looked for at once
   let seq_key = fn(seq : Double) -> String {
@@ -613,7 +613,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
     if init_seq != at.current && at.current >= 0.0 {
       ask_chunk(chunk_of(at.current))
     }
-  }, loc="src/sfpages/outline.mbt:666:3-671:5@stillfail")
+  }, loc="src/sfpages/outline.pion@stillfail")
   |> ignore
   let first = utf16::trim(signals::untracked(fn() { at.field.text() }), chars=" ")
   if first != "" {
@@ -621,7 +621,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
   }
   sf::panel_list_node(v, fn() { table.get().0 }, fn(row, k) {
     match signals::untracked(fn() { collections::ordered_map_get_mapkey(table.get().1, k) }) {
-      Some(OutlineRow::RowDay(day)) => sf::panel_heading_node(row, fn() { day }, loc="src/sfpages/outline.mbt:682:42-682:83@stillfail")
+      Some(OutlineRow::RowDay(day)) => sf::panel_heading_node(row, fn() { day }, loc="src/sfpages/outline.pion@stillfail")
       Some(OutlineRow::RowSaid(seq)) => {
         let lead = fn(face : (view::View, Double) -> Unit) -> Option[(view::View, Double) -> Unit] {
           if signals::untracked(others) {
@@ -635,16 +635,16 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
         row.pick(fn() { collections::ordered_map_contains_mapkey(at.held.get(), seq) }, fn(b, filled) {
           match signals::untracked(fn() { collections::ordered_map_get_mapkey(at.held.get(), seq) }) {
             Some(item) if filled =>
-            sf::panel_said_row_node(b, fn() { [text::span(item.words)] }, fn() { go(item.seq) }, fn() { item.words + " " + item.clock }, lead?=lead(fn(col, size) { if !item.mine { outline_face(col, src, item, size, stint) } }), end=fn() { item.clock }, chosen=fn() { item.seq == at.current }, lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.mbt:696:17-706:18@stillfail")
+            sf::panel_said_row_node(b, fn() { [text::span(item.words)] }, fn() { go(item.seq) }, fn() { item.words + " " + item.clock }, lead?=lead(fn(col, size) { if !item.mine { outline_face(col, src, item, size, stint) } }), end=fn() { item.clock }, chosen=fn() { item.seq == at.current }, lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
             _ => {
               sf::waiting_node(b, fn(s) {
                 let words = sf::sample_words(outline_sample_words)
-                sf::panel_said_row_node(s, fn() { [text::span(words)] }, fn() { }, fn() { words }, lead?=lead(fn(_, _) { }), end=fn() { outline_sample_clock }, loc="src/sfpages/outline.mbt:710:19-717:20@stillfail")
-              }, loc="src/sfpages/outline.mbt:708:17-718:19@stillfail")
-              b.at_moment(b.cause_at(), fn() { ask_chunk(chunk_of(seq)) }, loc="src/sfpages/outline.mbt:719:17-719:77@stillfail") |> ignore
+                sf::panel_said_row_node(s, fn() { [text::span(words)] }, fn() { }, fn() { words }, lead?=lead(fn(_, _) { }), end=fn() { outline_sample_clock }, loc="src/sfpages/outline.pion@stillfail")
+              }, loc="src/sfpages/outline.pion@stillfail")
+              b.at_moment(b.cause_at(), fn() { ask_chunk(chunk_of(seq)) }, loc="src/sfpages/outline.pion@stillfail") |> ignore
             }
           }
-        }, loc="src/sfpages/outline.mbt:693:11-722:13@stillfail")
+        }, loc="src/sfpages/outline.pion@stillfail")
       }
       Some(.RowFound(item)) => {
         let words = fn() {
@@ -654,11 +654,11 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
           }
         }
         let who = collections::arr_filter([item.name, item.clock], fn(s) { s != "" }).join(" · ")
-        sf::panel_said_row_node(row, fn() { sf::found_weight([text::span(item.words)], words()) }, fn() { go(item.seq) }, fn() { who + " " + item.words }, who=(fn() { who }, fn(f, size) { outline_face(f, src, item, size, stint) }), lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.mbt:732:11-740:12@stillfail")
+        sf::panel_said_row_node(row, fn() { sf::found_weight([text::span(item.words)], words()) }, fn() { go(item.seq) }, fn() { who + " " + item.words }, who=(fn() { who }, fn(f, size) { outline_face(f, src, item, size, stint) }), lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
       }
       Option::None => ()
     }
-  }, est=outline_row_est, fills=true, place=place, loc="src/sfpages/outline.mbt:677:3-748:4@stillfail")
+  }, est=outline_row_est, fills=true, place=place, loc="src/sfpages/outline.pion@stillfail")
   |> ignore
   place.centre(init_key)
   match (follow, follow_active) {
@@ -731,9 +731,9 @@ fn outline_count(at : OutlineAt, searching : Bool) -> String {
 fn outline_face(col : view::View, src : sfbase::Source, item : OutlineItem, size : Double, stint : Int) -> Unit {
   // (an agent's as its picture in the chat has it, agent_avatar's: its maker's mark, still.fail's where it says none)
   if item.system || (item.agent && item.maker == "" && item.runtime == "") {
-    sf::drawable_node(col, if sf::theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" }, size, loc="src/sfpages/outline.mbt:825:5-825:106@stillfail") |> ignore
+    sf::drawable_node(col, if sf::theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" }, size, loc="src/sfpages/outline.pion@stillfail") |> ignore
   } else if item.agent {
-    sf::maker_mark_node(col, item.maker, agent_runtime(item.runtime), size, loc="src/sfpages/outline.mbt:827:5-827:76@stillfail") |> ignore
+    sf::maker_mark_node(col, item.maker, agent_runtime(item.runtime), size, loc="src/sfpages/outline.pion@stillfail") |> ignore
   } else {
     sf::avatar_node(col, fn() { item.author }, fn() { item.name }, fn() {
       if item.picture == "" {
@@ -741,7 +741,7 @@ fn outline_face(col : view::View, src : sfbase::Source, item : OutlineItem, size
       } else {
         (src.picture)(item.picture, stint)
       }
-    }, size, loc="src/sfpages/outline.mbt:829:5-835:13@stillfail")
+    }, size, loc="src/sfpages/outline.pion@stillfail")
   }
 }
 

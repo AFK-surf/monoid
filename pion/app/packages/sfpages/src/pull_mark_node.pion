@@ -12,8 +12,8 @@ import "view"
 pub fn pull_mark_node(parent : view::View, pull : () -> Option[codec::Json], side : Double, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(g) {
     g
-    .width(.Is(Some(side)), loc="src/sfpages/pull_mark_node.mbt:9:5-10:27@stillfail")
-    .height(.Is(Some(side)), loc="src/sfpages/pull_mark_node.mbt:9:5-11:28@stillfail")
+    .width(.Is(Some(side)), loc="src/sfpages/pull_mark_node.pion@stillfail")
+    .height(.Is(Some(side)), loc="src/sfpages/pull_mark_node.pion@stillfail")
     .shapes(.By(fn() {
       let state = settings::text(pull(), "state")
       let (ink, _) = state_colours(state)
@@ -21,9 +21,9 @@ pub fn pull_mark_node(parent : view::View, pull : () -> Option[codec::Json], sid
         Some(d) => paint::vector_shapes(glyph_of(d, ink), side, g.pixel_scale())
         Option::None => []
       }
-    }), loc="src/sfpages/pull_mark_node.mbt:9:5-19:8@stillfail")
+    }), loc="src/sfpages/pull_mark_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/pull_mark_node.mbt:8:3-21:5@stillfail")
+  }, loc="src/sfpages/pull_mark_node.pion@stillfail")
   |> ignore
 }
 

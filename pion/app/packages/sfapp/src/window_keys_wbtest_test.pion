@@ -638,8 +638,8 @@ fn window_keys_shadows(t : ui::Tester, rect : (Double, Double, Double, Double)) 
 /// screen shows has its own: the screen sweeps').
 fn window_keys_faults(t : ui::Tester) -> Array[String] {
   let ours = fn(f : String) {
-    f.contains("window_keys_node.mbt") ||
-    f.contains("bar_pill_group_node.mbt") ||
+    f.contains("window_keys_node.pion") ||
+    f.contains("bar_pill_group_node.pion") ||
     collections::arr_iter(window_key_names).any(fn(n) { f.contains("「\{n}」") })
   }
   collections::arr_concat(collections::arr_filter(t.corner_faults(), ours), collections::arr_filter(t.audit(), ours))

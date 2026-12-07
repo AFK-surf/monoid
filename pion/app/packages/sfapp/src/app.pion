@@ -66,7 +66,7 @@ pub fn reset() -> Unit {
   sfbase::bar_timed.v = Option::None
   first_page_timing.v = Option::None
   first_page_ready_timing.v = Option::None
-  place_switch.put(1.0, loc="src/sfapp/app.mbt:79:3-79:24@stillfail")
+  place_switch.put(1.0, loc="src/sfapp/app.pion@stillfail")
   home_sheet_at_start.v = false
   sfbase::peeks_reset()
   share_in.shared.set(Option::None)
@@ -85,7 +85,7 @@ pub fn reset() -> Unit {
   splash_waited.set(false)
   splash_from.v = -1.0
   splash_owner.v = Option::None
-  launch_intro.put(1.0, loc="src/sfapp/app.mbt:98:3-98:24@stillfail")
+  launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
   launch_intro_active.set(false)
   first_shown.set(false)
   first_shown_at.v = -1.0
@@ -109,8 +109,8 @@ pub fn reset() -> Unit {
   frame_bare.v = false
   window_shown.v = false
   sfbase::held_pictures_waiting.v = []
-  cui.restore_error.clear(loc="src/sfapp/app.mbt:121:3-121:28@stillfail")
-  cui.doing.clear(loc="src/sfapp/app.mbt:122:3-122:20@stillfail")
+  cui.restore_error.clear(loc="src/sfapp/app.pion@stillfail")
+  cui.doing.clear(loc="src/sfapp/app.pion@stillfail")
   pick_reset()
   chat_bar_reset()
   dv_reset()
@@ -913,20 +913,20 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // with_theme)
   ui::set_tree_theme(sf::ui_theme_now)
   // (the window's sides beside the system's bars kept, all of it between: sides.mbt)
-  root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.mbt:781:5-781:42@stillfail") |> ignore
+  root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
   // (static by default across the whole app: structures, lists and reshapes settle at Δt 0 unless told inside
   // @view.transition for an explicit cause, libs/ui/src/view/transition.mbt)
   root.transitions_only() |> ignore
   // over another app (a share sheet over the app it came from: share.mbt): nothing but the sheet, an old view of its
   // own; the app's state's nodes let go meanwhile, made again as it opens
   root.pick(fn() { sfbase::share_over.get() }, fn(o, over) {
-    o.grow(.Is(1.0), loc="src/sfapp/app.mbt:788:7-788:22@stillfail") |> ignore
+    o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
     if over {
       over_tree(o, src)
     } else {
       app_state_tree(o, src)
     }
-  }, loc="src/sfapp/app.mbt:787:5-794:7@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail")
   // One-shot frame-0 pre-subscription for the host-cached last workspace: subscribes Home's critical topics in
   // parallel with `accounts`/`workspaces`/`prefs` so cold start collapses from 2 serial round-trips to 1 on repeat
   // launches. Only mounted when a cached workspace is present (zero node overhead when empty), and consumed
@@ -971,7 +971,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
           own.topic("changelog", sfpages::news_params()).get() |> ignore
         }
       }, fn(_) { () })
-    }, loc="src/sfapp/app.mbt:827:7-848:8@stillfail")
+    }, loc="src/sfapp/app.pion@stillfail")
   }
   // (the core what the settings put up by what has none at hand draws with (a station's card from a chat), said as
   // the tree is made and as the workspace in view changes, before what is presented is made: one put up before the
@@ -1057,7 +1057,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   })
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
   // else is presented (src/sf presented_node.mbt)
-  sf::presented_nodes(root, loc="src/sfapp/app.mbt:904:5-904:30@stillfail")
+  sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
   // what a right click offers, over every shell, switcher, viewer and presented modal (sfdesk context_menu.mbt)
   sfdesk::context_menu_node(root)
   // floating liquid-glass editing bar for focused text fields, over presented layers and below the loupe
@@ -1071,12 +1071,12 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       paste: sf::t("desktop.contextMenu.paste"),
       select_all: sf::t("desktop.contextMenu.selectAll"),
     }
-  }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.mbt:911:5-923:6@stillfail")
+  }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
   // what a write said, over all of it, in every state and shell (sfbase's toasts_node)
   sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
   // what a finger hides as it drags a field's caret or what is picked, shown larger over all of it, signed in or not
   // (the library's loupe_node: a switch's knob held's glass)
-  sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.mbt:928:5-928:40@stillfail")
+  sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
   // the window's own buttons where they are the app's (Windows', Linux's), over all of it as a title bar's are: on
   // the bar's line of a page over all the window (a window of its own, a chat's tab or a file over the whole window)
   // at any width, as in a window's whole
@@ -1120,7 +1120,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       Some(.Chat(r)) => Some(fn() { sfbase::chat_window_take_back(src, r) |> ignore })
       _ => Option::None
     }
-  }, close?=if first { Some(first_window_close) } else { Option::None }, loc="src/sfapp/app.mbt:932:5-963:6@stillfail")
+  }, close?=if first { Some(first_window_close) } else { Option::None }, loc="src/sfapp/app.pion@stillfail")
 }
 
 ///|
@@ -1129,9 +1129,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
 /// over_view).
 fn over_tree(o : view::View, src : sfbase::Source) -> Unit {
   o.show(at_once=true, share_inline, fn(w) {
-    sf::style_node(w, fn() { share_window }, loc="src/sfapp/app.mbt:973:5-973:45@stillfail")
+    sf::style_node(w, fn() { share_window }, loc="src/sfapp/app.pion@stillfail")
     share_sheet_node(w, src)
-  }, loc="src/sfapp/app.mbt:972:3-975:5@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail")
 }
 
 ///|
@@ -1140,7 +1140,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
   // (this window's, taken as its tree is made: what is the process's own its host shell's alone, host_reacts)
   let wid = ui::current_window_id()
   root.pick(fn() { app_is(src) }, fn(v, state) {
-    v.grow(.Is(1.0), loc="src/sfapp/app.mbt:984:7-984:22@stillfail") |> ignore
+    v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
     match state {
       // starting or failed, the splash: the window's tree's nodes (splash_tree)
       // starting or failed, the splash: the window's tree's nodes (splash_tree)
@@ -1241,7 +1241,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         }
       }
     }
-  }, loc="src/sfapp/app.mbt:981:3-1111:4@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail")
 }
 
 ///|
@@ -1257,7 +1257,7 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
       sfdesk::wide.tape_ask.set(Option::None)
     }
     shell_was.v = shell
-    s.grow(.Is(1.0), loc="src/sfapp/app.mbt:1078:11-1078:26@stillfail") |> ignore
+    s.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
     // the app's keys, in every tier with a workspace in view (sfdesk's keys.mbt): what is the wide frame's alone
     // passes the key on laid out Small
     if (match shell { Stacked | Taped | Paned => true, _ => false }) {
@@ -1288,7 +1288,7 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
       // the room set before what follows it is worked out), the shell picked again by it)
       .Unsized => ()
     }
-  }, loc="src/sfapp/app.mbt:1070:9-1107:11@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail")
 }
 
 ///|
@@ -1297,11 +1297,11 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
 /// sfpages' screen_node: closing it closes the window; a terminal; a chat's tab, sfdesk's tab_window_node), the library's presenters and the toasts over that, taking a finger
 /// only where they draw something.
 fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
-  v.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/app.mbt:1120:3-1120:42@stillfail") |> ignore
+  v.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/app.pion@stillfail") |> ignore
   v.show(fn() { ui::window_inset_now() }, fn(o) {
-    o.over(.Is(true), loc="src/sfapp/app.mbt:1122:5-1122:21@stillfail") |> ignore
-    o.box(fn(b) { b.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/app.mbt:1123:19-1123:65@stillfail").moves_window(.Is(true)) |> ignore }, loc="src/sfapp/app.mbt:1123:5-1123:101@stillfail") |> ignore
-  }, loc="src/sfapp/app.mbt:1121:3-1124:5@stillfail")
+    o.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
+    o.box(fn(b) { b.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/app.pion@stillfail").moves_window(.Is(true)) |> ignore }, loc="src/sfapp/app.pion@stillfail") |> ignore
+  }, loc="src/sfapp/app.pion@stillfail")
   // a station's screen (sfpages' screen_node), a terminal (sfpages' terminal_pane_node), or a chat's tab, closing it
   // closing the window. Made again for another page put in its place (sfbase's lone_page_replace)
   // (the window's own, as what started it put it: lone_page, the run's own for a run of its own)
@@ -1339,21 +1339,21 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       _ => None
     }
   }, fn(q, shown) {
-    q.over(.Is(true), loc="src/sfapp/app.mbt:1157:7-1157:23@stillfail") |> ignore
+    q.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
     match shown {
       Some((sfbase::Page::Screen(at), 0)) => {
-        q.grow(.Is(1.0), loc="src/sfapp/app.mbt:1160:11-1160:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.mbt:1160:11-1160:52@stillfail") |> ignore
+        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
         // (its frame the window's top, no band over it at any width: the band is a phone's laid out Small, never a
         // window of its own's)
-        sfpages::screen_node(q, src, at, fn() { sf::PageFrame::{ back: Option::None, top: ui::system_bars().top, foot: nav_foot(), named: false } }, on_close=fn() { lone_closed(q) }, loc="src/sfapp/app.mbt:1163:11-1169:12@stillfail")
+        sfpages::screen_node(q, src, at, fn() { sf::PageFrame::{ back: Option::None, top: ui::system_bars().top, foot: nav_foot(), named: false } }, on_close=fn() { lone_closed(q) }, loc="src/sfapp/app.pion@stillfail")
       }
       Some((sfbase::Page::Screen(_), 1)) => {
-        q.grow(.Is(1.0), loc="src/sfapp/app.mbt:1172:11-1172:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.mbt:1172:11-1172:52@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.mbt:1172:11-1172:79@stillfail") |> ignore
-        sf::waiting_node(q, fn(_) { }, loc="src/sfapp/app.mbt:1173:11-1173:42@stillfail")
+        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
+        sf::waiting_node(q, fn(_) { }, loc="src/sfapp/app.pion@stillfail")
       }
       Some((sfbase::Page::Screen(_), _)) => {
-        q.grow(.Is(1.0), loc="src/sfapp/app.mbt:1176:11-1176:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.mbt:1176:11-1176:52@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.mbt:1176:11-1176:79@stillfail") |> ignore
-        q.words(.By(fn() { sf::t("android-misc.screen.denied") }), loc="src/sfapp/app.mbt:1177:11-1177:68@stillfail").ink(.By(fn() { sf::theme().p.muted }), loc="src/sfapp/app.mbt:1177:11-1177:106@stillfail") |> ignore
+        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
+        q.words(.By(fn() { sf::t("android-misc.screen.denied") }), loc="src/sfapp/app.pion@stillfail").ink(.By(fn() { sf::theme().p.muted }), loc="src/sfapp/app.pion@stillfail") |> ignore
       }
       Some((sfbase::Page::Terminal(at), _)) =>
       // (in a window of this run beside the first: its back 移回主窗口, the terminal back on top there as it is; a run of
@@ -1394,7 +1394,7 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       Some(_) => ()
       None => ()
     }
-  }, loc="src/sfapp/app.mbt:1139:3-1198:4@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail")
 }
 
 ///|
@@ -1403,7 +1403,7 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
 /// closes it), once the press that closed it is done.
 fn lone_closed(q : view::View) -> Unit {
   let wid = ui::current_window_id()
-  q.at_moment(q.logic_at(), fn() { if wid > 0 { ui::window_close_here(wid) } else { hostapi::exit(0) } }, loc="src/sfapp/app.mbt:1207:3-1207:106@stillfail") |> ignore
+  q.at_moment(q.logic_at(), fn() { if wid > 0 { ui::window_close_here(wid) } else { hostapi::exit(0) } }, loc="src/sfapp/app.pion@stillfail") |> ignore
 }
 
 ///|
@@ -1425,7 +1425,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     sfdesk::zoom_actions(root, src, kept=false)
     root.keymap(.By(fn() { settings::keymap_of(src.topic("prefs", collections::ordered_map_new()).get().value, window_id=wid) })) |> ignore
     ui::set_tree_theme(sf::ui_theme_now)
-    root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.mbt:1229:5-1229:42@stillfail") |> ignore
+    root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
     root.transitions_only() |> ignore
     // ⌘W (a Mac's, the web's there) or Ctrl+W closes it, nothing presented over its page: what its own close button
     // does, the tab or the screen it shows let go of as it closes (sfbase's window_here_gone); a Mac's menu bar's ⌘W
@@ -1459,11 +1459,11 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       }
     })
     root.box(fn(v) {
-      v.grow(.Is(1.0), loc="src/sfapp/app.mbt:1246:7-1246:22@stillfail") |> ignore
+      v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
       lone_tree(v, src)
-    }, loc="src/sfapp/app.mbt:1245:5-1248:7@stillfail")
+    }, loc="src/sfapp/app.pion@stillfail")
     |> ignore
-    sf::presented_nodes(root, loc="src/sfapp/app.mbt:1250:5-1250:30@stillfail")
+    sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
     sfdesk::context_menu_node(root)
     ui::field_menu_bar(root) |> ignore
     sf::field_bar_node(root, fn() { true }, fn() {
@@ -1473,10 +1473,10 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
         paste: sf::t("desktop.contextMenu.paste"),
         select_all: sf::t("desktop.contextMenu.selectAll"),
       }
-    }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.mbt:1253:5-1265:6@stillfail")
+    }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
     sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
-    sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.mbt:1267:5-1267:40@stillfail")
-    sf::window_keys_node(root, line=fn() { .Bar }, dock=lone_dock(root, wid, src), loc="src/sfapp/app.mbt:1268:5-1268:50@stillfail")
+    sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
+    sf::window_keys_node(root, line=fn() { .Bar }, dock=lone_dock(root, wid, src), loc="src/sfapp/app.pion@stillfail")
   }
 }
 
@@ -1604,8 +1604,8 @@ pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur
     return
   }
   sfbase::bar_placed(from, place)
-  place_switch.put(0.0, loc="src/sfapp/app.mbt:1365:3-1365:24@stillfail")
-  place_switch.go(1.0, if way == 0 { motion::tween(switch_fade_ms, ease=.Out) } else { motion::moved(points=switch_slide) }, at=at, loc="src/sfapp/app.mbt:1366:3-1370:4@stillfail")
+  place_switch.put(0.0, loc="src/sfapp/app.pion@stillfail")
+  place_switch.go(1.0, if way == 0 { motion::tween(switch_fade_ms, ease=.Out) } else { motion::moved(points=switch_slide) }, at=at, loc="src/sfapp/app.pion@stillfail")
   // (what a finger's press on its tab asked ahead held till the place has come in: sfbase's places_ahead_node)
   let tab_end = sfbase::app.nav.tab_ends_at()
   sfbase::place_switched(if tab_end > 0.0 { tab_end } else { place_switch.ends_at() })
@@ -1618,22 +1618,22 @@ pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur
 fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   q.box(fn(page) {
-    page.over(.Is(true), loc="src/sfapp/app.mbt:1383:5-1383:24@stillfail") |> ignore
+    page.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
     page.box(fn(held) {
-      held.grow(.Is(1.0), loc="src/sfapp/app.mbt:1385:7-1385:25@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.mbt:1385:7-1385:51@stillfail") |> ignore
+      held.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
       held.show(fn() { workspace() is Some(_) }, fn(p) {
         let w = collections::opt_unwrap(signals::untracked(workspace))
-        p.grow(.Is(1.0), loc="src/sfapp/app.mbt:1388:9-1388:24@stillfail") |> ignore
+        p.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
         // (the top bar lies over the page's top: its column stays out from under it, home_top_bar_node's height)
         sfpages::lock_wait_node(p, core, settings::here_of(core, w.id, w.name), clear=fn() {
           status_top_now(p.window_w()) + bar_h
         })
         |> ignore
-      }, loc="src/sfapp/app.mbt:1386:7-1394:9@stillfail")
-    }, loc="src/sfapp/app.mbt:1384:5-1395:7@stillfail")
+      }, loc="src/sfapp/app.pion@stillfail")
+    }, loc="src/sfapp/app.pion@stillfail")
     |> ignore
-    page.box(fn(foot) { foot.height(.By(fn() { Some(nav_foot()) }), loc="src/sfapp/app.mbt:1397:25-1397:67@stillfail") |> ignore }, loc="src/sfapp/app.mbt:1397:5-1397:80@stillfail") |> ignore
-  }, loc="src/sfapp/app.mbt:1382:3-1398:5@stillfail")
+    page.box(fn(foot) { foot.height(.By(fn() { Some(nav_foot()) }), loc="src/sfapp/app.pion@stillfail") |> ignore }, loc="src/sfapp/app.pion@stillfail") |> ignore
+  }, loc="src/sfapp/app.pion@stillfail")
   |> ignore
 }
 
@@ -2257,11 +2257,11 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
   let leave_progress = match leave_progress { Some(x) => x, None => fn() { 0.0 } }
   let leave_start_scale = match leave_start_scale { Some(x) => x, None => fn() { launch_rest_scale } }
 
-  v.ground(.By(fn() { if show_ground() { sf::theme().p.bg } else { 0L } }), loc="src/sfapp/app.mbt:2097:3-2097:75@stillfail") |> ignore
+  v.ground(.By(fn() { if show_ground() { sf::theme().p.bg } else { 0L } }), loc="src/sfapp/app.pion@stillfail") |> ignore
   v.show(fn() { ui::window_inset_now() }, fn(o) {
-    o.over(.Is(true), loc="src/sfapp/app.mbt:2099:5-2099:21@stillfail") |> ignore
-    o.box(fn(b) { b.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/app.mbt:2100:19-2100:65@stillfail").moves_window(.Is(true)) |> ignore }, loc="src/sfapp/app.mbt:2100:5-2100:101@stillfail") |> ignore
-  }, loc="src/sfapp/app.mbt:2098:3-2101:5@stillfail")
+    o.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
+    o.box(fn(b) { b.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/app.pion@stillfail").moves_window(.Is(true)) |> ignore }, loc="src/sfapp/app.pion@stillfail") |> ignore
+  }, loc="src/sfapp/app.pion@stillfail")
   match splash_owner.v {
     Some(owner) if owner.alive() =>
     v.reacts(fn() { v.window_w() > 0.0 }, fn(sized) {
@@ -2285,56 +2285,56 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
       return []
     }
     splash_hollow_eye_bg_rects(v.window_w(), v.window_h(), leave_start_scale(), leave_progress(), sf::theme().p.bg)
-  }), loc="src/sfapp/app.mbt:2119:3-2131:6@stillfail")
+  }), loc="src/sfapp/app.pion@stillfail")
   .shapes(.By(fn() {
     if !android || !is_leaving() {
       return []
     }
     splash_hollow_eye_shapes(v.window_w(), v.window_h(), leave_start_scale(), leave_progress(), sf::theme().p.bg, mark(), sf::theme().dark)
-  }), loc="src/sfapp/app.mbt:2119:3-2145:6@stillfail")
+  }), loc="src/sfapp/app.pion@stillfail")
   |> ignore
   v.show(at_once=true, fn() { android && is_leaving() }, fn(c) {
     c
-    .over(.Is(true), loc="src/sfapp/app.mbt:2148:5-2149:20@stillfail")
+    .over(.Is(true), loc="src/sfapp/app.pion@stillfail")
     .points(.Is(false))
     .rects(.By(fn() {
       splash_hollow_eye_cheek_rects(c.window_w(), c.window_h(), leave_start_scale(), leave_progress(), mark(), sf::theme().dark)
-    }), loc="src/sfapp/app.mbt:2148:5-2160:8@stillfail")
+    }), loc="src/sfapp/app.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/app.mbt:2147:3-2162:5@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail")
   // Layer 1: centered 56pt brand mark that gathers and scales up continuously from t = 0 on Android via pure
   // compositor `Place`-only `.scale` over 5 static SDF rects (zero frame-0 path shader compile, zero per-frame `Paint`
   // dirtying); the instant leave begins it unmounts cleanly (`at_once=true`) and hands off to the hollow-eye exit.
-  v.lies_along(.Is(.Middle), loc="src/sfapp/app.mbt:2166:3-2166:27@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.mbt:2166:3-2166:54@stillfail") |> ignore
+  v.lies_along(.Is(.Middle), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
   v.show(at_once=true, show_mark, fn(k) {
     k
-    .width(.Is(Some(56.0)), loc="src/sfapp/app.mbt:2168:5-2169:27@stillfail")
-    .height(.By(fn() { Some(mark_h()) }), loc="src/sfapp/app.mbt:2168:5-2170:41@stillfail")
+    .width(.Is(Some(56.0)), loc="src/sfapp/app.pion@stillfail")
+    .height(.By(fn() { Some(mark_h()) }), loc="src/sfapp/app.pion@stillfail")
     .scale(.By(fn() {
       if android && launch_intro_active.get() {
         launch_mark_scale(launch_intro.shown_on(k), vh=k.window_h())
       } else {
         1.0
       }
-    }), about=view::Pivot::At(0.5, 0.5), loc="src/sfapp/app.mbt:2168:5-2180:6@stillfail")
+    }), about=view::Pivot::At(0.5, 0.5), loc="src/sfapp/app.pion@stillfail")
     .rects(.By(fn() {
       if !android || !launch_intro_active.get() {
         return []
       }
       splash_mascot_rects(56.0, mark(), sf::theme().dark)
-    }), loc="src/sfapp/app.mbt:2168:5-2186:8@stillfail")
+    }), loc="src/sfapp/app.pion@stillfail")
     .picture(.By(fn() {
       if android && launch_intro_active.get() {
         return Option::None
       }
       sf::drawable_vector(mark())
-    }), loc="src/sfapp/app.mbt:2168:5-2192:8@stillfail")
+    }), loc="src/sfapp/app.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/app.mbt:2167:3-2194:5@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail")
   // Layer 2: status/error copy anchored 16pt below the centered mark slot (hidden once exit mask starts).
   v.show(fn() { show_detail() && !is_leaving() && label() is Some(_) }, fn(s) {
-    s.over(.Is(true), loc="src/sfapp/app.mbt:2197:5-2197:21@stillfail").pad(.Is(24.0), loc="src/sfapp/app.mbt:2197:5-2197:35@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.mbt:2197:5-2197:62@stillfail") |> ignore
-    s.box(fn(g) { g.grow(.Is(1.0), loc="src/sfapp/app.mbt:2198:19-2198:34@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.mbt:2198:19-2198:55@stillfail") |> ignore }, loc="src/sfapp/app.mbt:2198:5-2198:68@stillfail") |> ignore
+    s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").pad(.Is(24.0), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
+    s.box(fn(g) { g.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore }, loc="src/sfapp/app.pion@stillfail") |> ignore
     s.box(fn(anchor) {
       anchor.height(.By(fn() {
         let base_h = mark_h()
@@ -2344,28 +2344,28 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
           1.0
         }
         Some(base_h * mult)
-      }), loc="src/sfapp/app.mbt:2200:7-2208:10@stillfail")
+      }), loc="src/sfapp/app.pion@stillfail")
       |> ignore
-    }, loc="src/sfapp/app.mbt:2199:5-2210:7@stillfail")
+    }, loc="src/sfapp/app.pion@stillfail")
     |> ignore
     s.box(fn(foot) {
-      foot.grow(.Is(1.0), loc="src/sfapp/app.mbt:2213:7-2213:25@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.mbt:2213:7-2213:46@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.mbt:2213:7-2213:72@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.mbt:2213:7-2213:99@stillfail") |> ignore
+      foot.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
       foot.box(fn(body) {
-        body.padding(.Is((0.0, 16.0, 0.0, 0.0)), loc="src/sfapp/app.mbt:2215:9-2215:48@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.mbt:2215:9-2215:75@stillfail") |> ignore
+        body.padding(.Is((0.0, 16.0, 0.0, 0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
         body.box(fn(w) {
           w
-          .words(.By(fn() { label().unwrap_or("") }), loc="src/sfapp/app.mbt:2217:11-2218:53@stillfail")
-          .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfapp/app.mbt:2217:11-2219:161@stillfail")
-          .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfapp/app.mbt:2217:11-2220:49@stillfail")
-          .words_centered(.Is(true), loc="src/sfapp/app.mbt:2217:11-2221:36@stillfail")
+          .words(.By(fn() { label().unwrap_or("") }), loc="src/sfapp/app.pion@stillfail")
+          .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfapp/app.pion@stillfail")
+          .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfapp/app.pion@stillfail")
+          .words_centered(.Is(true), loc="src/sfapp/app.pion@stillfail")
           |> ignore
-        }, loc="src/sfapp/app.mbt:2216:9-2223:11@stillfail")
+        }, loc="src/sfapp/app.pion@stillfail")
         |> ignore
-      }, loc="src/sfapp/app.mbt:2214:7-2225:9@stillfail")
+      }, loc="src/sfapp/app.pion@stillfail")
       |> ignore
-    }, loc="src/sfapp/app.mbt:2212:5-2227:7@stillfail")
+    }, loc="src/sfapp/app.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/app.mbt:2196:3-2229:5@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail")
 }
 
 ///|
@@ -2401,16 +2401,16 @@ fn splash_begin(owner : view::View, at : Double, animate_intro? : Bool) -> Unit 
   splash_from.v = at
   if animate_intro && ui::platform() == 2 {
     launch_intro_active.set(true)
-    launch_intro.put(0.0, loc="src/sfapp/app.mbt:2263:5-2263:26@stillfail")
-    launch_intro.go(1.0, motion::tween(launch_intro_ms, ease=.Linear), at=at, loc="src/sfapp/app.mbt:2264:5-2264:75@stillfail")
+    launch_intro.put(0.0, loc="src/sfapp/app.pion@stillfail")
+    launch_intro.go(1.0, motion::tween(launch_intro_ms, ease=.Linear), at=at, loc="src/sfapp/app.pion@stillfail")
   } else {
     launch_intro_active.set(false)
-    launch_intro.put(1.0, loc="src/sfapp/app.mbt:2267:5-2267:26@stillfail")
+    launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
   }
   if first_due.v >= 0.0 && first_due.v <= at + splash_label_ms + first_splash_grace_ms {
     first_splash_suppressed.set(true)
   }
-  owner.at_moment(at + splash_label_ms, fn() { splash_waited.set(true) }, loc="src/sfapp/app.mbt:2272:3-2272:74@stillfail") |> ignore
+  owner.at_moment(at + splash_label_ms, fn() { splash_waited.set(true) }, loc="src/sfapp/app.pion@stillfail") |> ignore
 }
 
 ///|
@@ -2602,7 +2602,7 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
       }
       if schedule_due is Some(due) {
         (expiry.v)()
-        expiry.v = v.at_moment(due, fn() { first_expired.set(true) }, loc="src/sfapp/app.mbt:2473:22-2473:72@stillfail")
+        expiry.v = v.at_moment(due, fn() { first_expired.set(true) }, loc="src/sfapp/app.pion@stillfail")
       }
     }
   })
@@ -2775,7 +2775,7 @@ fn first_splash_node(v : view::View) -> Unit {
   let android = ui::platform() == 2
   let leave_ms = if android { splash_leave_ms } else { 0.0 }
   v.box(fn(host) {
-    host.transitions_only().over(.Is(true), loc="src/sfapp/app.mbt:2617:5-2617:43@stillfail").points(.Is(false)) |> ignore
+    host.transitions_only().over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
     let want = fn() {
       (sfbase::first_page_waits.get() &&
         ((android && first_was_hidden.get()) || (splash_waited.get() && !first_splash_suppressed.get()))) ||
@@ -2803,15 +2803,15 @@ fn first_splash_node(v : view::View) -> Unit {
     host.show(at_once=true, leave=leave_ms, fn() { shown.get() }, fn(s) {
       s.owns(fn() { sfbase::first_splash_leaving.set(false) }) |> ignore
       let u = motion::presence_in(s, motion::tween(0.0, ease=.Linear), exit=motion::tween(splash_leave_ms, ease=.Linear), from=1.0, carries=true)
-      s.over(.Is(true), loc="src/sfapp/app.mbt:2659:9-2659:25@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
+      s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
       splash_of_tree(s, fn() { Some(first_words.get()) }, fn() { false }, show_details=fn() {
         !first_splash_suppressed.get() &&
         !(splash_from.v >= 0.0 &&
           first_due.v >= 0.0 &&
           first_due.v <= splash_from.v + splash_label_ms + first_splash_grace_ms)
       }, show_ground=fn() { !s.leaving() }, is_leaving=fn() { s.leaving() }, leave_progress=fn() { if s.leaving() { 1.0 - u() } else { 0.0 } }, leave_start_scale=fn() { leave_start_scale.v })
-    }, loc="src/sfapp/app.mbt:2646:5-2676:6@stillfail")
-  }, loc="src/sfapp/app.mbt:2616:3-2677:5@stillfail")
+    }, loc="src/sfapp/app.pion@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail")
   |> ignore
 }
 

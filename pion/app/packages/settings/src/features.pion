@@ -13,7 +13,7 @@ import "collections"
 
 ///|
 fn features_reset() -> Unit {
-  experimental_chosen.clear(loc="src/sfapp/settings/features.mbt:13:3-13:30@stillfail")
+  experimental_chosen.clear(loc="src/sfapp/settings/features.pion@stillfail")
 }
 
 ///|
@@ -23,7 +23,7 @@ pub fn feature_from(prefs : Option[codec::Json], id : String) -> Bool {
   match experimental_chosen.get(id) {
     Option::Some(v) => {
       if v == said && prefs is Some(_) {
-        experimental_chosen.remove(id, loc="src/sfapp/settings/features.mbt:23:9-23:39@stillfail")
+        experimental_chosen.remove(id, loc="src/sfapp/settings/features.pion@stillfail")
       }
       v
     }
@@ -87,7 +87,7 @@ pub fn set_experimental(core : Core, id : String, on : Bool) -> Unit {
       match r {
         Ok(_) => ()
         Err(e) => {
-          experimental_chosen.remove(id, loc="src/sfapp/settings/features.mbt:87:11-87:41@stillfail")
+          experimental_chosen.remove(id, loc="src/sfapp/settings/features.pion@stillfail")
           (core.say)(
             fill("android-misc.act.failed", [("what", tr("web-pages.experimental.title")), ("error", error_text(e))]),
           )

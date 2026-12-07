@@ -10,6 +10,7 @@ import "readops_core"
 import "readops_usage"
 import "sql_db"
 import "station_cloud"
+import "station_ops"
 import "station_store"
 import "station_sys"
 
@@ -123,19 +124,17 @@ fn comma_read_usage(db : sql_db::Db, client : builders_core::ShellClient, data :
 
 // This station's `outflowUsage` or `outflowChats` of the workspace `args.ws` names, as its reader answers it
 // (read/outflow.ts), the chat order index made first where it is not yet.
-fn comma_read_here(w : World, data : String, db : sql_db::Db, op : String, args : base_codec::Json) -> Result[String, String] {
+fn comma_read_here_at(data : String, db : sql_db::Db, op : String, args : base_codec::Json, words : host_upkeep::Words, now_ms : Int64) -> Result[String, String] {
   let client = builders_core::ShellClient::new()
   let fields = match args { Obj(fs) => fs; _ => [] }
   if op == "outflowUsage" {
     return comma_read_usage(db, client, data, base_codec::json_obj([("args", base_codec::json_obj(fields))]))
   }
   if op != "outflowChats" { return Err("no such read") }
-  let words = host_upkeep::config_lang(w, data)
   base_codec::json_obj_set(fields, "words", base_codec::json_obj([
     ("localPage", base_codec::json_str(words.tr("station.creator.localPage", []))), ("admin", base_codec::json_str(words.tr("station.author.admin", []))),
     ("untitled", base_codec::json_str(words.tr("station.chat.untitled", []))), ("directMessage", base_codec::json_str(words.tr("station.chat.directMessage", []))),
   ]))
-  let now_ms = clock_now_ms(w)
   base_codec::json_obj_set(fields, "now", base_codec::json_int64(now_ms))
   let req_ws = optional(field(prop(args, "ws"), "workspace"))
   match comma_pages_of(data, req_ws, now_ms.to_double() / 1000.0) { Some(p) => base_codec::json_obj_set(fields, "pages", p); None => () }
@@ -158,6 +157,36 @@ fn comma_read_here(w : World, data : String, db : sql_db::Db, op : String, args 
     }
   }
   Err("unreachable")
+}
+
+fn comma_read_here(w : World, data : String, db : sql_db::Db, op : String, args : base_codec::Json) -> Result[String, String] {
+  comma_read_here_at(data, db, op, args, host_upkeep::config_lang(w, data), clock_now_ms(w))
+}
+
+fn comma_peer_read_here(
+  data : String,
+  db : sql_db::Db,
+  ws : String,
+  op : String,
+  args : String,
+  words : host_upkeep::Words,
+  now_ms : Int64,
+) -> Result[String, String] {
+  if ws.trim() == "" {
+    return Err("which workspace is not known")
+  }
+  let cloud = cloud_of(data)
+  let fields = match base_codec::json_parse(args) { Ok(Obj(fs)) => fs; _ => [] }
+  let lang_str = match words.lang {
+    station_ops::Lang::Zh => "zh"
+    station_ops::Lang::ZhTw => "zh-TW"
+    station_ops::Lang::En => "en"
+    station_ops::Lang::Ja => "ja"
+    station_ops::Lang::Ko => "ko"
+  }
+  base_codec::json_obj_set(fields, "lang", base_codec::json_str(lang_str))
+  base_codec::json_obj_set(fields, "ws", base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(ws == field(cloud, "workspace")))]))
+  comma_read_here_at(data, db, op, base_codec::json_obj(fields), words, now_ms)
 }
 
 // One station's usage (when `usage`) and chats of the workspace from `from` until `to` by `ask` (peer.ts `stationRows`):
@@ -655,11 +684,14 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
     }
     Built(ws, usage, unread, sc, tc) => self.built(ws, usage, unread, sc, tc, now)
     Read(ws, op, args, reply, wake) => {
+      if ws.trim() == "" {
+        let _ = reply.send(Err("which workspace is not known"))
+        if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+        return
+      }
       let db = match self.reads { Some(d) => Ok(d); None => match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) { Ok(d) => { self.reads = Some(d); Ok(d) }; Err(e) => Err(e.message) } }
-      let cloud = cloud_of(self.data)
-      let fields = match base_codec::json_parse(args) { Ok(Obj(fs)) => fs; _ => [] }
-      base_codec::json_obj_set(fields, "ws", base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(ws == field(cloud, "workspace")))]))
-      let _ = reply.send(match db { Ok(d) => comma_read_here(self.w, self.data, d, op, base_codec::json_obj(fields)); Err(e) => Err(e) })
+      let words = host_upkeep::config_lang(self.w, self.data)
+      let _ = reply.send(match db { Ok(d) => comma_peer_read_here(self.data, d, ws, op, args, words, clock_now_ms(self.w)); Err(e) => Err(e) })
       if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
     }
     Active(by) => {

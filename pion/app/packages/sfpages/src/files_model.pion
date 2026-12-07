@@ -378,7 +378,7 @@ pub fn refresh_folder(src : sfbase::Source, at : sfbase::DriveAt) -> Unit {
     "drive.refresh",
     codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(at.path))])),
     fn(r) {
-      refreshing_now.remove(key, loc="src/sfpages/files_model.mbt:415:7-415:33@stillfail")
+      refreshing_now.remove(key, loc="src/sfpages/files_model.pion@stillfail")
       (act_said(sf::t("web-pages.drive.refreshWhat")))(r)
     },
   )

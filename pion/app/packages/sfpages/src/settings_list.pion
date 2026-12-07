@@ -401,7 +401,7 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
     true
   }
   parent.box(fn(page) {
-    sf::style_node(page, fn() { if on_page { settings_search_page } else { settings_search_side } }, loc="src/sfpages/settings_list.mbt:475:5-475:101@stillfail")
+    sf::style_node(page, fn() { if on_page { settings_search_page } else { settings_search_side } }, loc="src/sfpages/settings_list.pion@stillfail")
     page.reacts(fn() { own.text() }, fn(w) { settings_search_field.set(w) })
     page.reacts(fn() { settings_search_field.text() }, fn(w) {
       if signals::untracked(fn() { own.text() }) != w {
@@ -432,9 +432,9 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
     }, cleared=fn() {
       settings_search_picked.set("")
       settings_search_active.set("")
-    }, loc="src/sfpages/settings_list.mbt:492:5-518:6@stillfail")
+    }, loc="src/sfpages/settings_list.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/settings_list.mbt:474:3-520:5@stillfail")
+  }, loc="src/sfpages/settings_list.pion@stillfail")
   |> ignore
 }
 
@@ -738,7 +738,7 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
   // kept asked of the core as it is asked to be read again, as the page's list asks it)
   let parts = signals::computed(fn(_) {
     settings_found(settings_parts_of(core, here(), bars=false, kept=settings::kept_told()), core, here(), query(), true)
-  }, loc="src/sfpages/settings_list.mbt:903:15-905:5@stillfail")
+  }, loc="src/sfpages/settings_list.pion@stillfail")
   let searching = fn() { query() != "" }
   // (while the search finds: the one row lit, by its key (settings_side_rows_node's order of them); none at all with
   // no words, each row then lit by the page beside it as ever)
@@ -779,7 +779,7 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
     } else {
       ""
     }
-  }, loc="src/sfpages/settings_list.mbt:909:16-946:5@stillfail")
+  }, loc="src/sfpages/settings_list.pion@stillfail")
   let lights = fn(r : SettingsRow) {
     if searching() {
       chosen.get() == r.key
@@ -825,21 +825,21 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
     if k == "empty" {
       // (its words where the rows' and the field's start: the sidebar's hint, as far in as its rows' words)
       line.box(fn(e) {
-        sf::style_node(e, fn() { sf::side_hint_at(at) }, loc="src/sfpages/settings_list.mbt:992:9-992:57@stillfail")
-        sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { sf::secondary }, loc="src/sfpages/settings_list.mbt:993:9-993:84@stillfail") |> ignore
-      }, loc="src/sfpages/settings_list.mbt:991:7-994:9@stillfail")
+        sf::style_node(e, fn() { sf::side_hint_at(at) }, loc="src/sfpages/settings_list.pion@stillfail")
+        sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { sf::secondary }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      }, loc="src/sfpages/settings_list.pion@stillfail")
       |> ignore
     } else if k.starts_with("head/") {
       let key = utf16::substr(k, start=5, end=utf16::len(k))
       // (its words as they are now, told on only as they change: not each time another row's does)
-      let heading = signals::computed(fn(_) { collections::opt_map(part_of(key), fn(p) { p.heading }).unwrap_or("") }, loc="src/sfpages/settings_list.mbt:999:21-999:101@stillfail")
-      sf::list_heading_node(line, fn() { heading.get() }, at, loc="src/sfpages/settings_list.mbt:1000:7-1000:62@stillfail")
+      let heading = signals::computed(fn(_) { collections::opt_map(part_of(key), fn(p) { p.heading }).unwrap_or("") }, loc="src/sfpages/settings_list.pion@stillfail")
+      sf::list_heading_node(line, fn() { heading.get() }, at, loc="src/sfpages/settings_list.pion@stillfail")
     } else if k.starts_with("apart/") {
-      line.box(fn(a) { sf::style_node(a, fn() { settings_side_apart }, loc="src/sfpages/settings_list.mbt:1002:24-1002:71@stillfail") }, loc="src/sfpages/settings_list.mbt:1002:7-1002:74@stillfail") |> ignore
+      line.box(fn(a) { sf::style_node(a, fn() { settings_side_apart }, loc="src/sfpages/settings_list.pion@stillfail") }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
     } else {
       settings_side_row_node(line, utf16::substr(k, start=4, end=utf16::len(k)), row_of, lights, open, at)
     }
-  }, loc="src/sfpages/settings_list.mbt:987:3-1006:5@stillfail")
+  }, loc="src/sfpages/settings_list.pion@stillfail")
   fn() {
     let out : Array[SettingsRow] = []
     for p in parts.untracked() {
@@ -863,7 +863,7 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
 fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -> Option[(SettingsRow, Bool)], lights : (SettingsRow) -> Bool, open : (settings::Route) -> Unit, at : sf::ListAt) -> Unit {
   // (the row as it is now, told on only as it changes: a change of another row's, of a count elsewhere in the
   // settings, runs none of this one's bindings)
-  let held = signals::computed(fn(_) { row_of(key) }, loc="src/sfpages/settings_list.mbt:1036:14-1036:54@stillfail")
+  let held = signals::computed(fn(_) { row_of(key) }, loc="src/sfpages/settings_list.pion@stillfail")
   let row = fn() { collections::opt_map(held.get(), fn(r) { r.0 }) }
   let said = fn(f : (SettingsRow) -> String) { fn() { collections::opt_map(row(), f).unwrap_or("") } }
   let selected = fn() {
@@ -879,17 +879,17 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
       } else {
         settings_side_last
       }
-    }, loc="src/sfpages/settings_list.mbt:1046:5-1052:7@stillfail")
+    }, loc="src/sfpages/settings_list.pion@stillfail")
     o.box(fn(r) {
-      sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across).then(sf::row_least_h()) }, loc="src/sfpages/settings_list.mbt:1054:7-1054:105@stillfail")
-      r.fits(.Is(true), loc="src/sfpages/settings_list.mbt:1055:7-1055:23@stillfail") |> ignore
+      sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across).then(sf::row_least_h()) }, loc="src/sfpages/settings_list.pion@stillfail")
+      r.fits(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       sf::presses_node(r, fn() {
         match signals::untracked(row) {
           Some(x) => settings_search_chose(x, open)
           None => ()
         }
       })
-      r.says(.By(fn() { Some(view::said(view::Role::Link, label=said(fn(x) { x.title })())) }), loc="src/sfpages/settings_list.mbt:1062:7-1062:83@stillfail") |> ignore
+      r.says(.By(fn() { Some(view::said(view::Role::Link, label=said(fn(x) { x.title })())) }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       sf::nav_ground_node(r, selected)
       // (what it is by: a line icon in its mark's column, the account's a person's, the workspace's people's)
       let icon = match collections::opt_map(signals::untracked(row), fn(x) { x.lead }) {
@@ -899,19 +899,19 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
         None => ""
       }
       if icon != "" {
-        sf::icon_node(r, icon, settings_side_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.mbt:1072:9-1072:85@stillfail") |> ignore
+        sf::icon_node(r, icon, settings_side_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       }
       r.box(fn(w) {
-        sf::style_node(w, fn() { settings_side_words }, in_row=true, loc="src/sfpages/settings_list.mbt:1075:9-1075:69@stillfail")
-        sf::words_node(w, said(fn(x) { x.title }), fn() { sf::theme().chat_list.title.then(settings_side_title) }, loc="src/sfpages/settings_list.mbt:1076:9-1076:115@stillfail") |> ignore
-      }, loc="src/sfpages/settings_list.mbt:1074:7-1077:9@stillfail")
+        sf::style_node(w, fn() { settings_side_words }, in_row=true, loc="src/sfpages/settings_list.pion@stillfail")
+        sf::words_node(w, said(fn(x) { x.title }), fn() { sf::theme().chat_list.title.then(settings_side_title) }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      }, loc="src/sfpages/settings_list.pion@stillfail")
       |> ignore
       r.show(fn() { said(fn(x) { x.value })() != "" }, fn(e) {
         // (what the row holds itself leaves where it has not the room: what is at its end, before its title is cut)
-        e.drops(.Is(1), loc="src/sfpages/settings_list.mbt:1081:9-1081:23@stillfail") |> ignore
+        e.drops(.Is(1), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
         e.box(fn(end) {
-          sf::style_node(end, fn() { settings_side_end }, loc="src/sfpages/settings_list.mbt:1083:11-1083:58@stillfail")
-          end.show(fn() { collections::opt_map(row(), fn(x) { x.dot }).unwrap_or(false) }, fn(d) { sf::state_dot_node(d, fn() { "error" }, loc="src/sfpages/settings_list.mbt:1084:82-1084:121@stillfail") }, loc="src/sfpages/settings_list.mbt:1084:11-1084:124@stillfail")
+          sf::style_node(end, fn() { settings_side_end }, loc="src/sfpages/settings_list.pion@stillfail")
+          end.show(fn() { collections::opt_map(row(), fn(x) { x.dot }).unwrap_or(false) }, fn(d) { sf::state_dot_node(d, fn() { "error" }, loc="src/sfpages/settings_list.pion@stillfail") }, loc="src/sfpages/settings_list.pion@stillfail")
           sf::words_node(end, said(fn(x) { x.value }), fn() {
             let words = sf::theme().chat_list.last.then(settings_side_said)
             if collections::opt_map(row(), fn(x) { x.bad }).unwrap_or(false) {
@@ -919,14 +919,14 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
             } else {
               words
             }
-          }, loc="src/sfpages/settings_list.mbt:1085:11-1092:13@stillfail")
+          }, loc="src/sfpages/settings_list.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/settings_list.mbt:1082:9-1094:11@stillfail")
+        }, loc="src/sfpages/settings_list.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/settings_list.mbt:1079:7-1096:9@stillfail")
-    }, loc="src/sfpages/settings_list.mbt:1053:5-1097:7@stillfail")
+      }, loc="src/sfpages/settings_list.pion@stillfail")
+    }, loc="src/sfpages/settings_list.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/settings_list.mbt:1045:3-1099:5@stillfail")
+  }, loc="src/sfpages/settings_list.pion@stillfail")
   |> ignore
 }
 
@@ -979,7 +979,7 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
   // a topic it reads that its rows do not say wakes nothing under it)
   let parts = signals::computed(fn(_) {
     settings_found(settings_parts_of(core, here(), bars=bars(), kept=settings::kept_told()), core, here(), query(), false)
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/settings_list.mbt:1161:15-1166:4@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/settings_list.pion@stillfail")
   v.reacts(fn() { settings::kept_asked() }, fn(_) { settings::kept_ask(core) })
   // (its cards: each by its group's key (the account's and the workspace's by their rows'), its heading, its rows' keys; the account and the workspace each a card of
   // their own, as large as who and where they are)
@@ -1002,7 +1002,7 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
       }
     }
     out
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/settings_list.mbt:1173:79-1192:4@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/settings_list.pion@stillfail")
   let cards = fn() { cards_now.get() }
   let card_of = fn(id : String) {
     let all = cards()
@@ -1041,16 +1041,16 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
         out
       }, choose=fn(r) { settings_search_chose(r, open) })
     } else if id == "settings-search-empty" {
-      sf::page_note_node(block, fn() { sf::t("common.noMatch") }, loc="src/sfpages/settings_list.mbt:1237:7-1237:66@stillfail")
+      sf::page_note_node(block, fn() { sf::t("common.noMatch") }, loc="src/sfpages/settings_list.pion@stillfail")
     } else {
       let heading = fn() { collections::opt_map(card_of(id), fn(c) { c.1 }).unwrap_or("") }
-      block.show(fn() { heading() != "" }, fn(h) { sf::heading_node(h, heading, loc="src/sfpages/settings_list.mbt:1240:52-1240:80@stillfail") }, loc="src/sfpages/settings_list.mbt:1240:7-1240:83@stillfail")
+      block.show(fn() { heading() != "" }, fn(h) { sf::heading_node(h, heading, loc="src/sfpages/settings_list.pion@stillfail") }, loc="src/sfpages/settings_list.pion@stillfail")
       sf::group_node(block, fn(g) {
         g.each(fn() { collections::opt_map(card_of(id), fn(c) { c.2 }).unwrap_or([]) }, fn(k) { k }, fn(rb, key) {
           let key = key.untracked()
           settings_row_node(rb, core, here, key, row_of, open, stint)
-        }, loc="src/sfpages/settings_list.mbt:1242:9-1245:11@stillfail")
-      }, loc="src/sfpages/settings_list.mbt:1241:7-1246:9@stillfail")
+        }, loc="src/sfpages/settings_list.pion@stillfail")
+      }, loc="src/sfpages/settings_list.pion@stillfail")
     }
   })
 }
@@ -1062,7 +1062,7 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
 /// letter).
 fn settings_row_node(v : view::View, core : settings::Core, here : () -> settings::Here, key : String, row_of : (String) -> Option[SettingsRow], open : (settings::Route) -> Unit, stint : () -> Int) -> Unit {
   // (its row looked up once as the list changes, and what of it reads it woken only where this row comes out otherwise)
-  let row_now = signals::computed(fn(_) { row_of(key) }, same=fn(a, b) { a == b }, loc="src/sfpages/settings_list.mbt:1266:17-1266:83@stillfail")
+  let row_now = signals::computed(fn(_) { row_of(key) }, same=fn(a, b) { a == b }, loc="src/sfpages/settings_list.pion@stillfail")
   let row = fn() { row_now.get() }
   let said = fn(f : (SettingsRow) -> String) { fn() { collections::opt_map(row(), f).unwrap_or("") } }
   let shown = signals::untracked(row)
@@ -1073,7 +1073,7 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
       sf::avatar_node(l, fn() { here().email }, said(fn(r) { r.title }), fn() {
         let p = here().picture
         if p == "" { "" } else { (core.picture)(p, stint()) }
-      }, sf::identity_mark, loc="src/sfpages/settings_list.mbt:1274:9-1277:30@stillfail")
+      }, sf::identity_mark, loc="src/sfpages/settings_list.pion@stillfail")
     })
     Some(Space(_, _)) => .LeadTile(fn(l) { settings_space_node(l, row, stint) })
     None => .NoLead
@@ -1083,7 +1083,7 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
       Some(r) => settings_search_chose(r, open)
       None => ()
     }
-  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false), note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.mbt:1282:3-1298:4@stillfail")
+  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false), note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
 }
 
 ///|
@@ -1104,34 +1104,34 @@ fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], sti
   parent.box(fn(t) {
     let side = sf::row_tile_side_node(parent, t)
     t
-    .width(.By(side), loc="src/sfpages/settings_list.mbt:1318:5-1319:21@stillfail")
-    .height(.By(side), loc="src/sfpages/settings_list.mbt:1318:5-1320:22@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(sf::small_radius) }), loc="src/sfpages/settings_list.mbt:1318:5-1321:68@stillfail")
+    .width(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
+    .height(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
+    .radius(.By(fn() { ui::tree_theme().corner(sf::small_radius) }), loc="src/sfpages/settings_list.pion@stillfail")
     // (the row's lead tile (LeadTile): the ladder's inset (8) from its start, top and foot, concentric with its corners
     // there, the small block's 10)
-    .clips(.Is(true), loc="src/sfpages/settings_list.mbt:1318:5-1324:21@stillfail")
-    .row(.Is(true), loc="src/sfpages/settings_list.mbt:1318:5-1325:19@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/settings_list.mbt:1318:5-1326:32@stillfail")
-    .lies_along(.Is(.Middle), loc="src/sfpages/settings_list.mbt:1318:5-1327:28@stillfail")
+    .clips(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
+    .row(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/settings_list.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/settings_list.pion@stillfail")
     .ground(.By(fn() {
       let p = sf::theme().p
       if picture() { p.card } else { p.chip }
-    }), loc="src/sfpages/settings_list.mbt:1318:5-1331:8@stillfail")
+    }), loc="src/sfpages/settings_list.pion@stillfail")
     |> ignore
     let ink = fn() { sf::theme().p.text }
     t.show(picture, fn(p) {
-      sf::station_mark_node(p, fn() { mark().0 }, fn() { mark().1 }, sf::identity_mark, ink, stint, loc="src/sfpages/settings_list.mbt:1335:7-1335:100@stillfail")
-    }, loc="src/sfpages/settings_list.mbt:1334:5-1336:7@stillfail")
+      sf::station_mark_node(p, fn() { mark().0 }, fn() { mark().1 }, sf::identity_mark, ink, stint, loc="src/sfpages/settings_list.pion@stillfail")
+    }, loc="src/sfpages/settings_list.pion@stillfail")
     t.show(fn() { !picture() && sf::has_station_mark(mark().0, mark().1) }, fn(p) {
-      sf::station_mark_node(p, fn() { mark().0 }, fn() { mark().1 }, sf::workspace_tile_mark, ink, stint, loc="src/sfpages/settings_list.mbt:1338:7-1338:106@stillfail")
-    }, loc="src/sfpages/settings_list.mbt:1337:5-1339:7@stillfail")
+      sf::station_mark_node(p, fn() { mark().0 }, fn() { mark().1 }, sf::workspace_tile_mark, ink, stint, loc="src/sfpages/settings_list.pion@stillfail")
+    }, loc="src/sfpages/settings_list.pion@stillfail")
     t.show(fn() { !picture() && !sf::has_station_mark(mark().0, mark().1) }, fn(l) {
       l
-      .words(.By(fn() { sf::initial(mark().2) }), loc="src/sfpages/settings_list.mbt:1341:7-1342:49@stillfail")
-      .words_look(.By(fn() { ui::style_words(sf::workspace_letter) }), loc="src/sfpages/settings_list.mbt:1341:7-1343:70@stillfail")
-      .ink(.By(fn() { ui::style_ink(sf::workspace_letter) }), loc="src/sfpages/settings_list.mbt:1341:7-1344:61@stillfail")
+      .words(.By(fn() { sf::initial(mark().2) }), loc="src/sfpages/settings_list.pion@stillfail")
+      .words_look(.By(fn() { ui::style_words(sf::workspace_letter) }), loc="src/sfpages/settings_list.pion@stillfail")
+      .ink(.By(fn() { ui::style_ink(sf::workspace_letter) }), loc="src/sfpages/settings_list.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/settings_list.mbt:1340:5-1346:7@stillfail")
-  }, loc="src/sfpages/settings_list.mbt:1316:3-1347:5@stillfail")
+    }, loc="src/sfpages/settings_list.pion@stillfail")
+  }, loc="src/sfpages/settings_list.pion@stillfail")
   |> ignore
 }

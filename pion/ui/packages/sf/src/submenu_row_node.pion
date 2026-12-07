@@ -145,7 +145,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
     }
     if same_view(open_row.untracked(), Some(r)) {
       aim_slot.v = None
-      open_row.set(None, loc="src/controls/submenu_row_node.mbt:147:7-147:25@ui")
+      open_row.set(None, loc="src/controls/submenu_row_node.pion@ui")
     }
   }
   let open = fn(r : view::View, key : Bool, hand : Bool) {
@@ -164,7 +164,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
       transient_claim(sub_id.v, fn() { holder_ref.v }, fn() { false }, fn() { close(r) })
     }
     aim_slot.v = Some(fn() { in_aim_corridor(r) })
-    open_row.set(Some(r), loc="src/controls/submenu_row_node.mbt:166:5-166:26@ui")
+    open_row.set(Some(r), loc="src/controls/submenu_row_node.pion@ui")
   }
   let sub = headless::Submenu::new(fn() {
     match row_ref.v {
@@ -194,7 +194,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
     // (its menu made as it opens, as it was opened then: by the keyboard or not; let go at once as it closes; made in
     // the panel's layer, in what lives as long as its row does (View::lives_with: its scope the row's, as a tip's in
     // its layer): out of sight as its row starts leaving, back as that comes back, gone with it)
-    let holder = layer.box(fn(h) { h.over(view::Live::Is(true), loc="src/controls/submenu_row_node.mbt:213:38-213:54@ui") |> ignore }, loc="src/controls/submenu_row_node.mbt:213:20-213:67@ui").lives_with(r)
+    let holder = layer.box(fn(h) { h.over(view::Live::Is(true), loc="src/controls/submenu_row_node.pion@ui") |> ignore }, loc="src/controls/submenu_row_node.pion@ui").lives_with(r)
     holder_ref.v = Some(holder)
     let was_on_row = signals::ref_new(false)
     let hover_state = fn() {
@@ -241,7 +241,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
               signals::untracked(fn() { r.pointed_in() && r.takes_input() }) {
                 open(r, false, false)
               }
-            }, loc="src/controls/submenu_row_node.mbt:253:17-261:19@ui"),)
+            }, loc="src/controls/submenu_row_node.pion@ui"),)
           }
         } else if !on_row {
           stop_open()
@@ -263,7 +263,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
           !signals::untracked(fn() { r.pointed_in() || holder.pointed_in() }) {
             close(r)
           }
-        }, loc="src/controls/submenu_row_node.mbt:275:13-285:15@ui"),)
+        }, loc="src/controls/submenu_row_node.pion@ui"),)
       }
     })
     // (asked of every node that takes keys, the topmost first: its own while it has the focus)
@@ -290,7 +290,7 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
     |> ignore
     holder.show(fn() { same_view(open_row.get(), Some(r)) }, at_once=true, fn(m) {
       // (the focus given back to its row as it goes: what opened it, kit's submenu's return_focus)
-      m.over(view::Live::Is(true), loc="src/controls/submenu_row_node.mbt:313:9-313:25@ui").opened_by(view::Opener::ByNode(r.id())) |> ignore
+      m.over(view::Live::Is(true), loc="src/controls/submenu_row_node.pion@ui").opened_by(view::Opener::ByNode(r.id())) |> ignore
       let items_now = items()
       let (sub_host, sub_offset) = match r.lent(floating_host_lent) {
         Some(h) if h.alive() => (Some(h.id()), floating_surface_gap)
@@ -300,6 +300,6 @@ pub fn submenu_row_node(parent : view::View, label : () -> String, items : () ->
         close(r)
         (item.select)()
       }, fn() { close(r) }, max_w=submenu_max_w, side=side, modal=false, false, panel_ref=menu_panel_ref, host?=sub_host)
-    }, loc="src/controls/submenu_row_node.mbt:311:7-341:9@ui")
+    }, loc="src/controls/submenu_row_node.pion@ui")
   })
 }

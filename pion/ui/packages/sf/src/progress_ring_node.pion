@@ -20,9 +20,9 @@ fn progress_ring_live_node(parent : view::View, size : () -> Double, part : () -
 
   headless::progress(parent, fn() { Some(part()) }, fn(v, _p) {
     v
-    .width(.By(fn() { Some(size()) }), loc="src/controls/progress_ring_node.mbt:20:7-21:29@ui")
-    .height(.By(fn() { Some(size()) }), loc="src/controls/progress_ring_node.mbt:20:7-22:30@ui")
-    .shapes(.By(fn() { ring_shapes(size(), part(), color()) }), loc="src/controls/progress_ring_node.mbt:20:7-23:63@ui")
+    .width(.By(fn() { Some(size()) }), loc="src/controls/progress_ring_node.pion@ui")
+    .height(.By(fn() { Some(size()) }), loc="src/controls/progress_ring_node.pion@ui")
+    .shapes(.By(fn() { ring_shapes(size(), part(), color()) }), loc="src/controls/progress_ring_node.pion@ui")
     |> ignore
   }, min=0.0, max=1.0, label=label, made_for=loc, loc=loc)
 }

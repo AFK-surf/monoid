@@ -55,13 +55,13 @@ pub fn segment_rule_node(parent : view::View, segs : Segments, beside : () -> (I
   let tall = match tall { Some(v) => v, None => 12.0 }
 
   parent.box(made_for=loc, fn(r) {
-    r.width(.Is(Some(rule_w)), loc="src/controls/segment_rule_node.mbt:56:5-56:30@ui").height(.Is(Some(tall)), loc="src/controls/segment_rule_node.mbt:56:5-56:53@ui").shrink(.Is(0.0), loc="src/controls/segment_rule_node.mbt:56:5-56:69@ui") |> ignore
+    r.width(.Is(Some(rule_w)), loc="src/controls/segment_rule_node.pion@ui").height(.Is(Some(tall)), loc="src/controls/segment_rule_node.pion@ui").shrink(.Is(0.0), loc="src/controls/segment_rule_node.pion@ui") |> ignore
     let gone = motion::hover_fade(r, fn() {
       let (a, b) = beside()
       segs.lit(a) || segs.lit(b)
     }, duration_ms=dur_ms, instant_off=fn() {
       ui::pointing() is .Finger
-    }, loc="src/controls/segment_rule_node.mbt:57:16-62:7@ui")
-    r.ground(.By(fn() { alpha(rule_color(), 1.0 - gone()) }), loc="src/controls/segment_rule_node.mbt:63:5-63:61@ui") |> ignore
-  }, loc="src/controls/segment_rule_node.mbt:55:3-64:5@ui")
+    }, loc="src/controls/segment_rule_node.pion@ui")
+    r.ground(.By(fn() { alpha(rule_color(), 1.0 - gone()) }), loc="src/controls/segment_rule_node.pion@ui") |> ignore
+  }, loc="src/controls/segment_rule_node.pion@ui")
 }

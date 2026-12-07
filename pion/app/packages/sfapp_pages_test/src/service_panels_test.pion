@@ -182,7 +182,7 @@ fn svc_corners(t : ui::Tester, at : String, wide~ : Bool) -> Unit {
   // (made by the switch the panel's row of 移动页面 is made of)
   let s = t.get(.Switch, label="移动页面").rect
   let made = t.sources_at(s.0 + s.2 / 2.0, s.1 + s.3 / 2.0)
-  if !(made.contains("ui/src/controls/page_node.mbt") && made.contains("stillfail/src/sfpages/service.mbt")) { panic("assertion failed at service_panels_test.mbt:175: \{at}: \{made}") }
+  if !(made.contains("ui/src/controls/page_node.pion") && made.contains("stillfail/src/sfpages/service.pion")) { panic("assertion failed at service_panels_test.mbt:175: \{at}: \{made}") }
 }
 
 ///|
