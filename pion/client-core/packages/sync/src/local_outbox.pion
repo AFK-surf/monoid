@@ -67,6 +67,7 @@ pub struct PendingChatOp {
   // That refusal as its station's code (`failedCode`, `views/local.ts` `Pending.failedCode`), to say it in the language
   // then; none for a no-route one or one without a valid code.
   pub mut failed_code : Option[base_codec::Json]
+  pub mut listed : Bool
   pub mut making : Bool
   // What was sent to it before its station made it (`views/local.ts` `Pending.queue`), oldest first: each goes to the
   // chat's outbox, in order, once it is made (`pendingMade`).
@@ -107,6 +108,7 @@ pub struct LocalOutbox {
   mut next_change_id : Int
   queued_messages : Array[OutboxMessage]
   queued_pending : Array[PendingChatOp]
+  unlisted_made_pending : Map[String, String]
   made_here : Map[String, Array[(Int, String, String)]]
   first_sends : Map[String, FirstChatSends]
   first_stations_read : Map[String, Bool]
@@ -200,6 +202,7 @@ pub fn LocalOutbox::new(
     next_change_id: 1,
     queued_messages: [],
     queued_pending: [],
+    unlisted_made_pending: Map::new(),
     made_here: Map::new(),
     first_sends: Map::new(),
     first_stations_read: Map::new(),
@@ -259,6 +262,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.db = new_db
   self.queued_messages.clear()
   self.queued_pending.clear()
+  self.unlisted_made_pending.clear()
   self.queued_overlays.clear()
   self.made_here.clear()
   self.in_flight_threads.clear()
@@ -304,7 +308,8 @@ pub fn LocalOutbox::has_unreached_for_station(self : LocalOutbox, station : Stri
     }
   }
   for i in 0..<self.queued_pending.length() {
-    if self.queued_pending[i].station == station {
+    let p = self.queued_pending[i]
+    if p.station == station && !p.listed && (p.making || p.queue.length() > 0) {
       return true
     }
   }
@@ -371,6 +376,13 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   self.queued_pending.clear()
   for i in 0..<kept_pend.length() {
     self.queued_pending.push(kept_pend[i])
+  }
+  let um_pref = station + "\u{01}"
+  let umks = self.unlisted_made_pending.keys()
+  for i in 0..<umks.length() {
+    if umks[i].starts_with(um_pref) {
+      self.unlisted_made_pending.remove(umks[i])
+    }
   }
   let kept_ovs : Array[ChangingOverlay] = []
   for i in 0..<self.queued_overlays.length() {
@@ -535,7 +547,16 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
     }
     if !dup {
       match base_codec::json_parse(pr.json) {
-        base_codec::JsonParseResult::Ok(pj) => self.queued_pending.push(pending_op_of_row(pr.station, pr.key, pj))
+        base_codec::JsonParseResult::Ok(pj) => {
+          let op = pending_op_of_row(pr.station, pr.key, pj)
+          self.queued_pending.push(op)
+          if !op.listed {
+            match op.made {
+              Some((ms, _)) if ms.length() > 0 => self.unlisted_made_pending.set(station_item_key(op.station, ms), op.client_key)
+              _ => ()
+            }
+          }
+        }
         base_codec::JsonParseResult::Err(_) => ()
       }
     }
@@ -817,6 +838,10 @@ fn LocalOutbox::remove_queued_pending(
     let p = self.queued_pending[i]
     if p.station == station && p.client_key == client_key && found.is_none() {
       found = Some(p)
+      match p.made {
+        Some((ms, _)) => self.unlisted_made_pending.remove(station_item_key(p.station, ms))
+        None => ()
+      }
     } else {
       kept.push(p)
     }
