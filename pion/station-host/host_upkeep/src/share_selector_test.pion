@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "host_mesh"
+import "station_sys"
 
 fn sel_must(cond : Bool, msg : String) -> Unit { if !cond { panic("share selector: " + msg) } }
 
@@ -166,6 +167,18 @@ let SEL_EAST : String = "{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egres
 let SEL_WEST : String = "{\"labels\":{\"zone\":\"west\"},\"egressGroup\":\"egress-east\"}"
 let SEL_KEPT : String = "{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}"
 
+// The selector of a station's profile `id`, written as a person writes it in config.json.
+fn sel_writes(node : ShareNode, id : String, selector : String) -> Unit {
+  let r = sh_update_config(None, node.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    match base_codec::json_obj_get(fields, "profiles") {
+      Some(Arr(ps)) => { for p in ps { if jstr(p, "id") == id { match jget(p, "share") { Obj(share) => base_codec::json_obj_set(share, "selector", sel_j(selector)); _ => () } } } }
+      _ => ()
+    }
+    Ok(true)
+  })
+  sel_must(r.is_ok(), "config.json's share.selector written")
+}
+
 fn sel_selector(node : ShareNode) -> String { base_codec::json_stringify(jget(jget(sa_prof(node.data, "acct-key"), "share"), "selector")) }
 
 test "a login shared by a selector is lent for a move only where the selector lends it, and nothing changes or goes out where it does not" {
@@ -194,26 +207,31 @@ test "a login shared by a selector is lent for a move only where the selector le
   sel_must(lent.try_recv() is Ok(Some(Ok(l))) && l.share == sid && !l.made && !l.widened && sel_selector(a) == SEL_KEPT, "lent where the selector lends it")
   // The selector is made narrower after a lend was judged and before its login is read to be sent (config.json
   // written between the two reads): what is sent is judged again, so nothing goes out.
-  let narrowed = sh_update_config(None, a.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-    match base_codec::json_obj_get(fields, "profiles") {
-      Some(Arr(ps)) => { for p in ps { match jget(p, "share") { Obj(share) => base_codec::json_obj_set(share, "selector", sel_j("{\"matchLabels\":{\"zone\":\"north\"}}")); _ => () } } }
-      _ => ()
-    }
-    Ok(true)
-  })
-  sel_must(narrowed.is_ok(), "config.json written")
+  sel_writes(a, "acct-key", "{\"matchLabels\":{\"zone\":\"north\"}}")
   let asked_before = a.sharing.asks.length()
   let late : Channel[Result[LentShare, String]] = Channel::new(1)
   a.sharing.lend_send(None, "acct-key", b.id, "w", false, false, late)
   sel_must(late.try_recv() is Ok(Some(Err(e))) && e.contains("share selector does not lend it") && a.sharing.asks.length() == asked_before && !(a.sharing.plane.input.try_recv() is Ok(Some(_))), "judged again as it is sent: refused, nothing asked")
-  let widened_back = sh_update_config(None, a.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+  sel_writes(a, "acct-key", SEL_KEPT)
+  // A login that was not shared is shared for a move (with this station and the move's alone), and a person writes a
+  // selector into that share before its login is read to be sent: refused, and the share is theirs as they wrote
+  // it. Nothing of it is undone, though the move made it.
+  let second = sh_update_config(None, a.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     match base_codec::json_obj_get(fields, "profiles") {
-      Some(Arr(ps)) => { for p in ps { match jget(p, "share") { Obj(share) => base_codec::json_obj_set(share, "selector", sel_j(SEL_KEPT)); _ => () } } }
+      Some(Arr(ps)) => ps.push(sel_j("{\"id\":\"acct-two\",\"name\":\"Two\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-two\"},\"home\":\"homes/acct-two\",\"env\":{}}"))
       _ => ()
     }
     Ok(true)
   })
-  sel_must(widened_back.is_ok(), "config.json written")
+  sel_must(second.is_ok() && a.sharing.share_profile(None, "acct-two", "{\"on\":true,\"allow\":[\"" + a.id + "\",\"" + c.id + "\"]}", "a move").status == 200, "shared for a move, as lend_to makes it")
+  mesh.pump()
+  sel_writes(a, "acct-two", "{\"matchLabels\":{\"zone\":\"north\"}}")
+  let made_id = jstr(jget(sa_prof(a.data, "acct-two"), "share"), "id")
+  let written : Channel[Result[LentShare, String]] = Channel::new(1)
+  a.sharing.lend_send(None, "acct-two", c.id, "w", true, false, written)
+  sel_must(written.try_recv() is Ok(Some(Err(e))) && e.contains("share selector does not lend it"), "refused by the selector written meanwhile")
+  let kept_share = jget(sa_prof(a.data, "acct-two"), "share")
+  sel_must(jstr(kept_share, "id") == made_id && made_id != "" && base_codec::json_stringify(jget(kept_share, "selector")) == "{\"matchLabels\":{\"zone\":\"north\"}}", "the share and its selector are as the person wrote them: " + base_codec::json_stringify(kept_share))
   // A person changing who else may use it never drops the selector either; turning the share off ends it whole.
   sel_must(a.sharing.share_profile(None, "acct-key", "{\"on\":true,\"allow\":[\"" + c.id + "\"]}", "lin@example.com").status == 200 && sel_selector(a) == SEL_KEPT, "its selector kept through a change of its stations")
   mesh.settle([a.id, b.id, c.id])
@@ -224,6 +242,19 @@ test "a login shared by a selector is lent for a move only where the selector le
 test "an account shared by a selector keeps it as another station takes it over, and goes only to a station that reads selectors" {
   let (mesh, a, b, c, sid) = sel_mesh("take", SEL_EAST, SEL_EAST)
   sel_must(sa_has_copy(b, sid) && sa_has_copy(c, sid), "lent by its selector")
+  // The new host is a station that may use the account, as every other: C, which reads selectors and has left the
+  // east, is not handed it. Nothing is asked of it, and the account stays here as it was.
+  sel_says(c, SEL_WEST)
+  mesh.settle([a.id, b.id, c.id])
+  let was = base_codec::json_stringify(sa_prof(a.data, "acct-key"))
+  let asked_west = a.sharing.asks.length()
+  let west : Channel[Result[(String, String), String]] = Channel::new(1)
+  a.sharing.move_host(None, "acct-key", c.id, "w", west, "")
+  sel_must(west.try_recv() is Ok(Some(Err(e))) && e.contains("share selector does not lend it") && e.contains("not handed over"), "not handed to a station the selector does not lend it to")
+  sel_must(a.sharing.asks.length() == asked_west && !(a.sharing.plane.input.try_recv() is Ok(Some(_))) && base_codec::json_stringify(sa_prof(a.data, "acct-key")) == was && a.sharing.sel.reads.contains(c.id), "nothing asked, the account as it was (C reads selectors: it is its labels that refuse it)")
+  match hosts_moving(None, a.data) { Ok(all) => sel_must(all.length() == 0, "no move kept"); Err(e) => panic(e) }
+  sel_says(c, SEL_EAST)
+  mesh.settle([a.id, b.id, c.id])
   // A station that never said its scheduling in `share.autoChats` (one from before) reads no selector: it would keep
   // the share's `allow` and lend the account past it. The account is not handed over to it, and nothing is sent.
   let _ = a.sharing.sel.reads.remove(c.id)
@@ -247,12 +278,39 @@ test "an account shared by a selector keeps it as another station takes it over,
   a.sharing.move_host(None, "acct-key", b.id, "w", again, "")
   mesh.pump()
   sel_must(again.try_recv() is Ok(Some(Err(e))) && e.contains("unknown share request share.takeSelector") && hosted_on(b) == 0, "asked again from disk: refused the same, nothing landed")
-  // A hand-over kept by a build that asked it as `share.take` is asked by the request of its own all the same; one
-  // kept before the account had its selector is not asked again as it was.
+  // The hand-over kept on disk is judged again each time it is asked again, by the account as it is now.
+  let asks_now = a.sharing.asks.length()
+  let retried = fn() -> String {
+    let ch : Channel[Result[(String, String), String]] = Channel::new(1)
+    a.sharing.move_host(None, "acct-key", b.id, "w", ch, "")
+    match ch.try_recv() { Ok(Some(Err(e))) => e; Ok(Some(Ok(_))) => "taken"; _ => "asked" }
+  }
+  // Its selector made narrower since (it no longer lends it to B): not asked again.
+  sel_writes(a, "acct-key", "{\"matchLabels\":{\"zone\":\"north\"}}")
+  sel_must(retried().contains("share selector does not lend it") && a.sharing.asks.length() == asks_now, "narrowed since: not asked again, " + retried())
+  // Its selector written another way that still lends it to B: the request kept carries the one from before, which
+  // is not said again in its place.
+  sel_writes(a, "acct-key", "{\"matchLabels\":{\"zone\":\"east\"}}")
+  sel_must(retried().contains("share selector changed after its move") && a.sharing.asks.length() == asks_now, "changed since: the kept one is not replayed, " + retried())
+  sel_writes(a, "acct-key", SEL_KEPT)
+  // config.json cannot be read: no word that the account is gone, so nothing is asked again on it.
+  let whole = match station_sys::read_file_strict(a.data + "/config.json") { Ok(bytes) => bytes; Err(_) => panic("config.json read") }
+  sel_must(station_sys::write_file_atomic(a.data + "/config.json", "{\"profiles\":[".to_bytes()), "config.json cut short")
+  sel_must(retried().contains("config.json could not be read") && a.sharing.asks.length() == asks_now, "config.json unreadable: not asked again, " + retried())
+  sel_must(station_sys::write_file_atomic(a.data + "/config.json", whole), "config.json as it was")
+  // The request as it is asked again: one with a selector by the request of its own, whatever it was kept as (a
+  // build that kept it as `share.take` too); one kept before the account had its selector not at all; with the
+  // account gone from here (the other may have it), only while the selector kept still lends it there.
+  let now = Some(sa_prof(a.data, "acct-key"))
   let as_take = sel_j("{\"method\":\"share.take\",\"profileId\":\"acct-key\",\"allow\":null,\"selector\":" + SEL_KEPT + "}")
-  sel_must(take_request_kept(None, as_take) is Ok(q) && jstr(q, "method") == TAKE_SELECTOR && base_codec::json_stringify(jget(q, "selector")) == SEL_KEPT, "a kept request with a selector: by the request of its own")
+  sel_must(a.sharing.take_request_kept(now, as_take, b.id, "w") is Ok(q) && jstr(q, "method") == TAKE_SELECTOR && base_codec::json_stringify(jget(q, "selector")) == SEL_KEPT, "a kept request with the account's selector: by the request of its own")
   let before = sel_j("{\"method\":\"share.take\",\"profileId\":\"acct-key\",\"allow\":null}")
-  sel_must(take_request_kept(Some(sa_prof(a.data, "acct-key")), before) is Err(_) && take_request_kept(Some(sel_j("{\"id\":\"plain\",\"share\":{\"id\":\"sh-1\",\"allow\":null}}")), before) is Ok(q) && jstr(q, "method") == "share.take", "kept before its selector: not asked again; no selector: as it was")
+  sel_must(a.sharing.take_request_kept(now, before, b.id, "w") is Err(_), "kept before its selector: not asked again")
+  let plain = Some(sel_j("{\"id\":\"plain\",\"share\":{\"id\":\"sh-1\",\"allow\":null}}"))
+  sel_must(a.sharing.take_request_kept(plain, before, b.id, "w") is Ok(q) && jstr(q, "method") == "share.take", "no selector then or now: as it was")
+  sel_must(a.sharing.take_request_kept(None, as_take, b.id, "w") is Ok(q) && jstr(q, "method") == TAKE_SELECTOR, "the account gone from here, B still of the east: asked again")
+  let north = sel_j("{\"method\":\"share.takeSelector\",\"profileId\":\"acct-key\",\"allow\":[],\"selector\":{\"matchLabels\":{\"zone\":\"north\"}}}")
+  sel_must(a.sharing.take_request_kept(None, north, b.id, "w") is Err(e) && e.contains("does not lend it") && a.sharing.take_request_kept(None, as_take, "dddd", "w") is Err(_), "gone from here, and the selector kept does not lend it there, or the station was not heard from: not asked again")
   // B is of this build again: the hand-over kept is taken up, with its selector.
   b.legacy_auto = false
   // To B, which said it: handed over with its selector. B hosts it now, shared by the selector alone: never with

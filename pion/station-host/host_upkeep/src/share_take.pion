@@ -15,16 +15,32 @@ import "station_common"
 // lands there with its `allow` in the selector's place, however the hand-over is asked (again from disk too).
 let TAKE_SELECTOR : String = "share.takeSelector"
 
-// A hand-over's request kept on disk as it is asked again (`p`: the account now, none where it is gone from
-// config.json): one that carries a selector goes by `TAKE_SELECTOR`, whatever it was kept as; one kept before the
-// account had its selector is not asked again as it was.
-fn take_request_kept(p : Option[base_codec::Json], kept : base_codec::Json) -> Result[base_codec::Json,String] {
-  if !(jget(kept,"selector") is Null) {
-    let fields = obj_fields(kept)
-    base_codec::json_obj_set(fields,"method",base_codec::json_str(TAKE_SELECTOR))
-    return Ok(base_codec::json_obj(fields))
+// A hand-over's request kept on disk as it is asked again of station `to` in workspace `ws` (`now`: the account as
+// config.json has it now; none where it is gone from it). The account still this station's: judged by its selector as
+// it is now, and asked again only where the selector kept with the request is that one still (never one a person
+// made narrower, wrote or took away since). The account gone from here, or this station's copy of it already (the
+// other may have it): the selector kept has to lend it there still. One that carries a selector goes by
+// `TAKE_SELECTOR`, whatever it was kept as.
+fn Sharing::take_request_kept(self : Sharing, now : Option[base_codec::Json], kept : base_codec::Json, to : String, ws : String) -> Result[base_codec::Json,String] {
+  let carried = jget(kept,"selector")
+  match now {
+    Some(p) if !borrowed_profile(p) => {
+      match self.selector_refusal(p,to,ws,done="handed over") { Some(e) => return Err(e); None => () }
+      if base_codec::json_stringify(jget(jget(p,"share"),"selector")) != base_codec::json_stringify(carried) { return Err("this account's share selector changed after its move to that station began: the move is not asked again as it was") }
+    }
+    _ => if !(carried is Null) {
+      let as_kept = base_codec::json_obj([("share",base_codec::json_obj([("selector",carried)]))])
+      match self.sel.said.get(to) {
+        Some(said) if share_selector_lends(as_kept,said) => ()
+        Some(_) => return Err("the account's share selector does not lend it to that station: its move is not asked again")
+        None => return Err("this station has not heard yet what that station says of its labels and egress group: the account's move is not asked again")
+      }
+    }
   }
-  match p { Some(now) if has_selector(now) => Err("this account got a share selector after its move to that station began: the move is not asked again as it was"); _ => Ok(kept) }
+  if carried is Null { return Ok(kept) }
+  let fields = obj_fields(kept)
+  base_codec::json_obj_set(fields,"method",base_codec::json_str(TAKE_SELECTOR))
+  Ok(base_codec::json_obj(fields))
 }
 
 // What a move of a profile's host keeps while the other is asked: the station, the profile, its share (made for it or
@@ -90,7 +106,9 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   match hosts_moving(w,self.data) {
     Ok(all) => match base_codec::json_obj_get(all,profile) {
       Some(r) if jstr(r,"to") == to && jstr(r,"ws") == ws => {
-        match take_request_kept(profile_by_id_disk(self.data,profile),jget(r,"request")) {
+        // (a config.json that cannot be read is no word that the account is gone: nothing is asked again on it)
+        let now = match profile_by_id_read(w,self.data,profile) { Ok(p) => p; Err(e) => { fail("this station's config.json could not be read: the account's move is not asked again: " + e); return } }
+        match self.take_request_kept(now,jget(r,"request"),to,ws) {
           Ok(request) => self.ask(to,Some(jstr(r,"ws")),request,TakeAsked(host_move_of(profile,r,reply)))
           Err(e) => fail(e)
         }
@@ -116,10 +134,11 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   }
   let email = if subscription(p) { email_of(w,self.data,p).unwrap_or("") } else { "" }
   let share = jget(p,"share")
-  // (one shared by a selector is handed over with it, to a station that reads selectors alone: one that does not
-  // would keep its `allow` and lend it to stations the selector does not)
+  // (one shared by a selector is handed over with it, only to a station the selector lends it to (the new host is one
+  // that may use it, as every other) and that reads selectors: one that does not would keep its `allow` and lend it
+  // to stations the selector does not)
   let selector = jget(share,"selector")
-  if has_selector(p) && jstr(share,"id") == "" { fail("the account has a share selector but is not shared: it is not handed over"); return }
+  match self.selector_refusal(p,to,ws,done="handed over") { Some(e) => { fail(e); return }; None => () }
   if has_selector(p) && !self.sel.reads.contains(to) { fail("that station has not said that it reads share selectors: an account shared by one is not handed over to it"); return }
   let sharing = jstr(share,"id") == "" && share_refusal(p).is_none() && me != ""
   let name = if jstr(p,"name") != "" { jstr(p,"name") } else { profile }

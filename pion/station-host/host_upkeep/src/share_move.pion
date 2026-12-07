@@ -63,6 +63,8 @@ fn Sharing::lend_to(self : Sharing, w : Option[World], profile : String, to : St
 
 // The second half of `lend_to`: the profile read again as it is now (its share made or widened above, or changed by
 // anyone since), judged again by its selector, then sent. What is sent is what was judged, never what was read first.
+// A selector that refuses it here was written since the first judgment let it through: the share is then that
+// person's, as they wrote it, and nothing of it is undone.
 fn Sharing::lend_send(self : Sharing, w : Option[World], profile : String, to : String, ws : String, made : Bool, widened : Bool, reply : Channel[Result[LentShare,String]]) -> Unit {
   let now = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => { let _ = reply.send(Err("unknown profile " + profile)); return } }
   let id = jstr(jget(now,"share"),"id")
@@ -70,7 +72,7 @@ fn Sharing::lend_send(self : Sharing, w : Option[World], profile : String, to : 
     let _ = self.unlend(w,id,to,made,widened)
     let _ = reply.send(Err(e))
   }
-  match self.selector_refusal(now,to,ws) { Some(e) => { undo(e); return }; None => () }
+  match self.selector_refusal(now,to,ws) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
   // (its record as the stations are told of it, kept before `to` is: a version for the copy)
   let hosted = match self.sync_hosted(w).get(id) { Some(_) => self.state.hosted.get(id); None => None }
   let version = match hosted { Some(h) => version_of(h); None => { undo("the login is not shared here"); return } }

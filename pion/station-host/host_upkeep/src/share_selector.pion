@@ -93,15 +93,16 @@ fn Sharing::awaits(self : Sharing, p : base_codec::Json, peer : String) -> Bool 
   if has_selector(p) { !self.sel.said.contains(peer) } else { jtrue(jget(p,"share"),"allowAuto") && !self.state.auto_peers.contains(peer) }
 }
 
-// Why a profile with a selector is not lent to station `to` for a move in workspace `ws` (share_move.pion `lend_to`,
-// asked before anything is changed or sent): none where it has no selector or the selector lends it there.
-fn Sharing::selector_refusal(self : Sharing, p : base_codec::Json, to : String, ws : String) -> Option[String] {
+// Why a profile with a selector does not go to station `to` in workspace `ws`, lent for a move (share_move.pion
+// `lend_to`) or handed over to host (share_take.pion `move_host`; `done`: which, as the refusal words it), asked
+// before anything is changed or sent: none where it has no selector or the selector lends it there.
+fn Sharing::selector_refusal(self : Sharing, p : base_codec::Json, to : String, ws : String, done~ : String = "lent") -> Option[String] {
   if !has_selector(p) { return None }
-  if jstr(jget(p,"share"),"id") == "" { return Some("the login has a share selector but is not shared: it is not lent") }
+  if jstr(jget(p,"share"),"id") == "" { return Some("the login has a share selector but is not shared: it is not " + done) }
   match share_refused(p,self.rosters,self.state.auto_peers,to,ws,said=self.sel.said) {
     None => None
-    Some(e) if e == AUTO_UNKNOWN => Some("this station has not heard yet what that station says of its labels and egress group: the login, shared by a selector, is not lent")
-    Some(_) => Some("the login's share selector does not lend it to that station: it is not lent")
+    Some(e) if e == AUTO_UNKNOWN => Some("this station has not heard yet what that station says of its labels and egress group: the login, shared by a selector, is not " + done)
+    Some(_) => Some("the login's share selector does not lend it to that station: it is not " + done)
   }
 }
 
