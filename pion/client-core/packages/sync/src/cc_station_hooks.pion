@@ -289,6 +289,10 @@ fn ClientCore::wire_station_hooks(
     let want_whole = scoped_sessions.length() == 0 && scoped_threads.length() == 0
     self.schedule_marks_read(station, sync, scoped_sessions, scoped_threads, want_whole)
   })
+  // (read to its middle on another device: its summary read again, as a read here to its middle is: `putRead`)
+  events.set_read_partial_hook(fn(th : Int) -> Unit {
+    self.schedule_read_summary(station, th, self.rt.now())
+  })
   events.set_thread_dirty_hook(fn(th : Int) -> Unit {
     let _ = rt.fork_quiet_named("dirty-thread:" + station + ":" + th.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sync.fetch_thread_k(th, effect::priority_shown(), false, fn(_ex : effect::Exit[Int]) -> Unit {

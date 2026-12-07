@@ -939,7 +939,8 @@ test "project_chats: day bucketing, pinned sorting, pending, changing (rename/pi
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let day = 86400000.to_int64()
-  let now = 1700000000000.to_int64()
+  // (an Int64 literal: `1700000000000` as an Int wraps, and put "now" ten days before 1970)
+  let now = 1700000000000L
   add_fake_chat(fake, "ws/st-1", "c-today", 1, "Today Chat", now - 1000.to_int64(), None, true)
   add_fake_chat(fake, "ws/st-1", "c-yest", 2, "Yesterday Chat", now - day, None, false)
   add_fake_chat(fake, "ws/st-1", "c-pin", 3, "Pinned Chat", now - day * 2.to_int64(), Some(now), false)
