@@ -144,13 +144,16 @@ fn ws_sessions_page_sql(
   extra_where : String,
   include_home_null : Bool,
   include_handed : Bool,
+  include_archived : Bool = false,
 ) -> String {
+  let arch_cond = if include_archived { "" } else { " AND archived_at IS NULL" }
   let branch = fn(ws_expr : String) -> String {
     "SELECT * FROM (SELECT " +
     cols +
     " FROM sessions WHERE COALESCE(ws, '') = " +
     ws_expr +
-    " AND key > ?1 AND archived_at IS NULL" +
+    " AND key > ?1" +
+    arch_cond +
     extra_where +
     " ORDER BY key LIMIT ?2)"
   }
@@ -215,8 +218,9 @@ pub fn live_sessions_page_of_ws(
   db.all(sql, [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws)])
 }
 
-/// Bounded page of non-archived sessions (live + `handed:<ws>`) in workspace `ws` joined with `handed_over`,
-/// via `sessions_of_ws` (`store.ts` `sessionPageOfWs`). Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
+/// Bounded page of sessions (live, archived, and `handed:<ws>`) in workspace `ws` joined with `handed_over`
+/// and indexed `runtime_sessions` profiles (`h_ran`), via `sessions_of_ws` (`store.ts` `sessionPageOfWs`).
+/// Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
 pub fn chat_sessions_page_of_ws(
   db : sql_db::Db,
   home : String,
@@ -226,8 +230,9 @@ pub fn chat_sessions_page_of_ws(
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
   let home_too = ws == home && ws.length() > 0
   let handed_ws = "handed:" + ws
-  let inner = ws_sessions_page_sql("key, title, ws, profile, workspace, last_active_at, archived_at", "", home_too, true)
-  let sql = "SELECT u.key, u.title, u.ws, u.profile, u.workspace, u.last_active_at, u.archived_at, h.station FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
+  let inner = ws_sessions_page_sql("key, title, ws, connect, profile, profiles, workspace, last_active_at, archived_at, conv", "", home_too, true, include_archived=true)
+  let ran = "(SELECT json_group_array(profile) FROM (SELECT profile, MIN(id) AS first FROM runtime_sessions WHERE session_key = u.key AND profile IS NOT NULL GROUP BY profile ORDER BY first))"
+  let sql = "SELECT u.key, u.title, u.ws, u.connect, u.profile, u.profiles, u.workspace, u.last_active_at, u.archived_at, u.conv, h.station, " + ran + " AS h_ran FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
   db.all(
     sql,
     [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws), base_codec::json_str(handed_ws)],
