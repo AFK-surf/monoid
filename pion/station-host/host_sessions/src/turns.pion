@@ -265,7 +265,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   prior.push(profile_id)
   let steerable = !compact && (spec.runtime is Claude || is_bridge_wire_runtime(text_column(row,"runtime")))
-  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
+  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   // (a runtime kept warm runs its turns on its process under a runner: warm_agents.pion)
   if is_warm_kind(spec.runtime) {

@@ -101,6 +101,8 @@ enum Work {
   RuntimeRead(String, Seen)
   // A check ended (`read`'s end).
   Checked
+  // The station's update was planned and is now downloading its delta/starting the installer.
+  Planned(Int64)
   // The station's installer started, or why not (its words), for the update begun at `Int64`.
   Started(Int64, Result[StartedUpdate, host_upkeep::Said])
   // A runtime's install or removal says where it is.

@@ -489,20 +489,20 @@ fn NoticeReportJob::run(self : NoticeReportJob, w : World) -> Unit {
 }
 
 fn member_thread_report(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, raw_id : String, updates : Option[host_upkeep::UpdatesDoor] = None) -> Option[host_http::Reply] {
-  if !reader_serve::digits(raw_id) { return Some(said(404, "unknown thread " + raw_id)) }
-  let tid = match sql_db::parse_int64_strict(raw_id) { Some(n) => n; None => return Some(said(404, "unknown thread " + raw_id)) }
+  if !reader_serve::digits(raw_id) { return Some(coded(404, "unknown thread " + raw_id, "station.refused.chat.gone")) }
+  let tid = match sql_db::parse_int64_strict(raw_id) { Some(n) => n; None => return Some(coded(404, "unknown thread " + raw_id, "station.refused.chat.gone")) }
   let thread = match db.first("SELECT id, channel, thread_ts FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)]) {
     Ok(Some(r)) => r
-    Ok(None) => return Some(said(404, "unknown thread " + raw_id))
+    Ok(None) => return Some(coded(404, "unknown thread " + raw_id, "station.refused.chat.gone"))
     Err(e) => return Some(said(500, e.message))
   }
   let words = member_words(w, owner.data, ask.headers)
   let body = if ask.body == "" { base_codec::json_obj([]) } else {
-    match base_codec::json_parse(ask.body) { Ok(j) => j; Err(_) => return Some(said(400, "invalid JSON")) }
+    match base_codec::json_parse(ask.body) { Ok(j) => j; Err(_) => return Some(generic(400, "invalid JSON")) }
   }
   let n = match prop(body, "n") {
     Num(d, _) if d >= 1.0 && d <= 9007199254740991.0 && d.to_int64().to_double() == d => d.to_int64()
-    _ => return Some(said(400, words.tr("station.admin.badN", [])))
+    _ => return Some(said_coded(words, 400, "station.admin.badN"))
   }
   let entry = match db.first("SELECT n, at, author_kind, text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)]) {
     Ok(Some(r)) => r

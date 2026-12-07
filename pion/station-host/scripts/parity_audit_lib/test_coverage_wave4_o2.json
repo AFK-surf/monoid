@@ -3,6 +3,47 @@
   "domain": "wave4-o2",
   "files": [
     {
+      "ts_file": "station/test/multi-account.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_drivers/src/multi_account_parity_test.pion",
+          "test": "parity(multi-account): pick_profile subset selection rotates on cap/spent, pins single profile, and selects healthy full-pool account"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion",
+          "test": "parity(multi-account): configure persists profile subset, preserves subset on repick, pins single profile, and resets on null"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion",
+          "test": "parity(multi-account): handle_connect_inbound local connect.bind.profiles honors normalized runtime and enabled intersection (hub.ts:3044-3057,3076)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion",
+          "test": "parity(multi-account): subset spend rotation, non-leakage to cc3, and subset/pinned/withheld session_refills_at isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion",
+          "test": "parity(multi-account): cross-runtime failover on spend and pre-turn exhaustion, subset/non-matching guard, and cross-runtime refillsAt"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: deliver_pending_with + preturn_prepare_turn fails over exhausted unpinned profile before turn start"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: resolve_due_refill honors spent, enabled:false, and ws=NULL home workspace filtering"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{configure,connects_live,model_tiers,failover,session_actions,waiting_timers,pending_turns}.pion: aligned repick/subset isolation, local connect.bind.profiles, subset/pinned/withheld session_refills_at_with_config, cross-runtime select_profile_across, and pre-turn maybe_failover_before_turn_with_config."
+      ],
+      "missing_assertions": [
+        "Live multi-station concurrent borrowed-account failover and live runner subprocess refill E2E (subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & deliver_pending pre-turn exhaustion failover, and spent/disabled/withheld/home resolve_due_refill are covered)"
+      ],
+      "notes": "Subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & deliver_pending pre-turn exhaustion failover, and spent/disabled/withheld/home resolve_due_refill verified; live multi-station borrowed-account concurrency E2E remains partial."
+    },
+    {
       "ts_file": "station/test/multi-workspace-agents.test.ts",
       "status": "partial",
       "pion_tests": [

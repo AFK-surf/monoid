@@ -92,4 +92,98 @@ test("blackbox HTTP: GET /usage preserves historical totals across session archi
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
   }
+
+  // blackbox HTTP: startup usage_maintenance retires legacy pre-quarter tables & triggers without recreating on restart
+  {
+    const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+    const a = stationDir({
+      language: "en",
+      profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    });
+    const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+    const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [] };
+    const p = await plane(() => ({ ...membership, workspaces: [] }));
+    mkdirSync(join(a.data, "mesh"), { recursive: true });
+    writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
+
+    const env = { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
+    const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+    const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+
+    // First boot to initialize the real schema, seed a usage row + legacy pre-quarter tables/triggers, then stop cleanly.
+    const first = await launch(a.data, a.app, env);
+    try {
+      await given("first mesh listening", () => first.meshPort(), first.err);
+      await given("first online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, first.err);
+    } finally {
+      await first.stop();
+    }
+
+    const dbPath = join(a.data, "stillfail.db");
+    const seedDb = new DatabaseSync(dbPath, { timeout: 5000 });
+    try {
+      seedDb.exec(`
+        CREATE TABLE IF NOT EXISTS usage_detail (session TEXT NOT NULL, bucket INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, bucket)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS usage_detail_lookup (session TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS usage_compact_total (scope TEXT PRIMARY KEY, calls INTEGER);
+        CREATE TABLE IF NOT EXISTS usage_history (scope TEXT NOT NULL, quarter INTEGER NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (scope, quarter)) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS usage_detail_add AFTER INSERT ON usage BEGIN
+          INSERT INTO usage_detail VALUES (NEW.session, NEW.rowid, NEW.calls);
+          INSERT OR IGNORE INTO usage_detail_lookup VALUES (NEW.session);
+        END;
+        CREATE TRIGGER IF NOT EXISTS usage_history_add AFTER INSERT ON usage BEGIN
+          INSERT INTO usage_history VALUES ('', NEW.at / 900000, NEW.calls) ON CONFLICT DO UPDATE SET calls = calls + excluded.calls;
+        END;
+      `);
+      seedDb.prepare(
+        "INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u-legacy-1', ?, 'sess-legacy', 'turn-1', 1, 'o@example.com', 'cc', 'claude', 'claude-opus-5-5', 0, 0, 1500, 0, 0, 0, 300, 1)",
+      ).run(Date.now() - 2000);
+    } finally {
+      seedDb.close();
+    }
+
+    const legacyGone = () => {
+      const db = new DatabaseSync(dbPath, { timeout: 5000 });
+      try {
+        const rows = db.prepare(
+          "SELECT name FROM sqlite_master WHERE name IN ('usage_detail','usage_detail_lookup','usage_compact_total','usage_history','usage_detail_add','usage_history_add')",
+        ).all();
+        return rows.length === 0;
+      } finally {
+        db.close();
+      }
+    };
+
+    // Second boot: usage_maintenance_loop must stop legacy triggers and drop legacy tables while keeping usage totals intact.
+    const second = await launch(a.data, a.app, env);
+    const eps = [await bound()];
+    try {
+      const port = await given("second mesh listening", () => second.meshPort(), second.err);
+      await given("second online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, second.err);
+      await given("legacy usage tables and triggers retired", legacyGone, second.err);
+
+      const owner = await openAdminConn(eps[0]!, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "u-o", email: "o@example.com" }));
+      assert.ok(owner.helloReply.ok);
+      const r = await adminRaw(owner.conn, "GET", "/usage", { "stillfail-lang": "en" });
+      assert.equal(r.status, 200, r.body.toString("utf8"));
+      const json = JSON.parse(r.body.toString("utf8"));
+      const inputSum = (json.rows ?? []).reduce((acc: number, row: any) => acc + Number(row?.input ?? 0), 0);
+      const outputSum = (json.rows ?? []).reduce((acc: number, row: any) => acc + Number(row?.output ?? 0), 0);
+      assert.equal(inputSum, 1500);
+      assert.equal(outputSum, 300);
+    } finally {
+      await Promise.all(eps.map((e) => e.close()));
+      await second.stop();
+    }
+
+    // Third boot: reopening never restores retired legacy tables.
+    const third = await launch(a.data, a.app, env);
+    try {
+      await given("third mesh listening", () => third.meshPort(), third.err);
+      await given("third online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, third.err);
+      assert.equal(legacyGone(), true, "reopening station must not restore retired usage tables");
+    } finally {
+      await third.stop();
+    }
+  }
 });
