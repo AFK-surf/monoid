@@ -1015,4 +1015,173 @@ describe("an account's last hours", () => {
       store.close();
     }
   });
+
+  test("direct store.close() propagates SQLite lock errors without closing or dropping pending writes, and commits on retry after unlock", async () => {
+    const data = temp("profile-status-store-close-lock");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [
+        { id: "b0", runtime: "claude", home: "homes/b0", access: { kind: "subscription" }, share: { borrowed: true, host: "host-a" } },
+      ],
+      connects: [],
+    }));
+    const config = new ConfigFile(data);
+    config.check = checkConfig;
+    const H = 834_000;
+    const t0 = H * HOUR_MS + 5 * 60_000;
+    const tc = testClock();
+    const time = { now: t0 };
+    const clock = { ...tc.clock, currentTimeMillisUnsafe: () => time.now };
+    const dbPath = join(data, "stillfail.db");
+    const store = Store.open(dbPath, null, clock);
+    store.db.exec("PRAGMA busy_timeout = 0");
+    const lockerDb = new DatabaseSync(dbPath, { open: true });
+
+    const shared = {
+      status: async () => ({
+        check: { state: "ok", detail: "ready", models: ["claude-sonnet-4-5"], checkedAt: t0 },
+        quota: quota(t0, 42),
+      }),
+    };
+    const accounts = new Accounts({
+      data, store, config, shared: shared as never,
+      loginCommands: { claude: "/bin/false", codex: "/bin/false" } as never,
+      machine: null, checkOnStart: false, clock,
+      quota: async () => quota(time.now, 1),
+    });
+
+    let locked = false;
+    let storeClosed = false;
+    try {
+      await accounts.refreshQuota("b0");
+      assert.equal(lockerDb.prepare("SELECT profile FROM profile_status WHERE profile = 'b0'").get(), undefined, "write buffered before flush");
+
+      // Hold a real SQLite write lock from a second connection.
+      lockerDb.exec("BEGIN IMMEDIATE");
+      locked = true;
+      assert.throws(() => store.close(), /database is locked/, "direct store.close() must surface flush failure and not silently drop pending writes");
+
+      // Release the write lock; store stayed open and retained pending writes, so a second close() commits and closes cleanly.
+      lockerDb.exec("ROLLBACK");
+      locked = false;
+      store.close();
+      storeClosed = true;
+
+      const row = lockerDb.prepare("SELECT quota_json FROM profile_status WHERE profile = 'b0'").get() as { quota_json: string } | undefined;
+      assert.ok(row, "retried store.close() committed pending profile_status row");
+      assert.equal(JSON.parse(row.quota_json).windows[1].usedPercent, 42);
+      const hourRows = lockerDb.prepare("SELECT hour FROM profile_quota_hours WHERE profile = 'b0'").all() as { hour: number }[];
+      assert.deepEqual(hourRows.map((r) => r.hour), [H]);
+    } finally {
+      if (locked) {
+        try { lockerDb.exec("ROLLBACK"); } catch {}
+      }
+      await accounts.close().catch(() => {});
+      if (!storeClosed) store.close();
+      lockerDb.close();
+    }
+  });
+
+  test("explicit check flushes newer background result even when checks complete out of order (B before A) for both borrowed and local profiles", async () => {
+    const data = temp("profile-status-ooo-explicit");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [
+        { id: "b0", runtime: "claude", home: "homes/b0", access: { kind: "subscription" }, share: { borrowed: true, host: "host-a" } },
+        { id: "l0", runtime: "claude", home: "homes/l0", access: { kind: "api_key", key: "k" } },
+      ],
+      connects: [],
+    }));
+    const config = new ConfigFile(data);
+    config.check = checkConfig;
+    const H = 835_000;
+    const t0 = H * HOUR_MS + 5 * 60_000;
+    const tc = testClock();
+    const time = { now: t0 };
+    const clock = { ...tc.clock, currentTimeMillisUnsafe: () => time.now };
+    const dbPath = join(data, "stillfail.db");
+    const store = Store.open(dbPath, null, clock);
+    const readerDb = new DatabaseSync(dbPath, { open: true });
+
+    const deferred = <T,>() => {
+      let resolve!: (v: T) => void;
+      let reject!: (e: Error) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const borrowedWaiters = [deferred<any>(), deferred<any>(), deferred<any>(), deferred<any>()];
+    let borrowedCall = 0;
+    const shared = {
+      status: () => borrowedWaiters[borrowedCall++]!.promise,
+    };
+    const localWaiters = [deferred<any>(), deferred<any>()];
+    let localCall = 0;
+    const accounts = new Accounts({
+      data, store, config, shared: shared as never,
+      loginCommands: { claude: "/bin/false", codex: "/bin/false" } as never,
+      machine: null, checkOnStart: false, clock,
+      check: () => localWaiters[localCall++]!.promise,
+      discover: async (profile) => ({ state: "unsupported", detail: "", model: null, provider: null, models: [], fingerprint: fingerprint(profile) }),
+      quota: async () => quota(time.now, 1),
+    });
+
+    try {
+      // 1. Borrowed out-of-order (A succeeds after B): explicit A starts first, background B starts second and finishes first.
+      const borrowedExplicitA = accounts.check("b0", "zh", false, false);
+      const borrowedBackgroundB = accounts.check("b0", "zh", false, true);
+      borrowedWaiters[1]!.resolve({
+        check: { state: "ok", detail: "fresh-b", models: ["claude-sonnet-4-5"], checkedAt: t0 },
+        quota: quota(t0, 67),
+      });
+      await borrowedBackgroundB;
+      assert.equal(readerDb.prepare("SELECT profile FROM profile_status WHERE profile = 'b0'").get(), undefined, "B is still buffered before A returns");
+      borrowedWaiters[0]!.resolve({
+        check: { state: "ok", detail: "older-a", models: ["claude-sonnet-4-5"], checkedAt: t0 },
+        quota: quota(t0, 11),
+      });
+      const resA = await borrowedExplicitA;
+      assert.equal(resA.detail, "fresh-b");
+      const bRow1 = readerDb.prepare("SELECT check_json, quota_json FROM profile_status WHERE profile = 'b0'").get() as { check_json: string; quota_json: string } | undefined;
+      assert.ok(bRow1, "explicit borrowed A flushed B's buffered write on stale-return path");
+      assert.equal(JSON.parse(bRow1.check_json).detail, "fresh-b");
+      assert.equal(JSON.parse(bRow1.quota_json).windows[1].usedPercent, 67);
+
+      // 2. Borrowed out-of-order (A rejects after B succeeds): catch -> checkStale -> older() still flushes B's buffered write.
+      time.now += 60_000;
+      const borrowedExplicitA2 = accounts.check("b0", "zh", false, false);
+      const borrowedBackgroundB2 = accounts.check("b0", "zh", false, true);
+      borrowedWaiters[3]!.resolve({
+        check: { state: "ok", detail: "fresh-b2", models: ["claude-sonnet-4-5"], checkedAt: time.now },
+        quota: quota(time.now, 79),
+      });
+      await borrowedBackgroundB2;
+      const bRowBeforeA2 = readerDb.prepare("SELECT check_json FROM profile_status WHERE profile = 'b0'").get() as { check_json: string };
+      assert.equal(JSON.parse(bRowBeforeA2.check_json).detail, "fresh-b", "B2 is still buffered before A2 returns");
+      borrowedWaiters[2]!.reject(new Error("host timeout"));
+      const resA2 = await borrowedExplicitA2;
+      assert.equal(resA2.detail, "fresh-b2");
+      const bRow2 = readerDb.prepare("SELECT check_json, quota_json FROM profile_status WHERE profile = 'b0'").get() as { check_json: string; quota_json: string };
+      assert.equal(JSON.parse(bRow2.check_json).detail, "fresh-b2");
+      assert.equal(JSON.parse(bRow2.quota_json).windows[1].usedPercent, 79);
+
+      // 3. Local out-of-order: explicit A starts first, background B starts second and finishes first.
+      const localExplicitA = accounts.check("l0", "zh", false, false);
+      const localBackgroundB = accounts.check("l0", "zh", false, true);
+      localWaiters[1]!.resolve({ state: "ok", detail: "local-fresh-b", models: ["claude-sonnet-4-5"], checkedAt: 0 });
+      await localBackgroundB;
+      assert.equal(readerDb.prepare("SELECT profile FROM profile_status WHERE profile = 'l0'").get(), undefined, "local B is still buffered before A returns");
+      localWaiters[0]!.resolve({ state: "ok", detail: "local-older-a", models: ["claude-sonnet-4-5"], checkedAt: 0 });
+      const resLocalA = await localExplicitA;
+      assert.equal(resLocalA.detail, "local-fresh-b");
+      const lRow = readerDb.prepare("SELECT check_json FROM profile_status WHERE profile = 'l0'").get() as { check_json: string } | undefined;
+      assert.ok(lRow, "explicit local A flushed B's buffered write on stale-return path");
+      assert.equal(JSON.parse(lRow.check_json).detail, "local-fresh-b");
+    } finally {
+      await accounts.close();
+      readerDb.close();
+      store.close();
+    }
+  });
 });

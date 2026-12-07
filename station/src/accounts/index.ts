@@ -2222,6 +2222,12 @@ export class Accounts {
   /// `recheck`: asked again after a runtime on it was refused (profiles.ts `CheckOptions.recheck`).
   /// `rediscover`: what the profile can decide with is probed again (POST /automatic-decisions/refresh), not kept.
   async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false): Promise<ProfileCheck> {
+    const result = await this.#check(id, lang, recheck, stands, rediscover);
+    if (!stands && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
+    return result;
+  }
+
+  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (profile.enabled === false) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
@@ -2422,6 +2428,12 @@ export class Accounts {
   /// A copy of another station's subscription: how it is doing is what its host says (background checks keep a prior
   /// ok check when the host does not answer; real lend failures mark it unavailable via `markBorrowUnavailable`).
   private async checkBorrowed(profile: Profile, lang: Lang, stands = false): Promise<ProfileCheck> {
+    const result = await this.#checkBorrowed(profile, lang, stands);
+    if (!stands && this.#pendingStatusWrites.has(profile.id)) this.flushStatusWrites(true);
+    return result;
+  }
+
+  async #checkBorrowed(profile: Profile, lang: Lang, stands: boolean): Promise<ProfileCheck> {
     let check: ProfileCheck;
     let quotaUpdated = false;
     const order = this.checkOrder(profile.id);
@@ -2493,8 +2505,6 @@ export class Accounts {
     if (quotaUpdated && !checkChanged) {
       if (!stands) this.flushStatusWrites(true);
       this.changed();
-    } else if (!stands && this.#pendingStatusWrites.has(profile.id)) {
-      this.flushStatusWrites(true);
     }
     return check;
   }
@@ -2653,6 +2663,7 @@ export class Accounts {
     if (unanswered !== undefined) throw new Refusal(502, unanswered.detail);
     const latest = this.quotas.get(id) ?? null;
     if (latest?.state === "ok") this.deps.hub?.accounts.clearCreditCooldown?.(id);
+    if (this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
     return latest;
   }
 

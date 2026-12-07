@@ -1007,8 +1007,10 @@ export class Store {
   }
 
   /// Closes the database (and removes an in-memory store's archive): the Rust's drop.
+  /// Flushes any coalesced profile status writes first; if flushing fails, throws and leaves the connection open so
+  /// queued writes are not silently dropped and closing can be retried once the failure clears.
   close(): void {
-    this.#flushProfileStatus(true);
+    this.#flushProfileStatus();
     this.db.close();
     if (this.#temp !== null) rmSync(this.#temp, { recursive: true, force: true }); // sync: a test's store in memory only
   }
@@ -1022,17 +1024,9 @@ export class Store {
     };
   }
 
-  #flushProfileStatus(ignoreError = false): void {
+  #flushProfileStatus(): void {
     if (this.#profileStatusFlushers.size === 0 || this.db.isTransaction) return;
-    for (const flush of [...this.#profileStatusFlushers]) {
-      if (ignoreError) {
-        try {
-          flush();
-        } catch {}
-      } else {
-        flush();
-      }
-    }
+    for (const flush of [...this.#profileStatusFlushers]) flush();
   }
 
   /// Hears what changes from now on; the function returned stops it.
