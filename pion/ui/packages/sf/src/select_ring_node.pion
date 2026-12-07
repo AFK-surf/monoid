@@ -25,12 +25,12 @@ pub fn select_ring_node(parent : view::View, label : () -> String, order : () ->
     let chosen_w = motion::NodeWay::new(if signals::untracked(chosen) { 1.0 } else { 0.0 })
     r.reacts(chosen, at_start=false, fn(on) {
       if on {
-        chosen_w.go(r, 1.0, motion::snappy_damped, loc="src/controls/select_ring_node.mbt:24:5-24:73@ui")
+        chosen_w.go(r, 1.0, motion::snappy_damped, loc="src/controls/select_ring_node.pion@ui")
       } else {
-        chosen_w.go_ms(r, 0.0, dur_ms, loc="src/controls/select_ring_node.mbt:24:5-24:73@ui")
+        chosen_w.go_ms(r, 0.0, dur_ms, loc="src/controls/select_ring_node.pion@ui")
       }
     })
-    style_node(r, fn() { base }, in_row=true, loc="src/controls/select_ring_node.mbt:24:5-24:73@ui")
+    style_node(r, fn() { base }, in_row=true, loc="src/controls/select_ring_node.pion@ui")
     r
     .ground(.By(fn() {
       let t = ui::tree_theme()
@@ -47,25 +47,25 @@ pub fn select_ring_node(parent : view::View, label : () -> String, order : () ->
           mix_seen(t.primary, p, off_bg)
         }
       }
-    }), loc="src/controls/select_ring_node.mbt:24:5-24:73@ui")
+    }), loc="src/controls/select_ring_node.pion@ui")
     // (a soft dark halo outside its white edge, so it reads as a ring on a white picture too)
-    .shadow(.By(fn() { if chosen() { select_ring_lift } else { select_ring_halo } }), loc="src/controls/select_ring_node.mbt:26:5-26:86@ui")
-    .shadow_outside(.Is(true), loc="src/controls/select_ring_node.mbt:26:5-26:111@ui")
+    .shadow(.By(fn() { if chosen() { select_ring_lift } else { select_ring_halo } }), loc="src/controls/select_ring_node.pion@ui")
+    .shadow_outside(.Is(true), loc="src/controls/select_ring_node.pion@ui")
     |> ignore
-    motion::press_feel(r, hovers=false, size=(side, side), loc="src/controls/select_ring_node.mbt:24:5-24:73@ui") |> ignore
+    motion::press_feel(r, hovers=false, size=(side, side), loc="src/controls/select_ring_node.pion@ui") |> ignore
     r.show(fn() { chosen() || chosen_w.shown(r) > 0.01 }, fn(w) {
       w
       .scale(.By(fn() {
         let p = dmin(1.0, dmax(0.0, chosen_w.shown(w)))
         if chosen() { 0.35 + 0.65 * p } else { p }
-      }), loc="src/controls/select_ring_node.mbt:27:5-31:6@ui")
+      }), loc="src/controls/select_ring_node.pion@ui")
       |> ignore
       words_node(w, fn() {
         let n = order()
         if n > 0 { n.to_string() } else { last_order.v.to_string() }
-      }, fn() { select_ring_words }, loc="src/controls/select_ring_node.mbt:29:15-29:86@ui") |> ignore
-    }, at_once=true, loc="src/controls/select_ring_node.mbt:27:5-31:6@ui")
-  }, loc="src/controls/select_ring_node.mbt:23:3-32:5@ui")
+      }, fn() { select_ring_words }, loc="src/controls/select_ring_node.pion@ui") |> ignore
+    }, at_once=true, loc="src/controls/select_ring_node.pion@ui")
+  }, loc="src/controls/select_ring_node.pion@ui")
 }
 
 ///|

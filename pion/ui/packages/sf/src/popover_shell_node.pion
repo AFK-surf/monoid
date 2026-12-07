@@ -201,7 +201,7 @@ fn popover_content_alpha(p : view::View, node : view::View, fallback : () -> Dou
 /// Scaled + droplet-centered content reveal for pill-anchored popovers (`contentScale = clamp(cur_w / menu_w, 0.20, 1.0)`,
 /// centered inside `(mx, my, cur_w, cur_h)` so rows scale smoothly with the morphing capsule without clipping or colliding).
 fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Double) -> Unit {
-  node.alpha(.By(fn() { popover_content_alpha(p, node, fallback) }), loc="src/controls/popover_shell_node.mbt:176:3-176:68@ui") |> ignore
+  node.alpha(.By(fn() { popover_content_alpha(p, node, fallback) }), loc="src/controls/popover_shell_node.pion@ui") |> ignore
   match p.lent(pill_morph_lent) {
     Some(pm) => {
       node.scale(.By(fn() {
@@ -218,7 +218,7 @@ fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Do
             dclamp(dmin(f.cur_w / w, f.cur_h / h), 0.20, 1.0)
           }
         }
-      }), about=view::Pivot::At(0.5, 0.5), loc="src/controls/popover_shell_node.mbt:179:7-196:8@ui")
+      }), about=view::Pivot::At(0.5, 0.5), loc="src/controls/popover_shell_node.pion@ui")
       |> ignore
       node.drawn_off(.By(fn() {
         let t = pm.t_way.shown(node)
@@ -234,7 +234,7 @@ fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Do
             (f.mx + f.cur_w * 0.5 - w * 0.5, f.my + f.cur_h * 0.5 - h * 0.5)
           }
         }
-      }), exact=true, loc="src/controls/popover_shell_node.mbt:198:7-215:8@ui")
+      }), exact=true, loc="src/controls/popover_shell_node.pion@ui")
       |> ignore
     }
     _ => ()
@@ -368,7 +368,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         } else {
           Some((pm.rest_glass)())
         }
-      }), loc="src/controls/popover_shell_node.mbt:330:7-351:8@ui")
+      }), loc="src/controls/popover_shell_node.pion@ui")
       trig.morph_shadow.set(Some(fn() {
         let (_, closing, f) = eval_trig()
         if closing && !f.platter_active {
@@ -376,9 +376,9 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         } else {
           (0.0, 0.0, 0L)
         }
-      }), loc="src/controls/popover_shell_node.mbt:352:7-361:8@ui")
+      }), loc="src/controls/popover_shell_node.pion@ui")
       let (sp0, _) = trig.fx.get()
-      trig.fx.set((sp0, pill_layer), loc="src/controls/popover_shell_node.mbt:363:7-363:37@ui")
+      trig.fx.set((sp0, pill_layer), loc="src/controls/popover_shell_node.pion@ui")
       let saved_owner = signals::push_owner(Option::None)
       trig.pill.drawn_off(view::Live::By(fn() {
         let (_, closing, f) = eval_trig()
@@ -387,7 +387,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         } else {
           (0.0, 0.0)
         }
-      }), exact=true, loc="src/controls/popover_shell_node.mbt:365:7-375:8@ui")
+      }), exact=true, loc="src/controls/popover_shell_node.pion@ui")
       |> ignore
       trig.pill.scale(view::Live::By(fn() {
         let (t, closing, f) = eval_trig()
@@ -399,7 +399,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         } else {
           1.0
         }
-      }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="src/controls/popover_shell_node.mbt:377:7-391:8@ui")
+      }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="src/controls/popover_shell_node.pion@ui")
       |> ignore
       trig.pill.ground_drawn(view::Live::By(fn() {
         let (t, closing, f) = eval_trig()
@@ -460,7 +460,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
             { dx: 0.0, dy: (pill_h_eff - ch) * 0.5, dw: 0.0, dh: ch - pill_h_eff, corners: Some((r, r, r, r)) }
           }
         } }
-      }), loc="src/controls/popover_shell_node.mbt:393:7-449:8@ui")
+      }), loc="src/controls/popover_shell_node.pion@ui")
       |> ignore
       trig.pill.alpha(view::Live::By(fn() {
         let (_, closing, f) = eval_trig()
@@ -471,7 +471,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         } else {
           1.0
         }
-      }), loc="src/controls/popover_shell_node.mbt:451:7-462:8@ui")
+      }), loc="src/controls/popover_shell_node.pion@ui")
       |> ignore
       let bound_children = if !trig.children.is_empty() {
         trig.children.copy()
@@ -492,7 +492,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
           } else {
             1.0 - glass::lm_smoothstep(0.0, 0.032, t)
           }
-        }), loc="src/controls/popover_shell_node.mbt:482:9-491:10@ui")
+        }), loc="src/controls/popover_shell_node.pion@ui")
         |> ignore
         child.drawn_off(.By(fn() {
           let t = t_way.shown(child)
@@ -534,7 +534,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
               (0.0, -child_cy_off * (1.0 - dclamp(blob_a_h / pill_h_eff, 0.5, 1.0)))
             }
           } }
-        }), exact=true, loc="src/controls/popover_shell_node.mbt:493:9-518:10@ui")
+        }), exact=true, loc="src/controls/popover_shell_node.pion@ui")
         |> ignore
       }
       signals::pop_owner(saved_owner)
@@ -561,27 +561,27 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         }
         let (sp, ly) = trig.fx.get()
         if ly == pill_layer || ly < 0 {
-          trig.morph_glass.set(None, loc="src/controls/popover_shell_node.mbt:545:11-545:37@ui")
-          trig.morph_shadow.set(None, loc="src/controls/popover_shell_node.mbt:546:11-546:38@ui")
-          trig.fx.set((sp, 0), loc="src/controls/popover_shell_node.mbt:547:11-547:31@ui")
+          trig.morph_glass.set(None, loc="src/controls/popover_shell_node.pion@ui")
+          trig.morph_shadow.set(None, loc="src/controls/popover_shell_node.pion@ui")
+          trig.fx.set((sp, 0), loc="src/controls/popover_shell_node.pion@ui")
         }
         if trig.pill.alive() {
           if pm.has_press_scale {
             let saved = signals::push_owner(Option::None)
-            trig.pill.scale(view::Live::By(fn() { 1.0 + 0.05 * trig.press_way.shown(trig.pill) }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="src/controls/popover_shell_node.mbt:552:13-556:14@ui")
+            trig.pill.scale(view::Live::By(fn() { 1.0 + 0.05 * trig.press_way.shown(trig.pill) }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="src/controls/popover_shell_node.pion@ui")
             |> ignore
             signals::pop_owner(saved)
           } else {
-            trig.pill.scale(view::Live::Is(1.0), about=view::Pivot::At(0.5, 0.5), loc="src/controls/popover_shell_node.mbt:560:13-560:70@ui") |> ignore
+            trig.pill.scale(view::Live::Is(1.0), about=view::Pivot::At(0.5, 0.5), loc="src/controls/popover_shell_node.pion@ui") |> ignore
           }
-          trig.pill.drawn_off(view::Live::Is((0.0, 0.0)), exact=false, loc="src/controls/popover_shell_node.mbt:562:11-562:59@ui") |> ignore
-          trig.pill.ground_drawn(view::Live::Is(view::ground_as_laid), loc="src/controls/popover_shell_node.mbt:563:11-563:59@ui") |> ignore
-          trig.pill.alpha(view::Live::Is(1.0), loc="src/controls/popover_shell_node.mbt:564:11-564:35@ui") |> ignore
+          trig.pill.drawn_off(view::Live::Is((0.0, 0.0)), exact=false, loc="src/controls/popover_shell_node.pion@ui") |> ignore
+          trig.pill.ground_drawn(view::Live::Is(view::ground_as_laid), loc="src/controls/popover_shell_node.pion@ui") |> ignore
+          trig.pill.alpha(view::Live::Is(1.0), loc="src/controls/popover_shell_node.pion@ui") |> ignore
         }
         for child in bound_children {
           if child.alive() {
-            child.alpha(.Is(1.0), loc="src/controls/popover_shell_node.mbt:568:13-568:33@ui") |> ignore
-            child.drawn_off(.Is((0.0, 0.0)), exact=false, loc="src/controls/popover_shell_node.mbt:569:13-569:57@ui") |> ignore
+            child.alpha(.Is(1.0), loc="src/controls/popover_shell_node.pion@ui") |> ignore
+            child.drawn_off(.Is((0.0, 0.0)), exact=false, loc="src/controls/popover_shell_node.pion@ui") |> ignore
           }
         }
       }
@@ -595,7 +595,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         if trig.morph_owner != my_owner || superseded.untracked() || layer.leaving() {
           return
         }
-        t_way.go_from(layer, 0.0, glass::lm_open_duration_ms / 1000.0, motion::tween(glass::lm_open_duration_ms, ease=ui::Ease::Linear), loc="src/controls/popover_shell_node.mbt:583:9-588:10@ui")
+        t_way.go_from(layer, 0.0, glass::lm_open_duration_ms / 1000.0, motion::tween(glass::lm_open_duration_ms, ease=ui::Ease::Linear), loc="src/controls/popover_shell_node.pion@ui")
       }
       let start_close = fn(at_ms : Double) {
         if trig.morph_owner != my_owner || superseded.untracked() {
@@ -612,17 +612,17 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         is_closing.set(true)
         if trig.pill.alive() {
           let (sp, _) = trig.fx.get()
-          trig.fx.set((sp, pill_layer), loc="src/controls/popover_shell_node.mbt:605:11-605:40@ui")
-          t_way.go_from(trig.pill, 0.0, glass::lm_close_duration_ms / 1000.0, motion::tween(glass::lm_close_duration_ms, ease=ui::Ease::Linear), at=at_ms, loc="src/controls/popover_shell_node.mbt:606:11-612:12@ui")
+          trig.fx.set((sp, pill_layer), loc="src/controls/popover_shell_node.pion@ui")
+          t_way.go_from(trig.pill, 0.0, glass::lm_close_duration_ms / 1000.0, motion::tween(glass::lm_close_duration_ms, ease=ui::Ease::Linear), at=at_ms, loc="src/controls/popover_shell_node.pion@ui")
           // (with motion reduced the close is over as it starts: the pill put back then, not a moment after)
           let close_ms = motion::motion_ms(glass::lm_close_duration_ms + 1.0)
           if close_ms <= 0.0 {
             restore_trig()
           } else {
-            cancel_restore.v = Some(trig.pill.at_moment(at_ms + close_ms, fn() { restore_trig() }, loc="src/controls/popover_shell_node.mbt:618:39-618:101@ui"))
+            cancel_restore.v = Some(trig.pill.at_moment(at_ms + close_ms, fn() { restore_trig() }, loc="src/controls/popover_shell_node.pion@ui"))
           }
         } else {
-          t_way.go_from(layer, 0.0, glass::lm_close_duration_ms / 1000.0, motion::tween(glass::lm_close_duration_ms, ease=ui::Ease::Linear), at=at_ms, loc="src/controls/popover_shell_node.mbt:621:11-627:12@ui")
+          t_way.go_from(layer, 0.0, glass::lm_close_duration_ms / 1000.0, motion::tween(glass::lm_close_duration_ms, ease=ui::Ease::Linear), at=at_ms, loc="src/controls/popover_shell_node.pion@ui")
         }
       }
       layer.reacts(fn() { layer.leaving() }, fn(leaving) {
@@ -642,7 +642,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
             cancel_close_delay.v = Some(timer_host.at_moment(start_at, fn() {
               cancel_close_delay.v = Option::None
               start_close(start_at)
-            }, loc="src/controls/popover_shell_node.mbt:645:15-648:17@ui"),)
+            }, loc="src/controls/popover_shell_node.pion@ui"),)
           }
         } else {
           match start_open {
@@ -656,10 +656,10 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       // while trig.pill continues the 300..610ms recoil return and splash independently before restore_trig().
       layer.box(made_for=loc, fn(hold) {
         hold
-        .over(.Is(true), loc="src/controls/popover_shell_node.mbt:662:9-663:24@ui")
+        .over(.Is(true), loc="src/controls/popover_shell_node.pion@ui")
         .points(.Is(false))
-        .width(.Is(Some(0.0)), loc="src/controls/popover_shell_node.mbt:662:9-665:30@ui")
-        .height(.Is(Some(0.0)), loc="src/controls/popover_shell_node.mbt:662:9-666:31@ui")
+        .width(.Is(Some(0.0)), loc="src/controls/popover_shell_node.pion@ui")
+        .height(.Is(Some(0.0)), loc="src/controls/popover_shell_node.pion@ui")
         .moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) {
           if superseded.get() {
             0.0
@@ -668,9 +668,9 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
           } else {
             t_way.ends_at()
           }
-        }, holds_leaving=true, loc="src/controls/popover_shell_node.mbt:662:9-679:10@ui")
+        }, holds_leaving=true, loc="src/controls/popover_shell_node.pion@ui")
         |> ignore
-      }, loc="src/controls/popover_shell_node.mbt:661:7-681:9@ui")
+      }, loc="src/controls/popover_shell_node.pion@ui")
       |> ignore
     }
     None => ()
@@ -732,10 +732,10 @@ fn anchored_popover_shell_by(p : view::View, anchor_id : view::NodeId, look : ()
   match p.lent(pill_morph_lent) {
     _ if solid_panel =>
     solid_panel_surface(p)
-    .radius(.Is(r_menu), loc="src/controls/popover_shell_node.mbt:759:7-760:26@ui")
+    .radius(.Is(r_menu), loc="src/controls/popover_shell_node.pion@ui")
     // Text fades in separately. Keep the background solid as it grows over the chat.
-    .alpha(.By(fn() { if look().alpha > 0.0 { 1.0 } else { 0.0 } }), loc="src/controls/popover_shell_node.mbt:759:7-762:70@ui")
-    .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="src/controls/popover_shell_node.mbt:759:7-763:80@ui")
+    .alpha(.By(fn() { if look().alpha > 0.0 { 1.0 } else { 0.0 } }), loc="src/controls/popover_shell_node.pion@ui")
+    .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="src/controls/popover_shell_node.pion@ui")
     |> ignore
     Some(pm) =>
     glass::liquid_popover_surface_decorate(p, radius=r_menu, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (1.0, panel_edge()) }, alpha=fn() { look().alpha }, scale=fn() { look().sx }, scale_about=.FromBeside, max_shift=pop_max_shift, morph=fn() {

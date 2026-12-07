@@ -41,7 +41,7 @@ pub struct DriveUploads {
 
 ///|
 fn ups_reset() -> Unit {
-  ups.uploads.clear(loc="src/sfbase/drive_upload.mbt:42:3-42:22@stillfail")
+  ups.uploads.clear(loc="src/sfbase/drive_upload.pion@stillfail")
   ups.serial = 0
   ups.pumping.set(false)
 }
@@ -79,7 +79,7 @@ pub fn dv_upload_now(src : Source, at : DriveAt) -> Unit {
         error: signals::signal(""),
         replace: false,
         id: "",
-      }, loc="src/sfbase/drive_upload.mbt:68:9-80:11@stillfail")
+      }, loc="src/sfbase/drive_upload.pion@stillfail")
     }
     dv_pump(src)
   }) {
@@ -93,7 +93,7 @@ pub fn dv_upload_now(src : Source, at : DriveAt) -> Unit {
 pub fn dv_pump(src : Source) -> Unit {
   // (those up whose folder has them now: let go)
   if ups.uploads.iter().any(fn(x) { x.state.get() == "done" && dv_up_listed(src, x) }) {
-    ups.uploads.retain(fn(x) { !(x.state.get() == "done" && dv_up_listed(src, x)) }, loc="src/sfbase/drive_upload.mbt:94:5-94:85@stillfail")
+    ups.uploads.retain(fn(x) { !(x.state.get() == "done" && dv_up_listed(src, x)) }, loc="src/sfbase/drive_upload.pion@stillfail")
   }
   if ups.pumping.get() {
     return

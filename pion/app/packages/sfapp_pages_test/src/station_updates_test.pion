@@ -330,11 +330,11 @@ test "station update rows place version changes on their own line below the name
     if !((cedar_x - willow_x).abs() < 1.0) { panic("assertion failed at station_updates_test.mbt:328: \{at}: Cedar x=\{dmath::format_double_shortest(cedar_x)} vs Willow x=\{dmath::format_double_shortest(willow_x)}") }
     // Leading marks sit directly to the left of each row's first line.
     let app_mark = t.sources_at(app_x - 20.0, app_y + app_h / 2.0)
-    if !(app_mark.contains("station_updates.mbt")) { panic("assertion failed at station_updates_test.mbt:331: \{at}: app mark at left of 当前客户端: \{app_mark}") }
+    if !(app_mark.contains("station_updates.pion")) { panic("assertion failed at station_updates_test.mbt:331: \{at}: app mark at left of 当前客户端: \{app_mark}") }
     for row in [("Willow", willow_x, willow_y, willow_h), ("Maple", maple_x, maple_y, maple_h), ("Cedar", cedar_x, cedar_y, cedar_h)] {
       let (name, nx, ny, nh) = row
       let mark_src = t.sources_at(nx - 20.0, ny + nh / 2.0)
-      if !(mark_src.contains("station_mark_at.mbt")) { panic("assertion failed at station_updates_test.mbt:335: \{at}: \{name} mark missing: \{mark_src}") }
+      if !(mark_src.contains("station_mark_at.pion")) { panic("assertion failed at station_updates_test.mbt:335: \{at}: \{name} mark missing: \{mark_src}") }
     }
     // Every station's version change sits on its own line below its station name, aligned with the name.
     let versions = collections::arr_filter(t.words_said(), fn(x) { x.0 == "0.1.4765 → 0.1.4800" && x.5 > 0.5 })

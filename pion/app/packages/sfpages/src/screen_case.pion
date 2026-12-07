@@ -301,7 +301,7 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
   let cased = fn() { device_case_now(o, s, size()) }
   // (the case as it stands, by its pictures: made again for another way it stands, or another device)
   o.pick(at_once=true, fn() { collections::opt_map(cased(), fn(k) { (k.key, k.turn) }) }, fn(c, which) {
-    c.over(.Is(true), loc="src/sfpages/screen_case.mbt:305:5-305:21@stillfail") |> ignore
+    c.over(.Is(true), loc="src/sfpages/screen_case.pion@stillfail") |> ignore
     guard which is Some(_) && signals::untracked(cased) is Some(k) else { return }
     let place = fn(n : view::View, r : SRect) -> SRect {
       let shown = u.picture_on(n)
@@ -327,14 +327,14 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
     }
     let image = fn(n : view::View, src : () -> String, r : () -> SRect) {
       n
-      .over(.Is(true), loc="src/sfpages/screen_case.mbt:330:7-331:22@stillfail")
+      .over(.Is(true), loc="src/sfpages/screen_case.pion@stillfail")
       .offset(.By(fn() {
         let at = r()
         (at.x, at.y)
-      }), loc="src/sfpages/screen_case.mbt:330:7-335:10@stillfail")
-      .width(.By(fn() { Some(r().w) }), loc="src/sfpages/screen_case.mbt:330:7-336:39@stillfail")
-      .height(.By(fn() { Some(r().h) }), loc="src/sfpages/screen_case.mbt:330:7-337:40@stillfail")
-      .image(.By(fn() { Some((src(), "", 8192)) }), loc="src/sfpages/screen_case.mbt:330:7-338:51@stillfail")
+      }), loc="src/sfpages/screen_case.pion@stillfail")
+      .width(.By(fn() { Some(r().w) }), loc="src/sfpages/screen_case.pion@stillfail")
+      .height(.By(fn() { Some(r().h) }), loc="src/sfpages/screen_case.pion@stillfail")
+      .image(.By(fn() { Some((src(), "", 8192)) }), loc="src/sfpages/screen_case.pion@stillfail")
       |> ignore
     }
     // soft outside-only elevation shadow behind the chassis so the device lifts cleanly off the canvas
@@ -348,19 +348,19 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
         sf::dmin(sf::dmin(b.w, b.h) / 2.0, scr_r + bz)
       }
       sh
-      .over(.Is(true), loc="src/sfpages/screen_case.mbt:351:7-352:22@stillfail")
+      .over(.Is(true), loc="src/sfpages/screen_case.pion@stillfail")
       .offset(.By(fn() {
         let at = bd()
         (at.x, at.y)
-      }), loc="src/sfpages/screen_case.mbt:351:7-356:10@stillfail")
-      .width(.By(fn() { Some(bd().w) }), loc="src/sfpages/screen_case.mbt:351:7-357:40@stillfail")
-      .height(.By(fn() { Some(bd().h) }), loc="src/sfpages/screen_case.mbt:351:7-358:41@stillfail")
+      }), loc="src/sfpages/screen_case.pion@stillfail")
+      .width(.By(fn() { Some(bd().w) }), loc="src/sfpages/screen_case.pion@stillfail")
+      .height(.By(fn() { Some(bd().h) }), loc="src/sfpages/screen_case.pion@stillfail")
       // det-ok(corners-each): the device's own: an iPhone Duo's cover is nearly square along its hinge (sim-mask.ts)
-      .corners(.By(fn() { Some((outer_corner(0), outer_corner(1), outer_corner(2), outer_corner(3))) }), loc="src/sfpages/screen_case.mbt:351:7-360:104@stillfail")
-      .shadow(.By(fn() { sim_device_shadow(u) }), loc="src/sfpages/screen_case.mbt:351:7-361:49@stillfail")
-      .shadow_outside(.Is(true), loc="src/sfpages/screen_case.mbt:351:7-362:32@stillfail")
+      .corners(.By(fn() { Some((outer_corner(0), outer_corner(1), outer_corner(2), outer_corner(3))) }), loc="src/sfpages/screen_case.pion@stillfail")
+      .shadow(.By(fn() { sim_device_shadow(u) }), loc="src/sfpages/screen_case.pion@stillfail")
+      .shadow_outside(.Is(true), loc="src/sfpages/screen_case.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/screen_case.mbt:342:5-364:7@stillfail")
+    }, loc="src/sfpages/screen_case.pion@stillfail")
     |> ignore
     let looks = fn(b : CaseButton) {
       c.box(fn(n) {
@@ -375,7 +375,7 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
             r
           }
         })
-      }, loc="src/sfpages/screen_case.mbt:367:7-379:9@stillfail")
+      }, loc="src/sfpages/screen_case.pion@stillfail")
       |> ignore
     }
     for b in k.buttons {
@@ -383,7 +383,7 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
         looks(b)
       }
     }
-    c.box(fn(n) { image(n, fn() { picture("body") }, fn() { place(n, SRect::{ x: 0.0, y: 0.0, w: k.frame_w, h: k.frame_h }) }) }, loc="src/sfpages/screen_case.mbt:387:5-387:123@stillfail") |> ignore
+    c.box(fn(n) { image(n, fn() { picture("body") }, fn() { place(n, SRect::{ x: 0.0, y: 0.0, w: k.frame_w, h: k.frame_h }) }) }, loc="src/sfpages/screen_case.pion@stillfail") |> ignore
     for b in k.buttons {
       if b.front {
         looks(b)
@@ -391,7 +391,7 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
     }
     // where each is pressed, while it is driven
     c.show(at_once=true, fn() { s.driving_now() }, fn(p) {
-      p.over(.Is(true), loc="src/sfpages/screen_case.mbt:395:7-395:23@stillfail") |> ignore
+      p.over(.Is(true), loc="src/sfpages/screen_case.pion@stillfail") |> ignore
       p.each(at_once=true, fn() { collections::arr_filter(k.buttons, fn(b) { b.usage is Some(_) && case_button_word(b.name) is Some(_) }) }, fn(b) { b.name }, fn(slot, b) {
         let b = b.untracked()
         match (b.usage, case_button_word(b.name)) {
@@ -399,9 +399,9 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
           case_button_press_node(slot, pg, b, fn(n) { case_room(place(n, b.at), place(n, k.screen), b.front) }, usage, word, held, collections::ordered_map_get_mapkey(downs, b.name))
           _ => ()
         }
-      }, loc="src/sfpages/screen_case.mbt:396:7-408:8@stillfail")
-    }, loc="src/sfpages/screen_case.mbt:394:5-409:7@stillfail")
-  }, loc="src/sfpages/screen_case.mbt:304:3-410:5@stillfail")
+      }, loc="src/sfpages/screen_case.pion@stillfail")
+    }, loc="src/sfpages/screen_case.pion@stillfail")
+  }, loc="src/sfpages/screen_case.pion@stillfail")
 }
 
 ///|
@@ -482,13 +482,13 @@ fn case_button_press_node(p : view::View, pg : ScreenPage, b : CaseButton, room 
     held.remove(b.name)
   }, fn(n) {
     n
-    .over(.Is(true), loc="src/sfpages/screen_case.mbt:502:5-503:20@stillfail")
+    .over(.Is(true), loc="src/sfpages/screen_case.pion@stillfail")
     .offset(.By(fn() {
       let r = room(n)
       (r.x, r.y)
-    }), loc="src/sfpages/screen_case.mbt:502:5-507:8@stillfail")
-    .width(.By(fn() { Some(room(n).w) }), loc="src/sfpages/screen_case.mbt:502:5-508:41@stillfail")
-    .height(.By(fn() { Some(room(n).h) }), loc="src/sfpages/screen_case.mbt:502:5-509:42@stillfail")
+    }), loc="src/sfpages/screen_case.pion@stillfail")
+    .width(.By(fn() { Some(room(n).w) }), loc="src/sfpages/screen_case.pion@stillfail")
+    .height(.By(fn() { Some(room(n).h) }), loc="src/sfpages/screen_case.pion@stillfail")
     |> ignore
     // the hand's press on it: down as it goes down, up as it is let go (the press it ends comes next) or called off
     n.reacts(fn() { n.pressed() }, fn(on) {
@@ -501,6 +501,6 @@ fn case_button_press_node(p : view::View, pg : ScreenPage, b : CaseButton, room 
         tell(false)
       }
     }, at_start=false)
-  }, loc="src/sfpages/screen_case.mbt:486:11-522:5@stillfail")
+  }, loc="src/sfpages/screen_case.pion@stillfail")
   sf::tip_node(pg.tips, k, fn() { word }) |> ignore
 }

@@ -242,7 +242,7 @@ pub fn writings_reset() -> Unit {
 ///|
 /// Read one field and follow the shared core resource for as long as the computed has graph readers.
 fn writing_value[T](value : signals::Signal[T], following : signals::Computed[Unit], same : (T, T) -> Bool) -> signals::Computed[T] {
-  signals::computed_following_by(fn(_) { value.get() }, following, same=same, loc="src/sfbase/compose.mbt:236:3-236:74@stillfail")
+  signals::computed_following_by(fn(_) { value.get() }, following, same=same, loc="src/sfbase/compose.pion@stillfail")
 }
 
 ///|
@@ -298,9 +298,9 @@ fn writing_cached(src : Source, key : String) -> Writing {
             let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
             writing_adopt(key, state, t.value, t.version, generation, fresh, composing)
           })
-        }, loc="src/sfbase/compose.mbt:284:9-292:11@stillfail")
+        }, loc="src/sfbase/compose.pion@stillfail")
         |> ignore
-      }, loc="src/sfbase/compose.mbt:280:23-294:9@stillfail")
+      }, loc="src/sfbase/compose.pion@stillfail")
       let w : Writing = Writing::{
         key: key,
         field: state.field,

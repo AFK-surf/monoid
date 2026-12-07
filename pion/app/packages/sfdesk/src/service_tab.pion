@@ -96,7 +96,7 @@ fn tab_let_go(src : sfbase::Source, r : sfbase::ChatRef, tab : String, closing_t
 
 ///|
 fn tab_kept(r : sfbase::ChatRef, tab : String) -> Unit {
-  tab_closing.remove(tab_hold_key(r, tab), loc="src/sfdesk/service_tab.mbt:88:3-88:43@stillfail")
+  tab_closing.remove(tab_hold_key(r, tab), loc="src/sfdesk/service_tab.pion@stillfail")
   sfbase::tab_viewer_kept(tabs_key(r), tab)
   match tab_job(tab) {
     Some(job) => sfbase::service_left_called_off(r.station, job)
@@ -107,10 +107,10 @@ fn tab_kept(r : sfbase::ChatRef, tab : String) -> Unit {
 ///|
 fn sv_reset() -> Unit {
   jobs_handed.clear()
-  held_beside.clear(loc="src/sfdesk/service_tab.mbt:99:3-99:22@stillfail")
-  held_full.clear(loc="src/sfdesk/service_tab.mbt:100:3-100:20@stillfail")
-  held_window.clear(loc="src/sfdesk/service_tab.mbt:101:3-101:22@stillfail")
-  tab_closing.clear(loc="src/sfdesk/service_tab.mbt:102:3-102:22@stillfail")
+  held_beside.clear(loc="src/sfdesk/service_tab.pion@stillfail")
+  held_full.clear(loc="src/sfdesk/service_tab.pion@stillfail")
+  held_window.clear(loc="src/sfdesk/service_tab.pion@stillfail")
+  tab_closing.clear(loc="src/sfdesk/service_tab.pion@stillfail")
   tab_window_srcs.clear()
 }
 
@@ -178,7 +178,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
     }
   }
   q.pick(at_once=true, state, fn(b, what) {
-    b.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:178:5-178:20@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:178:5-178:46@stillfail") |> ignore
+    b.grow(.Is(1.0), loc="src/sfdesk/service_tab.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.pion@stillfail") |> ignore
     match what {
       0 => {
         sv_wait_node(b, fn() { sf::t("common.connecting") })
@@ -198,7 +198,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
             restarts: settings::number(j, "restarts").to_int(),
             session: settings::text(j, "session"),
           }
-        }, fn() { b.window_w() }, close=close, full=full, round=round, tips=tips, beside=beside, loc="src/sfdesk/service_tab.mbt:189:9-210:10@stillfail")
+        }, fn() { b.window_w() }, close=close, full=full, round=round, tips=tips, beside=beside, loc="src/sfdesk/service_tab.pion@stillfail")
       }
       _ => {
         sv_said_node(b, fn() {
@@ -207,7 +207,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
         barred(b)
       }
     }
-  }, loc="src/sfdesk/service_tab.mbt:177:3-221:5@stillfail")
+  }, loc="src/sfdesk/service_tab.pion@stillfail")
 }
 
 ///|
@@ -224,16 +224,16 @@ fn file_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, sess
 ///|
 /// What is said in the page's place in `parent` (sv_said's, Empty, previewMissing): in the middle, muted.
 fn sv_said_node(parent : view::View, words : () -> String) -> Unit {
-  sf::empty_node(parent, fn(b) { sf::words_node(b, words, fn() { sv_said_words }, loc="src/sfdesk/service_tab.mbt:246:34-246:82@stillfail") |> ignore }, loc="src/sfdesk/service_tab.mbt:246:3-246:95@stillfail")
+  sf::empty_node(parent, fn(b) { sf::words_node(b, words, fn() { sv_said_words }, loc="src/sfdesk/service_tab.pion@stillfail") |> ignore }, loc="src/sfdesk/service_tab.pion@stillfail")
 }
 
 ///|
 /// What it waits on in the page's place in `parent`: in the middle.
 fn sv_wait_node(parent : view::View, words : () -> String) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { sv_wait }, loc="src/sfdesk/service_tab.mbt:253:5-253:40@stillfail")
-    sf::wait_line_node(b, words, loc="src/sfdesk/service_tab.mbt:254:5-254:33@stillfail") |> ignore
-  }, loc="src/sfdesk/service_tab.mbt:252:3-255:5@stillfail")
+    sf::style_node(b, fn() { sv_wait }, loc="src/sfdesk/service_tab.pion@stillfail")
+    sf::wait_line_node(b, words, loc="src/sfdesk/service_tab.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/service_tab.pion@stillfail")
   |> ignore
 }
 
@@ -244,14 +244,14 @@ fn sv_wait_node(parent : view::View, words : () -> String) -> Unit {
 fn service_beside_node(v : view::View, src : sfbase::Source, station : String, job : String) -> Unit {
   let src = src.owned_by(v)
   let found = fn() { src.topic("job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) })).get().snapshot() }
-  v.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:266:3-266:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:266:3-266:44@stillfail") |> ignore
+  v.grow(.Is(1.0), loc="src/sfdesk/service_tab.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.pion@stillfail") |> ignore
   v.show(at_once=true, fn() {
     let f = found()
     settings::text(f.value, "session") == "" && f.error is Some(_)
   }, fn(b) {
-    b.grow(.Is(1.0), loc="src/sfdesk/service_tab.mbt:271:5-271:20@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.mbt:271:5-271:46@stillfail") |> ignore
+    b.grow(.Is(1.0), loc="src/sfdesk/service_tab.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/service_tab.pion@stillfail") |> ignore
     sv_said_node(b, fn() { sfbase::svc("android-chat.preview.notFound", args=[("error", settings::text(found().error, "message"))]) })
-  }, loc="src/sfdesk/service_tab.mbt:267:3-273:5@stillfail")
+  }, loc="src/sfdesk/service_tab.pion@stillfail")
 }
 
 ///|

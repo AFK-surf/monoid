@@ -16,7 +16,7 @@ pub struct OpenGate {
 
 ///|
 pub fn OpenGate::new() -> OpenGate {
-  OpenGate::{ gate: view::HoldGate::new(once=true, loc="src/controls/open_gate.mbt:16:11-16:41@ui") }
+  OpenGate::{ gate: view::HoldGate::new(once=true, loc="src/controls/open_gate.pion@ui") }
 }
 
 ///|
@@ -34,7 +34,7 @@ pub fn open_gate_collecting() -> Bool {
 /// Wait for the decode of a picture if the device already has its bytes.
 pub fn open_gate_picture(key : String) -> Unit {
   if key != "" && view::hold_collecting() && ui::has_image(key) && !ui::image_any_ready(key) {
-    view::hold_note(fn() { ui::image_any_ready(key) }, loc="src/controls/open_gate.mbt:34:5-34:55@ui")
+    view::hold_note(fn() { ui::image_any_ready(key) }, loc="src/controls/open_gate.pion@ui")
   }
 }
 
@@ -50,7 +50,7 @@ pub fn OpenGate::seal(self : OpenGate, n : view::View) -> Unit {
 
 ///|
 pub fn OpenGate::go(self : OpenGate, v : view::View, go : () -> Unit) -> Unit {
-  self.gate.go(v, most=open_hold_ms, go, loc="src/controls/open_gate.mbt:50:3-50:41@ui")
+  self.gate.go(v, most=open_hold_ms, go, loc="src/controls/open_gate.pion@ui")
 }
 
 ///|

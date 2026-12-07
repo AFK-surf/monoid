@@ -429,7 +429,7 @@ pub fn drive_when(ready : () -> Bool, go : () -> Unit) -> (signals::Ref[Bool], (
       done.v = true
       signals::untracked(go)
     }
-  }, loc="src/sfbase/drive.mbt:441:14-446:5@stillfail")
+  }, loc="src/sfbase/drive.pion@stillfail")
   signals::set_owner(owner) |> ignore
   if done.v {
     stop()

@@ -17,14 +17,14 @@ pub fn dialog_foot_rows_node(parent : view::View, style : ui::Style, body : (vie
   parent.box(made_for=loc, fn(b) {
     if !centred {
       // (a drawer's: the last row at its foot, concentric with its foot corners as it floats)
-      style_node(b, fn() { style.then(panel_row_last_node(b)) }, loc="src/controls/dialog_foot_rows_node.mbt:20:7-20:36@ui")
+      style_node(b, fn() { style.then(panel_row_last_node(b)) }, loc="src/controls/dialog_foot_rows_node.pion@ui")
       body(b)
       return
     }
-    style_node(b, fn() { style.then(ui::style(mb=room(-foot_rows_out_node()))) }, loc="src/controls/dialog_foot_rows_node.mbt:24:5-24:82@ui")
+    style_node(b, fn() { style.then(ui::style(mb=room(-foot_rows_out_node()))) }, loc="src/controls/dialog_foot_rows_node.pion@ui")
     b.lends(foot_rows_lent, foot_rows_out_node) |> ignore
     body(b)
-  }, loc="src/controls/dialog_foot_rows_node.mbt:18:3-27:5@ui")
+  }, loc="src/controls/dialog_foot_rows_node.pion@ui")
   |> ignore
 }
 

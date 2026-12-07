@@ -47,7 +47,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
       }
       signals::computed_scoped(fn(_) { read() }, untracked_read=Some(fn() {
         if held_building.v { Some(read()) } else { Option::None }
-      }), loc="src/sfbase/settings_core.mbt:58:7-60:10@stillfail")
+      }), loc="src/sfbase/settings_core.pion@stillfail")
     },
     generation: src.generation,
     call: fn(name, params, done) { (src.call)(name, params, done) },

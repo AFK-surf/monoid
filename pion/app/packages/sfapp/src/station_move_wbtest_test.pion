@@ -34,7 +34,7 @@ fn move_tester(calls : Array[Made], mode : String, w? : Double, h? : Double, pla
 fn move_audit(t : ui::Tester, at : String) -> Unit {
   // (but the wide frame's own: the sidebar's edge over what its pane shows by 6, sfdesk/pane_view.mbt's, which the
   // station's page has too, this page none of its own)
-  let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.mbt:") })
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
   if faults.length() > 0 {
     halt::saying(at + ": " + faults.join("\n"), loc="src/sfapp/station_move_wbtest.mbt:26:5-26:48@stillfail")
   }

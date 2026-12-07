@@ -5826,7 +5826,7 @@ let remote_agent_last : collections::OrderedMap[String, Bool] = collections::ord
 // origin: remote_node.mbt:24:1:9:43
 let init_remote_node : Unit = {
   ui::on_reset(fn() {
-    remote_agent_seen.clear(loc="src/sfpages/remote_node.mbt:26:5-26:30@stillfail")
+    remote_agent_seen.clear(loc="src/sfpages/remote_node.pion@stillfail")
     remote_agent_station.clear()
     remote_agent_last.clear()
   })

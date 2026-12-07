@@ -22,11 +22,11 @@ import "view"
 
 pub fn foot_place_node(foot : view::View, when : () -> Bool, make : (view::View) -> Unit, loc~ : String = "") -> Unit {
   foot.show(loc=loc, when, fn(place) {
-    place.made_for(loc).row(.Is(true), loc="src/controls/foot_place_node.mbt:23:5-23:38@ui") |> ignore
+    place.made_for(loc).row(.Is(true), loc="src/controls/foot_place_node.pion@ui") |> ignore
     if place.lent(foot_fills_lent).unwrap_or(false) {
       // (counted from as much as a button_node beside it is: its padding at its sides)
       // (never narrower than what it holds needs, as a button standing in the foot: keeps_held)
-      place.grow(.Is(1.0), loc="src/controls/foot_place_node.mbt:27:7-27:26@ui").basis(.Is(Some(2.0 * button_padx)), loc="src/controls/foot_place_node.mbt:27:7-27:61@ui").keeps_held(.Is(true), loc="src/controls/foot_place_node.mbt:27:7-27:82@ui").max_width(.Is(Option::None), within=true, loc="src/controls/foot_place_node.mbt:27:7-27:115@ui") |> ignore
+      place.grow(.Is(1.0), loc="src/controls/foot_place_node.pion@ui").basis(.Is(Some(2.0 * button_padx)), loc="src/controls/foot_place_node.pion@ui").keeps_held(.Is(true), loc="src/controls/foot_place_node.pion@ui").max_width(.Is(Option::None), within=true, loc="src/controls/foot_place_node.pion@ui") |> ignore
     }
     make(place)
   })
@@ -38,8 +38,8 @@ pub fn foot_place_node(foot : view::View, when : () -> Bool, make : (view::View)
 /// share as a button standing in the foot itself would (a button_node in it as wide as it, two side by side each half).
 
 pub fn foot_part_node(part : view::View, loc~ : String = "") -> Unit {
-  part.made_for(loc).row(.Is(true), loc="src/controls/foot_place_node.mbt:39:3-39:35@ui") |> ignore
+  part.made_for(loc).row(.Is(true), loc="src/controls/foot_place_node.pion@ui") |> ignore
   if part.lent(foot_fills_lent).unwrap_or(false) {
-    part.grow(.Is(1.0), loc="src/controls/foot_place_node.mbt:41:5-41:23@ui").basis(.Is(Some(2.0 * button_padx)), loc="src/controls/foot_place_node.mbt:41:5-41:58@ui").keeps_held(.Is(true), loc="src/controls/foot_place_node.mbt:41:5-41:79@ui") |> ignore
+    part.grow(.Is(1.0), loc="src/controls/foot_place_node.pion@ui").basis(.Is(Some(2.0 * button_padx)), loc="src/controls/foot_place_node.pion@ui").keeps_held(.Is(true), loc="src/controls/foot_place_node.pion@ui") |> ignore
   }
 }

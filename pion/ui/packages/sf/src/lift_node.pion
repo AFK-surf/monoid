@@ -25,7 +25,7 @@ pub fn lift_node(v : view::View, held : () -> Bool, open : () -> Bool, scale : D
     } else {
       0.0
     }
-  }, fn(to) { lift.go(v, to, motion::tactile_bounce, loc="src/controls/lift_node.mbt:33:14-33:52@ui") })
+  }, fn(to) { lift.go(v, to, motion::tactile_bounce, loc="src/controls/lift_node.pion@ui") })
   v.scale(.By(fn() { 1.0 + (scale - 1.0) * lifted() }), loc=loc).over_scrim(.By(fn() { lifted() != 0.0 }), loc=loc) |> ignore
   fn() {
     let k = lifted()

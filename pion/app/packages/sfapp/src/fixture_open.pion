@@ -237,7 +237,7 @@ pub fn open_drive_fixture(mode : String) -> Unit {
             error: signals::signal(error),
             replace: false,
             id: "",
-          }, loc="src/sfapp/fixture_open.mbt:264:11-276:13@stillfail")
+          }, loc="src/sfapp/fixture_open.pion@stillfail")
         }
         up("旅行照片.zip", 6291456, 2621440, "going", "")
         up("长篇小说.txt", 2048, 0, "taken", "")
@@ -589,7 +589,7 @@ fn fixture_station_files(src : sfbase::Source) -> Unit {
 /// The screen's file read (`json`, its text): its topics and calls as a source over the made-up one's other parts
 /// (pictures, files), and its pages opened over Home.
 pub fn fixture_json(json : String) -> sfbase::Source {
-  let screen = match codec::parse_json(json) { Ok(x) => x, Err(_) => halt::saying("the screen's JSON does not parse", loc="src/sfapp/fixture_open.mbt:613:99-613:147@stillfail") }
+  let screen = match codec::parse_json(json) { Ok(x) => x, Err(_) => halt::saying("the screen's JSON does not parse", loc="src/sfapp/fixture_open.pion@stillfail") }
   let topics : Array[(codec::Json, codec::Json)] = []
   for t in settings::items(Some(screen), "topics") {
     match (settings::field(Some(t), "topic"), settings::field(Some(t), "value")) {

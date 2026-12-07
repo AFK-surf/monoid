@@ -25,65 +25,65 @@ pub fn model_name_segments_static(parent : view::View, full : String, short : St
   if short != "" && short != full {
     parent.box(fn(o) {
       o
-      .row(.Is(true), loc="src/sfpages/model_segments_node.mbt:27:7-28:21@stillfail")
-      .one_of(.Is(true), loc="src/sfpages/model_segments_node.mbt:27:7-29:24@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.mbt:27:7-30:34@stillfail")
-      .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.mbt:27:7-31:53@stillfail")
+      .row(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .one_of(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.pion@stillfail")
       |> ignore
       if cuts_last {
-        o.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.mbt:34:9-34:35@stillfail") |> ignore
+        o.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
       }
       if fit_whole {
-        o.fit_whole(.Is(true), loc="src/sfpages/model_segments_node.mbt:37:9-37:30@stillfail") |> ignore
+        o.fit_whole(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
       }
       o.box(fn(w) {
         w
-        .words(.Is(full), loc="src/sfpages/model_segments_node.mbt:40:9-41:25@stillfail")
-        .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.mbt:40:9-42:58@stillfail")
-        .ink(.By(text_ink), loc="src/sfpages/model_segments_node.mbt:40:9-43:27@stillfail")
-        .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.mbt:40:9-44:25@stillfail")
-        .drops(.Is(drop_short), loc="src/sfpages/model_segments_node.mbt:40:9-45:31@stillfail")
+        .words(.Is(full), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .drops(.Is(drop_short), loc="src/sfpages/model_segments_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/model_segments_node.mbt:39:7-47:9@stillfail")
+      }, loc="src/sfpages/model_segments_node.pion@stillfail")
       |> ignore
       o.box(fn(w) {
         w
-        .words(.Is(short), loc="src/sfpages/model_segments_node.mbt:50:9-51:26@stillfail")
-        .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.mbt:50:9-52:58@stillfail")
-        .ink(.By(text_ink), loc="src/sfpages/model_segments_node.mbt:50:9-53:27@stillfail")
-        .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.mbt:50:9-54:55@stillfail")
+        .words(.Is(short), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.pion@stillfail")
         |> ignore
         if drop_hide > 0 {
-          w.drops(.Is(drop_hide), loc="src/sfpages/model_segments_node.mbt:57:11-57:33@stillfail") |> ignore
+          w.drops(.Is(drop_hide), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
         }
         if cuts_last {
-          w.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.mbt:60:11-60:37@stillfail").cuts(.Is(true), loc="src/sfpages/model_segments_node.mbt:60:11-60:52@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_segments_node.mbt:60:11-60:77@stillfail") |> ignore
+          w.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
         }
         if fit_whole {
-          w.fit_whole(.Is(true), loc="src/sfpages/model_segments_node.mbt:63:11-63:32@stillfail") |> ignore
+          w.fit_whole(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
         }
-      }, loc="src/sfpages/model_segments_node.mbt:49:7-65:9@stillfail")
+      }, loc="src/sfpages/model_segments_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/model_segments_node.mbt:26:5-67:7@stillfail")
+    }, loc="src/sfpages/model_segments_node.pion@stillfail")
     |> ignore
   } else {
     parent.box(fn(w) {
       w
-      .words(.Is(full), loc="src/sfpages/model_segments_node.mbt:71:7-72:23@stillfail")
-      .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.mbt:71:7-73:56@stillfail")
-      .ink(.By(text_ink), loc="src/sfpages/model_segments_node.mbt:71:7-74:25@stillfail")
-      .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.mbt:71:7-75:53@stillfail")
+      .words(.Is(full), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.pion@stillfail")
       |> ignore
       if drop_hide > 0 {
-        w.drops(.Is(drop_hide), loc="src/sfpages/model_segments_node.mbt:78:9-78:31@stillfail") |> ignore
+        w.drops(.Is(drop_hide), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
       }
       if cuts_last {
-        w.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.mbt:81:9-81:35@stillfail").cuts(.Is(true), loc="src/sfpages/model_segments_node.mbt:81:9-81:50@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_segments_node.mbt:81:9-81:75@stillfail").fit_whole(.Is(true), loc="src/sfpages/model_segments_node.mbt:81:9-81:95@stillfail") |> ignore
+        w.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
       }
       if fit_whole {
-        w.fit_whole(.Is(true), loc="src/sfpages/model_segments_node.mbt:84:9-84:30@stillfail") |> ignore
+        w.fit_whole(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
       }
-    }, loc="src/sfpages/model_segments_node.mbt:70:5-86:7@stillfail")
+    }, loc="src/sfpages/model_segments_node.pion@stillfail")
     |> ignore
   }
 }
@@ -99,19 +99,19 @@ pub fn model_name_segments_node(parent : view::View, full : () -> String, short 
 
   parent.pick(at_once=true, fn() { (full(), short()) }, fn(slot, fs) {
     slot
-    .row(.Is(true), loc="src/sfpages/model_segments_node.mbt:105:5-106:19@stillfail")
-    .fits(.Is(true), loc="src/sfpages/model_segments_node.mbt:105:5-107:20@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.mbt:105:5-108:32@stillfail")
-    .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.mbt:105:5-109:51@stillfail")
+    .row(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail")
+    .fits(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.pion@stillfail")
+    .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.pion@stillfail")
     |> ignore
     if cuts_last {
-      slot.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.mbt:112:7-112:36@stillfail") |> ignore
+      slot.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
     }
     if fit_whole {
-      slot.fit_whole(.Is(true), loc="src/sfpages/model_segments_node.mbt:115:7-115:31@stillfail") |> ignore
+      slot.fit_whole(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
     }
     model_name_segments_static(slot, fs.0, fs.1, look, ink=ink, drop_short=drop_short, drop_hide=drop_hide, cuts_last=cuts_last, fit_whole=fit_whole)
-  }, loc="src/sfpages/model_segments_node.mbt:104:3-118:5@stillfail")
+  }, loc="src/sfpages/model_segments_node.pion@stillfail")
 }
 
 ///|
@@ -135,47 +135,47 @@ pub fn model_agent_segments_static(parent : view::View, model_name : String, mod
       let eff_label = "· " + effort_text(effort)
       parent.box(fn(ef) {
         ef
-        .words(.Is(eff_label), loc="src/sfpages/model_segments_node.mbt:157:9-158:30@stillfail")
-        .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.mbt:157:9-159:58@stillfail")
-        .ink(.By(text_ink), loc="src/sfpages/model_segments_node.mbt:157:9-160:27@stillfail")
-        .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.mbt:157:9-161:25@stillfail")
-        .drops(.Is(drop_effort), loc="src/sfpages/model_segments_node.mbt:157:9-162:32@stillfail")
+        .words(.Is(eff_label), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .drops(.Is(drop_effort), loc="src/sfpages/model_segments_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/model_segments_node.mbt:156:7-164:9@stillfail")
+      }, loc="src/sfpages/model_segments_node.pion@stillfail")
       |> ignore
     }
   } else if fallback_who != "" {
     parent.box(fn(w) {
       w
-      .words(.Is(fallback_who), loc="src/sfpages/model_segments_node.mbt:169:7-170:31@stillfail")
-      .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.mbt:169:7-171:56@stillfail")
-      .ink(.By(text_ink), loc="src/sfpages/model_segments_node.mbt:169:7-172:25@stillfail")
-      .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.mbt:169:7-173:53@stillfail")
+      .words(.Is(fallback_who), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .shrink(.Is(if cuts_last { 1.0 } else { 0.0 }), loc="src/sfpages/model_segments_node.pion@stillfail")
       |> ignore
       if drop_hide > 0 {
-        w.drops(.Is(drop_hide), loc="src/sfpages/model_segments_node.mbt:176:9-176:31@stillfail") |> ignore
+        w.drops(.Is(drop_hide), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
       }
       if cuts_last {
-        w.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.mbt:179:9-179:35@stillfail").cuts(.Is(true), loc="src/sfpages/model_segments_node.mbt:179:9-179:50@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_segments_node.mbt:179:9-179:75@stillfail").fit_whole(.Is(true), loc="src/sfpages/model_segments_node.mbt:179:9-179:95@stillfail") |> ignore
+        w.min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
       }
-    }, loc="src/sfpages/model_segments_node.mbt:168:5-181:7@stillfail")
+    }, loc="src/sfpages/model_segments_node.pion@stillfail")
     |> ignore
   }
   let icon = model_speed_icon(fast_text)
   if icon != "" {
     parent.box(fn(speed) {
       speed
-      .row(.Is(true), loc="src/sfpages/model_segments_node.mbt:187:7-188:21@stillfail")
-      .gap(.Is(4.0), loc="src/sfpages/model_segments_node.mbt:187:7-189:20@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.mbt:187:7-190:34@stillfail")
-      .lies_along(.Is(.Middle), loc="src/sfpages/model_segments_node.mbt:187:7-191:30@stillfail")
-      .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.mbt:187:7-192:23@stillfail")
-      .drops(.Is(if drop_hide > 0 { drop_hide } else { drop_effort + 1 }), loc="src/sfpages/model_segments_node.mbt:187:7-193:74@stillfail")
-      .says(.Is(Some(view::said(.Group, label=fast_text))), loc="src/sfpages/model_segments_node.mbt:187:7-194:58@stillfail")
+      .row(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .gap(.Is(4.0), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .drops(.Is(if drop_hide > 0 { drop_hide } else { drop_effort + 1 }), loc="src/sfpages/model_segments_node.pion@stillfail")
+      .says(.Is(Some(view::said(.Group, label=fast_text))), loc="src/sfpages/model_segments_node.pion@stillfail")
       |> ignore
-      sf::words_node(speed, fn() { "·" }, look, loc="src/sfpages/model_segments_node.mbt:196:7-196:48@stillfail").ink(.By(text_ink), loc="src/sfpages/model_segments_node.mbt:196:7-196:66@stillfail") |> ignore
-      sf::icon_node(speed, icon, 14.0, .By(text_ink), loc="src/sfpages/model_segments_node.mbt:197:7-197:53@stillfail") |> ignore
-    }, loc="src/sfpages/model_segments_node.mbt:186:5-198:7@stillfail")
+      sf::words_node(speed, fn() { "·" }, look, loc="src/sfpages/model_segments_node.pion@stillfail").ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
+      sf::icon_node(speed, icon, 14.0, .By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/model_segments_node.pion@stillfail")
     |> ignore
   }
 }
@@ -200,8 +200,8 @@ pub fn model_agent_segments_node(parent : view::View, model_name : () -> String,
   let cuts_last = match cuts_last { Some(v) => v, None => false }
 
   parent.pick(at_once=true, fn() { (model_name(), model_short(), effort(), fallback_who()) }, fn(slot, cur) {
-    slot.row(.Is(true), loc="src/sfpages/model_segments_node.mbt:229:5-229:23@stillfail").fits(.Is(true), loc="src/sfpages/model_segments_node.mbt:229:5-229:38@stillfail").gap(.Is(4.0), loc="src/sfpages/model_segments_node.mbt:229:5-229:51@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.mbt:229:5-229:78@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_segments_node.mbt:229:5-229:94@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.mbt:229:5-229:119@stillfail")
+    slot.row(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/model_segments_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_segments_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.pion@stillfail")
     |> ignore
     model_agent_segments_static(slot, cur.0, cur.1, cur.2, cur.3, look, ink=ink, drop_short=drop_short, drop_effort=drop_effort, drop_hide=drop_hide, cuts_last=cuts_last)
-  }, loc="src/sfpages/model_segments_node.mbt:228:3-244:5@stillfail")
+  }, loc="src/sfpages/model_segments_node.pion@stillfail")
 }

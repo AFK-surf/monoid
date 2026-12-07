@@ -159,13 +159,13 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
     // (its rows straight under the title, no card of their own: nothing in them stands in a corner to be concentric with)
     let marks = fn() { sfbase::station_marks(src, ws) }
     v.box(fn(g) {
-      sf::style_node(g, fn() { station_updates_block }, loc="src/sfpages/station_updates.mbt:155:9-155:58@stillfail")
+      sf::style_node(g, fn() { station_updates_block }, loc="src/sfpages/station_updates.pion@stillfail")
       // (the app's own newer build first, where one is offered too: one dialog for both)
-      g.show(fn() { sfbase::update_as_row() is Some(_) }, fn(r) { app_update_row_node(r, src) }, loc="src/sfpages/station_updates.mbt:157:9-157:99@stillfail")
+      g.show(fn() { sfbase::update_as_row() is Some(_) }, fn(r) { app_update_row_node(r, src) }, loc="src/sfpages/station_updates.pion@stillfail")
       g.each(listed, fn(it) { settings::text(Some(it), "station") }, fn(row, it) {
         station_update_row_node(row, core, fn() { Some(it.get()) }, marks)
-      }, loc="src/sfpages/station_updates.mbt:158:9-160:11@stillfail")
-    }, loc="src/sfpages/station_updates.mbt:154:7-161:9@stillfail")
+      }, loc="src/sfpages/station_updates.pion@stillfail")
+    }, loc="src/sfpages/station_updates.pion@stillfail")
     |> ignore
   }, foot=fn(f, _) {
     sf::button_node(f, fn() { sf::t("web-pages.stationUpdates.updateAll") }, fn() {
@@ -180,7 +180,7 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
       if do_app {
         queue_app_after_stations(src, core)
       }
-    }, tone=.Primary, disabled=fn() { station_updates_app_queued.get() || (updatable().is_empty() && !app_actionable()) }, loc="src/sfpages/station_updates.mbt:165:7-183:8@stillfail")
+    }, tone=.Primary, disabled=fn() { station_updates_app_queued.get() || (updatable().is_empty() && !app_actionable()) }, loc="src/sfpages/station_updates.pion@stillfail")
     |> ignore
   }, from=.Unanchored, live=fn() { (title(), "", "") })
 }
@@ -197,60 +197,60 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> O
   let mark = fn() { sfbase::station_mark_in(marks(), station) }
   let has_end = fn() { settings::text(it(), "state") != "updating" || settings::field(it(), "percent") is Some(codec::Json::Number(_, _)) }
   sf::item_row_node(row, fn(r) {
-    r.lines_up(.Is(Some(.Start)), loc="src/sfpages/station_updates.mbt:208:5-208:32@stillfail") |> ignore
+    r.lines_up(.Is(Some(.Start)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
     sf::first_line_node(r, .Ui, leading=.L6, fn(m) {
-      m.width(.Is(Some(su_mark_side)), loc="src/sfpages/station_updates.mbt:210:7-210:38@stillfail") |> ignore
-      sfbase::station_mark_at_node(m, fn() { station }, fn() { mark().0 }, fn() { mark().1 }, sfbase::StationMarkAt::Row, loc="src/sfpages/station_updates.mbt:211:7-211:122@stillfail")
-    }, loc="src/sfpages/station_updates.mbt:209:5-212:7@stillfail")
+      m.width(.Is(Some(su_mark_side)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+      sfbase::station_mark_at_node(m, fn() { station }, fn() { mark().0 }, fn() { mark().1 }, sfbase::StationMarkAt::Row, loc="src/sfpages/station_updates.pion@stillfail")
+    }, loc="src/sfpages/station_updates.pion@stillfail")
     |> ignore
     r.box(fn(col) {
-      col.grow(.Is(1.0), loc="src/sfpages/station_updates.mbt:215:7-215:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_updates.mbt:215:7-215:40@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.mbt:215:7-215:65@stillfail").gap(.Is(su_lines_gap), loc="src/sfpages/station_updates.mbt:215:7-215:87@stillfail") |> ignore
-      sf::words_node(col, fn() { settings::text(it(), "name") }, fn() { su_name }, loc="src/sfpages/station_updates.mbt:216:7-216:73@stillfail") |> ignore
+      col.grow(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.pion@stillfail").gap(.Is(su_lines_gap), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+      sf::words_node(col, fn() { settings::text(it(), "name") }, fn() { su_name }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
       col.show(fn() { settings::text(it(), "versionText") != "" }, fn(v) {
-        sf::words_node(v, fn() { settings::text(it(), "versionText") }, fn() { su_version }, loc="src/sfpages/station_updates.mbt:218:9-218:83@stillfail") |> ignore
-      }, loc="src/sfpages/station_updates.mbt:217:7-219:9@stillfail")
+        sf::words_node(v, fn() { settings::text(it(), "versionText") }, fn() { su_version }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_updates.pion@stillfail")
       col.show(fn() { settings::text(it(), "detail") != "" || software_failed.get(station) is Option::Some(_) }, fn(w) {
         sf::words_node(w, fn() {
           match software_failed.get(station) {
             Option::Some(why) => why
             Option::None => settings::text(it(), "detail")
           }
-        }, fn() { if settings::text(it(), "state") == "failed" || software_failed.get(station) is Option::Some(_) { su_failed_line } else { sw_note } }, loc="src/sfpages/station_updates.mbt:221:9-230:10@stillfail")
+        }, fn() { if settings::text(it(), "state") == "failed" || software_failed.get(station) is Option::Some(_) { su_failed_line } else { sw_note } }, loc="src/sfpages/station_updates.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/station_updates.mbt:220:7-232:9@stillfail")
-    }, loc="src/sfpages/station_updates.mbt:214:5-233:7@stillfail")
+      }, loc="src/sfpages/station_updates.pion@stillfail")
+    }, loc="src/sfpages/station_updates.pion@stillfail")
     |> ignore
     r.show(has_end, fn(end) {
       end.pick(fn() { settings::text(it(), "state") }, fn(act, state) {
         match state {
           "updating" =>
           sf::first_line_node(act, .Ui, leading=.L6, fn(e) {
-            sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.mbt:240:15-240:50@stillfail")
+            sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.pion@stillfail")
             e.show(fn() { settings::field(it(), "percent") is Some(codec::Json::Number(_, _)) }, fn(bar) {
-              bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.mbt:242:17-242:51@stillfail") |> ignore
+              bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
               sf::progress_node(bar, fn() { Some(settings::number(it(), "percent") / 100.0) }, fn() { ui::tree_theme().line }, fn() {
                 sf::theme().p.accent
-              }, loc="src/sfpages/station_updates.mbt:243:17-245:19@stillfail")
+              }, loc="src/sfpages/station_updates.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/station_updates.mbt:241:15-247:17@stillfail")
-          }, loc="src/sfpages/station_updates.mbt:239:13-248:15@stillfail")
+            }, loc="src/sfpages/station_updates.pion@stillfail")
+          }, loc="src/sfpages/station_updates.pion@stillfail")
           |> ignore
           "failed" => {
             su_end_button_box(act)
-            sf::button_node(act, fn() { sf::t("common.retry") }, update, disabled=fn() { busy() || !settings::flag(it(), "canUpdate") }, loc="src/sfpages/station_updates.mbt:252:13-252:127@stillfail")
+            sf::button_node(act, fn() { sf::t("common.retry") }, update, disabled=fn() { busy() || !settings::flag(it(), "canUpdate") }, loc="src/sfpages/station_updates.pion@stillfail")
             |> ignore
           }
           _ => {
             su_end_button_box(act)
             sf::button_node(act, fn() { sf::t("web-main.versions.update") }, update, tone=.Primary, disabled=fn() {
               busy() || !settings::flag(it(), "canUpdate")
-            }, loc="src/sfpages/station_updates.mbt:257:13-259:15@stillfail")
+            }, loc="src/sfpages/station_updates.pion@stillfail")
             |> ignore
           }
         }
-      }, loc="src/sfpages/station_updates.mbt:236:7-263:9@stillfail")
-    }, loc="src/sfpages/station_updates.mbt:235:5-264:7@stillfail")
-  }, loc="src/sfpages/station_updates.mbt:207:3-265:5@stillfail")
+      }, loc="src/sfpages/station_updates.pion@stillfail")
+    }, loc="src/sfpages/station_updates.pion@stillfail")
+  }, loc="src/sfpages/station_updates.pion@stillfail")
 }
 
 ///|
@@ -267,55 +267,55 @@ fn app_update_row_node(row : view::View, src : sfbase::Source) -> Unit {
   let now = fn() { sfbase::update_as_row().unwrap_or(("", Option::None, "")) }
   let has_end = fn() { now().2 != "" || now().1 is Some(_) }
   sf::item_row_node(row, fn(r) {
-    r.lines_up(.Is(Some(.Start)), loc="src/sfpages/station_updates.mbt:282:5-282:32@stillfail") |> ignore
+    r.lines_up(.Is(Some(.Start)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
     sf::first_line_node(r, .Ui, leading=.L6, fn(m) {
-      m.width(.Is(Some(su_mark_side)), loc="src/sfpages/station_updates.mbt:284:7-284:38@stillfail") |> ignore
+      m.width(.Is(Some(su_mark_side)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
       m.pick(fn() { sf::theme().dark }, fn(k, dark) {
-        sf::drawable_node(k, if dark { "stillfail_mark_dark" } else { "stillfail_mark" }, su_mark_side, loc="src/sfpages/station_updates.mbt:286:9-286:104@stillfail") |> ignore
-      }, loc="src/sfpages/station_updates.mbt:285:7-287:9@stillfail")
-    }, loc="src/sfpages/station_updates.mbt:283:5-288:7@stillfail")
+        sf::drawable_node(k, if dark { "stillfail_mark_dark" } else { "stillfail_mark" }, su_mark_side, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_updates.pion@stillfail")
+    }, loc="src/sfpages/station_updates.pion@stillfail")
     |> ignore
     r.box(fn(col) {
-      col.grow(.Is(1.0), loc="src/sfpages/station_updates.mbt:291:7-291:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_updates.mbt:291:7-291:40@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.mbt:291:7-291:65@stillfail").gap(.Is(su_lines_gap), loc="src/sfpages/station_updates.mbt:291:7-291:87@stillfail") |> ignore
-      sf::words_node(col, fn() { sf::t("web-pages.stationUpdates.app") }, fn() { su_name }, loc="src/sfpages/station_updates.mbt:292:7-292:92@stillfail") |> ignore
+      col.grow(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.pion@stillfail").gap(.Is(su_lines_gap), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+      sf::words_node(col, fn() { sf::t("web-pages.stationUpdates.app") }, fn() { su_name }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
       // (how it stands on a line of its own under its name, as a station's under way: whole however long, wrapping
       // where the row is narrow)
       col.show(fn() { now().0 != "" }, fn(u) {
-        sf::words_node(u, fn() { now().0 }, fn() { sw_note }, loc="src/sfpages/station_updates.mbt:296:9-296:62@stillfail") |> ignore
-      }, loc="src/sfpages/station_updates.mbt:295:7-297:9@stillfail")
-    }, loc="src/sfpages/station_updates.mbt:290:5-298:7@stillfail")
+        sf::words_node(u, fn() { now().0 }, fn() { sw_note }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_updates.pion@stillfail")
+    }, loc="src/sfpages/station_updates.pion@stillfail")
     |> ignore
     r.show(has_end, fn(end) {
       end.pick(fn() { now().2 != "" }, fn(act, pressed) {
         if pressed {
           su_end_button_box(act)
-          sf::button_node(act, fn() { now().2 }, fn() { run_app_update(src) }, tone=.Primary, disabled=fn() { station_updates_app_queued.get() || sfbase::update.checking.get() }, loc="src/sfpages/station_updates.mbt:304:11-310:12@stillfail")
+          sf::button_node(act, fn() { now().2 }, fn() { run_app_update(src) }, tone=.Primary, disabled=fn() { station_updates_app_queued.get() || sfbase::update.checking.get() }, loc="src/sfpages/station_updates.pion@stillfail")
           |> ignore
         } else {
           sf::first_line_node(act, .Ui, leading=.L6, fn(e) {
-            sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.mbt:314:13-314:48@stillfail")
+            sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.pion@stillfail")
             e.show(fn() { now().1 is Some(_) }, fn(bar) {
-              bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.mbt:316:15-316:49@stillfail") |> ignore
+              bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
               sf::progress_node(bar, fn() { now().1.unwrap_or(None) }, fn() { ui::tree_theme().line }, fn() {
                 sf::theme().p.accent
-              }, loc="src/sfpages/station_updates.mbt:317:15-319:17@stillfail")
+              }, loc="src/sfpages/station_updates.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/station_updates.mbt:315:13-321:15@stillfail")
-          }, loc="src/sfpages/station_updates.mbt:313:11-322:13@stillfail")
+            }, loc="src/sfpages/station_updates.pion@stillfail")
+          }, loc="src/sfpages/station_updates.pion@stillfail")
           |> ignore
         }
-      }, loc="src/sfpages/station_updates.mbt:301:7-325:9@stillfail")
-    }, loc="src/sfpages/station_updates.mbt:300:5-326:7@stillfail")
-  }, loc="src/sfpages/station_updates.mbt:281:3-327:5@stillfail")
+      }, loc="src/sfpages/station_updates.pion@stillfail")
+    }, loc="src/sfpages/station_updates.pion@stillfail")
+  }, loc="src/sfpages/station_updates.pion@stillfail")
 }
 
 ///|
 /// Align a trailing action button vertically to the row's first line (`Ui` / `L6`) without fixing a shorter box height
 /// around it (which would trip `fixed_outgrown` against its label on narrow screens).
 fn su_end_button_box(act : view::View) -> Unit {
-  sf::style_node(act, fn() { sw_rest }, loc="src/sfpages/station_updates.mbt:334:3-334:40@stillfail")
+  sf::style_node(act, fn() { sw_rest }, loc="src/sfpages/station_updates.pion@stillfail")
   act
-  .shrink(.Is(0.0), loc="src/sfpages/station_updates.mbt:335:3-336:19@stillfail")
+  .shrink(.Is(0.0), loc="src/sfpages/station_updates.pion@stillfail")
   .margin(.By(fn() {
     act.words_redone() |> ignore
     let th = ui::tree_theme()
@@ -323,7 +323,7 @@ fn su_end_button_box(act : view::View) -> Unit {
     // grows round its label at large sizes of words, not its least)
     let line = sf::node_sp(act, th.leading(.L6).unwrap_or(th.text_size(.Ui).1))
     (0.0, (line - sf::dmax(sf::button_height(), line + 4.0)) / 2.0, 0.0, 0.0)
-  }), loc="src/sfpages/station_updates.mbt:335:3-344:6@stillfail")
+  }), loc="src/sfpages/station_updates.pion@stillfail")
   |> ignore
 }
 

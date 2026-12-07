@@ -64,7 +64,7 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
       .ListTop(_) => signals::untracked(fn() { theme().chat_list.band_icon })
       SearchInputKind::Panel => 14.0
     }
-    icon_node(g, "search", icon_sz, .By(fn() { theme().p.muted }), loc="src/controls/search_input_node.mbt:73:5-73:66@ui") |> ignore
+    icon_node(g, "search", icon_sz, .By(fn() { theme().p.muted }), loc="src/controls/search_input_node.pion@ui") |> ignore
     let (ime_action, leaves) = match kind {
       .ListTop(_) => (hostapi::ime_action_search, [])
       SearchInputKind::Panel => (0, [ui::key_escape])
@@ -73,7 +73,7 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
       let p = theme().p
       (p.text, p.subtle, p.accent)
     }, submitted?=submitted, edited?=edited)
-    typed.grow(.Is(1.0), loc="src/controls/search_input_node.mbt:97:5-97:24@ui").basis(.Is(Some(0.0)), loc="src/controls/search_input_node.mbt:97:5-97:45@ui").shrink(.Is(1.0), loc="src/controls/search_input_node.mbt:97:5-97:61@ui").min_width(.Is(Some(0.0)), loc="src/controls/search_input_node.mbt:97:5-97:86@ui") |> ignore
+    typed.grow(.Is(1.0), loc="src/controls/search_input_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/search_input_node.pion@ui").shrink(.Is(1.0), loc="src/controls/search_input_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/search_input_node.pion@ui") |> ignore
     made.v = Some(typed)
     match kind {
       .ListTop(at) => {
@@ -85,7 +85,7 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           let pad = band_pad_in(at)
           let end_room = if held() { room_of(dmax(0.0, pad - (l.band_h - l.band_icon) / 2.0)) } else { room_of(pad) }
           search_input_ground.then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
-        }, loc="src/controls/search_input_node.mbt:104:9-109:11@ui")
+        }, loc="src/controls/search_input_node.pion@ui")
         g.show(held, fn(k) {
           // (its sizes the native input's, the same all the run (@sf.native_input): read once, as icon_button_node takes
           // them)
@@ -98,16 +98,16 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
               Option::None => ()
             }
             typed.ask_focus() |> ignore
-          }, size=l.band_h, icon_size=l.band_icon, loc="src/controls/search_input_node.mbt:114:11-129:12@ui")
+          }, size=l.band_h, icon_size=l.band_icon, loc="src/controls/search_input_node.pion@ui")
           |> ignore
-        }, loc="src/controls/search_input_node.mbt:110:9-131:11@ui")
+        }, loc="src/controls/search_input_node.pion@ui")
       }
       SearchInputKind::Panel => {
         panel_search_at_hand_node(typed)
         let hot = fn() { hovered_node(g) || typed.focused() }
         let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
-        g.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(g, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/search_input_node.mbt:135:9-139:11@ui") })
-        style_node(g, fn() { panel_search_ground.then(ui::style(h=ui::Len::Fixed(menu_row_min))) }, loc="src/controls/search_input_node.mbt:135:9-139:11@ui")
+        g.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(g, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/search_input_node.pion@ui") })
+        style_node(g, fn() { panel_search_ground.then(ui::style(h=ui::Len::Fixed(menu_row_min))) }, loc="src/controls/search_input_node.pion@ui")
         g.ground(.By(fn() {
           let t = ui::tree_theme()
           let p = hot_w.shown(g)
@@ -118,10 +118,10 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           } else {
             mix_seen(t.color(.TintStrong), p, t.color(.Tint))
           }
-        }), loc="src/controls/search_input_node.mbt:135:9-139:11@ui") |> ignore
+        }), loc="src/controls/search_input_node.pion@ui") |> ignore
         g.show(along_row=true, held, fn(cl) {
           // (concentric with the pill's right end: same inset from the right edge as from top and bottom)
-          cl.margin(view::Live::By(fn() { (0.0, 0.0, (menu_row_min - 20.0) / 2.0 - ui::Space::px(ui::Space::S3), 0.0) }), loc="src/controls/search_input_node.mbt:142:11-142:99@ui") |> ignore
+          cl.margin(view::Live::By(fn() { (0.0, 0.0, (menu_row_min - 20.0) / 2.0 - ui::Space::px(ui::Space::S3), 0.0) }), loc="src/controls/search_input_node.pion@ui") |> ignore
           icon_button_node(cl, "close", fn() { t("web-pages.drive.pickClear") }, fn() {
             field.set("")
             cleared()
@@ -133,16 +133,16 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
             if !(ui::pointing() is .Finger) && !(native_input() is .Finger) {
               typed.ask_focus() |> ignore
             }
-          }, size=20.0, icon_size=12.0, loc="src/controls/search_input_node.mbt:143:11-161:12@ui")
+          }, size=20.0, icon_size=12.0, loc="src/controls/search_input_node.pion@ui")
           |> ignore
-        }, loc="src/controls/search_input_node.mbt:140:9-163:11@ui")
+        }, loc="src/controls/search_input_node.pion@ui")
       }
     }
     match end {
       Some(f) => f(g)
       Option::None => ()
     }
-  }, loc="src/controls/search_input_node.mbt:31:3-170:5@ui")
+  }, loc="src/controls/search_input_node.pion@ui")
   |> ignore
   collections::opt_unwrap(made.v)
 }

@@ -17,11 +17,11 @@ pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, go
 
   parent.box(made_for=loc, fn(tile) {
     tile
-    .width(.Is(Some(waiting_tile_side)), loc="src/controls/waiting_tile_node.mbt:24:5-25:40@ui")
-    .height(.Is(Some(waiting_tile_side)), loc="src/controls/waiting_tile_node.mbt:24:5-26:41@ui")
-    .min_width(.Is(Some(waiting_tile_side)), loc="src/controls/waiting_tile_node.mbt:24:5-27:44@ui")
-    .radius(.By(fn() { composer_inner() }), loc="src/controls/waiting_tile_node.mbt:24:5-28:43@ui")
-    .clips(.Is(true), loc="src/controls/waiting_tile_node.mbt:24:5-29:21@ui")
+    .width(.Is(Some(waiting_tile_side)), loc="src/controls/waiting_tile_node.pion@ui")
+    .height(.Is(Some(waiting_tile_side)), loc="src/controls/waiting_tile_node.pion@ui")
+    .min_width(.Is(Some(waiting_tile_side)), loc="src/controls/waiting_tile_node.pion@ui")
+    .radius(.By(fn() { composer_inner() }), loc="src/controls/waiting_tile_node.pion@ui")
+    .clips(.Is(true), loc="src/controls/waiting_tile_node.pion@ui")
     // (failed: edged red, drawn over all it holds, its veils too; no edge otherwise)
     .edge(.By(fn() {
       if failed() {
@@ -29,30 +29,30 @@ pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, go
       } else {
         (0.0, 0L)
       }
-    }), loc="src/controls/waiting_tile_node.mbt:24:5-39:6@ui")
+    }), loc="src/controls/waiting_tile_node.pion@ui")
     |> ignore
     tile.box(fn(p) {
-      p.grow(.Is(1.0), loc="src/controls/waiting_tile_node.mbt:42:7-42:22@ui") |> ignore
+      p.grow(.Is(1.0), loc="src/controls/waiting_tile_node.pion@ui") |> ignore
       picture(p)
-    }, loc="src/controls/waiting_tile_node.mbt:41:5-44:7@ui")
+    }, loc="src/controls/waiting_tile_node.pion@ui")
     |> ignore
     // going up: the veil, the ring filling as it goes
     tile.show(going, at_once=true, fn(veil) {
       waiting_veil(veil)
-      progress_spinner_node(veil, part, size=theme().round.glyph, loc="src/controls/waiting_tile_node.mbt:49:7-49:66@ui") |> ignore
-    }, loc="src/controls/waiting_tile_node.mbt:47:5-50:7@ui")
+      progress_spinner_node(veil, part, size=theme().round.glyph, loc="src/controls/waiting_tile_node.pion@ui") |> ignore
+    }, loc="src/controls/waiting_tile_node.pion@ui")
     // failed: ↻ on the veil, a press there trying again
     tile.show(failed, at_once=true, fn(veil) {
       waiting_veil(veil)
-      icon_button_node(veil, "refresh", again_label, again, icon_size=waiting_retry_icon, ink=fn() { waiting_on_veil }, grounded=false, loc="src/controls/waiting_tile_node.mbt:54:7-54:136@ui")
+      icon_button_node(veil, "refresh", again_label, again, icon_size=waiting_retry_icon, ink=fn() { waiting_on_veil }, grounded=false, loc="src/controls/waiting_tile_node.pion@ui")
       |> ignore
-    }, loc="src/controls/waiting_tile_node.mbt:52:5-56:7@ui")
+    }, loc="src/controls/waiting_tile_node.pion@ui")
     // a video's still: its play mark, while it neither goes up nor failed
     tile.show(fn() { video() && !going() && !failed() }, at_once=true, fn(mark) {
-      mark.over(.Is(true), loc="src/controls/waiting_tile_node.mbt:59:7-59:26@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/waiting_tile_node.mbt:59:7-59:53@ui").lies_along(.Is(.Middle), loc="src/controls/waiting_tile_node.mbt:59:7-59:76@ui") |> ignore
-      icon_node(mark, "play-mark", waiting_play_side, .Is(waiting_on_veil), loc="src/controls/waiting_tile_node.mbt:60:7-60:75@ui") |> ignore
-    }, loc="src/controls/waiting_tile_node.mbt:58:5-61:7@ui")
-  }, loc="src/controls/waiting_tile_node.mbt:23:3-62:5@ui")
+      mark.over(.Is(true), loc="src/controls/waiting_tile_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/waiting_tile_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/waiting_tile_node.pion@ui") |> ignore
+      icon_node(mark, "play-mark", waiting_play_side, .Is(waiting_on_veil), loc="src/controls/waiting_tile_node.pion@ui") |> ignore
+    }, loc="src/controls/waiting_tile_node.pion@ui")
+  }, loc="src/controls/waiting_tile_node.pion@ui")
 }
 
 ///|
@@ -60,8 +60,8 @@ pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, go
 /// align and justify: style_node sets how a node lines up what it holds whatever its style says, so a lines_up said
 /// before it was undone, the ring drawn in the tile's top left corner).
 fn waiting_veil(v : view::View) -> Unit {
-  v.over(.Is(true), loc="src/controls/waiting_tile_node.mbt:70:3-70:19@ui") |> ignore
-  style_node(v, fn() { waiting_tile_veil }, loc="src/controls/waiting_tile_node.mbt:71:3-71:44@ui")
+  v.over(.Is(true), loc="src/controls/waiting_tile_node.pion@ui") |> ignore
+  style_node(v, fn() { waiting_tile_veil }, loc="src/controls/waiting_tile_node.pion@ui")
 }
 
 ///|

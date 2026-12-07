@@ -52,14 +52,14 @@ pub fn sending_now(rk : String) -> Array[LocalSent] {
 ///|
 /// What was sent from a chat changed in place (sending_of's array: one pushed, one taken over, one gone).
 fn sending_changed() -> Unit {
-  local_sending.touched(loc="src/sfbase/sent.mbt:47:3-47:26@stillfail")
+  local_sending.touched(loc="src/sfbase/sent.pion@stillfail")
 }
 
 ///|
 pub fn sent_reset() -> Unit {
   sent_out_reset()
-  local_sending.clear(loc="src/sfbase/sent.mbt:53:3-53:24@stillfail")
-  sent_here_n.clear(loc="src/sfbase/sent.mbt:54:3-54:22@stillfail")
+  local_sending.clear(loc="src/sfbase/sent.pion@stillfail")
+  sent_here_n.clear(loc="src/sfbase/sent.pion@stillfail")
   sent_here_flew.clear()
   sent_here_made.clear()
   local_sent_n.v = 0
