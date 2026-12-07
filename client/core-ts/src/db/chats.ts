@@ -987,7 +987,10 @@ export class ChatsStore {
   sharedDigests(station: string): Map<string, string> {
     const out = new Map<string, string>();
     if (!this.#sharedSidecarMade) return out;
-    for (const r of this.#env.sql.all("SELECT id, digest FROM shared_sidecar WHERE station = ?", [station])) {
+    for (const r of this.#env.sql.all(
+      "SELECT s.id, s.digest FROM shared_sidecar AS s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id)",
+      [station],
+    )) {
       out.set(String(r[0]), String(r[1]));
     }
     return out;
@@ -1002,7 +1005,10 @@ export class ChatsStore {
   sharedSidecars(station: string): Map<string, SharedSidecar> {
     const out = new Map<string, SharedSidecar>();
     if (!this.#sharedSidecarMade) return out;
-    for (const r of this.#env.sql.all("SELECT id, digest, said, named, quoted_only, local_admin FROM shared_sidecar WHERE station = ?", [station])) {
+    for (const r of this.#env.sql.all(
+      "SELECT s.id, s.digest, s.said, s.named, s.quoted_only, s.local_admin FROM shared_sidecar AS s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id)",
+      [station],
+    )) {
       out.set(String(r[0]), this.#parseSidecar(r.slice(1)));
     }
     return out;
