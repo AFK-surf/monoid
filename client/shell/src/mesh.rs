@@ -419,7 +419,6 @@ impl Scopes {
             SCOPE_BIND_TIMEOUT,
             Endpoint::builder(Minimal)
                 .relay_mode(relay_mode)
-                .net_report_config(iroh::NetReportConfig::minimal())
                 .secret_key(own)
                 .alpns(vec![ALPN.to_vec()])
                 .relay_allowlist(relays.clone())
@@ -540,7 +539,6 @@ impl Scopes {
                     .secret_key(root.secret_key().clone())
                     .relay_allowlist(relays.clone())
                     .relay_mode(relay_mode)
-                    .net_report_config(iroh::NetReportConfig::minimal())
                     .bind(),
             )
             .await
