@@ -308,6 +308,40 @@ pub fn last_turn_of(
   }
 }
 
+/// Batch version of `last_turn_of`: returns the latest turn for each session key in `keys`
+/// (with `Json::Null` for keys that have no turns) in one SQL query via `turns_by_session`.
+pub fn last_turns_batch(
+  db : sql_db::Db,
+  keys : Array[String],
+) -> Result[Map[String, base_codec::Json], readops_core::ReadError] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  if keys.length() == 0 {
+    return Ok(out)
+  }
+  let jkeys : Array[base_codec::Json] = []
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    if !out.contains(k) {
+      out.set(k, base_codec::json_null())
+      jkeys.push(base_codec::json_str(k))
+    }
+  }
+  let rows = match db.all(
+    "SELECT t.* FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = (SELECT rowid FROM turns WHERE session_key = k.value ORDER BY started_at DESC, rowid DESC LIMIT 1)",
+    [readops_core::ids_json(jkeys)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    let sk = readops_core::js_text(readops_core::field(r, "session_key"))
+    r.set("turn_id", readops_core::field(r, "id"))
+    out.set(sk, latest_turn(r))
+  }
+  Ok(out)
+}
+
 /// `store.ts` `sessionActivity` of some sessions.
 pub fn session_activity(
   db : sql_db::Db,
