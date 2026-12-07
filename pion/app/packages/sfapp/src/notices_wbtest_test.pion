@@ -597,6 +597,68 @@ test "settings: usage statistics and error reports switched off on this device, 
 }
 
 ///|
+test "settings: 纯 Pion 核心 where the app carries both cores: its switch kept for the next start, what runs now, a build's fallback" {
+  let calls : Array[Made] = []
+  let sys = fake_system()
+  let t = notify_core(calls, sys)
+  // (the host's bits, pion/app/native/core_mode_switch.h: 1 both cores, 2 Pion runs now, 4 the switch on, 8 this build
+  // fell back)
+  let bits = signals::ref_new(1 + 2 + 4)
+  let kept = signals::ref_new(true)
+  let told : Array[Bool] = []
+  let host = fn() {
+    sfbase::CoreModeHost::{
+      status: fn() { bits.v },
+      set: fn(on) {
+        told.push(on)
+        if kept.v {
+          let rest = bits.v - (if sfbase::core_mode_on(bits.v) { 4 } else { 0 })
+          bits.v = rest + (if on { 4 } else { 0 })
+        }
+        kept.v
+      },
+    }
+  }
+  sfbase::core_mode_host.set(Some(host()))
+  sfbase::open_setting("experimental")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(t.find("纯 Pion 核心") is Some(_)) { panic("core mode: no row") }
+  if !(t.find("当前运行纯 Pion 核心，切换后重启应用生效") is Some(_)) { panic("core mode: not what runs now") }
+  // off: kept for the next start, this process still the Pion core's
+  t.click(.Switch, label="纯 Pion 核心")
+  t.draw()
+  if !(told == [false]) { panic("core mode: not told off") }
+  if !(t.find("已保存，重启应用后生效") is Some(_)) { panic("core mode: no restart hint") }
+  // on again: as it runs now
+  t.click(.Switch, label="纯 Pion 核心")
+  t.draw()
+  if !(told == [false, true]) { panic("core mode: not told on") }
+  if !(t.find("当前运行纯 Pion 核心，切换后重启应用生效") is Some(_)) { panic("core mode: not back to what runs now") }
+  // a hang of this process's: fallen back for the next start while the Pion core still runs here, shown as the next
+  // start's (restart), never as the classic core already running
+  bits.v = 1 + 2 + 8
+  sfbase::core_mode_host.set(Some(host()))
+  t.draw()
+  if !(t.find("已保存，重启应用后生效") is Some(_)) { panic("core mode: a running Pion core's fallback not said as the next start's") }
+  if !(t.find("本版本因启动异常已自动切回经典核心，可手动重试") is Option::None) { panic("core mode: fallback said while Pion runs") }
+  // this build fell back to the classic core as it started: shown off, and why
+  bits.v = 1 + 8
+  // (as the next process's host says it)
+  sfbase::core_mode_host.set(Some(host()))
+  t.draw()
+  if !(t.find("本版本因启动异常已自动切回经典核心，可手动重试") is Some(_)) { panic("core mode: no fallback said") }
+  // a switch the host could not keep: said so
+  kept.v = false
+  t.click(.Switch, label="纯 Pion 核心")
+  t.draw()
+  if !(told == [false, true, true]) { panic("core mode: not told") }
+  if !(sfbase::app.toast.get().words == "没能保存这个设置，请再试一次") { panic("core mode: no failure said") }
+  if !(t.find("本版本因启动异常已自动切回经典核心，可手动重试") is Some(_)) { panic("core mode: changed though not kept") }
+  sfbase::core_mode_host.set(Option::None)
+}
+
+///|
 /// The home fixture with its core's prefs saying what `said` adds (`counted`, `traced`: what the real core says of
 /// itself, prefs.ts `shown`), its `reports` as `prefs.set` last put it; every call kept in `calls`.
 fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, codec::Json]) -> ui::Tester {

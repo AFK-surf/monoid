@@ -5029,6 +5029,10 @@ pub let reporting_host : signals::Signal[Option[ReportingHost]] = signals::signa
 // origin: settings_core.mbt:234:1:47:54
 let reporting_said : signals::Signal[Option[Bool]] = signals::signal(Option::None, same=fn(a, b) { a == b })
 
+pub let core_mode_host : signals::Signal[Option[CoreModeHost]] = signals::signal_ref(Option::None)
+
+let core_mode_said : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+
 // origin: shell.mbt:138:1:65:84
 let back_hold : signals::Ref[Option[(Int, () -> Bool, (() -> Unit) -> Bool)]] = signals::ref_new(Option::None)
 

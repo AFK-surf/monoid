@@ -12,7 +12,8 @@ answers the same header for `STILLFAIL_CORE=pion`.
   `pion/app/packages/stillfail_host_ts` in the same change.
 - `apple_core.mm` (macOS, iOS), `win_core.c`, `linux_core.c`, `android_core.c`: each platform's core host over the
   engine, with `apple_collate.h` / `win_collate.h` (the system's collation, the core's `collate`), `core_client.h`
-  and `listen_api.h`.
+  and `listen_api.h`. `android_core.c` built `-DSTILLFAIL_CORE_DUAL` answers `core_api.h` as `hermes_mb_core_*` and
+  exports no JNI natives of its own (`hermes_android_*`), beside the Pion core in one library.
 - `engine/`: Hermes and the core's loop (`engine.h`), prebuilt for every target by `scripts/native.ts` part `engine`
   (its inputs: this directory). Any edit here, a comment too, changes the engine's key: run `prebuild.yml` for the
   branch before CI can fetch it.
