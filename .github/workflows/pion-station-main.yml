@@ -821,11 +821,13 @@ jobs:
             set -euo pipefail
             hub_rig_bin="$RUNNER_TEMP/hub-rig-linux-x64"
             ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin" 2>&1 | sed -u 's/^/[hub-rig] /' )
-            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hub_rig_bin" --shard 0/2 2>&1 | sed -u 's/^/[hub-rig-0] /' ) & p_hr0=$!
-            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hub_rig_bin" --shard 1/2 2>&1 | sed -u 's/^/[hub-rig-1] /' ) & p_hr1=$!
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hub_rig_bin" --shard 0/3 2>&1 | sed -u 's/^/[hub-rig-0] /' ) & p_hr0=$!
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hub_rig_bin" --shard 1/3 2>&1 | sed -u 's/^/[hub-rig-1] /' ) & p_hr1=$!
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hub_rig_bin" --shard 2/3 2>&1 | sed -u 's/^/[hub-rig-2] /' ) & p_hr2=$!
             rc_hr=0
             wait "$p_hr0" || rc_hr=1
             wait "$p_hr1" || rc_hr=1
+            wait "$p_hr2" || rc_hr=1
             exit "$rc_hr"
           ) & p_hr=$!
           ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_plugins/tests 2>&1 | sed -u 's/^/[plugins] /' ) & p_pl=$!

@@ -2207,11 +2207,13 @@ jobs:
           (
             set -euo pipefail
             pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
-            "$hub_rig_bin" --shard 0/2 & p_hr0=$!
-            "$hub_rig_bin" --shard 1/2 & p_hr1=$!
+            ( set -o pipefail; "$hub_rig_bin" --shard 0/3 2>&1 | awk '{print "[hub-rig-0] " $0; fflush()}' ) & p_hr0=$!
+            ( set -o pipefail; "$hub_rig_bin" --shard 1/3 2>&1 | awk '{print "[hub-rig-1] " $0; fflush()}' ) & p_hr1=$!
+            ( set -o pipefail; "$hub_rig_bin" --shard 2/3 2>&1 | awk '{print "[hub-rig-2] " $0; fflush()}' ) & p_hr2=$!
             rc_hr=0
             wait "$p_hr0" || rc_hr=1
             wait "$p_hr1" || rc_hr=1
+            wait "$p_hr2" || rc_hr=1
             exit "$rc_hr"
           ) & p_hr=$!
           pionc run pion/station-host/host_connects/tests -- --terminal-hub & p_hc=$!

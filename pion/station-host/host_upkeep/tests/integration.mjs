@@ -11,7 +11,7 @@ import { connect as tcpConnect, createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import test from "node:test";
+import { describe, test } from "node:test";
 
 const exec = promisify(execFile);
 const binary = resolve(process.argv[2]);
@@ -25,6 +25,7 @@ const exists = (path) => access(path).then(() => true, () => false);
 const zsh = ["/bin/zsh","/usr/bin/zsh"].find((p) => existsSync(p)) ?? "";
 const run = (root, ...args) => exec(binary, args, { env: { ...process.env, TMPDIR: root }, timeout: 20000 });
 
+describe("host_upkeep integration", { concurrency: 2 }, () => {
 test("the copies kept of other stations: heads only over what is here, files by hash, a corrupt head keeps every file", async (t) => {
   const root = await sandbox(t);
   await run(root, "copies", root);
@@ -782,4 +783,5 @@ test("start_forewarn_patrol periodically emits relay conflict warnings and sweep
 test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via runtime_sessions_page", async (t) => {
   const root = await sandbox(t);
   await run(root, "archive-upkeep-left-segments", root);
+});
 });
