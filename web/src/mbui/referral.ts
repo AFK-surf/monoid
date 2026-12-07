@@ -5,10 +5,12 @@
 // The code is read off the address as the page loads, before the app or the sign-in page can carry it on or put it
 // in a link shared again, and the address keeps everything else (`taken`). It is kept in this browser (`PENDING`) for
 // the sign-in it waits for: the accounts the sign-in page hands the core (handover.ts) are the ones that just signed
-// in, and the newest of them claims it once the core took them in (`claimAs`). The cloud's answer settles it: claimed,
+// in, and the newest of them claims it once the core took them in (`ReferralClaimer`). The cloud's answer settles it: claimed,
 // or refused for good (a code no one has, one's own, already claimed, a cycle, an account past being referred: a
 // 4xx), it goes, never asked again; a failure on the way (no network, a 5xx, `rate_limited`) keeps it with the
 // account it was for, claimed again as the next page of the app loads; a code kept past `KEPT_MS` goes unclaimed.
+
+import { ClientAuthTracker } from "../../../client/core-ts/src/client-auth.ts";
 
 /** Where this browser keeps the code it arrived with until it is claimed. */
 export const PENDING = "stillfail.pendingRef";
@@ -91,7 +93,9 @@ export function taken(
   const code = normalizeReferral(params.get("ref"));
   params.delete("ref");
   const search = params.toString();
-  if (code !== null && storage) keep(storage, { code, at: now });
+  // (the same code again, a link followed twice or carried on from the official site, keeps its first day: its while
+  // runs from the first time it came)
+  if (code !== null && storage && pending(storage, now)?.code !== code) keep(storage, { code, at: now });
   return { replaceUrl: `${where.pathname}${search ? `?${search}` : ""}${where.hash}`, code };
 }
 
@@ -106,6 +110,85 @@ export function claimer(p: Pending, handed: readonly { sub: string }[]): string 
 export function claimCall(storage: KeptIn, p: Pending, account: string): { id: number; call: string; params: { account: string; code: string } } {
   keep(storage, { code: p.code, at: p.at, account });
   return { id: REFERRAL_CLAIM, call: "account.claimReferral", params: { account, code: p.code } };
+}
+
+/** How many times a claim the core refused as asked under an older authorization (`auth_stale`) is asked again. */
+const STALE_AGAIN = 2;
+
+/**
+ * The claim as this page makes it of the worker's core, whose connection takes a protected write only with the
+ * `CallAuth` of what it last said of its authorization (core.ts `verifyCallAuth`, the web host's `requireCallAuth`):
+ * what the worker says is heard (`heard`) to follow that, as the app hears it, and the claim waits for it. Asked
+ * (`want`) once the accounts are handed, it goes as soon as the connection has said its authorization, once; refused
+ * as asked under an older one, again with the newer (`STALE_AGAIN`). A core another now (`rejoin`, a new worker)
+ * starts it over: what was asked of the one before is lost.
+ */
+export class ReferralClaimer {
+  #auth = new ClientAuthTracker();
+  #wanted = false;
+  #sent = false;
+  #again = STALE_AGAIN;
+  readonly #storage: () => KeptIn | null;
+  readonly #handed: readonly { sub: string }[];
+  readonly #post: (message: unknown) => void;
+  readonly #now: () => number;
+
+  constructor(storage: () => KeptIn | null, handed: readonly { sub: string }[], post: (message: unknown) => void, now: () => number) {
+    this.#storage = storage;
+    this.#handed = handed;
+    this.#post = post;
+    this.#now = now;
+  }
+
+  /** The accounts handed (or none to hand): the claim goes once the connection has said its authorization. */
+  want(): void {
+    this.#wanted = true;
+    this.#try();
+  }
+
+  /** The core this page talks to is another (`rejoin`, a worker started again): its authorization heard anew. */
+  reset(): void {
+    this.#auth = new ClientAuthTracker();
+    this.#sent = false;
+  }
+
+  /**
+   * What the worker said: true where it was the claim's answer, which is no one else's; its authorization (`{id: 0,
+   * auth}`) heard and passed on (the app's too).
+   */
+  heard(data: unknown): boolean {
+    if (this.#auth.takeMessage(data)) {
+      this.#try();
+      return false;
+    }
+    if (typeof data !== "object" || data === null) return false;
+    const d = data as { id?: unknown; error?: { code?: unknown } };
+    if ((data as { rejoin?: unknown }).rejoin === true) {
+      this.reset();
+      return false;
+    }
+    if (d.id !== REFERRAL_CLAIM) return false;
+    if (d.error?.code === "auth_stale" && this.#again > 0) {
+      this.#again--;
+      this.#sent = false;
+      this.#try();
+      return true;
+    }
+    claimAnswered(this.#storage(), data);
+    return true;
+  }
+
+  #try(): void {
+    if (!this.#wanted || this.#sent || !this.#auth.ready) return;
+    const storage = this.#storage();
+    const p = pending(storage, this.#now());
+    if (!storage || !p) return;
+    const account = claimer(p, this.#handed);
+    if (account === null) return;
+    const call = claimCall(storage, p, account);
+    this.#sent = true;
+    this.#post({ ...call, auth: this.#auth.callAuth(call.call, call.params) });
+  }
 }
 
 /** Whether a refusal is the cloud's for good (a 4xx but `rate_limited`, or a referral code of its), not a failure on the way. */

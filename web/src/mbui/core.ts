@@ -15,7 +15,7 @@ import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
-import { claimAnswered, claimCall, claimer, type KeptIn, pending, taken } from "./referral.ts";
+import { type KeptIn, ReferralClaimer, taken } from "./referral.ts";
 import { handedOn } from "../login/handed.ts";
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
 // the native hosts carry (apps/mbui src/sfbase/inter_face_js.mbt)
@@ -95,8 +95,8 @@ function toApp(data: unknown, from: Worker): void {
   if (typeof data !== "object" || data === null) return;
   // (the handover's answer; a `fatal` ends the worker, a `rejoin` hands the accounts again: then the app's, as all)
   if (cores.heard(data, from)) return;
-  // (the referral's claim, this page's own: referral.ts)
-  if (claimAnswered(kept(), data)) return;
+  // (the referral's claim, this page's own, which hears the core's authorization as the app does: referral.ts)
+  if (referral.heard(data)) return;
   const id = (data as { id?: unknown }).id;
   // (the reports' and the screens' devices' own calls, screen-peripherals.ts: past REPORT_FIRST too)
   if (typeof id === "number" && id >= REPORT_FIRST) return;
@@ -134,6 +134,8 @@ function startWorker(): void {
     void navigator.storage?.persist?.().catch(() => false);
     // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
     const started = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
+    // (a core another than before: its authorization heard anew)
+    referral.reset();
     started.onmessage = (event: MessageEvent) => toApp(event.data, started);
     started.onerror = (event) => {
       cores.ended(started);
@@ -239,8 +241,9 @@ function load(src: string): Promise<void> {
   });
 }
 
-/// The accounts the sign-in page handed on, as the worker is handed them (handover.ts): the newest claims a referral.
-const handed = handedOn();
+/// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
+/// (handover.ts), once the accounts are handed (below).
+const referral = new ReferralClaimer(kept, handedOn(), (message) => cores.current?.postMessage(message), () => Date.now());
 startWorker();
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
@@ -273,23 +276,12 @@ takeShare((channel, json) => host()?.post(channel, json), (open) => {
 });
 await starting;
 await cores.handOver;
-claimReferral();
+referral.want();
 await appFetched;
 await bootMarkOut();
 await load(appScript);
 for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"])
   void fetchCarried(name).then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
-
-/// A referral code kept (referral.ts) claimed as the account just signed in here, or the one it was last tried as;
-/// nothing where neither is, the code kept for the next sign-in.
-function claimReferral(): void {
-  const storage = kept();
-  const worker = cores.current;
-  const p = pending(storage, Date.now());
-  if (!storage || !worker || !p) return;
-  const account = claimer(p, handed);
-  if (account !== null) worker.postMessage(claimCall(storage, p, account));
-}
 
 /// The host's say of pushes (web/host.js: H.pushToken, H.pushService, H.noticeTapped).
 interface MbHostPush {

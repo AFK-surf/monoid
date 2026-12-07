@@ -6,7 +6,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
-  claimAnswered, claimCall, claimer, KEPT_MS, normalizeReferral, pending, PENDING, REFERRAL_CLAIM, refusedForGood, taken,
+  claimAnswered, claimCall, claimer, KEPT_MS, normalizeReferral, pending, PENDING, REFERRAL_CLAIM, ReferralClaimer, refusedForGood, taken,
 } from "../web/src/mbui/referral.ts";
 
 class Storage {
@@ -47,6 +47,18 @@ test("the newest code followed is the one kept", () => {
   taken(at("?ref=ABCD2345"), s, NOW);
   taken(at("?ref=WXYZ6789"), s, NOW + 1);
   assert.deepEqual(pending(s, NOW + 2), { code: "WXYZ6789", at: NOW + 1 });
+});
+
+test("the same code followed again keeps its first day; another starts its own", () => {
+  const s = new Storage();
+  taken(at("?ref=ABCD2345"), s, NOW);
+  claimCall(s, pending(s, NOW)!, "s1");
+  taken(at("?ref=abcd-2345"), s, NOW + KEPT_MS - 10);
+  assert.deepEqual(pending(s, NOW + KEPT_MS - 5), { code: "ABCD2345", at: NOW, account: "s1" });
+  assert.equal(pending(s, NOW + KEPT_MS), null, "carried on again and again, it still goes after its while");
+  taken(at("?ref=ABCD2345"), s, NOW + KEPT_MS + 1);
+  taken(at("?ref=WXYZ6789"), s, NOW + KEPT_MS + 2);
+  assert.deepEqual(pending(s, NOW + KEPT_MS + 3), { code: "WXYZ6789", at: NOW + KEPT_MS + 2 });
 });
 
 test("a code kept past its while, or not of its shape, goes", () => {
@@ -118,6 +130,70 @@ test("only the claim's own answer is the claim's: the app's and the others' pass
   assert.equal(claimAnswered(s, { id: 2 ** 31, ok: null }), false);
   assert.equal(claimAnswered(s, null), false);
   assert.notEqual(s.getItem(PENDING), null);
+});
+
+const SNAPSHOT = { id: 0, auth: { conn: 7, global: 3, aggregate: 3, vaultGlobal: 1, scopes: {}, vaults: {} } };
+
+test("the claim waits for the connection's authorization and goes once, with its CallAuth", () => {
+  const s = new Storage();
+  taken(at("?ref=ABCD2345"), s, NOW);
+  const posted: unknown[] = [];
+  const c = new ReferralClaimer(() => s, [{ sub: "s1" }], (m) => posted.push(m), () => NOW);
+  c.want();
+  assert.equal(posted.length, 0, "no authorization heard yet");
+  assert.equal(c.heard(SNAPSHOT), false, "the authorization is the app's too");
+  assert.deepEqual(posted, [{ id: REFERRAL_CLAIM, call: "account.claimReferral", params: { account: "s1", code: "ABCD2345" }, auth: { conn: 7, authGen: 3, account: "s1" } }]);
+  c.heard({ id: 0, auth: { conn: 7, global: 4 } });
+  assert.equal(posted.length, 1, "asked once");
+  assert.equal(c.heard({ id: REFERRAL_CLAIM, ok: { ok: true } }), true);
+  assert.equal(s.getItem(PENDING), null);
+});
+
+test("an authorization heard before the claim is asked: it goes as asked; nothing kept, nothing asked", () => {
+  const s = new Storage();
+  const posted: unknown[] = [];
+  const c = new ReferralClaimer(() => s, [{ sub: "s1" }], (m) => posted.push(m), () => NOW);
+  c.heard(SNAPSHOT);
+  c.want();
+  assert.equal(posted.length, 0, "no code kept");
+  taken(at("?ref=ABCD2345"), s, NOW);
+  const d = new ReferralClaimer(() => s, [], (m) => posted.push(m), () => NOW);
+  d.heard(SNAPSHOT);
+  d.want();
+  assert.equal(posted.length, 0, "no account to claim as");
+  const e = new ReferralClaimer(() => s, [{ sub: "s1" }], (m) => posted.push(m), () => NOW);
+  e.heard(SNAPSHOT);
+  e.want();
+  assert.equal(posted.length, 1);
+});
+
+test("a claim refused as asked under an older authorization goes again with the newer, a few times, then waits for the next page", () => {
+  const s = new Storage();
+  taken(at("?ref=ABCD2345"), s, NOW);
+  const posted: { auth?: { authGen: number } }[] = [];
+  const c = new ReferralClaimer(() => s, [{ sub: "s1" }], (m) => posted.push(m as never), () => NOW);
+  c.heard(SNAPSHOT);
+  c.want();
+  c.heard({ id: 0, auth: { conn: 7, global: 5 } });
+  const stale = { id: REFERRAL_CLAIM, error: { code: "auth_stale", message: "again" } };
+  assert.equal(c.heard(stale), true);
+  assert.deepEqual(posted.map((m) => m.auth?.authGen), [3, 5]);
+  c.heard(stale);
+  c.heard(stale);
+  assert.equal(posted.length, 3, "two more at most");
+  assert.deepEqual(pending(s, NOW), { code: "ABCD2345", at: NOW, account: "s1" }, "kept for the next page");
+});
+
+test("a core another now (rejoin) is heard anew and the claim asked of it again", () => {
+  const s = new Storage();
+  taken(at("?ref=ABCD2345"), s, NOW);
+  const posted: { auth?: { conn: number } }[] = [];
+  const c = new ReferralClaimer(() => s, [{ sub: "s1" }], (m) => posted.push(m as never), () => NOW);
+  c.heard(SNAPSHOT);
+  c.want();
+  c.heard({ rejoin: true });
+  c.heard({ id: 0, auth: { conn: 2, global: 1, aggregate: 1, vaultGlobal: 1, scopes: {}, vaults: {} } });
+  assert.deepEqual(posted.map((m) => m.auth?.conn), [7, 2]);
 });
 
 /// The official site's script run on a page as it loads (website/main.js): its referral block alone, with the
