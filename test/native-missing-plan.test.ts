@@ -1002,7 +1002,7 @@ exec "${realNode}" "$@"
   assert.equal(readFileSync(tickFile, "utf8").trim(), "3");
 });
 
-test("main-natives-linux.yml push paths cover every watched Linux native input file", () => {
+test("main-natives-linux.yml push paths cover every watched native input file", () => {
   const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
   const pathsBlock = /paths:\n((?:      - .+\n)+)/.exec(yml);
   assert.ok(pathsBlock, "main-natives-linux.yml has on.push.paths");
@@ -1011,15 +1011,21 @@ test("main-natives-linux.yml push paths cover every watched Linux native input f
     if (p.endsWith("/**")) return file.startsWith(p.slice(0, -2));
     return file === p;
   });
-  const inputs = [...new Set(["shell-station", "mesh", "launcher", "runner", "rescue"].flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
+  const watchedParts = [
+    "shell-station", "shell-apple", "shell-apple-station", "shell", "engine",
+    "mesh", "launcher", "runner", "rescue", "screen", "screen-linux",
+    "archive-rs", "station-load", "pdf-wasm", "iroh-wasm", "helper",
+  ];
+  const inputs = [...new Set(watchedParts.flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
   assert.ok(inputs.length > 50, `${inputs.length} input files`);
   const uncovered = inputs.filter((f) => !matches(f));
   assert.deepEqual(uncovered, [], `main-natives-linux.yml paths missing: ${uncovered.join(", ")}`);
-  // Assert exact target lists on all three workflow commands (not whole-file substring matches).
-  const expectedTargets = ["shell-station:linux-x64", "shell-station:linux-arm64", "mesh:linux-x64", "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"];
+  // main-natives-linux.yml checks all `--linux --mac` parts so blocked main pipelines never strand cross/Mac/reader keys.
   const mnMissingMatch = /missing="\$\(node scripts\/native\.ts missing ([^"]+)\)"/.exec(yml);
   assert.ok(mnMissingMatch, "main-natives-linux.yml runs node scripts/native.ts missing");
-  assert.deepEqual(mnMissingMatch[1]!.trim().split(/\s+/), expectedTargets);
+  assert.deepEqual(mnMissingMatch[1]!.trim().split(/\s+/), ["--linux", "--mac"]);
+  // pion-station-main.yml still watches the exact 6 Linux station specs it consumes on main.
+  const expectedTargets = ["shell-station:linux-x64", "shell-station:linux-arm64", "mesh:linux-x64", "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"];
   const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
   const shellCheckWantMatch = /if \[ "\$GITHUB_REF" = refs\/heads\/main \]; then\n\s+want=\(([^)]+)\)/.exec(mainPion);
   assert.ok(shellCheckWantMatch, "pion-station-main.yml shell-check defines main want=(...)");
@@ -1028,4 +1034,96 @@ test("main-natives-linux.yml push paths cover every watched Linux native input f
   assert.ok(waitShellMainMatch, "pion-station-main.yml wait-shell invokes wait-shell.sh on main");
   assert.deepEqual(waitShellMainMatch[1]!.trim().split(/\s+/), expectedTargets);
   assert.match(mainPion, /acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" runner mesh rescue/);
+});
+
+test("main-natives-linux.yml plan partitions every --linux and --mac part without drops or duplicates", () => {
+  const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
+  const scriptMatch = /      - id: plan\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)\n  publish:/.exec(yml);
+  assert.ok(scriptMatch, "extracts plan bash script from main-natives-linux.yml");
+  const planScript = scriptMatch[1]!
+    .replace(/^          /gm, "")
+    .replace(/\$\{\{ vars\.MINI1 \}\}/g, "on");
+  const linuxParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--linux"], { cwd: root, encoding: "utf8" });
+  const macParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--mac"], { cwd: root, encoding: "utf8" });
+  assert.equal(linuxParts.status, 0, linuxParts.stderr);
+  assert.equal(macParts.status, 0, macParts.stderr);
+  const expected = [...linuxParts.stdout.trim().split(/\s+/), ...macParts.stdout.trim().split(/\s+/)].filter(Boolean);
+  assert.ok(expected.length >= 50, `expected >= 50 parts, got ${expected.length}`);
+
+  const runPlan = (missingStdout: string, eventName: string, ghStub = "") => {
+    const tmp = mkdtempSync(join(tmpdir(), "mn-plan-"));
+    try {
+      const bin = join(tmp, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(tmp, "missing.txt"), missingStdout);
+      writeFileSync(join(bin, "node"), `#!/bin/sh\ncat "${join(tmp, "missing.txt")}"\n`);
+      chmodSync(join(bin, "node"), 0o755);
+      writeFileSync(join(bin, "gh"), `#!/bin/sh\n${ghStub || "exit 1"}\n`);
+      chmodSync(join(bin, "gh"), 0o755);
+      const outPath = join(tmp, "github_output");
+      writeFileSync(outPath, "");
+      const res = spawnSync("bash", ["-c", planScript], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_OUTPUT: outPath,
+          GITHUB_EVENT_NAME: eventName,
+          GITHUB_REPOSITORY: "AFK-surf/monoid",
+          GITHUB_SHA: "deadbeef",
+        },
+      });
+      assert.equal(res.status, 0, res.stderr + res.stdout);
+      const out: Record<string, string> = {};
+      for (const line of readFileSync(outPath, "utf8").split("\n")) {
+        const eq = line.indexOf("=");
+        if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
+      }
+      return out;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  // Full --linux --mac set on workflow_dispatch: 100% covered, 0 dropped, 0 duplicated, wait-shell labels preserved.
+  const full = runPlan(expected.join("\n") + "\n", "workflow_dispatch");
+  const s1 = JSON.parse(full.matrix!).include as Array<{ parts: string; label: string; slot: string; family: string }>;
+  const s2 = JSON.parse(full.readers_matrix!).include as Array<{ parts: string; label: string; target: string; cas_slot: string }>;
+  const labels1 = new Set(s1.map((e) => e.label));
+  for (const req of ["linux-x64 · shell", "linux-arm64 · shell", "linux-x64 · mesh", "linux-x64 · rescue", "linux-x64 · other"]) {
+    assert.ok(labels1.has(req), `stage-1 missing wait-shell label ${req}`);
+  }
+  const labels2 = new Set(s2.map((e) => e.label));
+  for (const req of ["linux-x64 · readers", "linux-arm64 · readers", "win32-x64 · readers", "win32-arm64 · readers", "linux-x64 · harness"]) {
+    assert.ok(labels2.has(req), `stage-2 missing reader label ${req}`);
+  }
+  const planned = [
+    ...s1.flatMap((e) => e.parts.split(/\s+/)),
+    ...s2.flatMap((e) => e.parts.split(/\s+/)),
+    ...(full.missing_mac_list ? full.missing_mac_list.split(/\s+/) : []),
+    ...(full.missing_mac_reader_list ? full.missing_mac_reader_list.split(/\s+/) : []),
+    ...(full.missing_mac_shell_station_list ? full.missing_mac_shell_station_list.split(/\s+/) : []),
+    ...(full.missing_mac_station_pion_list ? full.missing_mac_station_pion_list.split(/\s+/) : []),
+  ].filter(Boolean);
+  assert.equal(planned.length, expected.length, "no duplicate specs across planned buckets");
+  assert.deepEqual([...planned].sort(), [...expected].sort());
+  assert.equal(full.mac_runner, '["self-hosted","quick"]');
+
+  // Empty missing list emits valid empty outputs.
+  const empty = runPlan("", "workflow_dispatch");
+  assert.equal(empty.matrix, '{"include":[]}');
+  assert.equal(empty.readers_matrix, '{"include":[]}');
+  assert.equal(empty.missing_mac_list, "");
+  assert.equal(empty.missing_mac_station_pion_list, "");
+
+  // Active same-SHA pipeline plan skips duplicate publishing on push.
+  const skipped = runPlan(
+    "shell-station:linux-x64\nshell-apple:darwin-arm64\n",
+    "push",
+    'case "$*" in *pipeline.yml/runs*) echo "999 in_progress " ;; */jobs*) echo "in_progress " ;; esac',
+  );
+  assert.equal(skipped.matrix, '{"include":[]}');
+  assert.equal(skipped.readers_matrix, '{"include":[]}');
+  assert.equal(skipped.missing_mac_list, "");
 });

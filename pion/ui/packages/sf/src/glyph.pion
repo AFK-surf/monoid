@@ -257,7 +257,7 @@ pub fn station_glyph_node(parent : view::View, g : () -> GlyphCounts, size : Dou
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
     // (the counts, read again as what `g` reads changes, and what draws them woken only where they come out otherwise)
-    let counts = signals::computed(fn(_) { g() }, same=fn(a, b) { a == b }, loc="src/controls/glyph.mbt:266:18-266:76@ui")
+    let counts = signals::computed(fn(_) { g() }, same=fn(a, b) { a == b }, loc="src/controls/glyph.pion@ui")
     let g = fn() { counts.get() }
     // (eye openness deduplicated via computed; wake_from skips 10 Hz resident wakes during the 2.29 s static open phase)
     let eye = signals::computed(fn(_) {
@@ -268,25 +268,25 @@ pub fn station_glyph_node(parent : view::View, g : () -> GlyphCounts, size : Dou
       } else {
         1.0
       }
-    }, same=fn(a, b) { a == b }, loc="src/controls/glyph.mbt:269:15-277:33@ui")
+    }, same=fn(a, b) { a == b }, loc="src/controls/glyph.pion@ui")
     let drawn = fn() { glyph_drawn(g(), eye.get(), ui::reduced_motion(), tint(), red()) }
     let breathing = fn() {
       !ui::reduced_motion() && collections::arr_iter(glyph_layout(g()).0).any(fn(a) { a.pulse })
     }
     v
-    .width(.Is(Some(size)), loc="src/controls/glyph.mbt:282:5-283:27@ui")
-    .height(.Is(Some(size)), loc="src/controls/glyph.mbt:282:5-284:28@ui")
-    .shapes(.By(fn() { paint::vector_shapes(pixels::Vector::{ w: 24.0, h: 24.0, layers: drawn().0 }, size, v.pixel_scale()) }), loc="src/controls/glyph.mbt:282:5-285:111@ui")
+    .width(.Is(Some(size)), loc="src/controls/glyph.pion@ui")
+    .height(.Is(Some(size)), loc="src/controls/glyph.pion@ui")
+    .shapes(.By(fn() { paint::vector_shapes(pixels::Vector::{ w: 24.0, h: 24.0, layers: drawn().0 }, size, v.pixel_scale()) }), loc="src/controls/glyph.pion@ui")
     |> ignore
     // (a link on its way: its arc over the rest, breathing)
     v.show(breathing, fn(b) {
       b
-      .over(.Is(true), loc="src/controls/glyph.mbt:289:7-290:22@ui")
-      .shapes(.By(fn() { paint::vector_shapes(pixels::Vector::{ w: 24.0, h: 24.0, layers: glyph_drawn(g(), 1.0, ui::reduced_motion(), tint(), red()).1 }, size, b.pixel_scale()) }), loc="src/controls/glyph.mbt:289:7-291:164@ui")
-      .alpha(.By(fn() { glyph_breath_at(motion::resident_cycle(b, glyph_breath_period)) }), loc="src/controls/glyph.mbt:289:7-292:91@ui")
+      .over(.Is(true), loc="src/controls/glyph.pion@ui")
+      .shapes(.By(fn() { paint::vector_shapes(pixels::Vector::{ w: 24.0, h: 24.0, layers: glyph_drawn(g(), 1.0, ui::reduced_motion(), tint(), red()).1 }, size, b.pixel_scale()) }), loc="src/controls/glyph.pion@ui")
+      .alpha(.By(fn() { glyph_breath_at(motion::resident_cycle(b, glyph_breath_period)) }), loc="src/controls/glyph.pion@ui")
       |> ignore
-    }, loc="src/controls/glyph.mbt:288:5-294:7@ui")
-  }, loc="src/controls/glyph.mbt:263:3-295:5@ui")
+    }, loc="src/controls/glyph.pion@ui")
+  }, loc="src/controls/glyph.pion@ui")
   |> ignore
   made.v.unwrap_or(parent)
 }

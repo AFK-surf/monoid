@@ -423,7 +423,7 @@ pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, 
             Some(loc) if status >= 300 && status <= 399 && follow => {
               followed.v = true
               (src.cancel)(id.v)
-              p.calls.remove(id.v, loc="src/sfbase/service_page.mbt:454:15-454:37@stillfail")
+              p.calls.remove(id.v, loc="src/sfbase/service_page.pion@stillfail")
               if hop >= 5 {
                 service_unanswered(sink, path, 508, svc("android-chat.web.redirects"))
                 return
@@ -447,7 +447,7 @@ pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, 
               // not followed (a fetch's redirect: "manual", "error"): the redirect is the answer, its body let go
               followed.v = true
               (src.cancel)(id.v)
-              p.calls.remove(id.v, loc="src/sfbase/service_page.mbt:489:15-489:37@stillfail")
+              p.calls.remove(id.v, loc="src/sfbase/service_page.pion@stillfail")
               (sink.head)(status, collections::arr_concat(hs, kept), path, hop > 0)
               (sink.end)("")
             }
@@ -462,7 +462,7 @@ pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, 
       }
     },
     fn(r) {
-      p.calls.remove(id.v, loc="src/sfbase/service_page.mbt:504:7-504:29@stillfail")
+      p.calls.remove(id.v, loc="src/sfbase/service_page.pion@stillfail")
       if followed.v {
         return
       }
@@ -490,7 +490,7 @@ pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, 
   (sink.gone)(fn() {
     if !followed.v {
       (src.cancel)(id.v)
-      p.calls.remove(id.v, loc="src/sfbase/service_page.mbt:532:7-532:29@stillfail")
+      p.calls.remove(id.v, loc="src/sfbase/service_page.pion@stillfail")
     }
   })
 }

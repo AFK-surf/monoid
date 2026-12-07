@@ -29,7 +29,7 @@ pub fn sign_in_node(parent : view::View, src : sfbase::Source) -> view::View {
       sfbase::SignInStep::Failed(why) => (why, true)
       sfbase::SignInStep::Idle | sfbase::SignInStep::Opening | .Verifying => ("", false)
     }
-  }, loc="src/sfpages/gate.mbt:13:14-37:4@stillfail")
+  }, loc="src/sfpages/gate.pion@stillfail")
   // (sign-in state changes reshape the gate button smoothly, scoped to this page alone)
   page.transitions_only() |> ignore
   page.reacts(step_src, fn(next) { view::transition(within=page, fn() { step_shown.set(next) }) }, at_start=false)

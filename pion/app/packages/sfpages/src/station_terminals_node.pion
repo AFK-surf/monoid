@@ -119,14 +119,14 @@ fn station_terminal_rows_node(g : view::View, core : settings::Core, address : S
       collections::arr_iter(settings::items(cur.value, "terminals")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "ended") }) {
         sfbase::open_page(.Terminal(sfbase::TerminalAt::{ station: address, terminal: id, watch: !settings::flag(cur.value, "open"), cwd: settings::text(signals::untracked(tv), "cwd") }))
       }
-    }, note=fn() { terminal_note(tv()) }, goes=!settings::flag(signals::untracked(tv), "ended"), lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "terminal" }) }), loc="src/sfpages/station_terminals_node.mbt:108:5-121:6@stillfail")
-  }, loc="src/sfpages/station_terminals_node.mbt:105:3-122:5@stillfail")
+    }, note=fn() { terminal_note(tv()) }, goes=!settings::flag(signals::untracked(tv), "ended"), lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "terminal" }) }), loc="src/sfpages/station_terminals_node.pion@stillfail")
+  }, loc="src/sfpages/station_terminals_node.pion@stillfail")
   g.show(fn() { shown() && settings::flag(v(), "open") }, fn(n) {
     sf::link_row_node(n, fn() { sf::t("web-pages.terminal.openRow") }, fn() {
       let cur = signals::untracked(tr)
       if cur.is_confirmed_known() && settings::flag(cur.value, "open") {
         sfbase::open_page(.Terminal(sfbase::TerminalAt::{ station: address, terminal: "new", watch: false, cwd: "" }))
       }
-    }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "terminal" }) }), loc="src/sfpages/station_terminals_node.mbt:124:5-134:6@stillfail")
-  }, loc="src/sfpages/station_terminals_node.mbt:123:3-135:5@stillfail")
+    }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "terminal" }) }), loc="src/sfpages/station_terminals_node.pion@stillfail")
+  }, loc="src/sfpages/station_terminals_node.pion@stillfail")
 }

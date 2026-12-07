@@ -48,30 +48,30 @@ pub fn count_badge_node(parent : view::View, count? : () -> Int, look? : CountLo
 
   parent.box(made_for=loc, fn(b) {
     match (look, count) {
-      (Mark, None) => style_node(b, fn() { count_dot_look(tone) }, loc="src/controls/count_badge_node.mbt:49:23-49:67@ui")
+      (Mark, None) => style_node(b, fn() { count_dot_look(tone) }, loc="src/controls/count_badge_node.pion@ui")
       (Mark, Some(n)) => {
-        style_node(b, fn() { count_mark_look(tone) }, loc="src/controls/count_badge_node.mbt:51:9-51:54@ui")
-        b.resizes(across=true, loc="src/controls/count_badge_node.mbt:51:9-51:54@ui") |> ignore
+        style_node(b, fn() { count_mark_look(tone) }, loc="src/controls/count_badge_node.pion@ui")
+        b.resizes(across=true, loc="src/controls/count_badge_node.pion@ui") |> ignore
         let pop_w = motion::NodeWay::new(1.0)
         b.reacts(fn() { count_words(n(), max?=max) }, at_start=false, fn(_) {
-          pop_w.go_from(b, 0.86, 1.0, motion::snappy_damped, loc="src/controls/count_badge_node.mbt:51:9-51:54@ui")
+          pop_w.go_from(b, 0.86, 1.0, motion::snappy_damped, loc="src/controls/count_badge_node.pion@ui")
         })
-        b.scale(.By(fn() { pop_w.shown(b) }), loc="src/controls/count_badge_node.mbt:51:9-51:54@ui") |> ignore
-        mark_words_node(b, fn() { count_words(n(), max?=max) }, fn() { count_mark_words(tone) }, loc="src/controls/count_badge_node.mbt:52:9-52:93@ui") |> ignore
+        b.scale(.By(fn() { pop_w.shown(b) }), loc="src/controls/count_badge_node.pion@ui") |> ignore
+        mark_words_node(b, fn() { count_words(n(), max?=max) }, fn() { count_mark_words(tone) }, loc="src/controls/count_badge_node.pion@ui") |> ignore
       }
       (Inline, _) => {
         let n = count.unwrap_or(fn() { 0 })
-        style_node(b, fn() { count_inline_look(tone) }, loc="src/controls/count_badge_node.mbt:56:9-56:56@ui")
-        b.resizes(across=true, loc="src/controls/count_badge_node.mbt:56:9-56:56@ui") |> ignore
+        style_node(b, fn() { count_inline_look(tone) }, loc="src/controls/count_badge_node.pion@ui")
+        b.resizes(across=true, loc="src/controls/count_badge_node.pion@ui") |> ignore
         let pop_w = motion::NodeWay::new(1.0)
         b.reacts(fn() { count_words(n(), max?=max) }, at_start=false, fn(_) {
-          pop_w.go_from(b, 0.86, 1.0, motion::snappy_damped, loc="src/controls/count_badge_node.mbt:56:9-56:56@ui")
+          pop_w.go_from(b, 0.86, 1.0, motion::snappy_damped, loc="src/controls/count_badge_node.pion@ui")
         })
-        b.scale(.By(fn() { pop_w.shown(b) }), loc="src/controls/count_badge_node.mbt:56:9-56:56@ui") |> ignore
-        words_node(b, fn() { count_words(n(), max?=max) }, fn() { count_inline_words(tone) }, loc="src/controls/count_badge_node.mbt:57:9-57:90@ui") |> ignore
+        b.scale(.By(fn() { pop_w.shown(b) }), loc="src/controls/count_badge_node.pion@ui") |> ignore
+        words_node(b, fn() { count_words(n(), max?=max) }, fn() { count_inline_words(tone) }, loc="src/controls/count_badge_node.pion@ui") |> ignore
       }
     }
-  }, loc="src/controls/count_badge_node.mbt:47:3-60:5@ui")
+  }, loc="src/controls/count_badge_node.pion@ui")
 }
 
 ///|

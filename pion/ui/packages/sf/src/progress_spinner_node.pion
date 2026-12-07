@@ -29,26 +29,26 @@ pub fn progress_spinner_node(parent : view::View, coming : () -> Option[Double],
   let told = signals::ref_new(first is Some(_))
   headless::progress(parent, coming, fn(v, _p) {
     v
-    .width(.Is(Some(size)), loc="src/controls/progress_spinner_node.mbt:30:7-31:29@ui")
-    .height(.Is(Some(size)), loc="src/controls/progress_spinner_node.mbt:30:7-32:30@ui")
+    .width(.Is(Some(size)), loc="src/controls/progress_spinner_node.pion@ui")
+    .height(.Is(Some(size)), loc="src/controls/progress_spinner_node.pion@ui")
     .lines(.By(fn() {
       let p = theme().p
       match coming() {
         Option::None => [paint::line(round, width=stroke, color=p.line_strong), paint::line(quarter, width=stroke, color=p.accent)]
         Some(_) => ring.come_lines(round, at.shown(v), p)
       }
-    }), loc="src/controls/progress_spinner_node.mbt:30:7-39:10@ui")
+    }), loc="src/controls/progress_spinner_node.pion@ui")
     // (turning only while not known, about the middle of its ring, as spinner_node's)
-    .turn(.By(fn() { if coming() is Option::None { v.cycle(spinner_turn_ms) * 2.0 * spin_pi } else { 0.0 } }), drawn=true, loc="src/controls/progress_spinner_node.mbt:30:7-41:116@ui")
+    .turn(.By(fn() { if coming() is Option::None { v.cycle(spinner_turn_ms) * 2.0 * spin_pi } else { 0.0 } }), drawn=true, loc="src/controls/progress_spinner_node.pion@ui")
     |> ignore
     v.reacts(coming, fn(c) {
       match c {
         Some(k) =>
         if told.v {
-          at.go_ms(v, spin_part(k), motion::progress_ms, ease=.Out, loc="src/controls/progress_spinner_node.mbt:47:15-47:71@ui")
+          at.go_ms(v, spin_part(k), motion::progress_ms, ease=.Out, loc="src/controls/progress_spinner_node.pion@ui")
         } else {
           told.v = true
-          at.put(spin_part(k), loc="src/controls/progress_spinner_node.mbt:50:15-50:35@ui")
+          at.put(spin_part(k), loc="src/controls/progress_spinner_node.pion@ui")
         }
         None => ()
       }

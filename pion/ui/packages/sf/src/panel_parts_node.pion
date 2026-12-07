@@ -252,10 +252,10 @@ fn panel_in_of(v : view::View) -> PanelIn {
 
 pub fn panel_group_node(parent : view::View, label : () -> String, body : (view::View) -> Unit, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(g) {
-    style_node(g, fn() { panel_group_box }, loc="src/controls/panel_parts_node.mbt:264:5-264:44@ui")
-    g.show(fn() { label() != "" }, fn(l) { panel_label_in(l, label, lead?=lead, loc=loc) }, loc="src/controls/panel_parts_node.mbt:265:5-265:89@ui")
+    style_node(g, fn() { panel_group_box }, loc="src/controls/panel_parts_node.pion@ui")
+    g.show(fn() { label() != "" }, fn(l) { panel_label_in(l, label, lead?=lead, loc=loc) }, loc="src/controls/panel_parts_node.pion@ui")
     body(g)
-  }, loc="src/controls/panel_parts_node.mbt:263:3-267:5@ui")
+  }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
 }
 
@@ -264,7 +264,7 @@ pub fn panel_group_node(parent : view::View, label : () -> String, body : (view:
 /// made as it shows, panel_list_node's): 12, muted, in by a row's padding, 2 over the rows under it.
 
 pub fn panel_heading_node(parent : view::View, label : () -> String, loc~ : String = "") -> Unit {
-  parent.box(made_for=loc, fn(l) { panel_label_in(l, label, loc=loc) }, loc="src/controls/panel_parts_node.mbt:276:3-276:69@ui") |> ignore
+  parent.box(made_for=loc, fn(l) { panel_label_in(l, label, loc=loc) }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
 }
 
 ///|
@@ -272,16 +272,16 @@ pub fn panel_heading_node(parent : view::View, label : () -> String, loc~ : Stri
 fn panel_label_in(l : view::View, label : () -> String, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   // (on the panel's words' line, whatever presents it: its rows', its switches' and its notes'; a row's padding in
   // outside a panel)
-  style_node(l, fn() { panel_label_at.then(panel_words_in_or_node(l, text_in)) }, loc="src/controls/panel_parts_node.mbt:285:5-285:78@ui")
+  style_node(l, fn() { panel_label_at.then(panel_words_in_or_node(l, text_in)) }, loc="src/controls/panel_parts_node.pion@ui")
   match lead {
     Some(draw) =>
     l.box(made_for=loc, fn(r) {
-      style_node(r, fn() { panel_label_led }, loc="src/controls/panel_parts_node.mbt:292:9-292:48@ui")
+      style_node(r, fn() { panel_label_led }, loc="src/controls/panel_parts_node.pion@ui")
       draw(r)
-      words_node(r, label, fn() { panel_note_words }, loc="src/controls/panel_parts_node.mbt:294:9-294:56@ui") |> ignore
-    }, loc="src/controls/panel_parts_node.mbt:291:7-295:9@ui")
+      words_node(r, label, fn() { panel_note_words }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
+    }, loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
-    Option::None => words_node(l, label, fn() { panel_note_words }, loc="src/controls/panel_parts_node.mbt:297:13-297:60@ui") |> ignore
+    Option::None => words_node(l, label, fn() { panel_note_words }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
   }
 }
 
@@ -318,9 +318,9 @@ pub fn panel_row_last_node(v : view::View) -> ui::Style {
 pub fn panel_note_node(parent : view::View, words : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     // (on the panel's words' line, as its label and its rows' words are)
-    style_node(n, fn() { panel_text_box.then(panel_words_in_or_node(n, text_in)) }, loc="src/controls/panel_parts_node.mbt:306:5-306:43@ui")
-    words_node(n, words, fn() { panel_note_words }, loc="src/controls/panel_parts_node.mbt:307:5-307:52@ui") |> ignore
-  }, loc="src/controls/panel_parts_node.mbt:305:3-308:5@ui")
+    style_node(n, fn() { panel_text_box.then(panel_words_in_or_node(n, text_in)) }, loc="src/controls/panel_parts_node.pion@ui")
+    words_node(n, words, fn() { panel_note_words }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
+  }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
 }
 
@@ -396,7 +396,7 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
   headless::button(made_for=loc, parent, label, press, fn(row, _) {
     hover_ground_node(row, lit=Some(fn() { highlighted(row) }), color=color)
     content(row)
-  }, loc="src/controls/panel_parts_node.mbt:393:3-400:5@ui")
+  }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
 }
 
@@ -476,14 +476,14 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       dialog_row_corner
     }
     if foot is Some(_) {
-      style_node(r, fn() { menu_row_capsule }, loc="src/controls/panel_parts_node.mbt:485:9-485:49@ui")
+      style_node(r, fn() { menu_row_capsule }, loc="src/controls/panel_parts_node.pion@ui")
     } else {
-      r.radius(.Is(corner), loc="src/controls/panel_parts_node.mbt:487:9-487:29@ui") |> ignore
+      r.radius(.Is(corner), loc="src/controls/panel_parts_node.pion@ui") |> ignore
     }
     r
-    .row(.Is(true), loc="src/controls/panel_parts_node.mbt:489:7-490:21@ui")
+    .row(.Is(true), loc="src/controls/panel_parts_node.pion@ui")
     // (a drawer's reaching out: never so low that its corner, concentric with the drawer's, would round it whole)
-    .min_height(.By(fn() { Some(if drawer_out > 0.0 { dmax(t().rows.pick, 2.0 * dialog_card_corner) } else { t().rows.pick }) }), loc="src/controls/panel_parts_node.mbt:489:7-491:52@ui")
+    .min_height(.By(fn() { Some(if drawer_out > 0.0 { dmax(t().rows.pick, 2.0 * dialog_card_corner) } else { t().rows.pick }) }), loc="src/controls/panel_parts_node.pion@ui")
     // (the last of what its panel holds, its ground out on a card's line (a drawer's, a dialog's in the window's middle):
     // at its foot as a card there stands (panel_card_last_node's), as far from the foot as from the sides while the
     // panel's foot is round)
@@ -495,7 +495,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
         0.0
       }
       (-out(), 0.0, -out(), foot)
-    }), loc="src/controls/panel_parts_node.mbt:489:7-492:55@ui")
+    }), loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
     // (`face`: a round one `size` across first, in a column of its own: stood in from the row's start as far as its
     // top is from the row's (concentric in its corner, the corner less its radius), the column reaching on to where an
@@ -521,9 +521,9 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
         menu_row_over
       }
       (face_in(), top_over, words_at(), menu_row_over)
-    }), loc="src/controls/panel_parts_node.mbt:507:7-515:10@ui")
-    .gap(.Is(if plain { menu_row_gap } else { panel_row_gap }), loc="src/controls/panel_parts_node.mbt:507:7-516:65@ui")
-    .lines_up(.Is(Some(if top_face { view::Along::Start } else { .Middle })), loc="src/controls/panel_parts_node.mbt:507:7-517:65@ui")
+    }), loc="src/controls/panel_parts_node.pion@ui")
+    .gap(.Is(if plain { menu_row_gap } else { panel_row_gap }), loc="src/controls/panel_parts_node.pion@ui")
+    .lines_up(.Is(Some(if top_face { view::Along::Start } else { .Middle })), loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
     // (the pointer's own moving onto it, never a list scrolled under a pointer at rest: what the keys move stays theirs)
     if point is Some(p) {
@@ -532,56 +532,56 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     match face {
       Some((face_size, fill)) =>
       r.box(fn(col) {
-        style_node(col, fn() { panel_row_face.then(ui::style(w=.Fixed(dmax(face_size, panel_row_icon_w + words_at() - face_in())))) }, in_row=true, loc="src/controls/panel_parts_node.mbt:526:13-530:14@ui")
+        style_node(col, fn() { panel_row_face.then(ui::style(w=.Fixed(dmax(face_size, panel_row_icon_w + words_at() - face_in())))) }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
         if top_face {
           col
           .height(.By(fn() {
             col.words_redone() |> ignore
             Some(node_sp(col, ui::tree_theme().text_size(.Meta).1))
-          }), loc="src/controls/panel_parts_node.mbt:532:15-536:18@ui")
+          }), loc="src/controls/panel_parts_node.pion@ui")
           |> ignore
         }
         fill(col)
-      }, loc="src/controls/panel_parts_node.mbt:525:11-540:13@ui")
+      }, loc="src/controls/panel_parts_node.pion@ui")
       |> ignore
       Option::None => ()
     }
     r.show(fn() { icon() != "" }, fn(col) {
       if plain {
         // (a menu's row's: the icon alone, 16, in the red where `danger`)
-        icon_node(col, "", menu_item_icon, .By(fn() { if danger { t().p.red } else { t().p.muted } }), name_now=icon, loc="src/controls/panel_parts_node.mbt:547:11-547:119@ui")
+        icon_node(col, "", menu_item_icon, .By(fn() { if danger { t().p.red } else { t().p.muted } }), name_now=icon, loc="src/controls/panel_parts_node.pion@ui")
         |> ignore
       } else {
-        style_node(col, fn() { panel_row_icon }, in_row=true, loc="src/controls/panel_parts_node.mbt:550:11-550:64@ui")
-        icon_node(col, "", panel_icon, .By(fn() { t().p.muted }), name_now=icon, loc="src/controls/panel_parts_node.mbt:551:11-551:82@ui") |> ignore
+        style_node(col, fn() { panel_row_icon }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
+        icon_node(col, "", panel_icon, .By(fn() { t().p.muted }), name_now=icon, loc="src/controls/panel_parts_node.pion@ui") |> ignore
       }
-    }, loc="src/controls/panel_parts_node.mbt:544:7-553:9@ui")
+    }, loc="src/controls/panel_parts_node.pion@ui")
     // (its label as its words; not where what it is made of says them: `titled` false, a said row's, its label read
     // out only)
     if titled {
       r.box(fn(w) {
         w
-        .grow(.Is(1.0), loc="src/controls/panel_parts_node.mbt:558:11-559:25@ui")
-        .basis(.Is(Some(0.0)), loc="src/controls/panel_parts_node.mbt:558:11-560:32@ui")
-        .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.mbt:558:11-561:36@ui")
-        .words(.By(label), loc="src/controls/panel_parts_node.mbt:558:11-562:28@ui")
-        .words_look(.By(fn() { view::WordsLook::{ size: t().t.ui, weight: 400, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/controls/panel_parts_node.mbt:558:11-563:162@ui")
-        .ink(.By(fn() { if danger { t().p.red } else { t().p.text } }), loc="src/controls/panel_parts_node.mbt:558:11-564:73@ui")
+        .grow(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
+        .basis(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+        .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+        .words(.By(label), loc="src/controls/panel_parts_node.pion@ui")
+        .words_look(.By(fn() { view::WordsLook::{ size: t().t.ui, weight: 400, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/controls/panel_parts_node.pion@ui")
+        .ink(.By(fn() { if danger { t().p.red } else { t().p.text } }), loc="src/controls/panel_parts_node.pion@ui")
         |> ignore
-      }, loc="src/controls/panel_parts_node.mbt:557:9-566:11@ui")
+      }, loc="src/controls/panel_parts_node.pion@ui")
       |> ignore
     }
     r.show(fn() { note() != "" }, fn(w) {
       w
-      .words(.By(note), loc="src/controls/panel_parts_node.mbt:570:9-571:25@ui")
+      .words(.By(note), loc="src/controls/panel_parts_node.pion@ui")
       .words_look(.By(fn() {
         view::WordsLook::{ size: t().t.meta, weight: 400, line: -ui::tree_theme().text_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
-      }), loc="src/controls/panel_parts_node.mbt:570:9-574:12@ui")
-      .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.mbt:570:9-575:36@ui")
+      }), loc="src/controls/panel_parts_node.pion@ui")
+      .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui")
       |> ignore
-    }, loc="src/controls/panel_parts_node.mbt:569:7-577:9@ui")
+    }, loc="src/controls/panel_parts_node.pion@ui")
     if end != "" {
-      icon_node(r, end, panel_end_icon, .By(fn() { t().p.subtle }), loc="src/controls/panel_parts_node.mbt:579:9-579:69@ui") |> ignore
+      icon_node(r, end, panel_end_icon, .By(fn() { t().p.subtle }), loc="src/controls/panel_parts_node.pion@ui") |> ignore
     }
     made(r)
   }, highlighted=fn(r) {
@@ -619,14 +619,14 @@ pub fn panel_said_row_node(parent : view::View, words : () -> Array[text::Run], 
   let said = fn(into : view::View) {
     into.box(fn(w) {
       w
-      .grow(.Is(1.0), loc="src/controls/panel_parts_node.mbt:626:7-627:21@ui")
-      .basis(.Is(Some(0.0)), loc="src/controls/panel_parts_node.mbt:626:7-628:28@ui")
-      .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.mbt:626:7-629:32@ui")
-      .words_runs(.By(words), loc="src/controls/panel_parts_node.mbt:626:7-630:29@ui")
-      .runs_look(.Is(panel_said_runs_look), loc="src/controls/panel_parts_node.mbt:626:7-631:43@ui")
+      .grow(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
+      .basis(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+      .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+      .words_runs(.By(words), loc="src/controls/panel_parts_node.pion@ui")
+      .runs_look(.Is(panel_said_runs_look), loc="src/controls/panel_parts_node.pion@ui")
       .words_look(.By(fn() {
         view::WordsLook::{ size: t().t.ui, weight: if chosen() { 500 } else { 400 }, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
-      }), loc="src/controls/panel_parts_node.mbt:626:7-634:10@ui")
+      }), loc="src/controls/panel_parts_node.pion@ui")
       .ink(.By(fn() {
         if chosen() {
           if in_overlay && t().dark {
@@ -637,14 +637,14 @@ pub fn panel_said_row_node(parent : view::View, words : () -> Array[text::Run], 
         } else {
           t().p.text
         }
-      }), loc="src/controls/panel_parts_node.mbt:626:7-645:10@ui")
-      .allow_ellipsis(.Is(true), loc="src/controls/panel_parts_node.mbt:626:7-646:32@ui")
+      }), loc="src/controls/panel_parts_node.pion@ui")
+      .allow_ellipsis(.Is(true), loc="src/controls/panel_parts_node.pion@ui")
       |> ignore
-    }, loc="src/controls/panel_parts_node.mbt:625:5-648:7@ui")
+    }, loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
     into.show(fn() { end() != "" }, fn(e) {
-      e.shrink(.Is(0.0), loc="src/controls/panel_parts_node.mbt:651:7-651:24@ui").words(.By(end), loc="src/controls/panel_parts_node.mbt:651:7-651:39@ui").words_look(.By(quiet), loc="src/controls/panel_parts_node.mbt:651:7-651:61@ui").ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.mbt:651:7-651:88@ui") |> ignore
-    }, loc="src/controls/panel_parts_node.mbt:650:5-652:7@ui")
+      e.shrink(.Is(0.0), loc="src/controls/panel_parts_node.pion@ui").words(.By(end), loc="src/controls/panel_parts_node.pion@ui").words_look(.By(quiet), loc="src/controls/panel_parts_node.pion@ui").ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui") |> ignore
+    }, loc="src/controls/panel_parts_node.pion@ui")
   }
   // (the face in a column of its own before the words, a found row's before both its lines: the words of every row
   // start together)
@@ -657,18 +657,18 @@ pub fn panel_said_row_node(parent : view::View, words : () -> Array[text::Run], 
       Some((name, _)) =>
       // (who over what they said, both as far in as the row's words)
       r.box(fn(lines) {
-        lines.grow(view::Live::Is(1.0), loc="src/controls/panel_parts_node.mbt:665:11-665:30@ui").basis(view::Live::Is(Some(0.0)), loc="src/controls/panel_parts_node.mbt:665:11-665:51@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/panel_parts_node.mbt:665:11-665:76@ui").gap(view::Live::Is(ui::Space::px(ui::Space::S0_5)), loc="src/controls/panel_parts_node.mbt:665:11-665:105@ui") |> ignore
+        lines.grow(view::Live::Is(1.0), loc="src/controls/panel_parts_node.pion@ui").basis(view::Live::Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui").gap(view::Live::Is(ui::Space::px(ui::Space::S0_5)), loc="src/controls/panel_parts_node.pion@ui") |> ignore
         lines.box(fn(n) {
-          n.min_width(view::Live::Is(Some(0.0)), loc="src/controls/panel_parts_node.mbt:667:13-667:39@ui").words(view::Live::By(name), loc="src/controls/panel_parts_node.mbt:667:13-667:55@ui").words_look(view::Live::By(quiet), loc="src/controls/panel_parts_node.mbt:667:13-667:77@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/panel_parts_node.mbt:667:13-667:104@ui").allow_ellipsis(view::Live::Is(true), loc="src/controls/panel_parts_node.mbt:667:13-667:129@ui")
+          n.min_width(view::Live::Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui").words(view::Live::By(name), loc="src/controls/panel_parts_node.pion@ui").words_look(view::Live::By(quiet), loc="src/controls/panel_parts_node.pion@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui").allow_ellipsis(view::Live::Is(true), loc="src/controls/panel_parts_node.pion@ui")
           |> ignore
-        }, loc="src/controls/panel_parts_node.mbt:666:11-669:13@ui")
+        }, loc="src/controls/panel_parts_node.pion@ui")
         |> ignore
         lines.box(fn(l) {
-          l.row(view::Live::Is(true), loc="src/controls/panel_parts_node.mbt:672:13-672:28@ui").lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/controls/panel_parts_node.mbt:672:13-672:55@ui").gap(view::Live::Is(menu_row_gap), loc="src/controls/panel_parts_node.mbt:672:13-672:77@ui") |> ignore
+          l.row(view::Live::Is(true), loc="src/controls/panel_parts_node.pion@ui").lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/controls/panel_parts_node.pion@ui").gap(view::Live::Is(menu_row_gap), loc="src/controls/panel_parts_node.pion@ui") |> ignore
           said(l)
-        }, loc="src/controls/panel_parts_node.mbt:671:11-674:13@ui")
+        }, loc="src/controls/panel_parts_node.pion@ui")
         |> ignore
-      }, loc="src/controls/panel_parts_node.mbt:664:9-676:11@ui")
+      }, loc="src/controls/panel_parts_node.pion@ui")
       |> ignore
       Option::None => said(r)
     }
@@ -692,11 +692,11 @@ pub fn panel_switch_row_node(parent : view::View, title : () -> String, on : () 
   let control = fn(r : view::View) {
     r.pick(busy, fn(p, busy) {
       if busy {
-        spinner_node(p, size=spinner_inline, loc="src/controls/panel_parts_node.mbt:705:9-705:45@ui") |> ignore
+        spinner_node(p, size=spinner_inline, loc="src/controls/panel_parts_node.pion@ui") |> ignore
       } else {
-        switch_node(p, on, turn, title, disabled=disabled, loc="src/controls/panel_parts_node.mbt:707:9-707:51@ui")
+        switch_node(p, on, turn, title, disabled=disabled, loc="src/controls/panel_parts_node.pion@ui")
       }
-    }, loc="src/controls/panel_parts_node.mbt:703:5-709:7@ui")
+    }, loc="src/controls/panel_parts_node.pion@ui")
   }
   // (a note under its title: the switch on the title's first line; none, the row as tall as its switch, in its middle)
   let noted = fn() { note() != "" }
@@ -709,35 +709,35 @@ pub fn panel_switch_row_node(parent : view::View, title : () -> String, on : () 
         } else {
           base
         }
-      }, loc="src/controls/panel_parts_node.mbt:715:7-722:9@ui")
+      }, loc="src/controls/panel_parts_node.pion@ui")
       wide_control_row_node(b, title, note, Option::None, control, looks=(fn() { setting_title() }, fn() { theme().rows.note }), first_line=true, first_line_while=noted, loc=loc)
-    }, loc="src/controls/panel_parts_node.mbt:714:5-724:7@ui")
+    }, loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
     return
   }
   parent.box(made_for=loc, fn(r) {
     // (the row as tall as a row at least, what it holds in its middle; in that, the switch on the title's first line)
-    style_node(r, fn() { pg_said_row_square.then(ui::style(min_h=.Fixed(theme().items.least))).then(panel_row_in_node(r)) }, loc="src/controls/panel_parts_node.mbt:730:5-730:124@ui")
+    style_node(r, fn() { pg_said_row_square.then(ui::style(min_h=.Fixed(theme().items.least))).then(panel_row_in_node(r)) }, loc="src/controls/panel_parts_node.pion@ui")
     r.box(fn(line) {
       line
-      .grow(.Is(1.0), loc="src/controls/panel_parts_node.mbt:732:7-733:21@ui")
-      .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.mbt:732:7-734:32@ui")
-      .row(.Is(true), loc="src/controls/panel_parts_node.mbt:732:7-735:21@ui")
-      .gap(.Is(ui::Space::px(.S3)), loc="src/controls/panel_parts_node.mbt:732:7-736:34@ui")
-      .lines_up(.By(fn() { Some(if noted() { view::Along::Start } else { .Middle }) }), loc="src/controls/panel_parts_node.mbt:732:7-737:73@ui")
+      .grow(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
+      .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+      .row(.Is(true), loc="src/controls/panel_parts_node.pion@ui")
+      .gap(.Is(ui::Space::px(.S3)), loc="src/controls/panel_parts_node.pion@ui")
+      .lines_up(.By(fn() { Some(if noted() { view::Along::Start } else { .Middle }) }), loc="src/controls/panel_parts_node.pion@ui")
       |> ignore
       line.box(fn(words) {
-        style_node(words, fn() { pg_row_words }, in_row=true, loc="src/controls/panel_parts_node.mbt:740:9-740:62@ui")
-        words.shrink(.Is(1.0), loc="src/controls/panel_parts_node.mbt:741:9-741:30@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.mbt:741:9-741:55@ui") |> ignore
-        words_node(words, title, fn() { pg_switch_title }, loc="src/controls/panel_parts_node.mbt:742:9-742:59@ui") |> ignore
+        style_node(words, fn() { pg_row_words }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
+        words.shrink(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui") |> ignore
+        words_node(words, title, fn() { pg_switch_title }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
         // (in even lines where it takes two beside the switch: switch_row_note)
-        words.show(fn() { note() != "" }, fn(n) { styled_words(n, note, fn() { switch_row_note }) |> ignore }, loc="src/controls/panel_parts_node.mbt:744:9-744:111@ui")
-      }, loc="src/controls/panel_parts_node.mbt:739:7-745:9@ui")
+        words.show(fn() { note() != "" }, fn(n) { styled_words(n, note, fn() { switch_row_note }) |> ignore }, loc="src/controls/panel_parts_node.pion@ui")
+      }, loc="src/controls/panel_parts_node.pion@ui")
       |> ignore
-      line_end_while_node(line, noted, control, loc="src/controls/panel_parts_node.mbt:747:7-747:48@ui")
-    }, loc="src/controls/panel_parts_node.mbt:731:5-748:7@ui")
+      line_end_while_node(line, noted, control, loc="src/controls/panel_parts_node.pion@ui")
+    }, loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
-  }, loc="src/controls/panel_parts_node.mbt:728:3-750:5@ui")
+  }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
 }
 
@@ -754,20 +754,20 @@ pub fn panel_head_node(parent : view::View, title : () -> String, end? : (view::
         style_node(h, fn() {
           let r = menu_row_reach(theme().rows.pick)
           panel_head_line.then(ui::style(mt=room(-r), mr=room(-r)))
-        }, loc="src/controls/panel_parts_node.mbt:769:9-772:11@ui")
-        words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.mbt:773:9-773:51@ui") |> ignore
+        }, loc="src/controls/panel_parts_node.pion@ui")
+        words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
         h.box(fn(e) {
-          style_node(e, fn() { panel_head_end }, in_row=true, loc="src/controls/panel_parts_node.mbt:775:11-775:62@ui")
+          style_node(e, fn() { panel_head_end }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
           f(e)
-        }, loc="src/controls/panel_parts_node.mbt:774:9-777:11@ui")
+        }, loc="src/controls/panel_parts_node.pion@ui")
         |> ignore
       }
       Option::None => {
-        style_node(h, fn() { panel_head_box }, loc="src/controls/panel_parts_node.mbt:781:9-781:47@ui")
-        words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.mbt:782:9-782:51@ui") |> ignore
+        style_node(h, fn() { panel_head_box }, loc="src/controls/panel_parts_node.pion@ui")
+        words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
       }
     }
-  }, loc="src/controls/panel_parts_node.mbt:766:3-785:5@ui")
+  }, loc="src/controls/panel_parts_node.pion@ui")
 }
 
 ///|

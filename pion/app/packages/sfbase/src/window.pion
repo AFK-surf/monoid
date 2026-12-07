@@ -419,7 +419,7 @@ fn windows_here_told(p : Page, wid : Int) -> Unit {
 /// Window `wid` of this run shows `p` no more: a chat's tab taken out of tab_windows.
 fn windows_here_untold(p : Page, wid : Int) -> Unit {
   match (p, window_key(p)) {
-    (SideTab(_), Some(key)) if tab_windows.get(key) == Some(wid) => tab_windows.remove(key, loc="src/sfbase/window.mbt:368:69-368:92@stillfail")
+    (SideTab(_), Some(key)) if tab_windows.get(key) == Some(wid) => tab_windows.remove(key, loc="src/sfbase/window.pion@stillfail")
     _ => ()
   }
 }

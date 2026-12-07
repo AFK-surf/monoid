@@ -43,7 +43,7 @@ pub fn bar_pill_key_press_node(v : view::View) -> Unit {
       glass::liquid_pill_hover_ink(solid=v.glass_solid())
     }
   })
-  v.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/bar_pill_group_node.mbt:44:3-44:43@ui") |> ignore
+  v.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/bar_pill_group_node.pion@ui") |> ignore
   bind_pill_press(v)
 }
 
@@ -88,12 +88,12 @@ pub fn bar_actions_pill_node(parent : view::View, shown : () -> Bool, body : (vi
           }
         }, fn(extra) {
           if owner_ref.v == my_owner {
-            bal.set(extra, loc="src/controls/bar_pill_group_node.mbt:96:13-96:27@ui")
+            bal.set(extra, loc="src/controls/bar_pill_group_node.pion@ui")
           }
         })
         parent.owns(fn() {
           if owner_ref.v == my_owner {
-            bal.set(0.0, loc="src/controls/bar_pill_group_node.mbt:101:13-101:25@ui")
+            bal.set(0.0, loc="src/controls/bar_pill_group_node.pion@ui")
           }
         })
         |> ignore
@@ -102,7 +102,7 @@ pub fn bar_actions_pill_node(parent : view::View, shown : () -> Bool, body : (vi
     }
     parent.show(shown, at_once=true, fn(slot) {
       bar_pill_group_node(loc=loc, slot, height=pg_back_pill_h, pad=pg_bar_pill_pad, gap=pg_bar_pill_gap, adaptive=true, body) |> ignore
-    }, loc="src/controls/bar_pill_group_node.mbt:108:5-110:7@ui")
+    }, loc="src/controls/bar_pill_group_node.pion@ui")
   } else {
     body(parent)
   }

@@ -392,7 +392,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       "live" => types()
       _ => was.unwrap_or(false)
     }
-  }, loc="src/sfpages/terminal_view_node.mbt:408:47-414:5@stillfail")
+  }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   let keys_shown = fn() { keys_open.get() && typing_here.get() && !full.get() }
   let kb_shown = fn() { (v.keyboard_inset() > 0.0 || kb_up.get()) && typing_here.get() && !keys_open.get() }
   let deck_shown = fn() { (if wide { keys_open.get() } else { sf::soft_keyboard() }) && typing_here.get() && !full.get() }
@@ -874,8 +874,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
               }
               done()
               switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen: sid, title: stitle, until_gone: false }))
-            }, icon=fn() { if kind == "simulator" { "phone" } else { "monitor" } }, loc="src/sfpages/terminal_view_node.mbt:923:15-935:16@stillfail")
-          }, loc="src/sfpages/terminal_view_node.mbt:918:13-936:15@stillfail")
+            }, icon=fn() { if kind == "simulator" { "phone" } else { "monitor" } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           g.show(fn() { !user_browser_ids().is_empty() || can_browser() }, fn(br) {
             sf::panel_row_node(br, fn() { sf::t("web-pages.remote.openBrowser") }, fn() {
               let sr = screens_topic.untracked()
@@ -894,8 +894,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
               }
               done()
               switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen: target, title: "", until_gone: false }))
-            }, icon=fn() { "web" }, loc="src/sfpages/terminal_view_node.mbt:938:15-960:16@stillfail")
-          }, loc="src/sfpages/terminal_view_node.mbt:937:13-961:15@stillfail")
+            }, icon=fn() { "web" }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           g.each(terms, fn(t) { settings::text(Some(t), "id") }, fn(row, t) {
             let tv = fn() { Some(t.get()) }
             let tid = settings::text(signals::untracked(tv), "id")
@@ -909,8 +909,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
               if !signals::untracked(here) {
                 go_terminal(tid, !settings::flag(tr.value, "open"), settings::text(signals::untracked(tv), "cwd"))
               }
-            }, icon=fn() { if here() { "check" } else { "terminal" } }, note=fn() { settings::text(tv(), "cwd") }, loc="src/sfpages/terminal_view_node.mbt:966:15-981:16@stillfail")
-          }, loc="src/sfpages/terminal_view_node.mbt:962:13-982:15@stillfail")
+            }, icon=fn() { if here() { "check" } else { "terminal" } }, note=fn() { settings::text(tv(), "cwd") }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           let open_new_browser = fn() {
             let sr = screens_topic.untracked()
             if !sr.is_confirmed_known() || !(settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")) {
@@ -930,33 +930,33 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             }
             go_terminal("new", false, signals::untracked(cwd))
           }, open_new_browser)
-        }, loc="src/sfpages/terminal_view_node.mbt:917:11-1014:13@stillfail")
-      }, loc="src/sfpages/terminal_view_node.mbt:916:9-1015:11@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       sf::panel_group_node(p, fn() { "" }, fn(g) {
         // Font zoom stepper row (- / 100% / +)
         g.box(fn(zrow) {
-          zrow.row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1019:13-1019:31@stillfail").padding(.Is((12.0, 6.0, 8.0, 6.0)), loc="src/sfpages/terminal_view_node.mbt:1019:13-1019:66@stillfail").gap(.Is(6.0), loc="src/sfpages/terminal_view_node.mbt:1019:13-1019:79@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1019:13-1019:106@stillfail") |> ignore
+          zrow.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").padding(.Is((12.0, 6.0, 8.0, 6.0)), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/terminal_view_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           zrow.box(fn(lbl) {
-            lbl.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1021:15-1021:32@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.mbt:1021:15-1021:57@stillfail") |> ignore
+            lbl.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             sf::words_node(lbl, fn() { sf::t("web-pages.remote.fontSize") + " · " + zoom_pct().to_string() + "%" }, fn() {
               ui::text_style(size=.Body, color=.Fg, wrap=false, w=.Cut)
-            }, loc="src/sfpages/terminal_view_node.mbt:1022:15-1024:17@stillfail")
+            }, loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/terminal_view_node.mbt:1020:13-1026:15@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-          sf::button_node(zrow, fn() { "−" }, fn() { step_zoom(-10) }, tone=.Ghost, loc="src/sfpages/terminal_view_node.mbt:1028:13-1028:85@stillfail") |> ignore
+          sf::button_node(zrow, fn() { "−" }, fn() { step_zoom(-10) }, tone=.Ghost, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           zrow.show(fn() { zoom_pct() != 100 }, fn(rst) {
-            sf::button_node(rst, fn() { "100%" }, fn() { set_zoom(100) }, tone=.Ghost, loc="src/sfpages/terminal_view_node.mbt:1030:15-1030:88@stillfail") |> ignore
-          }, loc="src/sfpages/terminal_view_node.mbt:1029:13-1031:15@stillfail")
-          sf::button_node(zrow, fn() { "+" }, fn() { step_zoom(10) }, tone=.Ghost, loc="src/sfpages/terminal_view_node.mbt:1032:13-1032:84@stillfail") |> ignore
-        }, loc="src/sfpages/terminal_view_node.mbt:1018:11-1033:13@stillfail")
+            sf::button_node(rst, fn() { "100%" }, fn() { set_zoom(100) }, tone=.Ghost, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+          sf::button_node(zrow, fn() { "+" }, fn() { step_zoom(10) }, tone=.Ghost, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
         g.show(fn() { cwd() != "" }, fn(fd) {
           sf::panel_row_node(fd, fn() { sf::t("web-pages.remote.openInFiles") }, fn() {
             done()
             open_cwd_in_files()
-          }, icon=fn() { "folder" }, note=cwd, loc="src/sfpages/terminal_view_node.mbt:1036:13-1045:14@stillfail")
-        }, loc="src/sfpages/terminal_view_node.mbt:1035:11-1046:13@stillfail")
+          }, icon=fn() { "folder" }, note=cwd, loc="src/sfpages/terminal_view_node.pion@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         g.show(fn() {
           let tid = cur_terminal_id()
           tid != "" && !tid.starts_with("new")
@@ -964,8 +964,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           sf::panel_row_node(lk, fn() { sf::t("web-pages.remote.copyLink") }, fn() {
             copy_terminal_link()
             done()
-          }, icon=fn() { "copy" }, loc="src/sfpages/terminal_view_node.mbt:1051:13-1059:14@stillfail")
-        }, loc="src/sfpages/terminal_view_node.mbt:1047:11-1060:13@stillfail")
+          }, icon=fn() { "copy" }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         g.show(fn() {
           let tid = cur_terminal_id()
           let pg : sfbase::Page = .Terminal(sfbase::TerminalAt::{ station: at.station, terminal: tid, watch: at.watch, cwd: cwd() })
@@ -981,30 +981,30 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
                 Option::None => on_back()
               }
             }
-          }, icon=fn() { "external" }, loc="src/sfpages/terminal_view_node.mbt:1066:13-1081:14@stillfail")
-        }, loc="src/sfpages/terminal_view_node.mbt:1061:11-1082:13@stillfail")
+          }, icon=fn() { "external" }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         if !in_tab {
           sf::panel_row_node(g, fn() { sf::t(if full.get() { "android-misc.screen.unfull" } else { "android-misc.screen.full" }) }, fn() {
             full.set(!full.untracked())
             done()
-          }, icon=fn() { if full.get() { "shrink" } else { "expand" } }, loc="src/sfpages/terminal_view_node.mbt:1084:13-1092:14@stillfail")
+          }, icon=fn() { if full.get() { "shrink" } else { "expand" } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         }
         if !wide {
           g.show(fn() { types() && !ended() }, fn(kp) {
             sf::panel_switch_row_node(kp, fn() { sf::t("web-pages.screen.keysPanel") }, fn() { keys_open.get() }, fn(on) {
               keys_open.set(on)
               done()
-            }, loc="src/sfpages/terminal_view_node.mbt:1096:15-1099:17@stillfail")
-          }, loc="src/sfpages/terminal_view_node.mbt:1095:13-1100:15@stillfail")
+            }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         }
         sf::panel_switch_row_node(g, fn() { sf::t("web-pages.terminal.fit80") }, fn() { fit80.get() }, fn(on) {
           fit80.set(on)
-        }, loc="src/sfpages/terminal_view_node.mbt:1102:11-1104:13@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         g.show(fn() { may() && !ended() && (types() || typing() == "") }, fn(m) {
           sf::panel_switch_row_node(m, fn() { sf::t("android-misc.screen.look") }, fn() { !types() }, fn(look_only) {
             set_control(!look_only)
-          }, loc="src/sfpages/terminal_view_node.mbt:1106:13-1108:15@stillfail")
-        }, loc="src/sfpages/terminal_view_node.mbt:1105:11-1109:13@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         // (结束终端 the panel's last where it shows; else 复制当前目录)
         let ends = fn() { may() && !ended() && cur_terminal_id() != "" && !cur_terminal_id().starts_with("new") }
         sf::panel_row_node(g, fn() { sf::t("web-pages.terminal.copyScreen") }, fn() {
@@ -1016,13 +1016,13 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             ui::clipboard_set(txt)
           }
           done()
-        }, icon=fn() { "copy" }, loc="src/sfpages/terminal_view_node.mbt:1110:11-1124:12@stillfail")
+        }, icon=fn() { "copy" }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         sf::panel_row_node(g, fn() { sf::t("web-pages.terminal.copyCwd") }, fn() {
           ui::clipboard_set(signals::untracked(cwd))
           done()
-        }, icon=fn() { "copy" }, note=cwd, last=fn() { !ends() }, loc="src/sfpages/terminal_view_node.mbt:1125:11-1134:12@stillfail")
+        }, icon=fn() { "copy" }, note=cwd, last=fn() { !ends() }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         g.show(ends, fn(e) {
-          sf::panel_rule_node(e, loc="src/sfpages/terminal_view_node.mbt:1136:13-1136:35@stillfail")
+          sf::panel_rule_node(e, loc="src/sfpages/terminal_view_node.pion@stillfail")
           sf::panel_row_node(e, fn() { sf::t("web-pages.terminal.end") }, fn() {
             if sfbase::is_window_switching_away(v, station_ws) || !signals::untracked(may_act) {
               return
@@ -1034,9 +1034,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             }
             (src.call)("terminal.end", settings::obj([("station", settings::str(at.station)), ("terminal", settings::str(id))]), sfbase::answer_unread)
             done()
-          }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/terminal_view_node.mbt:1137:13-1154:14@stillfail")
-        }, loc="src/sfpages/terminal_view_node.mbt:1135:11-1155:13@stillfail")
-      }, loc="src/sfpages/terminal_view_node.mbt:1016:9-1156:11@stillfail")
+          }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     }, from=from, along=.End, focus=false)
   }
   // (what waits for 控制中心's first read, pressed: one at a time, given up as it is pressed again or the page goes)
@@ -1065,18 +1065,18 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       center_wait.v = Some(w)
     }
   }
-  v.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1193:3-1193:18@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/terminal_view_node.mbt:1193:3-1193:56@stillfail").padding(.By(fn() { (0.0, 0.0, sf::native_clear(), 0.0) }), loc="src/sfpages/terminal_view_node.mbt:1193:3-1193:114@stillfail") |> ignore
+  v.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/terminal_view_node.pion@stillfail").padding(.By(fn() { (0.0, 0.0, sf::native_clear(), 0.0) }), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
   // (the terminal's own dark ground on under the column beside its screen, from under its head to its foot, as the
   // page's is beside its head)
   v.box(fn(o) {
     o
-    .over(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1197:5-1198:20@stillfail")
-    .row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1197:5-1199:19@stillfail")
-    .padding(.By(fn() { (0.0, head_h(), 0.0, foot_h()) }), loc="src/sfpages/terminal_view_node.mbt:1197:5-1200:58@stillfail")
+    .over(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+    .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+    .padding(.By(fn() { (0.0, head_h(), 0.0, foot_h()) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
     |> ignore
-    o.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1202:19-1202:34@stillfail") |> ignore }, loc="src/sfpages/terminal_view_node.mbt:1202:5-1202:47@stillfail") |> ignore
-    o.box(fn(g) { g.width(.By(fn() { Some(sf::native_clear()) }), loc="src/sfpages/terminal_view_node.mbt:1203:19-1203:65@stillfail").ground(.Is(terminal_ground), loc="src/sfpages/terminal_view_node.mbt:1203:19-1203:93@stillfail") |> ignore }, loc="src/sfpages/terminal_view_node.mbt:1203:5-1203:106@stillfail") |> ignore
-  }, loc="src/sfpages/terminal_view_node.mbt:1196:3-1204:5@stillfail")
+    o.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+    o.box(fn(g) { g.width(.By(fn() { Some(sf::native_clear()) }), loc="src/sfpages/terminal_view_node.pion@stillfail").ground(.Is(terminal_ground), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   |> ignore
   // Top header bar (compact folder/tools strip in embedded tabs; full viewer header in standalone/full-window)
   v.show(fn() { !full.get() }, fn(hd) {
@@ -1089,11 +1089,11 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         match bar_pads {
           Some(pads) =>
           bar
-          .row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1216:13-1217:27@stillfail")
-          .gap(.Is(6.0), loc="src/sfpages/terminal_view_node.mbt:1216:13-1218:26@stillfail")
-          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1216:13-1219:40@stillfail")
-          .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/terminal_view_node.mbt:1216:13-1220:51@stillfail")
-          .height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/terminal_view_node.mbt:1216:13-1221:71@stillfail")
+          .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .gap(.Is(6.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
           // Keep left inset balanced with the bar's normal icon margin without mirroring window_keys_room to the left.
           .padding(.By(fn() {
             let s = (pads.start)()
@@ -1104,88 +1104,88 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
               e
             }
             (sf::dmax(s, normal_end + terminal_key_icon_in), (pads.over)(), e, 1.0)
-          }), loc="src/sfpages/terminal_view_node.mbt:1216:13-1232:16@stillfail")
+          }), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .moves_window(.By(ui::window_inset_now))
           |> ignore
           Option::None => {
-            sf::style_node(bar, fn() { terminal_tab_bar_look }, loc="src/sfpages/terminal_view_node.mbt:1236:13-1236:64@stillfail")
-            bar.height(.Is(Some(terminal_tab_bar_h)), loc="src/sfpages/terminal_view_node.mbt:1237:13-1237:53@stillfail") |> ignore
+            sf::style_node(bar, fn() { terminal_tab_bar_look }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+            bar.height(.Is(Some(terminal_tab_bar_h)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           }
         }
-        bar.shrink(.Is(0.0), loc="src/sfpages/terminal_view_node.mbt:1240:9-1240:28@stillfail") |> ignore
+        bar.shrink(.Is(0.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
         bar.box(fn(chip_slot) {
-          chip_slot.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1242:11-1242:34@stillfail").shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1242:11-1242:50@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.mbt:1242:11-1242:75@stillfail").row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1242:11-1242:89@stillfail") |> ignore
+          chip_slot.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail").row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::action_box_node(chip_slot, fn() { sf::t("web-pages.remote.openInFiles") + ": " + cwd() }, fn(_) { open_cwd_in_files() }, fn(chip) {
-            sf::style_node(chip, fn() { terminal_cwd_chip_look }, in_row=true, loc="src/sfpages/terminal_view_node.mbt:1244:13-1244:79@stillfail")
-            chip.min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.mbt:1245:13-1245:42@stillfail").shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1245:13-1245:58@stillfail") |> ignore
-            sf::icon_node(chip, "folder", 14.0, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/terminal_view_node.mbt:1246:13-1246:92@stillfail") |> ignore
+            sf::style_node(chip, fn() { terminal_cwd_chip_look }, in_row=true, loc="src/sfpages/terminal_view_node.pion@stillfail")
+            chip.min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+            sf::icon_node(chip, "folder", 14.0, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             sf::words_node(chip, fn() {
               let c = cwd()
               if c == "" { sf::t("web-pages.terminal.title") } else { c }
-            }, fn() { terminal_cwd_chip_words }, loc="src/sfpages/terminal_view_node.mbt:1247:13-1250:49@stillfail")
-            .shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1247:13-1251:29@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.mbt:1247:13-1252:38@stillfail")
-            .allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1247:13-1253:38@stillfail")
+            }, fn() { terminal_cwd_chip_words }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/terminal_view_node.mbt:1243:11-1255:13@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/terminal_view_node.mbt:1241:9-1257:11@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
         bar.show(fn() { types() && !ended() }, fn(ks) {
-          ks.row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1260:11-1260:27@stillfail").gap(.Is(2.0), loc="src/sfpages/terminal_view_node.mbt:1260:11-1260:40@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1260:11-1260:67@stillfail").shrink(.Is(0.0), loc="src/sfpages/terminal_view_node.mbt:1260:11-1260:83@stillfail") |> ignore
+          ks.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/terminal_view_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::icon_button_node(ks, "keyboard", fn() { sf::t("web-pages.screen.keysPanel") }, fn() {
             keys_open.set(!keys_open.untracked())
-          }, tips?=tips, linked?=linked, loc="src/sfpages/terminal_view_node.mbt:1261:11-1263:29@stillfail")
+          }, tips?=tips, linked?=linked, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-          sf::icon_button_node(ks, "clipboard", fn() { sf::t("web-pages.screen.paste") }, paste_clipboard, tips?=tips, linked?=linked, loc="src/sfpages/terminal_view_node.mbt:1265:11-1265:123@stillfail")
+          sf::icon_button_node(ks, "clipboard", fn() { sf::t("web-pages.screen.paste") }, paste_clipboard, tips?=tips, linked?=linked, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/terminal_view_node.mbt:1259:9-1267:11@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         // (a window of its own, where one takes it: beside 控制中心, as a chat's bar has it)
         if on_window is Some(handed) {
           let page_now = fn() -> sfbase::Page {
             .Terminal(sfbase::TerminalAt::{ station: at.station, terminal: cur_terminal_id(), watch: at.watch, cwd: cwd() })
           }
           bar.show(fn() { sfbase::window_opens_for(page_now()) }, fn(wb) {
-            wb.shrink(.Is(0.0), loc="src/sfpages/terminal_view_node.mbt:1274:13-1274:31@stillfail") |> ignore
+            wb.shrink(.Is(0.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             sf::icon_button_node(wb, "external", fn() { sf::t("web-pages.chat.openInWindow") }, fn() {
               if sfbase::open_window(signals::untracked(page_now)) {
                 handed()
               }
-            }, tips?=tips, linked?=linked, loc="src/sfpages/terminal_view_node.mbt:1275:13-1286:14@stillfail")
+            }, tips?=tips, linked?=linked, loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/terminal_view_node.mbt:1273:11-1288:13@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         }
         let more_btn = signals::ref_new(bar)
-        let mb = sf::icon_button_node(bar, "more", fn() { sf::t("web-pages.screen.panel") }, fn() { open_center_panel(.Node(more_btn.v)) }, tips?=tips, linked?=linked, loc="src/sfpages/terminal_view_node.mbt:1291:18-1298:10@stillfail")
+        let mb = sf::icon_button_node(bar, "more", fn() { sf::t("web-pages.screen.panel") }, fn() { open_center_panel(.Node(more_btn.v)) }, tips?=tips, linked?=linked, loc="src/sfpages/terminal_view_node.pion@stillfail")
         more_btn.v = mb
-      }, loc="src/sfpages/terminal_view_node.mbt:1213:7-1300:9@stillfail")
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       |> ignore
       hd.show(fn() { may() && !types() && !ended() }, fn(st_bar) {
         st_bar
-        .row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1303:9-1304:23@stillfail")
-        .height(.Is(Some(terminal_strip_h)), loc="src/sfpages/terminal_view_node.mbt:1303:9-1305:44@stillfail")
-        .padding(.Is((12.0, 6.0, 12.0, 6.0)), loc="src/sfpages/terminal_view_node.mbt:1303:9-1306:45@stillfail")
-        .gap(.Is(8.0), loc="src/sfpages/terminal_view_node.mbt:1303:9-1307:22@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1303:9-1308:36@stillfail")
-        .ground(.By(fn() { sf::theme().p.neutral_bg }), loc="src/sfpages/terminal_view_node.mbt:1303:9-1309:55@stillfail")
+        .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+        .height(.Is(Some(terminal_strip_h)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+        .padding(.Is((12.0, 6.0, 12.0, 6.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.neutral_bg }), loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
         st_bar.box(fn(tx) {
-          tx.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1312:11-1312:27@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.mbt:1312:11-1312:52@stillfail") |> ignore
+          tx.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::words_node(tx, fn() {
             if typing() != "" {
               sf::t("web-pages.screen.controlling", args=[("names", typing())])
             } else {
               sf::t("web-pages.screen.look")
             }
-          }, fn() { ui::text_style(size=.Caption, color=.Muted, wrap=false, w=.Cut) }, loc="src/sfpages/terminal_view_node.mbt:1313:11-1319:84@stillfail")
+          }, fn() { ui::text_style(size=.Caption, color=.Muted, wrap=false, w=.Cut) }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/terminal_view_node.mbt:1311:9-1321:11@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
         sf::button_node(st_bar, fn() {
           if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") }
-        }, take, tone=.Primary, loc="src/sfpages/terminal_view_node.mbt:1323:9-1325:31@stillfail")
+        }, take, tone=.Primary, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/terminal_view_node.mbt:1302:7-1327:9@stillfail")
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     } else {
       sf::opened_head_node(hd, back, title, meta, cwd, top, wide, fn(m) { open_center_panel(.Node(m)) }, on_back, fn() {
         if !may() || types() || ended() {
@@ -1195,9 +1195,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         } else {
           sf::t("web-pages.screen.look")
         }
-      }, fn() { if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") } }, take, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, loc="src/sfpages/terminal_view_node.mbt:1329:7-1354:8@stillfail")
+      }, fn() { if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") } }, take, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, loc="src/sfpages/terminal_view_node.pion@stillfail")
     }
-  }, loc="src/sfpages/terminal_view_node.mbt:1207:3-1356:5@stillfail")
+  }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   let kept_size : signals::Ref[Option[(Int, Int)]] = signals::ref_new(Option::None)
   let last_kb : signals::Ref[Double] = signals::ref_new(signals::untracked(fn() { v.keyboard_inset() }))
   v.reacts(fn() {
@@ -1225,7 +1225,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       )
     }
     if kb_moving && sf::soft_keyboard() {
-      resize_cancel.v = v.at_moment(v.cause_at() + 90.0, send_resize, later=true, loc="src/sfpages/terminal_view_node.mbt:1386:29-1386:86@stillfail")
+      resize_cancel.v = v.at_moment(v.cause_at() + 90.0, send_resize, later=true, loc="src/sfpages/terminal_view_node.pion@stillfail")
     } else {
       send_resize()
     }
@@ -1245,11 +1245,11 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       }
     })
     k
-    .grow(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1418:7-1419:21@stillfail")
-    .min_height(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.mbt:1418:7-1420:33@stillfail")
-    .ground(.Is(terminal_ground), loc="src/sfpages/terminal_view_node.mbt:1418:7-1421:35@stillfail")
-    .padding(.Is((terminal_in, terminal_over, terminal_in, terminal_over)), loc="src/sfpages/terminal_view_node.mbt:1418:7-1422:77@stillfail")
-    .clips(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1418:7-1423:23@stillfail")
+    .grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+    .ground(.Is(terminal_ground), loc="src/sfpages/terminal_view_node.pion@stillfail")
+    .padding(.Is((terminal_in, terminal_over, terminal_in, terminal_over)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+    .clips(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
     |> ignore
     let grid = ui::terminal_grid(k, fn() { kept.v }, fn() {
       out_queued.v = false
@@ -1258,7 +1258,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       d
     }, size_now, line_now, fn() { (0.0, 0.0) }, fn() { ui::key_catcher_focused(k) || !sf::soft_keyboard() }, fn() { ui::key_catcher_composing(k) }, on_cursor=fn(cx, cy, ch) {
       ui::key_catcher_place(k, cx, cy, ch)
-    }, loc="src/sfpages/terminal_view_node.mbt:1425:18-1442:8@stillfail")
+    }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     let cell_at = fn(lx : Double, ly : Double) -> (Int, Int, Int, Int, Int, Int, Int, Int) {
       let (cw, _, _) = ui::terminal_grid_metrics(signals::untracked(size_now))
       let lh = signals::untracked(line_now)
@@ -1335,8 +1335,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
     let pinch_rem : signals::Ref[Double] = signals::ref_new(0.0)
     grid
-    .grow(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1518:7-1519:21@stillfail")
-    .min_height(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.mbt:1518:7-1520:33@stillfail")
+    .grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
     .as_ground()
     .cursor(.By(fn() {
       if (modes_sig.get() & hostapi::term_mode_mouse_tracking) != 0 {
@@ -1344,7 +1344,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       } else {
         Some(view::Cursor::IBeam)
       }
-    }), loc="src/sfpages/terminal_view_node.mbt:1518:7-1530:8@stillfail")
+    }), loc="src/sfpages/terminal_view_node.pion@stillfail")
     .on_wheel_moves(fn(w) {
       if (w.mods & ui::wheel_mod_pinch) != 0 {
         pinch_rem.v -= w.dy
@@ -1488,22 +1488,22 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       (sf::soft_keyboard() && (m & hostapi::term_mode_has_selection) != 0)
     }, fn(fl) {
       fl
-      .over(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1744:11-1745:26@stillfail")
-      .row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1744:11-1746:25@stillfail")
-      .gap(.Is(8.0), loc="src/sfpages/terminal_view_node.mbt:1744:11-1747:24@stillfail")
-      .padding(.Is((16.0, 16.0, 16.0, 14.0)), loc="src/sfpages/terminal_view_node.mbt:1744:11-1748:49@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1744:11-1749:38@stillfail")
-      .lies_along(.Is(.End), loc="src/sfpages/terminal_view_node.mbt:1744:11-1750:31@stillfail")
+      .over(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+      .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+      .padding(.Is((16.0, 16.0, 16.0, 14.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+      .lies_along(.Is(.End), loc="src/sfpages/terminal_view_node.pion@stillfail")
       |> ignore
       let float_pill = fn(parent : view::View, label : () -> String, press : () -> Unit) {
         sf::action_box_node(parent, label, fn(_) { press() }, fn(b) {
           b
-          .row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1754:15-1755:29@stillfail")
-          .min_height(.Is(Some(36.0)), loc="src/sfpages/terminal_view_node.mbt:1754:15-1756:42@stillfail")
-          .padding(.Is((14.0, 6.0, 14.0, 6.0)), loc="src/sfpages/terminal_view_node.mbt:1754:15-1757:51@stillfail")
-          .radius(.By(fn() { ui::tree_theme().corner(ui::Radius::Full) }), loc="src/sfpages/terminal_view_node.mbt:1754:15-1758:66@stillfail")
-          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1754:15-1759:42@stillfail")
-          .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.mbt:1754:15-1760:38@stillfail")
+          .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .min_height(.Is(Some(36.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .padding(.Is((14.0, 6.0, 14.0, 6.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .radius(.By(fn() { ui::tree_theme().corner(ui::Radius::Full) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
           sf::hover_ground_node(b, color=fn() {
             if b.press_shown() && !b.glass_solid() {
@@ -1515,7 +1515,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           sf::glass_capsule_node(b, sharing=false, panel=true, interactive=true) |> ignore
           b.box(fn(w) {
             w
-            .words(.By(label), loc="src/sfpages/terminal_view_node.mbt:1774:17-1775:34@stillfail")
+            .words(.By(label), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .words_look(.By(fn() {
               let th = sf::theme()
               view::WordsLook::{
@@ -1527,12 +1527,12 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
                 balance: false,
                 max_lines: 0, diagonal_fractions: false, tabular: Option::None
               }
-            }), loc="src/sfpages/terminal_view_node.mbt:1774:17-1787:20@stillfail")
-            .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/terminal_view_node.mbt:1774:17-1788:54@stillfail")
+            }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/terminal_view_node.mbt:1773:15-1790:17@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/terminal_view_node.mbt:1753:13-1792:15@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
       }
       fl.show(fn() {
@@ -1550,22 +1550,22 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             Option::None => ()
           }
         })
-      }, loc="src/sfpages/terminal_view_node.mbt:1795:11-1817:12@stillfail")
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       fl.show(fn() { sf::soft_keyboard() && (modes_sig.get() & hostapi::term_mode_has_selection) != 0 }, fn(cp) {
         float_pill(cp, fn() { sf::t("web-pages.terminal.copySelection") }, fn() {
           copy_selection()
           clear_selection()
         })
-      }, loc="src/sfpages/terminal_view_node.mbt:1818:11-1830:12@stillfail")
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       fl.show(fn() { (modes_sig.get() & hostapi::term_mode_viewport_active) == 0 }, fn(sb) {
-        sf::float_button_node(sb, "arrow-down", fn() { sf::t("web-pages.terminal.scrollBottom") }, scroll_to_bottom, loc="src/sfpages/terminal_view_node.mbt:1834:15-1839:16@stillfail")
+        sf::float_button_node(sb, "arrow-down", fn() { sf::t("web-pages.terminal.scrollBottom") }, scroll_to_bottom, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/terminal_view_node.mbt:1831:11-1842:12@stillfail")
-    }, loc="src/sfpages/terminal_view_node.mbt:1737:7-1844:8@stillfail")
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+    }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     // Floating exit-fullscreen button in the top-right corner when full screen is on
     k.show(fn() { full.get() }, fn(f) {
       f
-      .over(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1847:9-1848:24@stillfail")
+      .over(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
       .padding(.By(fn() {
         let own = ui::window_keys_own_now()
         let pt = match bar_pads {
@@ -1577,52 +1577,52 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           _ => if own { sf::window_end_in(16.0, roots=ui::tree_corner_roots_now()) } else { 16.0 }
         }
         (16.0, pt, pr, 16.0)
-      }), loc="src/sfpages/terminal_view_node.mbt:1847:9-1862:10@stillfail")
-      .lines_up(.Is(Some(.End)), loc="src/sfpages/terminal_view_node.mbt:1847:9-1863:33@stillfail")
+      }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+      .lines_up(.Is(Some(.End)), loc="src/sfpages/terminal_view_node.pion@stillfail")
       |> ignore
       f.box(fn(cap) {
-        sf::style_node(cap, fn() { full_tools_box }, loc="src/sfpages/terminal_view_node.mbt:1866:11-1866:55@stillfail")
+        sf::style_node(cap, fn() { full_tools_box }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         floats_capsule_node(cap)
-        sf::tool_round_node(cap, "shrink", fn() { sf::t("android-misc.screen.unfull") }, fn() { full.set(false) }, loc="src/sfpages/terminal_view_node.mbt:1868:11-1868:117@stillfail") |> ignore
-      }, loc="src/sfpages/terminal_view_node.mbt:1865:9-1869:11@stillfail")
+        sf::tool_round_node(cap, "shrink", fn() { sf::t("android-misc.screen.unfull") }, fn() { full.set(false) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/terminal_view_node.mbt:1846:7-1871:9@stillfail")
+    }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     // Centered theme-adaptive liquid glass status card when the terminal session has ended or failed
     k.show(ended, fn(ov) {
       ov
-      .over(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1874:9-1875:24@stillfail")
-      .padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfpages/terminal_view_node.mbt:1874:9-1876:47@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1874:9-1877:36@stillfail")
-      .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.mbt:1874:9-1878:32@stillfail")
+      .over(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+      .padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.pion@stillfail")
       |> ignore
       ov.box(fn(card) {
         card
-        .width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1881:11-1882:32@stillfail")
-        .max_width(.Is(Some(sf::confirm_w)), loc="src/sfpages/terminal_view_node.mbt:1881:11-1883:46@stillfail")
-        .padding(.Is((sf::card_pad, sf::card_pad, sf::card_pad, sf::card_pad)), loc="src/sfpages/terminal_view_node.mbt:1881:11-1884:81@stillfail")
-        .gap(.Is(18.0), loc="src/sfpages/terminal_view_node.mbt:1881:11-1885:25@stillfail")
+        .width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+        .max_width(.Is(Some(sf::confirm_w)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+        .padding(.Is((sf::card_pad, sf::card_pad, sf::card_pad, sf::card_pad)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+        .gap(.Is(18.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
         sf::panel_surface_decorate(card, radius=sf::card_corner, clips=true) |> ignore
         card.box(fn(head) {
-          head.gap(.Is(12.0), loc="src/sfpages/terminal_view_node.mbt:1889:13-1889:31@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1889:13-1889:58@stillfail") |> ignore
+          head.gap(.Is(12.0), loc="src/sfpages/terminal_view_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           head.box(fn(badge) {
             badge
-            .width(.Is(Some(40.0)), loc="src/sfpages/terminal_view_node.mbt:1891:15-1892:37@stillfail")
-            .height(.Is(Some(40.0)), loc="src/sfpages/terminal_view_node.mbt:1891:15-1893:38@stillfail")
-            .radius(.Is(20.0), loc="src/sfpages/terminal_view_node.mbt:1891:15-1894:32@stillfail")
-            .ground(.By(fn() { sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.10 } else { 0.07 }) }), loc="src/sfpages/terminal_view_node.mbt:1891:15-1895:110@stillfail")
-            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1891:15-1896:42@stillfail")
-            .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.mbt:1891:15-1897:38@stillfail")
+            .width(.Is(Some(40.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .height(.Is(Some(40.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .radius(.Is(20.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .ground(.By(fn() { sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.10 } else { 0.07 }) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
-            sf::icon_node(badge, "terminal", 18.0, .By(fn() { sf::alpha(sf::theme().p.text, 0.85) }), loc="src/sfpages/terminal_view_node.mbt:1899:15-1899:103@stillfail") |> ignore
-          }, loc="src/sfpages/terminal_view_node.mbt:1890:13-1900:15@stillfail")
+            sf::icon_node(badge, "terminal", 18.0, .By(fn() { sf::alpha(sf::theme().p.text, 0.85) }), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
           head.box(fn(words) {
-            words.width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1903:15-1903:41@stillfail").gap(.Is(4.0), loc="src/sfpages/terminal_view_node.mbt:1903:15-1903:54@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1903:15-1903:81@stillfail") |> ignore
+            words.width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/terminal_view_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             words.box(fn(ttl) {
               ttl
-              .width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1905:17-1906:38@stillfail")
-              .words(.By(fn() { sf::t("web-pages.terminal.ended") }), loc="src/sfpages/terminal_view_node.mbt:1905:17-1907:71@stillfail")
+              .width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .words(.By(fn() { sf::t("web-pages.terminal.ended") }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_look(.By(fn() {
                 let (px, line) = ui::tree_theme().text_size(.Title)
                 view::WordsLook::{
@@ -1634,11 +1634,11 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
                   balance: false,
                   max_lines: 0, diagonal_fractions: false, tabular: Option::None
                 }
-              }), loc="src/sfpages/terminal_view_node.mbt:1905:17-1919:20@stillfail")
-              .words_centered(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1905:17-1920:42@stillfail")
-              .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/terminal_view_node.mbt:1905:17-1921:54@stillfail")
+              }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .words_centered(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/terminal_view_node.mbt:1904:15-1923:17@stillfail")
+            }, loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
             let sub_text = fn() {
               let msg = settings::text(s(), "message")
@@ -1646,8 +1646,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             }
             words.show(fn() { sub_text() != "" }, fn(sub) {
               sub
-              .width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1930:17-1931:38@stillfail")
-              .words(.By(sub_text), loc="src/sfpages/terminal_view_node.mbt:1930:17-1932:37@stillfail")
+              .width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .words(.By(sub_text), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_look(.By(fn() {
                 let (px, line) = ui::tree_theme().text_size(.Caption)
                 view::WordsLook::{
@@ -1659,34 +1659,34 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
                   balance: false,
                   max_lines: 1, diagonal_fractions: false, tabular: Option::None
                 }
-              }), loc="src/sfpages/terminal_view_node.mbt:1930:17-1944:20@stillfail")
-              .words_centered(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1930:17-1945:42@stillfail")
-              .allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1930:17-1946:42@stillfail")
-              .ink(.By(fn() { sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.70 } else { 0.74 }) }), loc="src/sfpages/terminal_view_node.mbt:1930:17-1947:109@stillfail")
+              }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .words_centered(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .ink(.By(fn() { sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.70 } else { 0.74 }) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/terminal_view_node.mbt:1929:15-1949:17@stillfail")
-          }, loc="src/sfpages/terminal_view_node.mbt:1902:13-1950:15@stillfail")
+            }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/terminal_view_node.mbt:1888:11-1952:13@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
         card.show(may, fn(act) {
           let h = sf::button_height()
           let reach = sf::card_foot_in(h) - sf::card_pad
-          act.row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1957:13-1957:30@stillfail").margin(.Is((reach, 0.0, reach, reach)), loc="src/sfpages/terminal_view_node.mbt:1957:13-1957:69@stillfail") |> ignore
+          act.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").margin(.Is((reach, 0.0, reach, reach)), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::action_box_node(act, fn() { sf::t("web-pages.screen.again") }, fn(_) { go_terminal("new", false, signals::untracked(cwd)) }, fn(b) {
             b
-            .grow(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:1963:17-1964:31@stillfail")
-            .basis(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.mbt:1963:17-1965:38@stillfail")
-            .height(.Is(Some(h)), loc="src/sfpages/terminal_view_node.mbt:1963:17-1966:37@stillfail")
-            .padding(.Is((16.0, 0.0, 16.0, 0.0)), loc="src/sfpages/terminal_view_node.mbt:1963:17-1967:53@stillfail")
-            .radius(.Is(h / 2.0), loc="src/sfpages/terminal_view_node.mbt:1963:17-1968:37@stillfail")
-            .row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:1963:17-1969:31@stillfail")
-            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:1963:17-1970:44@stillfail")
-            .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.mbt:1963:17-1971:40@stillfail")
+            .grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .basis(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .height(.Is(Some(h)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .padding(.Is((16.0, 0.0, 16.0, 0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .radius(.Is(h / 2.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .ground(.By(fn() {
               let p = sf::theme().p
               if sf::theme().dark { 0xFFFFFFEBL } else { p.primary }
-            }), loc="src/sfpages/terminal_view_node.mbt:1963:17-1975:20@stillfail")
+            }), loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
             sf::hover_ground_node(b, color=fn() {
               if sf::theme().dark {
@@ -1699,7 +1699,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             })
             b.box(fn(w) {
               w
-              .words(.By(fn() { sf::t("web-pages.screen.again") }), loc="src/sfpages/terminal_view_node.mbt:1990:19-1991:71@stillfail")
+              .words(.By(fn() { sf::t("web-pages.screen.again") }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_look(.By(fn() {
                 let (px, line) = ui::tree_theme().text_size(.Ui)
                 view::WordsLook::{
@@ -1711,18 +1711,18 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
                   balance: false,
                   max_lines: 0, diagonal_fractions: false, tabular: Option::None
                 }
-              }), loc="src/sfpages/terminal_view_node.mbt:1990:19-2003:22@stillfail")
-              .ink(.By(fn() { if sf::theme().dark { 0x16171AFFL } else { sf::theme().p.on_primary } }), loc="src/sfpages/terminal_view_node.mbt:1990:19-2004:107@stillfail")
+              }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .ink(.By(fn() { if sf::theme().dark { 0x16171AFFL } else { sf::theme().p.on_primary } }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               |> ignore
-            }, loc="src/sfpages/terminal_view_node.mbt:1989:17-2006:19@stillfail")
+            }, loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/terminal_view_node.mbt:1958:13-2009:14@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/terminal_view_node.mbt:1954:11-2011:13@stillfail")
-      }, loc="src/sfpages/terminal_view_node.mbt:1880:9-2012:11@stillfail")
+        }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/terminal_view_node.mbt:1873:7-2014:9@stillfail")
-  }, loc="src/sfpages/terminal_view_node.mbt:1392:3-2016:4@stillfail")
+    }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+  }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   |> ignore
   // Bottom control deck on touch devices and single-pass inline 按键 tray on wide desktop (zero nested tray.show!)
   let build_ext_tiles = fn(ext : view::View) {
@@ -1733,7 +1733,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         raw_send(seq)
         keep_catcher_focus()
       }, fn(t) {
-        sf::words_node(t, fn() { label }, fn() { key_tile_words }, loc="src/sfpages/terminal_view_node.mbt:2027:9-2027:67@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.mbt:2027:9-2027:92@stillfail") |> ignore
+        sf::words_node(t, fn() { label }, fn() { key_tile_words }, loc="src/sfpages/terminal_view_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
       })
     })
     let fn_cols = if wide { nav_and_fn.length() } else { 6 }
@@ -1743,81 +1743,81 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         act()
         keep_catcher_focus()
       }, fn(t) {
-        sf::words_node(t, fn() { label }, fn() { key_tile_words }, loc="src/sfpages/terminal_view_node.mbt:2037:9-2037:67@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.mbt:2037:9-2037:92@stillfail") |> ignore
+        sf::words_node(t, fn() { label }, fn() { key_tile_words }, loc="src/sfpages/terminal_view_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
       })
     })
   }
   v.show(deck_shown, fn(inner) {
     inner
-    .gap(.Is(6.0), loc="src/sfpages/terminal_view_node.mbt:2042:5-2043:18@stillfail")
+    .gap(.Is(6.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
     .padding(.By(fn() {
       let side = if wide { 12.0 } else { 8.0 }
       let top_pad = if wide { 8.0 } else { 6.0 }
       (side, top_pad, side, 6.0 + v.clear().2)
-    }), loc="src/sfpages/terminal_view_node.mbt:2042:5-2048:8@stillfail")
+    }), loc="src/sfpages/terminal_view_node.pion@stillfail")
     |> ignore
     if wide {
       build_ext_tiles(inner)
     } else {
       inner.pick(fn() { if keys_open.get() { 2 } else if kb_shown() { 1 } else { 0 } }, fn(area, kind) {
         if kind == 2 {
-          area.gap(.Is(6.0), loc="src/sfpages/terminal_view_node.mbt:2057:13-2057:30@stillfail") |> ignore
+          area.gap(.Is(6.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           area.box(fn(bar) {
-            bar.row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:2059:15-2059:32@stillfail").gap(.Is(6.0), loc="src/sfpages/terminal_view_node.mbt:2059:15-2059:45@stillfail") |> ignore
+            bar.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             sf::key_pad_key_node(bar, "键盘", sf::t("android-misc.screen.keyboard"), fn() {
               keys_open.set(false)
               kb_up.set(true)
-            }, height=38.0, loc="src/sfpages/terminal_view_node.mbt:2060:15-2063:30@stillfail") |> ignore
-            sf::key_pad_key_node(bar, "粘贴", sf::t("web-pages.screen.paste"), paste_clipboard, height=38.0, loc="src/sfpages/terminal_view_node.mbt:2064:15-2064:109@stillfail") |> ignore
-            sf::key_pad_key_node(bar, "", sf::t("web-pages.terminal.hideKeyboard"), fn() { keys_open.set(false) }, width=48.0, height=38.0, icon="chevron-down", loc="src/sfpages/terminal_view_node.mbt:2065:15-2065:163@stillfail") |> ignore
-          }, loc="src/sfpages/terminal_view_node.mbt:2058:13-2066:15@stillfail")
+            }, height=38.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+            sf::key_pad_key_node(bar, "粘贴", sf::t("web-pages.screen.paste"), paste_clipboard, height=38.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+            sf::key_pad_key_node(bar, "", sf::t("web-pages.terminal.hideKeyboard"), fn() { keys_open.set(false) }, width=48.0, height=38.0, icon="chevron-down", loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
           build_ext_tiles(area)
         } else if kind == 1 {
           // Keyboard Up: Single-row full-visibility strip with Backspace & auto-repeat
-          area.row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:2071:13-2071:31@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:2071:13-2071:58@stillfail").gap(.Is(3.0), loc="src/sfpages/terminal_view_node.mbt:2071:13-2071:71@stillfail") |> ignore
-          sf::key_pad_key_node(area, "Esc", "Esc", fn() { tap("Escape", "Escape") }, height=42.0, loc="src/sfpages/terminal_view_node.mbt:2072:13-2072:100@stillfail") |> ignore
-          sf::key_pad_key_node(area, "Tab", "Tab", fn() { tap("Tab", "Tab") }, height=42.0, loc="src/sfpages/terminal_view_node.mbt:2073:13-2073:94@stillfail") |> ignore
-          sf::key_pad_key_node(area, "Ctrl", sf::t("android-misc.screen.key.control"), fn() { pad_mods.press(ui::key_in_ctrl) }, height=42.0, held=fn() { pad_mods.holds(ui::key_in_ctrl) }, loc="src/sfpages/terminal_view_node.mbt:2074:13-2074:191@stillfail") |> ignore
-          sf::key_pad_key_node(area, "Alt", sf::t("android-misc.screen.key.option"), fn() { pad_mods.press(ui::key_in_alt) }, height=42.0, held=fn() { pad_mods.holds(ui::key_in_alt) }, loc="src/sfpages/terminal_view_node.mbt:2075:13-2075:187@stillfail") |> ignore
-          sf::key_pad_key_node(area, "←", sf::t("android-misc.screen.key.left"), fn() { tap("ArrowLeft", "ArrowLeft") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.mbt:2076:13-2076:161@stillfail") |> ignore
-          sf::key_pad_key_node(area, "↓", sf::t("android-misc.screen.key.down"), fn() { tap("ArrowDown", "ArrowDown") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.mbt:2077:13-2077:161@stillfail") |> ignore
-          sf::key_pad_key_node(area, "↑", sf::t("android-misc.screen.key.up"), fn() { tap("ArrowUp", "ArrowUp") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.mbt:2078:13-2078:155@stillfail") |> ignore
-          sf::key_pad_key_node(area, "→", sf::t("android-misc.screen.key.right"), fn() { tap("ArrowRight", "ArrowRight") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.mbt:2079:13-2079:164@stillfail") |> ignore
-          sf::key_pad_key_node(area, "⌫", sf::t("web-pages.terminal.backspace"), fn() { tap("Backspace", "Backspace") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.mbt:2080:13-2080:161@stillfail") |> ignore
+          area.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(3.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "Esc", "Esc", fn() { tap("Escape", "Escape") }, height=42.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "Tab", "Tab", fn() { tap("Tab", "Tab") }, height=42.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "Ctrl", sf::t("android-misc.screen.key.control"), fn() { pad_mods.press(ui::key_in_ctrl) }, height=42.0, held=fn() { pad_mods.holds(ui::key_in_ctrl) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "Alt", sf::t("android-misc.screen.key.option"), fn() { pad_mods.press(ui::key_in_alt) }, height=42.0, held=fn() { pad_mods.holds(ui::key_in_alt) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "←", sf::t("android-misc.screen.key.left"), fn() { tap("ArrowLeft", "ArrowLeft") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "↓", sf::t("android-misc.screen.key.down"), fn() { tap("ArrowDown", "ArrowDown") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "↑", sf::t("android-misc.screen.key.up"), fn() { tap("ArrowUp", "ArrowUp") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "→", sf::t("android-misc.screen.key.right"), fn() { tap("ArrowRight", "ArrowRight") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "⌫", sf::t("web-pages.terminal.backspace"), fn() { tap("Backspace", "Backspace") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::key_pad_key_node(area, "", sf::t("web-pages.terminal.hideKeyboard"), fn() {
             kb_up.set(false)
             match catcher_ref.v {
               Some(k) => ui::key_catcher_focus_set(k, false)
               Option::None => ()
             }
-          }, width=31.0, height=42.0, icon="chevron-down", loc="src/sfpages/terminal_view_node.mbt:2081:13-2087:61@stillfail") |> ignore
+          }, width=31.0, height=42.0, icon="chevron-down", loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
         } else {
           // Keyboard Down Default: Left 2x3 Action Grid + Right Inverted-T Arrow Pad + Backspace + Tall Enter
-          area.row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:2090:13-2090:31@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.mbt:2090:13-2090:58@stillfail").gap(.Is(8.0), loc="src/sfpages/terminal_view_node.mbt:2090:13-2090:71@stillfail") |> ignore
+          area.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           area.box(fn(left) {
-            left.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:2092:15-2092:33@stillfail").shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.mbt:2092:15-2092:49@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.mbt:2092:15-2092:74@stillfail").gap(.Is(4.0), loc="src/sfpages/terminal_view_node.mbt:2092:15-2092:87@stillfail") |> ignore
+            left.grow(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             left.box(fn(r1) {
-              r1.row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:2094:17-2094:33@stillfail").gap(.Is(5.0), loc="src/sfpages/terminal_view_node.mbt:2094:17-2094:46@stillfail") |> ignore
-              sf::key_pad_key_node(r1, "Esc", "Esc", fn() { tap("Escape", "Escape") }, height=41.0, loc="src/sfpages/terminal_view_node.mbt:2095:17-2095:102@stillfail") |> ignore
-              sf::key_pad_key_node(r1, "Tab", "Tab", fn() { tap("Tab", "Tab") }, height=41.0, loc="src/sfpages/terminal_view_node.mbt:2096:17-2096:96@stillfail") |> ignore
-              sf::key_pad_key_node(r1, "^C", sf::t("web-pages.terminal.combo.interrupt"), fn() { raw_send("\u{03}") }, height=41.0, loc="src/sfpages/terminal_view_node.mbt:2097:17-2097:134@stillfail") |> ignore
-            }, loc="src/sfpages/terminal_view_node.mbt:2093:15-2098:17@stillfail")
+              r1.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(5.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+              sf::key_pad_key_node(r1, "Esc", "Esc", fn() { tap("Escape", "Escape") }, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+              sf::key_pad_key_node(r1, "Tab", "Tab", fn() { tap("Tab", "Tab") }, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+              sf::key_pad_key_node(r1, "^C", sf::t("web-pages.terminal.combo.interrupt"), fn() { raw_send("\u{03}") }, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
             left.box(fn(r2) {
-              r2.row(.Is(true), loc="src/sfpages/terminal_view_node.mbt:2101:17-2101:33@stillfail").gap(.Is(5.0), loc="src/sfpages/terminal_view_node.mbt:2101:17-2101:46@stillfail") |> ignore
-              sf::key_pad_key_node(r2, "键盘", sf::t("android-misc.screen.keyboard"), fn() { kb_up.set(true) }, height=41.0, loc="src/sfpages/terminal_view_node.mbt:2102:17-2102:125@stillfail") |> ignore
-              sf::key_pad_key_node(r2, "粘贴", sf::t("web-pages.screen.paste"), paste_clipboard, height=41.0, loc="src/sfpages/terminal_view_node.mbt:2103:17-2103:110@stillfail") |> ignore
-              sf::key_pad_key_node(r2, "Ctrl", sf::t("android-misc.screen.key.control"), fn() { pad_mods.press(ui::key_in_ctrl) }, height=41.0, held=fn() { pad_mods.holds(ui::key_in_ctrl) }, loc="src/sfpages/terminal_view_node.mbt:2104:17-2104:193@stillfail") |> ignore
-            }, loc="src/sfpages/terminal_view_node.mbt:2100:15-2105:17@stillfail")
+              r2.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(5.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+              sf::key_pad_key_node(r2, "键盘", sf::t("android-misc.screen.keyboard"), fn() { kb_up.set(true) }, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+              sf::key_pad_key_node(r2, "粘贴", sf::t("web-pages.screen.paste"), paste_clipboard, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+              sf::key_pad_key_node(r2, "Ctrl", sf::t("android-misc.screen.key.control"), fn() { pad_mods.press(ui::key_in_ctrl) }, height=41.0, held=fn() { pad_mods.holds(ui::key_in_ctrl) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/terminal_view_node.mbt:2091:13-2107:15@stillfail")
+          }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-          sf::key_pad_dpad_node(area, 38.0, 41.0, 44.0, 86.0, fn(key) { tap(key, key) }, loc="src/sfpages/terminal_view_node.mbt:2109:13-2109:91@stillfail") |> ignore
+          sf::key_pad_dpad_node(area, 38.0, 41.0, 44.0, 86.0, fn(key) { tap(key, key) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
         }
-      }, loc="src/sfpages/terminal_view_node.mbt:2053:7-2112:8@stillfail")
+      }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     }
-  }, loc="src/sfpages/terminal_view_node.mbt:2041:3-2114:5@stillfail")
+  }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   // Open fixture center panel when asked by open_fixture ("keys" is now inline via keys_open signal!)
   if asked == "center" {
     open_center_now(.At(pane_w() - 28.0, top() + 24.0, 32.0, 32.0))
@@ -1832,5 +1832,5 @@ fn terminal_pane_node_glide(fling_cancel : signals::Ref[() -> Unit], pan_rem_y :
     if next_v.abs() >= 0.04 && !hit_bottom && (moved || pan_rem_y.v.abs() > 0.5) {
       terminal_pane_node_glide(fling_cancel, pan_rem_y, scroll_by_px, sync_modes, v_, at_t + 16.0, next_v)
     }
-  }, later=true, loc="src/sfpages/terminal_view_node.mbt:1708:32-1720:14@stillfail")
+  }, later=true, loc="src/sfpages/terminal_view_node.pion@stillfail")
 }

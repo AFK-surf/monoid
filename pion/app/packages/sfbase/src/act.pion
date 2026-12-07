@@ -26,8 +26,8 @@ pub struct Acting {
 ///|
 /// As at the start (the app's reset).
 pub fn acting_reset() -> Unit {
-  acting.doing.clear(loc="src/sfbase/act.mbt:20:3-20:23@stillfail")
-  acting.failed.clear(loc="src/sfbase/act.mbt:21:3-21:24@stillfail")
+  acting.doing.clear(loc="src/sfbase/act.pion@stillfail")
+  acting.failed.clear(loc="src/sfbase/act.pion@stillfail")
 }
 
 ///|
@@ -83,7 +83,7 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
   }
   if key != "" {
     acting.doing.put(key, true)
-    acting.failed.remove(key, loc="src/sfbase/act.mbt:79:5-79:30@stillfail")
+    acting.failed.remove(key, loc="src/sfbase/act.pion@stillfail")
   }
   if at_once && done != "" {
     toast_later(done, action=done_action, run=done_run)
@@ -91,7 +91,7 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
   }
   (src.call)(call, params, fn(res) {
     if key != "" {
-      acting.doing.remove(key, loc="src/sfbase/act.mbt:87:7-87:31@stillfail")
+      acting.doing.remove(key, loc="src/sfbase/act.pion@stillfail")
     }
     if key != "" && res is Err(_) {
       // its 6 s from the frame that first shows it (failed_lately)
@@ -214,7 +214,7 @@ pub fn failed_lately_node(v : view::View, key : String) -> () -> Bool {
     (stop.v)()
     stop.v = fn() { }
     if n is Some(_) {
-      stop.v = v.at_moment(v.logic_at() + failed_ms, later=true, fn() { acting.failed.remove(key, loc="src/sfbase/act.mbt:225:75-225:100@stillfail") }, loc="src/sfbase/act.mbt:225:18-225:103@stillfail")
+      stop.v = v.at_moment(v.logic_at() + failed_ms, later=true, fn() { acting.failed.remove(key, loc="src/sfbase/act.pion@stillfail") }, loc="src/sfbase/act.pion@stillfail")
     }
   })
   fn() { acting.failed.contains(key) }

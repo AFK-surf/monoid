@@ -52,9 +52,9 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
             let want = all[i]
             minutes_opt.submit(want, fn(ws, finish) { send_progress(ws, ("minutes", codec::Json::Number(want, Option::None)), finish) })
           }
-        }, loc="src/sfpages/progress.mbt:66:13-77:14@stillfail")
-        sf::page_note_node(sec, fn() { sf::t("web-pages.progress.intervalNote") }, loc="src/sfpages/progress.mbt:78:13-78:87@stillfail")
-      }, loc="src/sfpages/progress.mbt:65:11-79:13@stillfail")
+        }, loc="src/sfpages/progress.pion@stillfail")
+        sf::page_note_node(sec, fn() { sf::t("web-pages.progress.intervalNote") }, loc="src/sfpages/progress.pion@stillfail")
+      }, loc="src/sfpages/progress.pion@stillfail")
       _ =>
       sf::section_node(b, fn() { sf::t("web-pages.progress.strength") }, fn(sec) {
         sf::page_choice_node(sec, fn() { collections::arr_map(strengths, fn(s) { sf::t("web-pages.progress." + s) }) }, fn() { collections::arr_search(strengths, strength_now()).unwrap_or(0) }, fn(i) {
@@ -62,9 +62,9 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
             let want = strengths[i]
             strength_opt.submit(want, fn(ws, finish) { send_progress(ws, ("strength", settings::str(want)), finish) })
           }
-        }, loc="src/sfpages/progress.mbt:82:13-92:14@stillfail")
-        sf::page_note_node(sec, fn() { sf::t("web-pages.progress." + strength_now() + "Note") }, loc="src/sfpages/progress.mbt:93:13-93:101@stillfail")
-      }, loc="src/sfpages/progress.mbt:81:11-94:13@stillfail")
+        }, loc="src/sfpages/progress.pion@stillfail")
+        sf::page_note_node(sec, fn() { sf::t("web-pages.progress." + strength_now() + "Note") }, loc="src/sfpages/progress.pion@stillfail")
+      }, loc="src/sfpages/progress.pion@stillfail")
     }
   })
 }

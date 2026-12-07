@@ -91,32 +91,32 @@ fn pad_key_node(parent : view::View, cap : String, label : () -> String, press :
 pub fn key_pad_dpad_node(parent : view::View, key_w : Double, key_h : Double, enter_w : Double, enter_h : Double, tap : (String) -> Unit, loc~ : String = "") -> view::View {
   // (each named by the app's words as they are drawn, never read as the node is made)
   let arrow = fn(row : view::View, cap : String, label : String, key : String) {
-    pad_key_node(row, cap, fn() { t(label) }, fn() { tap(key) }, width=key_w, height=key_h, primary=false, icon="", repeat=true, loc="src/controls/key_pad_bar_node.mbt:131:5-131:129@ui")
+    pad_key_node(row, cap, fn() { t(label) }, fn() { tap(key) }, width=key_w, height=key_h, primary=false, icon="", repeat=true, loc="src/controls/key_pad_bar_node.pion@ui")
     |> ignore
   }
   parent.box(made_for=loc, fn(cl) {
-    cl.row(.Is(true), loc="src/controls/key_pad_bar_node.mbt:135:5-135:21@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/key_pad_bar_node.mbt:135:5-135:48@ui").gap(.Is(6.0), loc="src/controls/key_pad_bar_node.mbt:135:5-135:61@ui") |> ignore
+    cl.row(.Is(true), loc="src/controls/key_pad_bar_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/key_pad_bar_node.pion@ui").gap(.Is(6.0), loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
     cl.box(fn(arrows) {
-      arrows.gap(.Is(4.0), loc="src/controls/key_pad_bar_node.mbt:137:7-137:26@ui") |> ignore
+      arrows.gap(.Is(4.0), loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
       arrows.box(fn(top_r) {
-        top_r.row(.Is(true), loc="src/controls/key_pad_bar_node.mbt:139:9-139:28@ui").gap(.Is(4.0), loc="src/controls/key_pad_bar_node.mbt:139:9-139:41@ui") |> ignore
-        top_r.box(fn(sp) { sp.width(.Is(Some(key_w)), loc="src/controls/key_pad_bar_node.mbt:140:28-140:53@ui").height(.Is(Some(key_h)), loc="src/controls/key_pad_bar_node.mbt:140:28-140:77@ui") |> ignore }, loc="src/controls/key_pad_bar_node.mbt:140:9-140:90@ui") |> ignore
+        top_r.row(.Is(true), loc="src/controls/key_pad_bar_node.pion@ui").gap(.Is(4.0), loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
+        top_r.box(fn(sp) { sp.width(.Is(Some(key_w)), loc="src/controls/key_pad_bar_node.pion@ui").height(.Is(Some(key_h)), loc="src/controls/key_pad_bar_node.pion@ui") |> ignore }, loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
         arrow(top_r, "↑", "android-misc.screen.key.up", "ArrowUp")
         arrow(top_r, "⌫", "web-pages.terminal.backspace", "Backspace")
-      }, loc="src/controls/key_pad_bar_node.mbt:138:7-143:9@ui")
+      }, loc="src/controls/key_pad_bar_node.pion@ui")
       |> ignore
       arrows.box(fn(bot_r) {
-        bot_r.row(.Is(true), loc="src/controls/key_pad_bar_node.mbt:146:9-146:28@ui").gap(.Is(4.0), loc="src/controls/key_pad_bar_node.mbt:146:9-146:41@ui") |> ignore
+        bot_r.row(.Is(true), loc="src/controls/key_pad_bar_node.pion@ui").gap(.Is(4.0), loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
         arrow(bot_r, "←", "android-misc.screen.key.left", "ArrowLeft")
         arrow(bot_r, "↓", "android-misc.screen.key.down", "ArrowDown")
         arrow(bot_r, "→", "android-misc.screen.key.right", "ArrowRight")
-      }, loc="src/controls/key_pad_bar_node.mbt:145:7-150:9@ui")
+      }, loc="src/controls/key_pad_bar_node.pion@ui")
       |> ignore
-    }, loc="src/controls/key_pad_bar_node.mbt:136:5-152:7@ui")
+    }, loc="src/controls/key_pad_bar_node.pion@ui")
     |> ignore
-    pad_key_node(cl, "⏎", fn() { t("web-pages.terminal.sendCmd") }, fn() { tap("Enter") }, width=enter_w, height=enter_h, primary=true, icon="", repeat=false, loc="src/controls/key_pad_bar_node.mbt:154:5-154:159@ui")
+    pad_key_node(cl, "⏎", fn() { t("web-pages.terminal.sendCmd") }, fn() { tap("Enter") }, width=enter_w, height=enter_h, primary=true, icon="", repeat=false, loc="src/controls/key_pad_bar_node.pion@ui")
     |> ignore
-  }, loc="src/controls/key_pad_bar_node.mbt:134:3-156:5@ui")
+  }, loc="src/controls/key_pad_bar_node.pion@ui")
 }
 
 ///|
@@ -161,18 +161,18 @@ pub fn key_pad_row_node(parent : view::View, keys : Array[KeyPadKey], turned : s
     // same-face modifier release glides surviving keys via hold_moves.
     host.pick(at_once=true, fn() { turned.get() }, fn(row, now) {
       let slots : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
-      style_node(row, look, in_row=true, loc="src/controls/key_pad_bar_node.mbt:202:5-202:39@ui")
+      style_node(row, look, in_row=true, loc="src/controls/key_pad_bar_node.pion@ui")
       // (as wide as it is given, what has not the room there left out: View::drops)
-      row.fits(.Is(true), loc="src/controls/key_pad_bar_node.mbt:204:5-204:23@ui").shrink(.Is(1.0), loc="src/controls/key_pad_bar_node.mbt:204:5-204:39@ui").min_width(.Is(Some(0.0)), loc="src/controls/key_pad_bar_node.mbt:204:5-204:64@ui") |> ignore
+      row.fits(.Is(true), loc="src/controls/key_pad_bar_node.pion@ui").shrink(.Is(1.0), loc="src/controls/key_pad_bar_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
       let hold_moves = motion::moves_for(row, fn() { collections::arr_map(keys, fn(k) { held(k) }) })
       for k in keys {
         if now.is_empty() || now.contains(k.name) {
           row.box(fn(slot) {
             hold_moves.moves_with(slot)
             slots.set(k.name, slot)
-            slot.drops(.By(fn() { leaves(k) }), loc="src/controls/key_pad_bar_node.mbt:208:9-208:43@ui") |> ignore
-            key_cap_node(slot, k.cap, fn() { k.name }, k.press, icon=k.icon, held?=k.held, felt?=k.felt, hold?=k.hold, loc="src/controls/key_pad_bar_node.mbt:209:9-209:101@ui") |> ignore
-          }, loc="src/controls/key_pad_bar_node.mbt:206:7-210:9@ui")
+            slot.drops(.By(fn() { leaves(k) }), loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
+            key_cap_node(slot, k.cap, fn() { k.name }, k.press, icon=k.icon, held?=k.held, felt?=k.felt, hold?=k.hold, loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
+          }, loc="src/controls/key_pad_bar_node.pion@ui")
           |> ignore
         }
       }
@@ -180,7 +180,7 @@ pub fn key_pad_row_node(parent : view::View, keys : Array[KeyPadKey], turned : s
       row.box(fn(more) {
         hold_moves.moves_with(more)
         let is_turned = !now.is_empty()
-        more.drops(.Is(if is_turned { 0 } else { -1 }), loc="src/controls/key_pad_bar_node.mbt:215:7-215:64@ui") |> ignore
+        more.drops(.Is(if is_turned { 0 } else { -1 }), loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
         key_cap_node(more, "", fn() { t("common.more") }, icon="more", held=fn() { is_turned }, fn() {
           // (turned to those this face left out as last laid out: from the first face its others, and from them, where
           // they too have not the room, the rest; none left out, back)
@@ -188,12 +188,12 @@ pub fn key_pad_row_node(parent : view::View, keys : Array[KeyPadKey], turned : s
             let face = now.is_empty() || now.contains(k.name)
             face && leaves(k) > 0 && collections::opt_map(collections::ordered_map_get_mapkey(slots, k.name), fn(v) { v.alive() && v.left_out() }).unwrap_or(false)
           }), fn(k) { k.name }))
-        }, loc="src/controls/key_pad_bar_node.mbt:216:7-227:9@ui")
+        }, loc="src/controls/key_pad_bar_node.pion@ui")
         |> ignore
-      }, loc="src/controls/key_pad_bar_node.mbt:213:5-229:7@ui")
+      }, loc="src/controls/key_pad_bar_node.pion@ui")
       |> ignore
     }, loc="src/controls/key_pad_bar_node.pion:face")
-  }, loc="src/controls/key_pad_bar_node.mbt:201:3-231:5@ui")
+  }, loc="src/controls/key_pad_bar_node.pion@ui")
 }
 
 ///|

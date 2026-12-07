@@ -304,17 +304,17 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
         ui::keeps_picked(b)
         .beside(p.ends_in, side=view::Side::Top, offset=chat_pick_bar_over, piece=ui::picked_box_piece(p), while_seen=true)
         |> ignore
-        sf::pick_bar_node(b, items, compact=bar_w < 420.0, max_w=if bar_w > 16.0 { bar_w - 16.0 } else { 0.0 }, loc="src/sfpages/chat_quote_node.mbt:330:9-330:112@stillfail") |> ignore
-      }, loc="src/sfpages/chat_quote_node.mbt:325:7-331:9@stillfail")
+        sf::pick_bar_node(b, items, compact=bar_w < 420.0, max_w=if bar_w > 16.0 { bar_w - 16.0 } else { 0.0 }, loc="src/sfpages/chat_quote_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/chat_quote_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/chat_quote_node.mbt:227:5-333:7@stillfail")
+    }, loc="src/sfpages/chat_quote_node.pion@stillfail")
   }
   let made = signals::ref_new(false)
   let make = fn() {
     guard !made.v else { return }
     made.v = true
     match (sf::window_tips().layer)() {
-      Some(l) => bar_in(l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfpages/chat_quote_node.mbt:340:39-340:55@stillfail") |> ignore }, loc="src/sfpages/chat_quote_node.mbt:340:25-340:68@stillfail").lives_with(v))
+      Some(l) => bar_in(l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfpages/chat_quote_node.pion@stillfail") |> ignore }, loc="src/sfpages/chat_quote_node.pion@stillfail").lives_with(v))
       None => bar_in(v)
     }
   }
@@ -346,18 +346,18 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
             chat_intent_take(v, src, r, here, draft, rows, .At(rect.0, rect.1, rect.2, rect.3))
         }))
       }
-      let pill = sf::pick_bar_desk_node(holds, actions, loc="src/sfpages/chat_quote_node.mbt:392:20-392:58@stillfail")
+      let pill = sf::pick_bar_desk_node(holds, actions, loc="src/sfpages/chat_quote_node.pion@stillfail")
       ui::keeps_picked(pill)
       .beside(p.ends_in, side=view::Side::Top, offset=chat_pick_bar_over, piece=ui::picked_end_piece(p), while_seen=true)
       |> ignore
-    }, loc="src/sfpages/chat_quote_node.mbt:346:5-397:6@stillfail")
+    }, loc="src/sfpages/chat_quote_node.pion@stillfail")
   }
   let quote_made = signals::ref_new(false)
   let make_quote = fn() {
     guard !quote_made.v else { return }
     quote_made.v = true
     match (sf::window_tips().layer)() {
-      Some(l) => quote_in(l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfpages/chat_quote_node.mbt:404:41-404:57@stillfail") |> ignore }, loc="src/sfpages/chat_quote_node.mbt:404:27-404:70@stillfail").lives_with(v))
+      Some(l) => quote_in(l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfpages/chat_quote_node.pion@stillfail") |> ignore }, loc="src/sfpages/chat_quote_node.pion@stillfail").lives_with(v))
       None => quote_in(v)
     }
   }

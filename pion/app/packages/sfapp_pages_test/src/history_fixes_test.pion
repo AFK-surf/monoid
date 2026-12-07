@@ -151,12 +151,12 @@ test "history head with active stop and evict actions has sufficient touch room 
   t.run_for(ui::move_most_ms)
   sfbase::app.nav.push(sfbase::Page::History(r, "s-c1", Option::None))
   t.run_for(ui::move_most_ms)
-  let head_rooms = collections::arr_filter(t.room_faults(), fn(f) { f.contains("history_node.mbt") })
+  let head_rooms = collections::arr_filter(t.room_faults(), fn(f) { f.contains("history_node.pion") })
   if !(head_rooms == []) { panic("assert_eq failed at history_fixes_test.mbt:175") }
-  let code_rooms = collections::arr_filter(t.room_faults(), fn(f) { f.contains("markdown_node.mbt") })
+  let code_rooms = collections::arr_filter(t.room_faults(), fn(f) { f.contains("markdown_node.pion") })
   if !(code_rooms == []) { panic("assert_eq failed at history_fixes_test.mbt:177") }
   let note_squeeze = collections::arr_filter(t
-    .squeeze_faults(), fn(f) { f.contains("sfapp/history.mbt") || f.contains("history_steps_node.mbt") })
+    .squeeze_faults(), fn(f) { f.contains("sfapp/history.pion") || f.contains("history_steps_node.mbt") })
 
   if !(note_squeeze == []) { panic("assert_eq failed at history_fixes_test.mbt:181") }
   if !(t.find("这个工作区的磁盘空间只剩") is Some(_)) { panic("assertion failed at history_fixes_test.mbt:182: expected true") }

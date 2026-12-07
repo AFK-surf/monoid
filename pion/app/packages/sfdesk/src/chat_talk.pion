@@ -105,7 +105,7 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
 /// it (what is drawn over the page there, a panel or another page, keeps it).
 pub fn chat_drop_node(v : view::View, src : sfbase::Source, draft : String, station : () -> String, composer : () -> Option[view::View], shows : () -> Bool) -> Unit {
   v.box(fn(h) {
-    h.over(.Is(true), loc="src/sfdesk/chat_talk.mbt:126:5-126:21@stillfail").presses(.Is(false)) |> ignore
+    h.over(.Is(true), loc="src/sfdesk/chat_talk.pion@stillfail").presses(.Is(false)) |> ignore
     h.show(fn() {
       dragged() is Some(_) &&
       // (where the row would land were it let go now, followed as the pointer moves and as what is under it is
@@ -126,20 +126,20 @@ pub fn chat_drop_node(v : view::View, src : sfbase::Source, draft : String, stat
       }) ==
       1
     }, fn(o) {
-      sf::glass_capsule_node(o.grow(.Is(1.0), loc="src/sfdesk/chat_talk.mbt:149:32-149:47@stillfail"), sharing=false) |> ignore
-      sf::style_node(o, fn() { drop_hint_box }, loc="src/sfdesk/chat_talk.mbt:150:9-150:50@stillfail")
-      sf::icon_node(o, "file", drop_folder * 2.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if collections::opt_map(dragged(), fn(i) { i.dir }).unwrap_or(false) { "folder" } else { "file" } }, loc="src/sfdesk/chat_talk.mbt:151:9-157:10@stillfail")
+      sf::glass_capsule_node(o.grow(.Is(1.0), loc="src/sfdesk/chat_talk.pion@stillfail"), sharing=false) |> ignore
+      sf::style_node(o, fn() { drop_hint_box }, loc="src/sfdesk/chat_talk.pion@stillfail")
+      sf::icon_node(o, "file", drop_folder * 2.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if collections::opt_map(dragged(), fn(i) { i.dir }).unwrap_or(false) { "folder" } else { "file" } }, loc="src/sfdesk/chat_talk.pion@stillfail")
       |> ignore
       o.box(fn(s) {
         s
-        .words(.By(fn() { sf::t("web-main.composer.dropHere") }), loc="src/sfdesk/chat_talk.mbt:160:11-161:67@stillfail")
-        .words_look(.By(fn() { ui::style_words(drop_hint_words) }), loc="src/sfdesk/chat_talk.mbt:160:11-162:69@stillfail")
-        .ink(.By(fn() { sf::theme().p.text }), loc="src/sfdesk/chat_talk.mbt:160:11-163:48@stillfail")
+        .words(.By(fn() { sf::t("web-main.composer.dropHere") }), loc="src/sfdesk/chat_talk.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(drop_hint_words) }), loc="src/sfdesk/chat_talk.pion@stillfail")
+        .ink(.By(fn() { sf::theme().p.text }), loc="src/sfdesk/chat_talk.pion@stillfail")
         |> ignore
-      }, loc="src/sfdesk/chat_talk.mbt:159:9-165:11@stillfail")
+      }, loc="src/sfdesk/chat_talk.pion@stillfail")
       |> ignore
-    }, at_once=true, loc="src/sfdesk/chat_talk.mbt:127:5-169:6@stillfail")
-  }, loc="src/sfdesk/chat_talk.mbt:125:3-170:5@stillfail")
+    }, at_once=true, loc="src/sfdesk/chat_talk.pion@stillfail")
+  }, loc="src/sfdesk/chat_talk.pion@stillfail")
   |> ignore
   // (let go off the tab: where, tab_take_drop's; on a node of the page's, its messages or its composer's old view)
   v.reacts(fn() { dragged() is Some(_) }, fn(carried) {

@@ -28,23 +28,23 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
   // (its tips over all of the window, as the old frame's are: none cut by the panel)
   let tips = sf::TipLayer::new(fn() { tape_goes.node })
   // (what is drawn in it cut to its room, as the island it was drawn by before was: the panel's ground and line too)
-  v.clips(.Is(true), loc="src/sfdesk/tape_page.mbt:21:3-21:20@stillfail") |> ignore
+  v.clips(.Is(true), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
   // (the page on top switched, as the stack is told it: before any page of it is built; a passage picked while the page
   // is not in use, as it is picked: tape_pick_said)
   page_switch_said(v, fn() { sfbase::workspace_in_view(src).0 is Some(_) })
   tape_pick_said(v, src)
   v.box(fn(panel) {
-    let page_ground_c = signals::computed(fn(_) { tape_page_ground(panel) }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_page.mbt:27:25-27:103@stillfail")
+    let page_ground_c = signals::computed(fn(_) { tape_page_ground(panel) }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_page.pion@stillfail")
     panel.owns(fn() { page_ground_c.dispose() }) |> ignore
     let page_ground = fn() { if signals::active_sub() is Option::None { tape_page_ground(panel) } else { page_ground_c.get() } }
     panel
-    .grow(.Is(1.0), loc="src/sfdesk/tape_page.mbt:30:5-31:19@stillfail")
-    .clips(.Is(true), loc="src/sfdesk/tape_page.mbt:30:5-32:21@stillfail")
+    .grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail")
+    .clips(.Is(true), loc="src/sfdesk/tape_page.pion@stillfail")
     // (out of the semantics tree while the tape's side is over it, as the old page's tape_behind was)
-    .hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.mbt:30:5-34:52@stillfail")
-    .ground(.By(page_ground), loc="src/sfdesk/tape_page.mbt:30:5-35:29@stillfail")
-    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfdesk/tape_page.mbt:30:5-36:50@stillfail")
-    .padding(.By(fn() { (0.0, 0.0, if tape_shown_side() is Option::None { tape_room_now().under } else { 0.0 }, 0.0) }), loc="src/sfdesk/tape_page.mbt:30:5-37:112@stillfail")
+    .hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.pion@stillfail")
+    .ground(.By(page_ground), loc="src/sfdesk/tape_page.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfdesk/tape_page.pion@stillfail")
+    .padding(.By(fn() { (0.0, 0.0, if tape_shown_side() is Option::None { tape_room_now().under } else { 0.0 }, 0.0) }), loc="src/sfdesk/tape_page.pion@stillfail")
     |> ignore
     // (its corners the tape's, those at the window's edge following the window's: linked each, as @sf.corners_radius)
     ui::tree_corners_linked(panel, fn() { Some(tape_pane_corners(TapePane::Page, tape_shown_side() is Some(_))) })
@@ -78,23 +78,23 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
     }, fn(veil) {
       let is_remote = fn() { sfbase::app.nav.top() == .Place("remote") }
       veil
-      .over(.Is(true), loc="src/sfdesk/tape_page.mbt:94:9-95:24@stillfail")
-      .ground(.By(fn() { if is_remote() { sf::theme().p.bg } else { page_ground() } }), loc="src/sfdesk/tape_page.mbt:94:9-96:89@stillfail")
+      .over(.Is(true), loc="src/sfdesk/tape_page.pion@stillfail")
+      .ground(.By(fn() { if is_remote() { sf::theme().p.bg } else { page_ground() } }), loc="src/sfdesk/tape_page.pion@stillfail")
       .offset(.By(fn() {
         let r = tape_room_now()
         let t = tape_drawn_at(veil)
         let page_left = tape_x_at(r, t) + tape_col_at(t)
         let x = sf::dmax(0.0, r.tw - sf::window_keys_room_tape(roots=ui::tree_corner_roots_now()) - 6.0 - page_left)
         (x, 0.0)
-      }), loc="src/sfdesk/tape_page.mbt:94:9-105:10@stillfail")
-      .width(.By(fn() { Some(tape_room_now().tw) }), loc="src/sfdesk/tape_page.mbt:94:9-106:54@stillfail")
+      }), loc="src/sfdesk/tape_page.pion@stillfail")
+      .width(.By(fn() { Some(tape_room_now().tw) }), loc="src/sfdesk/tape_page.pion@stillfail")
       .height(.By(fn() {
         let h = sf::wide_bar_h + sf::tape_bar_over()
         Some(if is_remote() { h - 1.0 } else { h })
-      }), loc="src/sfdesk/tape_page.mbt:94:9-112:10@stillfail")
+      }), loc="src/sfdesk/tape_page.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/tape_page.mbt:81:5-115:6@stillfail")
-  }, loc="src/sfdesk/tape_page.mbt:26:3-116:5@stillfail")
+    }, loc="src/sfdesk/tape_page.pion@stillfail")
+  }, loc="src/sfdesk/tape_page.pion@stillfail")
   |> ignore
 }
 
@@ -239,7 +239,7 @@ fn tape_bar_head(b : view::View, k : Int, made : Bool, tips : sf::TipLayer) -> U
     fn() { tape_page_in(h) }, // (nothing of it read out while the panel is not in use, as the page under it: tape_behind)
     fn() { wide.tape_at.get() != Page }, actions=fn() { if made { tb.page_actions.get() } else { Option::None } })
     |> ignore
-  }, loc="src/sfdesk/tape_page.mbt:252:3-278:5@stillfail")
+  }, loc="src/sfdesk/tape_page.pion@stillfail")
 }
 
 ///|
@@ -290,16 +290,16 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                 // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
                 settings_fixture(src, core)
                 // (made in a panel of its own: lent to all it makes, however late, its cards the panel's: @sf.pane_lent)
-                p.grow(.Is(1.0), loc="src/sfdesk/tape_page.mbt:345:17-345:32@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.mbt:345:17-345:58@stillfail").lends(sf::pane_lent, true) |> ignore
+                p.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").lends(sf::pane_lent, true) |> ignore
                 p.covered_box(fn() { wide.tape_at.get() != Page }, fn(a) {
-                  a.grow(.Is(1.0), loc="src/sfdesk/tape_page.mbt:347:19-347:34@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.mbt:347:19-347:60@stillfail") |> ignore
+                  a.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
                   f(a, core, here, stint, told, acts)
                 })
                 |> ignore
               }
               Option::None => ()
             }
-          }, loc="src/sfdesk/tape_page.mbt:315:11-354:13@stillfail")
+          }, loc="src/sfdesk/tape_page.pion@stillfail")
         },
       ),
     )
@@ -393,7 +393,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
           side_screen_shown(src, st, sc) ||
           (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
         })
-      }, loc="src/sfdesk/tape_page.mbt:414:13-460:15@stillfail")
+      }, loc="src/sfdesk/tape_page.pion@stillfail")
     }),)
     // (a place of the rail's whose page is one of those: that page as the settings open it, at the stack's root, made
     // under its own kind)
@@ -704,9 +704,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       let page_src = sfbase::chat_page_made(v, src, k, drawn=fn(serial) { tape_page_wait.draws(serial) }, over=fn(o, src, page, stint) { chat_bar_wide_node(o, src, page, tape_chat_bar_ends(), tips, stint) }, body=fn(col, s, r, composer, shows, on_stack) {
         // (on the panel's ground, a step darker while it is behind the one in use, going with the tape's move:
         // tape_page_ground, as the island's own was, in the place of the page's ground chat_page_made gives it)
-        col.ground(.By(fn() { tape_page_ground(col) }), loc="src/sfdesk/tape_page.mbt:772:17-772:63@stillfail") |> ignore
+        col.ground(.By(fn() { tape_page_ground(col) }), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
         // (behind the sidebar on the tape, nothing of it read out: tape_behind's)
-        col.hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.mbt:774:17-774:67@stillfail") |> ignore
+        col.hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
         context_node(col)
         chat_body_nodes(col, s, r, tips, stint, composer, shows, visible=fn() { tape_page_wait.is_shown(k) }, in_pane=true, on_stack=on_stack)
       }, foot_node=fn(n, s, r, shows, laid) {
@@ -714,7 +714,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         // brought up it does, as a page come into sight does)
         sfpages::chat_composer_node(n, s, r, shows=fn() { shows() && (!wide.tape.get() || wide.tape_at.get() == Page) }, laid=laid, tips=tips, apart=fn() { wide.tape.get() }, pane=fn() { Some(tape_page_round()) }, over_it=fn(o) { wide_composer_bar_node(o, s, r, tips, stint) }, over_tall=fn() { 36.0 })
       }, narrower=fn(_s, n) { tape_page_narrower(n) }, new_node=fn(n, s) {
-        n.hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.mbt:801:17-801:65@stillfail") |> ignore
+        n.hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
         match signals::untracked(fn() { sfbase::workspace_in_view(s).0 }) {
           Some(w) => sfpages::new_chat_node(n, s, w, new_frame_node(s, w, width, ground=tape_page_ground, apart=fn() {
             wide.tape.get()

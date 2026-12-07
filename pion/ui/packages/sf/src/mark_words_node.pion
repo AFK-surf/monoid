@@ -10,5 +10,5 @@ import "view"
 /// of View::words_scale in it is at 1), so they stay in their mark as it does. Each as it is now. The node.
 
 pub fn mark_words_node(parent : view::View, words : () -> String, style : () -> ui::TextStyle, loc~ : String = "") -> view::View {
-  parent.box(made_for=loc, words_as_said=true, fn(w) { styled_words(w, words, style) |> ignore }, loc="src/controls/mark_words_node.mbt:15:3-15:98@ui")
+  parent.box(made_for=loc, words_as_said=true, fn(w) { styled_words(w, words, style) |> ignore }, loc="src/controls/mark_words_node.pion@ui")
 }
