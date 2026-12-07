@@ -1,0 +1,148 @@
+import "base_codec"
+import "host_plugins"
+import "host_runtime"
+import "sql_db"
+
+// The workspace's plugins' event hooks (host_plugins hooks.pion), fed from the station's own writes: a turn started
+// or ended and the chat's state it left (`SessionEngine::store`'s `startTurnFor` and `endTurn`), a job ended
+// (`Remoting::jobs_store`'s `jobEnded`) and a card answered (`close_card_in_tx_db_matched`, the station's own and a
+// member's). The sessions actor only puts what it wrote in the `HookQueue`, in memory, and hands its key to the hooks'
+// own pool (`WaitPool::new(HOOK_THREADS, HOOK_QUEUE_MOST)`, never the grants' or the waits'); nothing is read, waited
+// for or run on the actor. On the pool, the event's chat is found where the writer did not know it (from the turn
+// or the card), then its workspace, which must be one this station is a full station of, and the event dispatched
+// with the station's stop. A hook's outcome never changes the write it followed. `chat.created` is not fed yet.
+
+struct HookFeed {
+  queue : host_plugins::HookQueue
+  // (the chats of the turns started in this process, so their ends merge by chat; one started before is found off
+  // the actor)
+  turns : Map[String, String]
+  // How a key is handed to the hooks' pool (None: no plugins here, or the station stopping).
+  mut submit : Option[(String) -> Bool]
+}
+
+let HOOK_TURNS_MOST : Int = 4096
+
+fn HookFeed::new() -> HookFeed {
+  HookFeed::{ queue: host_plugins::HookQueue::new(), turns: Map::new(), submit: None }
+}
+
+fn HookFeed::arm(self : HookFeed, submit : (String) -> Bool) -> Unit {
+  self.submit = Some(submit)
+}
+
+// Puts `e` in the queue and hands a new key to the pool; a key the pool refuses is dropped and counted.
+fn HookFeed::emit(self : HookFeed, e : host_plugins::HookEvent) -> Unit {
+  match self.submit {
+    Some(submit) =>
+    match self.queue.put(e, e.at_ms) {
+      host_plugins::Queued::Fresh(key) => if !submit(key) { self.queue.forget(key) }
+      _ => ()
+    }
+    None => ()
+  }
+}
+
+// What a write `SessionEngine::store` made is to hooks, at `now_ms`.
+fn HookFeed::stored(self : HookFeed, name : String, args : Array[base_codec::Json], now_ms : Int64) -> Unit {
+  if self.submit is None {
+    return
+  }
+  let text = fn(i : Int) -> String { arg_str(args, i) }
+  if name == "startTurnFor" {
+    let turn = text(0)
+    let session = text(1)
+    if session != "" && self.turns.keys().length() < HOOK_TURNS_MOST {
+      self.turns.set(turn, session)
+    }
+    self.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", now_ms), session, turn, status: "running" })
+  } else if name == "endTurn" {
+    let turn = text(0)
+    let session = self.turns.get(turn).unwrap_or("")
+    let _ = self.turns.remove(turn)
+    let ended = host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.completed", now_ms), session, turn, status: text(1), declared: text(3) }
+    self.emit(ended)
+    match host_plugins::chat_state(ended.status, ended.declared) {
+      Some(state) => self.emit(host_plugins::HookEvent::{ ..ended, event: "chat.state_changed", state })
+      None => ()
+    }
+  }
+}
+
+// The station stopping: nothing more is handed to the pool, and what waits is dropped.
+fn HookFeed::close(self : HookFeed) -> Unit {
+  self.submit = None
+  self.queue.close()
+}
+
+struct PluginHookJob {
+  feed : HookFeed
+  tools : host_plugins::PluginTools
+  data : String
+  key : String
+}
+
+fn hook_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json], col : String) -> String {
+  match db.first(sql, args) {
+    Ok(Some(r)) => text_column(r, col)
+    _ => ""
+  }
+}
+
+// Event `e` as the hooks are told it: its chat found where the writer did not know it (from its turn or its card),
+// the chat's workspace (none said: the station's `home`) and title. None: no chat of this station's.
+fn hook_found(data : String, e : host_plugins::HookEvent, home : () -> Option[String]) -> Option[(host_plugins::HookEvent, String, Option[String])] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=1000) {
+    Ok(db) => db
+    Err(_) => return None
+  }
+  let session = if e.session != "" {
+    e.session
+  } else if e.turn != "" {
+    hook_text(db, "SELECT session_key FROM turns WHERE id=?1", [base_codec::json_str(e.turn)], "session_key")
+  } else if e.card_thread != 0L {
+    hook_text(db, "SELECT author FROM entries WHERE thread=?1 AND n=?2 AND kind='message'", [sql_db::int64_to_json(e.card_thread), sql_db::int64_to_json(e.card_n)], "author")
+  } else {
+    ""
+  }
+  let row = match db.first("SELECT ws,title FROM sessions WHERE key=?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => Some(r)
+    _ => None
+  }
+  db.close()
+  match row {
+    Some(r) => {
+      let ws = match optional(text_column(r, "ws")) {
+        Some(ws) => ws
+        None => home().unwrap_or("")
+      }
+      if ws == "" { None } else { Some((host_plugins::HookEvent::{ ..e, session }, ws, optional(text_column(r, "title")))) }
+    }
+    None => None
+  }
+}
+
+fn PluginHookJob::run(self : PluginHookJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let e = match self.feed.queue.take(self.key) {
+    Some(e) => e
+    None => return
+  }
+  let (e, ws, title) = match hook_found(self.data, e, fn() { home_workspace(w, self.data) }) {
+    Some(f) => f
+    None => return
+  }
+  let policy = match self.tools.policy(w, ws) {
+    Some(p) => p
+    None => return
+  }
+  // (no wake, no hook: a socket the stop could not end would hold the pool past the station's stop)
+  let wake = host_runtime::subscribe(stop)
+  match host_plugins::system_net(wake) {
+    Ok(net) => {
+      let env = host_plugins::CallEnv::{ secret: host_plugins::no_secret, net, stop, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }
+      let _ = self.tools.hook(ws, policy, e, fn() { title }, env)
+    }
+    Err(_) => ()
+  }
+  host_runtime::unsubscribe(w, stop, wake)
+}

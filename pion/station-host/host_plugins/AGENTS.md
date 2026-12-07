@@ -52,3 +52,13 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   each export it calls on a full tank of `min(fuelPerCall, HOST_FUEL_MOST)`: the ABI check, init, the call and each
   continuation. A call may burn `initial_fuel + (3 + steps) × min(fuelPerCall, HOST_FUEL_MOST)` (19 tanks under the
   host's 16 steps); that and its deadline bound its work, never `fuelPerCall` alone.
+- A plugin's event hook (`hooks.pion`) is fed from the station's own writes (`host_sessions` `plugin_hooks_door.pion`),
+  never `ActorHooks` or a bus of its own. The writer only puts the event in the `HookQueue`, in memory (one waiting a
+  subject and event, bounded, a subject's burst bounded so a hook that starts a turn cannot loop unbounded), and the
+  hooks' own pool takes it: nothing is read, waited for or run on the sessions actor, and what does not fit, or waits
+  as the station stops, is dropped and counted. `chat.created` is a manifest's to name but is not fed yet.
+- A hook is dispatched as a tool is called (one reckoning, `load_entry`, its own instance, `Run` of class `Hook`), within
+  one deadline for the whole dispatch, and is given no secret: no session's lease stands behind an event. It is told
+  the least that names what happened, never a message or an error's detail, and a chat's title only under
+  `workspaceRead: chats.meta`. Its traps count with its tool calls': a quarantined plugin's tools and hooks stop alike.
+  Whatever a hook comes to, the write it followed stands.
