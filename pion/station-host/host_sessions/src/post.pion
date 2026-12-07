@@ -82,15 +82,20 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
         let card = match prop(args,"card") {
           Null => None
           value => {
-            let card = match ConversationCard::from_json_value(value) { Ok(c) => c; Err(e) => return Err(reject(e)) }
-            if card.kind == "options" {
-              let opts = card.options.unwrap_or([])
-              if opts.length() < 1 || opts.length() > 6 { return Err(reject("choose between one and six options")) }
-              for opt in opts {
-                if opt.label.trim() == "" || (opt.action.is_some() && opt.action != Some("reply") && opt.action != Some("close")) { return Err(reject("invalid option")) }
-              }
-            } else if card.kind != "text" { return Err(reject("unsupported conversational card")) }
-            Some(card.to_json())
+            if field(value,"type") == "login" {
+              if field(value,"login").trim() == "" { return Err(reject("login card requires login id")) }
+              Some(base_codec::json_stringify(value))
+            } else {
+              let card = match ConversationCard::from_json_value(value) { Ok(c) => c; Err(e) => return Err(reject(e)) }
+              if card.kind == "options" {
+                let opts = card.options.unwrap_or([])
+                if opts.length() < 1 || opts.length() > 6 { return Err(reject("choose between one and six options")) }
+                for opt in opts {
+                  if opt.label.trim() == "" || (opt.action.is_some() && opt.action != Some("reply") && opt.action != Some("close")) { return Err(reject("invalid option")) }
+                }
+              } else if card.kind != "text" { return Err(reject("unsupported conversational card")) }
+              Some(card.to_json())
+            }
           }
         }
         let raw_paths = match letter_paths(args) { Ok(ps) => ps; Err(e) => return Err(reject(e)) }
