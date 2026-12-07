@@ -55,12 +55,42 @@ fn strings(xs : Array[String]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
+let EXTERNAL_REFUSED : String = "a chat begun outside the workspace through a plugin's connect uses no secret"
+
+// Whether `session` is an external user's through a plugin's connect (host_sessions plugin_external.pion): begun by
+// `plugin:<id>:<uid>`, or in such a connect's thread. Asked of what the store has (a store from before threads were
+// kept has none to ask); a question it cannot answer is taken as yes.
+fn external_session(db : sql_db::Db, session : String) -> Bool {
+  let has = fn(q : String) -> Result[Bool, Unit] {
+    match db.first(q, []) {
+      Ok(Some(_)) => Ok(true)
+      Ok(None) => Ok(false)
+      Err(_) => Err(())
+    }
+  }
+  let (by, threads) = match (has("SELECT 1 FROM pragma_table_info('sessions') WHERE name='created_by'"), has("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'"), has("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_sessions'")) {
+    (Ok(b), Ok(t), Ok(m)) => (b, t && m)
+    _ => return true
+  }
+  if !by && !threads {
+    return false
+  }
+  let started = if by { "LOWER(TRIM(COALESCE(s.created_by,''))) LIKE 'plugin:%'" } else { "0" }
+  let joined = if threads { "EXISTS (SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=s.key AND LOWER(TRIM(COALESCE(t.surface,''))) LIKE 'plugin:%')" } else { "0" }
+  match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND (" + started + " OR " + joined + ")", [text(session)]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(_) => true
+  }
+}
+
 pub fn authenticate(db : sql_db::Db, caller : Caller, home : String) -> Result[String, GrantError] {
   if !valid_workspace(caller.workspace) { return Err(Refused(400, "invalid workspace")) }
   if caller.token == "" || caller.token.starts_with("revoked:") {
     return Err(Refused(401, "session token required"))
   }
   match db.first("SELECT key FROM sessions WHERE token=? AND COALESCE(ws,?)=? AND archived_at IS NULL", [text(caller.token), text(home), text(caller.workspace)]) {
+    Ok(Some(row)) if external_session(db, row_text(row, "key")) => Err(Refused(403, EXTERNAL_REFUSED))
     Ok(Some(row)) => Ok(row_text(row, "key"))
     Ok(None) => Err(Refused(401, "session token is no longer valid"))
     Err(_) => Err(Storage)

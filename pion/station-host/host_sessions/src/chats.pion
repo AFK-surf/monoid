@@ -83,6 +83,7 @@ fn create_chat_in_db(
   cfg : base_codec::Json = base_codec::json_null(),
   statuses : Map[String, (base_codec::Json, base_codec::Json)] = Map::new(),
 ) -> Result[String,sql_db::SqlError] {
+  if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let text = field(args,"text").trim()
   let mode = field(args,"for")
   if text == "" || (mode != "me" && mode != "person") { return Err(reject("give an opening message and who the chat is for")) }

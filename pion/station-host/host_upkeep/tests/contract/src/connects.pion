@@ -225,6 +225,7 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     return Ok(())
   }
   if case == "connect-directory" { return directory_case(w,a,b) }
+  if case == "connect-plugin-claim" { return plugin_claim_case(w,a,b) }
   Err("unknown case " + case)
 }
 
@@ -467,3 +468,31 @@ fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
 }
 
 fn jstr(j : base_codec::Json, k : String) -> String { match base_codec::json_get(j,k) { Some(Str(s)) => s; _ => "" } }
+
+// A connect plugin's claim (connect_directory.pion `plugin_connect_claim`): the first station to claim it holds it and
+// another told of it yields; two that claimed at once hold one between them once they exchanged, whichever way.
+fn plugin_claim_case(w : World, a : String, b : String) -> Result[Unit,String] {
+  let full = fn(_ : String) -> Bool { true }
+  let must = fn(ok : Bool, why : String) -> Result[Unit,String] { if ok { Ok(()) } else { Err(why) } }
+  let (ah,am) = host_upkeep::plugin_connect_claim(w,a,"A","w1","acme.echo")?
+  must(ah && am is Some(_),"A claims it")?
+  let (ah2,am2) = host_upkeep::plugin_connect_claim(w,a,"A","w1","acme.echo")?
+  must(ah2 && am2 is None,"asked again: held, nothing made anew")?
+  let _ = host_upkeep::directory_merge_from(w,b,"B","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,a,"w1")),"",full)?
+  let (bh,bm) = host_upkeep::plugin_connect_claim(w,b,"B","w1","acme.echo")?
+  must(!bh && bm is None,"B, told of A's claim, yields and claims nothing")?
+  let (x,_) = host_upkeep::plugin_connect_claim(w,a,"A","w1","acme.race")?
+  let (y,_) = host_upkeep::plugin_connect_claim(w,b,"B","w1","acme.race")?
+  must(x && y,"each holds its own claim until they exchange")?
+  let of_a = base_codec::json_arr(host_upkeep::directory_of(w,a,"w1"))
+  let of_b = base_codec::json_arr(host_upkeep::directory_of(w,b,"w1"))
+  let _ = host_upkeep::directory_merge_from(w,a,"A","w1","w1",of_b,"",full)?
+  let _ = host_upkeep::directory_merge_from(w,b,"B","w1","w1",of_a,"",full)?
+  let (x2,_) = host_upkeep::plugin_connect_claim(w,a,"A","w1","acme.race")?
+  let (y2,_) = host_upkeep::plugin_connect_claim(w,b,"B","w1","acme.race")?
+  must(x2 != y2,"one station holds it: A " + x2.to_string() + ", B " + y2.to_string())?
+  // (a config.json connect's brought in line beside it leaves the plugin's claim as it is)
+  let _ = host_upkeep::directory_refresh(w,a,"A","w1",Some([]))?
+  let (ah3,_) = host_upkeep::plugin_connect_claim(w,a,"A","w1","acme.echo")?
+  must(ah3,"still A's after config.json's connects were brought in line")
+}

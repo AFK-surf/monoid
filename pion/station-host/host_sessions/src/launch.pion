@@ -343,12 +343,15 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   let cwd = resolve_session_cwd(db,data,row,home)?
   let skey = text_column(row,"key")
-  let opts = station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
+  // (an external user's chat through a plugin's connect runs with no shell or file tool, on Claude Code alone, and is
+  // given no skills: plugin_external.pion)
+  let no_local = is_external_plugin_session(db, skey)
+  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local }
   let instructions = launch_instructions(db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
-  let skills = launch_workspace_skills(data, row, home)?
+  let skills = if no_local { None } else { launch_workspace_skills(data, row, home)? }
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
@@ -358,7 +361,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  let agy_proxy_bin = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only, opts.probe)
+  let agy_proxy_bin = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only || opts.no_local_tools, opts.probe)
   let agy_proxy = agy_proxy_bin.is_some()
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
@@ -517,7 +520,8 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
   let person = if comma.is_some() { "" } else { session_person(db, row) }
   // When a session specifies an explicit workspace but the station's home workspace is unknown (`home` is `None`),
   // never fall back to the station's default agent home or leak its MEMORY/machine/person instructions.
-  let (mem_path, memory) = if workspace.is_some() && home.is_none() {
+  // (nor the workspace's memory, a station's or a person's, to an external user's chat: plugin_external.pion)
+  let (mem_path, memory) = if (workspace.is_some() && home.is_none()) || is_external_plugin_session(db, key) {
     ("", "")
   } else {
     let agent = station_sessions::workspace_agent_home_path(agent_root(data)?, workspace, home)?
@@ -538,6 +542,10 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
 // Whom a session works for (actor.ts `personOf`): its starter's email, a platform starter's as the station knows it.
 fn session_person(db : sql_db::Db, row : Map[String, base_codec::Json]) -> String {
   let creator = text_column(row, "created_by").trim()
+  // (an external user's chat through a plugin's connect works for no member: plugin_external.pion)
+  if jscase::lower(creator).starts_with("plugin:") || is_external_plugin_session(db, text_column(row, "key")) {
+    return ""
+  }
   let candidate = if !creator.starts_with("slack:") {
     creator
   } else {
