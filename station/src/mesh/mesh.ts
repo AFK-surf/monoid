@@ -10,6 +10,7 @@ import { RelayEnrollment } from "./enrollment.ts";
 import { EnrollmentDoor, ENROLLMENT_ALPN, workspaceScope } from "./enrollment-door.ts";
 import { closePeerRelays } from "./peer-relays.ts";
 import { Cause, Clock, Effect, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
+import { stationFeature } from "../features.ts";
 import { log } from "../ops/log.ts";
 import { stationLog } from "../ops/log-export.ts";
 import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
@@ -34,7 +35,7 @@ import { ALPN, type Members, answerGiven, handledGiven, sawBuild, seenDevicesOf,
 import { SERVED_ROUTES, Served } from "./served.ts";
 import { BUILD_HEADER } from "../api/oldest.ts";
 import { accept } from "./accept.ts";
-import { congestionOf } from "./settings.ts";
+import { backupTimingOf, congestionOf } from "./settings.ts";
 import { bindStation, type Endpoint } from "./native.ts";
 import { lanAddrs, tailnetAddrs } from "./lan.ts";
 import { Superseded } from "./superseded.ts";
@@ -64,7 +65,7 @@ export const MeshLive = Layer.effectDiscard(
     const screens = yield* ScreenRegistry;
     const events = yield* Events;
     const rigSide = yield* RigSide;
-    const { restartFront, onHubSleep, data } = yield* Paths;
+    const { restartFront, onHubSleep, data, app } = yield* Paths;
     const run = Effect.gen(function* () {
       // Not in a workspace yet: on the mesh once `enroll` writes cloud.json.
       if (!cloud.state.state) yield* cloud.changes.pipe(Stream.filter(() => cloud.state.state !== null), Stream.runHead);
@@ -94,7 +95,7 @@ export const MeshLive = Layer.effectDiscard(
       yield* Effect.acquireRelease(Effect.sync(() => tokens.hear((t) => handOn(rescue.hand(t.token)))), (off) => Effect.sync(off));
       // (whether this machine's rescue said a new id, `<data>/rescue/node_id`)
       yield* Effect.acquireRelease(Effect.sync(() => wall.every(RESCUE_ID_LOOK_MS, () => handOn(rescue.look()))), (off) => Effect.sync(off)); // timer: a sample of this machine
-      const bind = Effect.tryPromise(() => bindStation(native, { secretKey: key.seed, alpns: [ALPN, PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN, TOOLS_ALPN, ENROLLMENT_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()), ...(relayToken ? { relayToken } : {}) }));
+      const bind = Effect.tryPromise(() => bindStation(native, { secretKey: key.seed, alpns: [ALPN, PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN, TOOLS_ALPN, ENROLLMENT_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()), ...backupTimingOf(config.raw(), stationFeature("stationBackupSlowTiming", config.raw(), app) && process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING !== "1"), ...(relayToken ? { relayToken } : {}) }));
       const acquire = Effect.acquireRelease(
         bind,
         // iroh closes gracefully, waiting on every connection (the keepers' too): up to ~12 s. A station stopping or

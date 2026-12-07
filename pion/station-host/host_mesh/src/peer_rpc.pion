@@ -524,7 +524,7 @@ fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64)
             Err(why) => self.bind_failed(why,now)
             Ok(_) => {
               self.bind_anew(secs)
-              net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding))
+              net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding,backup_slow=self.backup_slow_timing()))
               net.bind_asked=now
             }
           }
@@ -544,7 +544,7 @@ fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64)
 }
 
 fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
-  let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"))
+  let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"),no_backup_slow=env_get(w,"STILLFAIL_NO_BACKUP_SLOW_TIMING"))
   self.mesh_tick_bind(env,now,clock_now_ms(w)/1000L)
   self.relay_sample_tick(now)
   self.active_tick(now)

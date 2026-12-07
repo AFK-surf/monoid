@@ -1189,6 +1189,15 @@ type Opening = { done: Deferred.Deferred<Link, CoreError>; result: { ok: Link } 
 /// A link tried beside an opening still under way (`hedge`).
 type Hedge = { serial: number; credentials: CredentialSource; tx: Deferred.Deferred<Link, CoreError> | null; control: DialControl };
 
+export const BACKUP_KEEP_ALIVE_MS = 5000;
+export const BACKUP_IDLE_MS = 15000;
+export type BackupTiming = { keepAliveMs: number; idleMs: number };
+
+function resolveBackupTiming(env: MeshEnv): BackupTiming | undefined {
+  if (env.backupTiming === null) return undefined;
+  return env.backupTiming ?? { keepAliveMs: BACKUP_KEEP_ALIVE_MS, idleMs: BACKUP_IDLE_MS };
+}
+
 /// What a mesh is made with: where it runs (`host`, `runner`, `tracer`, `iroh`, `wakes`) and what its user's protocol
 /// is, none of which it says itself (the still.fail core's: station/mesh-wire.ts `STATION_MESH` and `meshEnv`).
 export type MeshEnv = {
@@ -1242,6 +1251,9 @@ export type MeshEnv = {
   /// it gave, where it refuses for something else than the credential (the still.fail core's: a workspace's lock,
   /// station/mesh-wire.ts); none, or null: the credential refused (`credential_refused`).
   refusal?: (answer: J, reason: string) => CoreError | null;
+  /// Slower keep-alive / idle timeout on `Backup` paths (`5000/15000` by default);
+  /// `null` disables slow timing (falls back to transport defaults).
+  backupTiming?: BackupTiming | null;
 };
 
 /// The links are kept by station address (`"<workspace>/<station>"`, `endpointId`; a bare station id stands for
@@ -1487,7 +1499,7 @@ export class Mesh {
     relayToken?: string,
   ): Effect.Effect<IrohEndpoint, CoreError> {
     const lookupActive = env.lookup === true && env.relayOnly !== true && relays.length > 0;
-    return Mesh.#bind(env.iroh, secret, relays, env.relayOnly === true, env.lookup === true, env.takes, relayEntries, lookupActive ? relayAllowlist : undefined, lookupActive, env.dht?.() ?? true, relayToken);
+    return Mesh.#bind(env.iroh, secret, relays, env.relayOnly === true, env.lookup === true, env.takes, relayEntries, lookupActive ? relayAllowlist : undefined, lookupActive, env.dht?.() ?? true, relayToken, resolveBackupTiming(env));
   }
 
   /// An endpoint: one at an address or on one relay alone looks nothing up (`lookup` only with a relay, and IP
@@ -1504,6 +1516,7 @@ export class Mesh {
     allowPublicRelays = false,
     dht = true,
     relayToken?: string,
+    backupTiming?: BackupTiming,
   ): Effect.Effect<IrohEndpoint, CoreError> {
     return Effect.mapError(
       iroh.bind({
@@ -1516,6 +1529,7 @@ export class Mesh {
         ...(relayEntries.length > 0 ? { relayEntries } : {}),
         ...(relayAllowlist !== undefined ? { relayAllowlist, allowPublicRelays } : {}),
         ...(relayToken ? { relayToken } : {}),
+        ...(backupTiming ? { backupKeepAliveMs: backupTiming.keepAliveMs, backupIdleMs: backupTiming.idleMs } : {}),
       }),
       (e) => CoreError.plainly("mesh", e, t("core-logic.mesh.bind_failed")),
     );
@@ -5235,12 +5249,13 @@ export class Mesh {
       this.#env.runner.fork(
         Effect.ensuring(
           Effect.gen(function* () {
+            const backupTiming = resolveBackupTiming(self.#env);
             const bound = yield* Effect.result(
               relay === LAN || relay === TAILNET
-                ? Mesh.#bind(self.#env.iroh, key, [], false, false, [], [], [], false)
+                ? Mesh.#bind(self.#env.iroh, key, [], false, false, [], [], [], false, true, undefined, backupTiming)
                 : fence !== undefined
-                  ? Mesh.#bind(self.#env.iroh, key, fence, false, false, [], [], fence, false, true, self.#tokenFor(key))
-                  : Mesh.#bind(self.#env.iroh, key, [relay], true, false, [], [], [relay], false, true, self.#tokenFor(key)),
+                  ? Mesh.#bind(self.#env.iroh, key, fence, false, false, [], [], fence, false, true, self.#tokenFor(key), backupTiming)
+                  : Mesh.#bind(self.#env.iroh, key, [relay], true, false, [], [], [relay], false, true, self.#tokenFor(key), backupTiming),
             );
             const endpoint = bound._tag === "Success" ? bound.success : null;
             if (endpoint === null) {

@@ -181,7 +181,7 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
   let handed = if at_address { "" } else { self.relay_token_for(key) }
   effect::uninterruptible_k(
     fn(uk : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
-      bind_k(self.sh, relays, relay_only, Binding::none(), [], key, relay_token=handed, relay_allowlist=Some(relays), dht=!at_address, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
+      bind_k(self.sh, relays, relay_only, Binding::none(), [], key, relay_token=handed, relay_allowlist=Some(relays), dht=!at_address, backup_timing=self.options.backup_timing, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
         let ours = !self.closed && match self.pinned.get(way) {
           Some(now) => now.uid == uid
           None => false

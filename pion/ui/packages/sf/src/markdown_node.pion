@@ -46,8 +46,8 @@ pub fn MdTypography::default() -> MdTypography {
 /// `ink` (0: the theme's text); `document`: its headings a document's; `bleed`: how far past its column either side its
 /// tables scroll, as it changes (a chat's margin, by the width its list is given: bound, its tables kept); `copy`: its tables offer to be copied; `code_keys`: its blocks of code have their keys (a sample only shown: none); `fit_tables`: each table shown whole in the column, as much
 /// smaller as makes it fit, rather than part of it left to scroll to (a chat's shared picture: markdown's); `paths`: the files its paths name are a session's (chips);
-/// `found`: words found, in bold; `found_at`, where a find marks them (None: in bold alone): each coloured in, the one it
-/// is at (counting them through all its words, -1 none) with a line at its foot (found_marks); `lit`, a passage of
+/// `found`: words found, in bold; `found_at`, where a find marks them (None: in bold alone): passive matches in
+/// `Theme::find_bg()`, and the active one it is at (counting them through all its words, -1 none) in `Theme::find_active_bg()` with an accent line at its foot (found_marks); `lit`, a passage of
 /// its words and the ground it is lit on now, where a paragraph's words have it (passage_marks: a quote's that led
 /// here, as it flashes); `on_link` where a link leads, `on_link_hold` a link held; `on_link_shown`, each
 /// paragraph's links as they are (its words' node, each link's way, its words and its first run: what shows over one
@@ -1052,7 +1052,7 @@ fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size :
     let found = fn() {
       match (md.found_at)() {
         Some(at) =>
-        found_marks(runs(), (md.found)(), if at == found_all { at } else if at < 0 { -1 } else { at - (md.before)() })
+        found_marks(runs(), (md.found)(), if at == found_all { at } else if at < 0 { -1 } else { let i = at - (md.before)(); if i < 0 { -1 } else { i } })
         Option::None => []
       }
     }
