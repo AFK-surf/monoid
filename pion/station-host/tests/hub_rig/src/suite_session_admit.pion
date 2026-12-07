@@ -120,6 +120,7 @@ fn suite_session_admit(w : World) -> Unit {
     for spill in ["\"any\"", "\"capacity\""] {
       sa_policy(rig, sa_rule("chat_placement", sa_tier("main", true, pool="main") + "," + sa_tier("standby", false, pool="standby"), spill=spill))
       sa_refused(sa_open(rig), "GLOBAL_CAP_REACHED", "the main pool's tier is not this station's")
+      sa_refused(sa_open(rig, more=",\"placedTier\":\"main\""), "GLOBAL_CAP_REACHED", "placed on another pool's tier")
     }
     sa_policy(rig, sa_rule("chat_placement", sa_tier("main", false, pool="main") + "," + sa_tier("standby", true, pool="standby"), spill="\"capacity\""))
     sa_is(sa_open(rig), "acct-payg", "the main pool was full elsewhere: this station's tier takes it")
@@ -147,6 +148,9 @@ fn suite_session_admit(w : World) -> Unit {
     sa_refused(sa_open(rig), "METERED_DISALLOWED", "only the account billed by use left")
     sa_policy(rig, sa_rule("chat_placement", two, spill="\"capacity\""))
     sa_refused(sa_open(rig), "METERED_DISALLOWED", "signed out is not full")
+    // A placement over every station went on to the later tier (another station's subscription full): judged from it.
+    sa_is(sa_open(rig, more=",\"placedTier\":\"any\""), "acct-payg", "placed on the later tier")
+    sa_refused(sa_open(rig, more=",\"placedTier\":\"other\""), "METERED_DISALLOWED", "a tier the rule has not")
     sa_policy(rig, sa_rule("chat_placement", two, spill="\"offline\""))
     sa_refused(sa_open(rig), "METERED_DISALLOWED", "an account refused here is no tier offline")
 

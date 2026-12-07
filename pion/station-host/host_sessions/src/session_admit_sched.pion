@@ -21,14 +21,15 @@ struct SessionAdmit {
 }
 
 // What holds a new chat of workspace `ws` here (none: no policy in force, or no rule of its for this chat). It is asked
-// about as the station that placed it asked (scheduling_place.pion), by what its body (`asked`) says of it.
+// about as the station that placed it asked (scheduling_place.pion), by what its body (`asked`) says of it: the tier
+// that placement went on to (`placedTier`) too, which this station, seeing no other's accounts, cannot judge itself.
 fn session_admit(w : World, db : sql_db::Db, owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ws : Option[String], requester : String, runtime : String, model : Option[String], asked : base_codec::Json) -> Result[Option[SessionAdmit],String] {
   let of = match ws { Some(id) => id; None => home_workspace(w,owner.data).unwrap_or("") }
   let routed = match sched_route_policy(db,of)? { Some(r) => r; None => return Ok(None) }
   let (here,_) = sched_here(owner.data)
   let request : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("chat_placement")),("explicitStation",base_codec::json_str(here)),("topK",base_codec::json_int(50))]
   let preset = optional(field(asked,"preset")).unwrap_or(field(prop(asked,"presetCopy"),"id"))
-  for kv in [("requester",requester),("runtime",runtime),("model",model.unwrap_or("")),("key",field(asked,"clientKey")),("presetId",preset)] {
+  for kv in [("requester",requester),("runtime",runtime),("model",model.unwrap_or("")),("key",field(asked,"clientKey")),("presetId",preset),("placedTier",field(asked,"placedTier"))] {
     if kv.1 != "" { request.push((kv.0,base_codec::json_str(kv.1))) }
   }
   let request = base_codec::json_obj(request)
