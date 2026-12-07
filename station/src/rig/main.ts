@@ -21,7 +21,7 @@ import { bindStation } from "../mesh/native.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, peerCall, servePeer } from "../mesh/peer.ts";
 import { DeviceRefused, PEER_HTTP_ALPN, rigAllowed, serveHttp } from "../mesh/peer-http.ts";
 import { fileRecoverStore, keepRelays, wantedRelays } from "../mesh/relays.ts";
-import { congestionOf } from "../mesh/settings.ts";
+import { backupTimingOf, congestionOf } from "../mesh/settings.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { DISK_EVERY_MS, diskEvery, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
@@ -297,7 +297,7 @@ export const RigMeshLive = Layer.effectDiscard(
       // Kept on the relays its workspace's ways keep on, as a station is (mesh/relays.ts).
       const bound = wantedRelays(cloud);
       const endpoint = yield* Effect.acquireRelease(
-        Effect.promise(() => bindStation(native, { secretKey: key.seed, alpns: [PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()) })),
+        Effect.promise(() => bindStation(native, { secretKey: key.seed, alpns: [PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()), ...backupTimingOf(config.raw(), process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING !== "1") })),
         (endpoint) => Effect.ignore(Effect.timeoutOption(Effect.promise(() => endpoint.close()), "1 second")),
       );
       log.info("mesh", "rig listening", { rig: endpoint.id(), workspace: cloud.state!.workspace_name, sockets: endpoint.sockets(), lan: lanAddrs(endpoint.sockets()) });

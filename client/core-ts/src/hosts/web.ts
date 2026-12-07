@@ -28,7 +28,7 @@ const STORE = "values";
 const RECORDS = "records";
 
 /// What client/iroh-wasm's module gives (web/src/core/iroh-pkg).
-export type IrohModule = { bind(options: { secretKey: Uint8Array; relayUrls: string[]; relayEntries?: { entry: string; relay: string }[]; relayAllowlist?: string[]; relayToken?: string }): Promise<unknown> };
+export type IrohModule = { bind(options: { secretKey: Uint8Array; relayUrls: string[]; relayEntries?: { entry: string; relay: string }[]; relayAllowlist?: string[]; relayToken?: string; backupKeepAliveMs?: number; backupIdleMs?: number }): Promise<unknown> };
 
 /// What the core uses of SQLite's WASM build (`@sqlite.org/sqlite-wasm`, its oo1 API), as worker.ts loads it: a
 /// database on the pool of OPFS files (`opfs-sahpool`), and one in memory.
@@ -553,6 +553,8 @@ export function webIroh(load: () => Promise<IrohModule>): Iroh {
         ...(o.relayEntries ? { relayEntries: o.relayEntries } : {}),
         ...(o.relayAllowlist !== undefined ? { relayAllowlist: o.relayAllowlist } : {}),
         ...(o.relayToken ? { relayToken: o.relayToken } : {}),
+        ...(o.backupKeepAliveMs !== undefined ? { backupKeepAliveMs: o.backupKeepAliveMs } : {}),
+        ...(o.backupIdleMs !== undefined ? { backupIdleMs: o.backupIdleMs } : {}),
       }) as Promise<BoundEndpoint>,
     (b) => b,
     { relayControls: true },

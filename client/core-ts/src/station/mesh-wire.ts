@@ -708,6 +708,7 @@ export function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: st
 /// it a device waiting to be confirmed is told its credential was refused, and asks the cloud for another at each try).
 export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) => boolean): MeshEnv {
   const leaves=new LeafLinks();
+  const procEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
   return {
     prepare: leaves.prepare,
     linked: leaves.linked,
@@ -717,6 +718,7 @@ export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) =>
     iroh,
     wakes: inner.wakes,
     ...STATION_MESH,
+    ...(procEnv?.STILLFAIL_NO_BACKUP_SLOW_TIMING === "1" ? { backupTiming: null } : {}),
     dht: () => prefs.dhtOn(inner.data),
     ...takes(inner),
     hotRelays: HOT_RELAYS,

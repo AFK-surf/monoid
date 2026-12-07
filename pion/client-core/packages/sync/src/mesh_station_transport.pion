@@ -32,6 +32,7 @@ pub struct MeshStationConfig {
   pub get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit]
   // what keeps the station active by the wire (`StationMesh::activity`): each foreground request and open stream noted
   pub activity : Option[StationActivity]
+  pub backup_timing : Option[mesh::BackupTiming]
 }
 
 pub fn MeshStationConfig::new(
@@ -53,6 +54,7 @@ pub fn MeshStationConfig::new(
   store : Option[mesh::Store] = None,
   get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit] = None,
   activity : Option[StationActivity] = None,
+  backup_timing : Option[mesh::BackupTiming] = Some(mesh::BackupTiming::default()),
 ) -> MeshStationConfig {
   MeshStationConfig::{
     workspace: workspace,
@@ -73,6 +75,7 @@ pub fn MeshStationConfig::new(
     store: store,
     get_mesh_k: get_mesh_k,
     activity: activity,
+    backup_timing: backup_timing,
   }
 }
 
@@ -926,6 +929,7 @@ fn MeshStationTransport::ensure_mesh_k(
     relay_hand_on=relay_hand_on_context(),
     // (the station's word as the link's error, read by `record_failed_admission`)
     refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] { station_mesh_refusal(ans, reason) }),
+    backup_timing=self.config.backup_timing,
   )
   let store = match self.config.store {
     Some(s) => s
