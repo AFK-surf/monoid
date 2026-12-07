@@ -4,8 +4,8 @@
 // is looked at by `lstat` alone but for a small one, read whole only to say whether it is damaged.
 //
 // - `id`, `state`, `why`: `Reckoning::states`, as `plugin_states` says them.
-// - `effectiveCaps`, `tools`, `hookEvents`: what the effective manifest (`reg::effective_manifest`, declared and
-//   granted) holds: its grants' keys (`reg::grant_key`), its tools' and its hook events' names; a grant the workspace
+// - `effectiveCaps`, `tools`, `hookEvents`: what the effective manifest (`proto::effective_manifest`, declared and
+//   granted) holds: its grants' keys (`proto::grant_key`), its tools' and its hook events' names; a grant the workspace
 //   left out is in none of them. An entry whose manifest or grants cannot be read has none.
 // - `apiIssues`: each surface of the effective manifest this station runs and cannot run at the API version the
 //   manifest says (`api_issues`: `path`, `code`, `message`); `[]` where every one runs, or none can be read.
@@ -49,13 +49,13 @@ fn granted_view(e : reg::InstalledPlugin) -> (Array[String], Array[String], Arra
   for s in m.capabilities.secrets {
     secrets.push(s.key)
   }
-  let eff = match reg::granted_keys(e.granted_caps) {
-    Ok(keys) => reg::effective_manifest(m, keys)
+  let eff = match proto::granted_keys(e.granted_caps) {
+    Ok(keys) => proto::effective_manifest(m, keys)
     Err(_) => return ([], [], [], secrets, none)
   }
   let caps : Array[String] = []
   for p in proto::permissions(eff) {
-    let k = reg::grant_key(p.key, p.params)
+    let k = proto::grant_key(p.key, p.params)
     if !caps.contains(k) {
       caps.push(k)
     }

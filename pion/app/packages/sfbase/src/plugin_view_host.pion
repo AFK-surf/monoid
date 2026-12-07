@@ -2,7 +2,6 @@ import "codec"
 import "collections"
 import "crypto"
 import "plugin_proto" as proto
-import "plugin_registry" as reg
 import "signals"
 import "ui"
 import "wasm_vm"
@@ -16,7 +15,7 @@ import "wasm_vm"
 //
 // Before anything runs, the module the core handed (`plugin.module` with its bytes beside: `plugin_view_module_ask`) is
 // hashed here again against the registry's `wasmSha256`, and the manifest the registry holds for it is read, cut to what
-// the workspace granted (`plugin_registry`'s `effective_manifest`, the one manifest anything here is checked against)
+// the workspace granted (`plugin_proto`'s `effective_manifest`, the one manifest anything here is checked against)
 // and the module audited against that (`plugin_proto`'s `audit_wasm`): another module, a sidebar applet the manifest
 // does not name or the workspace did not grant, an import it may not have, never begins. The `monoid` imports a view gets are `log`, `now_ms`, `crypto_sha256` and
 // `crypto_hmac_sha256` (each held to `import_allowed_in` its op class); `random_bytes` is refused (status 1: the app has
@@ -365,11 +364,11 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
     Err(code) => return Err(PvRefused::Api(code))
     Ok(_) => ()
   }
-  let granted_keys = match reg::granted_keys(granted) {
+  let granted_keys = match proto::granted_keys(granted) {
     Ok(k) => k
     Err(e) => return Err(PvRefused::Checks(e))
   }
-  let m = reg::effective_manifest(asked, granted_keys)
+  let m = proto::effective_manifest(asked, granted_keys)
   let mut title = Option::None
   for c in m.contributes.views {
     if c.slot == "sidebar_applet" && c.id == v.view {

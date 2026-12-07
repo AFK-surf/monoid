@@ -49,7 +49,7 @@ const entryOf = (id: string, m: string, w: Buffer, tier: string, granted: unknow
   tier, granted_caps: JSON.stringify(granted), installed_by: "u-owner", installed_epoch: epoch, approval_sig: null,
 });
 const schedEntry = (epoch: number) => entryOf(ID, manifest, wasm, "Tier1PureWorkspace", [{ key: "sched.hooks", params: ["filter", "score"] }], epoch);
-/// What `plugin_registry::full_grants` makes of kv_counter's manifest: its tools, then its store.
+/// What `plugin_proto::full_grants` makes of kv_counter's manifest: its tools, then its store.
 const kvGrants = [...["kv_get", "kv_put", "kv_del", "kv_bump"].map((t) => ({ key: "tool", params: [t] })), { key: "kv", params: ["workspace", "64"] }];
 
 /// The registry at `epoch` with the plugin (installed at `schedAt`) and `more`, as a device outside safe mode makes it

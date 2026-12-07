@@ -102,7 +102,7 @@ function fits(s: unknown, most: number): string {
 }
 
 /// The titles of the sidebar applets `granted` (an entry's `granted_caps`) gives: `ui.view` of two words, the slot and
-/// the title (`plugin_registry` effective.pion `grant_key`).
+/// the title (`plugin_proto` grants.pion `grant_key`).
 function appletsGranted(granted: string): Set<string> {
   const out = new Set<string>();
   let j: unknown;
@@ -122,7 +122,7 @@ function appletsGranted(granted: string): Set<string> {
 
 /// What a manifest says of the plugin to show: its name and summary, where they fit, and the ids of the sidebar applets
 /// it was granted (`contributes.views[]` of slot `sidebar_applet`, each an id as `plugin_proto`'s manifest has one, as
-/// `plugin_registry` `effective_manifest` cuts them: by its title, none of two that share one), ROW_VIEWS at most.
+/// `plugin_proto` `effective_manifest` cuts them: by its title, none of two that share one), ROW_VIEWS at most.
 function shownOf(manifest: string, granted: string): { name: string; summary: string; views: string[] } {
   let m: unknown;
   try {
