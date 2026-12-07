@@ -1,9 +1,10 @@
 # Working on still.fail cloud (for agents)
 
-- It keeps only what is about people: accounts and sign-in, workspaces, members and roles, invitations, the list of a
-  workspace's stations, each whole or one that only runs tasks (a rig, listed with the member whose it is; who may
-  use it is that member's signature, checked by the machine, never the cloud's to say; listing it as the other kind
-  changes nothing on the machine by itself, `station/AGENTS.md`), members' credentials and their revocation, the
+- It keeps only what is about people: accounts and sign-in (with their plans: a referral counts by a station identity,
+  its public key, once and only as this cloud first enrolls it, `src/directory/referrals.ts`), workspaces, members and
+  roles, invitations, the list of a workspace's stations, each whole or one that only runs tasks (a rig, listed with
+  the member whose it is; who may use it is that member's signature, checked by the machine, never the cloud's to say;
+  listing it as the other kind changes nothing on the machine by itself, `station/AGENTS.md`), members' credentials and their revocation, the
   provisioning keys a workspace's managers give a console to enroll whole stations with (`src/directory/stations.ts`:
   each works only while its maker manages the workspace, and opens `/v1/provision/*` alone),
   still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config (the

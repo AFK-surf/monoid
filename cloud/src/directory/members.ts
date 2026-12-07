@@ -127,24 +127,40 @@ export class DirectoryMembers {
     return this.#host.view(sub, workspace, this.#host.changed(workspace, true));
   }
 
+  /**
+   * An invitation by link: to one email, or (`email` null) to whoever opens it first, signed in with any email: a
+   * link for a group chat. One to anyone is never an owner's (a link passed on would hand the workspace over), an
+   * admin's only from an owner, and holds a seat as any other until it is accepted once, which uses it up.
+   */
   async invite(sub: string, workspace: string, role: Role, email: string | null): Promise<{ token: string; id: string; expires_at: number }> {
-    const mine = this.#db.role(sub, workspace, MANAGERS);
+    this.#db.role(sub, workspace, MANAGERS);
     if (!ROLES.includes(role)) fail(400, "invalid_role");
-    if (role === "owner" && mine !== "owner") fail(403, "forbidden");
-    if (email === null || !/^[^\s@]{1,64}@[^\s@]{1,190}$/.test(email)) fail(400, "invalid_email");
-    if (this.#db.one("SELECT 1 AS x FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = lower(?)", workspace, email!)) fail(409, "already_member");
-    const open = this.#db.one("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND expires_at > ?", workspace, nowSeconds())!.n as number;
-    // Every open invitation holds a seat, but a newer one to the same email takes the older one's.
-    const replaces = this.#db.one("SELECT 1 AS x FROM invitations WHERE workspace = ? AND email = ? AND expires_at > ?", workspace, email!.toLowerCase(), nowSeconds()) ? 1 : 0;
-    if (open - replaces >= LIMITS.openInvitations) fail(429, "too_many_invitations");
-    if (this.#host.seats(workspace, true) - replaces >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
+    if (email === null && role === "owner") fail(400, "owner_invitation_needs_email");
+    if (email !== null && !/^[^\s@]{1,64}@[^\s@]{1,190}$/.test(email)) fail(400, "invalid_email");
+    const address = email?.toLowerCase() ?? null;
+    // Asked again after the token's hash is made: they may have stopped managing it, or its seats filled, meanwhile.
+    const allowed = () => {
+      const mine = this.#db.role(sub, workspace, MANAGERS);
+      // An admin's link to anyone makes members alone: an admin's to anyone is an owner's to give.
+      if ((role === "owner" || (role === "admin" && address === null)) && mine !== "owner") fail(403, "forbidden");
+      if (address !== null && this.#db.one("SELECT 1 AS x FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = ?", workspace, address)) fail(409, "already_member");
+      const open = this.#db.one("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND expires_at > ?", workspace, nowSeconds())!.n as number;
+      // Every open invitation holds a seat, but a newer one to the same email takes the older one's.
+      const replaces = address !== null && this.#db.one("SELECT 1 AS x FROM invitations WHERE workspace = ? AND email = ? AND expires_at > ?", workspace, address, nowSeconds()) ? 1 : 0;
+      if (open - replaces >= LIMITS.openInvitations) fail(429, "too_many_invitations");
+      if (this.#host.seats(workspace, true) - replaces >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
+    };
+    allowed();
     const token = randomSecret();
     const id = ulid();
     const expires = nowSeconds() + INVITATION_TTL_SEC;
-    // A newer invitation for the same email replaces the older one.
-    this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, email!.toLowerCase());
-    this.#db.run("INSERT INTO invitations (id, workspace, token_hash, role, email, created_by, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      id, workspace, await digest(token), role, email!.toLowerCase(), sub, expires);
+    const hash = await digest(token);
+    allowed();
+    this.#db.ctx.storage.transactionSync(() => {
+      // A newer invitation for the same email replaces the older one.
+      if (address !== null) this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
+      this.#db.run("INSERT INTO invitations (id, workspace, token_hash, role, email, created_by, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)", id, workspace, hash, role, address, sub, expires);
+    });
     this.#host.changed(workspace, false);
     this.#host.tell(this.#db.byEmail(email), LIST);
     return { token, id, expires_at: expires };
@@ -166,6 +182,9 @@ export class DirectoryMembers {
     const workspace = row!.workspace as string;
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
+    // A link to anyone opened by one already in it, giving them nothing more, is left for whom it was meant.
+    const raises = !existing || ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role);
+    if (row!.email === null && !raises) return this.#host.view(sub, workspace);
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM invitations WHERE id = ?", row!.id);
       // Accepting never lowers a role someone already has.
@@ -267,7 +286,8 @@ export class DirectoryMembers {
   /**
    * The account deletes itself (DELETE /v1/me; its sessions end in its own object): the workspaces only it is in go as
    * deleteWorkspace takes them, it leaves the others, and what is kept of it goes: its row, push registrations, devices,
-   * lock requests, bug reports, and what waits for its email (pending, added, invitations). Refused (409 sole_owner)
+   * lock requests, bug reports, its referrals not counted (those counted no longer name it), and what waits for its
+   * email (pending, added, invitations). Refused (409 sole_owner)
    * while it is the only owner of a workspace others are in: they would be left with no one to manage it.
    */
   async deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
@@ -305,6 +325,7 @@ export class DirectoryMembers {
         this.#db.run("DELETE FROM invitations WHERE lower(email) = lower(?)", email);
         this.#db.run("DELETE FROM added_mail_retries WHERE lower(email) = lower(?)", email);
       }
+      this.#host.forgetReferrals(sub);
       this.#db.run("DELETE FROM users WHERE sub = ?", sub);
     });
     this.#host.resetDevicesSeen({ sub });

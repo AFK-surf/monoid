@@ -31,6 +31,11 @@ export const PLANS = {
   admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE },
 } as const;
 export type Plan = keyof typeof PLANS;
+/** What an account may create and each workspace it created may hold: its plan's, the free one raised by referrals
+ * (directory/referrals.ts `freeCaps`). */
+export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number };
+/** What a workspace may hold: its own limits (`enterprise`, one the admin made for a company), or its creator's. */
+export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number };
 
 /** The events socket's subprotocols (api.ts socketToken). */
 export const EVENTS_PROTOCOLS = ["stillfail-events"] as const;
@@ -121,7 +126,7 @@ export type PersonLockAsk = { sub: string; root?: string; genesis?: string; afte
 /** What each of the directory's calls serves, as its load is counted (adminLoad); "other" for one not listed. */
 export const FAMILIES: Record<string, string> = {
   accountFor: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
-  me: "me", invitationsFor: "me", setOwnPicture: "me", deleteAccount: "me", revokeSessions: "me",
+  me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", deleteAccount: "me", revokeSessions: "me",
   isBeta: "beta",
   seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets",
   fetch: "sockets", webSocketMessage: "sockets", webSocketClose: "sockets", webSocketError: "sockets",
