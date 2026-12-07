@@ -312,7 +312,9 @@ pub fn sql_entry_put() -> String {
   "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)"
 }
 
-/// PUT_CHAT in collection.ts. An older records database only supplies rows missing here.
+/// PUT_CHAT in collection.ts. An older records database only supplies rows missing here. A row of a chat its station
+/// said went elsewhere (`moved`) or one deleted from here (`chatsDeleting`, `cc_chat_delete.pion`) is not written:
+/// `chats.ts` `#notHere`.
 pub fn sql_chat_upsert(only_new : Bool = false) -> String {
   let names : Array[String] = []
   let exprs : Array[String] = []
@@ -329,7 +331,7 @@ pub fn sql_chat_upsert(only_new : Bool = false) -> String {
   let conflict = if only_new { "DO NOTHING" } else { "DO UPDATE SET " + updates.join(", ") }
   "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, made, " +
   names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, 3, " +
-  exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) ON CONFLICT (station, archived, id) " + conflict
+  exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) AND NOT EXISTS (SELECT 1 FROM meta, json_each(CASE WHEN json_valid(meta.value) THEN meta.value ELSE '[]' END) AS d WHERE meta.key = 'chatsDeleting' AND json_extract(d.value, '$[0]') = ?1 AND json_extract(d.value, '$[1]') = ?6) ON CONFLICT (station, archived, id) " + conflict
 }
 
 pub fn sql_thread_upsert() -> String {

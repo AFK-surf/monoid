@@ -1281,6 +1281,27 @@ export class Data {
     return changed;
   }
 
+  /// The sessions of `station` deleted from here that it has not deleted yet (db/chats.ts `putDeleting`).
+  deleting(station: string): string[] {
+    return this.of(station)?.deleting(station) ?? [];
+  }
+
+  /// A chat of `station` deleted from here (`at`: when), or no more (null; `free`: its rows made again): whether that
+  /// changed what was known (its account's database not open: nothing kept).
+  putDeleting(station: string, session: string, at: number | null, free = false): boolean {
+    return this.of(station)?.putDeleting(station, session, at, free) ?? false;
+  }
+
+  /// Resolves ONLY once what was written of `station`'s account database is durably committed; fails with `SqlError`
+  /// where it could not be (or no database of it is open).
+  writtenDurableOf(station: string): Effect.Effect<void, SqlError> {
+    return Effect.suspend(() => {
+      const db = this.of(station);
+      if (db === undefined) return Effect.fail(new SqlError("station account database unavailable", "other"));
+      return db.writtenDurable;
+    });
+  }
+
   /// Where a chat of `station` is now (by its session, or its thread there), as the stations said it went, station by
   /// station: its station, session and thread there; null where none said it went, or what they said goes round.
   chatNow(station: string, by: { session: string } | { thread: number }): { station: string; session: string; thread: number | null } | null {

@@ -4,6 +4,7 @@ import { glanced, work } from "../work.ts";
 import { CHAT_READS, rowColumns, type ChatRead } from "./chat-reads.ts";
 import {
   type ChatCols,
+  DELETING_META,
   type ChatFound,
   type DbEnv,
   type HeadRow,
@@ -60,6 +61,10 @@ export class ChatsStore {
   readonly #moved = new Map<string, Map<string, MovedTo>>();
   readonly #movedThreads = new Map<string, Map<number, string>>();
   #movedMade = false;
+  /// The chats deleted from here that their station has not deleted yet (`putDeleting`), by station and session: when
+  /// each was asked. Kept in `meta` (DELETING_META), read whole as the database opens: the few asked while their
+  /// station was not reached.
+  readonly #deleting = new Map<string, Map<string, number>>();
   #sharedSidecarMade = false;
 
   constructor(env: DbEnv, summaryOf: (station: string, key: string) => J) {
@@ -80,6 +85,26 @@ export class ChatsStore {
     }
   }
 
+  /// The chats deleted from here as `meta` keeps them (`[[station, session, at], ...]`): an entry not of that shape left
+  /// out.
+  openDeleting(): void {
+    const raw = this.#env.sql.all("SELECT value FROM meta WHERE key = ?", [DELETING_META])[0]?.[0];
+    if (typeof raw !== "string") return;
+    let list: unknown;
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(list)) return;
+    for (const e of list) {
+      if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "string" || typeof e[2] !== "number") continue;
+      let of = this.#deleting.get(e[0]);
+      if (of === undefined) this.#deleting.set(e[0], (of = new Map()));
+      of.set(e[1], e[2]);
+    }
+  }
+
   openSharedSidecar(snapshot?: SchemaSnapshot): void {
     try {
       ensureSharedSidecar(this.#env.sql, snapshot);
@@ -95,6 +120,8 @@ export class ChatsStore {
 
   forgetStation(station: string): void {
     for (const list of ["chats", "archived"] as const) this.#chatsHeld.delete(K(list, station));
+    // (what was deleted of it here goes with it: nothing is sent to a station gone from the workspace)
+    if (this.#deleting.delete(station)) this.#writeDeleting();
     if (this.#sharedSidecarMade) {
       this.#env.run("DELETE FROM shared_sidecar WHERE station = ?", [station]);
       this.#env.run("DELETE FROM shared_meta WHERE station = ?", [station]);
@@ -198,7 +225,7 @@ export class ChatsStore {
       rows.forEach((row, i) => {
         const id = idText(get(row, "id"));
         // (one the station said went elsewhere: not listed of it, its rows gone as gone ones go)
-        if (id === null || seen.has(id) || this.#movedAway(station, row)) return;
+        if (id === null || seen.has(id) || this.#notHere(station, row)) return;
         seen.add(id);
         items.push([id, row]);
         if (places !== undefined) given.push(places[i]!);
@@ -291,7 +318,7 @@ export class ChatsStore {
       glanced.chatRowsWalked += pageRows.length;
       for (const row of pageRows) {
         const id = idText(get(row, "id"));
-        if (id === null || pageSeen.has(id) || this.#movedAway(station, row)) continue;
+        if (id === null || pageSeen.has(id) || this.#notHere(station, row)) continue;
         pageSeen.add(id);
         items.push([id, row]);
       }
@@ -502,7 +529,7 @@ export class ChatsStore {
     const id = idText(get(row, "id"));
     if (id === null || !this.#env.listed(station, "chats")) return;
     // (one the station said went elsewhere: not listed of it)
-    if (this.#movedAway(station, row)) return this.dropChat(station, id);
+    if (this.#notHere(station, row)) return this.dropChat(station, id);
     this.#env.write(() => {
       const h = this.#chatsHeld.get(K("chats", station))?.get(id);
       if (h !== undefined && h.row === row && Object.isFrozen(row)) {
@@ -609,12 +636,52 @@ export class ChatsStore {
     });
   }
 
-  /// Whether a row is one `station` said went elsewhere (`putMoved`): not listed of it.
-  #movedAway(station: string, row: J): boolean {
+  // ── chats deleted from here ──
+
+  /// The sessions of `station` deleted from here that it has not deleted yet (`putDeleting`).
+  deleting(station: string): string[] {
+    return [...(this.#deleting.get(station)?.keys() ?? [])];
+  }
+
+  /// A chat of `station` deleted from here (`at`: when it was asked), or no more (null: its station deleted it, refused
+  /// to, or went). Kept in `meta` in the write that takes its rows (`dropChatsOf`): they are not listed of it again while
+  /// it stands (#notHere), across restarts and its lists read again. Let go with `free` (its station refused), its rows
+  /// are made again. Whether that changed what was known.
+  putDeleting(station: string, session: string, at: number | null, free = false): boolean {
+    const of = this.#deleting.get(station);
+    if (at === null) {
+      if (of === undefined || !of.delete(session)) return false;
+      if (of.size === 0) this.#deleting.delete(station);
+    } else {
+      if (of?.has(session) === true) return false;
+      if (of === undefined) this.#deleting.set(station, new Map([[session, at]]));
+      else of.set(session, at);
+    }
+    this.#env.write(() => {
+      this.#writeDeleting();
+      if (at !== null) this.dropChatsOf(station, session);
+      else if (free) this.#env.tellFreed(station, session);
+    });
+    return true;
+  }
+
+  /// What is deleted from here, as `meta` keeps it: every station's, by station and session (collection.ts PRECIOUS:
+  /// the device's own, written again where its burst could not be).
+  #writeDeleting(): void {
+    const list: [string, string, number][] = [];
+    for (const [station, of] of this.#deleting) for (const [session, at] of of) list.push([station, session, at]);
+    list.sort((a, b) => (a[0] !== b[0] ? (a[0] < b[0] ? -1 : 1) : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    this.#env.run(`INSERT OR REPLACE INTO meta (key, value) VALUES ('${DELETING_META}', ?)`, [JSON.stringify(list)]);
+  }
+
+  /// Whether a row is one `station` said went elsewhere (`putMoved`) or one deleted from here (`putDeleting`): not
+  /// listed of it.
+  #notHere(station: string, row: J): boolean {
     const of = this.#moved.get(station);
-    if (of === undefined || of.size === 0) return false;
+    const gone = this.#deleting.get(station);
+    if ((of === undefined || of.size === 0) && gone === undefined) return false;
     const session = get(row, "session");
-    return typeof session === "string" && of.has(session);
+    return typeof session === "string" && (of?.has(session) === true || gone?.has(session) === true);
   }
 
   /// A listed row written of `station` whose chat says it came from another station of its workspace (its record's
@@ -1032,7 +1099,7 @@ export class ChatsStore {
       const keep = new Set<string>();
       for (const row of rows) {
         const id = idText(get(row, "id"));
-        if (id === null || this.#movedAway(station, row)) continue;
+        if (id === null || this.#notHere(station, row)) continue;
         keep.add(id);
         const sc = sidecars.get(id);
         if (sc !== undefined) this.#putSidecarRow(station, id, sc);
@@ -1051,7 +1118,7 @@ export class ChatsStore {
     this.#env.write(() => {
       const id = idText(get(row, "id"));
       if (id === null || !this.#env.listed(station, "chats")) return;
-      if (this.#movedAway(station, row)) {
+      if (this.#notHere(station, row)) {
         this.dropChat(station, id);
         return;
       }
@@ -1074,7 +1141,7 @@ export class ChatsStore {
         for (const u of updates) {
           const id = idText(get(u.row, "id"));
           if (id === null) continue;
-          if (this.#movedAway(station, u.row)) {
+          if (this.#notHere(station, u.row)) {
             this.dropChat(station, id);
             continue;
           }
@@ -1164,7 +1231,7 @@ export class ChatsStore {
         }
       }
       const upsertRow = (id: string, row: J, place: number): void => {
-        if (this.#movedAway(station, row)) {
+        if (this.#notHere(station, row)) {
           this.dropChat(station, id);
           anyChanged = true;
           return;
@@ -1191,7 +1258,7 @@ export class ChatsStore {
         if (id === null) continue;
         touched.add(id);
         upsertRow(id, item.row, item.place);
-        if (!this.#movedAway(station, item.row)) this.#putSidecarRow(station, id, item.sidecar);
+        if (!this.#notHere(station, item.row)) this.#putSidecarRow(station, id, item.sidecar);
       }
       const diff = this.#diffAndSyncMarks(station, newMarks);
       if (extraReproject?.ids) for (const id of extraReproject.ids) diff.ids.add(id);

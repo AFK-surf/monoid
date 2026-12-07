@@ -1511,6 +1511,7 @@ function callAuthTarget(
     case "chatSendTo":
     case "chatCreate":
     case "chatArchive":
+    case "chatDelete":
     case "chatChange":
     case "chatRetry":
     case "chatRetryIn":

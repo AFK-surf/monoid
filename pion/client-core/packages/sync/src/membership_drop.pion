@@ -145,7 +145,11 @@ fn forget_stations_in_burst(b : sql::Burst, stations : Array[String], optional_t
   let kept : Array[String] = []
   for table in optional_tables { if table != "moved" { kept.push(table) } }
   for station in stations { append_station_drop(plan, station, tables, kept) }
-  run_drop_plan_in_burst(b, plan)
+  match run_drop_plan_in_burst(b, plan) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    // (what was deleted here of them goes with them: nothing is sent to a station gone from the workspace)
+    sql::SqlResult::Ok(_) => forget_chats_deleting_in_burst(b, stations)
+  }
 }
 
 /// Detect which optional tables currently exist in `db` via `sqlite_master`.

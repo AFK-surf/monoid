@@ -247,15 +247,29 @@ pub fn kind_mark_of(icon : String) -> Double {
 // moved to 00_init_order.pion: row_icon
 
 ///|
-/// Whether a row offers its menu (right clicked, held, its 归档 key): a chat its station has, while that station is
-/// there; one asked for here that did not go (its first message unsent, nobody making it now), whatever its station:
-/// archived here alone (chat_menu_items), its station never having had it. One still being made offers none.
+/// Whether a row offers its menu (right clicked, held, its 归档 key): a chat its station has (that station not there:
+/// only what goes without it, chat_menu_items, and no 归档 key: chat_row_node's; none where it has no session to be
+/// deleted by); one asked for here that did not go (its first message unsent, nobody making it now), whatever its
+/// station: archived here alone (chat_menu_items), its station never having had it. One still being made offers none.
 fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
   if item.pending {
     item.unsent
   } else {
-    item.offline is Option::None
+    item.offline is Option::None || item.session != ""
   }
+}
+
+///|
+/// 删除 of a chat whose station is not there (`offline`): asked first, as it is for good; then gone from the lists at
+/// once and deleted of its station as that is reached again (the core's `chat.delete`, kept on this device meanwhile).
+/// `deleted`: done as it is confirmed (a board's card's: its chat no more beside the board).
+fn delete_offline_item(src : sfbase::Source, item : sfbase::ChatItem, deleted : () -> Unit) -> sf::MenuItem {
+  sf::menu_item_of(sf::t("common.delete"), icon="trash", danger=true, fn() {
+    sf::confirm(sf::t("web-main.chat.deleteOffline.title"), sf::t("web-main.chat.deleteOffline.text"), sf::t("common.delete"), danger=true, facts=[(sf::t("common.confirmFact.chat"), item.title)], fn() {
+      deleted()
+      sfbase::act(src, sf::t("android-misc.archive.deleteWhat"), "", "chat.delete", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session))])), done=sf::t("web-main.chat.deleteOffline.done"))
+    })
+  })
 }
 
 ///|
@@ -267,7 +281,8 @@ fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
 /// `here`: a row's of a list made once, its 归档 said where the row was (archive_row's `here`). `asks_rename`: 重命名
 /// asked over the page on every input, where its chat shows no title of a row's to be its field (a board's card);
 /// `archived` done as it is archived from here, before it is (a board's card's: its chat no more beside the board). `goes_on`:
-/// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering).
+/// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering). Its station not
+/// there (`offline`): only what goes without it, that and 删除 (delete_offline_item).
 fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, asks_rename? : Bool, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem) -> Array[Option[sf::MenuItem]] {
   let here = match here { Some(v) => v, None => false }
   let asks_rename = match asks_rename { Some(v) => v, None => false }
@@ -288,6 +303,17 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       archived()
       archive_row(src, item, here=here)
     }),))
+    return items
+  }
+  // its station not there: what asks it nothing now (gone on with elsewhere, its page's; deleted, of it once it is back,
+  // where it has a session to be deleted by)
+  if item.offline is Some(_) {
+    if goes_on is Some(g) {
+      items.push(Some(g))
+    }
+    if item.session != "" {
+      items.push(Some(delete_offline_item(src, item, archived)))
+    }
     return items
   }
   match item.pinned {

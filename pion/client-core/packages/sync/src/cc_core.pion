@@ -218,6 +218,8 @@ pub struct ClientCore {
   pub mut viewer_marks : views::ViewerMarks
   pending_dirty_rows : Array[(String, String)]
   pending_chats_changed_scopes : Array[(String, ChatsChangedScope)]
+  /// The chats being deleted of their stations now (`cc_chat_delete.pion`), by `station␁session`: asked once at a time.
+  chats_deleting_now : Map[String, Bool]
   pending_drawn_pages_by_station : Map[String, Map[String, Bool]]
   subchats_deps : Map[String, SubchatsDeps]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
@@ -570,6 +572,7 @@ pub fn ClientCore::new(
     viewer_marks: views::ViewerMarks::new(""),
     pending_dirty_rows: [],
     pending_chats_changed_scopes: [],
+    chats_deleting_now: Map::new(),
     pending_drawn_pages_by_station: Map::new(),
     subchats_deps: Map::new(),
     wire_sink: None,

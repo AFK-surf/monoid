@@ -91,6 +91,54 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     return Some(ok_resp(req.to_json()))
   }
 
+  // ── Gate #5d: a chat deleted here (`chat.delete`): its `meta` row, its rows, a station's row of it not written ──
+  if op == "l5real.chatsDeleting" {
+    let rt = effect::Runtime::new()
+    let sh = make_real_sqlite_shell(rt, world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+    }
+    let station = j_s(args, "station")
+    let session = j_s(args, "session")
+    let what = j_s(args, "do")
+    if what == "put" || what == "clear" {
+      let at : Option[Int64] = if what == "put" { Some(j_i(args, "at").to_int64()) } else { None }
+      return match sync::put_chat_deleting(db, station, session, at) {
+        sql::SqlResult::Ok(changed) => Some(ok_resp(base_codec::json_obj([("changed", base_codec::json_bool(changed))])))
+        sql::SqlResult::Err(e) => Some(err_resp(e.to_string()))
+      }
+    }
+    if what == "forget" {
+      return match sync::forget_chats_deleting(db, [station]) {
+        sql::SqlResult::Ok(_) => Some(ok_resp(base_codec::json_obj([])))
+        sql::SqlResult::Err(e) => Some(err_resp(e.to_string()))
+      }
+    }
+    if what == "kept" {
+      let kept : Array[base_codec::Json] = []
+      for s in sync::chats_deleting_of(db, station) {
+        kept.push(base_codec::json_str(s))
+      }
+      return Some(ok_resp(base_codec::json_arr(kept)))
+    }
+    // (one row of `station`'s as a station's list writes it, `sql_chat_upsert`: how many rows it wrote)
+    if what == "upsert" {
+      let params = [
+        base_codec::json_str(station), base_codec::json_str(j_s(args, "id")), base_codec::json_int(0), base_codec::json_int(1),
+        base_codec::json_int(j_i(args, "thread")), base_codec::json_str(session), base_codec::json_null(), base_codec::json_int(0),
+        base_codec::json_null(), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
+        base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(j_s(args, "json")), base_codec::json_null(),
+        base_codec::json_int(0),
+      ]
+      return match db.run(sync::sql_chat_upsert(), params=params) {
+        sql::SqlResult::Ok(n) => Some(ok_resp(base_codec::json_obj([("written", base_codec::json_int(n))])))
+        sql::SqlResult::Err(e) => Some(err_resp(e.to_string()))
+      }
+    }
+    return Some(err_resp("l5real.chatsDeleting: unknown do " + what))
+  }
+
   // ── Gate #5: Real SQLite SSE batch ingestion & last_event_id commit guard ──
   if op == "l5real.fullStationBurst" { return Some(full_station_burst(world)) }
   if op == "l5real.pendingCopiesSettings" { return Some(pending_copies_settings(world, args)) }

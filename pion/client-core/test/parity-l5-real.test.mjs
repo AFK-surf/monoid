@@ -243,6 +243,8 @@ test("Gate #3: ops.ts request(name, params) 1:1 parity (target, method, path, bo
     ["chat.report", { station: "ws-1/st-1", thread: 9, seq: 15 }],
     // session.*
     ["session.delete", { station: "ws-1/st-1", key: "s-del/1" }],
+    // chat.delete (by the chat's session, as session.delete)
+    ["chat.delete", { station: "ws-1/st-1", session: "s-del/1" }],
     ["session.stop", { station: "ws-1/st-1", key: "s-1" }],
     ["session.cancelRetry", { station: "ws-1/st-1", key: "s-1", thread: 4, seq: 8 }],
     ["session.retry", { station: "ws-1/st-1", key: "s-1", thread: 4, seq: 8 }],
@@ -588,6 +590,75 @@ test("Gate #5: real node:sqlite dual-DB SSE ingestion parity (TS AccountDb vs Pi
 // ===========================================================================
 // Gate #7: Real On-Disk SQLite Outbox Restart Recovery + TS Cross-Read + FIFO
 // ===========================================================================
+
+test("Gate #5d: a chat deleted here (chat.delete): its meta row, its rows dropped, a station's row of it not written while it stands, let go and forgotten with its station, TS AccountDb vs Pion 0 diffs", async () => {
+  const station = "ws-1/st-1";
+  const time = new TestTime();
+  const tsSql = makeNodeSql(":memory:");
+  const pionSql = makeNodeSql(":memory:");
+  const tsAcct = new AccountDb("sub-1", "ts-delete", tsSql, new Runner(time.clock), makeDummyDerive());
+  const pionInitAcct = new AccountDb("sub-1", "pion-delete", pionSql, new Runner(time.clock), makeDummyDerive());
+  const chat1 = { id: "c-1", thread: 7, session: "s-1", title: "One", unread: false, hidden: false, muted: false, last: { seq: 1 } };
+  const chat2 = { id: "c-2", thread: 8, session: "s-2", title: "Two", unread: false, hidden: false, muted: false, last: { seq: 1 } };
+  for (const acct of [tsAcct, pionInitAcct]) {
+    acct.setChats(station, false, [chat1, chat2], 1000);
+    acct.commitNow();
+  }
+  const pion = (args) => rpc.call("l5real.chatsDeleting", { station, ...args }, { sql: pionSql });
+  const meta = (sqlObj) => sqlObj.all("SELECT key, value FROM meta WHERE key = 'chatsDeleting'");
+  const chats = (sqlObj) => sqlObj.all("SELECT station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json FROM chat ORDER BY station, archived, id");
+  const ids = (sqlObj) => sqlObj.all("SELECT station, id, session FROM chat ORDER BY station, archived, id");
+
+  // Deleted here, the later first: one row of meta (by station, then session), their rows gone.
+  assert.equal(tsAcct.putDeleting(station, "s-2", 5000), true);
+  assert.equal(tsAcct.putDeleting(station, "s-1", 6000), true);
+  assert.equal(tsAcct.putDeleting(station, "s-1", 7000), false, "asked again: as it was");
+  tsAcct.commitNow();
+  assert.equal((await pion({ do: "put", session: "s-2", at: 5000 })).changed, true);
+  assert.equal((await pion({ do: "put", session: "s-1", at: 6000 })).changed, true);
+  assert.equal((await pion({ do: "put", session: "s-1", at: 7000 })).changed, false);
+  assert.deepEqual(meta(pionSql), meta(tsSql), "meta chatsDeleting: same statement, same value");
+  assert.deepEqual(meta(tsSql), [["chatsDeleting", JSON.stringify([[station, "s-1", 6000], [station, "s-2", 5000]])]]);
+  assert.deepEqual(chats(pionSql), chats(tsSql), "their rows gone alike");
+  assert.deepEqual(chats(tsSql), []);
+  assert.deepEqual(await pion({ do: "kept" }), tsAcct.deleting(station).sort());
+  counts.gate5Sse++;
+
+  // The station lists s-2 again while it stands: written by neither.
+  tsAcct.putChat(station, chat2);
+  tsAcct.setChats(station, false, [chat1, chat2], 1001);
+  tsAcct.commitNow();
+  assert.equal((await pion({ do: "upsert", id: "c-2", session: "s-2", thread: 8, json: JSON.stringify(chat2) })).written, 0);
+  assert.deepEqual(ids(tsSql), [], "TS: not listed again");
+  assert.deepEqual(ids(pionSql), [], "Pion: not listed again");
+  counts.gate5Sse++;
+
+  // Let go of (its station deleted it, or refused): the row of the other stands, and a row of it is written again.
+  assert.equal(tsAcct.putDeleting(station, "s-2", null, true), true);
+  tsAcct.commitNow();
+  assert.equal((await pion({ do: "clear", session: "s-2" })).changed, true);
+  assert.equal((await pion({ do: "clear", session: "s-2" })).changed, false);
+  assert.deepEqual(meta(pionSql), meta(tsSql));
+  assert.deepEqual(meta(tsSql), [["chatsDeleting", JSON.stringify([[station, "s-1", 6000]])]]);
+  tsAcct.putChat(station, chat2);
+  tsAcct.commitNow();
+  assert.equal((await pion({ do: "upsert", id: "c-2", session: "s-2", thread: 8, json: JSON.stringify(chat2) })).written, 1);
+  assert.deepEqual(ids(pionSql), ids(tsSql), "written again alike");
+  assert.deepEqual(ids(tsSql), [[station, "c-2", "s-2"]]);
+  counts.gate5Sse++;
+
+  // The station gone from the workspace: what was deleted of it goes with it.
+  tsAcct.forgetStation(station);
+  tsAcct.commitNow();
+  await pion({ do: "forget" });
+  assert.deepEqual(meta(pionSql), meta(tsSql));
+  assert.deepEqual(meta(tsSql), [["chatsDeleting", "[]"]]);
+  assert.deepEqual(tsAcct.deleting(station), []);
+  counts.gate5Sse++;
+
+  tsAcct.close();
+  pionInitAcct.close();
+});
 
 test("Gate #7: real SQLite file outbox restart recovery, TS AccountDb interop, and strict FIFO single-flight under concurrent flush", async () => {
   const station = "ws-1/st-1";

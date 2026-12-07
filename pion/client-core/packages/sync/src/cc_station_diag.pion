@@ -291,6 +291,8 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
     self.cards_station_back(st)
     // (and what was to go to it while it was not, taken for down, goes now: `viewCalls.stationBack`)
     self.local_outbox.flush_station_offline(self.rt, st)
+    // (and the chats deleted here meanwhile, or before the core last stopped, are deleted of it)
+    self.chats_deleting_back(st)
     self.check_restores(st)
   }
 }

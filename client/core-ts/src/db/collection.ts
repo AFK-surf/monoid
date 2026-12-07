@@ -271,8 +271,11 @@ export const MD_SHOWN_EVERY = 86_400_000;
 /// A tree read, to be kept (`flushMd`).
 export type MdPut = { of: string; key: string; json: string; at: number; replaces?: string };
 
-/// The tables of what this device did itself: written again on their own when a burst could not be (a full disk).
-export const PRECIOUS = /^(INSERT|DELETE|UPDATE)[^(]*\b(outbox|pending|first|changing|draft|workspace_pref)\b/i;
+/// The `meta` row of the chats deleted from here that their station has not deleted yet (chats.ts `putDeleting`).
+export const DELETING_META = "chatsDeleting";
+/// The tables of what this device did itself (and that `meta` row): written again on their own when a burst could not
+/// be (a full disk).
+export const PRECIOUS = new RegExp(`^(INSERT|DELETE|UPDATE)[^(]*\\b(outbox|pending|first|changing|draft|workspace_pref)\\b|^INSERT OR REPLACE INTO meta \\(key, value\\) VALUES \\('${DELETING_META}'`, "i");
 
 /// Where a document is kept (`putDoc`): its table, the columns of its key and their values, and when its source confirmed
 /// it (null: not now; undefined: the table keeps none).
