@@ -202,9 +202,39 @@ test("a_rows_mark_for_its_viewer_waits_only_on_what_they_decide", () => {
   const need: J = { state: "block", creator: { email: "ana@x.com" }, need: { seq: 7, message: { seq: 7, text: "要 key" } } };
   assert.deepEqual([d.tone(need, ana), d.tone(need, lin)], ["wait", "busy"]);
   assert.equal(d.tone({ ...need, opener: { led: true } }, ana), "busy");
-  // (an agent needing someone where its station says not what: whoever looks, as before)
-  assert.equal(d.tone({ state: "block" }, lin), "wait");
-  assert.equal(d.tone({ state: "failed", card: row.card }, lin), "alert");
+  // (an agent needing someone where its station says not what: no one the viewer can find, so at work, never 等你处理)
+  assert.equal(d.tone({ state: "block" }, lin), "busy");
+  assert.equal(d.presentRow({ state: "block", mine: true, unread: true }, lin).tone, "busy");
+  // (a failure is its starter's alone, as the bell tells it: another's lights nothing red)
+  // (another's failure whose card a colleague decides: at work for the viewer, as any card of a colleague's)
+  assert.equal(d.tone({ state: "failed", card: row.card }, lin), "busy");
+  assert.equal(d.tone({ state: "failed" }, lin), null);
+  assert.equal(d.tone({ state: "failed", mine: true, creator: { email: "lin@x.com" } }, lin), "alert");
+  assert.equal(d.tone({ state: "failed", mine: true, creator: { email: "ana@x.com" } }, lin), null);
+  // (one they take part in and did not start is read or unread as any other)
+  assert.equal(d.tone({ state: "failed", mine: true, unread: true, creator: { email: "ana@x.com" } }, lin), "done");
+});
+
+test("the_sidebars_mark_and_the_bells_are_one_rule", () => {
+  const lin = { id: "lin@example.com", email: "lin@example.com" };
+  const card = (assignee: string): J => ({ ...textCard(5), card: { type: "text", assignee } });
+  // Unread, of a chat someone else started and the viewer takes no part in: no blue mark (the bell lists none either).
+  assert.equal(d.attention({ state: null, unread: true, mine: false }, lin), null);
+  assert.equal(d.presentRow({ state: null, unread: true, mine: false }, lin).tone, undefined);
+  assert.equal(d.presentRow({ state: null, unread: true }, lin).tone, undefined, "a row that does not say: none");
+  assert.equal(d.presentRow({ state: null, unread: true, mine: true }, lin).tone, "done");
+  // An agent still asking what the viewer let go of: nothing asks them, nor is it unread under it.
+  const letGo: J = { state: "block", mine: true, unread: true, creator: { email: "lin@example.com" }, card: { ...card("lin@example.com"), dismissed: true } };
+  assert.equal(d.attention(letGo, lin, "block"), null);
+  const shown = d.presentRow(letGo, lin);
+  assert.deepEqual([shown.state, shown.tone], [undefined, undefined]);
+  // A card of theirs in a chat that then went wrong: theirs to answer first, as the bell lists it.
+  assert.equal(d.attention({ mine: true, creator: { email: "lin@example.com" }, card: card("lin@example.com") }, lin, "failed"), "wait");
+  // A colleague deciding: at work for the viewer, unread or not (the bell counts nothing of it).
+  assert.equal(d.attention({ state: null, mine: true, unread: true, card: card("ana@example.com") }, lin), "busy");
+  // What it asks left out (`asks` false, as rowTone reads it once answered here and for the `chat.tone` column).
+  assert.equal(d.attention({ state: null, mine: true, unread: true, card: card("ana@example.com") }, lin, null, false), "done");
+  assert.equal(d.attention({ state: "block", mine: true, unread: true }, null, "block", false), null);
 });
 
 const said = (seq: number, kind: string, text: string): J => ({ seq, ts: `9.00000${seq}`, authorKind: kind, text, quotes: [], mine: false, by: { name: kind === "person" ? "林晓" : "Claude" } });
