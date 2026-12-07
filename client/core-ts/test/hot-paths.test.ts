@@ -16,6 +16,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { merge } from "../src/entries.ts";
 import { KEPT } from "../src/db/kept.ts";
 import { current as currentLang, holdLanguage, setCurrent as setLanguage, t as words } from "../src/i18n.ts";
+import { forgetMarkdownHere, markdown, mdKey, olderMdKeys, refreshMarkdown } from "../src/markdown.ts";
 import { spent, spentClock } from "../src/spent.ts";
 import { ed25519Ok, forgetVerifiedHere, keepVerified } from "../src/vault/verified.ts";
 import { work } from "../src/work.ts";
@@ -590,4 +591,83 @@ test("verified_cache_hot_hit_skips_kept_get_and_persists_once_per_store", () => 
     keepVerified(null);
     forgetVerifiedHere();
   }
+});
+
+test("drawn_skips_markdown_store_after_lru_eviction_for_current_trees_but_refreshes_provisional_trees", async () => {
+  const t = setup();
+  const u = ui();
+  const st = "ws/a";
+  const now = t.host.nowMs();
+  t.set(workspace(), workspaceOf(["a"], t.nowS()));
+  t.set(link(st), { state: "online" });
+  t.set(overview(st), { id: "a", name: "S1", connects: [], slackUsers: [] });
+  t.set(sessions(st), [agent("a1", false)]);
+  t.set({ topic: "prefs" }, { lang: "zh" });
+
+  const currentText = "**Current** message kept in drawnMade";
+  const provisionalText = "**Provisional** message awaiting background refresh";
+  const oldKey = olderMdKeys(mdKey(provisionalText))[0]!;
+  const provStore = t.data.mdStore(st, "t:7")!;
+  provStore.put(oldKey, JSON.stringify(markdown("older reading")));
+  t.data.flushMd();
+  t.data.onOldMd = () => {};
+
+  const m1: J = {
+    n: 1, thread: 7, ts: "1.000001", kind: "message", authorKind: "agent", author: "a1", authorName: null,
+    text: currentText, attachments: [], quotes: [], declared: null, at: Math.trunc(now),
+  };
+  const m2: J = {
+    n: 2, thread: 7, ts: "1.000002", kind: "message", authorKind: "agent", author: "a1", authorName: null,
+    text: provisionalText, attachments: [], quotes: [], declared: null, at: Math.trunc(now + 1000),
+  };
+  const th: J = {
+    id: 7, surface: "ember", channel: "EMBER", channelName: null, threadTs: "7.0", title: "Chat",
+    home: "a1", createdAt: Math.trunc(now - 10), creator: null,
+    sessions: [{ key: "a1", thread: 7, surface: "ember", role: "primary", addedAt: Math.trunc(now - 10) }],
+    last: 2, lastMessage: m2, read: 0, unread: 0, people: [], firstText: null,
+  };
+  const CHAT = { topic: "chat", station: st, thread: 7, session: null };
+  t.set(rows(st), [row(st, 6, now)]);
+  t.set(threads(st), [th]);
+  t.subscribe(1, CHAT);
+  t.set({ topic: "thread", station: st, thread: 7 }, { first: 1, last: 2, entries: [m1, m2], thread: th });
+  await t.read(u, 1);
+  assert.equal(u.value.messages.length, 2, "chat must render both initial messages");
+  t.data.flushMd();
+
+  // Evict in-memory markdown LRU as happens when a large execution history is opened.
+  forgetMarkdownHere();
+  const origMdStore = t.data.mdStore.bind(t.data);
+  const preloaded: string[] = [];
+  const readKeys: string[] = [];
+  t.data.mdStore = ((station: string, of: string) => {
+    const s = origMdStore(station, of);
+    if (!s) return s;
+    return {
+      ...s,
+      preload: s.preload ? (keys: readonly string[]) => { preloaded.push(...keys); return s.preload!(keys); } : undefined,
+      get: (k: string) => { readKeys.push(k); return s.get(k); },
+    };
+  }) as typeof t.data.mdStore;
+
+  // Trigger chat redraw with an unrelated new message m3: m1 (current tree) must NOT be preloaded or re-read from md_kept.
+  const m3: J = {
+    n: 3, thread: 7, ts: "1.000003", kind: "message", authorKind: "agent", author: "a1", authorName: null,
+    text: "third", attachments: [], quotes: [], declared: null, at: Math.trunc(now + 2000),
+  };
+  t.set({ topic: "thread", station: st, thread: 7 }, { first: 1, last: 3, entries: [m1, m2, m3], thread: { ...th, last: 3, lastMessage: m3 } });
+  await t.read(u, 1);
+  assert.equal(u.value.messages.length, 3);
+  assert.equal(preloaded.includes(mdKey(currentText)), false, "already-drawn current markdown must not be preloaded after LRU eviction");
+  assert.equal(readKeys.includes(mdKey(currentText)), false, "already-drawn current markdown must not re-read md_kept after LRU eviction");
+
+  // Refreshing the provisional entry must still update m2's rendered markdown tree.
+  const beforeProvMd = JSON.stringify(u.value.messages[1].md);
+  assert.equal(beforeProvMd, JSON.stringify(markdown("older reading")));
+  refreshMarkdown(provisionalText, origMdStore(st, "t:7")!, oldKey);
+  t.data.mdChanged(st, "t:7");
+  await t.read(u, 1);
+  const afterProvMd = JSON.stringify(u.value.messages[1].md);
+  assert.notEqual(afterProvMd, beforeProvMd, "provisional older-reading message must refresh once current tree is ready");
+  assert.equal(afterProvMd, JSON.stringify(markdown(provisionalText)));
 });

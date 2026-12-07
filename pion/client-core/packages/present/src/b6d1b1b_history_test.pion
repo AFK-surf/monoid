@@ -91,3 +91,53 @@ test "history-perf: changing the page, day, members, station names and a Markdow
     }
   }
 }
+
+test "history-activity: idle turn skips full scan, active call resolves station_task/agent, and important call beats chat_post" {
+  let prep = base_codec::json_obj([
+    ("kind", base_codec::json_str("tool_call")),
+    ("callId", base_codec::json_str("p1")),
+    ("tool", base_codec::json_str("mcp__stillfail__station_task")),
+    ("text", base_codec::json_str("{\"station\":\"st1\",\"action\":\"prepare\",\"key\":\"k1\",\"name\":\"Run tests\"}")),
+  ])
+  let prep_res = base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str("p1")), ("text", base_codec::json_str("ok"))])
+  let user = base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("go"))])
+  let start_call = base_codec::json_obj([
+    ("kind", base_codec::json_str("tool_call")),
+    ("callId", base_codec::json_str("s1")),
+    ("tool", base_codec::json_str("mcp__stillfail__station_task")),
+    ("text", base_codec::json_str("{\"station\":\"st1\",\"action\":\"start\",\"key\":\"k1\"}")),
+  ])
+  let post_call = base_codec::json_obj([
+    ("kind", base_codec::json_str("tool_call")),
+    ("callId", base_codec::json_str("cp1")),
+    ("tool", base_codec::json_str("mcp__stillfail__chat_post")),
+    ("text", base_codec::json_str("{\"to\":\"CHAT/1\",\"text\":\"hi\"}")),
+  ])
+  let read_call = base_codec::json_obj([
+    ("kind", base_codec::json_str("tool_call")),
+    ("callId", base_codec::json_str("r1")),
+    ("tool", base_codec::json_str("Read")),
+    ("text", base_codec::json_str("{\"file_path\":\"/a.txt\"}")),
+  ])
+  let stations = [("st1", "Tokyo")]
+  // 1) Idle turn (no tool_call after last user): reports thinking step
+  let idle_live = base_codec::json_obj([
+    ("timeline", base_codec::json_arr([prep, prep_res, user])),
+    ("steps", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("t1")), ("step", base_codec::json_str("thinking"))])])),
+  ])
+  let idle_out = history_activity(idle_live, stations, "en")
+  let idle_now = base_codec::json_get(idle_out, "now").unwrap_or(base_codec::Json::Null)
+  if hw_s(idle_now, "key") != "think" { panic("expected think on idle turn") }
+  // 2) Active important station_task start beats concurrent chat_post and resolves prepared task name & station name
+  let imp_live = base_codec::json_obj([("timeline", base_codec::json_arr([prep, prep_res, user, post_call, start_call]))])
+  let imp_out = history_activity(imp_live, stations, "en")
+  let imp_now = base_codec::json_get(imp_out, "now").unwrap_or(base_codec::Json::Null)
+  if hw_s(imp_now, "key") != "s1" || !hw_is(imp_now, "important", true) || !hw_s(imp_now, "text").contains("Tokyo") || !hw_s(imp_now, "text").contains("Run tests") {
+    panic("expected important station_task start with Tokyo and Run tests, got " + base_codec::json_stringify(imp_out))
+  }
+  // 3) Non-important Read yields to concurrent chat_post replying
+  let rep_live = base_codec::json_obj([("timeline", base_codec::json_arr([prep, prep_res, user, read_call, post_call]))])
+  let rep_out = history_activity(rep_live, stations, "en")
+  let rep_now = base_codec::json_get(rep_out, "now").unwrap_or(base_codec::Json::Null)
+  if hw_s(rep_now, "key") != "reply" { panic("expected reply to beat non-important Read") }
+}
