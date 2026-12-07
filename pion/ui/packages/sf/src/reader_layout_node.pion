@@ -147,10 +147,10 @@ fn layout_body(col : view::View, narrow : Bool, p : () -> ReaderPaper, loc~ : St
     words_node(parent, fn() { t(key) }, fn() { desk_layout_label.then(ui::text_style(color=.Data(p().muted))) }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
   }
   col.box(made_for=loc, fn(b) {
-    style_node(b, fn() { desk_layout_box }, loc="src/controls/reader_layout_node.pion@ui")
+    style_node(b, fn() { desk_layout_box() }, loc="src/controls/reader_layout_node.pion@ui")
     // the day's papers; night is the app's dark (外观), so hide in dark mode rather than offering inert choices
     b.show(at_once=true, fn() { !theme().dark }, fn(k) {
-      style_node(k, fn() { desk_layout_block }, loc="src/controls/reader_layout_node.pion@ui")
+      style_node(k, fn() { desk_layout_block() }, loc="src/controls/reader_layout_node.pion@ui")
       label(k, "web-pages.drive.reader.paper")
       k.box(fn(row) {
         style_node(row, fn() { desk_papers() }, loc="src/controls/reader_layout_node.pion@ui")
@@ -201,8 +201,8 @@ fn layout_body(col : view::View, narrow : Bool, p : () -> ReaderPaper, loc~ : St
     let (margin_least, margin_most) = reader_margins
     layout_slider_row(b, names[1], label_w, fn() { style().margin.to_double() }, margin_least.to_double(), margin_most.to_double(), desk_margin_step, p, fn(v) { "\{dmath::round_half_up(v).to_int()}" }, fn(v) { set(.Margin(dmath::round_half_up(v).to_int())) }, loc="src/controls/reader_layout_node.pion@ui")
     b.box(fn(pair) {
-      style_node(pair, fn() { if narrow { desk_layout_pair() } else { desk_layout_column } }, loc="src/controls/reader_layout_node.pion@ui")
-      let half_style = fn() { if narrow { desk_layout_half } else { desk_layout_block } }
+      style_node(pair, fn() { if narrow { desk_layout_pair() } else { desk_layout_column() } }, loc="src/controls/reader_layout_node.pion@ui")
+      let half_style = fn() { if narrow { desk_layout_half() } else { desk_layout_block() } }
       pair.box(fn(k) {
         style_node(k, half_style, in_row=narrow, loc="src/controls/reader_layout_node.pion@ui")
         if narrow {

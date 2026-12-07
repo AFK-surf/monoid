@@ -182,7 +182,7 @@ pub fn list_foot_in(at : ListAt) -> Double {
 pub fn list_row_in(at : ListAt) -> ui::Style {
   match at {
     .Side | ListAt::Tape => ui::style(px=room(band_pad_in(at)), radius=side_row_radius)
-    ListAt::Whole => whole_row_in()
+    ListAt::Whole => whole_row_in
   }
 }
 
@@ -217,8 +217,8 @@ pub fn list_end_column_in(mark : Double, at : ListAt) -> ui::Style {
 /// row's ground's corners where its list stands (list_row_in): rounded in a side column, square across the whole screen.
 pub fn list_row_slot(at : ListAt) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => side_row_slot()
-    ListAt::Whole => whole_row_slot()
+    .Side | ListAt::Tape => side_row_slot
+    ListAt::Whole => whole_row_slot
   }
 }
 
@@ -236,7 +236,7 @@ pub fn list_row_slot(at : ListAt) -> ui::Style {
 pub fn list_heading_in(at : ListAt) -> ui::Style {
   match at {
     .Side | ListAt::Tape => ui::style(px=room(heading_in_at(at)))
-    ListAt::Whole => whole_heading_in()
+    ListAt::Whole => whole_heading_in
   }
 }
 
@@ -250,8 +250,8 @@ pub fn list_heading_in(at : ListAt) -> ui::Style {
 /// (mFound: 22 at the left, 16 at the right), square.
 pub fn found_row_in(at : ListAt) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => found_side_row()
-    ListAt::Whole => found_whole_row()
+    .Side | ListAt::Tape => found_side_row
+    ListAt::Whole => found_whole_row
   }
 }
 
@@ -268,8 +268,8 @@ pub fn found_row_in(at : ListAt) -> ui::Style {
 /// lines' words, in a side column or a panel 12, across the whole screen the phone's 22.
 pub fn found_line_in(at : ListAt) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => found_side_in()
-    ListAt::Whole => found_whole_in()
+    .Side | ListAt::Tape => found_side_in
+    ListAt::Whole => found_whole_in
   }
 }
 
@@ -286,8 +286,8 @@ pub fn found_line_in(at : ListAt) -> ui::Style {
 /// screen the phone's section header's (20).
 pub fn found_head_in(at : ListAt) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => found_side_in()
-    ListAt::Whole => whole_heading_in()
+    .Side | ListAt::Tape => found_side_in
+    ListAt::Whole => whole_heading_in
   }
 }
 

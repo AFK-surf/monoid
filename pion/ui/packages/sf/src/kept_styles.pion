@@ -4,9 +4,10 @@ import "ui"
 ///| for and kept in a slot of its own here, not top-level `let`s: as `let`s all of them were read by `ui::css` as the
 ///| app started, most for pages it never opens (`fn row_box() -> ui::Style { css_kept(<slot>, "row gap=S2") }`).
 ///| A new one takes the next slot (one more in `styles_kept`) and its place in `kept_styles`
-///| (kept_styles_wbtest_test.pion), whose test reads every one of them, so a mistyped text still fails a test. A `pub`
-///| style stays a `let` (another package names it as a value).
-let styles_kept : FixedArray[Option[ui::Style]] = FixedArray::make(465, Option::None)
+///| (kept_styles_wbtest_test.pion), whose test reads every one of them, so a mistyped text still fails a test. Slots
+///| are filled without a lock, so only code on the UI thread asks for them: a `pub` style stays a `let` (another package
+///| names it as a value), and so does one that a `pub fn` gives without a view (a thread of its own may call it).
+let styles_kept : FixedArray[Option[ui::Style]] = FixedArray::make(449, Option::None)
 
 ///|
 /// The style `text` says (`ui::css`), read the first time slot `slot` is asked for and kept there.

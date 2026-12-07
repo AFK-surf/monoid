@@ -48,7 +48,7 @@ pub fn row_keys_room(n : Int) -> Double {
 /// flush with a finger).
 pub fn list_more(at : ListAt) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => side_more()
+    .Side | ListAt::Tape => side_more
     ListAt::Whole => theme().chat_list.more
   }
 }

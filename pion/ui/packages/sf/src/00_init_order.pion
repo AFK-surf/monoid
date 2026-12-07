@@ -172,9 +172,7 @@ fn ask_history_mark() -> ui::Style {
 }
 
 // origin: ask_card_node.mbt:152:1:35:35
-fn ask_foot_across() -> ui::Style {
-  css_kept(5, "w=Full justify=JBetween")
-}
+let ask_foot_across : ui::Style = ui::css("w=Full justify=JBetween")
 
 // origin: ask_card_node.mbt:156:1:29:29
 let ask_card_gap : Double = 14.0
@@ -232,7 +230,7 @@ pub let face_picture_read : Int = 1024
 
 // origin: avatar_stack_node.mbt:120:1:41:41
 fn avatar_stack_more_box() -> ui::Style {
-  css_kept(6, "pl=S1_5")
+  css_kept(5, "pl=S1_5")
 }
 
 // origin: avatar_stack_node.mbt:124:1:41:41
@@ -370,19 +368,13 @@ let mouse_band_in : Double = 8.0
 let touch_band_in : Double = 16.0
 
 // origin: chat_list.mbt:387:1:34:34
-fn whole_row_slot() -> ui::Style {
-  css_kept(7, "w=Full clip")
-}
+let whole_row_slot : ui::Style = ui::css("w=Full clip")
 
 // origin: chat_list.mbt:401:1:36:36
-fn whole_heading_in() -> ui::Style {
-  css_kept(8, "px=S5")
-}
+let whole_heading_in : ui::Style = ui::css("px=S5")
 
 // origin: chat_list.mbt:434:1:33:33
-fn found_side_in() -> ui::Style {
-  css_kept(9, "px=S3")
-}
+let found_side_in : ui::Style = ui::css("px=S3")
 
 // origin: chat_list.mbt:452:5:37:37
 pub let touch_list_row_h : Double = 66.0
@@ -410,7 +402,7 @@ let touch_found_two_h : Double = 66.0
 
 // origin: chat_notice_pill_node.mbt:27:1:36:36
 fn labeled_rule_row() -> ui::Style {
-  css_kept(10, "row w=Full gap=S2_5 align=ACenter")
+  css_kept(6, "row w=Full gap=S2_5 align=ACenter")
 }
 
 // origin: chat_notice_pill_node.mbt:37:1:42:42
@@ -418,12 +410,12 @@ let labeled_rule_words : ui::TextStyle = ui::text_style(size=.Meta, weight=ui::W
 
 // origin: chat_notice_pill_node.mbt:74:1:34:34
 fn list_older_row() -> ui::Style {
-  css_kept(11, "w=Full pt=S1 pb=S2 align=ACenter")
+  css_kept(7, "w=Full pt=S1 pb=S2 align=ACenter")
 }
 
 // origin: chat_notice_pill_node.mbt:79:1:34:34
 fn list_newer_row() -> ui::Style {
-  css_kept(12, "w=Full pt=S2 pb=S1 align=ACenter")
+  css_kept(8, "w=Full pt=S2 pb=S1 align=ACenter")
 }
 
 // origin: chat_notice_pill_node.mbt:83:1:41:41
@@ -431,7 +423,7 @@ let list_failed_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted,
 
 // origin: chat_notice_pill_node.mbt:88:1:33:33
 fn list_none_row() -> ui::Style {
-  css_kept(13, "w=Full py=S8 align=ACenter")
+  css_kept(9, "w=Full py=S8 align=ACenter")
 }
 
 // origin: chat_notice_pill_node.mbt:92:1:39:39
@@ -448,42 +440,42 @@ let notice_pill_leading : ui::Leading = .L7
 
 // origin: chat_notice_pill_node.mbt:276:1:31:31
 fn notice_pill() -> ui::Style {
-  css_kept(14, "max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
+  css_kept(10, "max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
 }
 
 // origin: chat_notice_pill_node.mbt:280:1:36:36
 fn notice_pill_open() -> ui::Style {
-  style_kept(15, fn() { notice_pill().then(ui::css("radius=Xl1_5")) })
+  style_kept(11, fn() { notice_pill().then(ui::css("radius=Xl1_5")) })
 }
 
 // origin: chat_notice_pill_node.mbt:284:1:38:38
 fn notice_pill_failed() -> ui::Style {
-  style_kept(16, fn() { notice_pill().then(ui::css("bg=Over(Bg, DangerBg)")) })
+  style_kept(12, fn() { notice_pill().then(ui::css("bg=Over(Bg, DangerBg)")) })
 }
 
 // origin: chat_notice_pill_node.mbt:288:1:43:43
 fn notice_pill_failed_open() -> ui::Style {
-  style_kept(17, fn() { notice_pill_open().then(ui::css("bg=Over(Bg, DangerBg)")) })
+  style_kept(13, fn() { notice_pill_open().then(ui::css("bg=Over(Bg, DangerBg)")) })
 }
 
 // origin: chat_notice_pill_node.mbt:294:1:36:36
 fn notice_pill_line() -> ui::Style {
-  css_kept(18, "row align=AEnd")
+  css_kept(14, "row align=AEnd")
 }
 
 // origin: chat_notice_pill_node.mbt:300:1:41:41
 fn notice_pill_line_open() -> ui::Style {
-  css_kept(19, "row align=AStart justify=JCenter")
+  css_kept(15, "row align=AStart justify=JCenter")
 }
 
 // origin: chat_notice_pill_node.mbt:304:1:42:42
 fn notice_pill_words_room() -> ui::Style {
-  css_kept(20, "clip")
+  css_kept(16, "clip")
 }
 
 // origin: chat_notice_pill_node.mbt:309:1:42:42
 fn notice_pill_count_room() -> ui::Style {
-  css_kept(21, "pl=S1_5 justify=JEnd")
+  css_kept(17, "pl=S1_5 justify=JEnd")
 }
 
 // origin: chat_notice_pill_node.mbt:314:1:47:47
@@ -491,17 +483,17 @@ let notice_pill_count_words : ui::TextStyle = ui::text_style(size=notice_pill_si
 
 // origin: chat_notice_pill_node.mbt:324:1:43:43
 fn notice_pill_detail_room() -> ui::Style {
-  css_kept(22, "w=Full pt=S1_5 gap=S1_5")
+  css_kept(18, "w=Full pt=S1_5 gap=S1_5")
 }
 
 // origin: chat_notice_pill_node.mbt:328:1:35:35
 fn notice_pill_end() -> ui::Style {
-  css_kept(23, "row align=AEnd")
+  css_kept(19, "row align=AEnd")
 }
 
 // origin: chat_notice_pill_node.mbt:333:1:40:40
 fn notice_pill_dot_room() -> ui::Style {
-  css_kept(24, "px=S1_5")
+  css_kept(20, "px=S1_5")
 }
 
 // origin: chat_notice_pill_node.mbt:337:1:39:39
@@ -533,22 +525,22 @@ pub let news_card_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted
 
 // origin: chat_notice_pill_node.mbt:495:1:34:34
 fn news_card_room() -> ui::Style {
-  css_kept(25, "w=Full pt=S1 pb=S2_5")
+  css_kept(21, "w=Full pt=S1 pb=S2_5")
 }
 
 // origin: chat_notice_pill_node.mbt:506:1:44:44
 fn news_card_words_by_close() -> ui::Style {
-  css_kept(26, "w=Full pl=S4 pr=S11 pt=S3 pb=S3 gap=S0_5")
+  css_kept(22, "w=Full pl=S4 pr=S11 pt=S3 pb=S3 gap=S0_5")
 }
 
 // origin: chat_notice_pill_node.mbt:510:1:35:35
 fn news_card_words() -> ui::Style {
-  css_kept(27, "w=Full px=S4 pt=S3 pb=S3 gap=S0_5")
+  css_kept(23, "w=Full px=S4 pt=S3 pb=S3 gap=S0_5")
 }
 
 // origin: chat_notice_pill_node.mbt:515:1:34:34
 fn news_card_head() -> ui::Style {
-  css_kept(28, "row pb=S0_5 gap=S1_5 align=ACenter")
+  css_kept(24, "row pb=S0_5 gap=S1_5 align=ACenter")
 }
 
 // origin: chat_notice_pill_node.mbt:519:1:39:39
@@ -559,7 +551,7 @@ let news_card_close_side : Double = 32.0
 
 // origin: chat_notice_pill_node.mbt:532:1:35:35
 fn news_card_close() -> ui::Style {
-  css_kept(29, "w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+  css_kept(25, "w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
 }
 
 // origin: check_node.mbt:97:1:27:27
@@ -621,12 +613,12 @@ let choice_card_icon_gap : Double = 4.0
 
 // origin: choices_node.mbt:171:1:32:32
 fn choices_list() -> ui::Style {
-  css_kept(30, "w=Full")
+  css_kept(26, "w=Full")
 }
 
 // origin: choices_node.mbt:176:1:31:31
 fn choice_head() -> ui::Style {
-  css_kept(31, "row w=Full gap=S3 align=AStart")
+  css_kept(27, "row w=Full gap=S3 align=AStart")
 }
 
 // origin: choices_node.mbt:180:1:38:38
@@ -651,7 +643,7 @@ let init_clock_read_known : Unit = {
 
 // origin: code_display_node.mbt:66:1:36:36
 fn code_display_row() -> ui::Style {
-  css_kept(32, "w=Full row gap=S6 align=ACenter justify=JCenter")
+  css_kept(28, "w=Full row gap=S6 align=ACenter justify=JCenter")
 }
 
 // origin: code_display_node.mbt:73:1:43:43
@@ -673,22 +665,22 @@ let confirm_top : Double = 24.0
 
 // origin: confirm_node.mbt:515:1:37:37
 fn dialog_facts_card() -> ui::Style {
-  css_kept(33, "w=Full px=S4 py=S3 gap=S1_5 bg=A(Fg,O5) clip justify=JCenter")
+  css_kept(29, "w=Full px=S4 py=S3 gap=S1_5 bg=A(Fg,O5) clip justify=JCenter")
 }
 
 // origin: confirm_node.mbt:519:1:45:45
 fn dialog_facts_popover_card() -> ui::Style {
-  style_kept(34, fn() { ui::css("w=Full py=S2_5 gap=S1_5 bg=A(Fg,O5) clip").then(ui::style(px=room(text_in - panel_pad))) })
+  style_kept(30, fn() { ui::css("w=Full py=S2_5 gap=S1_5 bg=A(Fg,O5) clip").then(ui::style(px=room(text_in - panel_pad))) })
 }
 
 // origin: confirm_node.mbt:523:1:40:40
 fn dialog_facts_top_gap() -> ui::Style {
-  css_kept(35, "mt=S1")
+  css_kept(31, "mt=S1")
 }
 
 // origin: confirm_node.mbt:527:1:35:35
 fn dialog_facts_kv() -> ui::Style {
-  css_kept(36, "row w=Full gap=S2 align=AFirstLine")
+  css_kept(32, "row w=Full gap=S2 align=AFirstLine")
 }
 
 // origin: confirm_node.mbt:531:1:40:40
@@ -708,17 +700,17 @@ pub let control_off_alpha : Double = 0.45
 
 // origin: count_badge_node.mbt:111:1:36:36
 fn count_dot_accent() -> ui::Style {
-  css_kept(37, "w=S2 h=S2 radius=Full bg=Accent")
+  css_kept(33, "w=S2 h=S2 radius=Full bg=Accent")
 }
 
 // origin: count_badge_node.mbt:117:1:37:37
 fn count_mark_danger() -> ui::Style {
-  css_kept(38, "row h=S4 min_w=S4 px=S1 radius=Full bg=Danger align=ACenter justify=JCenter")
+  css_kept(34, "row h=S4 min_w=S4 px=S1 radius=Full bg=Danger align=ACenter justify=JCenter")
 }
 
 // origin: count_badge_node.mbt:121:1:37:37
 fn count_mark_accent() -> ui::Style {
-  css_kept(39, "row h=S4 min_w=S4 px=S1 radius=Full bg=Primary align=ACenter justify=JCenter")
+  css_kept(35, "row h=S4 min_w=S4 px=S1 radius=Full bg=Primary align=ACenter justify=JCenter")
 }
 
 // origin: count_badge_node.mbt:126:1:47:47
@@ -729,12 +721,12 @@ let count_mark_words_accent : ui::TextStyle = ui::text_style(size=.Caption, weig
 
 // origin: count_badge_node.mbt:135:1:39:39
 fn count_inline_danger() -> ui::Style {
-  css_kept(40, "px=S1_5 radius=Full bg=DangerBg")
+  css_kept(36, "px=S1_5 radius=Full bg=DangerBg")
 }
 
 // origin: count_badge_node.mbt:139:1:39:39
 fn count_inline_accent() -> ui::Style {
-  css_kept(41, "px=S1_5 radius=Full bg=AccentBg")
+  css_kept(37, "px=S1_5 radius=Full bg=AccentBg")
 }
 
 // origin: count_badge_node.mbt:144:1:49:49
@@ -754,47 +746,47 @@ let dt_default_capped_h : Double = 420.0
 
 // origin: data_table_node.mbt:639:1:36:36
 fn dt_head_row_card() -> ui::Style {
-  css_kept(42, "row w=Full gap=S2 align=ACenter")
+  css_kept(38, "row w=Full gap=S2 align=ACenter")
 }
 
 // origin: data_table_node.mbt:643:1:37:37
 fn dt_head_row_plain() -> ui::Style {
-  css_kept(43, "row w=Full pl=S0_5 pr=S2 py=S1 gap=S2 align=ACenter")
+  css_kept(39, "row w=Full pl=S0_5 pr=S2 py=S1 gap=S2 align=ACenter")
 }
 
 // origin: data_table_node.mbt:647:1:38:38
 fn dt_head_rule_plain() -> ui::Style {
-  css_kept(44, "w=Full pb=S1_5")
+  css_kept(40, "w=Full pb=S1_5")
 }
 
 // origin: data_table_node.mbt:652:1:36:36
 fn dt_body_row_card() -> ui::Style {
-  css_kept(45, "row w=Full gap=S2 align=ACenter")
+  css_kept(41, "row w=Full gap=S2 align=ACenter")
 }
 
 // origin: data_table_node.mbt:656:1:37:37
 fn dt_body_row_plain() -> ui::Style {
-  css_kept(46, "row w=Full px=S2 py=S1_5 gap=S2 align=ACenter")
+  css_kept(42, "row w=Full px=S2 py=S1_5 gap=S2 align=ACenter")
 }
 
 // origin: data_table_node.mbt:661:1:42:42
 fn dt_sort_btn_card_start() -> ui::Style {
-  css_kept(47, "row px=S1_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
+  css_kept(43, "row px=S1_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
 }
 
 // origin: data_table_node.mbt:665:1:40:40
 fn dt_sort_btn_card_end() -> ui::Style {
-  css_kept(48, "row px=S1_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
+  css_kept(44, "row px=S1_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
 }
 
 // origin: data_table_node.mbt:669:1:43:43
 fn dt_sort_btn_plain_start() -> ui::Style {
-  css_kept(49, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
+  css_kept(45, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
 }
 
 // origin: data_table_node.mbt:673:1:41:41
 fn dt_sort_btn_plain_end() -> ui::Style {
-  css_kept(50, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
+  css_kept(46, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
 }
 
 // origin: data_table_node.mbt:677:1:36:36
@@ -841,27 +833,27 @@ let empty_state_lines_gap : Double = 8.0
 
 // origin: empty_state_node.mbt:66:1:35:35
 fn empty_state_box() -> ui::Style {
-  css_kept(51, "w=Full px=S6 py=S8 gap=S4 align=ACenter justify=JCenter")
+  css_kept(47, "w=Full px=S6 py=S8 gap=S4 align=ACenter justify=JCenter")
 }
 
 // origin: empty_state_node.mbt:71:1:36:36
 fn empty_state_mark() -> ui::Style {
-  css_kept(52, "w=S12 h=S12 radius=Full bg=A(Fg,O5) align=ACenter justify=JCenter")
+  css_kept(48, "w=S12 h=S12 radius=Full bg=A(Fg,O5) align=ACenter justify=JCenter")
 }
 
 // origin: empty_state_node.mbt:76:1:42:42
 fn empty_state_words_line() -> ui::Style {
-  css_kept(53, "row w=Full justify=JCenter")
+  css_kept(49, "row w=Full justify=JCenter")
 }
 
 // origin: empty_state_node.mbt:81:1:37:37
 fn empty_state_words() -> ui::Style {
-  css_kept(54, "w=Full max_w=S80 gap=S1_5 align=ACenter")
+  css_kept(50, "w=Full max_w=S80 gap=S1_5 align=ACenter")
 }
 
 // origin: empty_state_node.mbt:85:1:40:40
 fn empty_state_note_box() -> ui::Style {
-  css_kept(55, "w=Full")
+  css_kept(51, "w=Full")
 }
 
 // origin: empty_state_node.mbt:89:1:41:41
@@ -872,7 +864,7 @@ let empty_state_note : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, ce
 
 // origin: empty_state_node.mbt:98:1:39:39
 fn empty_state_actions() -> ui::Style {
-  css_kept(56, "row gap=S2 justify=JCenter align=ACenter")
+  css_kept(52, "row gap=S2 justify=JCenter align=ACenter")
 }
 
 // origin: facts_list_node.mbt:10:5:31:31
@@ -880,17 +872,17 @@ pub let fact_row_h : Double = 28.0
 
 // origin: facts_list_node.mbt:94:1:34:34
 fn facts_list_box() -> ui::Style {
-  css_kept(57, "w=Full gap=S1_5")
+  css_kept(53, "w=Full gap=S1_5")
 }
 
 // origin: facts_list_node.mbt:99:1:28:28
 fn fact_row() -> ui::Style {
-  style_kept(58, fn() { ui::style(row=true, w=.Full, min_h=.Fixed(fact_row_h), gap=.S3, align=.AStart) })
+  style_kept(54, fn() { ui::style(row=true, w=.Full, min_h=.Fixed(fact_row_h), gap=.S3, align=.AStart) })
 }
 
 // origin: facts_list_node.mbt:104:1:29:29
 fn fact_cell() -> ui::Style {
-  css_kept(59, "row align=ACenter")
+  css_kept(55, "row align=ACenter")
 }
 
 // origin: facts_list_node.mbt:113:1:40:40
@@ -916,7 +908,7 @@ let field_disabled_alpha : Double = 0.55
 
 // origin: file_card_node.mbt:227:1:34:34
 fn card_box_round() -> ui::Style {
-  css_kept(60, "radius=Full")
+  css_kept(56, "radius=Full")
 }
 
 // origin: files.mbt:22:1:72:91
@@ -939,7 +931,7 @@ let corner_remove_side : Double = 20.0
 
 // origin: files.mbt:131:1:33:33
 fn card_end_room() -> ui::Style {
-  css_kept(61, "w=S6 h=S6 align=ACenter justify=JCenter")
+  css_kept(57, "w=S6 h=S6 align=ACenter justify=JCenter")
 }
 
 // origin: files.mbt:150:5:32:32
@@ -953,20 +945,18 @@ let card_close_icon : Double = 12.0
 
 // origin: files.mbt:182:1:38:38
 fn card_end_justified() -> ui::Style {
-  css_kept(62, "pr=S3_5 justify=JBetween")
+  css_kept(58, "pr=S3_5 justify=JBetween")
 }
 
 // origin: files.mbt:194:1:40:40
-fn composer_card_ground() -> ui::Style {
-  css_kept(63, "bg=Neutral dark{bg=Over(Raised, A(Fg, O10))}")
-}
+let composer_card_ground : ui::Style = ui::css("bg=Neutral dark{bg=Over(Raised, A(Fg, O10))}")
 
 // origin: files.mbt:197:5:39:39
 pub let tile_going_spinner : Double = 16.0
 
 // origin: files.mbt:205:1:34:34
 fn card_words_hug() -> ui::Style {
-  css_kept(64, "w=Cut")
+  css_kept(59, "w=Cut")
 }
 
 // origin: files.mbt:209:5:37:37
@@ -985,12 +975,12 @@ let card_button_side : Double = 22.0
 
 // origin: files.mbt:221:1:35:35
 fn card_button_box() -> ui::Style {
-  style_kept(65, fn() { ui::style(w=.Fixed(card_button_side), h=.Fixed(card_button_side), radius=.Full, align=.ACenter, justify=.JCenter) })
+  style_kept(60, fn() { ui::style(w=.Fixed(card_button_side), h=.Fixed(card_button_side), radius=.Full, align=.ACenter, justify=.JCenter) })
 }
 
 // origin: files.mbt:235:1:35:35
 fn card_button_hot() -> ui::Style {
-  style_kept(66, fn() { card_button_box().then(ui::css("bg=Hover")) })
+  style_kept(61, fn() { card_button_box().then(ui::css("bg=Hover")) })
 }
 
 // origin: files.mbt:239:5:32:32
@@ -1007,7 +997,7 @@ let quote_in : Double = 14.0 - quote_card_in
 
 // origin: files.mbt:334:1:32:32
 fn quote_source() -> ui::Style {
-  style_kept(67, fn() { ui::style(w=.Full, px=room(quote_in)) })
+  style_kept(62, fn() { ui::style(w=.Full, px=room(quote_in)) })
 }
 
 // origin: files.mbt:342:1:35:35
@@ -1024,7 +1014,7 @@ let quote_said_over : Double = 3.0
 
 // origin: files.mbt:355:1:41:41
 fn quote_source_composer() -> ui::Style {
-  style_kept(68, fn() { ui::style(w=.Full, pl=quote_in_composer, pr=room(quote_end_composer), pt=room(quote_over_composer)) })
+  style_kept(63, fn() { ui::style(w=.Full, pl=quote_in_composer, pr=room(quote_end_composer), pt=room(quote_over_composer)) })
 }
 
 // origin: files.mbt:371:1:28:28
@@ -1032,17 +1022,17 @@ let quote_pin_h : Double = 16.0
 
 // origin: files.mbt:385:1:37:37
 fn quote_source_hung() -> ui::Style {
-  style_kept(69, fn() { quote_source_composer().then(ui::css("pr=S4")) })
+  style_kept(64, fn() { quote_source_composer().then(ui::css("pr=S4")) })
 }
 
 // origin: files.mbt:395:1:31:31
 fn quote_words() -> ui::Style {
-  css_kept(70, "row w=Full gap=S1 align=AStart")
+  css_kept(65, "row w=Full gap=S1 align=AStart")
 }
 
 // origin: files.mbt:399:1:30:30
 fn quote_mark() -> ui::Style {
-  css_kept(71, "h=S4_5 justify=JCenter")
+  css_kept(66, "h=S4_5 justify=JCenter")
 }
 
 // origin: files.mbt:404:1:34:34
@@ -1053,7 +1043,7 @@ let quote_text_hot : ui::TextStyle = quote_text.then(ui::text_style(color=.Fg))
 
 // origin: files.mbt:414:1:29:29
 fn quote_pin() -> ui::Style {
-  css_kept(72, "min_h=S4 min_w=S4 px=S1 radius=Full bg=Accent align=ACenter justify=JCenter")
+  css_kept(67, "min_h=S4 min_w=S4 px=S1 radius=Full bg=Accent align=ACenter justify=JCenter")
 }
 
 // origin: files.mbt:418:1:39:39
@@ -1061,17 +1051,17 @@ let quote_pin_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semi
 
 // origin: files.mbt:432:1:42:42
 fn quote_picture_composer() -> ui::Style {
-  css_kept(73, "row px=S4 pt=S1_5")
+  css_kept(68, "row px=S4 pt=S1_5")
 }
 
 // origin: files.mbt:437:1:33:33
 fn quote_comment() -> ui::Style {
-  style_kept(74, fn() { ui::style(w=.Full, px=room(quote_in)) })
+  style_kept(69, fn() { ui::style(w=.Full, px=room(quote_in)) })
 }
 
 // origin: files.mbt:441:1:42:42
 fn quote_comment_composer() -> ui::Style {
-  style_kept(75, fn() { ui::style(w=.Full, px=.S4, pt=room(quote_said_over), pb=.S2_5) })
+  style_kept(70, fn() { ui::style(w=.Full, px=.S4, pt=room(quote_said_over), pb=.S2_5) })
 }
 
 // origin: files.mbt:445:1:34:34
@@ -1103,27 +1093,27 @@ let file_embedded_py : Double = 8.0
 
 // origin: files.mbt:475:1:38:38
 fn quote_box_embedded() -> ui::Style {
-  style_kept(76, fn() { ui::style(w=.Full, radius=embedded_card_radius, px=.S2_5, py=.S2, gap=.S1_5, clip=true) })
+  style_kept(71, fn() { ui::style(w=.Full, radius=embedded_card_radius, px=.S2_5, py=.S2, gap=.S1_5, clip=true) })
 }
 
 // origin: files.mbt:486:1:41:41
 fn quote_source_embedded() -> ui::Style {
-  css_kept(77, "w=Full")
+  css_kept(72, "w=Full")
 }
 
 // origin: files.mbt:490:1:42:42
 fn quote_embedded_comment() -> ui::Style {
-  css_kept(78, "w=Full")
+  css_kept(73, "w=Full")
 }
 
 // origin: files.mbt:494:1:37:37
 fn card_box_embedded() -> ui::Style {
-  style_kept(79, fn() { ui::style(row=true, w=.Full, px=room(file_embedded_px), py=room(file_embedded_py), gap=.S2, radius=embedded_card_radius, align=.ACenter) })
+  style_kept(74, fn() { ui::style(row=true, w=.Full, px=room(file_embedded_px), py=room(file_embedded_py), gap=.S2, radius=embedded_card_radius, align=.ACenter) })
 }
 
 // origin: files.mbt:506:1:41:41
 fn card_box_embedded_end() -> ui::Style {
-  style_kept(80, fn() { card_box_embedded().then(ui::css("justify=JBetween")) })
+  style_kept(75, fn() { card_box_embedded().then(ui::css("justify=JBetween")) })
 }
 
 // origin: fill_chip.mbt:9:5:32:32
@@ -1134,7 +1124,7 @@ pub let fill_chip_small_h : Double = 16.0
 
 // origin: fill_chip.mbt:43:1:35:35
 fn chip_joined_gap() -> ui::Style {
-  css_kept(81, "gap=S0")
+  css_kept(76, "gap=S0")
 }
 
 // origin: fill_chip.mbt:49:1:32:32
@@ -1145,42 +1135,42 @@ pub let chip_text : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibo
 
 // origin: fill_chip.mbt:63:1:41:41
 fn chip_box_dark_overlay() -> ui::Style {
-  css_kept(82, "bg=A(Bg,O70)")
+  css_kept(77, "bg=A(Bg,O70)")
 }
 
 // origin: fill_chip.mbt:67:1:37:37
 fn chip_box_centered() -> ui::Style {
-  css_kept(83, "justify=JCenter")
+  css_kept(78, "justify=JCenter")
 }
 
 // origin: fill_chip.mbt:76:1:30:30
 fn chip_words() -> ui::Style {
-  css_kept(84, "row px=S2 gap=S1_25 align=ACenter")
+  css_kept(79, "row px=S2 gap=S1_25 align=ACenter")
 }
 
 // origin: fill_chip.mbt:80:1:36:36
 fn chip_words_small() -> ui::Style {
-  css_kept(85, "row px=S1_25 gap=S1_25 align=ACenter")
+  css_kept(80, "row px=S1_25 gap=S1_25 align=ACenter")
 }
 
 // origin: fill_chip.mbt:84:1:37:37
 fn chip_refill_words() -> ui::Style {
-  css_kept(86, "row px=S2 gap=S1 align=ACenter")
+  css_kept(81, "row px=S2 gap=S1 align=ACenter")
 }
 
 // origin: fill_chip.mbt:88:1:46:46
 fn chip_refill_words_unmarked() -> ui::Style {
-  css_kept(87, "row pl=S1 pr=S2 gap=S1 align=ACenter")
+  css_kept(82, "row pl=S1 pr=S2 gap=S1 align=ACenter")
 }
 
 // origin: fill_chip.mbt:92:1:43:43
 fn chip_refill_words_small() -> ui::Style {
-  css_kept(88, "row px=S1_25 gap=S1 align=ACenter")
+  css_kept(83, "row px=S1_25 gap=S1 align=ACenter")
 }
 
 // origin: fill_chip.mbt:96:1:52:52
 fn chip_refill_words_small_unmarked() -> ui::Style {
-  css_kept(89, "row pl=S0_5 pr=S1_25 gap=S1 align=ACenter")
+  css_kept(84, "row pl=S0_5 pr=S1_25 gap=S1 align=ACenter")
 }
 
 // origin: fill_chip.mbt:101:5:43:43
@@ -1203,27 +1193,27 @@ let filter_pill_chevron : Double = 12.0
 
 // origin: filter_pill_node.mbt:372:1:31:31
 fn filter_pill() -> ui::Style {
-  css_kept(90, "row min_h=S7 min_w=S0 align=ACenter radius=Full")
+  css_kept(85, "row min_h=S7 min_w=S0 align=ACenter radius=Full")
 }
 
 // origin: filter_pill_node.mbt:376:1:38:38
 fn filter_pill_picked() -> ui::Style {
-  style_kept(91, fn() { filter_pill().then(ui::css("bg=Neutral")) })
+  style_kept(86, fn() { filter_pill().then(ui::css("bg=Neutral")) })
 }
 
 // origin: filter_pill_node.mbt:382:1:38:38
 fn filter_pill_button() -> ui::Style {
-  css_kept(92, "row min_h=S7 min_w=S0 px=S2_5 py=S0_5 gap=S1_5 align=ACenter")
+  css_kept(87, "row min_h=S7 min_w=S0 px=S2_5 py=S0_5 gap=S1_5 align=ACenter")
 }
 
 // origin: filter_pill_node.mbt:387:1:46:46
 fn filter_pill_button_cleared() -> ui::Style {
-  css_kept(93, "row min_h=S7 min_w=S0 pl=S2_5 pr=S1 py=S0_5 gap=S1_5 align=ACenter")
+  css_kept(88, "row min_h=S7 min_w=S0 pl=S2_5 pr=S1 py=S0_5 gap=S1_5 align=ACenter")
 }
 
 // origin: filter_pill_node.mbt:392:1:42:42
 fn filter_pill_clear_room() -> ui::Style {
-  css_kept(94, "row pr=S1 align=ACenter")
+  css_kept(89, "row pr=S1 align=ACenter")
 }
 
 // origin: filter_pill_node.mbt:396:1:41:41
@@ -1234,7 +1224,7 @@ let filter_pill_words_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading
 
 // origin: filter_pill_node.mbt:410:1:36:36
 fn count_chip_small() -> ui::Style {
-  css_kept(95, "row min_h=S6 px=S2 py=S0_5 gap=S1_5 align=ACenter bg=Hover radius=Full")
+  css_kept(90, "row min_h=S6 px=S2 py=S0_5 gap=S1_5 align=ACenter bg=Hover radius=Full")
 }
 
 // origin: filter_pill_node.mbt:419:1:40:40
@@ -1260,7 +1250,7 @@ let count_chip_count : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, c
 
 // origin: filter_pill_node.mbt:448:1:35:35
 fn radio_rows_list() -> ui::Style {
-  css_kept(96, "w=Full")
+  css_kept(91, "w=Full")
 }
 
 // origin: float_button_node.mbt:125:5:38:38
@@ -1274,7 +1264,7 @@ pub let float_button_reach : Double = 6.0
 
 // origin: float_button_node.mbt:137:1:37:37
 fn float_button_look() -> ui::Style {
-  css_kept(97, (
+  css_kept(92, (
     #|row h=S8 min_w=S8 px=S2 gap=S1 radius=Full align=ACenter justify=JCenter
   ))
 }
@@ -1298,12 +1288,12 @@ let quiet_action_lit : ui::TextStyle = quiet_action_words.then(ui::text_style(co
 
 // origin: form_swatch_node.mbt:446:1:29:29
 fn icon_well() -> ui::Style {
-  css_kept(98, "w=S32 h=S32 radius=Xl3 clip border=B0_5 border_color=Line align=ACenter justify=JCenter")
+  css_kept(93, "w=S32 h=S32 radius=Xl3 clip border=B0_5 border_color=Line align=ACenter justify=JCenter")
 }
 
 // origin: form_swatch_node.mbt:450:1:35:35
 fn icon_well_empty() -> ui::Style {
-  css_kept(99, "gap=S1 align=ACenter justify=JCenter")
+  css_kept(94, "gap=S1 align=ACenter justify=JCenter")
 }
 
 // origin: form_swatch_node.mbt:453:1:31:31
@@ -1311,7 +1301,7 @@ let icon_well_mark : Double = 20.0
 
 // origin: form_swatch_node.mbt:458:1:31:31
 fn swatch_line() -> ui::Style {
-  css_kept(100, "row w=Full gap=S2 align=ACenter")
+  css_kept(95, "row w=Full gap=S2 align=ACenter")
 }
 
 // origin: form_swatch_node.mbt:462:1:26:26
@@ -1319,22 +1309,22 @@ let swatch : ui::Style = ui::css("w=S7 h=S7 radius=Lg border=B0_5 border_color=L
 
 // origin: form_swatch_node.mbt:466:1:30:30
 fn swatch_hex() -> ui::Style {
-  css_kept(101, "w=S24")
+  css_kept(96, "w=S24")
 }
 
 // origin: form_swatch_node.mbt:472:1:32:32
 fn check_groups() -> ui::Style {
-  css_kept(102, "w=Full")
+  css_kept(97, "w=Full")
 }
 
 // origin: form_swatch_node.mbt:476:1:37:37
 fn check_groups_line() -> ui::Style {
-  css_kept(103, "row w=Full py=S1_5 gap=S2 align=ACenter")
+  css_kept(98, "row w=Full py=S1_5 gap=S2 align=ACenter")
 }
 
 // origin: form_swatch_node.mbt:480:1:40:40
 fn check_groups_summary() -> ui::Style {
-  css_kept(104, "row gap=S1 align=ACenter")
+  css_kept(99, "row gap=S1 align=ACenter")
 }
 
 // origin: form_swatch_node.mbt:484:1:41:41
@@ -1348,17 +1338,17 @@ let check_group_tick : Double = 13.0
 
 // origin: form_swatch_node.mbt:494:1:34:34
 fn check_sections() -> ui::Style {
-  css_kept(105, "w=Full pt=S2 gap=S1")
+  css_kept(100, "w=Full pt=S2 gap=S1")
 }
 
 // origin: form_swatch_node.mbt:498:1:33:33
 fn check_section() -> ui::Style {
-  css_kept(106, "w=Full gap=S1")
+  css_kept(101, "w=Full gap=S1")
 }
 
 // origin: form_swatch_node.mbt:502:1:38:38
 fn check_section_head() -> ui::Style {
-  css_kept(107, "row w=Full pt=S2 gap=S2 align=ACenter justify=JBetween")
+  css_kept(102, "row w=Full pt=S2 gap=S2 align=ACenter justify=JBetween")
 }
 
 // origin: form_swatch_node.mbt:506:1:43:43
@@ -1366,7 +1356,7 @@ let check_section_title : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5
 
 // origin: form_swatch_node.mbt:511:1:30:30
 fn check_grid() -> ui::Style {
-  css_kept(108, "row gap=S2")
+  css_kept(103, "row gap=S2")
 }
 
 // origin: form_swatch_node.mbt:514:1:31:31
@@ -1383,7 +1373,7 @@ let check_col_admin : Double = 192.0
 
 // origin: form_swatch_node.mbt:543:1:31:31
 fn check_group() -> ui::Style {
-  css_kept(109, "row h=S8 px=S2 gap=S2 radius=Full align=ACenter hovered{bg=Hover}")
+  css_kept(104, "row h=S8 px=S2 gap=S2 radius=Full align=ACenter hovered{bg=Hover}")
 }
 
 // origin: form_swatch_node.mbt:551:1:41:41
@@ -1424,7 +1414,7 @@ let bot_tile_mark : Double = 0.6
 
 // origin: form_swatch_node.mbt:610:1:32:32
 fn bot_tile_box() -> ui::Style {
-  css_kept(110, "align=ACenter justify=JCenter radius=Xl")
+  css_kept(105, "align=ACenter justify=JCenter radius=Xl")
 }
 
 // origin: found.mbt:164:5:27:27
@@ -1530,7 +1520,7 @@ let video_capsule_alone_in : Double = 8.0
 
 // origin: icons.mbt:282:1:37:37
 fn video_capsule_row() -> ui::Style {
-  css_kept(111, "row align=ACenter")
+  css_kept(106, "row align=ACenter")
 }
 
 // origin: icons.mbt:426:1:46:65
@@ -1571,12 +1561,12 @@ let reveal_likeness_px : Int = 64
 
 // origin: image_reveal_node.mbt:331:1:33:33
 fn reveal_ground() -> ui::Style {
-  css_kept(112, "bg=Neutral")
+  css_kept(107, "bg=Neutral")
 }
 
 // origin: image_reveal_node.mbt:335:1:32:32
 fn reveal_clear() -> ui::Style {
-  css_kept(113, "bg=Clear")
+  css_kept(108, "bg=Clear")
 }
 
 // origin: ink.mbt:122:5:74:98
@@ -1655,7 +1645,7 @@ let key_tile_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, we
 
 // origin: key_cap_node.mbt:286:1:28:28
 fn key_pill() -> ui::Style {
-  css_kept(114, "row h=S9 min_w=S10 px=S2_5 radius=Full bg=Tint align=ACenter justify=JCenter")
+  css_kept(109, "row h=S9 min_w=S10 px=S2_5 radius=Full bg=Tint align=ACenter justify=JCenter")
 }
 
 // origin: key_cap_node.mbt:290:1:38:38
@@ -1669,17 +1659,17 @@ let tool_round_mark : Double = 20.0
 
 // origin: key_cap_node.mbt:303:1:30:30
 fn tool_round() -> ui::Style {
-  css_kept(115, "w=S10 h=S10 radius=Full align=ACenter justify=JCenter")
+  css_kept(110, "w=S10 h=S10 radius=Full align=ACenter justify=JCenter")
 }
 
 // origin: key_cap_node.mbt:308:1:39:39
 fn tool_round_floating() -> ui::Style {
-  css_kept(116, "w=S11 h=S11 radius=Full align=ACenter justify=JCenter")
+  css_kept(111, "w=S11 h=S11 radius=Full align=ACenter justify=JCenter")
 }
 
 // origin: key_pad_bar_node.mbt:237:1:36:36
 fn key_pad_row_look() -> ui::Style {
-  css_kept(117, "row gap=S1 align=ACenter")
+  css_kept(112, "row gap=S1 align=ACenter")
 }
 
 // origin: keys_node.mbt:21:1:30:30
@@ -1761,7 +1751,7 @@ let link_icon : Double = 12.0
 
 // origin: link_node.mbt:87:1:28:28
 fn link_box() -> ui::Style {
-  css_kept(118, "row gap=S0_5 align=ACenter")
+  css_kept(113, "row gap=S0_5 align=ACenter")
 }
 
 // origin: link_node.mbt:91:1:34:34
@@ -1769,17 +1759,17 @@ let link_words : ui::TextStyle = ui::text_style(size=.Meta, color=ui::Color::Lin
 
 // origin: list_row.mbt:8:1:35:35
 fn list_row_square() -> ui::Style {
-  css_kept(119, "radius=Sharp")
+  css_kept(114, "radius=Sharp")
 }
 
 // origin: list_row.mbt:13:1:35:35
 fn list_row_marked() -> ui::Style {
-  css_kept(120, "row w=Full gap=S2 align=ACenter")
+  css_kept(115, "row w=Full gap=S2 align=ACenter")
 }
 
 // origin: list_row.mbt:22:1:33:33
 fn list_row_mark() -> ui::Style {
-  css_kept(121, "w=S4 align=ACenter justify=JCenter")
+  css_kept(116, "w=S4 align=ACenter justify=JCenter")
 }
 
 // origin: list_row.mbt:27:5:35:35
@@ -1792,9 +1782,7 @@ let row_key_side : Double = 24.0
 let row_keys_gap : Double = 2.0
 
 // origin: list_row.mbt:57:1:29:29
-fn side_more() -> ui::Style {
-  css_kept(122, "w=Full pb=S0_5")
-}
+let side_more : ui::Style = ui::css("w=Full pb=S0_5")
 
 // origin: list_row_node.mbt:209:1:61:80
 let list_looks_kept : signals::Ref[Option[(ChatList, Double, ListLooks)]] = signals::ref_new(Option::None)
@@ -1928,7 +1916,7 @@ let md_list_piece_items : Int = 3
 
 // origin: markdown_node.mbt:1760:1:38:38
 fn code_tray_key_look() -> ui::Style {
-  css_kept(123, "bg=Surface border=B0_5 border_color=Line")
+  css_kept(117, "bg=Surface border=B0_5 border_color=Line")
 }
 
 // origin: markdown_node.mbt:1764:1:30:30
@@ -2089,7 +2077,7 @@ pub let media_badge_optical_pr : ui::Space = room(1.0)
 
 // origin: icons.mbt:286:1:44:44
 fn video_capsule_words_slot() -> ui::Style {
-  style_kept(124, fn() { ui::style(pl=.S1, pr=media_badge_optical_pr) })
+  style_kept(118, fn() { ui::style(pl=.S1, pr=media_badge_optical_pr) })
 }
 
 // origin: menu_drag_node.mbt:10:1:45:45
@@ -2125,22 +2113,22 @@ let chip_small_kept : signals::Ref[Option[WordsBoxKept]] = signals::ref_new(Opti
 
 // origin: meter_atoms_node.mbt:365:1:34:34
 fn meter_line_way() -> ui::Style {
-  css_kept(125, "row gap=S2 align=ACenter")
+  css_kept(119, "row gap=S2 align=ACenter")
 }
 
 // origin: meter_atoms_node.mbt:369:1:36:36
 fn meter_chips_line() -> ui::Style {
-  css_kept(126, "row w=Full gap=S1 align=ACenter")
+  css_kept(120, "row w=Full gap=S1 align=ACenter")
 }
 
 // origin: meter_atoms_node.mbt:374:1:36:36
 fn quota_chips_line() -> ui::Style {
-  css_kept(127, "row w=Full align=ACenter")
+  css_kept(121, "row w=Full align=ACenter")
 }
 
 // origin: meter_chips_brief_node.mbt:172:1:36:36
 fn meter_brief_room() -> ui::Style {
-  css_kept(128, "w=Full")
+  css_kept(122, "w=Full")
 }
 
 // origin: meter_chips_brief_node.mbt:177:1:30:30
@@ -2236,27 +2224,27 @@ let nav_title_x : Double = 84.0
 
 // origin: nav_item_node.mbt:299:1:33:33
 fn nav_item_last() -> ui::Style {
-  css_kept(129, "w=Full")
+  css_kept(123, "w=Full")
 }
 
 // origin: nav_item_node.mbt:304:1:38:38
 fn nav_item_card_more() -> ui::Style {
-  css_kept(130, "w=Full pb=S1_5")
+  css_kept(124, "w=Full pb=S1_5")
 }
 
 // origin: nav_item_node.mbt:309:1:38:38
 fn nav_item_roomy_pad() -> ui::Style {
-  css_kept(131, "py=S2")
+  css_kept(125, "py=S2")
 }
 
 // origin: nav_item_node.mbt:314:1:37:37
 fn nav_item_end_node() -> ui::Style {
-  css_kept(132, "row gap=S1_25 align=ACenter")
+  css_kept(126, "row gap=S1_25 align=ACenter")
 }
 
 // origin: nav_item_node.mbt:319:1:32:32
 fn nav_item_top() -> ui::Style {
-  css_kept(133, "row w=Full gap=S2 align=AStart")
+  css_kept(127, "row w=Full gap=S2 align=AStart")
 }
 
 // origin: notify_node.mbt:716:1:32:32
@@ -2519,7 +2507,7 @@ pub let offers_most : Double = 320.0
 
 // origin: offers_node.mbt:48:1:31:31
 fn offers_head() -> ui::Style {
-  css_kept(134, "row w=Full px=S2_5 pt=S1_5 pb=S1 gap=S1_5")
+  css_kept(128, "row w=Full px=S2_5 pt=S1_5 pb=S1 gap=S1_5")
 }
 
 // origin: offers_node.mbt:52:1:41:41
@@ -2530,7 +2518,7 @@ let offers_typed : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=fa
 
 // origin: one_of_node.mbt:73:1:31:31
 fn one_of_list() -> ui::Style {
-  css_kept(135, "w=Full")
+  css_kept(129, "w=Full")
 }
 
 // origin: one_of_node.mbt:77:1:38:38
@@ -2541,17 +2529,17 @@ pub let open_hold_ms : Double = 120.0
 
 // origin: options_card_node.mbt:235:1:38:38
 fn options_room_start() -> ui::Style {
-  css_kept(136, "w=Full align=AStart")
+  css_kept(130, "w=Full align=AStart")
 }
 
 // origin: options_card_node.mbt:240:1:39:39
 fn options_room_across() -> ui::Style {
-  css_kept(137, "w=Full align=AStretch")
+  css_kept(131, "w=Full align=AStretch")
 }
 
 // origin: options_card_node.mbt:245:1:37:37
 fn option_words_room() -> ui::Style {
-  css_kept(138, "w=Full")
+  css_kept(132, "w=Full")
 }
 
 // origin: options_card_node.mbt:249:1:31:31
@@ -2583,12 +2571,12 @@ pub let title_card_wide : Double = 10.0
 
 // origin: page.mbt:155:1:34:34
 fn rows_head_wide() -> ui::Style {
-  style_kept(139, fn() { ui::css("w=Full px=S3 gap=S1_5").then(ui::style(pb=room(title_card_wide))) })
+  style_kept(133, fn() { ui::css("w=Full px=S3 gap=S1_5").then(ui::style(pb=room(title_card_wide))) })
 }
 
 // origin: page.mbt:159:1:40:40
 fn rows_head_wide_first() -> ui::Style {
-  style_kept(140, fn() { rows_head_wide().then(ui::css("pt=S3")) })
+  style_kept(134, fn() { rows_head_wide().then(ui::css("pt=S3")) })
 }
 
 // origin: page.mbt:167:5:38:38
@@ -2596,12 +2584,12 @@ pub let title_card_narrow : Double = 6.0
 
 // origin: page.mbt:147:1:36:36
 fn rows_head_narrow() -> ui::Style {
-  style_kept(141, fn() { ui::css("w=Full px=S2 gap=S1_5").then(ui::style(pb=room(title_card_narrow))) })
+  style_kept(135, fn() { ui::css("w=Full px=S2 gap=S1_5").then(ui::style(pb=room(title_card_narrow))) })
 }
 
 // origin: page.mbt:151:1:42:42
 fn rows_head_narrow_first() -> ui::Style {
-  style_kept(142, fn() { rows_head_narrow().then(ui::css("pt=S0_5")) })
+  style_kept(136, fn() { rows_head_narrow().then(ui::css("pt=S0_5")) })
 }
 
 // origin: page.mbt:171:1:26:38
@@ -2618,37 +2606,37 @@ let row_strong : ui::TextStyle = ui::text_style(weight=.Bold)
 
 // origin: page.mbt:195:1:33:33
 fn figure_beside() -> ui::Style {
-  css_kept(143, "row w=Full gap=S6 align=ACenter")
+  css_kept(137, "row w=Full gap=S6 align=ACenter")
 }
 
 // origin: page.mbt:199:1:32:32
 fn figure_under() -> ui::Style {
-  css_kept(144, "w=Full gap=S4 align=ACenter")
+  css_kept(138, "w=Full gap=S4 align=ACenter")
 }
 
 // origin: page.mbt:207:1:38:38
 fn figure_words_under() -> ui::Style {
-  css_kept(145, "w=Full gap=S2_5 align=AStart")
+  css_kept(139, "w=Full gap=S2_5 align=AStart")
 }
 
 // origin: page.mbt:233:1:27:27
 fn dl_rows() -> ui::Style {
-  css_kept(146, "w=Full gap=S4")
+  css_kept(140, "w=Full gap=S4")
 }
 
 // origin: page.mbt:237:1:31:31
 fn dl_row_wide() -> ui::Style {
-  css_kept(147, "row gap=S9 align=AStart")
+  css_kept(141, "row gap=S9 align=AStart")
 }
 
 // origin: page.mbt:242:1:31:31
 fn dl_row_ways() -> ui::Style {
-  css_kept(148, "row w=Full")
+  css_kept(142, "row w=Full")
 }
 
 // origin: page.mbt:246:1:33:33
 fn dl_row_narrow() -> ui::Style {
-  css_kept(149, "row w=Full gap=S4 align=AStart")
+  css_kept(143, "row w=Full gap=S4 align=AStart")
 }
 
 // origin: page.mbt:250:1:25:25
@@ -2656,12 +2644,12 @@ let dl_lines : Double = 12.0
 
 // origin: page.mbt:254:1:32:32
 fn dl_dial_wide() -> ui::Style {
-  css_kept(150, "min_w=S24 gap=S0_5 align=AStart")
+  css_kept(144, "min_w=S24 gap=S0_5 align=AStart")
 }
 
 // origin: page.mbt:258:1:38:38
 fn dl_dial_wide_fixed() -> ui::Style {
-  css_kept(151, "w=S24 gap=S0_5 align=AStart")
+  css_kept(145, "w=S24 gap=S0_5 align=AStart")
 }
 
 // origin: page.mbt:272:1:31:31
@@ -2669,22 +2657,22 @@ let dl_number_size : Double = 28.0
 
 // origin: page.mbt:279:1:33:33
 fn dl_cells_wide() -> ui::Style {
-  css_kept(152, "row gap=SPx pt=S1 pb=S1_5")
+  css_kept(146, "row gap=SPx pt=S1 pb=S1_5")
 }
 
 // origin: page.mbt:283:1:35:35
 fn dl_cells_narrow() -> ui::Style {
-  css_kept(153, "row gap=S0_5 pt=S1 pb=S1_5")
+  css_kept(147, "row gap=S0_5 pt=S1 pb=S1_5")
 }
 
 // origin: page.mbt:287:1:32:32
 fn dl_cell_wide() -> ui::Style {
-  css_kept(154, "w=S2 h=S3_5 radius=Sm bg=Line mr=SPx")
+  css_kept(148, "w=S2 h=S3_5 radius=Sm bg=Line mr=SPx")
 }
 
 // origin: page.mbt:291:1:34:34
 fn dl_cell_narrow() -> ui::Style {
-  css_kept(155, "w=S1_5 h=S3_5 radius=Sm bg=Line")
+  css_kept(149, "w=S1_5 h=S3_5 radius=Sm bg=Line")
 }
 
 // origin: page.mbt:295:1:32:32
@@ -2800,7 +2788,7 @@ pub let desk_mark : Double = 14.0
 
 // origin: page.mbt:540:1:37:37
 fn panel_card_ground() -> ui::Style {
-  css_kept(156, "w=Full bg=A(Fg,O5) clip")
+  css_kept(150, "w=Full bg=A(Fg,O5) clip")
 }
 
 // origin: page.mbt:550:5:34:34
@@ -2826,12 +2814,12 @@ pub let desk_note_bad : ui::TextStyle = list_note_bad
 
 // origin: page.mbt:604:1:30:30
 fn wide_block() -> ui::Style {
-  css_kept(157, "w=Full gap=S3")
+  css_kept(151, "w=Full gap=S3")
 }
 
 // origin: page.mbt:609:1:29:29
 fn pg_action() -> ui::Style {
-  css_kept(158, "p=S1 radius=Full")
+  css_kept(152, "p=S1 radius=Full")
 }
 
 // origin: page.mbt:613:1:39:39
@@ -2845,37 +2833,37 @@ let touch_glyph : Double = 20.0
 
 // origin: page.mbt:630:1:29:29
 fn head_wide() -> ui::Style {
-  css_kept(159, "w=Full pb=S7 gap=S1_5")
+  css_kept(153, "w=Full pb=S7 gap=S1_5")
 }
 
 // origin: page.mbt:634:1:31:31
 fn head_narrow() -> ui::Style {
-  css_kept(160, "w=Full px=S1 gap=S1_5")
+  css_kept(154, "w=Full px=S1 gap=S1_5")
 }
 
 // origin: page.mbt:639:1:35:35
 fn head_top_narrow() -> ui::Style {
-  css_kept(161, "row w=Full gap=S3 align=ACenter")
+  css_kept(155, "row w=Full gap=S3 align=ACenter")
 }
 
 // origin: page.mbt:643:1:36:36
 fn head_narrow_foot() -> ui::Style {
-  css_kept(162, "pb=S4")
+  css_kept(156, "pb=S4")
 }
 
 // origin: page.mbt:647:1:34:34
 fn head_mark_wide() -> ui::Style {
-  css_kept(163, "w=S8 h=S8 radius=Md bg=Neutral align=ACenter justify=JCenter")
+  css_kept(157, "w=S8 h=S8 radius=Md bg=Neutral align=ACenter justify=JCenter")
 }
 
 // origin: page.mbt:651:1:36:36
 fn head_mark_narrow() -> ui::Style {
-  css_kept(164, "w=S10 h=S10 radius=Lg bg=Neutral align=ACenter justify=JCenter")
+  css_kept(158, "w=S10 h=S10 radius=Lg bg=Neutral align=ACenter justify=JCenter")
 }
 
 // origin: page.mbt:655:1:34:34
 fn head_name_line() -> ui::Style {
-  css_kept(165, "row gap=S1 align=ACenter")
+  css_kept(159, "row gap=S1 align=ACenter")
 }
 
 // origin: page.mbt:659:1:38:38
@@ -2889,17 +2877,17 @@ let head_line : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.M
 
 // origin: page.mbt:672:1:30:30
 fn head_state() -> ui::Style {
-  css_kept(166, "row gap=S2 align=ACenter")
+  css_kept(160, "row gap=S2 align=ACenter")
 }
 
 // origin: page.mbt:676:1:32:32
 fn head_actions() -> ui::Style {
-  css_kept(167, "row gap=S1 align=ACenter")
+  css_kept(161, "row gap=S1 align=ACenter")
 }
 
 // origin: page.mbt:682:1:33:33
 fn head_name_row() -> ui::Style {
-  css_kept(168, "row w=Full gap=S3 align=ACenter")
+  css_kept(162, "row w=Full gap=S3 align=ACenter")
 }
 
 // origin: page.mbt:694:1:37:37
@@ -2910,7 +2898,7 @@ let head_warn_amber : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, colo
 
 // origin: page.mbt:702:1:28:28
 fn pg_loose() -> ui::Style {
-  css_kept(169, "w=Full px=S3 pb=S2_5 gap=S3")
+  css_kept(163, "w=Full px=S3 pb=S2_5 gap=S3")
 }
 
 // origin: page.mbt:706:1:36:36
@@ -2921,32 +2909,32 @@ let head_mark_narrow_side : Double = 40.0
 
 // origin: page.mbt:719:1:30:30
 fn wide_apart() -> ui::Style {
-  css_kept(170, "w=Full mb=S7")
+  css_kept(164, "w=Full mb=S7")
 }
 
 // origin: page.mbt:724:1:33:33
 fn head_line_row() -> ui::Style {
-  css_kept(171, "row gap=S1_5 align=ACenter")
+  css_kept(165, "row gap=S1_5 align=ACenter")
 }
 
 // origin: page_bar.mbt:8:1:32:32
 fn page_bar_box() -> ui::Style {
-  css_kept(172, "row w=Full px=S2 py=S1_5 align=ACenter")
+  css_kept(166, "row w=Full px=S2 py=S1_5 align=ACenter")
 }
 
 // origin: page_bar.mbt:13:1:35:35
 fn bar_field_ended() -> ui::Style {
-  css_kept(173, "pr=S0 gap=S0")
+  css_kept(167, "pr=S0 gap=S0")
 }
 
 // origin: page_bar.mbt:17:1:35:35
 fn bar_field_words() -> ui::Style {
-  css_kept(174, "row w=Full h=Full gap=S1_5 align=ACenter")
+  css_kept(168, "row w=Full h=Full gap=S1_5 align=ACenter")
 }
 
 // origin: page_bar.mbt:23:1:33:33
 fn bar_field_end() -> ui::Style {
-  css_kept(175, "row h=Full pr=S1 align=ACenter justify=JEnd")
+  css_kept(169, "row h=Full pr=S1 align=ACenter justify=JEnd")
 }
 
 // origin: page_bar.mbt:32:5:36:36
@@ -2954,22 +2942,22 @@ pub let bar_field_least : Double = 168.0
 
 // origin: page_bar.mbt:27:1:34:34
 fn bar_field_room() -> ui::Style {
-  style_kept(176, fn() { ui::style(w=.Full, min_w=.Fixed(bar_field_least), px=.S1) })
+  style_kept(170, fn() { ui::style(w=.Full, min_w=.Fixed(bar_field_least), px=.S1) })
 }
 
 // origin: page_bar.mbt:36:1:33:33
 fn bar_field_box() -> ui::Style {
-  css_kept(177, "row w=Full radius=Full bg=Faint px=S3 gap=S1_5 align=ACenter clip")
+  css_kept(171, "row w=Full radius=Full bg=Faint px=S3 gap=S1_5 align=ACenter clip")
 }
 
 // origin: page_bar.mbt:40:1:37:37
 fn bar_field_editing() -> ui::Style {
-  style_kept(178, fn() { bar_field_box().then(ui::css("bg=Card border=B1_5 border_color=A(Accent,O50)")) })
+  style_kept(172, fn() { bar_field_box().then(ui::css("bg=Card border=B1_5 border_color=A(Accent,O50)")) })
 }
 
 // origin: page_bar.mbt:45:1:36:36
 fn bar_field_framed() -> ui::Style {
-  style_kept(179, fn() { bar_field_box().then(ui::css("bg=Card border=B0_5 border_color=Line")) })
+  style_kept(173, fn() { bar_field_box().then(ui::css("bg=Card border=B0_5 border_color=Line")) })
 }
 
 // origin: page_bar.mbt:49:5:30:30
@@ -2989,7 +2977,7 @@ let page_find_field_line : Double = 20.0
 
 // origin: page_find_node.mbt:165:1:38:38
 fn page_find_said_box() -> ui::Style {
-  css_kept(180, "px=S1_5")
+  css_kept(174, "px=S1_5")
 }
 
 // origin: page_find_node.mbt:169:1:38:38
@@ -3159,22 +3147,22 @@ let page_card_foot : Double = 10.0
 
 // origin: page_node.mbt:2969:1:39:39
 fn pg_filter_room_wide() -> ui::Style {
-  css_kept(181, "w=Full pt=S2 pb=S3 align=AStart")
+  css_kept(175, "w=Full pt=S2 pb=S3 align=AStart")
 }
 
 // origin: page_node.mbt:2973:1:41:41
 fn pg_filter_room_narrow() -> ui::Style {
-  css_kept(182, "w=Full pb=S2_5 align=AStart")
+  css_kept(176, "w=Full pb=S2_5 align=AStart")
 }
 
 // origin: page_node.mbt:2977:1:38:38
 fn pg_empty_room_wide() -> ui::Style {
-  css_kept(183, "w=Full")
+  css_kept(177, "w=Full")
 }
 
 // origin: page_node.mbt:2981:1:38:38
 fn pg_quiet_room_wide() -> ui::Style {
-  css_kept(184, "w=Full pb=S1_5")
+  css_kept(178, "w=Full pb=S1_5")
 }
 
 // origin: page_node.mbt:2985:1:45:45
@@ -3182,12 +3170,12 @@ let pg_quiet_heading_text : ui::TextStyle = ui::text_style(size=.Meta, leading=.
 
 // origin: page_node.mbt:3070:1:36:36
 fn pg_foot_bar_wide() -> ui::Style {
-  css_kept(185, "row w=Full pt=S5 gap=S3 align=ACenter")
+  css_kept(179, "row w=Full pt=S5 gap=S3 align=ACenter")
 }
 
 // origin: page_node.mbt:3074:1:38:38
 fn pg_foot_bar_narrow() -> ui::Style {
-  css_kept(186, "row w=Full px=S1 pt=S4 gap=S3 align=ACenter")
+  css_kept(180, "row w=Full px=S1 pt=S4 gap=S3 align=ACenter")
 }
 
 // origin: page_node.mbt:3095:1:32:32
@@ -3198,7 +3186,7 @@ let said_line_least : Double = 30.0
 
 // origin: page_node.mbt:3102:1:38:38
 fn said_line_row_wide() -> ui::Style {
-  style_kept(187, fn() { ui::style(row=true, w=.Full, min_h=.Fixed(said_line_least), gap=.S3, align=.AStart) })
+  style_kept(181, fn() { ui::style(row=true, w=.Full, min_h=.Fixed(said_line_least), gap=.S3, align=.AStart) })
 }
 
 // origin: page_node.mbt:3114:1:36:36
@@ -3209,7 +3197,7 @@ let said_line_why : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, colo
 
 // origin: page_node.mbt:3126:1:34:34
 fn said_line_acts() -> ui::Style {
-  css_kept(188, "row gap=S5 pt=S1_5")
+  css_kept(182, "row gap=S5 pt=S1_5")
 }
 
 // origin: page_skeleton_node.mbt:77:1:49:49
@@ -3289,7 +3277,7 @@ let tone_dark : Double = 0.16
 
 // origin: panel_centred_node.mbt:461:1:35:35
 fn title_row_under() -> ui::Style {
-  css_kept(189, "pt=S0")
+  css_kept(183, "pt=S0")
 }
 
 // origin: panel_centred_node.mbt:476:1:24:24
@@ -3297,7 +3285,7 @@ let top_pad : Double = 12.0
 
 // origin: panel_centred_node.mbt:480:1:34:34
 fn top_share_body() -> ui::Style {
-  css_kept(190, "pt=S0")
+  css_kept(184, "pt=S0")
 }
 
 // origin: panel_list_node.mbt:10:1:32:32
@@ -3338,7 +3326,7 @@ let panel_said_runs_look : view::RunsLook = view::RunsLook::{ ..view::runs_plain
 
 // origin: panel_steps_node.mbt:418:1:33:33
 fn step_body_one() -> ui::Style {
-  css_kept(191, "gap=S0")
+  css_kept(185, "gap=S0")
 }
 
 // origin: panel_steps_node.mbt:424:1:46:65
@@ -3400,7 +3388,7 @@ let panel_icon_col : Double = 20.0
 
 // origin: parts.mbt:130:1:34:34
 fn panel_row_icon() -> ui::Style {
-  css_kept(192, "w=S5 align=AStart")
+  css_kept(186, "w=S5 align=AStart")
 }
 
 // origin: parts.mbt:135:1:33:33
@@ -3408,7 +3396,7 @@ let panel_row_icon_w : Double = ui::Space::px(.S5)
 
 // origin: parts.mbt:139:1:34:34
 fn panel_row_face() -> ui::Style {
-  css_kept(193, "align=AStart justify=JCenter")
+  css_kept(187, "align=AStart justify=JCenter")
 }
 
 // origin: parts.mbt:147:1:32:32
@@ -3416,12 +3404,12 @@ let sheet_grab_foot : Double = 11.0
 
 // origin: parts.mbt:153:1:36:36
 fn sheet_grab_outer() -> ui::Style {
-  style_kept(194, fn() { ui::css("w=Full pt=S0_5").then(ui::style(pb=room(sheet_grab_foot))) })
+  style_kept(188, fn() { ui::css("w=Full pt=S0_5").then(ui::style(pb=room(sheet_grab_foot))) })
 }
 
 // origin: parts.mbt:157:1:36:36
 fn sheet_grab_inner() -> ui::Style {
-  css_kept(195, "w=Full py=S1 align=ACenter")
+  css_kept(189, "w=Full py=S1 align=ACenter")
 }
 
 // origin: parts.mbt:162:5:33:33
@@ -3432,7 +3420,7 @@ pub let tip_delay_ms : Double = 400.0
 
 // origin: parts.mbt:170:1:32:32
 fn tip_key_line() -> ui::Style {
-  css_kept(196, "row gap=S2 align=AStart")
+  css_kept(190, "row gap=S2 align=AStart")
 }
 
 // origin: parts.mbt:197:1:25:25
@@ -3467,7 +3455,7 @@ let about_icon : Double = 14.0
 
 // origin: parts.mbt:383:1:36:36
 fn switch_row_words() -> ui::Style {
-  css_kept(197, "w=Grow(1.0) gap=S0_5")
+  css_kept(191, "w=Grow(1.0) gap=S0_5")
 }
 
 // origin: parts.mbt:387:1:37:37
@@ -3484,17 +3472,17 @@ pub let step_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color
 
 // origin: parts.mbt:414:1:29:29
 fn steps_box() -> ui::Style {
-  css_kept(198, "w=Full gap=S2")
+  css_kept(192, "w=Full gap=S2")
 }
 
 // origin: parts.mbt:418:1:28:28
 fn step_row() -> ui::Style {
-  css_kept(199, "row w=Full align=AStart")
+  css_kept(193, "row w=Full align=AStart")
 }
 
 // origin: parts.mbt:422:1:31:31
 fn step_number() -> ui::Style {
-  css_kept(200, "w=S5")
+  css_kept(194, "w=S5")
 }
 
 // origin: parts.mbt:426:1:41:41
@@ -3505,7 +3493,7 @@ let verify_icon : Double = 16.0
 
 // origin: parts.mbt:438:1:31:31
 fn verify_line() -> ui::Style {
-  css_kept(201, "row gap=S1_5 align=ACenter")
+  css_kept(195, "row gap=S1_5 align=ACenter")
 }
 
 // origin: parts.mbt:442:1:36:36
@@ -3516,17 +3504,17 @@ let pill_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=
 
 // origin: parts.mbt:462:1:29:29
 fn empty_box() -> ui::Style {
-  css_kept(202, "w=Full h=Grow(1.0) p=S10 gap=S1_5 align=ACenter justify=JCenter")
+  css_kept(196, "w=Full h=Grow(1.0) p=S10 gap=S1_5 align=ACenter justify=JCenter")
 }
 
 // origin: parts.mbt:466:1:30:30
 fn first_room() -> ui::Style {
-  css_kept(203, "w=Full align=ACenter py=S6")
+  css_kept(197, "w=Full align=ACenter py=S6")
 }
 
 // origin: parts.mbt:474:1:34:34
 fn first_title_at() -> ui::Style {
-  css_kept(204, "pt=S3")
+  css_kept(198, "pt=S3")
 }
 
 // origin: parts.mbt:478:1:35:35
@@ -3537,7 +3525,7 @@ let first_lead : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.
 
 // origin: parts.mbt:490:1:33:33
 fn first_actions() -> ui::Style {
-  css_kept(205, "row w=Full gap=S2 align=ACenter justify=JCenter pt=S3")
+  css_kept(199, "row w=Full gap=S2 align=ACenter justify=JCenter pt=S3")
 }
 
 // origin: parts.mbt:497:1:28:28
@@ -3548,12 +3536,12 @@ let dialog_corner_key_side : Double = 36.0
 
 // origin: parts.mbt:508:1:31:31
 fn dialog_head() -> ui::Style {
-  style_kept(206, fn() { ui::style(row=true, w=.Full, justify=.JBetween, align=.AStart, gap=.S3, min_h=.Fixed(dialog_corner_key_side)) })
+  style_kept(200, fn() { ui::style(row=true, w=.Full, justify=.JBetween, align=.AStart, gap=.S3, min_h=.Fixed(dialog_corner_key_side)) })
 }
 
 // origin: parts.mbt:543:1:36:36
 fn dialog_close_row() -> ui::Style {
-  css_kept(207, "row w=Full justify=JEnd")
+  css_kept(201, "row w=Full justify=JEnd")
 }
 
 // origin: parts.mbt:582:1:36:36
@@ -3561,7 +3549,7 @@ let dialog_title : ui::TextStyle = ui::text_style(size=.Xl2, leading=.L7, weight
 
 // origin: parts.mbt:586:1:34:34
 fn dialog_lead_at() -> ui::Style {
-  css_kept(208, "w=Full pt=S1_5")
+  css_kept(202, "w=Full pt=S1_5")
 }
 
 // origin: parts.mbt:594:1:35:35
@@ -3569,12 +3557,12 @@ let dialog_lead : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=
 
 // origin: parts.mbt:604:1:31:31
 fn dialog_body() -> ui::Style {
-  css_kept(209, "w=Full pt=S4_5 gap=S4")
+  css_kept(203, "w=Full pt=S4_5 gap=S4")
 }
 
 // origin: parts.mbt:610:1:31:31
 fn dialog_foot() -> ui::Style {
-  css_kept(210, "row w=Full justify=JEnd align=ACenter gap=S2 pt=S6")
+  css_kept(204, "row w=Full justify=JEnd align=ACenter gap=S2 pt=S6")
 }
 
 // origin: parts.mbt:625:1:27:27
@@ -3582,17 +3570,17 @@ let dialog_pad : Double = 24.0
 
 // origin: parts.mbt:629:1:28:28
 fn no_style() -> ui::Style {
-  css_kept(211, "")
+  css_kept(205, "")
 }
 
 // origin: parts.mbt:635:1:35:35
 fn dialog_body_end() -> ui::Style {
-  style_kept(212, fn() { dialog_body().then(ui::css("pb=S6")) })
+  style_kept(206, fn() { dialog_body().then(ui::css("pb=S6")) })
 }
 
 // origin: parts.mbt:642:1:29:29
 fn field_box() -> ui::Style {
-  css_kept(213, "w=Full gap=S1_5")
+  css_kept(207, "w=Full gap=S1_5")
 }
 
 // origin: parts.mbt:649:5:36:36
@@ -3600,12 +3588,12 @@ pub let field_wide_most : Double = 420.0
 
 // origin: parts.mbt:646:1:34:34
 fn field_box_wide() -> ui::Style {
-  style_kept(214, fn() { field_box().then(ui::style(max_w=.Fixed(field_wide_most))) })
+  style_kept(208, fn() { field_box().then(ui::style(max_w=.Fixed(field_wide_most))) })
 }
 
 // origin: parts.mbt:653:1:29:29
 fn field_top() -> ui::Style {
-  css_kept(215, "row w=Full justify=JBetween align=AEnd gap=S2")
+  css_kept(209, "row w=Full justify=JBetween align=AEnd gap=S2")
 }
 
 // origin: parts.mbt:657:1:35:35
@@ -3640,27 +3628,27 @@ let one_of_check : Double = 16.0
 
 // origin: parts.mbt:746:1:30:30
 fn choice_hit() -> ui::Style {
-  css_kept(216, "row w=Full px=S3_5 py=S3 gap=S3 align=ACenter")
+  css_kept(210, "row w=Full px=S3_5 py=S3 gap=S3 align=ACenter")
 }
 
 // origin: parts.mbt:751:1:34:34
 fn choice_hit_top() -> ui::Style {
-  css_kept(217, "row w=Full px=S3_5 py=S3 gap=S3 align=AStart")
+  css_kept(211, "row w=Full px=S3_5 py=S3 gap=S3 align=AStart")
 }
 
 // origin: parts.mbt:755:1:32:32
 fn choice_extra() -> ui::Style {
-  css_kept(218, "w=Full px=S3_5")
+  css_kept(212, "w=Full px=S3_5")
 }
 
 // origin: parts.mbt:759:1:35:35
 fn choice_extra_in() -> ui::Style {
-  css_kept(219, "w=Full pt=S3 pb=S3_5")
+  css_kept(213, "w=Full pt=S3 pb=S3_5")
 }
 
 // origin: parts.mbt:786:1:32:32
 fn choice_words() -> ui::Style {
-  css_kept(220, "w=Grow(1.0) gap=S0_5")
+  css_kept(214, "w=Grow(1.0) gap=S0_5")
 }
 
 // origin: parts.mbt:790:1:36:36
@@ -3671,24 +3659,24 @@ let choice_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=
 
 // origin: parts.mbt:799:1:30:30
 fn radio_mark() -> ui::Style {
-  css_kept(221, (
+  css_kept(215, (
     #|w=S4_5 h=S4_5 radius=Full border=B1 border_color=Border align=ACenter justify=JCenter
   ))
 }
 
 // origin: parts.mbt:809:1:29:29
 fn radio_dot() -> ui::Style {
-  css_kept(222, "w=S2 h=S2 radius=Full bg=Fg")
+  css_kept(216, "w=S2 h=S2 radius=Full bg=Fg")
 }
 
 // origin: parts.mbt:825:1:35:35
 fn panel_head_line() -> ui::Style {
-  css_kept(223, "row w=Full pl=S4 pb=S1 gap=S3 align=ACenter")
+  css_kept(217, "row w=Full pl=S4 pb=S1 gap=S3 align=ACenter")
 }
 
 // origin: parts.mbt:844:1:34:34
 fn panel_head_box() -> ui::Style {
-  css_kept(224, "w=Full px=S4 pt=S1_5 pb=S1 gap=S0_5")
+  css_kept(218, "w=Full px=S4 pt=S1_5 pb=S1 gap=S0_5")
 }
 
 // origin: parts.mbt:848:1:35:35
@@ -3699,34 +3687,34 @@ let panel_note_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, c
 
 // origin: parts.mbt:870:1:35:35
 fn panel_group_box() -> ui::Style {
-  css_kept(225, "w=Full")
+  css_kept(219, "w=Full")
 }
 
 // origin: parts.mbt:874:1:34:34
 fn panel_label_at() -> ui::Style {
-  css_kept(226, "w=Full pt=S1_5 pb=S0_5")
+  css_kept(220, "w=Full pt=S1_5 pb=S0_5")
 }
 
 // origin: parts.mbt:879:1:35:35
 fn panel_label_led() -> ui::Style {
-  css_kept(227, "row gap=S1_5 align=ACenter")
+  css_kept(221, "row gap=S1_5 align=ACenter")
 }
 
 // origin: parts.mbt:883:1:34:34
 fn panel_text_box() -> ui::Style {
-  css_kept(228, "w=Full")
+  css_kept(222, "w=Full")
 }
 
 // origin: parts.mbt:887:1:36:36
 fn panel_button_box() -> ui::Style {
-  css_kept(229, (
+  css_kept(223, (
     #|row h=S6 px=S2_5 gap=S1 radius=Full align=ACenter justify=JCenter hovered{bg=Hover} disabled{opacity=O50}
   ))
 }
 
 // origin: parts.mbt:893:1:39:39
 fn panel_button_filled() -> ui::Style {
-  style_kept(230, fn() { panel_button_box().then(ui::css("bg=AccentBg")) })
+  style_kept(224, fn() { panel_button_box().then(ui::css("bg=AccentBg")) })
 }
 
 // origin: parts.mbt:897:1:42:42
@@ -3761,7 +3749,7 @@ pub let option_check_share : Double = 0.6
 
 // origin: parts.mbt:1054:1:37:37
 fn option_check_room() -> ui::Style {
-  css_kept(231, "w=Full h=Full align=ACenter justify=JCenter")
+  css_kept(225, "w=Full h=Full align=ACenter justify=JCenter")
 }
 
 // origin: parts.mbt:1058:1:31:31
@@ -3772,12 +3760,12 @@ let ask_line_button_words : ui::TextStyle = ui::text_style(w=.Hug, wrap=false)
 
 // origin: parts.mbt:1086:1:32:32
 fn ask_line_row() -> ui::Style {
-  css_kept(232, "row w=Full gap=S3 align=AStart")
+  css_kept(226, "row w=Full gap=S3 align=AStart")
 }
 
 // origin: parts.mbt:1090:1:35:35
 fn ask_line_column() -> ui::Style {
-  css_kept(233, "w=Full align=AStart")
+  css_kept(227, "w=Full align=AStart")
 }
 
 // origin: parts.mbt:1098:1:35:35
@@ -3785,7 +3773,7 @@ let dialog_step : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=
 
 // origin: parts.mbt:1156:1:29:29
 fn wait_room() -> ui::Style {
-  css_kept(234, "w=Full h=Full align=ACenter")
+  css_kept(228, "w=Full h=Full align=ACenter")
 }
 
 // origin: parts.mbt:1159:1:25:25
@@ -3793,7 +3781,7 @@ let wait_top : Double = 110.0
 
 // origin: parts.mbt:1163:1:35:35
 fn wait_room_touch() -> ui::Style {
-  css_kept(235, "w=Full h=Full align=ACenter")
+  css_kept(229, "w=Full h=Full align=ACenter")
 }
 
 // origin: parts.mbt:1179:1:23:23
@@ -3801,12 +3789,12 @@ let wait_w : Double = 460.0
 
 // origin: parts.mbt:1176:1:31:31
 fn wait_column() -> ui::Style {
-  style_kept(236, fn() { ui::css("w=Full px=S6 gap=S3_5 align=ACenter").then(ui::style(max_w=.Fixed(wait_w))) })
+  style_kept(230, fn() { ui::css("w=Full px=S6 gap=S3_5 align=ACenter").then(ui::style(max_w=.Fixed(wait_w))) })
 }
 
 // origin: parts.mbt:1183:1:37:37
 fn wait_column_touch() -> ui::Style {
-  css_kept(237, "w=Full px=S7 gap=S3_5 align=ACenter")
+  css_kept(231, "w=Full px=S7 gap=S3_5 align=ACenter")
 }
 
 // origin: parts.mbt:1187:1:26:26
@@ -3856,7 +3844,7 @@ let sign_in_side_w : Double = 30.0
 
 // origin: parts.mbt:1251:1:34:34
 fn update_ring_at() -> ui::Style {
-  css_kept(238, "w=Full h=Full align=ACenter justify=JCenter")
+  css_kept(232, "w=Full h=Full align=ACenter justify=JCenter")
 }
 
 // origin: parts.mbt:1320:1:28:28
@@ -3870,7 +3858,7 @@ let update_dot_in : Double = 3.0
 
 // origin: parts.mbt:1328:1:33:33
 fn update_dot_at() -> ui::Style {
-  style_kept(239, fn() { ui::style(w=.Full, h=.Full, pt=room(update_dot_in), pr=room(update_dot_in), align=.AEnd) })
+  style_kept(233, fn() { ui::style(w=.Full, h=.Full, pt=room(update_dot_in), pr=room(update_dot_in), align=.AEnd) })
 }
 
 // origin: parts.mbt:1344:1:32:32
@@ -3881,37 +3869,37 @@ let update_dot_rim : Double = 2.0
 
 // origin: parts.mbt:1335:1:35:35
 fn update_dot_ring() -> ui::Style {
-  style_kept(240, fn() { ui::style(w=.Fixed(update_dot_side), h=.Fixed(update_dot_side), radius=.Full, bg=.Bg, p=room(update_dot_rim)) })
+  style_kept(234, fn() { ui::style(w=.Fixed(update_dot_side), h=.Fixed(update_dot_side), radius=.Full, bg=.Bg, p=room(update_dot_rim)) })
 }
 
 // origin: parts.mbt:1351:1:34:34
 fn update_dot_bad() -> ui::Style {
-  css_kept(241, "w=Full h=Full radius=Full bg=Danger")
+  css_kept(235, "w=Full h=Full radius=Full bg=Danger")
 }
 
 // origin: parts.mbt:1356:1:36:36
 fn menu_row_capsule() -> ui::Style {
-  css_kept(242, "radius=Full")
+  css_kept(236, "radius=Full")
 }
 
 // origin: pick_bar_node.mbt:290:1:40:40
 fn pick_bar_button_look() -> ui::Style {
-  css_kept(243, "row min_h=S8 px=S3 gap=S1_25 radius=Full align=ACenter")
+  css_kept(237, "row min_h=S8 px=S3 gap=S1_25 radius=Full align=ACenter")
 }
 
 // origin: pick_bar_node.mbt:295:1:48:48
 fn pick_bar_button_compact_look() -> ui::Style {
-  css_kept(244, "row min_h=S8 px=S2 gap=S1 radius=Full align=ACenter")
+  css_kept(238, "row min_h=S8 px=S2 gap=S1 radius=Full align=ACenter")
 }
 
 // origin: pick_bar_node.mbt:300:1:46:46
 fn pick_bar_button_tight_look() -> ui::Style {
-  css_kept(245, "row min_h=S8 px=S1_5 gap=S1 radius=Full align=ACenter")
+  css_kept(239, "row min_h=S8 px=S1_5 gap=S1 radius=Full align=ACenter")
 }
 
 // origin: pick_bar_node.mbt:305:1:38:38
 fn pick_bar_mark_look() -> ui::Style {
-  css_kept(246, "h=S8 w=S8 radius=Full align=ACenter justify=JCenter")
+  css_kept(240, "h=S8 w=S8 radius=Full align=ACenter justify=JCenter")
 }
 
 // origin: pick_bar_node.mbt:314:1:38:38
@@ -3931,7 +3919,7 @@ let pick_bar_round : Double = 16.0
 
 // origin: pick_bar_node.mbt:331:1:45:45
 fn pick_bar_desk_button_look() -> ui::Style {
-  css_kept(247, "row min_h=S6 px=S2_5 gap=S1_25 radius=Full align=ACenter")
+  css_kept(241, "row min_h=S6 px=S2_5 gap=S1_25 radius=Full align=ACenter")
 }
 
 // origin: pick_bar_node.mbt:340:1:43:43
@@ -3981,7 +3969,7 @@ let mark_em : (Double, Double) = (1984.0 / 2048.0, 494.0 / 2048.0)
 
 // origin: picture.mbt:176:1:40:40
 fn workspace_badge_tile() -> ui::Style {
-  css_kept(248, "align=ACenter justify=JCenter")
+  css_kept(242, "align=ACenter justify=JCenter")
 }
 
 // origin: picture.mbt:181:1:46:46
@@ -3998,7 +3986,7 @@ let opencode_h : Double = 0.6667
 
 // origin: picture.mbt:225:1:34:34
 fn opencode_frame() -> ui::Style {
-  css_kept(249, "border=B1_5 border_color=Fg")
+  css_kept(243, "border=B1_5 border_color=Fg")
 }
 
 // origin: picture.mbt:296:1:26:26
@@ -4198,7 +4186,7 @@ let phone_cue_least : Double = 112.0
 
 // origin: player_parts.mbt:817:1:32:32
 fn desk_cue_box() -> ui::Style {
-  css_kept(250, "px=S2 py=S0_5 radius=Md bg=Veil")
+  css_kept(244, "px=S2 py=S0_5 radius=Md bg=Veil")
 }
 
 // origin: player_parts.mbt:821:1:38:38
@@ -4206,12 +4194,12 @@ let desk_cue_words : ui::TextStyle = ui::text_style(size=ui::TextSize::Title, co
 
 // origin: player_parts.mbt:827:1:34:34
 fn desk_list_head() -> ui::Style {
-  css_kept(251, "row w=Full pl=S4_5 pr=S2_5 pt=S3 pb=S1_5 gap=S2 align=ACenter")
+  css_kept(245, "row w=Full pl=S4_5 pr=S2_5 pt=S3 pb=S1_5 gap=S2 align=ACenter")
 }
 
 // origin: player_parts.mbt:831:1:33:33
 fn desk_list_row() -> ui::Style {
-  css_kept(252, "row w=Full min_h=S10 px=S2_5 py=S2 gap=S1 align=ACenter radius=Xl")
+  css_kept(246, "row w=Full min_h=S10 px=S2_5 py=S2 gap=S1 align=ACenter radius=Xl")
 }
 
 // origin: player_parts.mbt:835:1:39:39
@@ -4311,12 +4299,12 @@ let panel_body_now : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: presenters.mbt:1030:1:36:36
 fn sheet_column_box() -> ui::Style {
-  css_kept(253, "w=Full")
+  css_kept(247, "w=Full")
 }
 
 // origin: presenters.mbt:1043:1:31:31
 fn no_card_out() -> ui::Style {
-  css_kept(254, "")
+  css_kept(248, "")
 }
 
 // origin: presenters.mbt:1047:1:34:46
@@ -4348,17 +4336,17 @@ pub let pick_list_most : Double = 320.0
 
 // origin: presenters.mbt:1963:1:36:36
 fn dialog_step_head() -> ui::Style {
-  style_kept(255, fn() { ui::style(row=true, w=.Full, align=.AStart, gap=.S2_5, min_h=.Fixed(dialog_corner_key_side)) })
+  style_kept(249, fn() { ui::style(row=true, w=.Full, align=.AStart, gap=.S2_5, min_h=.Fixed(dialog_corner_key_side)) })
 }
 
 // origin: presenters.mbt:1967:1:30:30
 fn stage_foot() -> ui::Style {
-  css_kept(256, "row gap=S2 align=ACenter justify=JCenter")
+  css_kept(250, "row gap=S2 align=ACenter justify=JCenter")
 }
 
 // origin: presenters.mbt:1972:1:31:31
 fn stage_under() -> ui::Style {
-  css_kept(257, "gap=S5 align=ACenter")
+  css_kept(251, "gap=S5 align=ACenter")
 }
 
 // origin: presenters.mbt:1976:1:26:26
@@ -4420,12 +4408,12 @@ let sheet_hint : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
 // origin: presenters.mbt:2291:1:33:33
 fn sheet_foot_at() -> ui::Style {
-  css_kept(258, "row w=Full px=S5 pt=S6 pb=S6 gap=S2 align=ACenter justify=JEnd")
+  css_kept(252, "row w=Full px=S5 pt=S6 pb=S6 gap=S2 align=ACenter justify=JEnd")
 }
 
 // origin: presenters.mbt:2297:1:39:39
 fn sheet_ruled_foot_at() -> ui::Style {
-  css_kept(259, "row w=Full px=S5 pt=S3 pb=S4 gap=S2 align=ACenter justify=JEnd")
+  css_kept(253, "row w=Full px=S5 pt=S3 pb=S4 gap=S2 align=ACenter justify=JEnd")
 }
 
 // origin: presenters.mbt:2310:1:32:32
@@ -4433,7 +4421,7 @@ let sheet_rule_over : Double = 12.0
 
 // origin: presenters.mbt:2316:1:33:33
 fn panel_foot_at() -> ui::Style {
-  css_kept(260, "row w=Full pt=S2 gap=S2 align=ACenter justify=JEnd")
+  css_kept(254, "row w=Full pt=S2 gap=S2 align=ACenter justify=JEnd")
 }
 
 // origin: press_look_node.mbt:251:1:32:32
@@ -4456,7 +4444,7 @@ let qr_black : Int64 = 0x000000FFL
 
 // origin: qr.mbt:87:1:31:31
 fn qr_node_box() -> ui::Style {
-  css_kept(261, "radius=Xl")
+  css_kept(255, "radius=Xl")
 }
 
 // origin: quote_card_node.mbt:250:1:46:46
@@ -4527,22 +4515,22 @@ let narrow_sheet_half : Double = 0.64
 
 // origin: reader.mbt:744:1:34:34
 fn narrow_bar_row() -> ui::Style {
-  css_kept(262, "row w=Full justify=JCenter")
+  css_kept(256, "row w=Full justify=JCenter")
 }
 
 // origin: reader.mbt:750:1:34:34
 fn narrow_top_box() -> ui::Style {
-  css_kept(263, "row h=S12 px=S1_5 align=ACenter radius=Full")
+  css_kept(257, "row h=S12 px=S1_5 align=ACenter radius=Full")
 }
 
 // origin: reader.mbt:754:1:34:34
 fn narrow_top_end() -> ui::Style {
-  css_kept(264, "row min_w=S16 align=ACenter")
+  css_kept(258, "row min_w=S16 align=ACenter")
 }
 
 // origin: reader.mbt:760:1:35:35
 fn narrow_back_box() -> ui::Style {
-  css_kept(265, "row min_w=S9 h=S9 pl=S1 pr=S2_5 align=ACenter radius=Full hovered{bg=Tint}")
+  css_kept(259, "row min_w=S9 h=S9 pl=S1 pr=S2_5 align=ACenter radius=Full hovered{bg=Tint}")
 }
 
 // origin: reader.mbt:764:1:32:32
@@ -4550,7 +4538,7 @@ let narrow_key_side : Double = 36.0
 
 // origin: reader.mbt:768:1:37:37
 fn narrow_top_button() -> ui::Style {
-  css_kept(266, (
+  css_kept(260, (
     #|w=S9 h=S9 align=ACenter justify=JCenter radius=Full hovered{bg=Tint} selected{bg=Tint}
   ))
 }
@@ -4563,7 +4551,7 @@ let narrow_title_small : ui::TextStyle = ui::text_style(size=.Caption, wrap=fals
 
 // origin: reader.mbt:789:1:37:37
 fn narrow_foot_place() -> ui::Style {
-  css_kept(267, "w=Full h=Full justify=JEnd")
+  css_kept(261, "w=Full h=Full justify=JEnd")
 }
 
 // origin: reader.mbt:809:1:44:44
@@ -4571,12 +4559,12 @@ let narrow_chapter_words : ui::TextStyle = ui::text_style(size=.Meta, wrap=false
 
 // origin: reader.mbt:814:1:36:36
 fn narrow_track_row() -> ui::Style {
-  css_kept(268, "row w=Full gap=S2_5 align=ACenter")
+  css_kept(262, "row w=Full gap=S2_5 align=ACenter")
 }
 
 // origin: reader.mbt:822:1:38:38
 fn narrow_percent_box() -> ui::Style {
-  css_kept(269, "w=S10 align=AEnd")
+  css_kept(263, "w=S10 align=AEnd")
 }
 
 // origin: reader.mbt:826:1:44:44
@@ -4584,7 +4572,7 @@ let narrow_percent_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Se
 
 // origin: reader.mbt:831:1:32:32
 fn narrow_tools() -> ui::Style {
-  css_kept(270, "row w=Full gap=S1")
+  css_kept(264, "row w=Full gap=S1")
 }
 
 // origin: reader.mbt:838:1:30:30
@@ -4592,7 +4580,7 @@ let narrow_tool_h : Double = 50.0
 
 // origin: reader.mbt:835:1:35:35
 fn narrow_tool_box() -> ui::Style {
-  style_kept(271, fn() { ui::style(h=.Fixed(narrow_tool_h), gap=.S0_5, align=.ACenter, justify=.JCenter) })
+  style_kept(265, fn() { ui::style(h=.Fixed(narrow_tool_h), gap=.S0_5, align=.ACenter, justify=.JCenter) })
 }
 
 // origin: reader.mbt:842:1:41:41
@@ -4630,7 +4618,7 @@ let reader_snippet_after : Int = 40
 
 // origin: reader.mbt:885:1:34:34
 fn reader_cut_row() -> ui::Style {
-  css_kept(272, "row w=Full pt=S8")
+  css_kept(266, "row w=Full pt=S8")
 }
 
 // origin: reader.mbt:889:1:40:40
@@ -4674,7 +4662,7 @@ let desk_note_down : Double = 0.3
 
 // origin: reader.mbt:956:1:33:33
 fn desk_note_box() -> ui::Style {
-  css_kept(273, "w=Full px=S6 gap=S3 align=ACenter")
+  css_kept(267, "w=Full px=S6 gap=S3 align=ACenter")
 }
 
 // origin: reader.mbt:960:1:39:39
@@ -4811,7 +4799,7 @@ let desk_found_gap : Double = 10.0
 
 // origin: reader.mbt:1120:1:34:34
 fn desk_found_box() -> ui::Style {
-  css_kept(274, "row min_h=S10 pl=S3_5 pr=S1_25 py=S1 gap=S1 align=ACenter radius=Xl1_5")
+  css_kept(268, "row min_h=S10 pl=S3_5 pr=S1_25 py=S1 gap=S1 align=ACenter radius=Xl1_5")
 }
 
 // origin: reader.mbt:1124:1:40:40
@@ -4819,7 +4807,7 @@ let desk_found_words : ui::TextStyle = ui::text_style(size=.Meta, wrap=false, na
 
 // origin: reader.mbt:1129:1:33:33
 fn desk_hairline() -> ui::Style {
-  css_kept(275, "row w=Full h=S0_5")
+  css_kept(269, "row w=Full h=S0_5")
 }
 
 // origin: reader.mbt:1151:1:33:33
@@ -4830,7 +4818,7 @@ pub let desk_panel_box : ui::Style = ui::style(w=.Fixed(desk_panel_inner), h=.Fu
 
 // origin: reader.mbt:1156:1:35:35
 fn desk_panel_head() -> ui::Style {
-  css_kept(276, "row w=Full pl=S4_5 pr=S3 pt=S3 pb=S1_5 gap=S2 align=ACenter")
+  css_kept(270, "row w=Full pl=S4_5 pr=S3 pt=S3 pb=S1_5 gap=S2 align=ACenter")
 }
 
 // origin: reader.mbt:1160:5:44:44
@@ -4841,12 +4829,12 @@ pub let desk_panel_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5
 
 // origin: reader.mbt:1168:1:39:39
 fn desk_panel_note_box() -> ui::Style {
-  css_kept(277, "w=Full px=S5 pt=S1_5 pb=S2_5")
+  css_kept(271, "w=Full px=S5 pt=S1_5 pb=S2_5")
 }
 
 // origin: reader.mbt:1177:1:39:39
 fn desk_panel_list_top() -> ui::Style {
-  css_kept(278, "w=Full px=S2 pt=S0_5")
+  css_kept(272, "w=Full px=S2 pt=S0_5")
 }
 
 // origin: reader.mbt:1182:1:38:38
@@ -4866,7 +4854,7 @@ pub let desk_chapter_n_words : ui::TextStyle = ui::text_style(size=.Caption, wra
 
 // origin: reader.mbt:1203:1:35:35
 fn desk_find_place() -> ui::Style {
-  css_kept(279, "w=Full px=S4 pt=S1_5 pb=S2")
+  css_kept(273, "w=Full px=S4 pt=S1_5 pb=S2")
 }
 
 // origin: reader.mbt:1210:1:29:29
@@ -4874,12 +4862,12 @@ let desk_field_h : Double = 38.0
 
 // origin: reader.mbt:1207:1:35:35
 fn desk_find_field() -> ui::Style {
-  style_kept(280, fn() { ui::style(w=.Full, min_h=.Fixed(desk_field_h), px=.S4, py=.S1, justify=.JCenter, radius=.Full, border=.B0_5) })
+  style_kept(274, fn() { ui::style(w=.Full, min_h=.Fixed(desk_field_h), px=.S4, py=.S1, justify=.JCenter, radius=.Full, border=.B0_5) })
 }
 
 // origin: reader.mbt:1214:1:32:32
 fn desk_hit_row() -> ui::Style {
-  css_kept(281, "w=Full px=S3 py=S2_5 radius=Xl hovered{bg=Tint}")
+  css_kept(275, "w=Full px=S3 py=S2_5 radius=Xl hovered{bg=Tint}")
 }
 
 // origin: reader.mbt:1218:1:38:38
@@ -4887,12 +4875,12 @@ let desk_hit_words : ui::TextStyle = ui::text_style(size=.Ui, max_lines=2, narro
 
 // origin: reader.mbt:1223:1:35:35
 fn desk_layout_box() -> ui::Style {
-  css_kept(282, "w=Full px=S5 pt=S1 pb=S6 gap=S2_5")
+  css_kept(276, "w=Full px=S5 pt=S1 pb=S6 gap=S2_5")
 }
 
 // origin: reader.mbt:1227:1:37:37
 fn desk_layout_block() -> ui::Style {
-  css_kept(283, "w=Full gap=S2")
+  css_kept(277, "w=Full gap=S2")
 }
 
 // origin: reader.mbt:1231:1:41:41
@@ -4900,37 +4888,37 @@ let desk_layout_label : ui::TextStyle = ui::text_style(size=.Meta, wrap=false, n
 
 // origin: reader.mbt:1236:1:31:31
 fn desk_papers() -> ui::Style {
-  css_kept(284, "row w=Full gap=S2")
+  css_kept(278, "row w=Full gap=S2")
 }
 
 // origin: reader.mbt:1240:1:35:35
 fn desk_swatch_box() -> ui::Style {
-  css_kept(285, "gap=S1 align=ACenter")
+  css_kept(279, "gap=S1 align=ACenter")
 }
 
 // origin: reader.mbt:1264:1:36:36
 fn desk_layout_pair() -> ui::Style {
-  css_kept(286, "row w=Full gap=S3_5")
+  css_kept(280, "row w=Full gap=S3_5")
 }
 
 // origin: reader.mbt:1268:1:38:38
 fn desk_layout_column() -> ui::Style {
-  css_kept(287, "w=Full gap=S2_5")
+  css_kept(281, "w=Full gap=S2_5")
 }
 
 // origin: reader.mbt:1272:1:36:36
 fn desk_layout_half() -> ui::Style {
-  css_kept(288, "gap=S2")
+  css_kept(282, "gap=S2")
 }
 
 // origin: reader.mbt:1276:1:35:35
 fn desk_swatch_off() -> ui::Style {
-  css_kept(289, "w=Full min_h=S11 py=S1 radius=Xl align=ACenter justify=JCenter border=B0_5")
+  css_kept(283, "w=Full min_h=S11 py=S1 radius=Xl align=ACenter justify=JCenter border=B0_5")
 }
 
 // origin: reader.mbt:1280:1:34:34
 fn desk_swatch_on() -> ui::Style {
-  style_kept(290, fn() { desk_swatch_off().then(ui::css("border=B2")) })
+  style_kept(284, fn() { desk_swatch_off().then(ui::css("border=B2")) })
 }
 
 // origin: reader.mbt:1284:1:41:41
@@ -4941,7 +4929,7 @@ let desk_swatch_name : ui::TextStyle = ui::text_style(size=.Caption, wrap=false,
 
 // origin: reader.mbt:1305:1:37:37
 fn desk_size_key_box() -> ui::Style {
-  css_kept(291, (
+  css_kept(285, (
     #|min_h=S8 min_w=S11 px=S2_5 py=S1 align=ACenter justify=JCenter hovered{bg=Tint} disabled{opacity=O35}
   ))
 }
@@ -4954,7 +4942,7 @@ let desk_size_value : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold,
 
 // origin: reader.mbt:1329:1:35:35
 fn desk_slider_box() -> ui::Style {
-  css_kept(292, "row w=Full gap=S2_5 align=ACenter")
+  css_kept(286, "row w=Full gap=S2_5 align=ACenter")
 }
 
 // origin: reader.mbt:1332:1:36:36
@@ -4962,7 +4950,7 @@ let desk_slider_label_w : Double = 48.0
 
 // origin: reader.mbt:1336:1:41:41
 fn desk_slider_value_box() -> ui::Style {
-  css_kept(293, "w=S12 align=AEnd")
+  css_kept(287, "w=S12 align=AEnd")
 }
 
 // origin: reader.mbt:1340:1:41:41
@@ -4989,7 +4977,7 @@ let slider_thumb_room : Double = glass::slider_thumb_w
 
 // origin: reader_layout_node.mbt:580:1:37:37
 fn sheet_subnote_row() -> ui::Style {
-  css_kept(294, "w=Full px=S5 pb=S2")
+  css_kept(288, "w=Full px=S5 pb=S2")
 }
 
 // origin: reader_marks.mbt:19:1:51:51
@@ -5003,7 +4991,7 @@ let desk_found_key : Double = 30.0
 
 // origin: reader_node.mbt:954:1:36:36
 fn desk_found_round() -> ui::Style {
-  css_kept(295, "radius=Full")
+  css_kept(289, "radius=Full")
 }
 
 // origin: reader_node.mbt:1632:1:34:34
@@ -5017,7 +5005,7 @@ let beside_both_least : Double = 2.0 * desk_panel_w
 
 // origin: reader_node.mbt:1797:1:34:34
 fn reader_row_box() -> ui::Style {
-  css_kept(296, "row w=Full px=S3 py=S2_5 gap=S2_5 align=ACenter radius=Xl")
+  css_kept(290, "row w=Full px=S3 py=S2_5 gap=S2_5 align=ACenter radius=Xl")
 }
 
 // origin: reader_style.mbt:34:5:46:46
@@ -5078,12 +5066,12 @@ pub let run_begun_by_app : signals::Ref[() -> Bool] = signals::ref_new(fn() { fa
 
 // origin: search_input_node.mbt:273:1:39:39
 fn panel_search_ground() -> ui::Style {
-  css_kept(297, "row w=Full px=S3 gap=S2 align=ACenter radius=Full bg=Tint")
+  css_kept(291, "row w=Full px=S3 gap=S2 align=ACenter radius=Full bg=Tint")
 }
 
 // origin: search_input_node.mbt:278:1:43:43
 fn panel_search_ground_hot() -> ui::Style {
-  css_kept(298, "row w=Full px=S3 gap=S2 align=ACenter radius=Full bg=TintStrong")
+  css_kept(292, "row w=Full px=S3 gap=S2 align=ACenter radius=Full bg=TintStrong")
 }
 
 // origin: secret_field_node.mbt:9:5:36:36
@@ -5094,7 +5082,7 @@ pub let secret_copied_life : Double = 30000.0
 
 // origin: secret_field_node.mbt:340:1:30:30
 fn secret_row() -> ui::Style {
-  css_kept(299, "w=Full gap=S1")
+  css_kept(293, "w=Full gap=S1")
 }
 
 // origin: secret_field_node.mbt:344:1:36:36
@@ -5102,7 +5090,7 @@ let secret_label : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weigh
 
 // origin: secret_field_node.mbt:361:1:38:38
 fn status_banner_line() -> ui::Style {
-  css_kept(300, "row gap=S2 align=ACenter")
+  css_kept(294, "row gap=S2 align=ACenter")
 }
 
 // origin: secret_field_node.mbt:366:1:43:43
@@ -5116,12 +5104,12 @@ let point_told_column : Double = 20.0
 
 // origin: secret_field_node.mbt:378:1:31:31
 fn icon_points() -> ui::Style {
-  css_kept(301, "w=Full gap=S2_5")
+  css_kept(295, "w=Full gap=S2_5")
 }
 
 // origin: secret_field_node.mbt:382:1:35:35
 fn point_told_line() -> ui::Style {
-  css_kept(302, "row w=Full gap=S2 align=AStart")
+  css_kept(296, "row w=Full gap=S2 align=AStart")
 }
 
 // origin: secret_field_node.mbt:390:1:40:40
@@ -5132,7 +5120,7 @@ let point_told_rest : ui::TextStyle = ui::text_style(size=.Meta, leading=.L7, co
 
 // origin: secret_field_node.mbt:399:1:37:37
 fn point_listed_line() -> ui::Style {
-  css_kept(303, "row gap=S3 align=AStart")
+  css_kept(297, "row gap=S3 align=AStart")
 }
 
 // origin: secret_field_node.mbt:403:1:42:42
@@ -5140,17 +5128,17 @@ let point_listed_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, c
 
 // origin: secret_field_node.mbt:408:1:31:31
 fn record_rows() -> ui::Style {
-  css_kept(304, "w=Full gap=S3_5")
+  css_kept(298, "w=Full gap=S3_5")
 }
 
 // origin: secret_field_node.mbt:413:1:30:30
 fn record_row() -> ui::Style {
-  css_kept(305, "row w=Full gap=S3")
+  css_kept(299, "row w=Full gap=S3")
 }
 
 // origin: secret_field_node.mbt:421:1:36:36
 fn record_name_line() -> ui::Style {
-  style_kept(306, fn() { ui::css("row gap=S1 align=ACenter").then(ui::css("w=Full")) })
+  style_kept(300, fn() { ui::css("row gap=S1 align=ACenter").then(ui::css("w=Full")) })
 }
 
 // origin: secret_field_node.mbt:425:1:35:35
@@ -5158,7 +5146,7 @@ let record_when : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=
 
 // origin: seg.mbt:35:1:31:31
 fn stops_track() -> ui::Style {
-  css_kept(307, "row w=Full p=S1 radius=Full bg=Tint")
+  css_kept(301, "row w=Full p=S1 radius=Full bg=Tint")
 }
 
 // origin: seg.mbt:52:1:26:26
@@ -5205,7 +5193,7 @@ let select_ring_lift : (Double, Double, Int64) = (2.0, 0.5, 0x00000040L)
 
 // origin: select_ring_node.mbt:57:1:34:34
 fn select_ring_on() -> ui::Style {
-  css_kept(308, "bg=Primary align=ACenter justify=JCenter")
+  css_kept(302, "bg=Primary align=ACenter justify=JCenter")
 }
 
 // origin: select_ring_node.mbt:62:1:41:41
@@ -5306,27 +5294,27 @@ let dark_float_shadow : Double = 0.34
 
 // origin: share_tabs_node.mbt:98:1:34:34
 fn share_tabs_row() -> ui::Style {
-  css_kept(309, "row gap=S4 justify=JCenter w=Full")
+  css_kept(303, "row gap=S4 justify=JCenter w=Full")
 }
 
 // origin: share_tabs_node.mbt:103:1:42:42
 fn share_tabs_scroll_host() -> ui::Style {
-  css_kept(310, "row justify=JCenter w=Full")
+  css_kept(304, "row justify=JCenter w=Full")
 }
 
 // origin: share_tabs_node.mbt:108:1:41:41
 fn share_tabs_scroll_row() -> ui::Style {
-  css_kept(311, "row gap=S4")
+  css_kept(305, "row gap=S4")
 }
 
 // origin: share_tabs_node.mbt:113:1:42:42
 fn share_tabs_scroll_item() -> ui::Style {
-  css_kept(312, "justify=JCenter align=ACenter")
+  css_kept(306, "justify=JCenter align=ACenter")
 }
 
 // origin: share_tabs_node.mbt:118:1:35:35
 fn share_tabs_item() -> ui::Style {
-  css_kept(313, "py=S1")
+  css_kept(307, "py=S1")
 }
 
 // origin: sheet_node.mbt:18:1:60:79
@@ -5358,17 +5346,17 @@ let sheet_morph_hi : Double = 0.80
 
 // origin: sheet_node.mbt:118:1:36:36
 fn sheet_title_room() -> ui::Style {
-  css_kept(314, "w=Full align=AStart")
+  css_kept(308, "w=Full align=AStart")
 }
 
 // origin: sheet_node.mbt:123:1:36:36
 fn sheet_flush_held() -> ui::Style {
-  css_kept(315, "w=Full pb=S6")
+  css_kept(309, "w=Full pb=S6")
 }
 
 // origin: sheet_node.mbt:128:1:37:37
 fn sheet_flush_panel() -> ui::Style {
-  style_kept(316, fn() { ui::css("w=Full gap=S2_5").then(ui::style(pb=room(sheet_panel_foot))) })
+  style_kept(310, fn() { ui::css("w=Full gap=S2_5").then(ui::style(pb=room(sheet_panel_foot))) })
 }
 
 // origin: sheet_node.mbt:1733:1:30:30
@@ -5406,22 +5394,22 @@ let sheet_head_words : ui::TextStyle = ui::text_style(size=.Xl2, leading=.L7, we
 
 // origin: sheet_node.mbt:1982:1:43:43
 fn sheet_title_room_center() -> ui::Style {
-  css_kept(317, "w=Full align=ACenter")
+  css_kept(311, "w=Full align=ACenter")
 }
 
 // origin: sheet_shows_node.mbt:230:1:33:33
 fn sheet_says_at() -> ui::Style {
-  css_kept(318, "w=Full gap=S2_5")
+  css_kept(312, "w=Full gap=S2_5")
 }
 
 // origin: sheet_shows_node.mbt:259:1:36:36
 fn sheet_actions_at() -> ui::Style {
-  css_kept(319, "row w=Full pt=S1_5 gap=S2 justify=JEnd")
+  css_kept(313, "row w=Full pt=S1_5 gap=S2 justify=JEnd")
 }
 
 // origin: sheet_shows_node.mbt:426:1:36:36
 fn sheet_row_across() -> ui::Style {
-  css_kept(320, "row w=Full py=S3 gap=S3 align=ACenter")
+  css_kept(314, "row w=Full py=S3 gap=S3 align=ACenter")
 }
 
 // origin: shortcuts.mbt:7:1:50:62
@@ -5431,14 +5419,10 @@ let shortcut_keys_of : signals::Ref[(String) -> String] = signals::ref_new(fn(_)
 pub let nav_fade : motion::Spec = motion::tween(dur_ms, ease=.Out)
 
 // origin: side_rows.mbt:27:1:32:32
-fn nav_new_look() -> ui::Style {
-  css_kept(321, "row w=Full pt=S1_5 pb=S0_5 align=ACenter")
-}
+let nav_new_look : ui::Style = ui::css("row w=Full pt=S1_5 pb=S0_5 align=ACenter")
 
 // origin: side_rows.mbt:38:1:33:33
-fn side_list_top() -> ui::Style {
-  css_kept(322, "pt=S1")
-}
+let side_list_top : ui::Style = ui::css("pt=S1")
 
 // origin: side_rows.mbt:42:5:34:34
 pub let nav_mark_side : Double = 16.0
@@ -5469,12 +5453,12 @@ let skeleton_card_face : Double = 40.0
 
 // origin: skeleton_node.mbt:119:1:38:38
 fn skeleton_card_head() -> ui::Style {
-  css_kept(323, "row w=Full gap=S3 align=ACenter")
+  css_kept(315, "row w=Full gap=S3 align=ACenter")
 }
 
 // origin: skeleton_node.mbt:123:1:39:39
 fn skeleton_card_words() -> ui::Style {
-  css_kept(324, "gap=S2")
+  css_kept(316, "gap=S2")
 }
 
 // origin: slider_node.mbt:136:1:26:26
@@ -5497,12 +5481,12 @@ let vslider_bubble_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Bg)
 
 // origin: stage_node.mbt:88:1:37:37
 fn stage_scroll_slot() -> ui::Style {
-  css_kept(325, "justify=JCenter w=Full")
+  css_kept(317, "justify=JCenter w=Full")
 }
 
 // origin: step_circle_node.mbt:88:1:31:31
 fn step_circle() -> ui::Style {
-  css_kept(326, "w=S6 h=S6 radius=Full bg=Neutral align=ACenter justify=JCenter")
+  css_kept(318, "w=S6 h=S6 radius=Full bg=Neutral align=ACenter justify=JCenter")
 }
 
 // origin: step_circle_node.mbt:92:1:41:41
@@ -5510,12 +5494,12 @@ let step_circle_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semib
 
 // origin: step_circle_node.mbt:97:1:28:28
 fn step_pin() -> ui::Style {
-  css_kept(327, "w=S6 h=S6 radius=Full bg=OnAccent p=S0_5")
+  css_kept(319, "w=S6 h=S6 radius=Full bg=OnAccent p=S0_5")
 }
 
 // origin: step_circle_node.mbt:102:1:31:31
 fn step_pin_in() -> ui::Style {
-  css_kept(328, "w=Full h=Full radius=Full bg=Accent align=ACenter justify=JCenter")
+  css_kept(320, "w=Full h=Full radius=Full bg=Accent align=ACenter justify=JCenter")
 }
 
 // origin: stroke.mbt:9:5:30:30
@@ -5784,32 +5768,32 @@ let tab_chip_gap : Double = 6.0
 
 // origin: tab_bar_node.mbt:375:1:31:31
 fn tab_bar_row() -> ui::Style {
-  css_kept(329, "row min_w=S0 align=ACenter gap=S1")
+  css_kept(321, "row min_w=S0 align=ACenter gap=S1")
 }
 
 // origin: tab_bar_node.mbt:379:1:33:33
 fn tab_bar_chips() -> ui::Style {
-  css_kept(330, "row min_w=S0 gap=S1")
+  css_kept(322, "row min_w=S0 gap=S1")
 }
 
 // origin: tab_bar_node.mbt:383:1:37:37
 fn tab_list_capsules() -> ui::Style {
-  css_kept(331, "row min_w=S0 gap=S0_5 align=ACenter clip=true")
+  css_kept(323, "row min_w=S0 gap=S0_5 align=ACenter clip=true")
 }
 
 // origin: tab_bar_node.mbt:431:1:30:30
 fn tab_groove() -> ui::Style {
-  css_kept(332, "row min_w=S0 h=S7 px=S1_5 gap=S1 radius=Full align=ACenter")
+  css_kept(324, "row min_w=S0 h=S7 px=S1_5 gap=S1 radius=Full align=ACenter")
 }
 
 // origin: tab_bar_node.mbt:435:1:34:34
 fn tab_groove_lit() -> ui::Style {
-  style_kept(333, fn() { tab_groove().then(ui::css("bg=Hover")) })
+  style_kept(325, fn() { tab_groove().then(ui::css("bg=Hover")) })
 }
 
 // origin: tab_bar_node.mbt:452:1:33:33
 fn tab_chip_body() -> ui::Style {
-  css_kept(334, "row h=Full px=S3 gap=S1_5 align=ACenter radius=Full")
+  css_kept(326, "row h=Full px=S3 gap=S1_5 align=ACenter radius=Full")
 }
 
 // origin: tab_bar_node.mbt:457:1:33:33
@@ -5904,37 +5888,37 @@ let tabs_corner : Double = 6.0
 
 // origin: tabs_node.mbt:622:1:31:31
 fn tabs_column() -> ui::Style {
-  css_kept(335, "w=Full gap=S3")
+  css_kept(327, "w=Full gap=S3")
 }
 
 // origin: tabs_node.mbt:627:1:29:29
 fn tabs_line() -> ui::Style {
-  css_kept(336, "row w=Full")
+  css_kept(328, "row w=Full")
 }
 
 // origin: tabs_node.mbt:632:1:34:34
 fn tabs_list_line() -> ui::Style {
-  css_kept(337, "w=Full")
+  css_kept(329, "w=Full")
 }
 
 // origin: tabs_node.mbt:642:1:34:34
 fn tabs_list_pill() -> ui::Style {
-  css_kept(338, "row p=S1 radius=Full bg=A(Fg,O5)")
+  css_kept(330, "row p=S1 radius=Full bg=A(Fg,O5)")
 }
 
 // origin: tabs_node.mbt:646:1:30:30
 fn tabs_strip() -> ui::Style {
-  css_kept(339, "row gap=S0_5")
+  css_kept(331, "row gap=S0_5")
 }
 
 // origin: tabs_node.mbt:650:1:31:31
 fn tabs_panels() -> ui::Style {
-  css_kept(340, "w=Full")
+  css_kept(332, "w=Full")
 }
 
 // origin: tabs_node.mbt:654:1:30:30
 fn tabs_panel() -> ui::Style {
-  css_kept(341, "w=Full gap=S2")
+  css_kept(333, "w=Full gap=S2")
 }
 
 // origin: tag_node.mbt:84:1:22:22
@@ -5942,7 +5926,7 @@ let tag_h : Double = 18.0
 
 // origin: tag_node.mbt:88:1:27:27
 fn tag_box() -> ui::Style {
-  css_kept(342, "row h=S4_5 px=S1 gap=S1 align=ACenter radius=Base bg=Hover")
+  css_kept(334, "row h=S4_5 px=S1 gap=S1 align=ACenter radius=Base bg=Hover")
 }
 
 // origin: tag_node.mbt:92:1:33:33
@@ -5964,7 +5948,7 @@ let text_action_words : ui::TextStyle = ui::text_style(size=.Meta, color=ui::Col
 
 // origin: tiles_node.mbt:144:1:30:30
 fn tile_group() -> ui::Style {
-  css_kept(343, "w=Full pb=S7 gap=S2")
+  css_kept(335, "w=Full pb=S7 gap=S2")
 }
 
 // origin: tiles_node.mbt:148:1:39:39
@@ -5972,7 +5956,7 @@ let tile_group_head : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, we
 
 // origin: tiles_node.mbt:157:1:28:28
 fn tile_row() -> ui::Style {
-  css_kept(344, "row w=Full gap=S1")
+  css_kept(336, "row w=Full gap=S1")
 }
 
 // origin: tiles_node.mbt:176:1:33:33
@@ -5980,12 +5964,12 @@ let tile_name : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg,
 
 // origin: tiles_node.mbt:181:1:37:37
 fn tile_group_narrow() -> ui::Style {
-  css_kept(345, "w=Full pt=S2 gap=S3")
+  css_kept(337, "w=Full pt=S2 gap=S3")
 }
 
 // origin: tiles_node.mbt:186:1:42:42
 fn tile_group_head_narrow() -> ui::Style {
-  css_kept(346, "w=Full pl=S1_5 pt=S1_5")
+  css_kept(338, "w=Full pl=S1_5 pt=S1_5")
 }
 
 // origin: tiles_node.mbt:190:1:45:45
@@ -6023,12 +6007,12 @@ let tip_cap_ink : Double = 0.88
 
 // origin: tip_node.mbt:721:1:33:33
 fn tip_caps_node() -> ui::Style {
-  css_kept(347, "row gap=S0_5 align=AStart")
+  css_kept(339, "row gap=S0_5 align=AStart")
 }
 
 // origin: tip_node.mbt:725:1:37:37
 fn tip_cap_node_look() -> ui::Style {
-  css_kept(348, "row px=S1_5 align=ACenter justify=JCenter")
+  css_kept(340, "row px=S1_5 align=ACenter justify=JCenter")
 }
 
 // origin: title_accent.mbt:7:1:26:26
@@ -6066,17 +6050,17 @@ let toggle_group_press_dip : Double = 0.03
 
 // origin: toggle_group_node.mbt:187:1:38:38
 fn toggle_group_track() -> ui::Style {
-  css_kept(349, "row p=S1 gap=S0_5 bg=A(Fg,O5) align=ACenter")
+  css_kept(341, "row p=S1 gap=S0_5 bg=A(Fg,O5) align=ACenter")
 }
 
 // origin: toggle_group_node.mbt:192:1:39:39
 fn toggle_group_button() -> ui::Style {
-  css_kept(350, "row px=S2_5 gap=S1_5 align=ACenter justify=JCenter")
+  css_kept(342, "row px=S2_5 gap=S1_5 align=ACenter justify=JCenter")
 }
 
 // origin: toggle_group_node.mbt:197:1:44:44
 fn toggle_group_icon_button() -> ui::Style {
-  css_kept(351, "row align=ACenter justify=JCenter")
+  css_kept(343, "row align=ACenter justify=JCenter")
 }
 
 // origin: toggle_group_node.mbt:201:1:42:42
@@ -6102,7 +6086,7 @@ pub let list_words_room : ui::Space = room(text_in)
 
 // origin: page.mbt:175:1:38:38
 fn pg_said_row_square() -> ui::Style {
-  style_kept(352, fn() { ui::css("row w=Full gap=S3 align=ACenter").then(ui::style(px=room(pg_room_in), py=list_words_room)) })
+  style_kept(344, fn() { ui::css("row w=Full gap=S3 align=ACenter").then(ui::style(px=room(pg_room_in), py=list_words_room)) })
 }
 
 // origin: page.mbt:368:5:30:30
@@ -6130,9 +6114,7 @@ pub let row_icon : Double = 22.0
 pub let phone_row_in : ui::Space = room(22.0)
 
 // origin: chat_list.mbt:369:1:32:32
-fn whole_row_in() -> ui::Style {
-  style_kept(353, fn() { ui::style(px=phone_row_in) })
-}
+let whole_row_in : ui::Style = ui::style(px=phone_row_in)
 
 // origin: tokens.mbt:832:5:32:32
 pub let empty_in : ui::Space = room(30.0)
@@ -6475,7 +6457,7 @@ pub let search_ground : ui::Color = .A(.Fg, .Exact(0.06))
 
 // origin: search_input_node.mbt:268:1:39:39
 fn search_input_ground() -> ui::Style {
-  style_kept(354, fn() { ui::css("row w=Full gap=S2 align=ACenter radius=Full").then(ui::style(bg=search_ground)) })
+  style_kept(345, fn() { ui::css("row w=Full gap=S2 align=ACenter radius=Full").then(ui::style(bg=search_ground)) })
 }
 
 // origin: tokens.mbt:2157:5:34:34
@@ -6485,14 +6467,10 @@ pub let found_line_h : ui::Len = .Fixed(22.0)
 pub let found_start : ui::Space = .Exact(22.0)
 
 // origin: chat_list.mbt:420:1:35:35
-fn found_whole_row() -> ui::Style {
-  style_kept(355, fn() { ui::style(pl=found_start, pr=.S4) })
-}
+let found_whole_row : ui::Style = ui::style(pl=found_start, pr=.S4)
 
 // origin: chat_list.mbt:438:1:34:34
-fn found_whole_in() -> ui::Style {
-  style_kept(356, fn() { ui::style(px=found_start) })
-}
+let found_whole_in : ui::Style = ui::style(px=found_start)
 
 // origin: tokens.mbt:2164:5:26:26
 pub let grow : ui::Len = .Grow(1.0)
@@ -6573,12 +6551,12 @@ pub let touch_found : Found = Found::{
 
 // origin: chat_notice_pill_node.mbt:32:1:37:37
 fn labeled_rule_line() -> ui::Style {
-  style_kept(357, fn() { ui::style(w=grow, h=.SPx, bg=.A(ui::Color::Accent, .O50)) })
+  style_kept(346, fn() { ui::style(w=grow, h=.SPx, bg=.A(ui::Color::Accent, .O50)) })
 }
 
 // origin: facts_list_node.mbt:109:1:30:30
 fn fact_value() -> ui::Style {
-  style_kept(358, fn() { ui::style(row=true, w=grow, min_w=.S0, align=.ACenter) })
+  style_kept(347, fn() { ui::style(row=true, w=grow, min_w=.S0, align=.ACenter) })
 }
 
 // origin: files.mbt:201:5:34:34
@@ -6586,32 +6564,32 @@ pub let card_words : ui::Style = ui::style(w=grow)
 
 // origin: filter_pill_node.mbt:405:1:35:35
 fn count_chip_fill() -> ui::Style {
-  style_kept(359, fn() { ui::style(row=true, w=grow, gap=.S1_5, align=.ACenter) })
+  style_kept(348, fn() { ui::style(row=true, w=grow, gap=.S1_5, align=.ACenter) })
 }
 
 // origin: form_swatch_node.mbt:547:1:37:37
 fn check_group_label() -> ui::Style {
-  style_kept(360, fn() { ui::style(w=grow) })
+  style_kept(349, fn() { ui::style(w=grow) })
 }
 
 // origin: form_swatch_node.mbt:569:1:30:30
 fn place_grow() -> ui::Style {
-  style_kept(361, fn() { ui::style(w=grow) })
+  style_kept(350, fn() { ui::style(w=grow) })
 }
 
 // origin: list_row.mbt:17:1:34:34
 fn list_row_under() -> ui::Style {
-  style_kept(362, fn() { ui::style(w=grow) })
+  style_kept(351, fn() { ui::style(w=grow) })
 }
 
 // origin: page.mbt:203:1:39:39
 fn figure_words_beside() -> ui::Style {
-  style_kept(363, fn() { ui::style(w=grow, gap=.S2_5, align=.AStart) })
+  style_kept(352, fn() { ui::style(w=grow, gap=.S2_5, align=.AStart) })
 }
 
 // origin: page.mbt:262:1:34:34
 fn dl_dial_narrow() -> ui::Style {
-  style_kept(364, fn() { ui::style(w=grow, gap=.S0_5, align=.AStart) })
+  style_kept(353, fn() { ui::style(w=grow, gap=.S0_5, align=.AStart) })
 }
 
 // origin: page.mbt:378:5:36:36
@@ -6628,57 +6606,57 @@ pub let desk_list_text : ui::Style = ui::style(w=grow, gap=.S0_5)
 
 // origin: page.mbt:690:1:34:34
 fn head_name_grow() -> ui::Style {
-  style_kept(365, fn() { ui::style(w=grow) })
+  style_kept(354, fn() { ui::style(w=grow) })
 }
 
 // origin: page_node.mbt:3110:1:35:35
 fn said_line_words() -> ui::Style {
-  style_kept(366, fn() { ui::style(w=grow, gap=.S1) })
+  style_kept(355, fn() { ui::style(w=grow, gap=.S1) })
 }
 
 // origin: parts.mbt:430:1:29:29
 fn step_body() -> ui::Style {
-  style_kept(367, fn() { ui::style(row=true, w=grow, gap=.S2, align=.ACenter) })
+  style_kept(356, fn() { ui::style(row=true, w=grow, gap=.S2, align=.ACenter) })
 }
 
 // origin: parts.mbt:829:1:34:34
 fn panel_head_end() -> ui::Style {
-  style_kept(368, fn() { ui::style(w=grow) })
+  style_kept(357, fn() { ui::style(w=grow) })
 }
 
 // origin: parts.mbt:1094:1:37:37
 fn dialog_title_line() -> ui::Style {
-  style_kept(369, fn() { ui::style(row=true, w=grow, gap=.S2, align=.AEnd) })
+  style_kept(358, fn() { ui::style(row=true, w=grow, gap=.S2, align=.AEnd) })
 }
 
 // origin: parts.mbt:1171:1:31:31
 fn wait_spring() -> ui::Style {
-  style_kept(370, fn() { ui::style(h=grow) })
+  style_kept(359, fn() { ui::style(h=grow) })
 }
 
 // origin: presenters.mbt:2200:1:31:31
 fn sheet_grows() -> ui::Style {
-  style_kept(371, fn() { ui::style(w=.Full, h=grow) })
+  style_kept(360, fn() { ui::style(w=.Full, h=grow) })
 }
 
 // origin: presenters.mbt:2247:1:37:37
 fn sheet_capped_room() -> ui::Style {
-  style_kept(372, fn() { sheet_grows().then(ui::style(pb=room(sheet_panel_foot))) })
+  style_kept(361, fn() { sheet_grows().then(ui::style(pb=room(sheet_panel_foot))) })
 }
 
 // origin: presenters.mbt:2332:1:31:31
 fn panel_grows() -> ui::Style {
-  style_kept(373, fn() { ui::style(w=.Full, h=grow) })
+  style_kept(362, fn() { ui::style(w=.Full, h=grow) })
 }
 
 // origin: reader.mbt:775:1:36:36
 fn narrow_title_box() -> ui::Style {
-  style_kept(374, fn() { ui::style(w=grow, align=.ACenter, clip=true) })
+  style_kept(363, fn() { ui::style(w=grow, align=.ACenter, clip=true) })
 }
 
 // origin: reader.mbt:818:1:36:36
 fn narrow_track_box() -> ui::Style {
-  style_kept(375, fn() { ui::style(w=grow, h=.S7, px=.S1_5, justify=.JCenter) })
+  style_kept(364, fn() { ui::style(w=grow, h=.S7, px=.S1_5, justify=.JCenter) })
 }
 
 // origin: reader.mbt:1102:5:33:33
@@ -6707,37 +6685,37 @@ let secret_value_lines : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, c
 
 // origin: secret_field_node.mbt:386:1:34:34
 fn point_told_box() -> ui::Style {
-  style_kept(376, fn() { ui::style(w=grow) })
+  style_kept(365, fn() { ui::style(w=grow) })
 }
 
 // origin: secret_field_node.mbt:417:1:31:31
 fn record_text() -> ui::Style {
-  style_kept(377, fn() { ui::style(w=grow, gap=.S0_5) })
+  style_kept(366, fn() { ui::style(w=grow, gap=.S0_5) })
 }
 
 // origin: sheet_node.mbt:1985:1:43:43
 fn sheet_title_line_center() -> ui::Style {
-  style_kept(378, fn() { ui::style(row=true, w=grow, gap=.S2, align=.AEnd, justify=.JCenter) })
+  style_kept(367, fn() { ui::style(row=true, w=grow, gap=.S2, align=.AEnd, justify=.JCenter) })
 }
 
 // origin: tab_bar_node.mbt:388:1:35:35
 fn tab_list_groove() -> ui::Style {
-  style_kept(379, fn() { ui::style(row=true, w=grow, min_w=.S0, p=.S0_5, gap=.S0_5, radius=.Full, bg=.Tint) })
+  style_kept(368, fn() { ui::style(row=true, w=grow, min_w=.S0, p=.S0_5, gap=.S0_5, radius=.Full, bg=.Tint) })
 }
 
 // origin: tab_bar_node.mbt:392:1:34:34
 fn tab_list_chips() -> ui::Style {
-  style_kept(380, fn() { ui::style(row=true, w=grow, min_w=.S0, gap=.S1_5) })
+  style_kept(369, fn() { ui::style(row=true, w=grow, min_w=.S0, gap=.S1_5) })
 }
 
 // origin: tab_bar_node.mbt:439:1:35:35
 fn tab_groove_body() -> ui::Style {
-  style_kept(381, fn() { ui::style(row=true, w=grow, min_w=.S0, h=.Full, gap=.S1, align=.ACenter, justify=.JCenter) })
+  style_kept(370, fn() { ui::style(row=true, w=grow, min_w=.S0, h=.Full, gap=.S1, align=.ACenter, justify=.JCenter) })
 }
 
 // origin: tiles_node.mbt:162:1:29:29
 fn tile_room() -> ui::Style {
-  style_kept(382, fn() { ui::style(w=grow) })
+  style_kept(371, fn() { ui::style(w=grow) })
 }
 
 // origin: tokens.mbt:2168:5:34:34
@@ -6853,7 +6831,7 @@ pub let file_capsule_words_end : Double = 24.0
 
 // origin: files.mbt:160:1:28:28
 fn card_box() -> ui::Style {
-  style_kept(383, fn() { ui::style(row=true, max_w=.Fixed(file_card_w), h=file_capsule_h, pl=.S3_5, pr=room(file_capsule_words_end), gap=.S2, bg=ui::Color::Neutral, radius=.InnerOr(.Full), align=.ACenter) })
+  style_kept(372, fn() { ui::style(row=true, max_w=.Fixed(file_card_w), h=file_capsule_h, pl=.S3_5, pr=room(file_capsule_words_end), gap=.S2, bg=ui::Color::Neutral, radius=.InnerOr(.Full), align=.ACenter) })
 }
 
 // origin: tokens.mbt:2309:5:33:33
@@ -6876,17 +6854,17 @@ pub let sheet_grabber : ui::Style = ui::css("w=Fixed(58.0) h=Fixed(4.0) radius=F
 
 // origin: tokens.mbt:2343:1:38:38
 fn sheet_grabber_more() -> ui::Style {
-  css_kept(384, "w=Fixed(58.0) h=Fixed(4.0) radius=Full bg=A(Fg,O40)")
+  css_kept(373, "w=Fixed(58.0) h=Fixed(4.0) radius=Full bg=A(Fg,O40)")
 }
 
 // origin: tokens.mbt:2347:1:38:38
 fn sheet_grabber_dark() -> ui::Style {
-  css_kept(385, "w=Fixed(58.0) h=Fixed(4.0) radius=Full bg=A(Fg,O35)")
+  css_kept(374, "w=Fixed(58.0) h=Fixed(4.0) radius=Full bg=A(Fg,O35)")
 }
 
 // origin: tokens.mbt:2351:1:43:43
 fn sheet_grabber_dark_more() -> ui::Style {
-  css_kept(386, "w=Fixed(58.0) h=Fixed(4.0) radius=Full bg=A(Fg,O50)")
+  css_kept(375, "w=Fixed(58.0) h=Fixed(4.0) radius=Full bg=A(Fg,O50)")
 }
 
 // origin: tokens.mbt:2366:5:29:29
@@ -6938,9 +6916,7 @@ pub let bar_key_side : Double = 32.0
 pub let tools_apart : Double = 6.0
 
 // origin: tokens.mbt:2456:1:33:33
-fn keys_row_look() -> ui::Style {
-  css_kept(387, "row align=ACenter")
-}
+let keys_row_look : ui::Style = ui::css("row align=ACenter")
 
 // origin: tokens.mbt:2598:1:27:27
 let hairline_h : Double = 1.0
@@ -7025,7 +7001,7 @@ pub let first_most : ui::Len = .Fixed(480.0)
 
 // origin: parts.mbt:470:1:29:29
 fn first_box() -> ui::Style {
-  style_kept(388, fn() { ui::style(w=.Full, max_w=first_most, pt=.S2, pb=.S6, gap=.S2, align=.ACenter) })
+  style_kept(376, fn() { ui::style(w=.Full, max_w=first_most, pt=.S2, pb=.S6, gap=.S2, align=.ACenter) })
 }
 
 // origin: tokens.mbt:2645:5:37:37
@@ -7033,7 +7009,7 @@ pub let first_lead_most : ui::Len = .Fixed(442.0)
 
 // origin: parts.mbt:486:1:34:34
 fn first_lead_box() -> ui::Style {
-  style_kept(389, fn() { ui::style(max_w=first_lead_most, align=.ACenter) })
+  style_kept(377, fn() { ui::style(max_w=first_lead_most, align=.ACenter) })
 }
 
 // origin: tokens.mbt:2648:5:33:33
@@ -7113,14 +7089,10 @@ let wide_rows : Rows = Rows::{
 }
 
 // origin: tokens.mbt:2738:1:34:34
-fn pick_high_wide() -> ui::Style {
-  style_kept(390, fn() { ui::style(min_h=.Fixed(wide_rows.pick)) })
-}
+let pick_high_wide : ui::Style = ui::style(min_h=.Fixed(wide_rows.pick))
 
 // origin: tokens.mbt:2742:1:36:36
-fn pick_high_narrow() -> ui::Style {
-  style_kept(391, fn() { ui::style(min_h=.Fixed(narrow_rows.pick)) })
-}
+let pick_high_narrow : ui::Style = ui::style(min_h=.Fixed(narrow_rows.pick))
 
 // origin: tokens.mbt:2746:5:34:34
 pub let menu_row_over : Double = 7.0
@@ -7139,27 +7111,27 @@ pub let rule_line : ui::Style = ui::style(w=.Full, h=.Fixed(rule_w), bg=rule_ink
 
 // origin: accordion_node.mbt:112:1:34:34
 fn accordion_rule() -> ui::Style {
-  style_kept(392, fn() { rule_line })
+  style_kept(378, fn() { rule_line })
 }
 
 // origin: presenters.mbt:2218:1:30:30
 fn sheet_rule() -> ui::Style {
-  style_kept(393, fn() { rule_line.then(ui::css("mx=S2 my=S1")) })
+  style_kept(379, fn() { rule_line.then(ui::css("mx=S2 my=S1")) })
 }
 
 // origin: presenters.mbt:2302:1:29:29
 fn foot_rule() -> ui::Style {
-  style_kept(394, fn() { rule_line })
+  style_kept(380, fn() { rule_line })
 }
 
 // origin: presenters.mbt:2307:1:35:35
 fn sheet_foot_rule() -> ui::Style {
-  style_kept(395, fn() { rule_line.then(ui::style(mt=room(sheet_rule_over))) })
+  style_kept(381, fn() { rule_line.then(ui::style(mt=room(sheet_rule_over))) })
 }
 
 // origin: tabs_node.mbt:637:1:29:29
 fn tabs_rule() -> ui::Style {
-  style_kept(396, fn() { rule_line })
+  style_kept(382, fn() { rule_line })
 }
 
 // origin: tokens.mbt:2779:5:33:33
@@ -7167,12 +7139,12 @@ pub let rule_down : ui::Style = ui::style(w=.Fixed(rule_w), bg=rule_ink)
 
 // origin: pick_bar_node.mbt:310:1:33:33
 fn pick_bar_rule() -> ui::Style {
-  style_kept(397, fn() { rule_down.then(ui::css("h=S4 mx=S1")) })
+  style_kept(383, fn() { rule_down.then(ui::css("h=S4 mx=S1")) })
 }
 
 // origin: pick_bar_node.mbt:336:1:38:38
 fn pick_bar_desk_rule() -> ui::Style {
-  style_kept(398, fn() { rule_down.then(ui::css("h=S3 mx=S1")) })
+  style_kept(384, fn() { rule_down.then(ui::css("h=S3 mx=S1")) })
 }
 
 // origin: tokens.mbt:2783:5:29:29
@@ -7234,7 +7206,7 @@ pub let mark_red : ui::Color = .Exact(0xE5484DFFL)
 
 // origin: count_badge_node.mbt:107:1:36:36
 fn count_dot_danger() -> ui::Style {
-  style_kept(399, fn() { ui::style(w=.S2, h=.S2, radius=.Full, bg=mark_red) })
+  style_kept(385, fn() { ui::style(w=.S2, h=.S2, radius=.Full, bg=mark_red) })
 }
 
 // origin: tokens.mbt:2979:5:37:37
@@ -7268,12 +7240,12 @@ let tab_mark_in : Double = paint::capsule_in(side_tab_side / 2.0, tab_mark_side,
 
 // origin: tab_bar_node.mbt:414:1:36:36
 fn tab_capsule_body() -> ui::Style {
-  style_kept(400, fn() { ui::style(row=true, h=.Full, min_w=.S0, pl=room_of(tab_mark_in), gap=.S1_5, align=.ACenter) })
+  style_kept(386, fn() { ui::style(row=true, h=.Full, min_w=.S0, pl=room_of(tab_mark_in), gap=.S1_5, align=.ACenter) })
 }
 
 // origin: tab_bar_node.mbt:425:1:41:41
 fn tab_capsule_body_open() -> ui::Style {
-  style_kept(401, fn() { tab_capsule_body().then(ui::style(pr=room_of(tab_mark_in))) })
+  style_kept(387, fn() { tab_capsule_body().then(ui::style(pr=room_of(tab_mark_in))) })
 }
 
 // origin: tab_strip_node.mbt:33:1:35:35
@@ -7287,12 +7259,12 @@ tab_strip_close_in
 
 // origin: tab_strip_node.mbt:57:1:40:40
 fn tab_strip_body_style() -> ui::Style {
-  style_kept(402, fn() { ui::style(row=true, h=.Full, min_w=.S0, pl=room_of(tab_strip_mark_in), gap=.S1_5, align=.ACenter) })
+  style_kept(388, fn() { ui::style(row=true, h=.Full, min_w=.S0, pl=room_of(tab_strip_mark_in), gap=.S1_5, align=.ACenter) })
 }
 
 // origin: tab_strip_node.mbt:68:1:39:39
 fn tab_strip_body_no_x() -> ui::Style {
-  style_kept(403, fn() { tab_strip_body_style().then(ui::style(pr=room_of(tab_strip_mark_in))) })
+  style_kept(389, fn() { tab_strip_body_style().then(ui::style(pr=room_of(tab_strip_mark_in))) })
 }
 
 // origin: tokens.mbt:3060:5:32:32
@@ -7300,32 +7272,32 @@ pub let side_tab_h : ui::Len = .Fixed(side_tab_side)
 
 // origin: tab_bar_node.mbt:398:1:31:31
 fn tab_capsule() -> ui::Style {
-  style_kept(404, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_close_in), gap=.S1_5, align=.ACenter, radius=.Full) })
+  style_kept(390, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_close_in), gap=.S1_5, align=.ACenter, radius=.Full) })
 }
 
 // origin: tab_bar_node.mbt:402:1:35:35
 fn tab_capsule_lit() -> ui::Style {
-  style_kept(405, fn() { tab_capsule().then(ui::css("bg=Hover")) })
+  style_kept(391, fn() { tab_capsule().then(ui::css("bg=Hover")) })
 }
 
 // origin: tab_bar_node.mbt:444:1:28:28
 fn tab_chip() -> ui::Style {
-  style_kept(406, fn() { ui::style(h=side_tab_h).then(ui::css("row radius=Full bg=Card align=ACenter")) })
+  style_kept(392, fn() { ui::style(h=side_tab_h).then(ui::css("row radius=Full bg=Card align=ACenter")) })
 }
 
 // origin: tab_bar_node.mbt:448:1:34:34
 fn tab_chip_front() -> ui::Style {
-  style_kept(407, fn() { tab_chip().then(ui::css("bg=Fg")) })
+  style_kept(393, fn() { tab_chip().then(ui::css("bg=Fg")) })
 }
 
 // origin: tab_strip_node.mbt:41:1:37:37
 fn tab_strip_capsule() -> ui::Style {
-  style_kept(408, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_strip_close_in), gap=.S1_5, align=.ACenter, radius=.Full) })
+  style_kept(394, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_strip_close_in), gap=.S1_5, align=.ACenter, radius=.Full) })
 }
 
 // origin: tab_strip_node.mbt:53:1:41:41
 fn tab_strip_capsule_lit() -> ui::Style {
-  style_kept(409, fn() { tab_strip_capsule().then(ui::css("bg=Hover")) })
+  style_kept(395, fn() { tab_strip_capsule().then(ui::css("bg=Hover")) })
 }
 
 // origin: tokens.mbt:3068:5:40:40
@@ -7387,7 +7359,7 @@ pub let video_shade : ui::Color = .Data(0x000000A6L)
 
 // origin: icons.mbt:271:1:37:37
 fn video_capsule_box() -> ui::Style {
-  style_kept(410, fn() { ui::style(row=true, h=.Fixed(video_capsule_h), px=media_badge_pl, radius=.Full, bg=video_shade, align=.ACenter) })
+  style_kept(396, fn() { ui::style(row=true, h=.Fixed(video_capsule_h), px=media_badge_pl, radius=.Full, bg=video_shade, align=.ACenter) })
 }
 
 // origin: tokens.mbt:3144:5:33:33
@@ -7602,7 +7574,7 @@ pub let panel_card_in : Double = token_panel_card_in
 
 // origin: agent_stats_node.mbt:195:1:36:36
 fn stats_card_under() -> ui::Style {
-  style_kept(411, fn() { ui::style(h=.Fixed(panel_card_in)) })
+  style_kept(397, fn() { ui::style(h=.Fixed(panel_card_in)) })
 }
 
 // origin: presenters.mbt:2213:1:32:32
@@ -7610,17 +7582,17 @@ let sheet_row_sides : Double = panel_card_in
 
 // origin: presenters.mbt:2252:1:30:30
 fn sheet_held() -> ui::Style {
-  style_kept(412, fn() { ui::style(w=.Full, px=room(sheet_row_sides), pb=.S6) })
+  style_kept(398, fn() { ui::style(w=.Full, px=room(sheet_row_sides), pb=.S6) })
 }
 
 // origin: presenters.mbt:2257:1:36:36
 fn sheet_held_sides() -> ui::Style {
-  style_kept(413, fn() { ui::style(w=.Full, px=room(sheet_row_sides)) })
+  style_kept(399, fn() { ui::style(w=.Full, px=room(sheet_row_sides)) })
 }
 
 // origin: sheet_shows_node.mbt:442:1:35:35
 fn sheet_search_in() -> ui::Style {
-  style_kept(414, fn() { ui::css("w=Full pb=S2_5").then(ui::style(px=room(sheet_row_sides))) })
+  style_kept(400, fn() { ui::css("w=Full pb=S2_5").then(ui::style(px=room(sheet_row_sides))) })
 }
 
 // origin: tokens.mbt:231:5:32:32
@@ -7628,12 +7600,12 @@ pub let card_corner : Double = paint::concentric(pane_corner, panel_card_in)
 
 // origin: chat_notice_pill_node.mbt:501:1:36:36
 fn news_card_ground() -> ui::Style {
-  style_kept(415, fn() { ui::css("w=Full bg=Surface clip").then(ui::style(radius=rounded(card_corner))) })
+  style_kept(401, fn() { ui::css("w=Full bg=Surface clip").then(ui::style(radius=rounded(card_corner))) })
 }
 
 // origin: chat_notice_pill_node.mbt:524:1:41:41
 fn news_card_close_place() -> ui::Style {
-  style_kept(416, fn() { ui::style(w=.Full, p=room_of(paint::capsule_in(card_corner, news_card_close_side)), align=.AEnd) })
+  style_kept(402, fn() { ui::style(w=.Full, p=room_of(paint::capsule_in(card_corner, news_card_close_side)), align=.AEnd) })
 }
 
 // origin: files.mbt:137:5:40:40
@@ -7644,7 +7616,7 @@ pub let message_file_radius : ui::Radius = rounded(message_file_corner)
 
 // origin: icons.mbt:261:1:38:38
 fn video_capsule_foot() -> ui::Style {
-  style_kept(417, fn() { ui::style(w=.Full, h=.Full, justify=.JEnd, align=.AStart, p=room_of(paint::capsule_in(message_file_corner, video_capsule_h))) })
+  style_kept(403, fn() { ui::style(w=.Full, h=.Full, justify=.JEnd, align=.AStart, p=room_of(paint::capsule_in(message_file_corner, video_capsule_h))) })
 }
 
 // origin: media.mbt:16:5:34:34
@@ -7670,12 +7642,12 @@ let quote_corner : Double = radii.xl2
 
 // origin: files.mbt:267:1:29:29
 fn quote_box() -> ui::Style {
-  style_kept(418, fn() { ui::style(w=.Full, radius=rounded(quote_corner), bg=.Over(.Bg, faint_ground), clip=true) })
+  style_kept(404, fn() { ui::style(w=.Full, radius=rounded(quote_corner), bg=.Over(.Bg, faint_ground), clip=true) })
 }
 
 // origin: files.mbt:274:1:37:37
 fn quote_box_message() -> ui::Style {
-  style_kept(419, fn() { quote_box().then(ui::style(p=room(quote_card_in), gap=.S1_5)) })
+  style_kept(405, fn() { quote_box().then(ui::style(p=room(quote_card_in), gap=.S1_5)) })
 }
 
 // origin: files.mbt:365:1:29:29
@@ -7683,7 +7655,7 @@ let quote_pin_in : Double = paint::capsule_in(quote_corner, quote_pin_h)
 
 // origin: files.mbt:377:1:36:36
 fn quote_source_pin() -> ui::Style {
-  style_kept(420, fn() { quote_source().then(ui::style(pl=room(quote_pin_in - quote_card_in), pt=room(quote_pin_in - quote_card_in))) })
+  style_kept(406, fn() { quote_source().then(ui::style(pl=room(quote_pin_in - quote_card_in), pt=room(quote_pin_in - quote_card_in))) })
 }
 
 // origin: tokens.mbt:2397:5:42:42
@@ -7697,7 +7669,7 @@ pub let quiet_card_corner : Double = dialog_card_corner
 
 // origin: page.mbt:534:1:36:36
 fn panel_card_group() -> ui::Style {
-  style_kept(421, fn() { panel_card_ground().then(ui::style(radius=rounded(dialog_card_corner))) })
+  style_kept(407, fn() { panel_card_ground().then(ui::style(radius=rounded(dialog_card_corner))) })
 }
 
 // origin: tokens.mbt:2931:5:40:52
@@ -7723,12 +7695,12 @@ pub let composer_pad : Double = corner_inset
 
 // origin: files.mbt:424:1:33:33
 fn quote_picture() -> ui::Style {
-  style_kept(422, fn() { ui::style(row=true, px=room(corner_inset - quote_card_in), pb=room(corner_inset - quote_card_in)) })
+  style_kept(408, fn() { ui::style(row=true, px=room(corner_inset - quote_card_in), pb=room(corner_inset - quote_card_in)) })
 }
 
 // origin: page.mbt:544:1:35:35
 fn panel_card_rows() -> ui::Style {
-  style_kept(423, fn() { ui::style(p=room(corner_inset)) })
+  style_kept(409, fn() { ui::style(p=room(corner_inset)) })
 }
 
 // origin: presenters.mbt:1937:5:28:28
@@ -7739,7 +7711,7 @@ let narrow_foot_in : Double = corner_inset
 
 // origin: reader.mbt:793:1:35:35
 fn narrow_foot_box() -> ui::Style {
-  style_kept(424, fn() { ui::css("gap=S2 radius=Xl3").then(ui::style(p=room(narrow_foot_in))) })
+  style_kept(410, fn() { ui::css("gap=S2 radius=Xl3").then(ui::style(p=room(narrow_foot_in))) })
 }
 
 // origin: reader.mbt:805:1:33:33
@@ -7747,7 +7719,7 @@ let narrow_chip_past : Double = dmax(0.0, paint::capsule_in(card_corner, 30.0) -
 
 // origin: reader.mbt:798:1:38:38
 fn narrow_chapter_row() -> ui::Style {
-  style_kept(425, fn() { ui::css("row w=Full gap=S2_5 align=ACenter").then(ui::style(px=room(narrow_chip_past), pt=room(narrow_chip_past))) })
+  style_kept(411, fn() { ui::css("row w=Full gap=S2_5 align=ACenter").then(ui::style(px=room(narrow_chip_past), pt=room(narrow_chip_past))) })
 }
 
 // origin: reader.mbt:1300:1:32:32
@@ -7755,12 +7727,12 @@ let desk_size_row_h : Double = 32.0 + 2.0 * corner_inset
 
 // origin: reader.mbt:1294:1:33:33
 fn desk_size_row() -> ui::Style {
-  style_kept(426, fn() { ui::css("row w=Full align=ACenter radius=Xl2").then(ui::style(min_h=.Fixed(desk_size_row_h), px=room(corner_inset), py=room(corner_inset))) })
+  style_kept(412, fn() { ui::css("row w=Full align=ACenter radius=Xl2").then(ui::style(min_h=.Fixed(desk_size_row_h), px=room(corner_inset), py=room(corner_inset))) })
 }
 
 // origin: tiles_node.mbt:153:1:29:29
 fn tile_rows() -> ui::Style {
-  style_kept(427, fn() { outset(corner_inset).then(ui::css("gap=S1")) })
+  style_kept(413, fn() { outset(corner_inset).then(ui::css("gap=S1")) })
 }
 
 // origin: tokens.mbt:234:5:31:31
@@ -7780,7 +7752,7 @@ let quote_pin_in_composer : Double = paint::capsule_in(row_corner, quote_pin_h)
 
 // origin: files.mbt:389:1:41:41
 fn quote_source_hung_pin() -> ui::Style {
-  style_kept(428, fn() { quote_source_hung().then(ui::style(pl=room(quote_pin_in_composer), pt=room(quote_pin_in_composer))) })
+  style_kept(414, fn() { quote_source_hung().then(ui::style(pl=room(quote_pin_in_composer), pt=room(quote_pin_in_composer))) })
 }
 
 // origin: parts.mbt:980:1:34:34
@@ -7788,7 +7760,7 @@ let option_row_corner : Double = row_corner
 
 // origin: parts.mbt:1081:1:35:35
 fn ask_line_ground() -> ui::Style {
-  style_kept(429, fn() { ui::css("bg=A(Fg,O5)").then(ui::style(radius=rounded(option_row_corner))) })
+  style_kept(415, fn() { ui::css("bg=A(Fg,O5)").then(ui::style(radius=rounded(option_row_corner))) })
 }
 
 // origin: tokens.mbt:237:5:33:33
@@ -7799,27 +7771,25 @@ pub let row_radius : ui::Radius = rounded(row_corner)
 
 // origin: accordion_node.mbt:105:1:34:34
 fn accordion_card() -> ui::Style {
-  style_kept(430, fn() { ui::css("w=Full bg=Surface border=B0_5 border_color=Line").then(ui::style(radius=row_radius)) })
+  style_kept(416, fn() { ui::css("w=Full bg=Surface border=B0_5 border_color=Line").then(ui::style(radius=row_radius)) })
 }
 
 // origin: chat_list.mbt:416:1:34:34
-fn found_side_row() -> ui::Style {
-  style_kept(431, fn() { ui::style(px=.S3, radius=.InnerOr(row_radius)) })
-}
+let found_side_row : ui::Style = ui::style(px=.S3, radius=.InnerOr(row_radius))
 
 // origin: form_swatch_node.mbt:563:1:29:29
 fn place_row() -> ui::Style {
-  style_kept(432, fn() { ui::css("row w=Full px=S2_5 py=S1_5 gap=S2 align=ACenter hovered{bg=Hover}").then(ui::style(min_h=.Fixed(place_row_h), radius=row_radius)) })
+  style_kept(417, fn() { ui::css("row w=Full px=S2_5 py=S1_5 gap=S2 align=ACenter hovered{bg=Hover}").then(ui::style(min_h=.Fixed(place_row_h), radius=row_radius)) })
 }
 
 // origin: parts.mbt:377:1:33:33
 fn check_row_box() -> ui::Style {
-  style_kept(433, fn() { ui::css("row w=Full px=S3 py=S2_5 gap=S3 align=ACenter hovered{bg=Hover} pressed{bg=Hover}").then(ui::style(radius=row_radius, pl=room(row_corner))) })
+  style_kept(418, fn() { ui::css("row w=Full px=S3 py=S2_5 gap=S3 align=ACenter hovered{bg=Hover} pressed{bg=Hover}").then(ui::style(radius=row_radius, pl=room(row_corner))) })
 }
 
 // origin: parts.mbt:714:1:30:30
 fn one_of_row() -> ui::Style {
-  style_kept(434, fn() { ui::css("row w=Full px=S3 gap=S2 align=ACenter justify=JBetween disabled{opacity=O55}").then(ui::style(radius=row_radius)) })
+  style_kept(419, fn() { ui::css("row w=Full px=S3 gap=S2 align=ACenter justify=JBetween disabled{opacity=O55}").then(ui::style(radius=row_radius)) })
 }
 
 // origin: parts.mbt:725:1:31:31
@@ -7827,12 +7797,12 @@ let choice_card : ui::Style = ui::css("w=Full bg=Surface border=B0_5 border_colo
 
 // origin: skeleton_node.mbt:113:1:33:33
 fn skeleton_card() -> ui::Style {
-  style_kept(435, fn() { ui::css("w=Full p=S5 gap=S3 bg=Surface border=B1 border_color=Border").then(ui::style(radius=row_radius)) })
+  style_kept(420, fn() { ui::css("w=Full p=S5 gap=S3 bg=Surface border=B1 border_color=Border").then(ui::style(radius=row_radius)) })
 }
 
 // origin: tiles_node.mbt:167:1:29:29
 fn tile_look() -> ui::Style {
-  style_kept(436, fn() { ui::css("row w=Full p=S2 gap=S3 align=ACenter").then(ui::style(radius=row_radius)) })
+  style_kept(421, fn() { ui::css("row w=Full p=S2 gap=S3 align=ACenter").then(ui::style(radius=row_radius)) })
 }
 
 // origin: tokens.mbt:720:5:37:37
@@ -7840,7 +7810,7 @@ pub let small_radius : ui::Radius = rounded(small_corner)
 
 // origin: tiles_node.mbt:172:1:29:29
 fn tile_mark() -> ui::Style {
-  style_kept(437, fn() { ui::css("w=S7 h=S7 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=small_radius)) })
+  style_kept(422, fn() { ui::css("w=S7 h=S7 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=small_radius)) })
 }
 
 // origin: tokens.mbt:723:5:34:34
@@ -7848,12 +7818,12 @@ pub let inset_room : ui::Space = room(corner_inset)
 
 // origin: parts.mbt:765:1:37:37
 fn choice_extra_rows() -> ui::Style {
-  style_kept(438, fn() { ui::style(w=.Full, px=inset_room) })
+  style_kept(423, fn() { ui::style(w=.Full, px=inset_room) })
 }
 
 // origin: parts.mbt:769:1:40:40
 fn choice_extra_rows_in() -> ui::Style {
-  style_kept(439, fn() { ui::style(w=.Full, pt=.S3, pb=inset_room) })
+  style_kept(424, fn() { ui::style(w=.Full, pt=.S3, pb=inset_room) })
 }
 
 // origin: tokens.mbt:868:5:37:37
@@ -7861,12 +7831,12 @@ pub let fill_chip_corner : Double = small_corner
 
 // origin: fill_chip.mbt:59:1:28:28
 fn chip_box() -> ui::Style {
-  style_kept(440, fn() { ui::style(h=.Fixed(fill_chip_h), radius=rounded(fill_chip_corner), bg=ui::Color::Neutral, justify=.JStart) })
+  style_kept(425, fn() { ui::style(h=.Fixed(fill_chip_h), radius=rounded(fill_chip_corner), bg=ui::Color::Neutral, justify=.JStart) })
 }
 
 // origin: fill_chip.mbt:71:1:34:34
 fn chip_box_small() -> ui::Style {
-  style_kept(441, fn() { chip_box().then(ui::style(h=.Fixed(fill_chip_small_h))) })
+  style_kept(426, fn() { chip_box().then(ui::style(h=.Fixed(fill_chip_small_h))) })
 }
 
 // origin: tokens.mbt:880:5:27:27
@@ -7878,12 +7848,12 @@ let panel_step_up : Double = r_menu - step_back_side / 2.0 - panel_pad - ui::Spa
 
 // origin: panel_node.mbt:425:1:35:35
 fn panel_step_line() -> ui::Style {
-  style_kept(442, fn() { ui::css("row w=Full align=AFirstLine gap=S1").then(ui::style(mt=room(panel_step_up))) })
+  style_kept(427, fn() { ui::css("row w=Full align=AFirstLine gap=S1").then(ui::style(mt=room(panel_step_up))) })
 }
 
 // origin: panel_row_in_node.mbt:29:1:43:43
 fn small_panel_row_in_node() -> ui::Style {
-  style_kept(443, fn() { ui::style(px=room(text_in), radius=rounded(small_panel_inner(r_menu))) })
+  style_kept(428, fn() { ui::style(px=room(text_in), radius=rounded(small_panel_inner(r_menu))) })
 }
 
 // origin: presenters.mbt:2181:1:33:33
@@ -7892,7 +7862,7 @@ let step_back_out_px : Double = r_menu - step_back_side / 2.0 - panel_pad - text
 
 // origin: presenters.mbt:2186:1:33:33
 fn step_back_out() -> ui::Style {
-  style_kept(444, fn() { ui::style(ml=room(step_back_out_px)) })
+  style_kept(429, fn() { ui::style(ml=room(step_back_out_px)) })
 }
 
 // origin: tokens.mbt:241:5:41:41
@@ -7921,7 +7891,7 @@ pub let group_row_end_radius : ui::Radius = rounded(paint::concentric(group_corn
 
 // origin: page_node.mbt:3106:1:40:40
 fn said_line_row_narrow() -> ui::Style {
-  style_kept(445, fn() { pg_said_row.then(ui::style(radius=group_row_end_radius)).then(ui::css("align=AStart")) })
+  style_kept(430, fn() { pg_said_row.then(ui::style(radius=group_row_end_radius)).then(ui::css("align=AStart")) })
 }
 
 // origin: tokens.mbt:2116:5:39:39
@@ -7990,13 +7960,11 @@ pub let touch_chat_list : ChatList = ChatList::{
 }
 
 // origin: chat_list.mbt:383:1:33:33
-fn side_row_slot() -> ui::Style {
-  style_kept(446, fn() { ui::style(w=.Full, clip=true, radius=side_row_radius) })
-}
+let side_row_slot : ui::Style = ui::style(w=.Full, clip=true, radius=side_row_radius)
 
 // origin: filter_pill_node.mbt:415:1:34:34
 fn count_chip_row() -> ui::Style {
-  style_kept(447, fn() { ui::css("row w=Full min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=side_row_radius)) })
+  style_kept(431, fn() { ui::css("row w=Full min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=side_row_radius)) })
 }
 
 // origin: tokens.mbt:2317:5:36:36
@@ -8013,7 +7981,7 @@ pub let quiet_row_corner : Double = dialog_row_corner
 
 // origin: panel_row_in_node.mbt:33:1:35:35
 fn panel_row_round() -> ui::Style {
-  style_kept(448, fn() { ui::style(radius=rounded(dialog_row_corner)) })
+  style_kept(432, fn() { ui::style(radius=rounded(dialog_row_corner)) })
 }
 
 // origin: tokens.mbt:2679:1:36:36
@@ -8031,7 +7999,7 @@ pub let menu_row_end : ui::Style = ui::style(mr=room(paint::capsule_in(menu_row_
 
 // origin: menu_node.mbt:1541:1:32:32
 fn menu_end_box() -> ui::Style {
-  style_kept(449, fn() { ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter").then(menu_row_end) })
+  style_kept(433, fn() { ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter").then(menu_row_end) })
 }
 
 // origin: tokens.mbt:2997:5:33:33
@@ -8042,7 +8010,7 @@ pub let ref_menu_corner : ui::Radius = rounded(r_menu)
 
 // origin: offers_node.mbt:43:1:30:30
 fn offers_box() -> ui::Style {
-  style_kept(450, fn() { ui::style(p=room_of(panel_pad), radius=ref_menu_corner) })
+  style_kept(434, fn() { ui::style(p=room_of(panel_pad), radius=ref_menu_corner) })
 }
 
 // origin: tokens.mbt:3005:5:40:40
@@ -8050,12 +8018,12 @@ pub let ref_item_corner : ui::Radius = panel_in
 
 // origin: offers_node.mbt:62:1:30:30
 fn offers_row() -> ui::Style {
-  style_kept(451, fn() { ui::style(row=true, w=.Full, px=.S2_5, py=room_of(menu_row_over), gap=.S2_5, align=.ACenter, radius=ref_item_corner) })
+  style_kept(435, fn() { ui::style(row=true, w=.Full, px=.S2_5, py=room_of(menu_row_over), gap=.S2_5, align=.ACenter, radius=ref_item_corner) })
 }
 
 // origin: offers_node.mbt:74:1:33:33
 fn offers_row_on() -> ui::Style {
-  style_kept(452, fn() { offers_row().then(ui::css("bg=Hover")) })
+  style_kept(436, fn() { offers_row().then(ui::css("bg=Hover")) })
 }
 
 // origin: tokens.mbt:3039:5:33:33
@@ -8187,15 +8155,15 @@ let link_pane_out : Double = card_pad - ui::Space::S2_5.px() - corner_inset
 
 // origin: parts.mbt:732:1:39:39
 fn choice_hit_in_panel() -> ui::Style {
-  style_kept(453, fn() { ui::style(px=room(card_pad), py=.S4) })
+  style_kept(437, fn() { ui::style(px=room(card_pad), py=.S4) })
 }
 
 fn choice_extra_panel_words() -> ui::Style {
-  style_kept(454, fn() { ui::style(w=.Full, px=room(card_pad)) })
+  style_kept(438, fn() { ui::style(w=.Full, px=room(card_pad)) })
 }
 
 fn choice_extra_panel_words_in() -> ui::Style {
-  style_kept(455, fn() { ui::style(w=.Full, pt=.S2, pb=.S4) })
+  style_kept(439, fn() { ui::style(w=.Full, pt=.S2, pb=.S4) })
 }
 
 // origin: tokens.mbt:783:5:37:37
@@ -8206,7 +8174,7 @@ pub let card_end_out : ui::Style = ui::style(mr=room(card_corner - small_corner 
 
 // origin: secret_field_node.mbt:348:1:31:31
 fn secret_line() -> ui::Style {
-  style_kept(456, fn() { ui::css("row w=Full gap=S1 align=AStart").then(card_end_out) })
+  style_kept(440, fn() { ui::css("row w=Full gap=S1 align=AStart").then(card_end_out) })
 }
 
 // origin: tokens.mbt:796:5:40:40
@@ -8226,32 +8194,32 @@ let sheet_panel_sides : Double = panel_words
 
 // origin: presenters.mbt:2205:1:35:35
 fn sheet_title_row() -> ui::Style {
-  style_kept(457, fn() { ui::css("row w=Full pt=S0_5 pb=S3_5 align=AFirstLine").then(ui::style(px=room(sheet_panel_sides))) })
+  style_kept(441, fn() { ui::css("row w=Full pt=S0_5 pb=S3_5 align=AFirstLine").then(ui::style(px=room(sheet_panel_sides))) })
 }
 
 // origin: presenters.mbt:2238:1:31:31
 fn sheet_panel() -> ui::Style {
-  style_kept(458, fn() { ui::style(w=.Full, px=room(sheet_panel_sides), pb=room(sheet_panel_foot), gap=.S2_5) })
+  style_kept(442, fn() { ui::style(w=.Full, px=room(sheet_panel_sides), pb=room(sheet_panel_foot), gap=.S2_5) })
 }
 
 // origin: presenters.mbt:2266:1:34:34
 fn sheet_words_at() -> ui::Style {
-  style_kept(459, fn() { ui::style(w=.Full, px=room(sheet_panel_sides), gap=.S2_5) })
+  style_kept(443, fn() { ui::style(w=.Full, px=room(sheet_panel_sides), gap=.S2_5) })
 }
 
 // origin: presenters.mbt:2273:1:33:33
 fn sheet_lead_at() -> ui::Style {
-  style_kept(460, fn() { sheet_words_at().then(ui::css("pb=S4_5")) })
+  style_kept(444, fn() { sheet_words_at().then(ui::css("pb=S4_5")) })
 }
 
 // origin: sheet_shows_node.mbt:432:1:37:37
 fn sheet_rule_across() -> ui::Style {
-  style_kept(461, fn() { sheet_rule().then(ui::style(mx=room(panel_words))) })
+  style_kept(445, fn() { sheet_rule().then(ui::style(mx=room(panel_words))) })
 }
 
 // origin: sheet_shows_node.mbt:437:1:40:40
 fn sheet_heading_across() -> ui::Style {
-  style_kept(462, fn() { sheet_title_row().then(ui::style(px=room(sheet_row_sides + sheet_panel_sides))) })
+  style_kept(446, fn() { sheet_title_row().then(ui::style(px=room(sheet_row_sides + sheet_panel_sides))) })
 }
 
 // origin: tool_node.mbt:20:5:30:30
@@ -8529,12 +8497,12 @@ let waiting_failed_edge : Double = 2.0
 
 // origin: waiting_tile_node.mbt:93:1:37:37
 fn waiting_tile_veil() -> ui::Style {
-  css_kept(463, "bg=Veil align=ACenter justify=JCenter")
+  css_kept(447, "bg=Veil align=ACenter justify=JCenter")
 }
 
 // origin: way.mbt:19:1:28:28
 fn way_part() -> ui::Style {
-  css_kept(464, "row align=ACenter")
+  css_kept(448, "row align=ACenter")
 }
 
 // origin: way.mbt:24:1:32:32
