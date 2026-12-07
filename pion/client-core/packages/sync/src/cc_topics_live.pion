@@ -101,21 +101,39 @@ fn ClientCore::transcript_timeline_committed(
       next_end += 1
     }
   }
-  let next = cached.timeline.copy()
+  let mut next = cached.timeline
+  let mut copied = false
+  let mut changed = false
   let mut cur_end = cached.end
   for item in sorted {
     let (idx, entry) = item
     if idx < cur_end {
-      next[idx - cached.from] = entry
+      let at = idx - cached.from
+      if physical_equal(next[at], entry) || base_codec::json_eq(next[at], entry) {
+        continue
+      }
+      if !copied {
+        next = cached.timeline.copy()
+        copied = true
+      }
+      next[at] = entry
+      changed = true
     } else {
+      if !copied {
+        next = cached.timeline.copy()
+        copied = true
+      }
       next.push(entry)
       cur_end += 1
+      changed = true
     }
   }
-  cached.timeline = next
-  cached.end = cur_end
+  if changed {
+    cached.timeline = next
+    cached.end = cur_end
+    cached.act_base = None
+  }
   cached.tr_gen = after_tr
-  cached.act_base = None
 }
 
 fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) -> LiveTimeline {
@@ -123,8 +141,11 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
   let k = tk(st, key)
   let tr_gen = self.station_searches.transcript_table_gen.gen
   match self.transcripts.timelines.get(k) {
-    Some(cached) if cached.db_id == self.db.id && cached.tr_gen == tr_gen && self.transcripts.firsts.get(k) == Some(cached.from) =>
-    return cached
+    Some(cached) if cached.db_id == self.db.id && cached.tr_gen == tr_gen && self.transcripts.firsts.get(k) == Some(cached.from) => {
+      self.transcripts.timeline_clock += 1L
+      cached.used = self.transcripts.timeline_clock
+      return cached
+    }
     _ => ()
   }
   self.transcripts.timeline_reads += 1
@@ -156,14 +177,30 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     n += 1
   }
   let kept = self.transcripts.timelines
-  if kept.get(k).is_none() && kept.length() >= 16 {
-    kept.remove(kept.keys()[0])
+  self.transcripts.timeline_clock += 1L
+  let now_tick = self.transcripts.timeline_clock
+  if kept.get(k).is_none() && kept.length() >= 32 {
+    let mut oldest = now_tick + 1L
+    let mut evict = ""
+    for ek in kept.keys() {
+      match kept.get(ek) {
+        Some(v) if v.used < oldest => {
+          oldest = v.used
+          evict = ek
+        }
+        _ => ()
+      }
+    }
+    if evict.length() > 0 {
+      kept.remove(evict)
+    }
   }
   let entry = LiveTimeline::{
     db_id: self.db.id,
     tr_gen,
     from,
     end,
+    used: now_tick,
     timeline,
     scan: present::TimelineScan::new(),
     act_base: None,

@@ -44,6 +44,7 @@ pub struct LiveTimeline {
   mut tr_gen : Int64
   mut from : Int
   mut end : Int
+  mut used : Int64
   mut timeline : Array[base_codec::Json]
   scan : present::TimelineScan
   mut act_base : Option[present::ActivityTimeline]
@@ -55,6 +56,7 @@ pub struct LiveTimeline {
 pub struct TranscriptState {
   histories : Map[String, present::HistoryMemo]
   timelines : Map[String, LiveTimeline]
+  mut timeline_clock : Int64
   pub mut timeline_reads : Int
   pub mut activity_scans : Int
   // each session's live view (`link.lives`)
@@ -104,6 +106,7 @@ pub fn TranscriptState::new() -> TranscriptState {
   TranscriptState::{
     histories: Map::new(),
     timelines: Map::new(),
+    timeline_clock: 0L,
     timeline_reads: 0,
     activity_scans: 0,
     views: Map::new(),

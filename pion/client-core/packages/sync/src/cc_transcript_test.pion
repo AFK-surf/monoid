@@ -783,10 +783,19 @@ test "live timeline cache skips SQLite and activity rescans on streaming updates
   let next_tl = match core.transcripts.timelines.get(tk(tr_st(), "k1")) { Some(t) => t.timeline; None => [] }
   tr_must(next_tl.length() == 23 && prev_tl.length() == 22 && physical_equal(prev_tl[0], next_tl[0]), "unchanged prefix preserves physical_equal identity")
   // 3) In-place replacement via transcript_put_db (e.g. history.detail) -> 0 SQLite reads and new entry reflected immediately
-  core.transcript_put_db(tr_st(), "k1", [(21, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str("Bash")), ("callId", base_codec::json_str("r2")), ("text", base_codec::json_str("{\"command\":\"echo hi\"}"))]))], None)
+  let replaced_entry = base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str("Bash")), ("callId", base_codec::json_str("r2")), ("text", base_codec::json_str("{\"command\":\"echo hi\"}"))])
+  core.transcript_put_db(tr_st(), "k1", [(21, replaced_entry)], None)
   let replaced = core.live_value(tr_st(), "k1")
   tr_must(core.transcripts.timeline_reads == reads_after_warm, "in-place replace must do 0 SQLite reads")
   tr_must(base_codec::json_stringify(replaced).contains("\"key\":\"r2\""), "in-place replace updated activity immediately")
+  // 3b) Re-writing an identical entry preserves timeline identity and cached activity (0 activity rescans)
+  let scans_before_dup = core.transcripts.activity_scans
+  let tl_before_dup = match core.transcripts.timelines.get(tk(tr_st(), "k1")) { Some(t) => t.timeline; None => [] }
+  let dup_entry = base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str("Bash")), ("callId", base_codec::json_str("r2")), ("text", base_codec::json_str("{\"command\":\"echo hi\"}"))])
+  core.transcript_put_db(tr_st(), "k1", [(21, dup_entry)], None)
+  let _ = core.live_value(tr_st(), "k1")
+  let tl_after_dup = match core.transcripts.timelines.get(tk(tr_st(), "k1")) { Some(t) => t.timeline; None => [] }
+  tr_must(physical_equal(tl_before_dup, tl_after_dup) && core.transcripts.activity_scans == scans_before_dup, "identical overwrite must preserve timeline identity and cached activity")
   // 4) cut_after invalidates cache and reloads exact truncated timeline
   core.transcript_put_db(tr_st(), "k1", [], Some(19))
   let cut_live = core.live_value(tr_st(), "k1")
@@ -798,6 +807,14 @@ test "live timeline cache skips SQLite and activity rescans on streaming updates
   let direct_live = core.live_value(tr_st(), "k1")
   tr_must(core.transcripts.timeline_reads == reads_before_direct + 1, "direct SQL transcript write must invalidate via transcript_table_gen")
   tr_must(present::hw_arr(direct_live, "timeline").length() == 21 && base_codec::json_stringify(direct_live).contains("direct sql"), "direct SQL write visible")
+  // 5b) LRU cap (32): touching k1 keeps it resident while 32 background reads evict untouched k2
+  for i in 0..<32 {
+    let _ = core.live_value(tr_st(), "k1")
+    let _ = core.live_value(tr_st(), "bg-" + i.to_string())
+  }
+  tr_must(core.transcripts.timelines.length() <= 32, "timelines cache stays bounded to 32")
+  tr_must(core.transcripts.timelines.get(tk(tr_st(), "k1")).is_some(), "recently read k1 survives LRU eviction")
+  tr_must(core.transcripts.timelines.get(tk(tr_st(), "k2")).is_none(), "untouched k2 is evicted first")
   // 6) Unsubscribing last viewer of k1 drops its cached timeline
   let _ = tr_wire(core, "{\"id\":71,\"unsubscribe\":true}")
   let _ = tr_wire(core, "{\"id\":72,\"unsubscribe\":true}")
