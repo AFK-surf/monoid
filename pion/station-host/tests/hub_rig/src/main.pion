@@ -1,5 +1,22 @@
 import "base_codec"
 import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn setup_offline_shims(w : World) -> String {
+  let _ = setenv("STILLFAIL_ANTHROPIC_API".as_cstr(), "http://127.0.0.1:1".as_cstr(), 0)
+  let _ = setenv("STILLFAIL_CLAUDE_TOKEN_URL".as_cstr(), "http://127.0.0.1:1/v1/oauth/token".as_cstr(), 0)
+  let _ = setenv("STILLFAIL_CHATGPT_API".as_cstr(), "http://127.0.0.1:1".as_cstr(), 0)
+  let bin_dir = station_sys::tmpdir() + "/sf-hub-rig-bin-" + station_sys::random_hex(6).unwrap_or("0")
+  if !station_sys::mkdir_p(bin_dir) { return "" }
+  let stub = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then echo '2.0.0 (Claude Code)'; exit 0; fi\necho '{\"loggedIn\":false}'\n"
+  let claude_path = bin_dir + "/claude"
+  if !station_sys::write_file_mode(claude_path, stub.to_bytes(), 493, false) { return bin_dir }
+  let old_path = env_get(w, "PATH").unwrap_or("/usr/bin:/bin")
+  let new_path = bin_dir + ":" + old_path
+  let _ = setenv("PATH".as_cstr(), new_path.as_cstr(), 1)
+  bin_dir
+}
 
 fn run_smoke(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
@@ -241,6 +258,7 @@ pub fn main(w : World) -> Int {
     ("accounts-kimi-live-wave5", suite_accounts_kimi_live),
     ("slack-subscription-live-wave5", suite_slack_subscription_live),
   ]
+  let shim_dir = setup_offline_shims(w)
   let mut matched = 0
   let mut ran = 0
   let mut idx = 0
@@ -257,6 +275,7 @@ pub fn main(w : World) -> Int {
     }
     idx = idx + 1
   }
+  if shim_dir != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(shim_dir) }
   if matched == 0 {
     io_eprintln(w, "hub_rig: no suite matched filter: " + filter)
     return 1
