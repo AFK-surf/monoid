@@ -273,9 +273,13 @@ pub fn side_ask(src : sfbase::Source, r : sfbase::ChatRef, action : String, tab 
     Some(t) => params.set("tab", codec::Json::String(t))
     Option::None => ()
   }
-  // (the account its pages of the open web are shown for: another's, hidden here, left as it is)
+  // (the account its pages of the open web are shown for, where it keeps another's, hidden here: left as it is)
   let owner = web_tab_owner(r)
-  if owner != "" && action != "open" && action != "front" {
+  let theirs = match sfbase::chat_view_now(src, r) {
+    Some(v) => collections::arr_any(v.tabs.open, fn(t) { web_tab(t) is Some(_) && !web_tab_mine(r, t) })
+    Option::None => false
+  }
+  if owner != "" && theirs && action != "open" && action != "front" {
     params.set("owner", codec::Json::String(owner))
   }
   (src.call)("chat.tabs." + action, codec::Json::Object(params), sfbase::answer_unread)
