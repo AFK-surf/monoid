@@ -352,7 +352,8 @@ pub fn answer_offer(plan : OfferPlan) -> Answer {
 pub fn entry_unchanged(local : PluginRegistry, e : InstalledPlugin) -> Bool {
   match find_entry(local, e.id) {
     Some(x) =>
-    x.version == e.version && x.manifest_sha256 == e.manifest_sha256 && x.wasm_sha256 == e.wasm_sha256 &&
+    x.version == e.version && x.manifest_sha256 == e.manifest_sha256 && x.manifest_json == e.manifest_json &&
+    x.wasm_sha256 == e.wasm_sha256 &&
     x.wasm_size == e.wasm_size && proto::tier_rank(x.tier) == proto::tier_rank(e.tier) && x.granted_caps == e.granted_caps
     None => false
   }
