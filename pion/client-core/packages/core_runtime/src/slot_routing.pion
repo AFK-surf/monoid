@@ -180,7 +180,7 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
 /// answered by the primary's.
 fn is_device_call(name : String) -> Bool {
   name == "client.focus" || name == "client.attend" || name == "prefs.set" || name == "client.device" ||
-  name == "client.reports" || name == "keys.set"
+  name == "client.reports" || name == "keys.set" || name == "notify.set" || name == "notify.permission"
 }
 
 /// One message from the app, handed to the slot that answers it.
@@ -193,6 +193,10 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         SlotRoute::To(s) => {
           note_held(dev, id, s, topic, keyed)
           deliver_request(s, raw, protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen))
+          // (one of every account's held: each other slot holds it too, `slot_peers.pion`)
+          if aggregate_index(topic).is_some() && slots_multi(dev) {
+            sync_shadow_subs(dev)
+          }
         }
         SlotRoute::Wait => {
           let gen_ok = dev.core.sub_gen_ok(topic, gen)
@@ -216,8 +220,15 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         return
       }
       let s = held_slot(dev, id)
+      let aggregate = match dev.slots.held.get(id) {
+        Some(h) => aggregate_index(h.topic).is_some()
+        None => false
+      }
       dev.slots.held.remove(id)
       deliver_request(s, raw, req)
+      if aggregate {
+        sync_shadow_subs(dev)
+      }
     }
     protocol::CoreRequest::Cancel(id, _) => {
       let s = match dev.slots.calls.get(id) {
@@ -355,7 +366,8 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
 
 /// The device calls said again to a slot opened after them (`replay_device_calls`), the last of each by name and window.
 fn is_told_call(name : String) -> Bool {
-  name == "client.device" || name == "client.reports" || name == "client.focus" || name == "client.attend"
+  name == "client.device" || name == "client.reports" || name == "client.focus" || name == "client.attend" ||
+  name == "notify.permission"
 }
 
 /// The id a device call is told to the other slots' cores under: what they answer to it is never said.
@@ -420,7 +432,14 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
     }
   }
   dev.slots.reowning = false
+  sync_shadow_subs(dev)
   emit_topic_refresh(dev, "workspaces")
+  // (each workspace's mark, notices and waits its owner's: said again as its owner moved)
+  if moved.length() > 0 {
+    for name in AGGREGATE_TOPICS {
+      emit_topic_refresh(dev, name)
+    }
+  }
 }
 
 /// The workspace a held subscription is of (`""`: none).

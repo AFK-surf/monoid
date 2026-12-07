@@ -19,11 +19,18 @@ type J = any;
 const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 
-/// The workspaces' ids, as the accounts' `/v1/me` list them.
+/// The workspaces' ids, as the accounts' `/v1/me` list them: each once, where the first account to list it lists it (a
+/// workspace two accounts signed in here share is its owner's alone, `recomputeOwners`, and counted once in the badge).
 export function workspaceIds(workspaces: J): string[] {
+  const seen = new Set<string>();
   return arr(workspaces)
     .flatMap((a) => arr(get(a, "workspaces")))
-    .flatMap((w) => (typeof get(w, "id") === "string" ? [w.id as string] : []));
+    .flatMap((w) => {
+      const id = get(w, "id");
+      if (typeof id !== "string" || seen.has(id)) return [];
+      seen.add(id);
+      return [id];
+    });
 }
 
 /// What a chat's row asks of its person: alert when an agent of a chat they started (or, a row that does not say who
