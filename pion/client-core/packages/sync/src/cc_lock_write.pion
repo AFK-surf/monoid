@@ -567,7 +567,7 @@ fn ClientCore::held_lock_state(self : ClientCore, ws : String) -> Option[lock::L
 /// Whether `chain` (`entries` and one more, signed with `key`) is one the stations take: why not, said to the person
 /// (`checkSigned`).
 fn ClientCore::check_signed(self : ClientCore, entries : Array[form::Json], chain : Array[form::Json], key : String, sub : String, now : Double) -> Result[Unit, protocol::CoreError] {
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let kept = match lock::fold(entries, Some(now), c) {
     Ok(st) => st
     Err(_) => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
@@ -1062,7 +1062,7 @@ fn ClientCore::lock_station_keys(self : ClientCore, entries : Array[form::Json])
   if entries.length() == 0 {
     return []
   }
-  match lock::fold(entries, None, native_lock_crypto()) {
+  match lock::fold(entries, None, self.verified_lock_crypto()) {
     Ok(st) => st.stations.keys()
     Err(_) => []
   }
