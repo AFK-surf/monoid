@@ -435,6 +435,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
       let _ = db.run("DELETE FROM profile_status WHERE profile=?1", [base_codec::json_str(id)])
       let _ = db.run("DELETE FROM profile_quota_hours WHERE profile=?1", [base_codec::json_str(id)])
       let _ = self.tokens.bump_login_generation(id)
+      fail_auth_recheck_for_profile(db, owner, id, "Profile " + id + " was removed", owner.wall_ms(w))
       // Detach warm runners and notify sessions pinned to the deleted profile.
       match db.all("SELECT key FROM sessions WHERE profile=?1 AND archived_at IS NULL", [base_codec::json_str(id)]) {
         Ok(rows) => {
