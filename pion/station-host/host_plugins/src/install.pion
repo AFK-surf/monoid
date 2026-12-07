@@ -1,5 +1,5 @@
-// What members ask of their workspace's plugins here and what this station records of them (`Local`), taken by the
-// syncing thread holding the workspace, the directory's one writer:
+// What members ask of their workspace's plugins here (`Local`), taken by the syncing thread holding the workspace,
+// the directory's one writer:
 //
 // - `GET /plugins`: the registry's canonical text, its epoch, whether its head is one the policy takes now
 //   (`headOk`), each plugin's state here (`plugin_states`) and this station's own `local-state.json`.
@@ -10,8 +10,9 @@
 //   at `expectedEpoch`, or a copy as good is here already, is 409, never a silent 200.
 // - `POST /plugins/clear-quarantine`: this station's quarantine of a plugin lifted (`local-state.json` alone, no
 //   epoch).
-// - A trap: a schedule plugin's module that failed here as it loaded (`sched.pion`), counted towards a quarantine
-//   while that module is still the one installed.
+//
+// A schedule plugin's module that fails here as it loads (`sched.pion`) is a trap through the box's trap channel,
+// as a tool call's is (`keep_traps`).
 
 import "base_codec"
 import "host_mesh"
@@ -22,7 +23,6 @@ import "station_cloud"
 fn ask_of(l : Local) -> Option[host_mesh::MemberAsk] {
   match l {
     Local::Read(a) | Local::Install(_, _, _, a) | Local::Clear(_, a) => Some(a)
-    Local::Trap(_, _, _) => None
   }
 }
 
@@ -179,41 +179,25 @@ fn take_local(
         Err(e) => tell_error(a, if e.ends_with("is not quarantined on this station") { 409 } else { 500 }, e)
       }
     }
-    Local::Trap(id, sha, why) => record_trap_here(data, ws, id, sha, why)
-  }
-}
-
-/// Records a trap of plugin `id`'s module `sha` only while the registry here still installs that module (a trap of a
-/// module upgraded or removed since is let go).
-pub fn record_trap_here(data : String, ws : String, id : String, sha : String, why : String) -> Unit {
-  match (load_registry(data, ws), load_local(data, ws)) {
-    (Ok(r), Ok(st)) =>
-    match reg::find_entry(r, id) {
-      Some(e) if e.wasm_sha256 == sha => {
-        let _ = save_local(data, reg::record_trap(st, id, host_shim::wall_ms(), why))
-      }
-      _ => ()
-    }
-    _ => ()
   }
 }
 
 /// `GET /plugins` of workspace `ws` (false: refused for the bounds or a stop, to be answered 503).
-pub fn PluginsHandle::read(self : PluginsHandle, ws : String, ask : host_mesh::MemberAsk) -> Bool {
+pub fn PluginTools::read(self : PluginTools, ws : String, ask : host_mesh::MemberAsk) -> Bool {
   self.box.local(ws, Local::Read(ask))
 }
 
 /// `POST /plugins/install` (false: as `read`).
-pub fn PluginsHandle::install(self : PluginsHandle, ws : String, text : String, blobs : String, expected : Int64, ask : host_mesh::MemberAsk) -> Bool {
+pub fn PluginTools::install(self : PluginTools, ws : String, text : String, blobs : String, expected : Int64, ask : host_mesh::MemberAsk) -> Bool {
   self.box.local(ws, Local::Install(text, blobs, expected, ask))
 }
 
 /// `POST /plugins/clear-quarantine` (false: as `read`).
-pub fn PluginsHandle::clear_quarantine(self : PluginsHandle, ws : String, id : String, ask : host_mesh::MemberAsk) -> Bool {
+pub fn PluginTools::clear_quarantine(self : PluginTools, ws : String, id : String, ask : host_mesh::MemberAsk) -> Bool {
   self.box.local(ws, Local::Clear(id, ask))
 }
 
-/// Records a trap of plugin `id`'s module `sha` here, once the box has room (else let go).
-pub fn PluginsHandle::trap(self : PluginsHandle, ws : String, id : String, sha : String, why : String) -> Unit {
-  let _ = self.box.local(ws, Local::Trap(id, sha, why))
+/// Records a trap of plugin `id`'s module `sha` here as it loaded, once the box has room (else let go).
+pub fn PluginTools::trap(self : PluginTools, ws : String, id : String, sha : String, why : String) -> Unit {
+  let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: host_shim::wall_ms(), reason: why, ok: false })
 }

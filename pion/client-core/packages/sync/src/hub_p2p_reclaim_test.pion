@@ -147,15 +147,14 @@ test "hub p2p reclaim: on demand a page showing the station keeps nothing active
 
 test "hub p2p reclaim: a background read of the person's own lock asks a station the Hub carries only where something wants it" {
   // (a station the Hub does not carry is always read)
-  hp_must(personal_read_wanted(false, false, false, false, false, false, false), "not on the Hub: read")
-  hp_must(!personal_read_wanted(true, false, false, false, false, false, false), "on the Hub, nothing wanting it: left")
+  hp_must(personal_read_wanted(false, false, false, false, false, false), "not on the Hub: read")
+  hp_must(!personal_read_wanted(true, false, false, false, false, false), "on the Hub, nothing wanting it: left")
   // (each reason alone reads it)
-  hp_must(personal_read_wanted(true, true, false, false, false, false, false), "kept here")
-  hp_must(personal_read_wanted(true, false, true, false, false, false, false), "safe mode")
-  hp_must(personal_read_wanted(true, false, false, true, false, false, false), "a phone grant")
-  hp_must(personal_read_wanted(true, false, false, false, true, false, false), "pairing")
-  hp_must(personal_read_wanted(true, false, false, false, false, true, false), "its lock or vaults shown")
-  hp_must(personal_read_wanted(true, false, false, false, false, false, true), "an app not pre-registered there")
+  hp_must(personal_read_wanted(true, true, false, false, false, false), "lock work not sent out")
+  hp_must(personal_read_wanted(true, false, true, false, false, false), "safe mode")
+  hp_must(personal_read_wanted(true, false, false, true, false, false), "a phone grant")
+  hp_must(personal_read_wanted(true, false, false, false, true, false), "pairing")
+  hp_must(personal_read_wanted(true, false, false, false, false, true), "its lock or vaults shown")
 }
 
 test "hub p2p reclaim: what was sent of a pre-registration is kept as the TypeScript core keeps it, renewed after 14 days" {
@@ -177,6 +176,19 @@ test "hub p2p reclaim: what was sent of a pre-registration is kept as the TypeSc
   hp_must(!prereg_fresh(e, "b|k|s|y|l", 1001L), "another tuple (a box key made anew) sends again")
   hp_must(!prereg_fresh(e, "b|k|s|x|l", 999L), "a time ahead of the clock never stands")
   hp_must(!prereg_fresh(None, "b|k|s|x|l", 1000L), "none sent")
+  // (a station that answered 404 or 405 kept as one from before, `{fp: "", at, old: true}`: asked no more for 14 days,
+  // across a restart, and never a tuple sent)
+  let olds : Map[String, (String, Int64)] = Map::new()
+  olds.set("ws/old", ("", 1000L))
+  let old_text = prereg_sent_text(olds)
+  hp_must(wire::utf8_decode_lossy(old_text) == "{\"ws/old\":{\"fp\":\"\",\"at\":1000,\"old\":true}}", "an old station's JSON")
+  let old_back = prereg_sent_of(Some(old_text))
+  hp_must(prereg_old_kept(old_back.get("ws/old"), 1000L + PREREG_RENEW_SECS - 1L), "old within the window")
+  hp_must(!prereg_old_kept(old_back.get("ws/old"), 1000L + PREREG_RENEW_SECS), "asked again at 14 days")
+  hp_must(!prereg_fresh(old_back.get("ws/old"), "", 1000L), "never a tuple sent")
+  hp_must(!prereg_old_kept(e, 1000L), "a tuple sent is not old")
+  // (the TypeScript core's record of an old station, whatever its `fp`, read as old)
+  hp_must(prereg_old_kept(prereg_sent_of(Some("{\"ws/o\":{\"fp\":\"x\",\"at\":5,\"old\":true}}".to_bytes())).get("ws/o"), 6L), "TS old read as old")
 }
 
 test "hub p2p reclaim: a web client's mesh (no pairing taken) pings an idle station less too" {

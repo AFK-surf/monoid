@@ -1,0 +1,104 @@
+import "base_codec"
+import "host_http"
+import "host_plugins"
+import "host_runtime"
+import "host_vault"
+import "plugin_proto" as proto
+import "station_tools"
+
+// The workspace's plugins' tools in a chat (host_plugins `PluginTools`): listed with the managed servers' tools in
+// `McpListJob`, and a `tools/call` of one (or `station_tool` asking its schema) run on the grants pool, never the
+// sessions actor, only while this station is in the chat's workspace (`session_member`; refused as the station's
+// outward tools are) and one of its full stations. A name the station's own tools or a server's tool has is never a
+// plugin's. A plugin's secret is the vault item `plugin/<plugin id>/<key>`, read for the calling session
+// (`VaultDoor::plugin_secret`); with no vault, none. A call ends as the station stops (the pool's token, its wake given
+// to every socket).
+
+/// The plugins' tools for workspace `ws` not already among `seen`, as the chat is told them.
+fn plugin_decls(w : World, tools : host_plugins::PluginTools, ws : String, seen : Map[String, Bool]) -> Array[station_tools::ToolDecl] {
+  let out : Array[station_tools::ToolDecl] = []
+  let policy = match tools.policy(w, ws) {
+    Some(p) => p
+    None => return out
+  }
+  for t in tools.list(ws, policy, fn(n) { seen.contains(n) || find_tool_decl(n).is_some() }) {
+    let schema = match base_codec::json_parse(t.input_schema) {
+      Ok(j) => j
+      Err(_) => base_codec::json_obj([])
+    }
+    out.push(station_tools::ToolDecl::{ name: t.name, description: t.description, input_schema: schema, outward: true })
+  }
+  out
+}
+
+struct PluginCallJob {
+  tools : host_plugins::PluginTools
+  vault : Option[host_vault::VaultDoor]
+  caller : host_vault::Caller
+  home : String
+  name : String
+  // None: the tool's schema is asked (`station_tool` with no `arguments`).
+  args : Option[String]
+  rid : String
+  done : host_http::Pending
+}
+
+fn PluginCallJob::answer(self : PluginCallJob, result : base_codec::Json) -> Unit {
+  let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result }
+  let _ = self.done.send(reply(200, rpc.to_json()))
+}
+
+fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let ws = self.caller.workspace
+  let policy = match self.tools.policy(w, ws) {
+    Some(p) => p
+    None => return self.answer(text_result(station_tools::UNBOUND_REFUSAL, true))
+  }
+  let args = match self.args {
+    Some(a) => a
+    None => {
+      for d in plugin_decls(w, self.tools, ws, Map::new()) {
+        if d.name == self.name {
+          return self.answer(text_result(base_codec::json_stringify(station_tools::declared_json(d, None)), false))
+        }
+      }
+      return self.answer(text_result("unknown tool: " + self.name, true))
+    }
+  }
+  let secret = fn(plugin : String, key : String, host : String) -> Result[host_plugins::Secret, proto::PolicyError] {
+    match self.vault {
+      Some(v) =>
+      match v.plugin_secret(w, self.caller, self.home, "plugin/" + plugin + "/" + key, host) {
+        Ok((value, active)) => Ok(host_plugins::Secret::{ value, active })
+        Err(r) => Err(proto::policy_err(r.code, r.message))
+      }
+      None => Err(proto::policy_err("secret_unavailable", "this station keeps no vault"))
+    }
+  }
+  let wake = host_runtime::subscribe(stop)
+  let env = host_plugins::CallEnv::{ secret, net: host_plugins::system_net(wake), stop, now_ms: clock_now_ms(w) }
+  let a = self.tools.call(ws, policy, self.name, args, env)
+  if wake >= 0 {
+    host_runtime::unsubscribe(w, stop, wake)
+  }
+  self.answer(text_result(a.text, a.is_error))
+}
+
+/// A plugin's tool called (or, `args` None, its schema asked) on the grants pool (None: `done` is answered), or the
+/// refusal said at once: the station out of the chat's workspace, or busy.
+fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, vault : Option[host_vault::VaultDoor], token : String, workspace : Option[String], data : String, name : String, args : Option[base_codec::Json], id : base_codec::Json, done : host_http::Pending) -> Option[host_http::Reply] {
+  let refuse = fn(why : String) { Some(reply(200, RpcResult::{ jsonrpc: "2.0", id, result: text_result(why, true) }.to_json())) }
+  if !session_member(w, data, workspace) {
+    return refuse(station_tools::UNBOUND_REFUSAL)
+  }
+  let home = home_workspace(w, data).unwrap_or("")
+  let caller = host_vault::Caller::{ token, workspace: workspace.unwrap_or(home) }
+  let a = match args {
+    Some(a) => Some(base_codec::json_stringify(a))
+    None => None
+  }
+  match self.plugins {
+    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, home, name, args: a, rid: base_codec::json_stringify(id), done })) => None
+    _ => refuse("the station is busy; ask again shortly")
+  }
+}

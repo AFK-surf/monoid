@@ -17,8 +17,8 @@ pub struct SchedPlugins {
 }
 
 /// The schedule plugins of workspace `ws` ready here, loaded and started for one evaluation.
-pub fn PluginsHandle::sched_plugins(self : PluginsHandle, w : World, data : String, ws : String) -> SchedPlugins {
-  sched_plugins_with(data, ws, policy_of(store_of(w, data), ws, now_secs()), fn(id, sha, why) { self.trap(ws, id, sha, why) })
+pub fn PluginTools::sched_plugins(self : PluginTools, w : World, ws : String) -> SchedPlugins {
+  sched_plugins_with(self.data, ws, policy_of(store_of(w, self.data), ws, now_secs()), fn(id, sha, why) { self.trap(ws, id, sha, why) })
 }
 
 /// The plugins ready here that contribute schedule hooks, with their modules' SHA-256.

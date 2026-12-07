@@ -5,9 +5,12 @@
 // exchanges (and its first prune) stay in order,
 // and a slow workspace holds only the thread that has it. At most `MAX_PENDING_WORKSPACES` workspaces and
 // `MAX_PENDING_BYTES` of offered text wait; an offer past those is let go and the rosters flagged instead, so the
-// next look at every station brings the workspace level anyway. A member's write and this station's own (`Local`)
-// wait in order per workspace, never coalesced, bounded by the same bytes and at most `MAX_LOCALS` a workspace, and
-// are taken off the mesh too; what is still waiting as the box closes is answered 503.
+// next look at every station brings the workspace level anyway. A member's ask (`Local`) waits in order per
+// workspace, never coalesced, without its body, bounded by the same bytes, at most `MAX_LOCALS` writes and
+// `MAX_READS` reads a workspace, and is taken off the mesh too; what still waits as the box closes is answered 503.
+// What the plugins' runtime saw (a tool call's trap or clean run, a schedule plugin's module failing as it loads)
+// waits here too, at most `MAX_PENDING_TRAPS`, until a syncing thread holding the workspace writes it into
+// `local-state.json` (`claim_traps`): never written beside the thread that holds it.
 
 import "host_mesh"
 import "plugin_registry" as reg
@@ -22,6 +25,7 @@ pub let MAX_LOCALS : Int = 64
 pub let MAX_READS : Int = 16
 /// What a waiting `Local` is counted beside its text.
 let LOCAL_OVERHEAD : Int = 256
+pub let MAX_PENDING_TRAPS : Int = 256
 let RETRY_FIRST_MS : Int64 = 5000L
 let RETRY_MOST_MS : Int64 = 600000L
 
@@ -58,24 +62,33 @@ pub enum Local {
   Install(String, String, Int64, host_mesh::MemberAsk)
   /// `POST /plugins/clear-quarantine`: the plugin's id.
   Clear(String, host_mesh::MemberAsk)
-  /// A schedule plugin whose module failed here as it loaded: its id, its module's SHA-256 and why.
-  Trap(String, String, String)
 }
 
 fn local_bytes(l : Local) -> Int {
   LOCAL_OVERHEAD + match l {
     Local::Install(text, blobs, _, _) => text.length() + blobs.length()
     Local::Clear(id, _) => id.length()
-    Local::Trap(id, sha, why) => id.length() + sha.length() + why.length()
     Local::Read(_) => 0
   }
 }
 
+/// A call of plugin `id`'s module `wasm_sha256` that trapped at `at_ms` (or, `ok`, ran cleanly after traps); kept only
+/// while that module is still the one installed (`keep_traps`).
+pub struct TrapRec {
+  pub id : String
+  pub wasm_sha256 : String
+  pub at_ms : Int64
+  pub reason : String
+  pub ok : Bool
+}
+
 /// One entry of the state, by key: `o:<ws>` an offer, `d:<ws>` dirty, `f:<ws>` in flight, `p:<ws>` pruned,
-/// `r:<ws>\n<peer>` a retry, `s:<ws>\n<peer>` a failure said, `rosters` the rosters' word not yet taken.
+/// `r:<ws>\n<peer>` a retry, `s:<ws>\n<peer>` a failure said, `t:<ws>` the traps to keep, `l:<ws>\n<seq>` a member's
+/// ask, `rosters` the rosters' word not yet taken.
 pub enum Item {
   Offer(Pending)
   Due(Retry)
+  Traps(ImmArray[TrapRec])
   Mark
   Waiting(Local)
 }
@@ -249,6 +262,54 @@ pub fn SyncBox::local(self : SyncBox, ws : String, l : Local) -> Bool {
   kept
 }
 
+/// Keeps what a call of a plugin of `ws` saw, for the thread that holds `ws` to write; false when too many wait.
+pub fn SyncBox::trap(self : SyncBox, ws : String, t : TrapRec) -> Bool {
+  let st = self.state.lock()
+  let mut waiting = 0
+  for k in under(st, "t:") {
+    waiting = waiting + traps_of(st, k).length()
+  }
+  let recs = traps_of(st, ws).to_array()
+  // (a clean run waiting after the plugin's last one says nothing more)
+  let mut last_ok = false
+  for r in recs {
+    if r.id == t.id {
+      last_ok = r.ok
+    }
+  }
+  let kept = waiting < MAX_PENDING_TRAPS && !(t.ok && last_ok)
+  if kept {
+    recs.push(t)
+    st.set("t:" + ws, Item::Traps(recs.to_imm()))
+  }
+  self.state.unlock()
+  self.wake.notify()
+  kept
+}
+
+fn traps_of(st : Map[String, Item], ws : String) -> ImmArray[TrapRec] {
+  match st.get("t:" + ws) {
+    Some(Item::Traps(recs)) => recs
+    _ => ImmArray::new()
+  }
+}
+
+/// Claims a workspace no other thread has with traps waiting, and takes them in the order they came.
+pub fn SyncBox::claim_traps(self : SyncBox) -> Option[(String, Array[TrapRec])] {
+  let st = self.state.lock()
+  let mut found : Option[(String, Array[TrapRec])] = None
+  for ws in under(st, "t:") {
+    if !st.contains("f:" + ws) {
+      found = Some((ws, traps_of(st, ws).to_array()))
+      let _ = st.remove("t:" + ws)
+      st.set("f:" + ws, Item::Mark)
+      break
+    }
+  }
+  self.state.unlock()
+  found
+}
+
 /// The workspaces with an offered copy waiting, and its bytes.
 pub fn SyncBox::pending(self : SyncBox) -> (Int, Int) {
   let st = self.state.lock()
@@ -394,6 +455,11 @@ pub fn SyncBox::next_wait(self : SyncBox, now_ms : Int64) -> Int64 {
       wait = 0L
     }
   }
+  for k in under(st, "t:") {
+    if !st.contains("f:" + k) {
+      wait = 0L
+    }
+  }
   for k in under(st, "r:") {
     match retry_of(st, k) {
       Some(x) => {
@@ -412,8 +478,8 @@ pub fn SyncBox::next_wait(self : SyncBox, now_ms : Int64) -> Int64 {
   wait
 }
 
-/// How long a syncing thread waits: while the station is off the mesh, until a `Local` waits (the plane tells the
-/// rosters changed once it is on), else until something is due.
+/// How long a syncing thread waits: while the station is off the mesh, until a `Local` or a trap waits (the plane
+/// tells the rosters changed once it is on), else until something is due.
 pub fn SyncBox::wait_ms(self : SyncBox, on_mesh : Bool, now_ms : Int64) -> Int64 {
   if on_mesh {
     return self.next_wait(now_ms)
@@ -421,6 +487,11 @@ pub fn SyncBox::wait_ms(self : SyncBox, on_mesh : Bool, now_ms : Int64) -> Int64
   let st = self.state.lock()
   let mut wait = -1L
   for ws in local_workspaces(st) {
+    if !st.contains("f:" + ws) {
+      wait = 0L
+    }
+  }
+  for ws in under(st, "t:") {
     if !st.contains("f:" + ws) {
       wait = 0L
     }

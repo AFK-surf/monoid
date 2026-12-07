@@ -101,8 +101,9 @@ struct Remoting {
   feedback : Bool
   // Chats shared with other workspaces (xshare.pion), told what the store said changed.
   mut xshare : Option[XshareHandle]
-  // The workspaces' installed plugins (plugins_door.pion, scheduling_door.pion), set as the station starts.
-  mut plugins : Option[host_plugins::PluginsHandle]
+  // The workspaces' installed plugins (plugins_door.pion, scheduling_door.pion, plugin_tools_door.pion), set as the
+  // station starts.
+  mut plugins : Option[host_plugins::PluginTools]
   // Background repository clones for presets (preset_clones.pion).
   clones : PresetClones
   // Per-workspace rename mutex (projects_rename.pion) and per-proposal dedup mutex (proposal_propose.pion).

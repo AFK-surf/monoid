@@ -91,7 +91,11 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
   let unread_kept = (call_name == "vault.create" || call_name == "vault.setup" || call_name == "vault.confirmRecovery" || call_name == "vault.revealPendingRecovery" ||
     call_name == "vault.setupPreview" || call_name == "vault.rejectTofu" || call_name == "vault.acceptTofu") &&
   self.lock_writes.personal_host.is_some() && !self.lock_writes.personal.loaded
-  if waits && self.can_read_workspace(ws) && (self.vault_lock_unread(ws) || unread_kept) {
+  // (a press is a decision the lock makes: where the Hub routes the workspace, or the cloud said a lock no station was
+  // read for, the person's stations read of it first, `lockRead`'s `personal_press_read_k`)
+  let press = waits && !self.vault_safe(ws) && self.lock_writes.personal_host.is_some() &&
+  (self.hub_routes().contains(ws) || self.personal_lock_known() == "unverified")
+  if waits && self.can_read_workspace(ws) && (self.vault_lock_unread(ws) || unread_kept || press) {
     let epoch = self.account_epoch
     // (what it was asked under taken before it waits, its vault's and the workspace's vaults' generations with it: a
     // `vault.lock` meanwhile leaves it unanswered but `auth_stale`, nothing written or unsealed)
@@ -105,26 +109,28 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
     let start = self.auth.capture()
     let fence = self.personal_fence()
     self.personal_loaded_k(fence, fn() -> Unit {
-      let now_sub = Some(self.membership.effective_sub())
-      let stands = ws_cap.is_valid(self.auth, current_sub=now_sub) &&
-      (match v_cap { Some(c) => c.is_valid(self.auth, current_sub=now_sub); None => true })
-      // (what is kept beside the person's own lock not read, a record there that could not be: never taken as none)
-      let unread = if unread_kept { self.personal_unloaded(fence) } else { None }
-      let ev = if self.account_epoch != epoch || !self.can_read_workspace(ws) || !stands {
-        Some(protocol::CoreEvent::Err(id, self.vault_stale()))
-      } else if unread is Some(_) {
-        Some(protocol::CoreEvent::Err(id, match unread { Some(e) => e; None => self.vault_stale() }))
-      } else {
-        // (the call run now as it was asked then: what it acts under made of what was taken before the wait)
-        self.vault.call_start = Some(start)
-        let ev = self.vault_run(id, call_name, params, ws, later)
-        self.vault.call_start = None
-        ev
-      }
-      match ev {
-        Some(e) => self.vault_answer(gen, e)
-        None => ()
-      }
+      self.personal_press_read_k(if press { ws } else { "" }, fn() -> Unit {
+        let now_sub = Some(self.membership.effective_sub())
+        let stands = ws_cap.is_valid(self.auth, current_sub=now_sub) &&
+        (match v_cap { Some(c) => c.is_valid(self.auth, current_sub=now_sub); None => true })
+        // (what is kept beside the person's own lock not read, a record there that could not be: never taken as none)
+        let unread = if unread_kept { self.personal_unloaded(fence) } else { None }
+        let ev = if self.account_epoch != epoch || !self.can_read_workspace(ws) || !stands {
+          Some(protocol::CoreEvent::Err(id, self.vault_stale()))
+        } else if unread is Some(_) {
+          Some(protocol::CoreEvent::Err(id, match unread { Some(e) => e; None => self.vault_stale() }))
+        } else {
+          // (the call run now as it was asked then: what it acts under made of what was taken before the wait)
+          self.vault.call_start = Some(start)
+          let ev = self.vault_run(id, call_name, params, ws, later)
+          self.vault.call_start = None
+          ev
+        }
+        match ev {
+          Some(e) => self.vault_answer(gen, e)
+          None => ()
+        }
+      })
     })
     return None
   }

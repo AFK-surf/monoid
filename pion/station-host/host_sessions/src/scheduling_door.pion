@@ -143,7 +143,7 @@ fn Remoting::sched_evaluate(self : Remoting, w : World, owner : TurnOwner, pool 
   match sched_eval_refused(policy,body,simulate) { Some(r) => return SettingsAnswered(r); None => () }
   let now_ms = match prop(body,"nowMs") { Num(_,_) => prop(body,"nowMs"); _ => base_codec::json_int64(host_shim::wall_ms()) }
   let job = fn(world : base_codec::Json) -> SchedEvalJob {
-    SchedEvalJob::{ask:ask,plugins:self.plugins,data:owner.data,ws:v.workspace,simulate:simulate,policy:base_codec::json_stringify(policy),world:base_codec::json_stringify(world),body:base_codec::json_stringify(body),now_ms:base_codec::json_stringify(now_ms)}
+    SchedEvalJob::{ask:ask,plugins:self.plugins,ws:v.workspace,simulate:simulate,policy:base_codec::json_stringify(policy),world:base_codec::json_stringify(world),body:base_codec::json_stringify(body),now_ms:base_codec::json_stringify(now_ms)}
   }
   match prop(body,"world") {
     Obj(_) => if pool.submit(SchedEvaluate(job(prop(body,"world")))) { SettingsLater } else { SettingsAnswered(said(503,"the station is busy; try again shortly")) }
@@ -164,8 +164,7 @@ fn Remoting::sched_evaluate(self : Remoting, w : World, owner : TurnOwner, pool 
 // An evaluation on the wait pool, everything it needs as JSON text (nothing of the actor's crosses to its thread).
 struct SchedEvalJob {
   ask : host_mesh::MemberAsk
-  plugins : Option[host_plugins::PluginsHandle]
-  data : String
+  plugins : Option[host_plugins::PluginTools]
   ws : String
   simulate : Bool
   policy : String
@@ -177,7 +176,7 @@ struct SchedEvalJob {
 fn SchedEvalJob::run(self : SchedEvalJob, w : World) -> Unit {
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   // (the plugins loaded for this evaluation alone, on this thread, and let go once it is answered)
-  let plugins = match self.plugins { Some(p) => Some(p.sched_plugins(w,self.data,self.ws)); None => None }
+  let plugins = match self.plugins { Some(p) => Some(p.sched_plugins(w,self.ws)); None => None }
   let decide = fn(input : form::Json) -> form::Json { match plugins { Some(p) => p.decide(input); None => sched_core::decide_json(input) } }
   let r = sched_answer_with(decide,self.simulate,j(self.policy),j(self.world),j(self.body),j(self.now_ms))
   match plugins {

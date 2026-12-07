@@ -559,6 +559,10 @@ fn ClientCore::personal_refresh_k(
       }
       match chains {
         Some(cs) => {
+          // (a read of them all that some answered verifies what the cloud said: what they keep is known now)
+          if at.is_none() {
+            self.lock_writes.personal.cloud_unverified = false
+          }
           // (whether this read of them all answered whole, as it ended: never what a later read says by its turn)
           let replace_now = at.is_none() && rd.fresh_answered
           let storage_error : Array[Option[protocol::CoreError]] = [None]
@@ -1100,7 +1104,9 @@ pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], jo
               }
             }, join=true, cloud=false)
           }
-          if !self.personal_local_work() {
+          // (the cloud asked once a run only once a station of theirs is known: `known`, none as the account is known
+          // before its workspaces' rosters)
+          if !self.personal_local_work() && self.personal_stations().length() > 0 {
             self.personal_cloud_hint(fence)
           }
         }
@@ -1110,26 +1116,27 @@ pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], jo
 }
 
 /// Whether a background read of the person's own lock asks a station (`shouldReadBackgroundPersonalLock`), the one
-/// judgement of it: any station the Hub does not carry, else only where something wants the lock now: what is kept of
-/// it here (pinned, aside, waiting rows, a first set-up under way), the workspace in safe mode, a phone grant of the
-/// station's live, a pairing of the workspace, its lock or vaults shown, or an app with no lock of the person's not
-/// pre-registered at that station within `PREREG_RENEW_SECS`. Never anything the cloud says.
+/// judgement of it: any station the Hub does not carry, else only where something wants the lock now: lock work of
+/// this device's not sent out, the workspace in safe mode, a phone grant of the station's live, a pairing of the
+/// workspace, its lock or vaults shown. Never a lock pinned here alone (what moves it on is told: a `person` event,
+/// the cloud), nor anything the cloud says.
 pub fn personal_read_wanted(
-  hub_online : Bool,
+  carried : Bool,
   local_work : Bool,
   safe : Bool,
   grant : Bool,
   pairing : Bool,
   shown : Bool,
-  native_unregistered : Bool,
 ) -> Bool {
-  !hub_online || local_work || safe || grant || pairing || shown || native_unregistered
+  !carried || local_work || safe || grant || pairing || shown
 }
 
-/// Whether what is kept here of the person's own lock wants its stations read (`hasLocalLockWork`).
+/// Whether this device holds lock work of the person's not yet sent out (`hasLocalLockWork`): entries set aside or
+/// waiting, a first set-up under way. A lock pinned here is not such work: its stations are read as something tells it
+/// moved on, as the person acts on it or shows it, never for a stream opening or going on again.
 fn ClientCore::personal_local_work(self : ClientCore) -> Bool {
   let st = self.lock_writes.personal
-  self.personal_pinned().length() > 0 || self.personal_aside().length() > 0 || st.pending.length() > 0 || st.tofu_wal.is_some()
+  self.personal_aside().length() > 0 || st.pending.length() > 0 || st.tofu_wal.is_some()
 }
 
 /// The stations of a background read (`backgroundRead`): None where every station it would ask is wanted (the read as
@@ -1175,8 +1182,7 @@ fn ClientCore::personal_background_plan_k(
     k(None)
     return
   }
-  let native_none = self.device_kind == "app" && self.personal_standing() == "none"
-  let decide = fn(registered : Option[Map[String, Bool]]) -> Unit {
+  let decide = fn() -> Unit {
     let shown = self.personal_lock_shown()
     let to_read : Array[String] = []
     let mut all = true
@@ -1190,10 +1196,6 @@ fn ClientCore::personal_background_plan_k(
       let read = if later || !carried {
         true
       } else {
-        let unregistered = match registered {
-          Some(m) => !m.contains(addr)
-          None => false
-        }
         personal_read_wanted(
           true,
           false,
@@ -1201,7 +1203,6 @@ fn ClientCore::personal_background_plan_k(
           self.adb_grant_live(addr),
           self.pair_waits_in(st.0),
           shown.contains(st.0),
-          native_none && unregistered,
         )
       }
       if !read {
@@ -1213,11 +1214,7 @@ fn ClientCore::personal_background_plan_k(
     }
     k(if all { None } else { Some(to_read) })
   }
-  if native_none {
-    self.prereg_fresh_k(fence, decide)
-  } else {
-    decide(Some(Map::new()))
-  }
+  decide()
 }
 
 /// How station `addr` is reached now (its way's path: `hub`, `direct`, …), none where it is not known yet.
@@ -1279,50 +1276,6 @@ fn ClientCore::personal_lock_shown(self : ClientCore) -> Array[String] {
     }
   }
   out
-}
-
-/// Run P2P station verification triggered by any positive Cloud hint (initial GET or `personal_lock` push):
-/// if zero stations answer (e.g., roster has not arrived yet), clear `cloud_hinted` so the next background
-/// read once stations arrive re-checks and verifies over P2P.
-fn ClientCore::personal_verify_cloud_hint(self : ClientCore, fence : PersonalFence) -> Unit {
-  self.personal_refresh_k(fence, None, fn(res : Result[Option[LockRead], protocol::CoreError]) -> Unit {
-    match res {
-      Ok(Some(_)) => ()
-      _ => if self.personal_fence_broken(fence).is_none() {
-        self.lock_writes.personal.cloud_hinted = false
-      }
-    }
-    if self.personal_fence_broken(fence).is_none() {
-      self.adb_lock_changed()
-    }
-  }, cloud=false)
-}
-
-/// The cloud asked once a run whether the person has a lock, for a read that left the Hub's stations unasked
-/// (`#checkCloudHint`): one it says has entries has every station read (no cloud after, its word never the lock's);
-/// one it says has none decides nothing, never taken for none kept, never standing in for a station's read.
-fn ClientCore::personal_cloud_hint(self : ClientCore, fence : PersonalFence) -> Unit {
-  let st = self.lock_writes.personal
-  if st.cloud_hinted {
-    return
-  }
-  st.cloud_hinted = true
-  let may = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
-  self.cloud_lock_req_k(fence.sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, may, fn(step : CloudLockStep) -> Unit {
-    if !may() {
-      return
-    }
-    match step {
-      CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
-        Some(xs) => if xs.length() > 0 {
-          self.personal_verify_cloud_hint(fence)
-        }
-        None => ()
-      }
-      // (asked again by the next read where it did not answer)
-      CloudLockStep::Refused(_, _, _) => st.cloud_hinted = false
-    }
-  })
 }
 
 /// The read of `personal_read_soon` itself, every station it would ask.

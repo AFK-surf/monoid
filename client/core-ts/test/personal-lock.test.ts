@@ -167,14 +167,16 @@ test("Hub bootstrap ignores an empty Cloud hint and an explicit read still asks 
   }
 });
 
-test("a positive Cloud hint invites a complete station read for an unpinned Hub device", async () => {
+test("a positive Cloud hint is noted unverified on an unpinned Hub device, no station dialed, until a decision reads them all", async () => {
   const c = cloud();
   const owner = device(c, "a");
   const requests: (string | undefined)[] = [];
+  const none: string[] = [];
   const joining = device(c, "b", undefined, {
     stations: {
       backgroundRead: () => Effect.succeed([]),
       usesHub: () => true,
+      noneSaid: (sub) => void none.push(sub),
       read: (_sub, at) => Effect.sync(() => {
         requests.push(at);
         return [c.kept.entries];
@@ -184,13 +186,88 @@ test("a positive Cloud hint invites a complete station read for an unpinned Hub 
   });
   try {
     await owner.runner.run(owner.lock.signGrant(SUB, body(), "why"));
-    await joining.runner.run(joining.lock.refresh(SUB, STATION, undefined, true));
-    assert.deepEqual(requests, [undefined]);
+    const asked = c.say.asked;
+    // Each stream opening and going on again: the cloud asked once a run, no station dialed for its word.
+    for (let i = 0; i < 5; i++) await joining.runner.run(joining.lock.refresh(SUB, STATION, undefined, true));
+    assert.deepEqual(requests, [], "a positive Cloud hint dials no station in the background");
+    assert.equal(c.say.asked, asked + 1, "the cloud asked once a run");
+    assert.equal(joining.lock.standing(SUB), "none");
+    assert.equal(joining.lock.lockKnown(SUB), "unverified", "neither none nor a lock: the third state");
+    assert.deepEqual(none, [], "the cloud saying a lock is kept never lets this device pre-register");
+    // A push of the cloud's for the same: noted, nothing dialed.
+    joining.lock.cloudNotified(SUB, { seq: 0, hash: entryHash(c.kept.entries[0]!), genesis: entryHash(c.kept.entries[0]!) });
+    await joining.host.time.pass(10);
+    assert.deepEqual(requests, []);
+    // A decision (a card pressed, `lockRead`): every station read, once for two asked at once.
+    await joining.runner.run(Effect.all([joining.lock.verifyHint(SUB), joining.lock.verifyHint(SUB)], { concurrency: "unbounded" }));
+    assert.deepEqual(requests, [undefined], "one read of all the stations");
     assert.equal(joining.lock.standing(SUB), "outside");
+    assert.equal(joining.lock.lockKnown(SUB), "known");
     assert.deepEqual(joining.lock.approvers(SUB).map((d) => d.id), [owner.id]);
+    await joining.runner.run(joining.lock.verifyHint(SUB));
+    assert.deepEqual(requests, [undefined], "verified: nothing read again");
   } finally {
     owner.runner.shutdown();
     joining.runner.shutdown();
+  }
+});
+
+test("an empty Cloud hint on an unpinned Hub device lets it pre-register, no station read", async () => {
+  const c = cloud();
+  const requests: (string | undefined)[] = [];
+  const none: string[] = [];
+  const client = device(c, "b", undefined, {
+    stations: {
+      backgroundRead: () => Effect.succeed([]),
+      usesHub: () => true,
+      noneSaid: (sub) => void none.push(sub),
+      read: (_sub, at) => Effect.sync(() => (requests.push(at), [])),
+      bring: () => Effect.succeed(null),
+    },
+  });
+  try {
+    await client.runner.run(client.lock.refresh(SUB, STATION, undefined, true));
+    await client.runner.run(client.lock.refresh(SUB, STATION, undefined, true));
+    assert.deepEqual(requests, []);
+    assert.deepEqual(none, [SUB], "pre-registration asked once a run, on the cloud's word that none is kept");
+    assert.equal(client.lock.lockKnown(SUB), "none");
+  } finally {
+    client.runner.shutdown();
+  }
+});
+
+test("a pinned Hub device dials no station as its streams open and go on: the cloud's copy read over HTTPS once a run, advancing the pin", async () => {
+  const c = cloud();
+  const a = device(c, "a");
+  const requests: (string | undefined)[] = [];
+  let plans = 0;
+  const b = device(c, "b", undefined, {
+    stations: {
+      backgroundRead: () => Effect.sync(() => (plans++, [])),
+      usesHub: () => true,
+      read: (_sub, at) => Effect.sync(() => (requests.push(at), [c.kept.entries])),
+      bring: () => Effect.succeed(null),
+    },
+  });
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    const bKey = await b.runner.run(b.lock.makeKey());
+    const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
+    await b.runner.run(b.lock.joined(SUB, whole));
+    assert.equal(b.lock.standing(SUB), "member");
+    assert.equal(b.lock.hasLocalLockWork(SUB), false, "a lock pinned is not lock work to send out");
+    // Another device of the person's appends meanwhile (Cloud CAS first).
+    await a.runner.run(a.lock.addDevice(SUB, { key: `ed25519:${"22".repeat(32)}`, id: "22".repeat(32), label: "22" }, "why"));
+    const read = requests.length;
+    const asked = c.say.asked;
+    for (let i = 0; i < 10; i++) await b.runner.run(b.lock.refresh(SUB, STATION, undefined, true));
+    assert.equal(plans, 10);
+    assert.equal(requests.length, read, "0 /lock/person reads for 10 stream opens and resumes");
+    assert.equal(c.say.asked, asked + 1, "the cloud read once a run");
+    assert.equal(b.lock.pinnedOf(SUB).length, c.kept.entries.length, "the pin moved on by the cloud's verified copy");
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
   }
 });
 
