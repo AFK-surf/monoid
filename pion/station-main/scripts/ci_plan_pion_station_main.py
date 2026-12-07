@@ -223,7 +223,11 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
         if p in C_SHIM_EXACT or p.startswith(C_SHIM_PREFIXES):
             out["c_shims"] = True
 
-        if p in WORKFLOW_WIDE_EXACT or p.startswith(".github/actions/pion-cas/"):
+        if (
+            p in WORKFLOW_WIDE_EXACT
+            or p.startswith(".github/actions/pion-cas/")
+            or p.startswith(".github/actions/ensure-sqlite-dev/")
+        ):
             for k in ALL_WORK_KEYS:
                 out[k] = True
             continue

@@ -31,14 +31,13 @@
   (`station/side/pion-station-sessions-host-e2e.test.ts`) is a step of `check-base` (`scripts/check.sh` part station,
   `g3_paths`; `test/g3-gate-plan.test.ts`), not a job of its own.
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. Exception: `workflows/pion-ui.yml`
-  (13/16 Ubuntu slots; `pion-ui-check`, `pion-app-host-build`, and `pion-client-core-test` stay on `ubuntu-24.04` for
-  preinstalled JDK/Android SDK) and `workflows/pion-station-main.yml` (17/17 Ubuntu slots; `actions/ensure-sqlite-dev`
-  installs `libsqlite3-dev` when absent) route via `vars.L4ES_PION_UI_RUNNER` / `vars.L4ES_PION_STATION_RUNNER` /
-  `vars.L4ES_LINUX_RUNNER` (empty or `off` falls back to `ubuntu-24.04` for new runs only — cancel already-queued runs
-  to roll back; stalled pools do not fail over automatically). Before enabling any `L4ES_*` variable: provision a
-  dedicated `>=4 vCPU` high-CPU/low-RAM `runner-ubuntu24` pool (`max_runners >= 30`), restrict its org Runner Group to
-  `AFK-surf/monoid` and only those two workflows + require external fork PR approval (workflow expressions are not a
-  fork boundary), and pass a single-workflow `workflow_dispatch` canary (including `pion-main-unit` `-fsanitize=thread`).
+  (Linux jobs except JDK/Android-SDK `pion-ui-check`, `pion-app-host-build`, `pion-client-core-test`) and
+  `workflows/pion-station-main.yml` (Linux jobs; `actions/ensure-sqlite-dev` installs `libsqlite3-dev` when absent)
+  route via `vars.L4ES_PION_UI_RUNNER` / `vars.L4ES_PION_STATION_RUNNER` / `vars.L4ES_LINUX_RUNNER` (empty or `off`
+  falls back to `ubuntu-24.04` for new runs only; cancel queued runs to roll back; stalled pools do not auto-failover).
+  Before enabling any `L4ES_*` var: provision a `>=4 vCPU` high-CPU/low-RAM `runner-ubuntu24` pool (`max_runners >= 30`),
+  restrict its org Runner Group to `AFK-surf/monoid` and only those two workflows + require external fork PR approval
+  (workflow expressions are not a fork boundary), and pass a `workflow_dispatch` canary (incl. `pion-main-unit` TSan).
   The pipeline plans only
   missing native parts. `natives-build-linux` (`linux-x64`, `wasm32`) and `natives-build` (cross targets) split
   heavy Rust builds (`shell-station`, `mesh`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by

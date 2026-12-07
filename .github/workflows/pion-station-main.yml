@@ -57,6 +57,7 @@ on:
       - "scripts/pion-station-e2e-gate.mjs"
       - ".github/workflows/pion-station-main.yml"
       - ".github/actions/pion-cas/**"
+      - ".github/actions/ensure-sqlite-dev/**"
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
