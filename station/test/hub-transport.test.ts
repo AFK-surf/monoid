@@ -334,3 +334,30 @@ test("only explicitly listed requests can wake a peer", async () => {
   a.client.stop();
   b.client.stop();
 });
+
+test("oversized hub reply falls back to direct iroh when fallback is enabled and rejects with NoLink when disabled", async () => {
+  const hub = new MockHub();
+  const a = station(hub, A);
+  const b = station(hub, B);
+  const big = "x".repeat(300_000);
+  b.bus.on("sync.manifest", async () => ({ entries: [[big, "a".repeat(40), "100644"]], next: null }));
+  a.client.start();
+  b.client.start();
+  await settle(hub);
+  // 1) fallback: true -> hub reply exceeds 256 KiB, peer reports size error, caller transparently retries over iroh.
+  const ans = await a.bus.ask(B, { method: "sync.manifest", workspace: WS });
+  assert.deepEqual(ans, { iroh: true });
+  assert.equal(a.byIroh.length, 1);
+  // 2) fallback: false -> no iroh fallback, rejects as NoLink.
+  const c = station(hub, C, { fallback: false });
+  c.client.start();
+  await settle(hub);
+  await assert.rejects(
+    () => c.bus.ask(B, { method: "sync.manifest", workspace: WS }),
+    (e: unknown) => e instanceof NoLink && e.message.includes("is past the hub's"),
+  );
+  assert.equal(c.byIroh.length, 0);
+  a.client.stop();
+  b.client.stop();
+  c.client.stop();
+});
