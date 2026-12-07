@@ -455,34 +455,65 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIn("STATION_HOST_SESSIONS_REQUIRED", gate_block)
 
     def test_l4es_linux_runner_routing_and_sqlite_guard(self) -> None:
-        """All Linux jobs in pion-station-main.yml support optional L4ES runner routing with safe
-        ubuntu-24.04 fallback, and all station-host building jobs ensure libsqlite3-dev."""
+        """All Linux jobs in pion-station-main.yml support optional L4ES runner routing with
+        ubuntu-24.04 fallback, every job is explicitly classified, no routed job depends on JDK/Android SDK,
+        and all station-host building jobs invoke ./.github/actions/ensure-sqlite-dev."""
         expected_expr = (
             "${{ github.repository == 'AFK-surf/monoid' "
-            "&& (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) "
             "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' "
             "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' "
             "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}"
         )
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
-        job_blocks = dict(re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", wf_text, re.M))
-        linux_jobs = {
+        jobs_match = re.search(r"^jobs:\n([\s\S]*)$", wf_text, re.M)
+        self.assertIsNotNone(jobs_match, "pion-station-main.yml missing top-level jobs section")
+        job_blocks = dict(
+            re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M)
+        )
+        routed_linux = {
             "station-host", "station-host-sessions", "station-host-portable",
             "station-host-e2e", "station-host-token", "station-host-upkeep",
             "station-host-engines", "pion-main-unit", "wait-shell",
             "station-test-harness", "launcher-and-guards",
         }
+        non_linux = {
+            "c-sys-shims-macos": "macos-26",
+            "c-sys-shims-windows": "windows-latest",
+        }
+        self.assertEqual(
+            set(job_blocks.keys()),
+            routed_linux | set(non_linux.keys()),
+            "every job in pion-station-main.yml must be classified as routed_linux or non_linux",
+        )
         sqlite_jobs = {
             "station-host", "station-host-sessions", "station-host-e2e",
             "station-host-token", "station-host-upkeep", "station-host-engines",
         }
-        for name in linux_jobs:
-            body = job_blocks.get(name, "")
+        forbidden_minimal_image_tokens = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "javac")
+        for name, expected_runner in non_linux.items():
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", job_blocks[name], re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), expected_runner, f"{name} must stay on {expected_runner}")
+        for name in routed_linux:
+            body = job_blocks[name]
             m = re.search(r"^    runs-on:\s*(.+?)\s*$", body, re.M)
             self.assertIsNotNone(m, f"{name} missing runs-on")
-            self.assertEqual(m.group(1), expected_expr, f"{name} missing safe L4ES runner routing")
+            self.assertEqual(m.group(1), expected_expr, f"{name} missing L4ES runner routing")
+            for tok in forbidden_minimal_image_tokens:
+                self.assertNotIn(
+                    tok,
+                    body,
+                    f"routed minimal-image job {name} must not depend on {tok}",
+                )
             if name in sqlite_jobs:
-                self.assertIn("libsqlite3-dev", body, f"{name} missing minimal-runner libsqlite3-dev guard")
+                self.assertIn(
+                    "uses: ./.github/actions/ensure-sqlite-dev",
+                    body,
+                    f"{name} missing minimal-runner ensure-sqlite-dev action",
+                )
+        sqlite_action = (REPO_ROOT / ".github/actions/ensure-sqlite-dev/action.yml").read_text(encoding="utf-8")
+        self.assertIn("/usr/include/sqlite3.h", sqlite_action)
+        self.assertIn("libsqlite3-dev", sqlite_action)
 
 
 if __name__ == "__main__":
