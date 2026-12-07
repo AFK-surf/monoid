@@ -25,6 +25,20 @@ fn rig_assert(cond : Bool, msg : String) -> Unit {
   }
 }
 
+fn rig_usage_schema(db : sql_db::Db) -> Unit {
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for col in [("counter_cutoff", "INTEGER"), ("counter_anchor", "TEXT"), ("speed", "TEXT")] {
+      let (name, kind) = col
+      let _ = station_store::add_column_if_missing(t, "usage_files", name, kind)?
+    }
+    Ok(())
+  })
+  match r {
+    Ok(_) => ()
+    Err(e) => panic("usage schema: " + e.message)
+  }
+}
+
 fn profile_id_from_home(path : String) -> String {
   let mut last = -1
   let mut i = 0

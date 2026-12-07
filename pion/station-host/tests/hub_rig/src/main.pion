@@ -282,6 +282,10 @@ pub fn main(w : World) -> Int {
     ("wave7-adb-ask-latest-bounded", suite_wave7_adb_ask_latest_bounded),
     ("wave7-cold-hub-policy", suite_wave7_cold_hub_policy),
     ("wave7-cold-archive-cancel", suite_wave7_cold_archive_cancel),
+    ("wave8-agent-env-tls-tunnel", suite_wave8_agent_env_tls_tunnel),
+    ("wave8-context-parity", suite_wave8_context_parity),
+    ("wave8-colab-actor-waitpool", suite_wave8_colab_actor_waitpool),
+    ("wave8-codex-model-failover", suite_wave8_codex_model_failover),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0

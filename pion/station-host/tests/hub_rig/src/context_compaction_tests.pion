@@ -85,14 +85,12 @@ fn cc_seed_held_tokens(rig : HubTestRig, key : String, tid : String, tokens : Do
     cutoff: 0.0,
     anchor: "",
   }
+  rig_usage_schema(db)
   let res = builders_usage::record_all(db, builders_usage::Schema::new(), [uwrite])
   db.close()
   match res {
     Ok(_) => ()
-    Err(e) => {
-      let _ = e
-      panic("seed usage tokens failed for " + key)
-    }
+    Err(e) => panic("seed usage tokens failed for " + key + ": " + e)
   }
 }
 
