@@ -21,6 +21,7 @@ import "views"
 struct ProgressPrefs {
   minutes : Int64
   strength : String
+  during_turn : Bool
   rev : Int64
   at : Int64
 }
@@ -56,8 +57,13 @@ fn progress_of(raw : base_codec::Json) -> Result[ProgressPrefs, String] {
     Some(base_codec::Json::Str("remind")) => "remind"
     _ => return Err("progress: strength is require or remind")
   }
+  let during_turn = match base_codec::json_get(raw, "duringTurn") {
+    None => false
+    Some(base_codec::Json::Bool(b)) => b
+    Some(_) => return Err("progress: duringTurn is a boolean")
+  }
   match (progress_count(base_codec::json_get(raw, "rev"), 1L), progress_count(base_codec::json_get(raw, "at"), 0L)) {
-    (Some(rev), Some(at)) => Ok(ProgressPrefs::{ minutes, strength, rev, at })
+    (Some(rev), Some(at)) => Ok(ProgressPrefs::{ minutes, strength, during_turn, rev, at })
     _ => Err("progress: rev and at are whole numbers")
   }
 }
@@ -75,25 +81,32 @@ fn progress_said(raw : Option[base_codec::Json]) -> Option[ProgressPrefs] {
 }
 
 fn progress_json(p : ProgressPrefs) -> base_codec::Json {
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("minutes", base_codec::json_int64(p.minutes)),
     ("strength", base_codec::json_str(p.strength)),
-    ("rev", base_codec::json_int64(p.rev)),
-    ("at", base_codec::json_int64(p.at)),
-  ])
+  ]
+  if p.during_turn {
+    fields.push(("duringTurn", base_codec::json_bool(true)))
+  }
+  fields.push(("rev", base_codec::json_int64(p.rev)))
+  fields.push(("at", base_codec::json_int64(p.at)))
+  base_codec::json_obj(fields)
 }
 
 fn progress_canonical(p : ProgressPrefs) -> String {
   views::preset_records_canonical(progress_json(p))
 }
 
-/// `newerProgress`: the higher `rev`, then the later `at`, then the larger as canonical text.
+/// `newerProgress`: the higher `rev`, then the later `at`, then `duringTurn: true`, then the larger as canonical text.
 fn newer_progress(a : ProgressPrefs, b : ProgressPrefs) -> ProgressPrefs {
   if a.rev != b.rev {
     return if a.rev > b.rev { a } else { b }
   }
   if a.at != b.at {
     return if a.at > b.at { a } else { b }
+  }
+  if a.during_turn != b.during_turn {
+    return if a.during_turn { a } else { b }
   }
   if progress_canonical(a) >= progress_canonical(b) { a } else { b }
 }
@@ -161,14 +174,14 @@ fn ClientCore::progress_now(self : ClientCore, sub : String) -> Option[ProgressP
 }
 
 /// `shown`: the choice of the person `ws` is reached as (the default where none), and its publication this run.
-pub fn ClientCore::progress_shown(self : ClientCore, ws : String) -> (Int64, String, Int64) {
+pub fn ClientCore::progress_shown(self : ClientCore, ws : String) -> (Int64, String, Bool, Int64) {
   let p = match self.progress_who(ws) {
     Some(sub) => self.progress_now(sub)
     None => None
   }
   match p {
-    Some(x) => (x.minutes, x.strength, self.progress_seq)
-    None => (PROGRESS_DEFAULT_MINUTES, "require", self.progress_seq)
+    Some(x) => (x.minutes, x.strength, x.during_turn, self.progress_seq)
+    None => (PROGRESS_DEFAULT_MINUTES, "require", false, self.progress_seq)
   }
 }
 
@@ -307,26 +320,28 @@ fn ClientCore::call_progress_set(self : ClientCore, id : Int64, params : base_co
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.presets.signedOut") }))
   }
   let was = self.progress_now(sub)
-  let (minutes, strength) = match was {
-    Some(w) => (w.minutes, w.strength)
-    None => (PROGRESS_DEFAULT_MINUTES, "require")
+  let (minutes, strength, during_turn) = match was {
+    Some(w) => (w.minutes, w.strength, w.during_turn)
+    None => (PROGRESS_DEFAULT_MINUTES, "require", false)
   }
   let at = self.choose_now()
   let rev = match was {
     Some(w) => if w.rev + 1L > at { w.rev + 1L } else { at }
     None => if at > 1L { at } else { 1L }
   }
-  let given = base_codec::json_obj([
+  let given_fields : Array[(String, base_codec::Json)] = [
     ("minutes", match base_codec::json_get(params, "minutes") { Some(base_codec::Json::Null) | None => base_codec::json_int64(minutes); Some(v) => v }),
     ("strength", match base_codec::json_get(params, "strength") { Some(base_codec::Json::Null) | None => base_codec::json_str(strength); Some(v) => v }),
+    ("duringTurn", match base_codec::json_get(params, "duringTurn") { None => base_codec::json_bool(during_turn); Some(v) => v }),
     ("rev", base_codec::json_int64(rev)),
     ("at", base_codec::json_int64(at)),
-  ])
+  ]
+  let given = base_codec::json_obj(given_fields)
   let now = match progress_of(given) {
     Ok(n) => n
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.invalid", args=[("error", why)]) }))
   }
-  if now.minutes != minutes || now.strength != strength {
+  if now.minutes != minutes || now.strength != strength || now.during_turn != during_turn {
     self.progress_take(sub, now, None)
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true)), ("seq", base_codec::json_int64(self.progress_seq))]), None))

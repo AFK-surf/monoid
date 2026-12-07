@@ -1284,6 +1284,7 @@ jobs:
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard "${{ matrix.shard }}" \
             --fps 60,120 \
+            --weights-file pion/app/scripts/ui-motion-weights.json \
             --include-file-substr home_wbtest \
             --include-file-substr menu_node_wbtest \
             --include-file-substr daily_paths \
@@ -1723,7 +1724,8 @@ jobs:
           # All 60/60 sfapp_realsize tests run on every push with 0 known-red.
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
             --shard 1/1 \
-            --chunk-size 4 --jobs 4
+            --chunk-size 4 --jobs 4 \
+            --save-testbin "$RUNNER_TEMP/sfapp_realsize.testbin"
           echo "Phase sfapp_realsize (1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Run graduated sfapp_realsize motion judge gates (60/120fps)
@@ -1734,6 +1736,7 @@ jobs:
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
             --shard 1/1 \
             --fps 60,120 \
+            --reuse-testbin "$RUNNER_TEMP/sfapp_realsize.testbin" \
             --include-file bar_places_kept_test.pion \
             --include-file medium_switch_corners_test.pion \
             --chunk-size 4 --jobs 4
@@ -3696,6 +3699,8 @@ jobs:
             client/core-ts/src/util.ts
             client/core-ts/src/whitespace.ts
             client/core-ts/src/work.ts
+            # (the TypeScript core's plugin module request the contract pins beside the Pion core's)
+            client/core-ts/src/views/plugin-module.ts
             client/i18n
             scripts
 

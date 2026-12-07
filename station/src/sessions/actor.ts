@@ -138,7 +138,7 @@ export type SessionStore = {
   stopWait(key: string, refill?: boolean): void;
   forgetWait(key: string): void;
   hasSessionActiveWatch(session: string): boolean;
-  progressOf(session: string, home: string | null, email?: string | null): { minutes: number; strength: "require" | "remind" };
+  progressOf(session: string, home: string | null, email?: string | null): { minutes: number; strength: "require" | "remind"; duringTurn?: boolean };
   latestThread(key: string): any | null;
   entriesBefore(thread: number, n: number | null, limit: number): any[];
   insertMessage(message: any): [number, boolean];

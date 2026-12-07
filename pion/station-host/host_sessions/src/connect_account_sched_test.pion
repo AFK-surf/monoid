@@ -466,11 +466,27 @@ test "a chat Monoid Hub hands here that this station refuses is told in its Hub 
   // Told once a thread until it is mentioned again; a pool takes the job (never the sessions actor's own thread).
   let pool = WaitPool::new(1, 4)
   owner.cmft.pool = Some(pool)
-  sched_must(!hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.1", false), refused), "the thread was told: a later message that does not mention the bot tells nothing again")
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.1", true), refused), "mentioned again: told again, on the pool")
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.5", true), refused), "another thread: told")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.1", false), refused) is None, "the thread was told: a later message that does not mention the bot tells nothing again")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.1", true), refused) == Some(true), "mentioned again: told again, on the pool")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.5", true), refused) == Some(true), "another thread: told")
+  // The same thread of the same connect in another workspace is another thread.
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w2", asked("910.5", false), refused) == Some(true), "another workspace: told")
+  // A pool that cannot take the job (full, or none): not told, so the Hub gives the event again, and the thread's mark
+  // is undone so that event, mentioning the bot or not, tells it.
+  owner.cmft.pool = Some(WaitPool::new(1, 0))
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.11", true), refused) == Some(false), "a full pool: not told")
+  owner.cmft.pool = None
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.11", false), refused) == Some(false), "no pool: not told, and the mark was undone")
+  owner.cmft.pool = Some(pool)
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.11", false), refused) == Some(true), "given again with room: told")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.11", false), refused) is None, "then told once")
+  // A notice the Hub's connector could not post undoes its thread's mark too; one posted keeps it.
+  let failing = fn(_k : String, _c : base_codec::Json) -> Result[base_codec::Json, String] { Err("hub away") }
+  let mark = away_key_of("w1", "support@hub", "chan-9", "910.11")
+  sched_must(hub_refused_post(ask, "support", "chan-9", "910.11", "n", away=mark) is Ok(_) && !away_told_should_post(mark, false), "posted: the mark stands")
+  sched_must(hub_refused_post(failing, "support", "chan-9", "910.11", "n", away=mark) is Err(_) && away_told_should_post(mark, false), "not posted: the mark undone")
   // Nothing is told of what is no refusal of a new chat, of an event that is no message, or with no way to the Hub.
-  sched_must(!hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.6", true), "the remote connect was not kept"), "another error is not a refusal")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.6", true), "the remote connect was not kept") is None, "another error is not a refusal")
   let stop = base_codec::json_obj([("connect", base_codec::json_str("support@hub")), ("event", base_codec::json_obj([("type", base_codec::json_str("stop")), ("channel", base_codec::json_str("chan-9")), ("threadTs", base_codec::json_str("910.7")), ("ts", base_codec::json_str("910.8"))]))])
   sched_must(hub_refused_job(owner, Some(plane), Some("w1"), "w1", stop, refused) is None && hub_refused_job(owner, None, Some("w1"), "w1", asked("910.9", true), refused) is None, "no message, or no plane: nothing told")
   // A connect of another station's (no Hub in its name) is that station's to tell: it hears the refusal itself.

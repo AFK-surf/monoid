@@ -3,6 +3,7 @@ import { CoreError } from "./error.ts";
 import { t } from "./i18n.ts";
 import { get } from "./util.ts";
 import { isAskId } from "./plugin-asks.ts";
+import { isPluginId } from "./plugin-registry.ts";
 
 /// A `plugin.<name>` call, its params read (`parsePlugin`).
 export type PluginCall =
@@ -18,9 +19,12 @@ export type PluginCall =
     kind: "approveInstall"; workspace: string; station: string; ask: string; grantedCaps: string; tier: string | null; expectedEpoch: number | null;
     shown: { kind: "install" | "reapprove"; manifestSha256: string; wasmSha256: string };
   }
-  | { kind: "rejectInstall"; workspace: string; station: string; ask: string };
+  | { kind: "rejectInstall"; workspace: string; station: string; ask: string }
+  /// An installed plugin's module (`id`, its SHA-256 as the registry names it): where it is kept on this device, read
+  /// of the station where it is not (views/plugin-module.ts).
+  | { kind: "module"; workspace: string; station: string; id: string; sha256: string };
 
-export const PLUGIN_CALLS = ["setEnabled", "uninstall", "resignHead", "clearQuarantine", "inspectAsk", "approveInstall", "rejectInstall"];
+export const PLUGIN_CALLS = ["setEnabled", "uninstall", "resignHead", "clearQuarantine", "inspectAsk", "approveInstall", "rejectInstall", "module"];
 
 export const missing = (field: string) => CoreError.invalid(t("core-misc.params.missing", { field }));
 
@@ -42,6 +46,11 @@ export function parsePlugin(name: string, params: unknown): PluginCall | null {
     if (!isAskId(id)) throw missing("ask");
     return id;
   };
+  const sha = (field: string) => {
+    const v = text(field);
+    if (!/^[0-9a-f]{64}$/.test(v)) throw missing(field);
+    return v;
+  };
   const workspace = text("workspace");
   const station = text("station");
   if (station.includes("/")) throw missing("station");
@@ -62,13 +71,13 @@ export function parsePlugin(name: string, params: unknown): PluginCall | null {
       return { kind: "inspectAsk", workspace, station, ask: askId() };
     case "rejectInstall":
       return { kind: "rejectInstall", workspace, station, ask: askId() };
+    case "module": {
+      const id = text("id");
+      if (!isPluginId(id)) throw missing("id");
+      return { kind: "module", workspace, station, id, sha256: sha("sha256") };
+    }
     case "approveInstall": {
       const ask = askId();
-      const sha = (field: string) => {
-        const v = text(field);
-        if (!/^[0-9a-f]{64}$/.test(v)) throw missing(field);
-        return v;
-      };
       const shownKind = text("kind");
       if (shownKind !== "install" && shownKind !== "reapprove") throw missing("kind");
       const shown = { kind: shownKind, manifestSha256: sha("manifestSha256"), wasmSha256: sha("wasmSha256") } as const;

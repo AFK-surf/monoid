@@ -558,8 +558,9 @@ test("a connect's mentions are begun as real chats where the policy places them,
 test("a connect on the main station itself keeps its chats there to the eighth session and hands the next to the standby: two threads at once on the last free session, then a full station said as capacity, never as no station, and a chat of a model its full account turned off refused, not spilled", { skip, timeout: 120_000 }, async () => {
   const chat = await slack();
   // The connect is the main station's own: its chats begin there with no hand-off, and the ones past its accounts'
-  // sessions are handed to the standby (`connect.event`), which picks its own account for them.
-  const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude" } };
+  // sessions are handed to the standby (`connect.event`), which picks its own account for them. It binds a model,
+  // which each chat runs on whichever station begins it.
+  const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude", model: "claude-sonnet-5-5" } };
   // The main station's account of the east lists no models and turned one off: it takes any model but that one
   // (and runs its own for a chat that names none).
   const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east" }, profiles: [account("acct-main-west", "egress-west"), { ...account("acct-main", "egress-east"), model: "claude-opus-5-5", disabledModels: ["model-off-here"] }], connects: [connect] };
@@ -602,6 +603,8 @@ test("a connect on the main station itself keeps its chats there to the eighth s
     await given("ten processes took their first message", () => started().length === 10, state);
     assert.deepEqual(started().sort(), [...Array(8).fill("a acct-main"), "b acct-standby", "b acct-standby"].sort());
     assert.deepEqual(chat.said(tenth).filter((t) => /can't be reached/.test(t)), [], "the full station is not said to be away");
+    const runs = (data: string) => rows<{ profile: string; model: string | null }>(data, "SELECT profile, model FROM sessions ORDER BY created_at, key").map((r) => [r.profile, r.model]);
+    assert.deepEqual([runs(w.a.data), runs(w.b.data)], [Array(8).fill(["acct-main", "claude-sonnet-5-5"]), Array(2).fill(["acct-standby", "claude-sonnet-5-5"])], "each chat on the model its connect binds, those handed to the standby too, never the account's own");
     // A message that names the model the main station's account turned off, with that account at 8 of 8: the main
     // station has no account for it at all, which is not being full, and the rule spills over on capacity and
     // offline alone. The chat is begun nowhere (never on the standby as though a session were short) and its thread

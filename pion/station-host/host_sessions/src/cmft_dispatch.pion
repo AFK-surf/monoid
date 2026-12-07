@@ -309,8 +309,8 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   // (its instructions, runs or host isolation changed: its process opened again before the turn)
   if existed && (instr_changed || cfg_changed || mode_changed) { cmft_reopen(owner, key) }
   match mcp {
-    Some(specs) => owner.cmft.mount(key, specs, clock_monotonic_us() / 1000L)
-    None => if owner.cmft.has_failed(key) { let _ = cmft_hydrate_from_db(db, owner, key, clock_monotonic_us() / 1000L) }
+    Some(specs) => owner.cmft.mount(key, specs, owner.mono_ms())
+    None => if owner.cmft.has_failed(key) { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
   }
   // (a new session asked of its first message after the answer: its tier, its listing, a Router's never hidden)
   if !existed { ask_new(w, db, owner, "cmft", key, prompt_text, auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid) }
@@ -337,8 +337,8 @@ fn cmft_inbound_delivery_pending(db : sql_db::Db, key : String, msg_id : String)
 fn cmft_wake_replayed(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, msg_id : String, mcp : Option[Array[CmftMcpSpec]]) -> Unit {
   if !cmft_inbound_delivery_pending(db, key, msg_id) { return }
   match mcp {
-    Some(specs) if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => owner.cmft.mount(key, specs, clock_monotonic_us() / 1000L)
-    None if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => { let _ = cmft_hydrate_from_db(db, owner, key, clock_monotonic_us() / 1000L) }
+    Some(specs) if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => owner.cmft.mount(key, specs, owner.mono_ms())
+    None if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
     _ => ()
   }
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
