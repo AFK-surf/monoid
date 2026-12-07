@@ -314,6 +314,22 @@ function runSuite(suite, childEnv, activeChildren) {
   });
 }
 
+export function buildBlackboxChildEnv(baseEnv, { stationBin, meshNative, runnerBin }) {
+  // stillfail-station-pion embeds all replica/memory/reader builders in-process (commands.pion `run_builder`),
+  // so only forward STILLFAIL_PION_READER when explicitly requested; never fall back to `native.ts path pion-reader`
+  // (which triggers a 24-47 s from-scratch Zig+Pion build on the CI critical path whenever reader sources change).
+  const pionReaderBin = baseEnv.STILLFAIL_PION_READER?.trim() || "";
+  const env = {
+    ...baseEnv,
+    STILLFAIL_MB_STATION_BIN: stationBin,
+    STILLFAIL_MESH_NATIVE: meshNative,
+    STILLFAIL_RUNNER: runnerBin,
+  };
+  if (pionReaderBin) env.STILLFAIL_PION_READER = pionReaderBin;
+  else delete env.STILLFAIL_PION_READER;
+  return env;
+}
+
 async function main() {
   const { bin, filter, shard, concurrency, jsonOut } = parseArgs(process.argv.slice(2));
   const stationBin = resolve(bin || join(repoRoot, "../stillfail-station-pion"));
@@ -324,13 +340,6 @@ async function main() {
 
   const meshNative = process.env.STILLFAIL_MESH_NATIVE || resolveNativePath("mesh", "mesh.node");
   const runnerBin = process.env.STILLFAIL_RUNNER || resolveNativePath("runner", "stillfail-runner");
-  let pionReaderBin = process.env.STILLFAIL_PION_READER || "";
-  if (!pionReaderBin) {
-    try {
-      const candidate = resolveNativePath("pion-reader", process.platform === "win32" ? "stillfail-pion.exe" : "stillfail-pion");
-      if (existsSync(candidate)) pionReaderBin = candidate;
-    } catch {}
-  }
 
   const allSuites = readdirSync(e2eDir)
     .filter((f) => f.startsWith("blackbox-http-") && f.endsWith(".test.ts"))
@@ -349,13 +358,7 @@ async function main() {
     process.exit(2);
   }
 
-  const childEnv = {
-    ...process.env,
-    STILLFAIL_MB_STATION_BIN: stationBin,
-    STILLFAIL_MESH_NATIVE: meshNative,
-    STILLFAIL_RUNNER: runnerBin,
-    ...(pionReaderBin ? { STILLFAIL_PION_READER: pionReaderBin } : {}),
-  };
+  const childEnv = buildBlackboxChildEnv(process.env, { stationBin, meshNative, runnerBin });
 
   const wallStart = Date.now();
   const results = new Array(suites.length);

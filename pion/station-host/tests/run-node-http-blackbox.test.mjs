@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { verifyBlackboxManifestResults } from "./run-node-http-blackbox.mjs";
+import { buildBlackboxChildEnv, verifyBlackboxManifestResults } from "./run-node-http-blackbox.mjs";
 
 function withTempManifest(obj, fn) {
   const dir = mkdtempSync(join(tmpdir(), "bb-manifest-test-"));
@@ -133,4 +133,27 @@ test("verifyBlackboxManifestResults handles empty manifest and rejects invalid J
     assert.equal(res.ok, false);
     assert.ok(res.errors.some((e) => e.includes("invalid JSON")));
   });
+});
+
+test("buildBlackboxChildEnv does not populate STILLFAIL_PION_READER unless explicitly set", () => {
+  const withoutExplicit = buildBlackboxChildEnv(
+    { PATH: "/usr/bin" },
+    { stationBin: "/tmp/station", meshNative: "/tmp/mesh.node", runnerBin: "/tmp/runner" },
+  );
+  assert.equal(withoutExplicit.STILLFAIL_MB_STATION_BIN, "/tmp/station");
+  assert.equal(withoutExplicit.STILLFAIL_MESH_NATIVE, "/tmp/mesh.node");
+  assert.equal(withoutExplicit.STILLFAIL_RUNNER, "/tmp/runner");
+  assert.equal("STILLFAIL_PION_READER" in withoutExplicit, false);
+
+  const withBlank = buildBlackboxChildEnv(
+    { PATH: "/usr/bin", STILLFAIL_PION_READER: "   " },
+    { stationBin: "/tmp/station", meshNative: "/tmp/mesh.node", runnerBin: "/tmp/runner" },
+  );
+  assert.equal("STILLFAIL_PION_READER" in withBlank, false);
+
+  const withExplicit = buildBlackboxChildEnv(
+    { PATH: "/usr/bin", STILLFAIL_PION_READER: " /custom/stillfail-pion " },
+    { stationBin: "/tmp/station", meshNative: "/tmp/mesh.node", runnerBin: "/tmp/runner" },
+  );
+  assert.equal(withExplicit.STILLFAIL_PION_READER, "/custom/stillfail-pion");
 });
