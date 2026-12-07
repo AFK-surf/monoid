@@ -75,7 +75,7 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
     target,
     fn() -> Int64 { clock_now_ms(w) },
     send,
-    pace=Some(host_upkeep::s3_pace(w, stop, pace, 8.0, fn() -> Array[station_replica::RttSample] { [] })),
+    pace=Some(host_upkeep::s3_pace(Some(w), stop, pace, 8.0, fn() -> Array[station_replica::RttSample] { [] })),
   )
   let body_len = station_replica::pace_slice * 5 + 7
   let paced_body = Bytes::new(body_len)

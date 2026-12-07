@@ -662,15 +662,20 @@
         {
           "file": "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
           "test": "a handover by the launcher: Node → Pion → Pion → Node, the session answers, its job runs on in its group, the event stream resumes"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_handover_parity_test.pion",
+          "test": "parity(mesh-handover): fixed-port first bind failure backs off until predecessor exits, and stopped station skips front retry"
         }
       ],
       "bugs_fixed": [
-        "host_mesh/src/member_builds.pion + peer_rpc.pion: added read-only DeviceBuilds::ensure_loaded_checked fast-path before DDL/write under BEGIN IMMEDIATE, separated missing DB file from existing-DB open errors (keeping loaded=false on open failure), added bounded 1000ms busy_timeout with restore and Node-compatible 'device builds write is busy' sanitization + backoff retry in Plane::mesh_tick_bind, and added inbox.stopping guard preventing rebind after stop"
+        "host_mesh/src/member_builds.pion + peer_rpc.pion: added read-only DeviceBuilds::ensure_loaded_checked fast-path before DDL/write under BEGIN IMMEDIATE, separated missing DB file from existing-DB open errors (keeping loaded=false on open failure), added bounded 1000ms busy_timeout with restore and Node-compatible 'device builds write is busy' sanitization + backoff retry in Plane::mesh_tick_bind, and added inbox.stopping guard preventing rebind after stop",
+        "host_mesh/src/front_link.pion: guarded Plane::front_tick with inbox.stopping check so a stopped station never retries a failed front link or bind"
       ],
       "missing_assertions": [
-        "lines 32-94: fixed-port front first-bind failure waiting on real predecessor process exit and stopped station not retrying front failed bind"
+        "lines 253-270: predecessor process exited event gating (bind count stays 1 before predecessor exits, second bind only after exited event)"
       ],
-      "notes": "Congestion controller, streams socket naming, stale-socket recovery, real-SQLite device_builds_since handover read under BEGIN IMMEDIATE, existing-DB open error backoff, locked first-write backoff/retry, stop-during-backoff cancellation, and cross-engine handover E2E covered; fixed-port predecessor exit gating remains partial."
+      "notes": "Congestion controller, streams socket naming, stale-socket recovery, real-SQLite device_builds_since handover read under BEGIN IMMEDIATE, fixed-port bind-failure backoff/retry, stopped-station no-retry, and cross-engine handover E2E covered; predecessor process exited-event gating (bind count stays 1 until exited) remains partial."
     },
     {
       "ts_file": "station/test/mesh-leaf.test.ts",
@@ -732,16 +737,21 @@
         {
           "file": "pion/station-host/host_mesh/src/mesh_lines_parity_test.pion",
           "test": "parity(mesh-lines): refused member credential writes refusal reason, closes with credential_refused, and logs once"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_lines_parity_test.pion",
+          "test": "parity(mesh-lines): front accept via (direct vs relay) propagates to member_line client connected log"
         }
       ],
       "bugs_fixed": [
         "host_mesh/src/member.pion: reused traces::parse_parent for W3C traceparent validation/lowercasing, preserved real NextAsk close error instead of hardcoding served, recorded lasted in milliseconds, and logged client connected / a device's connection ended / connection ended reason=... lines in Plane::member_line and Plane::member_close",
-        "host_mesh/src/{front_link,member}.pion: wired transport via attribution (direct vs relay from FrontLink::front_line accept response / conn.via) into client connected log lines"
+        "host_mesh/src/{front_link,member}.pion: wired transport via attribution (direct vs relay from FrontLink::front_line accept response / conn.via) into client connected log lines",
+        "host_mesh/src/front_link.pion + host_mesh/src/member.pion: captured transport path `via` (direct/relay) from front accept responses in FrontLink.vias and emitted `via=<direct|relay>` in `client connected` log lines, cleaning up on front_forget/front_lost"
       ],
       "missing_assertions": [
-        "lines 30-115: structured JSON log sink emission (level/at/message/fields) on member connect/end/refusal lines"
+        "structured JSON log sink fields, numeric field types (lasted ms), and INFO level assertions (current presence.pion:709 writes stderr text lines)"
       ],
-      "notes": "Admitted connect/end logging with W3C trace validation, direct/relay transport via attribution through FrontLink::front_line, ms lasted, real close reason, and 200ms refusal flush + credential_refused single-log close covered; structured JSON log sink remains partial."
+      "notes": "Admitted connect/end logging with W3C parse_parent trace validation, transport path via (direct vs relay) attribution from front accept, ms lasted, real close reason, and 200ms refusal flush deadline verified through Plane::front_line + Plane::member_line + Plane::member_close; structured JSON log sink fields/numeric types and INFO level assertions remain partial."
     }
   ]
 }

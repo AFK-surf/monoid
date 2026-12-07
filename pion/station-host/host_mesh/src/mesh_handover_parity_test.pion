@@ -139,3 +139,38 @@ test "parity(mesh-handover): existing DB open failure keeps loaded=false and bac
 
   mh_rm_dir(dir)
 }
+
+test "parity(mesh-handover): fixed-port first bind failure backs off until predecessor exits, and stopped station skips front retry" {
+  let dir = mh_mk_dir("fixed-port")
+  let front = FrontLink::new(dir + "/front.sock", 1)
+  front.control = 1L
+  front.writing = true
+  let base = mh_plane_in(dir)
+  let p = Plane::{ ..base, front: Some(front) }
+  let env = BindEnv::of(None, None, Some("127.0.0.1:4770"), None)
+
+  p.mesh_tick_bind(env, 1000L, 500L)
+  debug_assert(p.net.binding != 0L, "initial bind issued")
+  p.net.binding = 0L
+  p.bind_failed("address already in use", 1000L)
+  debug_assert(p.net.retry == 2000L, "fixed-port failure schedules 1000ms backoff")
+  debug_assert(p.said[0].contains("at the launcher's front") && p.said[0].contains("address already in use"), "front bind failure logged")
+
+  p.mesh_tick_bind(env, 1999L, 501L)
+  debug_assert(p.net.binding == 0L, "no retry before backoff")
+
+  p.mesh_tick_bind(env, 2000L, 501L)
+  debug_assert(p.net.binding != 0L, "retries bind after backoff")
+
+  p.net.binding = 0L
+  p.bind_failed("front bind failed", 3000L)
+  p.inbox.stopping.store(1)
+  front.control = -1L
+  front.again_at = 0L
+  p.mesh_tick_bind(env, 60000L, 560L)
+  p.front_tick(60000L)
+  debug_assert(p.net.binding == 0L, "stopped station never retries failed bind")
+  debug_assert(!front.opening, "stopped station never reopens front link")
+
+  mh_rm_dir(dir)
+}
