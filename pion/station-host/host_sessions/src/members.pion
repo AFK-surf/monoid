@@ -228,6 +228,14 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
       }
     }
   }
+  if ask.method == "DELETE" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "jobs" {
+    let key = http::url_decode(parts[2].replace("+","%2B"))
+    if key != "" {
+      return clear_ended_jobs_async(db, jobs, remoting.events, key, pool, fn(status : Int, body : String) -> Unit {
+        ask.answer(status, "application/json", body)
+      })
+    }
+  }
   let rep = member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords)
   defer_said_pending_reply(owner.data, owner.names, owner.stop, pool, ask, path, query, rep)
 }
@@ -274,10 +282,6 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key,jobs) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
-    ("DELETE",4) if key != "" && parts[3] == "jobs" => match clear_ended_jobs(db,jobs,events,key) {
-      Ok(ids) => { let out : Array[base_codec::Json] = []; for id in ids { out.push(base_codec::json_str(id)) }; reply(200,base_codec::json_stringify(base_codec::json_obj([("removed",base_codec::json_arr(out))]))) }
-      Err((code,e)) => said_refusal(code,e)
-    }
     ("POST",3) if parts[1] == "sessions" && parts[2] == "resume-interrupted" => {
       let resumed = resume_interrupted(w,s,engine,db,owner,ask.body,viewer.workspace,viewer.home)
       reply(200,"{\"ok\":true,\"resumed\":" + resumed.to_string() + "}")

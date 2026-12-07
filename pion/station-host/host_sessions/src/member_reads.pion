@@ -766,32 +766,57 @@ fn remote_runs_done(db : sql_db::Db) -> Bool {
   match db.first("SELECT 1 FROM remote_run_progress WHERE id = 1 AND done = 1", []) { Ok(Some(_)) => true; _ => false }
 }
 
+fn remote_runs_ready(
+  db : sql_db::Db,
+  token : host_runtime::CancelToken,
+  on_busy : () -> Unit,
+) -> Result[Unit, String] {
+  while !legacy_edits_handover_ready() {
+    if host_runtime::cancelled(token) { return Err("station stopping") }
+    on_busy()
+  }
+  if host_runtime::cancelled(token) { return Err("station stopping") }
+  // Idempotent install only when remote_run_progress is absent (never recreate a dropped remote_run_lookup).
+  let has_progress = match db.has_schema("table", "remote_run_progress") {
+    Ok(b) => b
+    Err(e) => return Err("remote summary unavailable: " + e.message)
+  }
+  if !has_progress {
+    while !host_runtime::cancelled(token) {
+      match station_store::install_remote_runs(db) {
+        Ok(_) => break
+        Err(e) => if sql_db::is_busy(e) { on_busy() } else { return Err("remote summary unavailable: " + e.message) }
+      }
+    }
+    if host_runtime::cancelled(token) { return Err("station stopping") }
+  } else {
+    let has_lookup = match db.has_schema("table", "remote_run_lookup") {
+      Ok(b) => b
+      Err(e) => return Err("remote summary unavailable: " + e.message)
+    }
+    if !has_lookup {
+      return Err("remote summary unavailable: missing remote_run_lookup")
+    }
+  }
+  if remote_runs_done(db) {
+    return Ok(())
+  }
+  while !host_runtime::cancelled(token) {
+    match station_store::backfill_remote_runs(db, limit=32) {
+      Ok((true, _)) => return Ok(())
+      Ok((false, _)) => ()
+      Err(e) => if sql_db::is_busy(e) { on_busy() } else { return Err("remote summary unavailable: " + e.message) }
+    }
+  }
+  Err("station stopping")
+}
+
 fn remote_runs_backfill_loop(
   db : sql_db::Db,
   token : host_runtime::CancelToken,
   on_busy : () -> Unit,
-) -> Unit {
-  while !legacy_edits_handover_ready() {
-    if host_runtime::cancelled(token) { return }
-    on_busy()
-  }
-  // Idempotent install before backfill: recovers when startup read_indexes missed install under a write lock.
-  while !host_runtime::cancelled(token) {
-    match station_store::install_remote_runs(db) {
-      Ok(_) => break
-      Err(e) => if sql_db::is_busy(e) { on_busy() } else { return }
-    }
-  }
-  if remote_runs_done(db) {
-    return
-  }
-  while !host_runtime::cancelled(token) {
-    match station_store::backfill_remote_runs(db, limit=32) {
-      Ok((true, _)) => break
-      Ok((false, _)) => ()
-      Err(e) => if sql_db::is_busy(e) { on_busy() } else { break }
-    }
-  }
+) -> Result[Unit, String] {
+  remote_runs_ready(db, token, on_busy)
 }
 
 /// What wakes the cache statistic's steps (`run_usage_cache_fill`): told as calls are counted, once till it is taken.
@@ -876,9 +901,16 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
 pub fn run_remote_runs_backfill(w : World, db_path : String, token : host_runtime::CancelToken) -> Unit {
   let db = match sql_db::Db::attach(db_path) {
     Ok(d) => d
-    Err(_) => return
+    Err(e) => {
+      io_eprintln(w, "usage: remote runs backfill open failed: " + e.message)
+      return
+    }
   }
-  remote_runs_backfill_loop(db, token, fn() -> Unit { sleep_watch_ms(w, token, 25) })
+  match remote_runs_backfill_loop(db, token, fn() -> Unit { sleep_watch_ms(w, token, 25) }) {
+    Ok(_) => ()
+    Err(e) if e == "station stopping" => ()
+    Err(e) => io_eprintln(w, "usage: remote runs backfill stopped: " + e)
+  }
   db.close()
 }
 
