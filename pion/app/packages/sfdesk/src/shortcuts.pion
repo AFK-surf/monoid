@@ -61,17 +61,17 @@ pub fn keys_dialog_node(v : view::View, src : sfbase::Source, open : signals::Si
 /// where the line has not the room for both.
 fn keys_sheet_node(parent : view::View, prefs : () -> Option[codec::Json]) -> Unit {
   parent.box(fn(sheet) {
-    sf::style_node(sheet, fn() { keys_sheet }, loc="src/sfdesk/shortcuts.pion@stillfail")
+    sf::style_node(sheet, fn() { keys_sheet() }, loc="src/sfdesk/shortcuts.pion@stillfail")
     // (by place, each line by its place in it: what is said in two places is two lines)
     sheet.each(fn() { collections::arr_mapi(key_lines(prefs()), fn(i, g) { (i, g) }) }, fn(g) { g.0 }, at_once=true, fn(gv, g) {
-      sf::style_node(gv, fn() { keys_group }, loc="src/sfdesk/shortcuts.pion@stillfail")
+      sf::style_node(gv, fn() { keys_group() }, loc="src/sfdesk/shortcuts.pion@stillfail")
       gv.box(fn(h) {
-        sf::style_node(h, fn() { keys_group_head }, loc="src/sfdesk/shortcuts.pion@stillfail")
+        sf::style_node(h, fn() { keys_group_head() }, loc="src/sfdesk/shortcuts.pion@stillfail")
         sf::words_node(h, fn() { g.get().1 .0 }, fn() { keys_group_title }, loc="src/sfdesk/shortcuts.pion@stillfail") |> ignore
       }, loc="src/sfdesk/shortcuts.pion@stillfail")
       |> ignore
       gv.each(fn() { collections::arr_mapi(g.get().1 .1, fn(i, k) { (i, k) }) }, fn(k) { k.0 }, at_once=true, fn(line, k) {
-        sf::style_node(line, fn() { keys_line }, loc="src/sfdesk/shortcuts.pion@stillfail")
+        sf::style_node(line, fn() { keys_line() }, loc="src/sfdesk/shortcuts.pion@stillfail")
         line.wraps(.Is(Some(keys_line_gap)), loc="src/sfdesk/shortcuts.pion@stillfail") |> ignore
         sf::words_node(line, fn() { k.get().1 .0 }, fn() { keys_line_words }, loc="src/sfdesk/shortcuts.pion@stillfail") |> ignore
         sf::words_node(line, fn() { k.get().1 .1 }, fn() { keys_line_keys }, loc="src/sfdesk/shortcuts.pion@stillfail") |> ignore

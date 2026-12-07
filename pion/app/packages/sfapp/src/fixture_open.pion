@@ -5,7 +5,6 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sfdesk"
-import "sffixture"
 import "sfpages"
 import "signals"
 import "ui"
@@ -13,7 +12,9 @@ import "utf16"
 
 // What a fixture mode opens over the app (its pages, what is put up over them), over the made-up core of the mode
 // (src/sffixture): src/sffix's, the films', the layouts', the replays' and the app's own tests' one way. The app's
-// own code calls none of it (detlint's fixture-import: the made-up core is only the tests' and the tools').
+// own code calls none of it, and it names the made-up core only through what that core puts in sfbase's made_kit as
+// it is linked (sfbase::made()): sffixture is only the tests' and the tools' (sfapp's [dev-dependencies]), so no
+// shipped build carries it.
 
 ///|
 /// What the modes of the cards and words set going as the chat opens: chat-answering's option under way, chat-pick's
@@ -130,7 +131,7 @@ pub fn open_fixture(mode : String) -> Unit {
     // outline opened from what shows (its rail on a wide page, else its round button), words typed in it
     // (chat-outline-long: one of 240 said by people, its list holding the last forty, its outline open)
     "chat-outline-away" | "chat-outline" | "chat-outline-find" | "chat-outline-bringing" | "chat-outline-long" => {
-      let top = if mode == "chat-outline-long" { sffixture::outline_long_away_seq } else { sffixture::outline_away_seq }
+      let top = if mode == "chat-outline-long" { sfbase::made().outline_long_away_seq } else { sfbase::made().outline_away_seq }
       sfbase::kept_places.set(side_key(r), { top: top, offset: 0.0, bottom: -1.0, piece: -1, piece_offset: 0.0 })
       match mode {
         "chat-outline" | "chat-outline-bringing" | "chat-outline-long" => sfpages::outline_preset(side_key(r), "")
@@ -141,7 +142,7 @@ pub fn open_fixture(mode : String) -> Unit {
     // the sheet that publishes the chat, what a snapshot would hold read
     // the sheet that publishes the chat, what a snapshot would hold read
     "chat-publish" => {
-      sfpages::publish_set(r, 7.0, sffixture::fix_preview())
+      sfpages::publish_set(r, 7.0, (sfbase::made().preview)())
     }
     // its station's card, from the agent's
     // its station's card, from the agent's
@@ -188,7 +189,7 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     "chat-things" => open_things(src, r, 7.0)
     "chat-letters-open" => {
       open_letters(src, r, 7.0)
-      sfdesk::letters_open_at(r, sffixture::fix_letters_link)
+      sfdesk::letters_open_at(r, sfbase::made().letters_link)
     }
     "chat-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-screens" => open_agent(src, r, "s-c1")
     "chat-jobs" => open_chat_jobs(src, r)
@@ -205,22 +206,23 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
 ///|
 /// The fixture's drive pages opened as MBUI_FIXTURE says (see the top of this file).
 pub fn open_drive_fixture(mode : String) -> Unit {
-  let docs : sfbase::DriveAt = sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }
+  // (Willow's 文档, the made-up core's: asked only by the modes that open them)
+  let docs = fn() -> sfbase::DriveAt { sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "" } }
   match mode {
     "files" => sfbase::app.nav.push(.Files)
     // a station's folders pinned, as a member sees them (its drive's page with no folder asked; chat_fixture.mbt)
     // a station's folders pinned, as a member sees them (its drive's page with no folder asked; chat_fixture.mbt)
     "drive-roots" => {
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs, root: Option::None }))
+      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ station: "ws1/st1", root: Option::None, path: "" }))
     }
     "drive" | "drive-loading" | "drive-failed" | "drive-upload" | "drive-download" | "drive-motion" => {
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(docs))
+      sfbase::app.nav.push(sfbase::Page::Drive(docs()))
       // a file being downloaded, a folder being zipped for it (the core's downloads, downloads_fixture.mbt): their rows'
       // progress (keep.mbt)
       if mode == "drive-download" {
-        sffixture::fix_drive_downloads("ws1/st1", sffixture::fix_docs)
+        (sfbase::made().drive_downloads)("ws1/st1", sfbase::made().docs)
       }
       if mode == "drive-upload" {
         let up = fn(name : String, size : Int, sent : Int, state : String, error : String) {
@@ -228,7 +230,7 @@ pub fn open_drive_fixture(mode : String) -> Unit {
           sfbase::ups.uploads.push({
             serial: sfbase::ups.serial,
             station: "ws1/st1",
-            root: sffixture::fix_docs,
+            root: sfbase::made().docs,
             dir: "",
             name: signals::signal(name),
             bytes: collections::bytes_make(size, 0.to_byte()),
@@ -247,18 +249,18 @@ pub fn open_drive_fixture(mode : String) -> Unit {
     }
     "drive-sub" => {
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(docs))
-      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs, path: "设计稿" }))
+      sfbase::app.nav.push(sfbase::Page::Drive(docs()))
+      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs(), path: "设计稿" }))
     }
     "drive-empty" => {
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs, path: "空文件夹" }))
+      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs(), path: "空文件夹" }))
     }
     "reader" | "reader-bars" | "reader-contents" | "reader-layout" | "reader-md" => {
       let path = if mode == "reader-md" { "发布清单.md" } else { "长篇小说.txt" }
-      let at = sfbase::DriveAt::{ ..docs, path }
+      let at = sfbase::DriveAt::{ ..docs(), path }
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(docs))
+      sfbase::app.nav.push(sfbase::Page::Drive(docs()))
       sfbase::app.nav.push(sfbase::Page::DriveRead(at))
       let r = sf::reading_for(sfbase::reader_key(at))
       if mode != "reader" && mode != "reader-md" {
@@ -277,14 +279,14 @@ pub fn open_drive_fixture(mode : String) -> Unit {
     // (chat-station-files: ＋'s Station 文件 put up as the app's source is made, fixture_station_files)
     // (chat-attach-row: put in before the draft's kept files are read, so it is the first of the files' row)
     "chat-station-ref" | "chat-attach-row" =>
-    sffixture::fix_draft_ref("ws1/st1:s-c1", "发布清单.md", false, 4210.0, "path", true)
+    (sfbase::made().draft_ref)("ws1/st1:s-c1", "发布清单.md", false, 4210.0, "path", true)
     // one sent as a file (up at the chat's station), a folder as a zip still going; a card's sheet open
     // (open_fixture_src)
     // one sent as a file (up at the chat's station), a folder as a zip still going; a card's sheet open
     // (open_fixture_src)
     "chat-station-file" | "chat-station-sheet" => {
-      sffixture::fix_draft_ref("ws1/st1:s-c1", "发布清单.md", false, 4210.0, "file", true)
-      sffixture::fix_draft_ref("ws1/st1:s-c1", "设计稿", true, 0.0, "file", false)
+      (sfbase::made().draft_ref)("ws1/st1:s-c1", "发布清单.md", false, 4210.0, "file", true)
+      (sfbase::made().draft_ref)("ws1/st1:s-c1", "设计稿", true, 0.0, "file", false)
     }
     // the player (play_fixture.mbt), a service's page (service_fixture.mbt)
     // the player (play_fixture.mbt), a service's page (service_fixture.mbt)
@@ -325,37 +327,37 @@ pub fn open_fixture_mode(mode : String) -> Unit {
   // what comes and goes, every kind of it (downloads_fixture.mbt fix_transfers): over Home its card on a small screen,
   // its chip in the sidebar's foot on a wide one, their list open (transfers.mbt); 本机缓存 with what is being brought
   if mode == "transfers" || mode == "home-transfers" || mode == "home-transfers-update" || mode == "settings-kept-fill" {
-    sffixture::fix_every_transfer("ws1/st1", "s-c1", sffixture::fix_docs)
+    (sfbase::made().every_transfer)("ws1/st1", "s-c1", sfbase::made().docs)
   }
   // a newer build ready that waits for the leave to install apps: its card over Home (home-update), over what comes
   // too (home-transfers-update, home-update-list)
   if mode == "home-transfers-update" || mode == "home-update" || mode == "home-update-list" {
-    sffixture::fixture_update("0.1.5640")
-    sffixture::fixture_update_goes("0.1.5640", "allow")
+    (sfbase::made().update)("0.1.5640")
+    (sfbase::made().update_goes)("0.1.5640", "allow", -1, true)
   }
   // a newer build ready where it is put in place at the person's word or as the app quits (a desktop's): 重启更新 in
   // the sidebar
   if mode == "home-update-ready" {
-    sffixture::fixture_update("0.1.5640")
-    sffixture::fixture_update_goes("0.1.5640", "ready", away=false)
+    (sfbase::made().update)("0.1.5640")
+    (sfbase::made().update_goes)("0.1.5640", "ready", -1, false)
   }
   // the same build's first two stages there: offered (有新版本), coming (40%)
   // (and the stations' newer releases beside it: one key, the dialog of both, sfpages station_updates.mbt)
   if mode == "home-update-offered" || mode == "home-station-updates-app" || mode == "station-updates-app" {
-    sffixture::fixture_update("0.1.5640")
+    (sfbase::made().update)("0.1.5640")
   }
   if mode == "home-stale-build" {
-    sffixture::fixture_updates()
+    (sfbase::made().updates)()
   }
   if mode == "home-update-coming" {
-    sffixture::fixture_update("0.1.5640")
-    sffixture::fixture_update_goes("0.1.5640", "downloading", percent=40)
+    (sfbase::made().update)("0.1.5640")
+    (sfbase::made().update_goes)("0.1.5640", "downloading", 40, true)
   }
   if mode == "home-transfers" || mode == "home-transfers-update" || mode == "home-update-list" {
     sfdesk::open_transfers()
   }
   if mode == "chat-keeping" {
-    sffixture::fix_keeping_message("ws1/st1", "s-c1")
+    (sfbase::made().keeping_message)("ws1/st1", "s-c1")
   }
   // the drive's pages (src/sfapp/drive_fixture.mbt): files, drive…, reader…
   open_drive_fixture(mode)
@@ -377,25 +379,25 @@ pub fn open_fixture_mode(mode : String) -> Unit {
   // 关于 as an update goes, as the host would say it (a film's: scripts/motion/update-flow.drive): offered; the
   // person's check (its bar sweeping); downloaded from 0 to whole; ready
   if mode == "settings-about-flow" {
-    sffixture::fixture_update("0.1.5283")
+    (sfbase::made().update)("0.1.5283")
     let v = "0.1.5283"
-    sffixture::fix_later(1200.0, fn() { sfbase::update.checking.set(true) })
-    sffixture::fix_later(2200.0, fn() {
+    (sfbase::made().later)(1200.0, fn() { sfbase::update.checking.set(true) })
+    (sfbase::made().later)(2200.0, fn() {
       sfbase::update.checking.set(false)
-      sffixture::fixture_update_goes(v, "downloading", percent=0)
+      (sfbase::made().update_goes)(v, "downloading", 0, true)
     })
     for i in 1..=20 {
-      sffixture::fix_later(2200.0 + i.to_double() * 160.0, fn() {
-        sffixture::fixture_update_goes(v, "downloading", percent=i * 5)
+      (sfbase::made().later)(2200.0 + i.to_double() * 160.0, fn() {
+        (sfbase::made().update_goes)(v, "downloading", i * 5, true)
       })
     }
-    sffixture::fix_later(5800.0, fn() { sffixture::fixture_update_goes(v, "ready") })
+    (sfbase::made().later)(5800.0, fn() { (sfbase::made().update_goes)(v, "ready", -1, true) })
   }
   // 关于 with a newer build on its way, on a device that sends usage statistics and error reports: its rows at their
   // fullest
   if mode == "settings-about" {
-    sffixture::fixture_update("0.1.5283")
-    sffixture::fixture_update_goes("0.1.5283", "downloading", percent=40)
+    (sfbase::made().update)("0.1.5283")
+    (sfbase::made().update_goes)("0.1.5283", "downloading", 40, true)
     sfbase::reporting_host.set(Some(sfbase::ReportingHost::{ get: fn() { true }, set: fn(_) { } }))
   }
   // 实验性功能's 纯 Pion 核心 on an app carrying both cores (Android's dual), as its host says it: on and running
@@ -449,13 +451,9 @@ pub fn open_fixture_mode(mode : String) -> Unit {
 /// tree was let go (switches_still_wbtest's keys-dialog, on 中屏 and 大屏 after 小屏; run_begins_wbtest).
 pub fn fixture_app(mode : String) -> sfbase::Source {
   new_run()
-  if mode.starts_with("projects-") || mode == "board-projects" || mode == "board-projects-grouped" {
-    sffixture::fx_projects_on.v = true
-    if mode == "projects-grouped" || mode == "projects-sticky" || mode == "projects-sticky-quiet" {
-      sffixture::fx_set_list_group("ws1", "project")
-    }
-  }
-  let src = sffixture::fixture(mode)
+  // (its projects, in the made-up core before its source is made)
+  (sfbase::made().projects)(mode)
+  let src = (sfbase::made().fixture)(mode)
   open_fixture_over(mode, src)
   src
 }
@@ -573,12 +571,12 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
 /// The first row's chat (opened by sffix for chat… modes): ＋'s Station 文件 in 文档, a file ticked.
 fn fixture_station_files(src : sfbase::Source) -> Unit {
   sfpages::station_files_pick(src, "ws1/st1:s-c1")
-  sfpages::station_pick_set(sfpages::PickAt::{ station: "ws1/st1", station_name: "Willow", root: sffixture::fix_docs, root_name: "文档", path: "" }, [sfbase::Dragged::{
+  sfpages::station_pick_set(sfpages::PickAt::{ station: "ws1/st1", station_name: "Willow", root: sfbase::made().docs, root_name: "文档", path: "" }, [sfbase::Dragged::{
     station: "ws1/st1",
     station_name: "Willow",
-    root: sffixture::fix_docs,
+    root: sfbase::made().docs,
     path: "发布清单.md",
-    abs: sffixture::fix_docs + "/发布清单.md",
+    abs: sfbase::made().docs + "/发布清单.md",
     name: "发布清单.md",
     size: 4210.0,
     dir: false,
@@ -599,7 +597,7 @@ pub fn fixture_json(json : String) -> sfbase::Source {
   }
   let calls = settings::items(Some(screen), "calls")
   let fallback = settings::flag(Some(screen), "fallback")
-  let base = sffixture::fixture("")
+  let base = (sfbase::made().fixture)("")
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("topic", codec::Json::String(name))])
     { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
@@ -672,86 +670,17 @@ pub fn fixture_json_app(json : String) -> sfbase::Source {
 /// What a fixture mode opens over Home at the start (src/sffix): a new chat, with one of its sheets; the bar's panel;
 /// a place.
 pub fn open_mode(mode : String) -> Unit {
-  // (a connect's page whose model is drafted another station's: 借用 at its panel's foot)
-  if mode == "settings-connect-borrow" {
-    sffixture::new_fix.borrow = true
-  }
-  // (someone else's preset picked: so before its page asks its new chat)
-  if mode == "newchat-preset-theirs" || mode == "newchat-preset-theirs-long" {
-    sffixture::new_fix.preset = "p-ops"
-  }
-  if mode == "newchat-preset-many" {
-    sffixture::new_fix.presets.clear()
-    collections::arr_push_iter(sffixture::new_fix.presets, collections::arr_iter(sffixture::fix_preset_many()))
-
-    sffixture::new_fix.preset = "p-arch"
-  }
-  // (as long a name as a person gives one: its 复制「X」为我的预设 cut as 编辑「X」 is)
-  if mode == "newchat-preset-theirs-long" {
-    sffixture::fix_other_rename("p-ops", "线上排障：告警、回滚与值班交接的完整手册")
+  // (what it sets of a new chat in the made-up core, before its sheets are asked: a connect's model borrowed, a preset
+  // picked, the models its panel lists and stars, the stations, the presets: the made-up core's new_fix)
+  // (none where no made-up core is linked: then there is no new chat of its to set)
+  match sfbase::made_kit.v {
+    Some(kit) => (kit.new_fix)(mode)
+    Option::None => ()
   }
   if mode.starts_with("newchat") {
-    // (newchat-station-models-many: more of this station's than the panel shows without its search)
-    if mode == "newchat-station-models" || mode == "newchat-station-empty" || mode == "newchat-station-models-many" {
-      sffixture::new_fix.station_models = true
-      sffixture::new_fix.crowded = mode == "newchat-station-models-many"
-      sffixture::new_fix.station_empty = mode == "newchat-station-empty"
-    }
-    if mode.starts_with("newchat-crowded") || mode.starts_with("newchat-providers") || mode == "newchat-tall-model" {
-      // (it starts on the model that runs on three runtimes, on the one of them its combination names)
-      let n = sffixture::new_fix
-      n.crowded = true
-      n.tall = mode == "newchat-tall-model"
-      n.unmarked = mode == "newchat-crowded-unmarked"
-      n.providers = mode.starts_with("newchat-providers")
-      n.model = "deepseek-v4-1-flash"
-      n.runtime = "dsh"
-      n.d_model = n.model
-      n.d_runtime = n.runtime
-    }
-    if mode == "newchat-tui-model" { sffixture::new_fix.claude_mode = true }
-    if mode == "newchat-ultrafast-model" || mode.starts_with("newchat-speed-") {
-      let n = sffixture::new_fix
-      n.crowded = true
-      n.ultrafast = true
-      n.model = "gpt-6.2-sol"
-      n.runtime = "codex"
-      n.d_model = n.model
-      n.d_runtime = n.runtime
-      if mode == "newchat-speed-fast" { n.speed = "fast" }
-      if mode == "newchat-speed-ultrafast" { n.speed = "ultrafast" }
-    }
-    // (with models starred: under 喜欢 in its model's panel)
-    if mode.ends_with("-liked") {
-      collections::arr_push_iter(sffixture::new_fix.liked, collections::arr_iter(["claude-sonnet-5", "kimi-for-coding"]))
-
-    }
-    // (with many models starred: more of them than the levels beside them)
-    if mode.ends_with("-many") {
-      collections::arr_push_iter(sffixture::new_fix.liked, collections::arr_iter(["claude-sonnet-5", "kimi-for-coding"]))
-
-      for let mut i = 0; i < 8 && i < sffixture::fix_providers.length(); i = i + 1 {
-        sffixture::new_fix.liked.push(sffixture::fix_providers[i].0)
-      }
-    }
-    // (as many starred, the one picked the first of them: in a sheet risen from the foot the lowest, past what it
-    // shows at first)
-    if mode == "newchat-providers-model-far" {
-      let n = sffixture::new_fix
-      collections::arr_push_iter(n.liked, collections::arr_iter(["claude-sonnet-5", "kimi-for-coding"]))
-
-      for let mut i = 0; i < 8 && i < sffixture::fix_providers.length(); i = i + 1 {
-        n.liked.push(sffixture::fix_providers[i].0)
-      }
-      n.model = "claude-sonnet-5"
-      n.d_model = n.model
-    }
     match mode {
       "newchat-station" => sfpages::new_chat_ask("station")
-      "newchat-station-many" => {
-        sffixture::new_fix.station_many = true
-        sfpages::new_chat_ask("station")
-      }
+      "newchat-station-many" => sfpages::new_chat_ask("station")
       "newchat-preset" | "newchat-preset-many" => sfpages::new_chat_ask("preset")
       "newchat-preset-new" => sfpages::new_chat_ask("preset-new")
       "newchat-preset-edit" => sfpages::new_chat_ask("preset-edit")
@@ -762,43 +691,19 @@ pub fn open_mode(mode : String) -> Unit {
       // (the picker in a folder of repositories; 从 Git 克隆; a new one's dialog with a clone under way and one failed)
       "newchat-preset-new-browse-repos" => sfpages::new_chat_ask("preset-new-browse-repos")
       "newchat-preset-new-clone" => sfpages::new_chat_ask("preset-new-clone")
-      "newchat-preset-new-clones" => {
-        let clones : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-bad")), ("url", codec::Json::String("acme/private")), ("repo", codec::Json::String("github.com/acme/private")), ("name", codec::Json::String("private")), ("state", codec::Json::String("failed")), ("error", codec::Json::String("仓库不存在或没有权限")), ("by", codec::Json::String("me@example.com")), ("startedAt", codec::Json::Number(Double::from_bits(0x427A194EE2F00000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-web")), ("url", codec::Json::String("acme/shop")), ("repo", codec::Json::String("github.com/acme/shop")), ("name", codec::Json::String("shop")), ("state", codec::Json::String("cloning")), ("error", codec::Json::String("")), ("by", codec::Json::String("me@example.com")), ("startedAt", codec::Json::Number(Double::from_bits(0x427A194EE2F00000UL.reinterpret_as_int64()), Option::None))]))]
-        collections::arr_push_iter(sffixture::new_fix.clones, collections::arr_iter(clones))
-
-        sfpages::new_chat_ask("preset-new-clones")
-      }
-      "newchat-preset-picked" => sffixture::new_fix.preset = "p-sf"
+      "newchat-preset-new-clones" => sfpages::new_chat_ask("preset-new-clones")
+      "newchat-preset-picked" => ()
       // (the other members' presets, a level further in from the menu; none of them yet; the menu with someone
       // else's picked, whose it is after its name and 复制「X」为我的预设 in place of 编辑)
       // (the other members' presets, a level further in from the menu; none of them yet; the menu with someone
       // else's picked, whose it is after its name and 复制「X」为我的预设 in place of 编辑)
       "newchat-preset-others" => sfpages::new_chat_ask("preset-others")
-      "newchat-preset-others-none" => {
-        sffixture::new_fix.others.clear()
-        sfpages::new_chat_ask("preset-others")
-      }
+      "newchat-preset-others-none" => sfpages::new_chat_ask("preset-others")
       "newchat-preset-theirs" | "newchat-preset-theirs-long" => sfpages::new_chat_ask("preset")
       // (its preset names a model Maple does not run: the stations offered; on Maple, said so)
       // (its preset names a model Maple does not run: the stations offered; on Maple, said so)
-      "newchat-preset-model-station" => {
-        sffixture::new_fix.preset = "p-sf"
-        sffixture::new_fix.model_bound = true
-        sfpages::new_chat_ask("station")
-      }
-      "newchat-preset-model-missing" => {
-        sffixture::new_fix.preset = "p-sf"
-        sffixture::new_fix.model_bound = true
-        sffixture::new_fix.station = "st2"
-      }
-      "newchat-preset-bound" => {
-        sffixture::new_fix.preset = "p-sf"
-        sffixture::new_fix.bound = true
-      }
-      "newchat-borrow-model" => {
-        sffixture::new_fix.borrow = true
-        sfpages::new_chat_ask("model")
-      }
+      "newchat-preset-model-station" => sfpages::new_chat_ask("station")
+      "newchat-borrow-model" => sfpages::new_chat_ask("model")
       "newchat-station-models" | "newchat-station-empty" | "newchat-station-models-many" | "newchat-tui-model" | "newchat-ultrafast-model" | "newchat-model" | "newchat-crowded-model" | "newchat-tall-model" | "newchat-crowded-model-liked" | "newchat-providers-model" | "newchat-providers-model-liked" | "newchat-providers-model-many" | "newchat-providers-model-far" =>
       sfpages::new_chat_ask("model")
       _ => ()
@@ -883,36 +788,36 @@ pub fn open_mode(mode : String) -> Unit {
     // the files' page in the wide frame at Willow's 文档: files-columns (设计稿 open beside it, chosen),
     // files-tree (设计稿 opened in place), files-list, files-preview (发布清单.md previewed beside it), files-split (two
     // tabs, the one shown split)
-    let docs : sfbase::DriveAt = sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }
+    let docs : sfbase::DriveAt = sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "" }
     sfbase::app.nav.push(.Files)
     // (in columns, 设计稿 open beside 文档: the page at it, chosen in the column before as coming to it chooses)
     sfbase::app.nav.push(sfbase::Page::Drive(if mode == "files-columns" { sfbase::DriveAt::{ ..docs, path: "设计稿" } } else { docs }))
     // what the made-up core is told before the first frame: the way shown, a tree's folder open, what is chosen
     let browse = fn(params : collections::OrderedMap[String, codec::Json]) {
-      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("owner", codec::Json::String("page")), ("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String(sffixture::fix_docs)), ("path", codec::Json::String("")), ("place", codec::Json::String(sfpages::place_name("page/0")))])
+      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("owner", codec::Json::String("page")), ("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String(sfbase::made().docs)), ("path", codec::Json::String("")), ("place", codec::Json::String(sfpages::place_name("page/0")))])
       { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
         o.set(k, v)
       }, None => break } } }
-      sffixture::fix_browse_do(Option::None, mode, "drive.browse", codec::Json::Object(o)) |> ignore
+      (sfbase::made().browse)(mode, codec::Json::Object(o))
     }
     match mode {
-      "files-columns" => sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String("columns"))])))]))) |> ignore
+      "files-columns" => (sfbase::made().browse_prefs)(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String("columns"))])))])))
       "files-favorite" | "files-favorite-dark" => {
         // A saved favorite and an old pinned root name the same folder, for a before/after comparison.
-        let saved : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String(sffixture::fix_docs)), ("path", codec::Json::String("")), ("name", codec::Json::String("文档"))]))])
-        sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("driveFavorites", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::String(saved.stringify()))])))]))) |> ignore
+        let saved : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String(sfbase::made().docs)), ("path", codec::Json::String("")), ("name", codec::Json::String("文档"))]))])
+        (sfbase::made().browse_prefs)(codec::Json::Object(collections::ordered_map_from_array([("driveFavorites", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::String(saved.stringify()))])))])))
       }
       "files-tree" => {
-        sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String("tree"))])))]))) |> ignore
+        (sfbase::made().browse_prefs)(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String("tree"))])))])))
         browse(({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("tree")), ("folder", codec::Json::String("设计稿")), ("view", codec::Json::String("tree"))]; collections::ordered_map_from_array(pairs) }))
         sfpages::nav_open("ws1/st1")
       }
-      "files-list" => sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String("list"))])))]))) |> ignore
+      "files-list" => (sfbase::made().browse_prefs)(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String("list"))])))])))
       // a copy asked about a name there: 说明.txt into 会议记录, which has one
       // a copy asked about a name there: 说明.txt into 会议记录, which has one
       "files-clash" =>
       sfpages::drag_ask(sfpages::Asking::{
-        into: sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "会议记录" },
+        into: sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "会议记录" },
         into_name: "会议记录",
         total: 1,
         clashes: [sfpages::Clash::{
@@ -920,7 +825,7 @@ pub fn open_mode(mode : String) -> Unit {
           dir: false,
           size: 2048.0,
           station: "Maple",
-          there: sfbase::dv_entry(sffixture::fix_entry("说明.txt", false, 320, "10/01")),
+          there: sfbase::dv_entry((sfbase::made().entry)("说明.txt", false, 320, "10/01")),
         }],
         answers: collections::ordered_map_new(),
         all: false,
@@ -929,19 +834,19 @@ pub fn open_mode(mode : String) -> Unit {
       // what comes and goes open (the rail's key, transfers.mbt): a copy to Maple going (as the core says it)
       // what comes and goes open (the rail's key, transfers.mbt): a copy to Maple going (as the core says it)
       "files-transfers" => {
-        sffixture::fix_transfer(codec::Json::Object(collections::ordered_map_from_array([("from", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String(sffixture::fix_docs)), ("path", codec::Json::String("")), ("names", codec::Json::Array([codec::Json::String("演示录屏.mp4")]))]))), ("to", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("root", codec::Json::String("/Users/lin/照片")), ("path", codec::Json::String(""))]))), ("move", codec::Json::False)])))
+        (sfbase::made().transfer)(codec::Json::Object(collections::ordered_map_from_array([("from", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String(sfbase::made().docs)), ("path", codec::Json::String("")), ("names", codec::Json::Array([codec::Json::String("演示录屏.mp4")]))]))), ("to", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("root", codec::Json::String("/Users/lin/照片")), ("path", codec::Json::String(""))]))), ("move", codec::Json::False)])))
         sfdesk::transfers_open()
       }
       // the preview beside the list, 发布清单.md chosen
       // the preview beside the list, 发布清单.md chosen
       "files-preview" => {
-        sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::String("shown"))])))]))) |> ignore
+        (sfbase::made().browse_prefs)(codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::String("shown"))])))])))
         browse(({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("choose")), ("view", codec::Json::String("columns")), ("folder", codec::Json::String("")), ("name", codec::Json::String("发布清单.md"))]; collections::ordered_map_from_array(pairs) }))
       }
       // two tabs, the one shown split: 文档 in front, the home beside it
       // two tabs, the one shown split: 文档 in front, the home beside it
       "files-split" =>
-      sffixture::fix_browse_prefs_set(codec::Json::Object(collections::ordered_map_from_array([("filesTabs", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::String(sffixture::fix_split_tabs().stringify()))])))]))) |> ignore
+      (sfbase::made().browse_prefs)(codec::Json::Object(collections::ordered_map_from_array([("filesTabs", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::String((sfbase::made().split_tabs)().stringify()))])))])))
       _ => ()
     }
   } else if mode == "rail-menu" {
@@ -972,11 +877,11 @@ pub fn open_mode(mode : String) -> Unit {
 /// MBUI_FIXTURE=player-…: the made-up drive's film (the made-up core's: play_fixture) played over its folder's pages,
 /// where its player stands.
 fn open_play_fixture(mode : String) -> Unit {
-  guard sffixture::play_fixture(mode) is Some((at, pin)) else { return }
+  guard mode.starts_with("player-") && (sfbase::made().play)(mode) is Some((at, pin)) else { return }
   let docs : sfbase::DriveAt = sfbase::DriveAt::{ ..at, path: "" }
   sfbase::app.nav.push(.Files)
   sfbase::app.nav.push(sfbase::Page::Drive(docs))
-  sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs, path: sffixture::fix_films }))
+  sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs, path: sfbase::made().films }))
   sfbase::app.nav.push(sfbase::Page::DrivePlay(at))
   match pin {
     Some(s) => sf::playing_for(sfbase::reader_key(at)).media.pin(s)
@@ -1022,7 +927,7 @@ fn open_share_fixture(mode : String) -> Unit {
     // (`-over`: over another app, as the browser extension's window and Android's share sheet show it)
     "share-in" | "share-in-stations" | "share-in-over" => {
       sfbase::share_over.set(mode == "share-in-over")
-      share_in.shared.set(Some(sffixture::fix_shared))
+      share_in.shared.set(Some(sfbase::made().shared))
       // (put up by the first frame, in a sheet or the wide panel as the window is: share_in_frame)
       share_in.env_taken.set(true)
       share_in.choosing.set(mode == "share-in-stations")
@@ -1031,7 +936,7 @@ fn open_share_fixture(mode : String) -> Unit {
     // files from another app's share sheet (ACTION_SEND_MULTIPLE): two pictures (the chat fixture's) and a document
     "share-in-files" => {
       share_in.shared.set(Some(("", Option::None)))
-      share_in.files.set([SharedFile::{ name: "home-after.png", bytes: collections::bytes_make(182345, 0.to_byte()), image: sffixture::fixture_file("home-after.png") }, SharedFile::{ name: "compare.png", bytes: collections::bytes_make(96512, 0.to_byte()), image: sffixture::fixture_file("compare.png") }, SharedFile::{ name: "季度数据.csv", bytes: collections::bytes_make(23110, 0.to_byte()), image: "" }])
+      share_in.files.set([SharedFile::{ name: "home-after.png", bytes: collections::bytes_make(182345, 0.to_byte()), image: (sfbase::made().file)("home-after.png") }, SharedFile::{ name: "compare.png", bytes: collections::bytes_make(96512, 0.to_byte()), image: (sfbase::made().file)("compare.png") }, SharedFile::{ name: "季度数据.csv", bytes: collections::bytes_make(23110, 0.to_byte()), image: "" }])
       share_in.env_taken.set(true)
     }
     _ => ()

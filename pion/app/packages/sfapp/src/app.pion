@@ -1133,7 +1133,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
 /// over_view).
 fn over_tree(o : view::View, src : sfbase::Source) -> Unit {
   o.show(at_once=true, share_inline, fn(w) {
-    sf::style_node(w, fn() { share_window }, loc="src/sfapp/app.pion@stillfail")
+    sf::style_node(w, fn() { share_window() }, loc="src/sfapp/app.pion@stillfail")
     share_sheet_node(w, src)
   }, loc="src/sfapp/app.pion@stillfail")
 }

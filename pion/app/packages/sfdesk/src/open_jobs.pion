@@ -375,7 +375,7 @@ fn open_jobs_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, c
   let others = fn() { open_jobs_groups(src, w, "otherGroups") }
   // (what was stopped here let go of as the core no longer lists it)
   v.reacts(fn() { src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value }, fn(_) { open_jobs_prune(src, w) })
-  sf::style_node(v, fn() { open_jobs_box }, loc="src/sfdesk/open_jobs.pion@stillfail")
+  sf::style_node(v, fn() { open_jobs_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
   open_jobs_groups_node(v, src, w, "groups", close, alone)
   v.show(fn() { others().length() > 0 }, fn(o) {
     let open = fn() { open_jobs_others.contains(w.id) }
@@ -387,12 +387,12 @@ fn open_jobs_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, c
         open_jobs_others.put(w.id, true)
       }
     }, expanded=open, fn(k) {
-      sf::style_node(k, fn() { open_jobs_fold.then(jobs_pop_round) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+      sf::style_node(k, fn() { open_jobs_fold().then(jobs_pop_round()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
       sf::hover_ground_node(k)
       sf::words_node(k, label, fn() { open_jobs_fold_words }, loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       // (its chevron on its words' one line, across its middle)
       k.box(fn(m) {
-        sf::style_node(m, fn() { open_jobs_fold_mark }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+        sf::style_node(m, fn() { open_jobs_fold_mark() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
         m.height(.By(fn() { Some(sf::node_sp(m, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
         sf::icon_node(m, "chevron-right", open_jobs_chevron, .By(fn() { sf::theme().p.muted }), name_now=fn() {
           if open() {
@@ -436,7 +436,7 @@ fn open_jobs_groups_node(v : view::View, src : sfbase::Source, w : sfbase::Works
           open_jobs_all.set(k, true)
           opened.set(collections::arr_concat(opened.untracked(), [k]))
         }, fn(b) {
-          sf::style_node(b, fn() { open_jobs_more }, loc="src/sfdesk/open_jobs.pion@stillfail")
+          sf::style_node(b, fn() { open_jobs_more() }, loc="src/sfdesk/open_jobs.pion@stillfail")
           sf::words_node(b, label, fn() { if sf::lit_node(b) { open_jobs_more_lit } else { open_jobs_more_words } }, loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
         }, loc="src/sfdesk/open_jobs.pion@stillfail")
         |> ignore
@@ -463,28 +463,28 @@ fn open_job_node(parent : view::View, src : sfbase::Source, job : () -> Option[c
   let leads = fn() { !(open_job_goes(job()) is .Nowhere) }
   let word = fn() { open_job_stop_word(job()) }
   parent.box(fn(o) {
-    sf::style_node(o, fn() { open_job_box }, loc="src/sfdesk/open_jobs.pion@stillfail")
+    sf::style_node(o, fn() { open_job_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
     o.box(fn(b) {
       // (pressed where it leads somewhere: a link, its stop in it a button of its own)
       sf::presses_node(b, fn() { open_job_go(src, signals::untracked(job), close) }, on=leads)
-      sf::style_node(b, fn() { (if alone { open_job_row_alone } else { open_job_row }).then(jobs_pop_round) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+      sf::style_node(b, fn() { (if alone { open_job_row_alone() } else { open_job_row() }).then(jobs_pop_round()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
       b.says(.By(fn() { if leads() { Some(view::said(.Link, label=settings::text(job(), "name"))) } else { Option::None } }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       // (the hover grey while the pointer is on it, its stop too, where it leads somewhere)
       sf::hover_ground_node(b, lit=Some(fn() { leads() && sf::lit_in_node(o) }))
       // (its dot and its stop on its name's line, as tall as that line is drawn, never across the middle of its two)
       let name_line = fn() { sf::node_sp(b, ui::tree_theme().text_size(.Ui).1) }
       b.box(fn(m) {
-        sf::style_node(m, fn() { if alone { open_job_mark } else { open_job_mark_start } }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+        sf::style_node(m, fn() { if alone { open_job_mark() } else { open_job_mark_start() } }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
         m.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
         sf::state_dot_node(m, size=sfpages::job_dot_across, breathes=true, fn() { sfpages::job_dot_tone(settings::text(job(), "tone")) }, loc="src/sfdesk/open_jobs.pion@stillfail")
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
       |> ignore
       b.box(fn(words) {
-        sf::style_node(words, fn() { open_job_text }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+        sf::style_node(words, fn() { open_job_text() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
         // (its name's line: the name, cut short where it has not the room, and its stop at its end; where it is under
         // them across the whole of it)
         words.box(fn(line) {
-          sf::style_node(line, fn() { open_job_line }, loc="src/sfdesk/open_jobs.pion@stillfail")
+          sf::style_node(line, fn() { open_job_line() }, loc="src/sfdesk/open_jobs.pion@stillfail")
           sf::words_node(line, fn() { settings::text(job(), "name") }, fn() { open_job_name }, loc="src/sfdesk/open_jobs.pion@stillfail")
           .grow(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail")
@@ -496,7 +496,7 @@ fn open_job_node(parent : view::View, src : sfbase::Source, job : () -> Option[c
               open_job_stop_now(src, signals::untracked(job))
             }
           }, fn(k) {
-            sf::style_node(k, fn() { open_job_stop }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+            sf::style_node(k, fn() { open_job_stop() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
             k.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
             k.pick(fn() { if stopping() || failed() is Some(_) { 1 } else { 0 } }, fn(p, which) {
               if which == 1 {

@@ -365,7 +365,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       p.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
       let (_, kind, user) = at
       p.box(fn(b) {
-        sf::style_node(b, fn() { ask_typed }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        sf::style_node(b, fn() { ask_typed() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         if user {
           sf::input_node(b, field_of("/username"), placeholder=tr("android-settings.vault.ask.typed.username"), disabled=under, solid=foot, card_words=foot, edited=fn(_) { keep("/username") })
           |> ignore
@@ -375,7 +375,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           // (the button the same before and after, the card as wide (ask_card_room_most): what was picked comes in
           // beside it, the row no higher)
           b.box(fn(r) {
-            sf::style_node(r, fn() { ask_file }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+            sf::style_node(r, fn() { ask_file() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
             sf::button_node(r, fn() { words }, fn() {
               let at = signals::untracked(request)
               pick_vault_file(core, fn(content, name) { vault_files.put(at, (content, name)) })
@@ -588,7 +588,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         foot_row(r, true)
         r.box(fn(w) {
           w.box(fn(o) {
-            sf::style_node(o, fn() { ask_over }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+            sf::style_node(o, fn() { ask_over() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
             choice(o)
           }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
           |> ignore
@@ -725,9 +725,9 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
       w.padding(.Is((sf::card_pad, 18.0, sf::card_pad, 12.0)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     }
     w.box(fn(head) {
-      sf::style_node(head, fn() { vault_head_wrap }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       head.box(fn(title_col) {
-        sf::style_node(title_col, fn() { vault_head_title }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        sf::style_node(title_col, fn() { vault_head_title() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         // (one the person signs in to a service for: its mark, what it connects and the item's name, in place of the title)
         title_col.pick(fn() { ask().oauth != "" }, fn(s, is_oauth) {
           if is_oauth {
@@ -776,7 +776,7 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     // (one to rename: crisp hairline-separated receipt items directly on the credential card)
     w.show(fn() { ask().renames() }, fn(p) {
-      sf::style_node(p, fn() { vault_describe_section }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      sf::style_node(p, fn() { vault_describe_section() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       p.box(fn(sep) {
         sep.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").height(.Is(Some(0.5)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").margin(.Is((0.0, 6.0, 0.0, 6.0)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").ground(.By(fn() { sf::rule_color() }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -786,7 +786,7 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
       vault_runs_node(p, fn() { describe_name_lines(ask())[1] }, ask_describe_words) |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     w.show(fn() { ask().reabouts() }, fn(p) {
-      sf::style_node(p, fn() { vault_describe_section }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      sf::style_node(p, fn() { vault_describe_section() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       p.box(fn(sep) {
         sep.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").height(.Is(Some(0.5)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").margin(.Is((0.0, 6.0, 0.0, 6.0)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").ground(.By(fn() { sf::rule_color() }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -811,10 +811,10 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
 /// connects (连接你的 Slack 账号) and, under it, the item's name as the agent gave it.
 fn vault_oauth_head_node(v : view::View, ask : () -> Asked) -> Unit {
   v.box(fn(r) {
-    sf::style_node(r, fn() { vault_oauth_head }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+    sf::style_node(r, fn() { vault_oauth_head() }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     sf::drawable_node(r, signals::untracked(ask).oauth, vault_oauth_mark, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     r.box(fn(c) {
-      sf::style_node(c, fn() { vault_oauth_words }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      sf::style_node(c, fn() { vault_oauth_words() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       sf::words_node(c, fn() { tr("web-pages.vault.oauth.card.title." + ask().oauth) }, fn() { vault_oauth_title }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
       sf::words_node(c, fn() { ask().name }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -828,13 +828,13 @@ fn vault_oauth_head_node(v : view::View, ask : () -> Asked) -> Unit {
 /// post as them, and that the token stays in their vault, each use asked.
 fn vault_oauth_gives_node(v : view::View, ask : () -> Asked) -> Unit {
   v.box(fn(l) {
-    sf::style_node(l, fn() { vault_oauth_gives }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+    sf::style_node(l, fn() { vault_oauth_gives() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     for line in vault_oauth_lines {
       let (icon, key) = line
       l.box(fn(r) {
-        sf::style_node(r, fn() { vault_oauth_give }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        sf::style_node(r, fn() { vault_oauth_give() }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         r.box(fn(i) {
-          sf::style_node(i, fn() { vault_oauth_give_icon }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+          sf::style_node(i, fn() { vault_oauth_give_icon() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
           sf::icon_node(i, icon, vault_oauth_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         |> ignore
@@ -902,7 +902,7 @@ fn vault_oauth_gives_node(v : view::View, ask : () -> Asked) -> Unit {
 fn ask_top_dismiss_node(v : view::View, shown : () -> Bool, label : () -> String, busy : () -> Bool, disabled : () -> Bool, press : () -> Unit) -> Unit {
   v.show(shown, fn(s) {
     sf::action_box_node(s, label, fn(_) { press() }, disabled=disabled, fn(b) {
-      sf::style_node(b, fn() { if sf::lit_node(b) && !disabled() { vault_dismiss_lit } else { vault_dismiss_style } }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      sf::style_node(b, fn() { if sf::lit_node(b) && !disabled() { vault_dismiss_lit() } else { vault_dismiss_style() } }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       b.pick(busy, fn(m, spins) {
         if spins {
           sf::spinner_node(m, size=14.0, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore

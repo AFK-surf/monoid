@@ -139,46 +139,46 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[codec::Json
   parent.box(made_for=loc, fn(row) {
     sf::style_node(row, fn() {
       if has("p2p") {
-        net_row.then(ui::style(align=.AStart))
+        net_row().then(ui::style(align=.AStart))
       } else {
-        net_row
+        net_row()
       }
     }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
     row.wraps(.Is(Some(net_lines)), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
     row.box(fn(left_col) {
       sf::style_node(left_col, fn() { ui::css("w=Cut gap=S0_5") }, in_row=true)
       left_col.box(fn(left) {
-        sf::style_node(left, fn() { net_left }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+        sf::style_node(left, fn() { net_left() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         left.box(fn(l) {
-          sf::style_node(l, fn() { if long_path() { net_path_cut } else { net_path } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          sf::style_node(l, fn() { if long_path() { net_path_cut() } else { net_path() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           words_cut(l, fn() { net_text(n(), "path") }, long_path)
           l.show(fn() { has("loss") }, fn(x) { figure(x, "loss") }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         |> ignore
         left.show(fn() { has("rtt") }, fn(x) {
-          sf::style_node(x, fn() { if rtt_cut() { net_rtt } else { net_way } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          sf::style_node(x, fn() { if rtt_cut() { net_rtt() } else { net_way() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           words(x, fn() { "·" })
           words_cut(x, fn() { sf::t("android-settings.stations.rtt") }, rtt_cut)
           figure(x, "rtt")
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         // (where it leaves: said by the station, of no length it promises, so cut short where the line has not the room)
         left.show(fn() { egress() != "" }, fn(x) {
-          sf::style_node(x, fn() { net_egress }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          sf::style_node(x, fn() { net_egress() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           words(x, fn() { "·" })
           words_cut(x, egress, fn() { true })
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
       }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
       |> ignore
       left_col.show(fn() { has("p2p") }, fn(p2p_row) {
-        sf::style_node(p2p_row, fn() { net_left })
+        sf::style_node(p2p_row, fn() { net_left() })
         p2p_row.box(fn(l) {
-          sf::style_node(l, fn() { if p2p_long() { net_path_cut } else { net_path } }, in_row=true)
+          sf::style_node(l, fn() { if p2p_long() { net_path_cut() } else { net_path() } }, in_row=true)
           words_cut(l, fn() { "P2P " + net_text(p2p(), "path") }, p2p_long)
           l.show(fn() { p2p_has("loss") }, fn(x) { p2p_figure(x, "loss") })
         })
         |> ignore
         p2p_row.show(fn() { p2p_has("rtt") }, fn(x) {
-          sf::style_node(x, fn() { net_way }, in_row=true)
+          sf::style_node(x, fn() { net_way() }, in_row=true)
           words(x, fn() { "·" })
           p2p_figure(x, "rtt")
         })
@@ -186,7 +186,7 @@ pub fn station_net_line_node(parent : view::View, net : () -> Option[codec::Json
     })
     |> ignore
     row.box(fn(right) {
-      sf::style_node(right, fn() { net_right }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+      sf::style_node(right, fn() { net_right() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
       right.wraps(.Is(Some(net_lines)), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
       for way in [("↑", "up"), ("↓", "down")] {
         right.box(fn(l) {
@@ -222,18 +222,18 @@ fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : 
   parent.box(made_for=loc, fn(r) {
     sf::style_node(r, fn() {
       if has("p2p") {
-        net_page_row.then(ui::style(align=.AStart))
+        net_page_row().then(ui::style(align=.AStart))
       } else {
-        net_page_row
+        net_page_row()
       }
     }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
     r.wraps(.Is(Some(net_page_lines)), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
     r.box(fn(part_col) {
       sf::style_node(part_col, fn() { ui::css("w=Cut gap=S1") }, in_row=true)
       part_col.box(fn(part) {
-        sf::style_node(part, fn() { net_left }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+        sf::style_node(part, fn() { net_left() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         part.box(fn(l) {
-          sf::style_node(l, fn() { if long_path() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          sf::style_node(l, fn() { if long_path() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           net_words_cut_by(l, fn() { net_text(net(), "path") }, fn() { net_page_words }, long_path, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           l.show(fn() { has("loss") }, fn(f) {
             level_figure_node(f, fn() { net_field(net(), "loss") }, style=fn() { net_page_figure }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
@@ -241,7 +241,7 @@ fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : 
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         |> ignore
         part.show(fn() { has("rtt") }, fn(x) {
-          sf::style_node(x, fn() { if rtt_cut() { net_page_cut_box } else { net_page_line_box } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          sf::style_node(x, fn() { if rtt_cut() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
           let parts = fn() {
             let words = sf::t("web-pages.stations.latency", args=[("latency", "\u{0}")])
@@ -256,16 +256,16 @@ fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : 
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         part.show(fn() { egress() != "" }, fn(x) {
           // (cut short where the line has not the room, its round trip kept whole: station_net_line_node's)
-          sf::style_node(x, fn() { net_page_cut_box }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          sf::style_node(x, fn() { net_page_cut_box() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           sf::words_node(x, fn() { "·" }, fn() { net_page_words }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
           net_words_cut_by(x, egress, fn() { net_page_words }, fn() { true }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
       }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
       |> ignore
       part_col.show(fn() { has("p2p") }, fn(p2p_row) {
-        sf::style_node(p2p_row, fn() { net_left })
+        sf::style_node(p2p_row, fn() { net_left() })
         p2p_row.box(fn(l) {
-          sf::style_node(l, fn() { if p2p_long() { net_page_cut_box } else { net_page_line_box } }, in_row=true)
+          sf::style_node(l, fn() { if p2p_long() { net_page_cut_box() } else { net_page_line_box() } }, in_row=true)
           net_words_cut_by(l, fn() { "P2P " + net_text(p2p(), "path") }, fn() { net_page_words }, p2p_long)
           l.show(fn() { p2p_has("loss") }, fn(f) {
             level_figure_node(f, fn() { net_field(p2p(), "loss") }, style=fn() { net_page_figure }) |> ignore
@@ -273,7 +273,7 @@ fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : 
         })
         |> ignore
         p2p_row.show(fn() { p2p_has("rtt") }, fn(x) {
-          sf::style_node(x, fn() { net_page_line_box }, in_row=true)
+          sf::style_node(x, fn() { net_page_line_box() }, in_row=true)
           sf::words_node(x, fn() { "·" }, fn() { net_page_words }) |> ignore
           level_figure_node(x, fn() { net_field(p2p(), "rtt") }, style=fn() { net_page_figure }) |> ignore
         })
@@ -281,7 +281,7 @@ fn net_page_line(parent : view::View, net : () -> Option[codec::Json], egress : 
     })
     |> ignore
     r.box(fn(rates) {
-      sf::style_node(rates, fn() { net_right }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+      sf::style_node(rates, fn() { net_right() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
       rates.wraps(.Is(Some(net_page_lines)), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
       for way in [("↑", "up"), ("↓", "down")] {
         rates.box(fn(l) {
@@ -332,7 +332,7 @@ fn net_rate_min_w(v : view::View, look : NetLook) -> Double {
 
 ///|
 fn net_rate_style(v : view::View, look : NetLook) -> ui::Style {
-  net_way.then(ui::style(min_w=.Fixed(net_rate_min_w(v, look)), justify=.JStart))
+  net_way().then(ui::style(min_w=.Fixed(net_rate_min_w(v, look)), justify=.JStart))
 }
 
 ///|
@@ -407,22 +407,22 @@ pub fn summary_mark_card_node(parent : view::View, mark : (view::View) -> Unit, 
     sf::rippled_node(card, press, sf::card_corner, name, loc="src/sfapp/settings/station_net_node.pion@stillfail")
     card.box(fn(col) {
       // (its head, then what is under it, 10 apart)
-      sf::style_node(col, fn() { summary_col }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+      sf::style_node(col, fn() { summary_col() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
       // (its head: its mark, its name, what stands at its end and its chevron on its first line, each across that
       // line's middle, never across the lines under it; what is said of it under the name from where the name starts:
       // after a room as wide as the mark's square, whatever size that is drawn at)
       col.box(fn(top) {
         // (its lines 2 apart: a tag's ground after its name does not meet the line under it)
-        sf::style_node(top, fn() { summary_top }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+        sf::style_node(top, fn() { summary_top() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         top.box(fn(head) {
-          sf::style_node(head, fn() { summary_head }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          sf::style_node(head, fn() { summary_head() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           head.box(fn(m) {
-            sf::style_node(m, fn() { summary_mark_box }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+            sf::style_node(m, fn() { summary_mark_box() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail")
             mark(m)
           }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
           |> ignore
           head.box(fn(n) {
-            sf::style_node(n, fn() { summary_name_row }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+            sf::style_node(n, fn() { summary_name_row() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
             n.grow(.Is(1.0), loc="src/sfapp/settings/station_net_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/station_net_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
             n.box(fn(w) {
               w.shrink(.Is(1.0), loc="src/sfapp/settings/station_net_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
@@ -440,8 +440,8 @@ pub fn summary_mark_card_node(parent : view::View, mark : (view::View) -> Unit, 
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
         |> ignore
         top.show(fn() { said() != "" }, fn(s) {
-          sf::style_node(s, fn() { summary_said_line }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
-          s.box(fn(m) { sf::style_node(m, fn() { summary_mark_room }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail") }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
+          sf::style_node(s, fn() { summary_said_line() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+          s.box(fn(m) { sf::style_node(m, fn() { summary_mark_room() }, in_row=true, loc="src/sfapp/settings/station_net_node.pion@stillfail") }, loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
           sf::words_node(s, said, fn() { summary_said }, loc="src/sfapp/settings/station_net_node.pion@stillfail").grow(.Is(1.0), loc="src/sfapp/settings/station_net_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/station_net_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_net_node.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
       }, loc="src/sfapp/settings/station_net_node.pion@stillfail")
