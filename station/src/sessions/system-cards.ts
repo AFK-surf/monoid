@@ -1,4 +1,5 @@
-// A system card (a login, a vault's secret, a password, a rig, a sign-in, a phone: store/card-kinds.ts) waits on a
+// A system card (a login, a vault's secret, a password, a rig, a sign-in, a phone, a plugin install: store/card-kinds.ts,
+// the last asked only by the Pion station, whose `host_plugins` holds them) waits on a
 // request this station holds, and on nothing else: a person's message never closes it. So each one waiting
 // (pending_system_cards) must have its request still waiting here, or it waits for ever and its chat with it (a blue
 // dot nobody can take away, 2026-12-07: login cards eleven days old, their logins gone with a restart). Each part that
@@ -11,8 +12,8 @@
 import { log } from "../ops/log.ts";
 import type { Store } from "../store/store.ts";
 
-export type SystemCardKind = "login" | "vault" | "password" | "rig" | "signin" | "adb";
-export const SYSTEM_CARD_KINDS: readonly SystemCardKind[] = ["login", "vault", "password", "rig", "signin", "adb"];
+export type SystemCardKind = "login" | "vault" | "password" | "rig" | "signin" | "adb" | "plugin";
+export const SYSTEM_CARD_KINDS: readonly SystemCardKind[] = ["login", "vault", "password", "rig", "signin", "adb", "plugin"];
 
 /// What a system card names: its kind, the request (the login's id, a request's id), and for a login the station it runs
 /// on when that is another one (`station`, its id). Null: no system card.
@@ -26,7 +27,7 @@ export function cardRequest(card: unknown): CardRequest | null {
     if (typeof card.login !== "string") return null;
     return { kind: "login", id: card.login, ...(typeof card.station === "string" && card.station !== "" ? { station: card.station } : {}) };
   }
-  for (const kind of ["vault", "password", "rig", "adb"] as const) {
+  for (const kind of ["vault", "password", "rig", "adb", "plugin"] as const) {
     const of = card[kind];
     if (isObject(of)) return typeof of.request === "string" ? { kind, id: of.request } : { kind, id: "" };
   }

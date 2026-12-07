@@ -216,6 +216,9 @@ fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, store : sta
     Some(a) => a
     None => return
   }
+  // (who decided, as every card a person closes says them: their email, else their id)
+  let by = if a.viewer.email != "" { a.viewer.email } else { a.viewer.sub }
+  let told = Some(fn(s : SettledAsk) -> Unit { box.settled(s) })
   let opened = match l {
     // (an installed module is served with no database)
     Local::Module(false, _, _, _) => None
@@ -246,7 +249,7 @@ fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, store : sta
       let full_now = fn() -> Result[Unit, String] {
         if is_full_here(store_of(w, data), ws) { Ok(()) } else { Err("this station is no longer a full station of " + ws) }
       }
-      match install_ask_here(db, data, ws, text, id, expected, a.viewer.sub, policy_now(w, data, ws), full_now, cache, now) {
+      match install_ask_here(db, data, ws, text, id, expected, by, policy_now(w, data, ws), full_now, cache, now, told=told) {
         Ok(done) => {
           let r = done.registry
           // (`askClosed` false: installed, but the request could not be closed; the same request again closes it)
@@ -263,7 +266,7 @@ fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, store : sta
       }
     }
     (Local::Reject(id, _), Some(db)) =>
-    match reject_here(db, data, ws, id, a.viewer.sub, now) {
+    match reject_here(db, data, ws, id, by, now, told=told) {
       Ok(_) => tell(a, 200, [("ok", base_codec::json_bool(true)), ("ask", base_codec::json_str(id))])
       Err(r) => tell_refusal(a, r)
     }
@@ -296,14 +299,16 @@ pub fn PluginTools::ask_local(self : PluginTools, ws : String, l : Local) -> Boo
 }
 
 /// An agent of chat `session` asks to install a package in `ws` (`asks.pion` `ask_install`), or with `reapprove` an
-/// installed plugin's id to have it approved again: the tool's answer, or why nothing was asked.
-pub fn PluginTools::ask_install(self : PluginTools, ws : String, session : String, manifest : String, wasm : Bytes, reapprove : String, reason : String, policy : reg::SafeModePolicy, now_ms : Int64) -> Result[String, String] {
+/// installed plugin's id to have it approved again: the tool's answer and the card posted, or why nothing was asked.
+pub fn PluginTools::ask_install(self : PluginTools, ws : String, session : String, manifest : String, wasm : Bytes, reapprove : String, reason : String, policy : reg::SafeModePolicy, now_ms : Int64) -> Result[(String, OpenedAsk), String] {
   let db = asks_db(self.data)?
+  let box = self.box
+  let told = Some(fn(s : SettledAsk) -> Unit { box.settled(s) })
   let asked = if reapprove == "" {
-    ask_install(db, self.data, ws, session, manifest, wasm, reason, now_ms)
+    ask_install(db, self.data, ws, session, manifest, wasm, reason, now_ms, told=told)
   } else {
     match reckon(self.data, ws, policy) {
-      Ok(rk) => ask_reapprove(db, self.data, rk, session, reapprove, reason, now_ms)
+      Ok(rk) => ask_reapprove(db, self.data, rk, session, reapprove, reason, now_ms, told=told)
       Err(e) => Err(e)
     }
   }

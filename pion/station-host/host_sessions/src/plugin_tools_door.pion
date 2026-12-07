@@ -5,6 +5,7 @@ import "host_runtime"
 import "host_vault"
 import "plugin_proto" as proto
 import "plugin_registry" as reg
+import "sql_db"
 import "station_sys"
 import "station_tools"
 
@@ -79,8 +80,9 @@ fn plugin_install_decl() -> station_tools::ToolDecl {
   }
 }
 
-/// `plugin_install`'s arguments read and handed to host_plugins: the tool's answer, or why nothing was asked.
-fn plugin_install_asked(tools : host_plugins::PluginTools, ws : String, session : String, policy : reg::SafeModePolicy, args : base_codec::Json, now_ms : Int64) -> Result[String, String] {
+/// `plugin_install`'s arguments read and handed to host_plugins: the tool's answer and the card posted, or why nothing
+/// was asked.
+fn plugin_install_asked(tools : host_plugins::PluginTools, ws : String, session : String, policy : reg::SafeModePolicy, args : base_codec::Json, now_ms : Int64) -> Result[(String, host_plugins::OpenedAsk), String] {
   let reason = field(args, "reason").trim()
   if reason == "" || reason.length() > 500 {
     return Err("reason is required (at most 500 characters): say why the workspace needs this plugin")
@@ -137,6 +139,8 @@ struct PluginCallJob {
   caller : host_vault::Caller
   // The asking chat's session.
   session : String
+  // The sessions actor's mailbox: a card posted here told its chat's devices (`thread_told`), never waited on.
+  box : host_runtime::Mailbox[Request]
   home : String
   name : String
   // None: the tool's schema is asked (`station_tool` with no `arguments`).
@@ -165,7 +169,10 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
       Some(a) => {
         let args = match base_codec::json_parse(a) { Ok(v) => v; Err(_) => base_codec::json_null() }
         match plugin_install_asked(self.tools, ws, self.session, policy, args, clock_now_ms(w)) {
-          Ok(text) => self.answer(text_result(text, false))
+          Ok((text, opened)) => {
+            plugin_card_told(self.box, self.session, opened)
+            self.answer(text_result(text, false))
+          }
           Err(why) => self.answer(text_result(why, true))
         }
       }
@@ -206,7 +213,7 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
 
 /// A plugin's tool called (or, `args` None, its schema asked) on the grants pool (None: `done` is answered), or the
 /// refusal said at once: the station out of the chat's workspace, or busy.
-fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, vault : Option[host_vault::VaultDoor], token : String, session : String, workspace : Option[String], data : String, name : String, args : Option[base_codec::Json], id : base_codec::Json, done : host_http::Pending) -> Option[host_http::Reply] {
+fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor], token : String, session : String, workspace : Option[String], data : String, name : String, args : Option[base_codec::Json], id : base_codec::Json, done : host_http::Pending) -> Option[host_http::Reply] {
   let refuse = fn(why : String) { Some(reply(200, RpcResult::{ jsonrpc: "2.0", id, result: text_result(why, true) }.to_json())) }
   if !session_member(w, data, workspace) {
     return refuse(station_tools::UNBOUND_REFUSAL)
@@ -218,7 +225,45 @@ fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, vaul
     None => None
   }
   match self.plugins {
-    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, session, home, name, args: a, rid: base_codec::json_stringify(id), done })) => None
+    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, session, box, home, name, args: a, rid: base_codec::json_stringify(id), done })) => None
     _ => refuse("the station is busy; ask again shortly")
+  }
+}
+
+/// A plugin ask's card shown at once on the devices following its chat, as a vault's is (vault_cards.pion): told the
+/// actor, never waited on.
+fn plugin_card_told(box : host_runtime::Mailbox[Request], session : String, opened : host_plugins::OpenedAsk) -> Unit {
+  let card = match base_codec::json_parse(opened.card_json) { Ok(c) => c; Err(_) => base_codec::json_null() }
+  thread_told(Some(box), opened.thread, [card_thread_entry(opened.thread, opened.n, opened.ts, session, opened.text, card, opened.at)])
+}
+
+/// Asks to install a plugin settled (on a syncing thread, a tool call's, or this actor), told: each card closed on the
+/// devices following its chat, its outcome written into the card by the card outbox worker now rather than at its next
+/// round, and the asking agent woken for the station message kept with it (`told`). Nothing here waits.
+pub fn plugin_asks_settled(box : host_runtime::Mailbox[Request], settled : Array[host_plugins::SettledAsk]) -> Unit {
+  let mut closed = false
+  for s in settled {
+    if s.n > 0L {
+      thread_told(Some(box), s.thread, [], closed=Some(s.n))
+      closed = true
+    }
+    if s.told && box.try_send(Request::Notified(s.ask.session)) {
+      wake()
+    }
+  }
+  if closed && box.try_send(Request::ReplaySiteSignins) {
+    wake()
+  }
+}
+
+/// A plugin ask whose day ended let go by the system cards' clock (system_cards_clock.pion), told as above: whether it
+/// was. `quiet`: the start's pass, its chat not told.
+fn plugin_ask_expire_due(db : sql_db::Db, data : String, box : host_runtime::Mailbox[Request], id : String, now_ms : Int64, quiet : Bool) -> Bool {
+  match host_plugins::expire_ask(db, data, id, now_ms, quiet=quiet) {
+    Ok(settled) => {
+      plugin_asks_settled(box, settled)
+      settled.length() > 0
+    }
+    Err(_) => false
   }
 }

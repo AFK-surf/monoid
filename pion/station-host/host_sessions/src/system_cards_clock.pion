@@ -119,6 +119,7 @@ fn Remoting::system_cards(self : Remoting, passwords : Option[host_passwords::Pa
   if vault.is_some() { kinds.push("vault") }
   if passwords.is_some() { kinds.push("password") }
   if self.devices.is_some() { kinds.push("rig"); kinds.push("adb") }
+  if self.plugins.is_some() { kinds.push("plugin") }
   let notify = fn(session : String, text : String) -> Unit { if !quiet { self.notify(session, text) } }
   SystemCardsDeps::{
     db: self.db,
@@ -136,6 +137,8 @@ fn Remoting::system_cards(self : Remoting, passwords : Option[host_passwords::Pa
         ("password", Some(pw), _) => pw.expire_due(id, now_ms, quiet=quiet)
         ("signin", _, _) => signin_expire_due(self.db, now_ms, id, self.box, notify)
         ("rig", _, Some(dev)) | ("adb", _, Some(dev)) => dev.expire_pending(card.request.kind, id, quiet=quiet)
+        // (its card closed and its outcome queued with it; its chat told by a station message kept with it, not quiet)
+        ("plugin", _, _) => plugin_ask_expire_due(self.db, self.data, self.box, id, now_ms, quiet)
         _ => false
       }
     },
