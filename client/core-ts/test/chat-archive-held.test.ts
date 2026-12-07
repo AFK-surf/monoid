@@ -332,3 +332,93 @@ test("a_station_gone_from_the_workspace_takes_the_archives_held_for_it", async (
   assert.deepEqual(archives(w), []);
   again.core.close();
 });
+
+/// A held archive as pion/client-core keeps it in the same account database (`local_outbox_changing.pion`
+/// `build_changing_row_json`, `local_outbox_held.pion` `hold_overlay`): named by `opId` (its row's key), no `id` or `row`.
+const PION_HELD = {
+  opId: 4, station: A, chat: "s-1", kind: "chat.archive", method: "POST", path: "/threads/7/archive", body: null,
+  changesArchive: true, session: "s-1", thread: 7, archived: true, fallbackMethod: "POST", fallbackPath: "/sessions/s-1/archive", held: true,
+};
+
+/// The keys of st-a's `changing` rows, as the database has them.
+const changingKeys = (core: Core): unknown[] =>
+  (((core as J).inner.data.of(A) as J).sql.all("SELECT id FROM changing WHERE station = ? ORDER BY id", [A]) as J[][]).map((r) => r[0]);
+
+/// st-a's `changing` rows, as the database has them: [key, record].
+const changingRows = (core: Core): [unknown, J][] =>
+  (((core as J).inner.data.of(A) as J).sql.all("SELECT id, json FROM changing WHERE station = ? ORDER BY id", [A]) as J[][]).map((r) => [r[0], JSON.parse(String(r[1]))]);
+
+/// A device that listed st-a's chats, its archive of s-1 held by pion/client-core (the app's other core, on the same
+/// database), started again with st-a still off.
+async function heldByPion(w: World) {
+  const host = await offline(w);
+  const seeding = await rig(w, host);
+  await settle(host);
+  ((seeding.core as J).inner.data.of(A) as J).putLocal("changing", A, String(PION_HELD.opId), PION_HELD);
+  await settle(host);
+  seeding.core.close();
+  const s = await rig(w, host);
+  const values = new Map<number, unknown>();
+  subscribe(s.core, s.ui, 1, { topic: "chats", scope: "ws" });
+  await settle(host);
+  apply(host, values);
+  return { host, s, values };
+}
+
+test("an_archive_held_by_the_pion_core_is_held_here_sent_as_its_station_comes_up_and_let_go_of_by_its_own_key", async () => {
+  const w = world();
+  const { host, s, values } = await heldByPion(w);
+  assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-2"]], "kept out of the list");
+  assert.deepEqual((s.core as J).inner.views.local.held(A).map((c: J) => [c.id, c.thread, c.session]), [[4, 7, "s-1"]], "held by the key it is kept under");
+  assert.deepEqual(changingKeys(s.core), [4]);
+  w.reply = archiving(w);
+  w.off.delete("st");
+  await until(host, () => archives(w).length > 0 && heldKept(s.core).length === 0);
+  assert.deepEqual(archives(w), [["st", "POST", "/threads/7/archive"]], "sent once, as the link came up");
+  assert.deepEqual(heldKept(s.core), [], "held no more once its station archived it");
+  assert.deepEqual(changingRows(s.core).map(([key, c]) => [key, c.held, c.done !== undefined]), [[4, undefined, true]], "answered under its own key, none under another");
+  (s.core as J).inner.views.local.settle(A, -1);
+  await settle(host);
+  assert.deepEqual(changingKeys(s.core), [], "let go of once its station's rows changed: Pion's row gone");
+  apply(host, values);
+  assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-2"]], "never listed again");
+  s.core.close();
+});
+
+test("an_archive_held_by_the_pion_core_taken_back_here_before_it_went_goes_with_its_row_and_sends_nothing", async () => {
+  const w = world();
+  const { host, s, values } = await heldByPion(w);
+  call(s.core, s.ui, 11, "chat.archive", UNARCHIVE);
+  await settle(host);
+  const emitted = host.takeEmitted();
+  assert.deepEqual(answers(emitted, 11), { id: 11, ok: null }, "taken back at once");
+  applyEmitted(emitted, values);
+  assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-1"], [A, "s-2"]], "its row back");
+  assert.deepEqual(changingKeys(s.core), [], "its row gone");
+  w.off.delete("st");
+  await until(host, () => false, 6);
+  assert.deepEqual(archives(w), [], "nothing sent");
+  s.core.close();
+});
+
+test("an_archive_held_in_an_account_database_opened_after_its_station_came_up_goes_as_the_database_is_resumed", async () => {
+  const w = world();
+  w.rows.st = [{ id: "s-1", thread: 7, title: "one", at: 5000 }, { id: "s-2", thread: 8, title: "two", at: 4000 }];
+  w.reply = archiving(w);
+  const s = await rig(w);
+  await settle(s.host);
+  const inner = (s.core as J).inner;
+  assert.equal(inner.stations.online(A), true, "st-a's link is up");
+  // A database opened only now (a deferred account's, data.ts `onPublished`), keeping an archive held for st-a: st-a's
+  // `stationBack` came before it.
+  const db = inner.data.of(A);
+  db.putLocal("changing", A, "9", { id: 9, station: A, thread: 7, session: "s-1", row: {}, archived: true, held: true });
+  const later = new Proxy(db, { get: (t, k) => { const v = Reflect.get(t, k, t); return typeof v === "function" ? v.bind(t) : v; } });
+  inner.views.local.opened(later);
+  assert.deepEqual(heldKept(s.core), [["s-1", true]]);
+  inner.viewCalls.resumeFor(later);
+  await settle(s.host);
+  assert.deepEqual(archives(w), [["st", "POST", "/threads/7/archive"]], "sent as the database was resumed, its link already up");
+  assert.deepEqual(heldKept(s.core), [], "held no more");
+  s.core.close();
+});

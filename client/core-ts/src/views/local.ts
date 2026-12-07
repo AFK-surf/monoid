@@ -78,6 +78,25 @@ export type Change = {
   held?: true;
 };
 
+/// A `changing` record as it was kept, by either core: pion/client-core's (`local_outbox_changing.pion`) names its id
+/// `opId` (its row's key is the same), and keeps no `row`, and no `thread` or `session` where it had none. Read as a
+/// Change, so it is let go of, sent and removed by the key it is kept under; null where no id can be read of it.
+function keptChange(station: string, key: string, kept: Record<string, unknown>): Change | null {
+  const id = typeof kept.id === "number" ? kept.id : typeof kept.opId === "number" ? kept.opId : Number(key);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const c = kept as unknown as Change;
+  if (c.id === id && typeof c.station === "string" && isObject(c.row) && c.thread !== undefined && typeof c.session === "string" && c.archived !== undefined) return c;
+  return {
+    ...(kept as object),
+    id,
+    station: typeof kept.station === "string" ? kept.station : station,
+    thread: typeof kept.thread === "number" ? kept.thread : null,
+    session: typeof kept.session === "string" ? kept.session : typeof kept.chat === "string" ? kept.chat : "",
+    row: isObject(kept.row) ? (kept.row as Record<string, unknown>) : {},
+    archived: typeof kept.archived === "boolean" ? kept.archived : null,
+  } as Change;
+}
+
 /// What changed here: what read it is made again.
 type LocalChange =
   | { kind: "outbox"; station: string; thread: number }
@@ -176,8 +195,9 @@ export class Local {
       if (f.making) firsts.push([station, key]);
     }
     const changing: [string, number][] = [];
-    for (const [, , change] of db.locals(CHANGING)) if (isObject(change)) {
-      const c = change as unknown as Change;
+    for (const [station, key, change] of db.locals(CHANGING)) if (isObject(change)) {
+      const c = keptChange(station, key, change);
+      if (c === null) continue;
       changing.push([c.station, c.id]);
       if (!this.#changing.some((x) => x.station === c.station && x.id === c.id)) this.#changing.push(c);
     }
@@ -1050,6 +1070,13 @@ export class Local {
   /// The archives held for a station (`hold`), oldest first.
   held(station: string): Change[] {
     return this.#changing.filter((c) => c.station === station && c.held === true && c.done === undefined);
+  }
+
+  /// The stations with archives held for them among what `db` kept (`opened`, until `clearOpenedFor`).
+  heldStationsFor(db: AccountDb): string[] {
+    const stations = new Set<string>();
+    for (const [station] of this.#openedRows.get(db)?.changing ?? []) if (this.held(station).length > 0) stations.add(station);
+    return [...stations];
   }
 
   /// An undo of an archive held for its station and not being asked of it now (`asking`): it goes here alone, as if it

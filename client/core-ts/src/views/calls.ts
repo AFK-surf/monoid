@@ -455,6 +455,11 @@ export class ViewCalls {
       this.#inner.runner.fork(Effect.ignore(this.deliver(station, thread, id, null, true), { log: "Unhandled", message: "message delivered" }));
     }
     // and the chats archived here while it was not (or before the core last stopped) are archived of it
+    this.#sendHeld(station);
+  }
+
+  /// The archives held for `station` (local.ts `held`) asked of it, each once at a time (`#archivingNow`).
+  #sendHeld(station: string): void {
     for (const change of this.#local.held(station)) {
       if (!this.#archivingNow.has(change.id)) this.#inner.runner.fork(Effect.ignore(this.#archiveAgain(change), { log: "Unhandled", message: "chat archived" }));
     }
@@ -503,6 +508,9 @@ export class ViewCalls {
         if (m.state === "sending" && (m.seq === undefined || m.seq === null)) this.#inner.runner.fork(Effect.ignore(this.deliver(station, thread, String(m.id), null), { log: "Unhandled", message: "message delivered" }));
       }
     }
+    // Its archives held for stations whose links are up already (a database opened after they came up: their
+    // `stationBack` came before it) go now; those of the others as their links come up.
+    for (const station of this.#local.heldStationsFor(db)) if (this.#inner.stations.online(station)) this.#sendHeld(station);
     this.#local.clearOpenedFor(db);
   }
 

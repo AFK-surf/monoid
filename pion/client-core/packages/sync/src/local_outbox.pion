@@ -569,7 +569,12 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
     }
     if !dup {
       match base_codec::json_parse(cr.json) {
-        base_codec::JsonParseResult::Ok(cj) => {
+        base_codec::JsonParseResult::Ok(kept) => {
+          // (a held archive the TypeScript core kept: read with its request made again, `local_outbox_held.pion`)
+          let (cj, raw) = match ts_held_archive_record(kept, cr.station, cr.id) {
+            Some(j) => (j, base_codec::json_stringify(j))
+            None => (kept, cr.json)
+          }
           let kind_s = j_str(cj, "kind")
           let method_s = j_str(cj, "method")
           let path_s = j_str(cj, "path")
@@ -624,7 +629,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               resolved_thread: rth,
               is_restore: restore,
               restore_guard: j_bool(cj, "restoreGuard"),
-              raw_json: cr.json,
+              raw_json: raw,
               done_rev: match done { Some(j) => Some(proto_int(j, "rev").unwrap_or(0)); None => None },
               held: j_bool(cj, "held"),
               releasing: false,

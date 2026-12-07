@@ -109,3 +109,54 @@ pub fn LocalOutbox::held_archives(self : LocalOutbox, station : String) -> Array
   }
   out
 }
+
+/// A held archive kept by the TypeScript core (`views/local.ts` Change: `id`, `thread`, `session`, `archived`, `held`,
+/// no `method` or `path`), read as this core keeps one: its request made again as `chat.archive` makes it. None where
+/// it is not such a record (or no request can be made of it), so it is read as it is.
+fn ts_held_archive_record(cj : base_codec::Json, station : String, op_id : Int) -> Option[base_codec::Json] {
+  if j_str(cj, "method").length() > 0 || !j_bool(cj, "held") || j_opt_bool(cj, "archived") != Some(true) {
+    return None
+  }
+  match base_codec::json_get(cj, "done") {
+    None | Some(base_codec::Json::Null) => ()
+    _ => return None
+  }
+  let session = j_str(cj, "session")
+  if session.length() == 0 {
+    return None
+  }
+  let thread = match base_codec::json_get(cj, "thread") {
+    Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { Some(n.to_int()) } else { None }
+    _ => None
+  }
+  let params : Array[(String, base_codec::Json)] = [
+    ("station", base_codec::json_str(station)),
+    ("session", base_codec::json_str(session)),
+    ("archived", base_codec::json_bool(true)),
+  ]
+  match thread {
+    Some(th) => params.push(("thread", base_codec::json_int(th)))
+    None => ()
+  }
+  let req = match ops_request("chat.archive", base_codec::json_obj(params)) {
+    OpResult::Ok(r) => r
+    _ => return None
+  }
+  let mut out = cj
+  out = j_set_field(out, "opId", base_codec::json_int(op_id))
+  out = j_set_field(out, "station", base_codec::json_str(station))
+  out = j_set_field(out, "chat", base_codec::json_str(session))
+  out = j_set_field(out, "kind", base_codec::json_str("chat.archive"))
+  out = j_set_field(out, "method", base_codec::json_str(req.method))
+  out = j_set_field(out, "path", base_codec::json_str(req.path))
+  out = j_set_field(out, "body", base_codec::json_null())
+  out = j_set_field(out, "changesArchive", base_codec::json_bool(req.effect.changes_archive()))
+  match req.fallback {
+    Some(fb) => {
+      out = j_set_field(out, "fallbackMethod", base_codec::json_str(fb.method))
+      out = j_set_field(out, "fallbackPath", base_codec::json_str(fb.path))
+    }
+    None => ()
+  }
+  Some(out)
+}

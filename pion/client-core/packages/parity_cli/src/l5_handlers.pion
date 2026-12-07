@@ -1011,16 +1011,34 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       }
       out
     }
-    let first = sync::ClientCore::new("ws-1", st_a, rt, db, make_noop_transport(), fn() -> Unit {})
-    first.set_online(true)
-    let call = "{\"id\":1,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st_b + "\",\"session\":\"s-1\",\"thread\":7,\"archived\":true}}"
-    let _ = first.handle_wire(call)
-    rt.advance(50)
+    // (`tsHeld`: the archive was held by the TypeScript core, its record already in the database)
+    if !j_b(args, "tsHeld") {
+      let first = sync::ClientCore::new("ws-1", st_a, rt, db, make_noop_transport(), fn() -> Unit {})
+      first.set_online(true)
+      let call = "{\"id\":1,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st_b + "\",\"session\":\"s-1\",\"thread\":7,\"archived\":true}}"
+      let _ = first.handle_wire(call)
+      rt.advance(50)
+    }
     let held_after_call = rows_of()
+    // (`stop`: left held, for the TypeScript core to read)
+    if j_b(args, "stop") {
+      return Some(ok_resp(base_codec::json_obj([("heldAfterCall", base_codec::json_arr(held_after_call))])))
+    }
     // (started again on the same database: what was held is held still)
     let again = sync::ClientCore::new("ws-1", st_a, rt, db, make_noop_transport(), fn() -> Unit {})
     again.set_online(true)
-    let held_after_restart = again.local_outbox.held_archives(st_b).length()
+    let held_now = again.local_outbox.held_archives(st_b)
+    let held_after_restart = held_now.length()
+    let held_overlays : Array[base_codec::Json] = []
+    for ov in held_now {
+      held_overlays.push(base_codec::json_obj([
+        ("kind", base_codec::json_str(ov.op_kind)),
+        ("method", base_codec::json_str(ov.http_method)),
+        ("path", base_codec::json_str(ov.http_path)),
+        ("session", match ov.resolved_session { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
+        ("thread", match ov.resolved_thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() }),
+      ]))
+    }
     let mut undo_answer = base_codec::json_null()
     if j_b(args, "undo") {
       let undo = "{\"id\":2,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st_b + "\",\"session\":\"s-1\",\"thread\":7,\"archived\":false}}"
@@ -1053,6 +1071,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     return Some(ok_resp(base_codec::json_obj([
       ("heldAfterCall", base_codec::json_arr(held_after_call)),
       ("heldAfterRestart", base_codec::json_int(held_after_restart)),
+      ("heldOverlays", base_codec::json_arr(held_overlays)),
       ("undoAnswer", undo_answer),
       ("requests", base_codec::json_arr(requests)),
       ("rowsAfter", base_codec::json_arr(rows_of())),
