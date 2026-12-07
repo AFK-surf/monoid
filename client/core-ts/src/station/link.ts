@@ -1041,7 +1041,7 @@ export class Links {
             // Live events are not in the event log. Even a resumed stream gives a new snapshot of running sessions.
             self.#told.ratesOpened(address, replyHeader(opened.success, LIVE_RATES) === "1");
             self.#setDiag(link, { misses: 0, slowBackoff: false, retryAt: null, retryWaitMs: null, downAt: null, cloudDown: core.status.cloudDown() }, false);
-            self.#told.freshOpening?.(address);
+            if (!handing && link.state.state !== "online") self.#told.freshOpening?.(address);
             self.setLink(address, { state: "online" });
             // Told what came after the last event heard (RESUMED): nothing is read again. Otherwise (the first stream,
             // one that could not be resumed, a station from before) what the station holds is read now, in the trace of

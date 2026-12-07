@@ -160,8 +160,7 @@ export class FreshWatch {
     if (shown && !was) {
       const pending = this.#pendingWake;
       this.#pendingWake = null;
-      if (pending && monoMs - pending.monoMs <= 2_000) {
-        this.#coldDone = true;
+      if (this.#coldDone && pending && monoMs - pending.monoMs <= 2_000) {
         const trigger: FreshTrigger = pending.network ? "network" : "foreground";
         this.#startLook(trigger, pending.monoMs, pending.wallMs, pending.awayMs > 0 ? pending.awayMs : undefined);
         return;
@@ -206,9 +205,9 @@ export class FreshWatch {
 
   onWorkspaceFocus(monoMs: number, wallMs: number): void {
     if (!this.#shown) return;
-    if (this.#active) {
-      this.#finishLook("left", monoMs, wallMs, false);
-    }
+    // Do not cancel an in-progress look here: callers refresh `inScope` on all links first,
+    // which emits `gone` for stations leaving scope and lets the look adjust without killing cold starts.
+    if (this.#active) return;
     if (!this.#coldDone) {
       this.#maybeStartCold(monoMs, wallMs);
       return;
@@ -254,6 +253,8 @@ export class FreshWatch {
           look.stationsOff++;
         }
       } else if (snap.inScope && !snap.presumedOff && nextFresh !== "fresh") {
+        // Avoid double-tracking if this station was previously in #offTracks.
+        this.#offTracks.delete(station);
         const added = this.#makeTracked(station, look.trigger, look.t0Mono, look.t0Wall, false, snap, false);
         added.wasNonFresh = true;
         look.stations.set(station, added);

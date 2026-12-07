@@ -73,6 +73,7 @@ pub struct FreshWatch {
   mut active : Option[FreshActiveLook]
   mut pending_wake : Option[FreshPendingWake]
   off_tracks : Map[String, FreshTracked]
+  opening : Map[String, Bool]
   mut deadline : Option[effect::Fiber[Unit]]
   out : Array[FreshEmitted]
 }
@@ -85,6 +86,7 @@ pub fn FreshWatch::new() -> FreshWatch {
     active: None,
     pending_wake: None,
     off_tracks: Map::new(),
+    opening: Map::new(),
     deadline: None,
     out: [],
   }
@@ -407,9 +409,8 @@ pub fn FreshWatch::on_shown(self : FreshWatch, shown : Bool, mono_ms : Int64, wa
   self.shown = shown
   if shown && !was {
     match self.pending_wake {
-      Some(pw) if mono_ms - pw.mono_ms <= 2000L => {
+      Some(pw) if self.cold_done && mono_ms - pw.mono_ms <= 2000L => {
         self.pending_wake = None
-        self.cold_done = true
         let trigger = if pw.network { "network" } else { "foreground" }
         let away_opt = if pw.away_ms > 0L { Some(pw.away_ms) } else { None }
         return self.start_look(trigger, pw.mono_ms, pw.wall_ms, away_opt)
@@ -501,6 +502,7 @@ pub fn FreshWatch::on_link(self : FreshWatch, station : String, snap : FreshLink
               look.stations_off += 1
             }
           } else if snap.in_scope && !snap.presumed_off && next_fresh != "fresh" {
+            self.off_tracks.remove(station)
             let added = FreshWatch::make_tracked(station, look.trigger, look.t0_mono, look.t0_wall, false, snap, false)
             added.was_non_fresh = true
             look.stations.set(station, added)
@@ -648,14 +650,16 @@ pub fn FreshWatch::are_active_stations_fresh(self : FreshWatch) -> Bool {
 }
 
 pub fn FreshWatch::on_workspace_focus(self : FreshWatch, mono_ms : Int64, wall_ms : Int64) -> Bool {
-  if !self.shown { return false }
-  if self.active.is_some() { self.finish_look("left", mono_ms, wall_ms, false) }
+  if !self.shown || self.active.is_some() { return false }
   if !self.cold_done { return self.maybe_start_cold(mono_ms, wall_ms) }
   if self.any_scope_non_fresh() { return self.start_look("workspace", mono_ms, wall_ms, None) }
   false
 }
 
 pub fn ClientCore::fresh_focus(self : ClientCore) -> Unit {
+  let keys : Array[String] = []
+  for st in self.client_reports.fresh.links.keys() { keys.push(st) }
+  for st in keys { self.fresh_link(st) }
   let armed = self.client_reports.fresh.on_workspace_focus(self.rt.now(), self.fresh_wall_now())
   self.fresh_flush_emitted(armed)
 }
@@ -699,17 +703,24 @@ pub fn ClientCore::fresh_wake(self : ClientCore, away_ms : Int64, network : Bool
 pub fn ClientCore::fresh_link(self : ClientCore, st : String, resumed : Option[Bool] = None, via : Option[String] = None) -> Unit {
   let ev = self.station_events(st)
   let state = match ev { Some(e) => e.link.state; None => "connecting" }
-  let cause : Option[String] = match ev { Some(e) => if e.link.lock { Some("lock") } else { None }; None => None }
-  let presumed_off = match ev { Some(e) => e.link.lock || e.link.old.is_some(); None => false }
+  if state != "online" {
+    self.client_reports.fresh.opening.remove(st)
+  }
+  let cloud_off = self.station_cloud_says_offline(st)
+  let cause : Option[String] = match ev {
+    Some(e) => if e.link.lock { Some("lock") } else if cloud_off { Some("station") } else { None }
+    None => if cloud_off { Some("station") } else { None }
+  }
+  let presumed_off = cloud_off || (match ev { Some(e) => e.link.lock || e.link.old.is_some(); None => false })
   let (catching, behind) = match self.history.links.get(st) {
     Some(hl) => match hl.catching {
-      None => ("none", 0)
+      None => if state == "online" && self.client_reports.fresh.opening.contains(st) { ("checking", 0) } else { ("none", 0) }
       Some(c) => if c.tallied { ("behind", c.behind.length()) } else { ("checking", 0) }
     }
-    None => ("none", 0)
+    None => if state == "online" && self.client_reports.fresh.opening.contains(st) { ("checking", 0) } else { ("none", 0) }
   }
   let snap = FreshLinkSnap::{
-    in_scope: true,
+    in_scope: self.history_in_view(st),
     presumed_off,
     state,
     cause,

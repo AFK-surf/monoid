@@ -1122,10 +1122,15 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         } else {
           snapshotted[0] = !stream_resumed[0]
           self.last_stream_resumed = stream_resumed[0]
+          let was_online = self.link.state == "online"
+          if !was_online {
+            match self.woke.reports { Some(r) => r.fresh.opening.set(self.station, true); None => () }
+          }
           self.link.opened()
           self.set_state(ConnectionState::Connected)
           let on_conn = self.on_connected
           on_conn()
+          match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
         let memory = self.on_memory_event
         memory("live-rates-opened", base_codec::Json::Null)

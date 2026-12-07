@@ -728,6 +728,7 @@ export class StationsSync {
 
   /// The workspaces in view as links were last kept for them (`focusMoved`).
   #linkedFor = "";
+  #freshFocusKey = "";
 
   /// A UI's focus or workspace changed: where the device follows only the workspaces in view, the stations of one
   /// switched to are linked and those of one left let go.
@@ -741,19 +742,22 @@ export class StationsSync {
       const address = link.addr.toString();
       if (link.own && this.#core.scheduler.queued(address, `${address} marks`) && this.#workspaceInView(ofAddress(address))) this.#marksAsk(address);
     }
+    const current = this.#core.attention?.attend.currentWorkspaces() ?? null;
+    const key = current === null ? "" : [...current].sort().join("\u0001");
+    if (key !== this.#freshFocusKey) {
+      this.#freshFocusKey = key;
+      for (const link of this.#links.values()) this.#pushFreshLink(link.address);
+      this.#fresh.onWorkspaceFocus(this.#core.host.monotonicMs(), this.#core.host.nowMs());
+    }
     if (prefs.otherWorkspacesOn(this.#core.data)) {
       this.#linkedFor = "";
       // (a workspace switched to whose stations wait behind the one in view: dialed now)
       if (this.#links.waiting()) this.reconcile();
       return;
     }
-    const current = this.#core.attention?.attend.currentWorkspaces() ?? null;
-    const key = current === null ? "" : [...current].sort().join("\u0001");
     if (key === this.#linkedFor) return;
     this.#linkedFor = key;
     this.reconcile();
-    for (const link of this.#links.values()) this.#pushFreshLink(link.address);
-    this.#fresh.onWorkspaceFocus(this.#core.host.monotonicMs(), this.#core.host.nowMs());
   }
 
   /// The rest of the stations' histories follows the workspace in view (`#workspaceInView`): of one switched to, taken up
