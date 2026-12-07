@@ -699,7 +699,7 @@ impl Endpoint {
         }
         let _ = tokio::join!(
             self.mesh.clear(),
-            tokio::time::timeout(CLOSE_TIMEOUT, self.inner.close()),
+            close_endpoint_bounded(self.inner.clone(), CLOSE_TIMEOUT),
         );
     }
 }
@@ -731,6 +731,17 @@ async fn dial(
 
 /// How long an endpoint's graceful close may wait on draining connections before returning.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Closes `endpoint` in a detached task so timing out stops waiting without dropping the
+/// `iroh::Endpoint::close()` future mid-drain (which would leave the endpoint actor unclosed).
+async fn close_endpoint_bounded(endpoint: IrohEndpoint, limit: Duration) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        endpoint.close().await;
+        let _ = tx.send(());
+    });
+    let _ = tokio::time::timeout(limit, rx).await;
+}
 
 /// How long a connection coming in may take over its handshake. Unbounded, it was bounded only by the connection's idle
 /// timeout (CONNECTION_IDLE_MS): a device dials every relay at once and lets go of the endpoints it did not choose

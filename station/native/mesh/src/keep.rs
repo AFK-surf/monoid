@@ -61,6 +61,17 @@ pub async fn keep(endpoint: Endpoint, relay: RelayUrl, entries: Entries, token: 
     }
 }
 
+/// Closes `endpoint` in a detached task so a timeout stops waiting without dropping
+/// `iroh::Endpoint::close()` mid-drain (which would leave the endpoint actor unclosed).
+async fn close_endpoint_bounded(endpoint: Endpoint, limit: Duration) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        endpoint.close().await;
+        let _ = tx.send(());
+    });
+    let _ = tokio::time::timeout(limit, rx).await;
+}
+
 /// One hold: a keeper on the relay, the station connected to it through the relay, until that connection ends.
 async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, token: Option<String>) -> Result<()> {
     let key = SecretKey::generate();
@@ -92,7 +103,7 @@ async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, tok
         Err::<(), _>(anyhow!("connection through the relay ended: {reason}"))
     }
     .await;
-    let _ = tokio::time::timeout(CLOSE_TIMEOUT, keeper.close()).await;
+    close_endpoint_bounded(keeper, CLOSE_TIMEOUT).await;
     held
 }
 
@@ -138,7 +149,7 @@ pub async fn probe(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>
         return ProbeResult::ProbeOffline;
     };
     if tokio::time::timeout(PROBE_TIMEOUT, probe.online()).await.is_err() {
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, probe.close()).await;
+        close_endpoint_bounded(probe, CLOSE_TIMEOUT).await;
         return ProbeResult::ProbeOffline;
     }
     let addr = EndpointAddr::new(probe.id()).with_relay_url(relay.clone());
@@ -155,7 +166,7 @@ pub async fn probe(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>
         }
         _ => ProbeResult::EndpointFailed,
     };
-    let _ = tokio::time::timeout(CLOSE_TIMEOUT, probe.close()).await;
+    close_endpoint_bounded(probe, CLOSE_TIMEOUT).await;
     result
 }
 
