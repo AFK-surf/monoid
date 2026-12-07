@@ -73,3 +73,43 @@ test("a key one language lacks: fails, nothing written", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an expression after a table's string: --check fails, writing makes the line the string alone", () => {
+  const dir = copy();
+  try {
+    const f = join(dir, TABLES[0]!);
+    const lines = readFileSync(f, "utf8").split("\n");
+    const at = lines.findIndex((l) => l.startsWith("let en_packed : String = "));
+    assert.ok(at >= 0, "sfbase says en_packed");
+    const line = lines[at]!;
+    lines[at] = line + ' + "!"';
+    writeFileSync(f, lines.join("\n"));
+    assert.equal(run(dir, "--check").status, 1);
+    assert.equal(run(dir).status, 0);
+    assert.equal(run(dir, "--check").status, 0);
+    assert.equal(readFileSync(f, "utf8").split("\n")[at], line);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an expression after the keys' string: fails, nothing written", () => {
+  const dir = copy();
+  try {
+    const f = join(dir, TABLES[0]!);
+    const lines = readFileSync(f, "utf8").split("\n");
+    const at = lines.findIndex((l) => l.startsWith("let words_keys : String = "));
+    assert.ok(at >= 0, "sfbase says words_keys");
+    lines[at] = lines[at] + ' + "\\u{1e}x"';
+    writeFileSync(f, lines.join("\n"));
+    const before = tables(dir);
+    for (const args of [[], ["--check"]]) {
+      const r = run(dir, ...args);
+      assert.equal(r.status, 1, `${args.join(" ") || "write"}: ${r.stdout}`);
+      assert.match(r.stderr, /words_keys is more than one string literal/);
+      tables(dir).forEach((t, i) => assert.ok(t.equals(before[i]!), `${TABLES[i]} changed`));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -92,11 +92,14 @@ function unquote(s, i) {
 const body = (s) =>
   s.replace(/[\\"\n\t\r\u{1e}\u{1f}]/gu, (c) => ({ "\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t", "\r": "\\r", "\u{1e}": "\\u{1e}", "\u{1f}": "\\u{1f}" })[c]);
 
-// a string's line (`let <ident> : String = "…"`): its words, or undefined when the line is not there
+// a string's line (`let <ident> : String = "…"`): its words, or undefined when the line is not there; `whole` when the
+// literal ends the line (nothing put after it)
 const stringAt = (ls, ident) => {
   const pre = `let ${ident} : String = "`;
   const at = ls.findIndex((l) => l.startsWith(pre));
-  return at < 0 ? [at, undefined] : [at, unquote(ls[at], pre.length)[0]];
+  if (at < 0) return [at, undefined, false];
+  const [text, end] = unquote(ls[at], pre.length);
+  return [at, text, end === ls[at].length];
 };
 const writeString = (ident, text) => `let ${ident} : String = "${body(text)}"`;
 const split = (text, sep) => (text === "" ? [] : text.split(sep));
@@ -111,8 +114,9 @@ const lines = (rel) => {
 for (const pkg of PACKAGES) {
   const rel = `${pkg}/src/00_init_order.pion`;
   const ls = lines(rel);
-  const [, keysText] = stringAt(ls, "words_keys");
+  const [, keysText, keysWhole] = stringAt(ls, "words_keys");
   if (keysText === undefined) { fatal.push(`${rel}: no words_keys`); continue; }
+  if (!keysWhole) { fatal.push(`${rel}: words_keys is more than one string literal`); continue; }
   const keys = split(keysText, "\u{1e}");
   const seen = new Set();
   for (const k of keys) {
@@ -133,11 +137,12 @@ for (const pkg of PACKAGES) {
       want.push(one === undefined ? w : w + "\u{1f}" + one);
     }
     const text = want.join("\u{1e}");
-    if (text !== have) {
+    const line = writeString(`${ident}_packed`, text);
+    if (line !== ls[at]) {
       const old = split(have, "\u{1e}");
       const differ = keys.filter((_, i) => old[i] !== want[i]).slice(0, 5);
       problems.push(`${rel}: ${ident}_packed is not what client/i18n/catalog/${dir} says${differ.length ? ` (${differ.join(", ")}…)` : ""}`);
-      ls[at] = writeString(`${ident}_packed`, text);
+      ls[at] = line;
     }
   }
 }
