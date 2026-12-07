@@ -118,62 +118,53 @@ pub fn first_text(db : sql_db::Db, thread : base_codec::Json) -> Result[base_cod
   )
 }
 
-/// Bulk `last_said` for every thread when `merged_read_ready` is true; returns `Ok(None)` when the
-/// legacy edit view is not ready so callers fall back to per-thread bounded lookups.
-pub fn last_said_all(
+/// Bulk `last_said` for a batch of thread IDs when `merged_read_ready` is true; returns `Ok(None)`
+/// when the legacy edit view is not ready so callers fall back to per-thread bounded lookups.
+/// Wrapped in a single savepoint so readiness check and `merged` read share one snapshot even when
+/// called outside an outer read transaction.
+pub fn last_said_batch(
   db : sql_db::Db,
+  threads : Array[base_codec::Json],
 ) -> Result[Option[Map[String, base_codec::Json]], ReadError] {
-  let ready = match builders_legacy::merged_read_ready(db) {
-    Ok(b) => b
-    Err(e) => return Err(map_step_err(e))
+  if threads.length() == 0 {
+    return Ok(Some(Map::new()))
   }
-  if !ready {
-    return Ok(None)
+  let id_strs : Array[base_codec::Json] = []
+  for i in 0..<threads.length() {
+    id_strs.push(base_codec::json_str(id_key(threads[i])))
   }
-  let rows = match db.all(
-    "SELECT m.* FROM thread_state t CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.said_n IS NOT NULL",
-    [],
-  ) {
-    Ok(rs) => rs
-    Err(e) => return Err(map_sql_err(e))
-  }
-  let out : Map[String, base_codec::Json] = Map::new()
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    out.set(js_text(field(r, "thread")), to_message(r))
-  }
-  Ok(Some(out))
-}
-
-/// Bulk `first_text` for every thread when `merged_read_ready` is true; returns `Ok(None)` when
-/// the legacy edit view is not ready so callers fall back to per-thread bounded lookups.
-pub fn first_text_all(
-  db : sql_db::Db,
-) -> Result[Option[Map[String, base_codec::Json]], ReadError] {
-  let ready = match builders_legacy::merged_read_ready(db) {
-    Ok(b) => b
-    Err(e) => return Err(map_step_err(e))
-  }
-  if !ready {
-    return Ok(None)
-  }
-  let rows = match db.all(
-    "SELECT t.thread AS thread, substr(m.text, 1, 300) AS t FROM thread_state t CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.person_n IS NOT NULL",
-    [],
-  ) {
-    Ok(rs) => rs
-    Err(e) => return Err(map_sql_err(e))
-  }
-  let out : Map[String, base_codec::Json] = Map::new()
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    out.set(js_text(field(r, "thread")), field(r, "t"))
-  }
-  Ok(Some(out))
+  db.savepoint_swallow_err(
+    "last_said_batch_read",
+    fn(sp_db : sql_db::Db) -> Result[Option[Map[String, base_codec::Json]], ReadError] {
+      let ready = match builders_legacy::merged_read_ready(sp_db) {
+        Ok(b) => b
+        Err(e) => return Err(map_step_err(e))
+      }
+      if !ready {
+        return Ok(None)
+      }
+      let rows = match sp_db.all(
+        "SELECT m.* FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.said_n IS NOT NULL",
+        [ids_json(id_strs)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(map_sql_err(e))
+      }
+      let out : Map[String, base_codec::Json] = Map::new()
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        out.set(id_key(field(r, "thread")), to_message(r))
+      }
+      Ok(Some(out))
+    },
+    map_sql_err,
+  )
 }
 
 /// Bulk `first_text` for a batch of thread IDs when `merged_read_ready` is true; returns
 /// `Ok(None)` when the legacy edit view is not ready so callers fall back to per-thread lookups.
+/// Wrapped in a single savepoint so readiness check and `merged` read share one snapshot even when
+/// called outside an outer read transaction.
 pub fn first_text_batch(
   db : sql_db::Db,
   threads : Array[base_codec::Json],
@@ -181,26 +172,36 @@ pub fn first_text_batch(
   if threads.length() == 0 {
     return Ok(Some(Map::new()))
   }
-  let ready = match builders_legacy::merged_read_ready(db) {
-    Ok(b) => b
-    Err(e) => return Err(map_step_err(e))
+  let id_strs : Array[base_codec::Json] = []
+  for i in 0..<threads.length() {
+    id_strs.push(base_codec::json_str(id_key(threads[i])))
   }
-  if !ready {
-    return Ok(None)
-  }
-  let rows = match db.all(
-    "SELECT t.thread AS thread, substr(m.text, 1, 300) AS t FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.person_n IS NOT NULL",
-    [ids_json(threads)],
-  ) {
-    Ok(rs) => rs
-    Err(e) => return Err(map_sql_err(e))
-  }
-  let out : Map[String, base_codec::Json] = Map::new()
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    out.set(js_text(field(r, "thread")), field(r, "t"))
-  }
-  Ok(Some(out))
+  db.savepoint_swallow_err(
+    "first_text_batch_read",
+    fn(sp_db : sql_db::Db) -> Result[Option[Map[String, base_codec::Json]], ReadError] {
+      let ready = match builders_legacy::merged_read_ready(sp_db) {
+        Ok(b) => b
+        Err(e) => return Err(map_step_err(e))
+      }
+      if !ready {
+        return Ok(None)
+      }
+      let rows = match sp_db.all(
+        "SELECT CAST(t.thread AS TEXT) AS thread, substr(m.text, 1, 300) AS t FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.person_n IS NOT NULL",
+        [ids_json(id_strs)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(map_sql_err(e))
+      }
+      let out : Map[String, base_codec::Json] = Map::new()
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        out.set(id_key(field(r, "thread")), field(r, "t"))
+      }
+      Ok(Some(out))
+    },
+    map_sql_err,
+  )
 }
 
 fn json_arr_has(arr : Array[base_codec::Json], v : base_codec::Json) -> Bool {

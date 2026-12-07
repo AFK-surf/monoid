@@ -426,7 +426,7 @@ pub fn cc_missing_sessions(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let dispatch_rows = match db.all("SELECT thread FROM cc_order_dispatch ORDER BY thread LIMIT 65", []) {
+  let dispatch_rows = match db.all("SELECT CAST(thread AS TEXT) AS thread FROM cc_order_dispatch ORDER BY thread LIMIT 65", []) {
     Ok(rs) => rs
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
@@ -444,45 +444,67 @@ pub fn cc_missing_sessions(
     }
     return Ok(missing)
   }
-  let complete_rows = match db.all("SELECT session FROM cc_sessions WHERE complete = 1", []) {
-    Ok(rs) => rs
-    Err(e) => return Err(builders_core::StepError::Sql(e))
+  let str_sessions : Array[base_codec::Json] = []
+  let seen_s : Map[String, Bool] = Map::new()
+  for i in 0..<sessions.length() {
+    match sessions[i] {
+      base_codec::Json::Str(k) => {
+        if !seen_s.contains(k) {
+          seen_s.set(k, true)
+          str_sessions.push(sessions[i])
+        }
+      }
+      _ => ()
+    }
   }
   let complete : Map[String, Bool] = Map::new()
-  for i in 0..<complete_rows.length() {
-    match sql_db::row_val(complete_rows[i], "session") {
-      base_codec::Json::Str(k) => complete.set(k, true)
-      _ => ()
-    }
-  }
-  let dirty_rows = match db.all("SELECT DISTINCT session FROM cc_session_dirty", []) {
-    Ok(rs) => rs
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
   let dirty : Map[String, Bool] = Map::new()
-  for i in 0..<dirty_rows.length() {
-    match sql_db::row_val(dirty_rows[i], "session") {
-      base_codec::Json::Str(k) => dirty.set(k, true)
-      _ => ()
-    }
-  }
   let affected : Map[String, Bool] = Map::new()
-  if dispatch_rows.length() > 0 {
-    let tids : Array[base_codec::Json] = []
-    for i in 0..<dispatch_rows.length() {
-      tids.push(sql_db::row_val(dispatch_rows[i], "thread"))
-    }
-    let aff_rows = match db.all(
-      "SELECT DISTINCT session FROM cc_session_rows WHERE thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
-      [base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(tids)))],
+  if str_sessions.length() > 0 {
+    let s_param = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(str_sessions)))
+    let complete_rows = match db.all(
+      "SELECT j.value AS session FROM json_each(?1) j JOIN cc_sessions c ON c.session = j.value WHERE c.complete = 1",
+      [s_param],
     ) {
       Ok(rs) => rs
       Err(e) => return Err(builders_core::StepError::Sql(e))
     }
-    for i in 0..<aff_rows.length() {
-      match sql_db::row_val(aff_rows[i], "session") {
-        base_codec::Json::Str(k) => affected.set(k, true)
+    for i in 0..<complete_rows.length() {
+      match sql_db::row_val(complete_rows[i], "session") {
+        base_codec::Json::Str(k) => complete.set(k, true)
         _ => ()
+      }
+    }
+    let dirty_rows = match db.all(
+      "SELECT j.value AS session FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM cc_session_dirty d WHERE d.session = j.value)",
+      [s_param],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(builders_core::StepError::Sql(e))
+    }
+    for i in 0..<dirty_rows.length() {
+      match sql_db::row_val(dirty_rows[i], "session") {
+        base_codec::Json::Str(k) => dirty.set(k, true)
+        _ => ()
+      }
+    }
+    if dispatch_rows.length() > 0 {
+      let tids : Array[base_codec::Json] = []
+      for i in 0..<dispatch_rows.length() {
+        tids.push(sql_db::row_val(dispatch_rows[i], "thread"))
+      }
+      let aff_rows = match db.all(
+        "SELECT j.value AS session FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM json_each(?2) d CROSS JOIN cc_session_rows r ON r.session = j.value AND r.thread = CAST(d.value AS INTEGER))",
+        [s_param, base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(tids)))],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(builders_core::StepError::Sql(e))
+      }
+      for i in 0..<aff_rows.length() {
+        match sql_db::row_val(aff_rows[i], "session") {
+          base_codec::Json::Str(k) => affected.set(k, true)
+          _ => ()
+        }
       }
     }
   }

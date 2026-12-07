@@ -40,14 +40,15 @@ pub struct Db {
 }
 
 fn is_tx_control_sql(sql : String) -> Bool {
+  if sql.contains(";") {
+    return false
+  }
   sql == "BEGIN" ||
   sql == "BEGIN DEFERRED" ||
   sql == "BEGIN IMMEDIATE" ||
   sql == "COMMIT" ||
-  sql == "ROLLBACK" ||
   sql.starts_with("SAVEPOINT ") ||
-  sql.starts_with("RELEASE ") ||
-  sql.starts_with("ROLLBACK TO ")
+  sql.starts_with("RELEASE ")
 }
 
 fn Db::enter_schema_snapshot(self : Db) -> Unit {
@@ -687,6 +688,7 @@ pub fn Db::all(
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
+    self.invalidate_schema_cache_if_needed(sql)
   }
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
@@ -760,7 +762,10 @@ pub fn RowCursor::str(self : RowCursor, index : Int) -> String {
 /// The callback must not re-execute the same `sql` string on `self` while iterating.
 pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], on_row : (RowCursor) -> Unit) -> Result[Unit, SqlError] {
   let kept = match self.prepared(sql, params) { Ok(k) => k; Err(e) => return Err(e) }
-  if !kept.reads_only { self.changed = self.changed + 1 }
+  if !kept.reads_only {
+    self.changed = self.changed + 1
+    self.invalidate_schema_cache_if_needed(sql)
+  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let cur = RowCursor::{ stmt: kept.stmt, len_buf: len_buf }
   while true {
@@ -800,6 +805,7 @@ pub fn Db::all_rows(
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
+    self.invalidate_schema_cache_if_needed(sql)
   }
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
@@ -857,6 +863,7 @@ pub fn Db::all_ordered(
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
+    self.invalidate_schema_cache_if_needed(sql)
   }
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)

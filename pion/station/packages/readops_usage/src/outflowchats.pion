@@ -892,7 +892,7 @@ pub fn outflow_chats(
     for j in 0..<rows.length() {
       let r = rows[j]
       let tv = readops_core::field(r, "thread")
-      let k = readops_core::js_text(tv)
+      let k = readops_core::id_key(tv)
       if !candidates.contains(k) {
         cand_keys.push(k)
       }
@@ -942,7 +942,7 @@ pub fn outflow_chats(
   if use_batch {
     let tid_arr : Array[base_codec::Json] = []
     for i in 0..<threads.length() {
-      tid_arr.push(threads[i].0)
+      tid_arr.push(base_codec::json_str(readops_core::id_key(threads[i].0)))
     }
     let tid_param = readops_core::ids_json(tid_arr)
     let t_rows = match db.all(
@@ -954,7 +954,7 @@ pub fn outflow_chats(
     }
     for i in 0..<t_rows.length() {
       let row = t_rows[i]
-      threads_by_id.set(readops_core::js_text(readops_core::field(row, "id")), row)
+      threads_by_id.set(readops_core::id_key(readops_core::field(row, "id")), row)
     }
     let ts_rows = match db.all(
       "SELECT * FROM thread_sessions WHERE thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY thread, joined_at, rowid",
@@ -966,7 +966,7 @@ pub fn outflow_chats(
     let s_keys : Array[base_codec::Json] = []
     for i in 0..<ts_rows.length() {
       let row = ts_rows[i]
-      let tk = readops_core::js_text(readops_core::field(row, "thread"))
+      let tk = readops_core::id_key(readops_core::field(row, "thread"))
       match members_by_thread.get(tk) {
         Some(arr) => arr.push(row)
         None => members_by_thread.set(tk, [row])
@@ -994,7 +994,7 @@ pub fn outflow_chats(
   let listed : Array[(Map[String, base_codec::Json], Array[String], Double, Option[String])] = []
   for i in 0..<threads.length() {
     let t = threads[i]
-    let tid_k = readops_core::js_text(t.0)
+    let tid_k = readops_core::id_key(t.0)
     let thread = if use_batch {
       match threads_by_id.get(tid_k) {
         Some(row) => row
@@ -1232,7 +1232,7 @@ pub fn outflow_chats(
     let needs_first = !readops_chats::given_title(thread) && !is_own_surface
     let first = if needs_first {
       match first_texts {
-        Some(ft_map) => ft_map.get(readops_core::js_text(id)).unwrap_or(base_codec::json_null())
+        Some(ft_map) => ft_map.get(readops_core::id_key(id)).unwrap_or(base_codec::json_null())
         None => {
           match readops_core::first_text(db, id) {
             Ok(v) => v
