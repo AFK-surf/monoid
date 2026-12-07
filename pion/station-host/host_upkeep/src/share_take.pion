@@ -93,6 +93,11 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   }
   let email = if subscription(p) { email_of(w,self.data,p).unwrap_or("") } else { "" }
   let share = jget(p,"share")
+  // (one shared by a selector is handed over with it, to a station that reads selectors alone: one that does not
+  // would keep its `allow` and lend it to stations the selector does not)
+  let selector = jget(share,"selector")
+  if has_selector(p) && jstr(share,"id") == "" { fail("the account has a share selector but is not shared: it is not handed over"); return }
+  if has_selector(p) && !self.sel.reads.contains(to) { fail("that station has not said that it reads share selectors: an account shared by one is not handed over to it"); return }
   let sharing = jstr(share,"id") == "" && share_refusal(p).is_none() && me != ""
   let name = if jstr(p,"name") != "" { jstr(p,"name") } else { profile }
   let served = self.shared_in(p)
@@ -111,8 +116,9 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
     return
   }
   let id = if sharing { match new_share_id() { Ok(i) => i; Err(e) => { fail(e); return } } } else { jstr(share,"id") }
-  let auto = !sharing && jtrue(share,"allowAuto")
-  let allow = if sharing { station_common::json_str_arr([me,to]) } else if auto { self.allow_now(p) } else { allow_of(jget(share,"allow")) }
+  let auto = !sharing && jtrue(share,"allowAuto") && !has_selector(p)
+  // (one with a selector: the stations it lends to now, by name, never "every station")
+  let allow = if sharing { station_common::json_str_arr([me,to]) } else if auto || has_selector(p) { self.allow_now(p) } else { allow_of(jget(share,"allow")) }
   if sharing {
     // (shared with this station and the one it goes to alone: neither every station nor a third gains anything; kept
     // as a move's own before it is made, undone as the login comes home)
@@ -126,6 +132,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   let version = match was { Some(h) => match version_of(h) { Num(n,_) => n.to_int() + 1; _ => 1 }; None => 1 }
   request.push(("id",base_codec::json_str(id)))
   request.push(("allow",allow))
+  if !(selector is Null) { request.push(("selector",selector)) }
   if auto { request.push(("allowAuto",base_codec::json_bool(true))); request.push(("extra",allow_of(jget(share,"allow")))) }
   request.push(("version",base_codec::json_int(version)))
   request.push(("quotaRevision",match was { Some(h) => num_or0(base_codec::json_obj_get(h,"quotaRevision").unwrap_or(base_codec::json_int(0))); None => base_codec::json_int(0) }))
@@ -427,7 +434,10 @@ fn Sharing::take(self : Sharing, w : Option[World], peer : String, request : bas
   let extra = json_strings(jget(request,"extra"))
   base_codec::json_obj_set(made,"id",base_codec::json_str(local))
   base_codec::json_obj_set(made,"home",base_codec::json_str("homes/" + local))
-  base_codec::json_obj_set(made,"share",if auto { base_codec::json_obj([("id",base_codec::json_str(id)),("allow",if extra.length() > 0 { station_common::json_str_arr(extra) } else { base_codec::json_null() }),("allowAuto",base_codec::json_bool(true))]) } else { base_codec::json_obj([("id",base_codec::json_str(id)),("allow",allow)]) })
+  let share : Array[(String,base_codec::Json)] = if auto { [("id",base_codec::json_str(id)),("allow",if extra.length() > 0 { station_common::json_str_arr(extra) } else { base_codec::json_null() }),("allowAuto",base_codec::json_bool(true))] } else { [("id",base_codec::json_str(id)),("allow",allow)] }
+  // (its selector comes with it: here it is shared by it alone, as it was there)
+  match jget(request,"selector") { Null => (); selector => share.push(("selector",selector)) }
+  base_codec::json_obj_set(made,"share",base_codec::json_obj(share))
   let hash = profile_hash(w,self.data,base_codec::json_obj(made),self.shared_in(base_codec::json_obj(made)))
   update_profiles(w,self.data,fn(l : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
     let out : Array[base_codec::Json] = []

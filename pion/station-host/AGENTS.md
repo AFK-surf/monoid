@@ -112,8 +112,9 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   (`is_unsaid_borrowed`): left out of the summary, the world and the pick alike, never given a made-up group. A copy
   that may not run here (not to be borrowed, of another egress group) is in no summary of this station's.
 - A shared profile with a `share.selector` is lent by it alone, as `sched_core::matches_share_selector_json` judges
-  it over the labels and egress group each station said this run: an invalid selector lends to none, and a station
-  not heard from is neither lent to nor told its copy is gone.
+  it over the labels and egress group each station said this run, on every way a login leaves (a copy, a move, a
+  change of host, which keeps the selector): what is no valid selector lends to none, as the world says it, and a
+  station not heard from or saying no scheduling is not lent to.
 - The policies' table is made as the sessions actor starts (`sched_policy_ensure`): a store the Node station made has
   none, and a read that fails is never taken for no policy.
 - A move or connect claim is kept on disk before it is acted on, settled before it is asked again, and never taken

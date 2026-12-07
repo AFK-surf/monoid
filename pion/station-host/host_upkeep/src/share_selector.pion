@@ -9,26 +9,44 @@ import "station_rules_bridge"
 // of it kept here, so it fails closed as there: one that names nothing, has a key or operator pion/sched does not
 // know or a value not a string, or is no selector at all (a scope word, a list of stations) lends to no station. A
 // profile that has one is shared by it alone (its `allow` and `allowAuto` say nothing then); one that has none is
-// shared as before. The same judgment makes the list a copy is told (`allow_now`) and admits each request
-// (`share_refused`), so neither says more than the other.
+// shared as before. The same judgment makes the list a copy is told (`allow_now`), admits each request
+// (`share_refused`) and lets a login be lent for a move (`selector_refusal`), so none says more than the other; and
+// whatever writes a profile's share again keeps its selector (share_serve.pion `share_profile`, share_take.pion).
 //
 // It is judged over what each station said of its own scheduling this run (`scheduling` of its `share.autoChats`, else
-// of its `describe`: its labels and egress group). A station not heard from yet is neither lent to nor told its copy
-// is gone, as for `allowAuto`; one that says no labels or group matches no selector.
+// of its `describe`: its labels and egress group, checked as config.json's are wherever they are read). A station not
+// heard from yet is neither lent to nor told its copy is gone, as for `allowAuto`; one that says it sets none matches
+// no selector, whatever the selector asks (one asking that a label be absent too).
+
+// What the selectors are judged over.
+struct ShareSelectors {
+  // By station: what it said of its scheduling this run (its labels and egress group; null: it sets none).
+  said : Map[String,base_codec::Json]
+  // The stations that said it in their `share.autoChats`: those that read a selector themselves (one from before says
+  // none there, and its `describe` is asked).
+  reads : Map[String,Bool]
+}
+
+fn ShareSelectors::new() -> ShareSelectors { ShareSelectors::{said:Map::new(),reads:Map::new()} }
 
 fn has_selector(p : base_codec::Json) -> Bool { !(jget(jget(p,"share"),"selector") is Null) }
 
-// What a station says of its scheduling for a selector to read: config.json's labels and egress group, null for none.
-fn scheduling_said(cfg : base_codec::Json) -> base_codec::Json {
+// What of a station's checked scheduling a selector reads: its labels and egress group, null where it sets neither.
+fn scheduling_fields(scheduling : base_codec::Json) -> base_codec::Json {
   let fields : Array[(String,base_codec::Json)] = []
-  match jget(jget(cfg,"scheduling"),"labels") { Obj(ls) if ls.length() > 0 => fields.push(("labels",base_codec::json_obj(ls))); _ => () }
-  match jget(jget(cfg,"scheduling"),"egressGroup") { Str(g) if g != "" => fields.push(("egressGroup",base_codec::json_str(g))); _ => () }
+  match jget(scheduling,"labels") { Obj(ls) if ls.length() > 0 => fields.push(("labels",base_codec::json_obj(ls))); _ => () }
+  match jget(scheduling,"egressGroup") { Str(g) if g != "" => fields.push(("egressGroup",base_codec::json_str(g))); _ => () }
   if fields.length() == 0 { base_codec::json_null() } else { base_codec::json_obj(fields) }
 }
 
-// Whether profile `p`'s selector lends it to a station that said `said` of its scheduling.
+// What this station says of its scheduling for a selector to read: config.json's, as its `describe` says it
+// (`station_scheduling_of`: one that is not right is said as none, never half of it).
+fn scheduling_said(cfg : base_codec::Json) -> base_codec::Json { scheduling_fields(station_scheduling_of(cfg)) }
+
+// Whether profile `p`'s selector lends it to a station that said `said` of its scheduling: never to one that said it
+// sets none (no labels are not labels a selector may match by their absence).
 fn selector_lends(p : base_codec::Json, said : base_codec::Json) -> Bool {
-  let labels = match jget(said,"labels") { Obj(ls) => base_codec::json_obj(ls); _ => base_codec::json_obj([]) }
+  let labels = match said { Obj(_) => match jget(said,"labels") { Obj(ls) => base_codec::json_obj(ls); _ => base_codec::json_obj([]) }; _ => return false }
   sched_core::matches_share_selector_json(station_rules_bridge::base_to_form(jget(jget(p,"share"),"selector")),station_rules_bridge::base_to_form(labels),jstr(said,"egressGroup"))
 }
 
@@ -46,13 +64,41 @@ fn selected_for(p : base_codec::Json, me : String, said : Map[String,base_codec:
 // Whether a profile waits for `peer`'s word on itself before it is lent to it or it is told gone: one following the
 // whitelist for whether it is on it, one with a selector for its scheduling.
 fn Sharing::awaits(self : Sharing, p : base_codec::Json, peer : String) -> Bool {
-  if has_selector(p) { !self.sched_said.contains(peer) } else { jtrue(jget(p,"share"),"allowAuto") && !self.state.auto_peers.contains(peer) }
+  if has_selector(p) { !self.sel.said.contains(peer) } else { jtrue(jget(p,"share"),"allowAuto") && !self.state.auto_peers.contains(peer) }
 }
 
-// A station's word on its scheduling, kept for this run: whether it changed what is known of it.
-fn Sharing::heard_scheduling(self : Sharing, peer : String, said : base_codec::Json) -> Bool {
-  let now = match said { Obj(_) => said; _ => base_codec::json_null() }
-  let changed = match self.sched_said.get(peer) { Some(was) => base_codec::json_stringify(was) != base_codec::json_stringify(now); None => true }
-  self.sched_said.set(peer,now)
+// Why a profile with a selector is not lent to station `to` for a move in workspace `ws` (share_move.pion `lend_to`,
+// asked before anything is changed or sent): none where it has no selector or the selector lends it there.
+fn Sharing::selector_refusal(self : Sharing, p : base_codec::Json, to : String, ws : String) -> Option[String] {
+  if !has_selector(p) { return None }
+  if jstr(jget(p,"share"),"id") == "" { return Some("the login has a share selector but is not shared: it is not lent") }
+  match share_refused(p,self.rosters,self.state.auto_peers,to,ws,said=self.sel.said) {
+    None => None
+    Some(e) if e == AUTO_UNKNOWN => Some("this station has not heard yet what that station says of its labels and egress group: the login, shared by a selector, is not lent")
+    Some(_) => Some("the login's share selector does not lend it to that station: it is not lent")
+  }
+}
+
+// A station's scheduling as it or its `describe` said it, kept for this run as a selector reads it: whether it changed
+// what is known of it.
+fn Sharing::heard_scheduling(self : Sharing, peer : String, scheduling : base_codec::Json) -> Bool {
+  let now = scheduling_fields(scheduling)
+  let changed = match self.sel.said.get(peer) { Some(was) => base_codec::json_stringify(was) != base_codec::json_stringify(now); None => true }
+  self.sel.said.set(peer,now)
   changed
+}
+
+// What a station's `share.autoChats` says of its scheduling (none: a station from before, which says nothing of it
+// there): kept, the station then one that reads selectors; where it says nothing, what was known of it is let go (it
+// may be a station put back to an older build), so that its `describe` is asked and nothing is lent on a word it no
+// longer says. Whether the shares are to be brought in line.
+fn Sharing::pushed_scheduling(self : Sharing, peer : String, scheduling : Option[base_codec::Json]) -> Bool {
+  match scheduling {
+    Some(said) => { self.sel.reads.set(peer,true); self.heard_scheduling(peer,said) }
+    None => {
+      let _ = self.sel.reads.remove(peer)
+      let _ = self.sel.said.remove(peer)
+      true
+    }
+  }
 }

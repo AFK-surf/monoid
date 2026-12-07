@@ -23,6 +23,9 @@ fn Sharing::lend_to(self : Sharing, w : Option[World], profile : String, to : St
   let me = self.rosters.station
   if me == "" || !self.rosters.known { let _ = reply.send(Err(STATIONS_UNKNOWN)); return }
   if !share_allowed_in(p,ws,self.rosters.home) || !self.reach_in(p,to,ws) { let _ = reply.send(Err("the login does not serve the chat's workspace on both stations: it is not lent")); return }
+  // (one shared by a selector goes only where the selector lends it: asked before its share is changed or anything
+  // of its login is sent)
+  match self.selector_refusal(p,to,ws) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
   let share = jget(p,"share")
   let mut made = false
   let mut widened = false

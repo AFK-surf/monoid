@@ -484,10 +484,10 @@ test "a full account that takes any model but one it turned off is refused for t
 }
 
 test "config.json's scheduling may cap the station's sessions" {
-  let ok = match validate_station_scheduling(sched_j("{\"maxSessions\":8,\"egressGroup\":\"egress-east\"}")) { Ok(s) => s; Err(_) => panic("a cap is taken") }
+  let ok = match host_upkeep::validate_station_scheduling(sched_j("{\"maxSessions\":8,\"egressGroup\":\"egress-east\"}")) { Ok(s) => s; Err(_) => panic("a cap is taken") }
   sched_must(base_codec::json_stringify(ok) == "{\"egressGroup\":\"egress-east\",\"maxSessions\":8}", "kept in the fixed order: " + base_codec::json_stringify(ok))
   for bad in ["{\"maxSessions\":0}", "{\"maxSessions\":-1}", "{\"maxSessions\":1.5}", "{\"maxSessions\":\"8\"}"] {
-    sched_must(validate_station_scheduling(sched_j(bad)) is Err(_), "refused: " + bad)
+    sched_must(host_upkeep::validate_station_scheduling(sched_j(bad)) is Err(_), "refused: " + bad)
   }
-  sched_must(validate_station_scheduling(sched_j("{\"maxSessions\":null}")) is Ok(_), "null says none")
+  sched_must(host_upkeep::validate_station_scheduling(sched_j("{\"maxSessions\":null}")) is Ok(_), "null says none")
 }

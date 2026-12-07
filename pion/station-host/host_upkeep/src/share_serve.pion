@@ -110,7 +110,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
 // a station is, the plane's list (refused apart, a copy kept on that). Asked again before anything is lent.
 fn Sharing::lendable(self : Sharing, w : Option[World], id : String, peer : String, ws : String) -> Result[base_codec::Json,String] {
   let p = match self.shares(w).get(id) { Some(p) => p; None => return Err(NOT_SHARED) }
-  match share_refused(p,self.rosters,self.state.auto_peers,peer,ws,said=self.sched_said) { Some(e) => Err(e); None => Ok(p) }
+  match share_refused(p,self.rosters,self.state.auto_peers,peer,ws,said=self.sel.said) { Some(e) => Err(e); None => Ok(p) }
 }
 
 // (`said`: by station, what it said of its scheduling this run, which a profile's `share.selector` is judged over,
@@ -129,11 +129,12 @@ fn share_refused(p : base_codec::Json, rosters : Rosters, auto_peers : Map[Strin
 }
 
 // What another station says of itself (`share.autoChats`): on the workspace's whitelist or not, kept, and its
-// scheduling (`scheduling`: null where it sets none; not said at all by a station from before, whose `describe` then
-// stands), kept for this run; a change brings the shares following either in line (index.ts `heardAuto`).
+// scheduling (`scheduling`: null where it sets none; not said at all by a station from before, whose `describe` is
+// then asked: share_selector.pion `pushed_scheduling`), kept for this run; a change brings the shares following
+// either in line (index.ts `heardAuto`).
 fn Sharing::heard_auto(self : Sharing, w : Option[World], peer : String, on : Bool, scheduling : Option[base_codec::Json] = None) -> Result[Unit,String] {
   self.auto_peers_checked.set(peer,true)
-  let rescheduled = match scheduling { Some(said) => self.heard_scheduling(peer,said); None => false }
+  let rescheduled = self.pushed_scheduling(peer,scheduling)
   let changed = kept_auto_peer(self.state.auto_peers,peer,on,fn() -> Result[Unit,String] { self.state.save(w,self.data) })?
   self.auto_peers_gen.set(peer,self.auto_peers_gen.get(peer).unwrap_or(0L) + 1L)
   if changed || rescheduled { self.pass(w) }
@@ -171,6 +172,8 @@ fn Sharing::auto_describe_answered(self : Sharing, w : Option[World], peer : Str
   if req_gen < cur_gen {
     // A newer share.autoChats push arrived and persisted while this describe was in flight:
     // never overwrite the newer eligibility; replay queued requests against current state.
+    // (its scheduling is no part of that word where the push said none: taken where none is known)
+    match result { Ok(a) if !self.sel.said.contains(peer) => if self.heard_scheduling(peer,jget(a.json(),"scheduling")) { self.pass(w) }; _ => () }
     for req in queued {
       match take_peer_if_live(req) { Some(r) => self.serve(w,r); None => () }
     }
@@ -334,6 +337,8 @@ fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, b
         Obj(f) => if !on { remove_key(f,"share") } else {
           let share : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("allow",stored)]
           if auto { share.push(("allowAuto",base_codec::json_bool(true))) }
+          // (its selector is none of what is asked here: kept, never dropped by a change of who else may use it)
+          match jget(jget(x,"share"),"selector") { Null => (); selector => share.push(("selector",selector)) }
           base_codec::json_obj_set(f,"share",base_codec::json_obj(share))
         }
         _ => ()

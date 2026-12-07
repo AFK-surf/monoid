@@ -63,13 +63,13 @@ fn sched_kept(text : String) -> SchedPolicy {
 }
 
 test "a station's scheduling: checked field by field, kept in a fixed order, a wrong one said as none" {
-  let ok = validate_station_scheduling(sched_j("{\"taskCpuSlots\":8,\"egressGroup\":\"egress-east\",\"taints\":[{\"effect\":\"NoSchedule\",\"key\":\"dedicated\",\"value\":\"formal-proofs\"},{\"key\":\"maintenance\",\"effect\":\"PreferNoSchedule\",\"expiresAtMs\":1796600000000},{\"key\":\"spare\",\"effect\":\"NoSchedule\",\"expiresAtMs\":null}],\"labels\":{\"pool\":\"edge\",\"region\":\"east\"}}"))
+  let ok = host_upkeep::validate_station_scheduling(sched_j("{\"taskCpuSlots\":8,\"egressGroup\":\"egress-east\",\"taints\":[{\"effect\":\"NoSchedule\",\"key\":\"dedicated\",\"value\":\"formal-proofs\"},{\"key\":\"maintenance\",\"effect\":\"PreferNoSchedule\",\"expiresAtMs\":1796600000000},{\"key\":\"spare\",\"effect\":\"NoSchedule\",\"expiresAtMs\":null}],\"labels\":{\"pool\":\"edge\",\"region\":\"east\"}}"))
   match ok {
     Ok(s) => sched_must(base_codec::json_stringify(s) == "{\"labels\":{\"pool\":\"edge\",\"region\":\"east\"},\"taints\":[{\"key\":\"dedicated\",\"value\":\"formal-proofs\",\"effect\":\"NoSchedule\"},{\"key\":\"maintenance\",\"effect\":\"PreferNoSchedule\",\"expiresAtMs\":1796600000000},{\"key\":\"spare\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"egress-east\",\"taskCpuSlots\":8}", "normalized: " + base_codec::json_stringify(s))
     Err(e) => panic(base_codec::json_stringify(base_codec::json_arr(e)))
   }
-  match validate_station_scheduling(sched_j("{\"taskCpuSlots\":null}")) { Ok(s) => sched_must(base_codec::json_stringify(s) == "{}", "null slots say nothing"); Err(_) => panic("null slots refused") }
-  match validate_station_scheduling(sched_j("{\"taskCpuSlots\":0}")) { Ok(s) => sched_must(base_codec::json_stringify(s) == "{\"taskCpuSlots\":0}", "0 slots kept"); Err(_) => panic("0 slots refused") }
+  match host_upkeep::validate_station_scheduling(sched_j("{\"taskCpuSlots\":null}")) { Ok(s) => sched_must(base_codec::json_stringify(s) == "{}", "null slots say nothing"); Err(_) => panic("null slots refused") }
+  match host_upkeep::validate_station_scheduling(sched_j("{\"taskCpuSlots\":0}")) { Ok(s) => sched_must(base_codec::json_stringify(s) == "{\"taskCpuSlots\":0}", "0 slots kept"); Err(_) => panic("0 slots refused") }
   let refused = [
     "{\"zones\":[]}", "[]", "{\"labels\":{\"\":\"x\"}}", "{\"labels\":{\"pool\":1}}", "{\"labels\":[]}",
     "{\"taints\":[{\"key\":\"k\",\"effect\":\"NoExecute\"}]}", "{\"taints\":[{\"effect\":\"NoSchedule\"}]}",
@@ -77,16 +77,16 @@ test "a station's scheduling: checked field by field, kept in a fixed order, a w
     "{\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\",\"expiresAtMs\":1.5}]}", "{\"egressGroup\":3}",
     "{\"taskCpuSlots\":1025}", "{\"taskCpuSlots\":-1}", "{\"taskCpuSlots\":2.5}", "{\"taskCpuSlots\":\"8\"}",
   ]
-  for r in refused { sched_must(validate_station_scheduling(sched_j(r)) is Err(_), "refused: " + r) }
+  for r in refused { sched_must(host_upkeep::validate_station_scheduling(sched_j(r)) is Err(_), "refused: " + r) }
   let many : Array[(String, base_codec::Json)] = []
   for i in 0..<65 { many.push(("k" + i.to_string(), base_codec::json_str("v"))) }
-  sched_must(validate_station_scheduling(base_codec::json_obj([("labels", base_codec::json_obj(many))])) is Err(_), "65 labels refused")
+  sched_must(host_upkeep::validate_station_scheduling(base_codec::json_obj([("labels", base_codec::json_obj(many))])) is Err(_), "65 labels refused")
   let taints : Array[base_codec::Json] = []
   for i in 0..<33 { taints.push(sched_j("{\"key\":\"t" + i.to_string() + "\",\"effect\":\"PreferNoSchedule\"}")) }
-  sched_must(validate_station_scheduling(base_codec::json_obj([("taints", base_codec::json_arr(taints))])) is Err(_), "33 taints refused")
-  sched_must(station_scheduling_of(sched_j("{\"scheduling\":{\"taskCpuSlots\":9999}}")) is Null, "a wrong one is said as none")
-  sched_must(station_scheduling_of(sched_j("{}")) is Null, "none set: none")
-  sched_must(base_codec::json_stringify(station_scheduling_of(sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"}}"))) == "{\"egressGroup\":\"egress-east\"}", "a right one kept")
+  sched_must(host_upkeep::validate_station_scheduling(base_codec::json_obj([("taints", base_codec::json_arr(taints))])) is Err(_), "33 taints refused")
+  sched_must(host_upkeep::station_scheduling_of(sched_j("{\"scheduling\":{\"taskCpuSlots\":9999}}")) is Null, "a wrong one is said as none")
+  sched_must(host_upkeep::station_scheduling_of(sched_j("{}")) is Null, "none set: none")
+  sched_must(base_codec::json_stringify(host_upkeep::station_scheduling_of(sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\"}}"))) == "{\"egressGroup\":\"egress-east\"}", "a right one kept")
 }
 
 test "a policy is kept as sched_core normalizes it; which stands is decided without a clock" {
@@ -249,6 +249,41 @@ test "explain and simulate: the policy given, kept or the default, over the worl
   db.close()
 }
 
+test "a profile's share selector is read the one way by a decision and by the share that lends it: what is no selector lends to no station" {
+  // node-a hosts the profile; node-b says the east's labels and egress group, and that it has no account of its own.
+  let rows = [
+    sched_j("{\"id\":\"node-a\",\"here\":true,\"load\":{\"cpus\":8}}"),
+    sched_j("{\"id\":\"node-b\",\"load\":{\"cpus\":8},\"scheduling\":{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\",\"accountSummary\":[]}}"),
+  ]
+  let profile = fn(selector : String) -> base_codec::Json { sched_j("{\"id\":\"acct-key\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"s1\",\"allow\":null,\"selector\":" + selector + "}}") }
+  let scope_of = fn(selector : String) -> String { base_codec::json_stringify(sched_share_scope(profile(selector), "node-a", [])) }
+  // A scope word, a list of stations or anything else that is no selector: no station, never "every station" (the
+  // share's `allow` is null here) nor the whitelist.
+  for none in ["\"all\"", "\"auto\"", "\"host\"", "{\"stations\":[\"node-b\"]}", "{\"all\":true}", "[\"node-b\"]", "7", "true"] {
+    sched_must(scope_of(none) == "{\"stations\":[]}", "no selector, no station: " + none + " -> " + scope_of(none))
+  }
+  // A selector is said as pion/sched reads one; a profile not shared stays its host's, whatever its share says.
+  sched_must(scope_of("{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}") == "{\"matchLabels\":{\"zone\":\"east\"},\"matchExpressions\":[],\"egressGroup\":\"egress-east\"}", "a selector: " + scope_of("{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}"))
+  sched_must(base_codec::json_stringify(sched_share_scope(sched_j("{\"id\":\"acct-key\",\"share\":{\"selector\":{\"matchLabels\":{\"zone\":\"east\"}}}}"), "node-a", [])) == "\"host\"", "not shared: its host's alone")
+  // Whether a turn on node-b may run on the profile is, for every selector, what the share lends by
+  // (`sched_core::matches_share_selector_json` over what node-b said: host_upkeep share_selector.pion).
+  let now = base_codec::json_int64(1796600000000L)
+  let said = station_rules_bridge::base_to_form(sched_j("{\"zone\":\"east\"}"))
+  for selector in [
+    "\"all\"", "\"auto\"", "{\"stations\":[\"node-b\"]}", "{\"matchLabels\":{\"zone\":\"east\"}}", "{\"matchLabels\":{\"zone\":\"west\"}}",
+    "{\"egressGroup\":\"egress-east\"}", "{\"egressGroup\":\"egress-west\"}", "{\"selector\":{\"matchLabels\":{\"zone\":\"east\"}},\"egressGroup\":\"egress-east\"}",
+    "{\"all\":true,\"matchLabels\":{\"zone\":\"west\"}}", "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"Like\"}]}",
+    "{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"DoesNotExist\"}]}", "{\"matchLabels\":{\"zone\":\"east\"},\"matchLabel\":{}}", "{}",
+  ] {
+    let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([profile(selector)]))])
+    let live = sched_world_of(rows, cfg, "node-a", "w1", Some("w1"))
+    let turn = sched_of(sched_answer(false, default_policy(), live, sched_j("{\"request\":{\"kind\":\"turn_account_route\",\"runtime\":\"claude\",\"stationId\":\"node-b\"}}"), now))
+    let decided = field(prop(prop(turn, "decision"), "selected"), "accountId") == "acct-key"
+    let lends = sched_core::matches_share_selector_json(station_rules_bridge::base_to_form(sched_j(selector)), said, "egress-east")
+    sched_must(decided == lends, "the decision and the share agree on " + selector + ": decided " + decided.to_string() + ", lends " + lends.to_string() + ": " + base_codec::json_stringify(turn))
+  }
+}
+
 test "PUT /scheduling/station: config.json's scheduling written through the one writer, the rest kept, null clears" {
   let dir = sched_scratch("sched-station")
   sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"acceptAutoChats\":true,\"profiles\":[]}".to_bytes()), "config written")
@@ -268,7 +303,7 @@ test "PUT /scheduling/station: config.json's scheduling written through the one 
   sched_must(ok.status == 200 && told.length() == 1, "written and told: " + ok.body)
   let cfg = base_codec::json_obj(read_config_fields_local(dir))
   sched_must(prop(cfg, "acceptAutoChats") is Bool(true) && base_codec::json_stringify(prop(cfg, "scheduling")) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}", "kept beside the rest: " + base_codec::json_stringify(cfg))
-  sched_must(base_codec::json_stringify(station_scheduling_of(cfg)) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}", "read back as the host description says it")
+  sched_must(base_codec::json_stringify(host_upkeep::station_scheduling_of(cfg)) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}", "read back as the host description says it")
   let cleared = sched_station_put(update, Some(plane), sched_ask(admin, "PUT", "{\"scheduling\":null}"), changed)
   sched_must(cleared.status == 200 && told.length() == 2 && prop(base_codec::json_obj(read_config_fields_local(dir)), "scheduling") is Null, "null clears it")
 }
@@ -425,7 +460,7 @@ test "the live world: a task-only station or rig takes tasks, never a chat; prof
   sched_must(field(prop(t[0], "usage"), "memPressure") == "critical" && field(prop(t[1], "usage"), "memPressure") == "ok" && field(prop(t[2], "usage"), "memPressure") == "warn", "memory pressure")
   let a = values(prop(live, "accounts"))
   let share_of = fn(i : Int) -> String { base_codec::json_stringify(prop(a[i], "shareScope")) }
-  sched_must(share_of(0) == "\"host\"" && share_of(1) == "\"all\"" && share_of(2) == "{\"stations\":[\"node-b\"]}" && share_of(3) == "{\"stations\":[\"node-a\",\"node-c\"]}" && share_of(4) == "\"auto\"", "share scopes: " + base_codec::json_stringify(base_codec::json_arr(a)))
+  sched_must(share_of(0) == "\"host\"" && share_of(1) == "\"all\"" && share_of(2) == "{\"stations\":[\"node-b\"]}" && share_of(3) == "{\"stations\":[\"node-a\",\"node-c\"]}" && share_of(4) == "{\"stations\":[]}", "share scopes (a `share.selector` that is a scope word is no selector: no station): " + base_codec::json_stringify(base_codec::json_arr(a)))
   sched_must(base_codec::json_stringify(prop(a[2], "labels")) == "{\"tier\":\"gold\"}", "labels said")
   let now = base_codec::json_int64(1796600000000L)
   let chat = sched_of(sched_answer(false, default_policy(), live, sched_j("{\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"stationId\":\"node-a\"}}"), now))

@@ -44,7 +44,7 @@ fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, poo
     }
     ("PUT","/scheduling/station") => {
       let update = fn(f : (Array[(String,base_codec::Json)]) -> Result[Bool,String]) -> Result[Unit,String] { host_upkeep::update_config(w,owner.data,f) }
-      SettingsAnswered(sched_station_put(update,self.plane,a,fn() -> Unit { overview_changed(owner) }))
+      SettingsAnswered(sched_station_put(update,self.plane,a,fn() -> Unit { sched_station_changed(owner) }))
     }
     ("POST","/scheduling/explain") | ("POST","/scheduling/simulate") => self.sched_evaluate(w,owner,pool,ask,path == "/scheduling/simulate")
     _ => SettingsNot
@@ -106,6 +106,14 @@ fn sched_policy_put(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -
   }
 }
 
+// config.json's `scheduling` was changed here: the overview told, and the share woken, which says the station's labels
+// and egress group to the others (`share.autoChats`), so a profile lent to it by a selector it no longer matches is
+// taken back at once, not at its next pass.
+fn sched_station_changed(owner : TurnOwner) -> Unit {
+  overview_changed(owner)
+  match owner.borrow.share { Some(share) => share.config_changed(); None => () }
+}
+
 // Who may change config.json's `scheduling` (member_copies.pion `manages_backup`): the home workspace's managers.
 fn sched_station_editor(v : host_mesh::Viewer) -> Bool { sched_member(v) && v.home && v.manages() }
 
@@ -121,7 +129,7 @@ fn sched_station_put(update : ((Array[(String,base_codec::Json)]) -> Result[Bool
   }
   let scheduling = match given {
     Null => base_codec::json_null()
-    _ => match validate_station_scheduling(given) { Ok(s) => s; Err(errors) => return sched_refused(400,base_codec::json_arr(errors)) }
+    _ => match host_upkeep::validate_station_scheduling(given) { Ok(s) => s; Err(errors) => return sched_refused(400,base_codec::json_arr(errors)) }
   }
   match update(fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     if scheduling is Null { fields_drop(fields,"scheduling") } else { base_codec::json_obj_set(fields,"scheduling",scheduling) }
