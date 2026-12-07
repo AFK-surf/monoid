@@ -606,3 +606,111 @@ test "vault B6b-3c: both waiting vaults remain readable and only the owner's vau
     "both new and carried items are under the rotated key")
   vt_must(vt_code(vt_call(core, 96, "vault.putItem", put(team))) == "vault_waiting", "the other owner's vault remains read-only")
 }
+
+/// Vault `id` as `core` holds it.
+fn vk_held_vault(core : ClientCore, id : String) -> base_codec::Json {
+  match core.vault_held(LW_WS) {
+    Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
+      Some(v) => v
+      None => panic("not held: " + id)
+    }
+    Err(e) => panic(e.message)
+  }
+}
+
+/// Item `item` of vault `id` as `core` holds it.
+fn vk_held_item(core : ClientCore, id : String, item : String) -> base_codec::Json {
+  for i in core.vault_items_or_none(LW_WS, id) {
+    if i.0 == item {
+      return i.1
+    }
+  }
+  panic("item not held: " + item)
+}
+
+// The locks' end to end on real stations (side `locks-pion`, 2026-12-07): two devices of the person's, the vault's key
+// in hand on each, a third taken out while the station was frozen. Each keyed the vault anew alone under the same next
+// epoch with a key of its own and wrote its items again under it; the station back took one device's version and the
+// other's items, so the item opened with its vault's key on neither (`vault_invalid`, then `vault_untrusted`).
+test "vault rekey: two devices with the key in hand, a third taken out while the station is away: neither keys the vault anew alone; the station back, one keying anew is taken, the other's refused, and the item opens on both" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let mac = vt_core(rt, "rekey-split-mac", st, VtHost::new())
+  let phone = vt_core(rt, "rekey-split-phone", st, VtHost::new(), phone=true)
+  let keys = lw_keys()
+  let root = lw_genesis(keys, LW_WS)
+  // (a third app device of alice's, the iPad, let in on both)
+  let ipad_sign = lw_seed(83)
+  let ipad = lw_pub_hex(lw_seed(89))
+  let added = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(ipad)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("iPad")),
+    ("sign_key", lw_s(ed25519_key_id(ipad_sign))),
+  ]))
+  for core in [mac, phone] {
+    match core.apply_lock_chain([root, added], lw_hash(root)) {
+      Ok(_) => ()
+      Err(e) => panic("iPad let in: " + e)
+    }
+    b6b3c_confirm_vault_view(core)
+  }
+  st.boxes.push(vs_cert(ipad_sign, ipad, 79, 2500))
+  let _ = vt_topic(mac, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(mac, st)
+  let item = vs_item(mac, vid, "split-example")
+  for d in [vs_phone_device(), ipad] {
+    let _ = vt_ok(vt_call(mac, 3, "vault.addDevice", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"device\":\"" + d + "\"}"))
+  }
+  let keyed = vk_station_vault(st, vid)
+  vt_must(vault_keyed_to(keyed, vs_phone_device(), vs_box_of(63)) && vault_keyed_to(keyed, ipad, vs_box_of(79)), "the vault given to the phone and the iPad")
+  // (the phone reads it and opens the item: the key in hand on both)
+  let _ = vt_topic(phone, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let opened = vt_ok(vt_call(phone, 4, "vault.open", "{" + vt_ws() + ",\"item\":\"" + item + "\"}"))
+  vt_must(base_codec::json_stringify(opened).contains("split-example"), "the phone opens the item")
+  // The station away (its machine frozen), the iPad taken out on both.
+  st.down = true
+  let removed = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(added)), 2.0, "device.remove", form::Json::Obj([("id", lw_s(ipad))]))
+  for core in [mac, phone] {
+    match core.apply_lock_chain([root, added, removed], lw_hash(root)) {
+      Ok(_) => ()
+      Err(e) => panic("iPad taken out: " + e)
+    }
+    b6b3c_confirm_vault_view(core)
+  }
+  let _ = rt.run_ready()
+  for core in [mac, phone] {
+    let v = vk_held_vault(core, vid)
+    vt_must(vj_num(v, "seq") == vj_num(keyed, "seq") && vj_num(v, "epoch") == 0L,
+      "nothing keyed anew here alone: seq " + vj_num(v, "seq").to_string() + ", epoch " + vj_num(v, "epoch").to_string())
+    vt_must(vj_num(vk_held_item(core, vid, item), "epoch") == 0L, "no item written under a key no station took")
+  }
+  // The station back, its streams opened again: each reads it as it was and keys the vault anew; one is taken, the
+  // other refused (`vault_conflict`) and read again.
+  st.down = false
+  let from = st.seen.length()
+  st.hold_before_request = Some("PUT /vault/vaults")
+  mac.station_stream_opened(vt_addr())
+  phone.station_stream_opened(vt_addr())
+  let _ = rt.run_ready()
+  vt_must(st.held.length() == 2, "each keys it anew as its stream opens again: " + st.held.length().to_string())
+  st.hold_before_request = None
+  vr_release(rt, st.held)
+  let _ = rt.run_ready()
+  let mut keyings = 0
+  for i in from..<st.seen.length() {
+    if st.seen[i] == "PUT /vault/vaults" {
+      keyings += 1
+    }
+  }
+  vt_must(keyings == 2, "two keyings anew sent, no other: " + keyings.to_string())
+  let v = vk_station_vault(st, vid)
+  vt_must(vj_num(v, "seq") == vj_num(keyed, "seq") + 1L && vj_num(v, "epoch") == 1L &&
+    !vk_devices(v).contains(ipad) && vk_devices(v).contains(vs_phone_device()), "keyed anew once, without the iPad: " + base_codec::json_stringify(v))
+  vt_must(vj_num(vk_station_item(st, vid), "epoch") == 1L, "its item written again under the new key")
+  for core in [mac, phone] {
+    vt_must(vj_sig(vk_held_vault(core, vid)) == vj_sig(v), "the version the station took held on each")
+    let got = vt_call(core, 5, "vault.open", "{" + vt_ws() + ",\"item\":\"" + item + "\"}")
+    vt_must(base_codec::json_stringify(vt_ok(got)).contains("split-example"), "opens with its vault's key: " + base_codec::json_stringify(got))
+  }
+}
