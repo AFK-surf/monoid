@@ -199,4 +199,6 @@ test "web address: read at a glance without https:// and a trailing slash, any o
 test "web quote: a link to the page by its title, its brackets kept as written; its address alone with none" {
   wp_check(web_quote_words("Monoid [beta] \\ docs", "https://example.com/a") == "[Monoid \\[beta\\] \\\\ docs](https://example.com/a)", "escaped")
   wp_check(web_quote_words("  ", "https://example.com/a") == "https://example.com/a", "no title")
+  wp_check(web_quote_words("WebKit\n(engine)", "https://en.wikipedia.org/wiki/WebKit_(engine)") == "[WebKit (engine)](https://en.wikipedia.org/wiki/WebKit_%28engine%29)", "its lines one, its parentheses kept in the link")
+  wp_check(web_quote_words("", "https://example.com/a b") == "https://example.com/a%20b", "a space in it")
 }

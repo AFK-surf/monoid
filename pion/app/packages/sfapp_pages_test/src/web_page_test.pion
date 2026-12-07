@@ -1150,3 +1150,67 @@ test "web page: past twelve pages nothing draws, the oldest let go of and opened
   wpt_check(t.views().contains("open \{wpt_view_id()} 5 " + first_url) || collections::arr_any(t.views(), fn(v) { v.starts_with("open \{wpt_view_id()} 5") }), "opened again as it came back")
   wpt_check(sfbase::web_sessions_held() <= 13, "still at most twelve behind")
 }
+
+///|
+test "web page: a page of the stack let go of while others were opened, made again where it was as it is come back to (60 fps)" {
+  let t = wpt_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  t.browser_follows(wpt_view_id(), "https://example.com/where")
+  wpt_settle(t)
+  sfbase::open_page(sfbase::Page::Setting(.Fonts))
+  wpt_settle(t)
+  for i in 0..<13 {
+    sfbase::web_session(sfbase::web_page_new_at("https://example.org/p\{i}", "acct-a")) |> ignore
+  }
+  wpt_check(!sfbase::web_session_held(wpt_at().id), "let go of past the twelve")
+  sfbase::back_pop()
+  wpt_settle(t)
+  wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), "come back to")
+  wpt_check(sfbase::web_session_held(wpt_at().id) && t.holes().length() > 0, "made again, drawn")
+  wpt_check(t.find(sf::t("web-pages.webPage.closed")) is Option::None, "never said closed")
+  wpt_check(collections::arr_any(t.views(), fn(v) { v.starts_with("open \{wpt_view_id()} 5") }), "its view opened again")
+  match sfbase::web_session_of(wpt_at()) {
+    Some(s) => wpt_check(s.view.page_at().0 == "https://example.com/where", "where it was: " + s.view.page_at().0)
+    Option::None => ()
+  }
+}
+
+///|
+test "web page: a side tab's page in a window of its own, tapped again in the chat: that window to the front, no second tab nor view (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let tab = wpt_tab_took()
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1 && !wpt_tabs().0.contains(tab), "in a window of its own")
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1 && wpt_tabs().0.is_empty(), "no second tab: " + wpt_tabs().0.join(","))
+  wpt_check(wpt_opened(t) == 1, "one view")
+}
+
+///|
+test "web page: what is written in the address is kept as it takes the focus again; only what it said at a glance becomes the whole address (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  match sfbase::web_session_of(wpt_at()) {
+    Some(s) => {
+      t.click(.TextField, label=sf::t("web-pages.webPage.address"))
+      wpt_settle(t)
+      wpt_check(s.field.text() == wpt_url, "pressed into: the whole address: " + s.field.text())
+      s.field.set("a draft of mine")
+      s.field.let_go()
+      s.field.set("a draft of mine")
+      wpt_settle(t)
+      s.field.focus()
+      wpt_settle(t)
+      wpt_check(s.field.text() == "a draft of mine", "kept: " + s.field.text())
+    }
+    Option::None => wpt_check(false, "held")
+  }
+}

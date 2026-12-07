@@ -94,6 +94,13 @@ pub fn web_page_node(v : view::View, at : sfbase::WebPageAt, way : WebPageIn, ba
         on_back()
       }
     })
+  } else {
+    // (let go of while nothing drew it, web_sessions_trim's: made again as it is drawn again, where it was)
+    v.reacts(fn() { sfbase::web_session_of(at) is Option::None }, fn(gone) {
+      if gone {
+        sfbase::web_session_revive(at)
+      }
+    })
   }
   let keys = web_page_keys(at, way, on_back)
   // 0: drawn here; 1: a window of its own draws it; 2: none held (no browser's view on this host, a sign-in ended)
@@ -269,7 +276,7 @@ pub fn web_act(action : String) -> Bool {
   let wid = ui::current_window_id()
   let mut found : Option[WebShown] = Option::None
   for w in web_shown {
-    if w.wid == wid {
+    if w.wid == wid && sfbase::web_session_held(w.s.at.id) {
       found = Some(w)
     }
   }
@@ -575,11 +582,10 @@ fn web_address_node(parent : view::View, s : sfbase::WebSession, part : signals:
     slot.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(least))).row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
     // (pressed into: the whole address in it, all of it picked, whatever it said at a glance)
     slot.reacts(fn() { s.field.focused() }, fn(on) {
-      if on {
-        let full = signals::untracked(fn() { view.page_at().0 })
-        if s.field.text() != full {
-          s.field.set(full)
-        }
+      // (only what it said at a glance: a draft written in it, a menu or panel over it taken back, kept as it is)
+      let full = signals::untracked(fn() { view.page_at().0 })
+      if on && s.field.text() == sfbase::web_display_address(full) && s.field.text() != full {
+        s.field.set(full)
         s.field.pick(0, utf16::len(full))
       }
     }, at_start=false)

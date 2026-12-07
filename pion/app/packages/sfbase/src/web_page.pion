@@ -826,6 +826,11 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int) -> Bool {
     Some(wid) => if ui::window_front_here(wid) { return true }
     Option::None => ()
   }
+  // (a side tab's page in a window of its own: that window to the front)
+  match web_tab_window_at(url, owner) {
+    Some(wid) => if ui::window_front_here(wid) { return true }
+    Option::None => ()
+  }
   // (beside the chat in view, where the frame has the room: its side panel's tab, Shell's web_beside)
   if web_page_depth(p) < 0 && (shell.v.web_beside)(at) {
     return true
@@ -1104,11 +1109,14 @@ fn web_sessions_trim() -> Unit {
   let idle : Array[String] = []
   for id in web_order {
     match web_sessions.get(id) {
-      Some(s) if id != newest && web_drawn_by(id) == 0 && signals::untracked(fn() { window_showing(.WebPage(s.at)) }) is Option::None => idle.push(id)
+      Some(s) if id != newest && web_drawn_by(id) == 0 && !web_tab_windows.contains(id) && signals::untracked(fn() { window_showing(.WebPage(s.at)) }) is Option::None => idle.push(id)
       _ => ()
     }
   }
   let over = idle.length() - web_held_most
+  if over > 0 {
+    web_sessions_changed()
+  }
   for i in 0..<over {
     let id = idle[i]
     match web_sessions.get(id) {
@@ -1229,18 +1237,33 @@ pub fn web_zoom_step(s : WebSession, way : Int) -> Unit {
 /// The words 引用到对话 puts in a chat's draft for page `title` at `url`: a link to it by its title (`[`, `]` and `\`
 /// in it kept as they are written), its address alone where it has none.
 pub fn web_quote_words(title : String, url : String) -> String {
+  // (its address whole in a link's parentheses: theirs and its spaces as %XX, a Wikipedia page's `(engine)` too)
+  let u = StringBuilder()
+  for c in utf16::scalars(url.trim()) {
+    match c {
+      '(' => u.write_string("%28")
+      ')' => u.write_string("%29")
+      ' ' | '\t' | '\n' | '\r' => u.write_string("%20")
+      _ => u.write_char(c)
+    }
+  }
+  let link = u.to_string()
   let t = title.trim()
-  if t == "" || t == url {
-    return url
+  if t == "" || t == url.trim() {
+    return link
   }
   let out = StringBuilder()
   for c in utf16::scalars(t) {
+    if c == '\n' || c == '\r' {
+      out.write_char(' ')
+      continue
+    }
     if c == '[' || c == ']' || c == '\\' {
       out.write_char('\\')
     }
     out.write_char(c)
   }
-  "[" + out.to_string() + "](" + url + ")"
+  "[" + out.to_string() + "](" + link + ")"
 }
 
 ///|
@@ -1307,4 +1330,27 @@ pub fn web_tab_url_now(id : String, url : String) -> String {
     Some(u) => u
     Option::None => web_last_urls.get(id).unwrap_or(url)
   }
+}
+
+///|
+/// Page `at` made again where it was let go of while nothing drew it (web_sessions_trim's), at where it was then, its
+/// sign-in holding still: a page of the stack come back to. Never one closed as its account left (web_sessions_owner_left
+/// forgets where it was).
+pub fn web_session_revive(at : WebPageAt) -> Unit {
+  if !web_sessions.contains(at.id) && web_last_urls.contains(at.id) && web_signed_in(at) {
+    web_session(at) |> ignore
+  }
+}
+
+///|
+/// The window of its own a side tab's page held for account `owner` at `url` (web_url_key's same page) is in now.
+pub fn web_tab_window_at(url : String, owner : String) -> Option[Int] {
+  let key = web_url_key(url)
+  for s in web_sessions.values() {
+    match web_tab_windows.get(s.at.id) {
+      Some(wid) if s.at.owner == owner && web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key => return Some(wid)
+      _ => ()
+    }
+  }
+  Option::None
 }
