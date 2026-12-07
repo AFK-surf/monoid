@@ -418,3 +418,60 @@ test "observe_writes sees exec, run, and Burst writes in order and skips read-on
     panic("unexpected observed writes")
   }
 }
+
+test "table_generation isolates single-table DML, skips BEGIN/COMMIT, and fails open on ROLLBACK/DDL/multi-stmt" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let a0 = db.table_generation("alpha")
+  let b0 = db.table_generation("beta")
+  // BEGIN IMMEDIATE and COMMIT do not advance table generations.
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  if db.table_generation("alpha") != a0 || db.table_generation("beta") != b0 {
+    panic("BEGIN must not bump table generations")
+  }
+  let _ = unwrap_sql(db.run("INSERT OR REPLACE INTO alpha (k) VALUES (?)", params=[base_codec::json_int(1)]))
+  let a1 = db.table_generation("alpha")
+  if a1 <= a0 || db.table_generation("beta") != b0 {
+    panic("INSERT INTO alpha must bump only alpha")
+  }
+  let _ = unwrap_sql(db.exec("COMMIT"))
+  if db.table_generation("alpha") != a1 || db.table_generation("beta") != b0 {
+    panic("COMMIT must not bump table generations")
+  }
+  // UPDATE beta bumps only beta.
+  let _ = unwrap_sql(db.run("UPDATE beta SET x = 1 WHERE id = ?", params=[base_codec::json_int(2)]))
+  let b1 = db.table_generation("beta")
+  if db.table_generation("alpha") != a1 || b1 <= b0 {
+    panic("UPDATE beta must bump only beta")
+  }
+  // Quoted table name fails open across all tables.
+  let _ = unwrap_sql(db.run("INSERT INTO \"alpha\" (k) VALUES (?)", params=[base_codec::json_int(3)]))
+  let aq = db.table_generation("alpha")
+  let bq = db.table_generation("beta")
+  if aq <= a1 || bq <= b1 {
+    panic("quoted table name must fail open across all tables")
+  }
+  // ROLLBACK, DDL, and multi-statement SQL fail open across all tables.
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+  let a2 = db.table_generation("alpha")
+  let b2 = db.table_generation("beta")
+  if a2 <= aq || b2 <= bq {
+    panic("ROLLBACK must bump all tables")
+  }
+  let _ = unwrap_sql(db.exec("INSERT INTO alpha VALUES (1); DELETE FROM beta"))
+  if db.table_generation("alpha") <= a2 || db.table_generation("beta") <= b2 {
+    panic("multi-statement SQL must fail open across all tables")
+  }
+  db.row_caches.set("k", (1L, Map::new()))
+  let before_ro = db.table_generation("alpha")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 {
+    panic("read-only toggle must bump table_generation and clear row_caches")
+  }
+  db.row_caches.set("k", (1L, Map::new()))
+  db.close()
+  if db.row_caches.length() != 0 {
+    panic("close() must clear row_caches")
+  }
+}

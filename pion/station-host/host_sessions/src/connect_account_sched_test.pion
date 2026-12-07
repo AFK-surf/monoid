@@ -521,3 +521,19 @@ test "a chat placed here that this station has no account for is placed again on
   sched_must(!thread_route_is_active(rkey) && replayed == 1, "settled: the turn ended, the waiting message replayed")
   db.close()
 }
+
+test "local connect inbound with enforce policy uses owner's virtual wall clock and does not expire a spent account" {
+  let two_east = "{\"id\":\"acct-east-1\",\"runtime\":\"claude\",\"home\":\"homes/acct-east-1\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"},{\"id\":\"acct-east-2\",\"runtime\":\"claude\",\"home\":\"homes/acct-east-2\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"}"
+  let (db, dir, base_owner) = cas_station("local-spent-clock", two_east)
+  cas_enforce(db, 10L)
+  let now : Int64 = 1700000000000L
+  let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('acct-east-1', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
+  let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('acct-east-2', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
+  let owner = TurnOwner::{ ..base_owner, hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(now, 1000L)), runner_launches: None }) }
+  owner.failover.mark_spent("acct-east-1", false, now)
+  let deliver = handle_connect_inbound(None, db, owner, cas_event("950.1"), dir)
+  sched_must(deliver, "local connect inbound accepted on healthy east account")
+  sched_must(owner.failover.spent_at.get("acct-east-1") == Some(now), "spent_at preserved under virtual wall clock")
+  sched_must(cas_sessions(db) == ["acct-east-2"], "picked healthy acct-east-2 instead of spent acct-east-1")
+  db.close()
+}
