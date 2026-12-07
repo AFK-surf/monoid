@@ -190,9 +190,9 @@ test "hub.openings fold claims once, updates restAt, and persists edit entry in 
     Err(_) => None
   }
   debug_assert(orig_n.is_some(), "edit_opening_in_tx returned original n")
-  match read_opening_message(db, tid, "1700.001") {
-    Some((_, cur_text, _, _, _, _)) => debug_assert(cur_text == whole, "merged opening text updated")
-    None => debug_assert(false, "read_opening_message failed")
+  match read_opening_message_if_ready(db, tid, "1700.001") {
+    OpeningRead::Ready(Some((_, cur_text, _, _, _, _))) => debug_assert(cur_text == whole, "merged opening text updated")
+    _ => debug_assert(false, "read_opening_message_if_ready failed")
   }
   db.close()
 }

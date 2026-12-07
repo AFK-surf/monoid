@@ -195,6 +195,7 @@ enum Job {
   LocalFeishuWorking(LocalFeishuWorkingJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
+  EmptyWorkspace(EmptyWorkspaceJob)
   JobLogRead(String,Int,String,host_http::Pending)
   AdminJobStat(AdminJobStatJob)
   AdminListChatsStat(AdminListChatsStatJob)
@@ -359,10 +360,24 @@ struct ConnectFetchJob {
   done : host_http::Pending
 }
 
+struct EmptyWorkspaceJob {
+  stop : host_runtime::CancelToken
+  data : String
+  key : String
+  room : String
+  raw_room : String
+  box : host_runtime::Mailbox[Request]
+  rooms : RoomUses
+  inflight : AtomicInt
+  finished : AtomicInt
+}
+
 struct WaitPool {
   queue : Channel[Job]
   held : AtomicInt
   stopped : AtomicInt
+  empty_inflight : AtomicInt
+  empty_finished : AtomicInt
   stop_tok : host_runtime::CancelToken
   threads : Int
   most : Int
@@ -372,7 +387,26 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
+fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
+
+fn WaitPool::take_empty_finished(self : WaitPool) -> Bool {
+  if self.empty_finished.load() == 0 { return false }
+  self.empty_finished.store(0)
+  true
+}
+
+fn WaitPool::try_submit_empty_workspace(self : WaitPool, stop : host_runtime::CancelToken, data : String, key : String, room : String, raw_room : String, box : host_runtime::Mailbox[Request], rooms : RoomUses) -> Bool {
+  if self.empty_inflight.fetch_add(1) != 0 {
+    let _ = self.empty_inflight.fetch_add(-1)
+    return false
+  }
+  let job = EmptyWorkspaceJob::{ stop: stop, data: data, key: key, room: room, raw_room: raw_room, box: box, rooms: rooms, inflight: self.empty_inflight, finished: self.empty_finished }
+  if !self.submit(Job::EmptyWorkspace(job)) {
+    let _ = self.empty_inflight.fetch_add(-1)
+    return false
+  }
+  true
+}
 
 fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None, with_put_fwd : Bool = false) -> Unit {
   if with_put_fwd { self.put_fwd.start(s) }
@@ -480,6 +514,15 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(FeishuQuotedFetch(job)) => job.run(w)
           Some(LocalFeishuWorking(job)) => job.run(w)
           Some(ConnectRefused(job)) => job.run(w)
+          Some(EmptyWorkspace(j)) => {
+            match host_upkeep::empty_workspace(w, j.stop, j.data, j.room, raw_room=j.raw_room) {
+              Ok(_) => ()
+              Err(e) => io_eprintln(w, "expire_archived_workspaces: " + e)
+            }
+            let _ = j.inflight.fetch_add(-1)
+            j.finished.store(1)
+            release_room(j.box, j.rooms, j.key)
+          }
           Some(JobLogRead(log_path, lines, rid, done)) => {
             let res = read_job_log_tail_ro(log_path, lines)
             if rid != "" {
@@ -612,6 +655,11 @@ fn refuse_wait_job(job : Job) -> Unit {
     FeishuQuotedFetch(_) => ()
     LocalFeishuWorking(_) => ()
     ConnectRefused(_) => ()
+    EmptyWorkspace(j) => {
+      let _ = j.inflight.fetch_add(-1)
+      j.finished.store(1)
+      release_room(j.box, j.rooms, j.key)
+    }
     JobLogRead(_, _, rid, done) => {
       if rid != "" {
         answer(rid, Err("station stopping"), done)
