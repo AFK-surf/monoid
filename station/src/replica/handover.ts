@@ -21,6 +21,7 @@
 // A failure before A said it went: B takes out what it put in, the chat goes on here, its jobs started again. After,
 // nothing is undone: A tells B again until it answers (on start, on failure with a backoff; never polled).
 // Nothing is posted in its threads nor said in the chat; its agent is told once as its next turn starts (moved_notes).
+import type { SystemCardKind } from "../sessions/system-cards.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, readFileSync, readdirSync } from "node:fs";
 import { appendFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, statfs, writeFile } from "node:fs/promises";
@@ -207,6 +208,8 @@ export type HandoverDeps = {
     holdChat(key: string, why: string, notice?: () => NoticeCode): Promise<void>;
     releaseChat(key: string): boolean;
     wakeChat(key: string): void;
+    /// The system cards its parts hold requests for (sessions/system-cards.ts): a chat handed here has those it holds none of closed.
+    systemCards?: { settle(kinds?: readonly SystemCardKind[], thread?: number | null): number };
     busy(key: string): boolean;
     /// Once its turn ended (at once where none runs).
     turnEnded(key: string): Promise<void>;
@@ -2102,6 +2105,16 @@ export class Handover {
     const gone = join(dir(this.#d.data), "in", `.gone-${i.id}`);
     await rename(join(dir(this.#d.data), "in", i.id), gone).catch(() => {});
     void rm(gone, { recursive: true, force: true }).catch(() => {});
+    // (the requests its system cards wait on stayed where it was: those this station holds none of are closed, their
+    // agents told, before they wake: sessions/system-cards.ts)
+    const threads = new Set(i.keys.flatMap((k) => this.#d.store.sessionThreads(k).map((t) => t.thread.id)));
+    for (const t of threads) {
+      try {
+        this.#d.hub.systemCards?.settle(undefined, t);
+      } catch (error) {
+        log.warn("handover", "the cards of a chat handed here were not settled", { id: i.id, thread: t, error: (error as Error).message });
+      }
+    }
     for (const k of i.keys) this.#d.hub.wakeChat(k);
     await this.#d.shown?.(i.keys, i.origin);
     this.#spent(i, "show", t0);

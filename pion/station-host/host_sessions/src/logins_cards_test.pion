@@ -1,0 +1,51 @@
+import "base_codec"
+import "sql_db"
+import "station_devices"
+
+test "a login here says of itself live, ended or unknown, in its workspace alone (login.state)" {
+  let dir = scratch("login-state")
+  let l = open_logins(dir)
+  let started = match l.manager.start_words(["gh", "auth", "login"], station_devices::LoginStarter::{ by: station_devices::LoginPerson::{ email: "a@example.com", name: "A" }, workspace: Some("w1"), chat: Some("s1"), chat_title: None }, None, false, 1000L) { Ok(v) => v; Err(r) => panic(r.message) }
+  debug_assert(l.state_of(started.id, "w1") == "live", "one under way")
+  debug_assert(l.state_of(started.id, "w2") == "elsewhere", "asked in another workspace: not said")
+  debug_assert(l.state_of("nope1", "w1") == "unknown", "one never here")
+  l.history.push(base_codec::json_obj([("id", base_codec::json_str("old1")), ("workspace", base_codec::json_str("w1"))]))
+  debug_assert(l.state_of("old1", "w1") == "ended", "one ended, kept in the history")
+}
+
+test "the login cards waiting on other stations' logins: that station's alone, or every other's; closed ones and this station's not" {
+  let dir = scratch("login-cards-waiting")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, card TEXT)", [])
+  let _ = db.run("CREATE TABLE pending_system_cards (thread INTEGER, n INTEGER, PRIMARY KEY (thread, n))", [])
+  let a = "a000000000000000000000000000000000000000000000000000000000000000"
+  let b = "b000000000000000000000000000000000000000000000000000000000000000"
+  let card = fn(id : String, st : String) -> String { "{\"type\":\"login\",\"login\":\"" + id + "\",\"station\":\"" + st + "\"}" }
+  let _ = db.run("INSERT INTO entries VALUES (1,1,'message','agent','s1',?1),(1,2,'message','agent','s1',?2),(1,3,'message','agent','s1','{\"type\":\"login\",\"login\":\"here1\"}'),(1,4,'message','agent','s1',?3)", [base_codec::json_str(card("la", a)), base_codec::json_str(card("lb", b)), base_codec::json_str(card("gone", a))])
+  // (the last one closed: no longer waiting)
+  let _ = db.run("INSERT INTO pending_system_cards VALUES (1,1),(1,2),(1,3)", [])
+  let of_a = waiting_login_cards(db, a)
+  debug_assert(of_a.length() == 1 && of_a[0].3 == "la" && of_a[0].2 == "s1", "that station's alone")
+  let all = waiting_login_cards(db, "")
+  debug_assert(all.length() == 2 && all[0].4 == a && all[1].4 == b, "every other station's, none of this one's")
+  db.close()
+}
+
+test "login cards waiting on a station gone from every workspace here: closed; this station's own and those named, never" {
+  let dir = scratch("login-cards-gone")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, card TEXT)", [])
+  let _ = db.run("CREATE TABLE pending_system_cards (thread INTEGER, n INTEGER, PRIMARY KEY (thread, n))", [])
+  let me = "c000000000000000000000000000000000000000000000000000000000000000"
+  let peer = "a000000000000000000000000000000000000000000000000000000000000000"
+  let gone = "b000000000000000000000000000000000000000000000000000000000000000"
+  let card = fn(id : String, st : String) -> String { "{\"type\":\"login\",\"login\":\"" + id + "\",\"station\":\"" + st + "\"}" }
+  let _ = db.run("INSERT INTO entries VALUES (1,1,'message','agent','s1',?1),(1,2,'message','agent','s1',?2),(1,3,'message','agent','s1',?3)", [base_codec::json_str(card("mine", me)), base_codec::json_str(card("there", peer)), base_codec::json_str(card("away", gone))])
+  let _ = db.run("INSERT INTO pending_system_cards VALUES (1,1),(1,2),(1,3)", [])
+  let cloud = match base_codec::json_parse("{\"station\":\"" + me + "\",\"peers\":[{\"id\":\"" + me + "\"}],\"joined\":[{\"peers\":[{\"id\":\"" + peer + "\"}]}]}") { Ok(c) => c; Err(_) => panic("cloud") }
+  let found = gone_login_cards(db, cloud)
+  debug_assert(found.length() == 1 && found[0].3 == "away", "the station gone alone, never this station's own card")
+  let alone = match base_codec::json_parse("{\"station\":\"" + me + "\"}") { Ok(c) => c; Err(_) => panic("cloud") }
+  debug_assert(gone_login_cards(db, alone).length() == 0, "no stations known: none closed")
+  db.close()
+}

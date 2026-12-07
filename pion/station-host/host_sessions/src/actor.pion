@@ -239,6 +239,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       spawn(s,fn() -> Unit { run_comma_relayed(w,s,comma_bridge,plane,stop) })
       counter.changed("")
       match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
+      let cards_roster = watch_rosters_for_cards(s,plane,box)
       let plane_said : Option[host_mesh::PlaneSaidLatch] = match plane {
         Some(p) => {
           let latch = host_mesh::PlaneSaidLatch::new()
@@ -375,6 +376,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let mut card_outcomes_ready = false
       let mut expire_next_at = -1L
       let expire_cursor = ExpireArchivedCursor::new()
+      let system_cards = SystemCardsClock::new()
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
@@ -391,6 +393,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if url_changed || tick_changed {
           publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
         }
+        // (the system cards whose request no longer waits closed, the requests whose day ended let go: system_cards.pion)
+        if serving && system_cards.delay(owner.wall_ms(w)) == 0L { system_cards.tick(remoting.system_cards(passwords, vault, quiet=system_cards.first()), owner.wall_ms(w)) }
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -505,6 +509,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let wait_timer_ms = waiting_delay_ms(owner,owner.mono_ms())
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
         }
+        if serving && (wait_ms < 0L || system_cards.delay(now_tick) < wait_ms) { wait_ms = system_cards.delay(now_tick) }
         let trace_ms = traces.next_flush_delay_ms()
         if trace_ms >= 0L && (wait_ms < 0L || trace_ms < wait_ms) { wait_ms = trace_ms }
         watch.at(STEP_WAITING)
@@ -635,9 +640,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
               Some(Moved(keys)) => {
                 for key in keys.split("\n") { if key != "" { cancel_waiting(owner,key); detach_warm_for_retry(owner,key) } }
+                // (a chat come here: its system cards whose request stayed where it was closed before it wakes)
+                settle_moved_cards(db, remoting.system_cards(passwords, vault), keys, owner.wall_ms(w))
                 publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               }
+              Some(RostersChanged) => if serving { remoting.login_cards_gone() }
               Some(SharesChanged(raw)) => {
                 let rows = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
                 if rows.length() > 0 {
@@ -1108,6 +1116,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box)
       hand_over(w,data,db,owner,left_turns,told)
       profile_logins.close()
+      match cards_roster { Some(l) => l.close(); None => () }
       remoting.close()
       match runs { Some(r) => r.stop(); None => () }
       previews.stop()

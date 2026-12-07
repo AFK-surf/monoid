@@ -1,5 +1,11 @@
 import "host_runtime"
 
+fn own_str(s : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string(s)
+  sb.to_string()
+}
+
 pub struct DevicesService {
   mailbox : host_runtime::Mailbox[DeviceCommand]
   token : host_runtime::CancelToken
