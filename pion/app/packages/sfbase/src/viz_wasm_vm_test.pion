@@ -248,6 +248,13 @@ test "a mini-program that put its functions in an imported table is let go of as
   let left : Array[wasm_vm::Table] = []
   viz_vm_must(viz_wasm_open(viz_vm_module(viz_vm_table_boom_hex), collections::ordered_map_new(), 64, left) is Err(_), "the start function trapped")
   viz_vm_must(left.length() == 1 && viz_vm_holds(left), "the failed instance is still in its table")
+  // viz_wasm_instantiate's own path: the tables it made are empty once it has refused
+  let refused : Array[wasm_vm::Table] = []
+  match viz_wasm_instantiate_given(viz_vm_module(viz_vm_table_boom_hex), collections::ordered_map_new(), 64, refused) {
+    Ok(_) => panic("a trapping start function instantiated")
+    Err(e) => viz_vm_must(e.contains("start function trapped"), e)
+  }
+  viz_vm_must(refused.length() == 1 && !viz_vm_holds(refused), "viz_wasm_instantiate left nothing in its table")
   viz_vm_must(viz_vm_refusal(viz_vm_table_boom_hex, 64).contains("start function trapped"), "refused through viz_wasm_instantiate")
   viz_tables_let_go(left)
   viz_vm_must(!viz_vm_holds(left), "let go of")

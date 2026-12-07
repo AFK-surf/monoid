@@ -138,8 +138,9 @@ conversions and bulk memory, each module validated before it runs):
 - **Cross-platform & iOS-ready**: interpreted in pure Pion (0 ms during list scrolling/animations) with zero JIT
   requirement.
 - **Deterministic sandbox**:
-  - Capability-based host function allowlist (the `mbui` functions, imported from `mbui` or `env`; any other function
-    import, WASI, filesystem or network, is rejected at instantiation). An imported memory, table or global (a
+  - Capability-based host function allowlist (the `mbui` functions, imported from `mbui`, `env` or `spectest`, each
+    `(module, name)` under one signature; any other function import, WASI, filesystem or network, is rejected at
+    instantiation). An imported memory, table or global (a
     linker's `env.memory`, `__stack_pointer`, `__indirect_function_table`) is given empty by the sandbox.
   - Per-invocation instruction gas metering (`"gas_limit"`, default `1,000,000` instructions per event) that traps
     infinite loops without blocking the UI thread.
