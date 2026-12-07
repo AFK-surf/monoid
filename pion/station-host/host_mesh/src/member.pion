@@ -118,6 +118,9 @@ fn told_headers(kind : String) -> Array[(String,base_codec::Json)] {
   [("content-type",base_codec::json_str(kind))]
 }
 
+/// The ask without its path, body and headers, to be kept until it is answered (its token, once-slot and cancel kept).
+pub fn MemberAsk::bare(self : MemberAsk) -> MemberAsk { MemberAsk::{ ..self, path: "", body: "", headers: "" } }
+
 pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
   match base_codec::json_parse(self.body) { Ok(v) => v; Err(_) => base_codec::json_null() }
 }

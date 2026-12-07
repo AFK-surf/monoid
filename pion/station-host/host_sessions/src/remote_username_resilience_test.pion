@@ -695,3 +695,80 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   remote_meta_invalidate(connect_id)
   db.close()
 }
+
+test "remote-username-resilience parity: cross-call REMOTE_META_CACHES and RemoteMetaLookupJob cover userEmail, userOf, and channelName" {
+  let dir = scratch("remote-meta-all-ops")
+  let connect_id = "feishu-allops@st-origin"
+  remote_meta_invalidate(connect_id)
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("team", base_codec::json_str("")),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, "st-origin", described).is_ok(), "learn remote connect")
+
+  let fail_flag : Array[Bool] = [true]
+  let flaky_n : Array[Int] = [0]
+  let calls : Array[String] = []
+  let ask = fn(_st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let op = field(req, "op")
+    let arg0 = match prop(req, "args") {
+      Arr(xs) if xs.length() > 0 => match xs[0] { Str(s) => s; _ => "" }
+      _ => ""
+    }
+    calls.push(op + ":" + arg0)
+    if fail_flag[0] { return Err("PeerGone") }
+    if op == "userEmail" { return Ok(base_codec::json_obj([("result", base_codec::json_str("lin@example.com"))])) }
+    if op == "userOf" { return Ok(base_codec::json_obj([("result", base_codec::json_str("ou_lin"))])) }
+    if op == "channelName" {
+      if arg0 == "oc_flaky" {
+        flaky_n[0] = flaky_n[0] + 1
+        if flaky_n[0] == 1 { return Ok(base_codec::json_obj([("result", base_codec::json_null())])) }
+      }
+      return Ok(base_codec::json_obj([("result", base_codec::json_str("eng-ops"))]))
+    }
+    Ok(base_codec::json_obj([("result", base_codec::json_null())]))
+  }
+
+  // PeerGone degrades to None across all 3 ops without negative caching.
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "userEmail", "ou_lin", ask) is None, "PeerGone userEmail")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "userOf", "lin@example.com", ask) is None, "PeerGone userOf")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_ops", ask) is None, "PeerGone channelName")
+  debug_assert(calls.length() == 3, "3 RPCs attempted while down")
+
+  // Recovery via production RemoteMetaLookupJob populates cross-call REMOTE_META_CACHES for all 3 ops.
+  fail_flag[0] = false
+  let gen = remote_meta_generation_of(connect_id)
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let stop = host_runtime::CancelToken::new()
+  for pair in [("userEmail", "ou_lin"), ("userOf", "LIN@example.com"), ("channelName", "oc_ops")] {
+    let (op, arg) = pair
+    let job = RemoteMetaLookupJob::{
+      stop: stop, plane: None, data: dir, ws: "ws1", connect: connect_id,
+      op: op, arg: arg, gen: gen, box: box,
+    }
+    run_remote_meta_lookup_job_with(job, ask)
+  }
+  let after_warm = calls.length()
+  debug_assert(after_warm == 6, "3 recovery RPCs via RemoteMetaLookupJob")
+
+  // Cross-call hits on remote_connect_meta_lookup_with must issue 0 extra RPCs (incl. case-insensitive userOf).
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "userEmail", "ou_lin", ask) == Some("lin@example.com"), "cached userEmail")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "userOf", "lin@example.com", ask) == Some("ou_lin"), "cached userOf lowercase")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_ops", ask) == Some("eng-ops"), "cached channelName")
+  debug_assert(calls.length() == after_warm, "cross-call cache hits must issue 0 extra RPCs")
+
+  // Transient null channelName is never negatively cached; recovery hit is cached across calls.
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_flaky", ask) is None, "flaky channelName 1 -> None")
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_flaky", ask) == Some("eng-ops"), "flaky channelName 2 -> eng-ops")
+  let after_flaky = calls.length()
+  debug_assert(remote_connect_meta_lookup_with(dir, "ws1", connect_id, "channelName", "oc_flaky", ask) == Some("eng-ops"), "flaky channelName cached")
+  debug_assert(calls.length() == after_flaky, "cached flaky channelName issues 0 extra RPCs")
+
+  // Invalidation clears all 4 op caches.
+  remote_meta_invalidate(connect_id)
+  debug_assert(remote_meta_cache_get(connect_id, "userEmail", "ou_lin") is None, "invalidated userEmail")
+  debug_assert(remote_meta_cache_get(connect_id, "userOf", "lin@example.com") is None, "invalidated userOf")
+  debug_assert(remote_meta_cache_get(connect_id, "channelName", "oc_ops") is None, "invalidated channelName")
+}

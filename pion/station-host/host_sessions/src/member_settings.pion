@@ -73,7 +73,10 @@ fn fields_of(j : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
 fn config_now(w : World, data : String) -> base_codec::Json { disk_json(w,data + "/config.json").unwrap_or(base_codec::json_obj([])) }
 
 // config.json changed: the overview told again (`events.overviewChanged`).
-fn overview_changed(owner : TurnOwner) -> Unit { if owner.box.try_send(Request::PublishOverview) { wake() } }
+fn overview_changed(owner : TurnOwner) -> Unit {
+  account_summary_due()
+  if owner.box.try_send(Request::PublishOverview) { wake() }
+}
 
 fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, path : String) -> SettingsRouted {
   let a = settings_ask(ask)
@@ -371,7 +374,7 @@ fn every_changed(owner : TurnOwner) -> Unit {
   }
   // (and those left running by the process before, idle by then: never taken up with what they started with)
   let runners = station_drivers::runners_dir(owner.data,"/")
-  let now = clock_monotonic_us() / 1000L
+  let now = owner.mono_ms()
   for id in owner.left.keys() {
     if end_left_runner_hard(runners,id).is_ok() { let _ = owner.left.remove(id) } else { owner.keep_left(id,now) }
   }

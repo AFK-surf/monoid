@@ -1,14 +1,18 @@
 import "base_codec"
 
 // What this station says of itself to the workspace's scheduler (config.json's `scheduling`): labels, taints, the
-// egress group it reaches the internet through and how many task CPU slots it gives. Checked the one way here
-// (`validate_station_scheduling`) wherever it is read or written, kept as checked in the host description and said to
-// peers in `describe` (host_mesh host_description.pion); a station with none set says none.
+// egress group it reaches the internet through, how many task CPU slots it gives, where its owner caps them, how many
+// sessions it runs at once (`maxSessions`: the station then says the turns under way on it too), and whether it has a
+// screen a task may take (`hasScreen`: none said is none, so a task asking one is never placed there). Checked the one
+// way here (`validate_station_scheduling`) wherever it is read or written, kept as checked in the host description and
+// said to peers in `describe` (host_mesh host_description.pion) and, its labels and egress group, in
+// `share.autoChats` (share_selector.pion); a station with none set says none.
 
 let STATION_LABELS_MOST : Int = 64
 let STATION_TAINTS_MOST : Int = 32
 let STATION_CPU_SLOTS_MOST : Int64 = 1024L
-let STATION_SCHEDULING_KEYS : Array[String] = ["labels", "taints", "egressGroup", "taskCpuSlots"]
+let STATION_SESSIONS_MOST : Int64 = 100000L
+let STATION_SCHEDULING_KEYS : Array[String] = ["labels", "taints", "egressGroup", "taskCpuSlots", "maxSessions", "hasScreen"]
 let STATION_TAINT_KEYS : Array[String] = ["key", "value", "effect", "expiresAtMs"]
 
 fn sched_error(path : String, message : String) -> base_codec::Json {
@@ -32,11 +36,11 @@ fn unknown_keys(fields : Array[(String, base_codec::Json)], known : Array[String
 // config.json's `scheduling` as given: `Ok` with it in a fixed order (only what was given), or every way it is wrong.
 // A taint with no `expiresAtMs` (or null) is in force for good; `taskCpuSlots` 0 gives no task slot, null or none says
 // nothing.
-fn validate_station_scheduling(j : base_codec::Json) -> Result[base_codec::Json, Array[base_codec::Json]] {
+pub fn validate_station_scheduling(j : base_codec::Json) -> Result[base_codec::Json, Array[base_codec::Json]] {
   let errors : Array[base_codec::Json] = []
   let fields = match j {
     Obj(fs) => fs
-    _ => return Err([sched_error("scheduling", "an object of labels, taints, egressGroup and taskCpuSlots")])
+    _ => return Err([sched_error("scheduling", "an object of labels, taints, egressGroup, taskCpuSlots, maxSessions and hasScreen")])
   }
   unknown_keys(fields, STATION_SCHEDULING_KEYS, "scheduling", errors)
   let out : Array[(String, base_codec::Json)] = []
@@ -81,6 +85,19 @@ fn validate_station_scheduling(j : base_codec::Json) -> Result[base_codec::Json,
       None => errors.push(sched_error("scheduling.taskCpuSlots", "a whole number from 0 to " + STATION_CPU_SLOTS_MOST.to_string()))
     }
   }
+  // (no cap is none said: pion/sched reads only a cap of 1 or more)
+  match base_codec::json_obj_get(fields, "maxSessions") {
+    None | Some(Null) => ()
+    Some(v) => match whole_at_most(v, STATION_SESSIONS_MOST) {
+      Some(n) if n >= 1L => out.push(("maxSessions", base_codec::json_int64(n)))
+      _ => errors.push(sched_error("scheduling.maxSessions", "a whole number from 1 to " + STATION_SESSIONS_MOST.to_string() + "; none for no cap"))
+    }
+  }
+  match base_codec::json_obj_get(fields, "hasScreen") {
+    None | Some(Null) => ()
+    Some(Bool(b)) => out.push(("hasScreen", base_codec::json_bool(b)))
+    Some(_) => errors.push(sched_error("scheduling.hasScreen", "true or false"))
+  }
   if errors.length() > 0 { Err(errors) } else { Ok(base_codec::json_obj(out)) }
 }
 
@@ -118,7 +135,7 @@ fn station_taint(t : base_codec::Json, at : String, errors : Array[base_codec::J
 
 // config.json's `scheduling` as the host description says it: checked, null where none is set or it is not right (a
 // hand-edited one that is wrong is said as none, never half of it).
-fn station_scheduling_of(cfg : base_codec::Json) -> base_codec::Json {
+pub fn station_scheduling_of(cfg : base_codec::Json) -> base_codec::Json {
   match base_codec::json_get(cfg, "scheduling") {
     None | Some(Null) => base_codec::json_null()
     Some(s) => match validate_station_scheduling(s) { Ok(v) => v; Err(_) => base_codec::json_null() }

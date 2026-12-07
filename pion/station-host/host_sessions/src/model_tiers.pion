@@ -366,6 +366,7 @@ struct TierJob {
   // (the chat its message began, kept out of the lists where so decided; 0: none, one joined already there)
   thread : Int64
   due_mono_ms : Int64
+  clock : Option[ActorClock]
   stop : host_runtime::CancelToken
   box : host_runtime::Mailbox[Request]
 }
@@ -385,9 +386,14 @@ pub struct TierDecided {
   due_mono_ms : Int64
 }
 
+fn TierJob::remaining_ms(self : TierJob) -> Int64 {
+  let now = match self.clock { Some(c) => c.now_mono(); None => clock_monotonic_us() / 1000L }
+  self.due_mono_ms - now
+}
+
 fn TierJob::run(self : TierJob, w : World) -> Unit {
   // (what waited for a thread of the pool asks only for what is left of its deadline, none where none is)
-  let left = self.due_mono_ms - clock_monotonic_us() / 1000L
+  let left = self.remaining_ms()
   let (tier, decided, why, hidden) = if left <= 0L { ("medium", false, "deadline", false) } else {
     choose_new(w, self.stop, self.config, self.text, self.tier, self.listed, timeout_ms=(if left < TIER_DECISION_MS.to_int64() { left.to_int() } else { TIER_DECISION_MS }))
   }
@@ -419,9 +425,9 @@ fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : S
     return
   }
   let pool = match owner.tiers.pool { Some(p) => p; None => return }
-  let now = clock_monotonic_us() / 1000L
+  let now = owner.mono_ms()
   let held = auto.is_some()
-  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets), thread, due_mono_ms: now + TIER_DECISION_MS.to_int64(), stop: owner.stop, box: owner.box }
+  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets), thread, due_mono_ms: now + TIER_DECISION_MS.to_int64(), clock: match owner.hooks { Some(h) => h.clock; None => None }, stop: owner.stop, box: owner.box }
   if pool.submit(Job::Tier(job)) { if held { let _ = owner.tiers.hold(key, now) } } else {
     io_eprintln(w, "hub: new session decided session=" + key + " tier=medium fallback=busy")
   }
@@ -449,7 +455,7 @@ fn tiers_expired(w : World, owner : TurnOwner, now_mono_ms : Int64) -> Bool {
 /// A tier come back: the session put on it where it is still held (not past its deadline), none of its turns began
 /// and it is neither running nor archived; let go.
 fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) -> Unit {
-  let now = clock_monotonic_us() / 1000L
+  let now = owner.mono_ms()
   // (its listing, kept where it came by its deadline, whatever became of its tier: a frame naming a model, or a person,
   // drops the tier alone)
   if d.hidden && now <= d.due_mono_ms { hide_new(db, owner, d.thread) }
@@ -474,14 +480,17 @@ fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) 
     let accounts = cmft_accounts(w, owner.data, cfg, ws, home_workspace(w, owner.data))
     // (its tier kept only where its run is now that tier's, read back as a dispatch reads it: a model no account serves
     // leaves it where it was, and the next dispatch puts it right, never a tier it does not run)
-    let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, target, clock_now_ms(w))
+    let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, target, owner.wall_ms(w))
     if !cmft_tier_landed(db, d.key, target) { return }
     let _ = db.run("UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1) WHERE chat_key=?2", [base_codec::json_str(d.tier), k])
     return
   }
   let auto = match connect_auto(cfg, text_column(row, "connect"), false) { Some(a) => a; None => return }
   let bind = match auto.tiers.get(d.tier) { Some(b) => b; None => return }
-  let run = match tier_pick(w, db, owner, cfg, ws, bind) { Some(r) => r; None => tier_run(owner.data, bind) }
+  let tiered = match tier_pick(w, db, owner, cfg, ws, bind) { Some(r) => r; None => tier_run(owner.data, bind) }
+  // (a tier whose run the workspace's scheduling policy lets no account take leaves the session on the run it was
+  // made with, which the policy picked: connect_account_sched.pion)
+  let run = match connect_account(Some(w), db, owner, ws, tiered, owner.wall_ms(w), new_chat=false) { Ok(r) => r; Err(e) => { io_eprintln(w, "hub: automatic run's tier not taken session=" + d.key + " tier=" + d.tier + ": " + e); return } }
   let _ = tier_apply_connect(db, row, run)
 }
 

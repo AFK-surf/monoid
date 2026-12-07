@@ -33,6 +33,8 @@ const EXPECTED_SENSITIVE = [
   "machineLogins",
   "memberships",
   "passwords",
+  "plugin",
+  "plugins",
   "rigs",
   "slackTokens",
   "vaultItems",
@@ -96,10 +98,10 @@ const EXPECTED_B2B_POLICY_GATED = [
 ];
 
 describe("topic-policy SSOT", () => {
-  it("matches TOPICS bidirectionally across all 134 protocol topics", () => {
+  it("matches TOPICS bidirectionally across all 137 protocol topics", () => {
     const protocolKeys = Object.keys(TOPICS).sort();
     const policyKeys = Object.keys(TOPIC_POLICY).sort();
-    assert.equal(protocolKeys.length, 134);
+    assert.equal(protocolKeys.length, 137);
     assert.deepEqual(policyKeys, protocolKeys);
     assert.deepEqual([...TOPIC_NAMES].sort(), protocolKeys);
     for (const name of protocolKeys) {
@@ -137,9 +139,9 @@ describe("topic-policy SSOT", () => {
     );
   });
 
-  it("enforces all 24 unconditional sensitive topics and stationPart byParam branches", () => {
+  it("enforces all 26 unconditional sensitive topics and stationPart byParam branches", () => {
     const sensitive = [...topicsWhere((p) => p.retention === "sensitive")].sort();
-    assert.equal(sensitive.length, 24);
+    assert.equal(sensitive.length, 26);
     assert.deepEqual(sensitive, EXPECTED_SENSITIVE);
     for (const name of EXPECTED_SENSITIVE) {
       for (const topicPolicy of [true, false]) {

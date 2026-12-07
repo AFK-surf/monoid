@@ -79,6 +79,10 @@
         {
           "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
           "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-actor-card-state-reader): concurrent deliveryCardState readers share handover preparation when one cancels"
         }
       ],
       "bugs_fixed": [
@@ -158,13 +162,17 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
           "test": "blackbox HTTP: agent-env (PUT /agent-env RBAC, masking, null delete, validation)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/agent_env_parity_test.pion",
+          "test": "parity(agent-env): https_url_host_port and no_proxy_matches enforce loopback and NO_PROXY rules"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/agent-env.test.ts:132-186: HTTP CONNECT proxy routing for profile requests"
+        "station/test/agent-env.test.ts:132-186: end-to-end config.json -> profile_http_request TLS tunnel POST (201 + headers/body + 204 empty response; live loopback CONNECT with Basic auth, ExplicitDirect loopback bypass, and plain HTTP are covered in host_connects/tests profile_proxy_e2e.pion)"
       ],
-      "notes": "Live PUT /agent-env RBAC/validation, keep_local NO_PROXY loopback exclusion, and STILLFAIL_MESH_FRONT + runtime secret scrubbing verified; HTTP CONNECT proxy routing remains partial."
+      "notes": "Live PUT /agent-env RBAC/validation, keep_local NO_PROXY loopback exclusion, STILLFAIL_MESH_FRONT + runtime secret scrubbing, https_url_host_port/no_proxy_matches, and live loopback CONNECT proxy (host_connects/tests: PASS agent_env_connect_proxy_e2e) verified; full config.json -> profile_http_request TLS tunnel 201/204 remains partial."
     },
     {
       "ts_file": "station/test/agent-home-presets-main-thread.test.ts",
@@ -185,6 +193,14 @@
         {
           "file": "pion/station-host/host_sessions/src/context_start_errors_parity_test.pion",
           "test": "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD threshold, skips when running or below, and cleared_note appends long-chat warning"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(agent-start-errors): launch failure posts station notice and Command::Retry recovers cleanly"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(agent-start-errors-restart): cut-off undeclared vs declared turns settle cleanly on restart without auto-spawn"
         }
       ],
       "bugs_fixed": [],
@@ -200,6 +216,10 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-agents-door.test.ts",
           "test": "blackbox HTTP: AgentsDoor serves /health, /mcp auth & JSON-RPC, /jobs/notify validation & delivery, and closes on stop"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(agents-door): MCP Bearer auth 401/200, JobNotify token rejection, tools/list declaration"
         }
       ],
       "bugs_fixed": [],
@@ -276,7 +296,7 @@
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -309,16 +329,18 @@
         {
           "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
           "test": "R2 top-level: overage notice dedupes per (session, account, window) across two sessions, account switch, and restart"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(api-key-priority): 402 15s->30s->failover + 15m cooldown recovery and overage notice ordering/dedup across restart"
         }
       ],
       "bugs_fixed": [
         "Promoted is_credit_failure(text) from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of",
         "pion/station-host/host_sessions/src/{failover_state,failover,actor,profiles_member}.pion + station_drivers/src/accounts.pion: wired FailoverState (402 15s->30s retrying wait via owner.waiting -> strike-3 failover + 15m cooldown, spent_cleared_by_quota, QuotaResetDone 2xx-only reset_allowance, per-(session,account,window) entries-persisted overageCredits notice strictly after accountSwitched, and overage-credit eligibility) into actor_handle_ended_with and ProfileDoor::apply_quota_reset_done."
       ],
-      "missing_assertions": [
-        "Live multi-station/live-process Accounts.spend concurrency and end-to-end actor loop 402 timer fire verification (402 15s->30s->failover via actor_handle_ended_with, QuotaResetDone alreadyRedeemed+100% guard, and per-(session,account_key,window) overage notice dedup are covered in unit/top-level tests)"
-      ],
-      "notes": "402/credit classification, subscription-first + API-key priority 0>1>2>unset, actor_handle_ended_with 402 15s->30s->failover retrying waits, QuotaResetDone alreadyRedeemed+100%/409/502/200 reset_allowance, and per-(session,account_key,window) overage notice dedup verified; full live-process actor loop E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Real actor.pion::run + HubTestRig (suite_api_key_priority) plus existing unit suites cover all 5 tests of api-key-priority.test.ts: 402/credit classification, subscription-first + API-key priority, live virtual-clock 402 15s->30s->recovery->strike-3 failover + 15m cooldown recovery, overage subscription priority, and overage notice ordering/restart-dedup/new-window 98%->100% mid-turn cross with updated balance."
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",
@@ -508,7 +530,7 @@
     },
     {
       "ts_file": "station/test/claude-setup-token.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/profiles_test.pion",
@@ -529,13 +551,15 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-claude-setup-token.test.ts",
           "test": "blackbox HTTP: POST /profiles/claude-token & /login-token validate, check Anthropic, persist credentials, and enforce RBAC"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
+          "test": "parity(claude-setup-token): isolated empty-dir Haiku subprocess probe, rate_limit_event parsing, and claude_models_with/recheck"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live one-turn Haiku subprocess quota probe in isolated empty directory and borrowed-station allowance recheck"
-      ],
-      "notes": "Setup-token validation, rate_limit_event parsing, #probeDue scheduling, sign-in generation isolation, and real-binary HTTP POST /profiles/claude-token, /login-token, and 409 claudeTokenNoReset on /reset-quota (with idempotency-key) verified; live Haiku subprocess probe remains partial."
+      "missing_assertions": [],
+      "notes": "Setup-token validation, isolated 0700 empty-dir Haiku subprocess probe with claude_probe_args() and env hygiene, rate_limit_event parsing (probe_line_told), claude_models_with 200/401, #probeDue scheduling, sign-in generation isolation, and real-binary HTTP POST /profiles/claude-token, /login-token, and 409 claudeTokenNoReset on /reset-quota verified."
     },
     {
       "ts_file": "station/test/claude.test.ts",
@@ -552,13 +576,24 @@
         {
           "file": "pion/station-host/host_sessions/src/claude_launch_test.pion",
           "test": "a terminal session gets fresh station instructions after its runtime context is cleared"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_live_parity_test.pion",
+          "test": "parity(claude): live subprocess stream_turn_with handles init, status, rate_limit, live redaction, compact, result, oauth refresh, and stderr rate_limit_error"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
+          "test": "parity(claude): live stream_turn_with real OAuth refresh success, two-step abort interrupt, mid-turn steer, warm follow, and claudeArtifacts:false"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "35+ Claude driver lifecycle tests: background task frames, Portato model server routing, claudeArtifacts: false settings/env, text-only MCP disable, and runner warm/handover adoption"
+      "bugs_fixed": [
+        "host_sessions/src/runner.pion: extracted World-optional stream_turn_with from stream_turn for live subprocess testing.",
+        "host_sessions/src/{launch,runner}.pion: extracted setup_token_at/setup_access_at over station_sys::read_file_strict so stream_turn_with exercises real .credentials.json OAuth token refresh without requiring World."
       ],
-      "notes": "Core launch instructions, runtime ID fallback, and cleared terminal context covered in claude_launch_test.pion; parse_claude covers stream-json parsing."
+      "missing_assertions": [
+        "station/test/claude.test.ts:750-803: Portato model server process manager routing (Pion station-host does not yet implement the model-server process manager)"
+      ],
+      "notes": "Core launch instructions, UUID fallback, cleared terminal context, parse_claude, live subprocess stream_turn_with (init, status, rate_limit_event hash, OAuth redaction, compact_boundary, real OAuth refresh success & refusal, two-step interrupt abort, mid-turn inbox steer, warm follow, stderr rate_limit_error, is_error), and claudeArtifacts:false verified; Portato model server process manager remains partial."
     },
     {
       "ts_file": "station/test/cli-lock-code.test.ts",

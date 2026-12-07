@@ -201,6 +201,9 @@ export class Link {
   replaced: Fiber.Fiber<void, never> | null = null;
   /// When the open stream last gave anything; null while none is open.
   heard: number | null = null;
+  /// Whether the open stream came by the Hub (`via: "hub"`), which keeps it alive by its own WebSocket's pings (the
+  /// stream asks `noping=1`): what says whether it lives is the Hub (`wire.hubAlive`), not `heard`. False while none is open.
+  viaHub = false;
   /// When its link stopped being online; null while it is (or until it first was).
   down: number | null = null;
   /// When the station last answered a request (2xx); null until one is.
@@ -250,6 +253,14 @@ export class Link {
   sharedDelta: { changed: Set<string>; gone: Set<string> } | null = null;
   /// Monotonic sequence for `#sharedWhole` reads so stale in-flight answers (after disconnect/switch/newer snapshot) are discarded.
   sharedReadSeq = 0;
+  /// Monotonic dirty counters for in-flight conditional GET (`304`) race protection.
+  overviewDirtyGen = 0;
+  marksDirtyGen = 0;
+  sharedDirtyGen = 0;
+  /// Conditional validators staged until `#made` commits `shared_meta` / `shared_mark` in one SQLite transaction.
+  /// `undefined` preserves existing persisted `sync_tag`, `null` clears it, object writes it atomically.
+  pendingSharedTag: { etag: string; scope: string } | null | undefined = undefined;
+  pendingMarksTag: { etag: string; scope: string } | null | undefined = undefined;
   /// True while a full `GET /chats?marks=1&own=1` reconciliation is pending so a delta cannot commit under unconfirmed identity.
   marksPending = false;
   /// What its sidebar's rows were last made of (rows-made.ts RowsMemo), so a remake makes again only those that changed.
@@ -362,6 +373,11 @@ export type Told = {
   /// reached and knows what it is behind on (or is found down). Told by the links changing, never polled; its callers
   /// bound it (`OTHER_WORKSPACE_MOST_MS`).
   inViewFirst(): Effect.Effect<void>;
+  freshTry?(address: string): void;
+  freshBackoff?(address: string, waitMs: number, seldom: boolean): void;
+  freshHeard?(address: string): void;
+  freshOpening?(address: string): void;
+  freshOpened?(address: string, resumed: boolean, via: string | null): void;
 };
 
 /// How long the stations of a workspace not in view wait to be dialed while those of the one in view are: a device
@@ -778,7 +794,7 @@ export class Links {
           link.back?.end("again");
           const span = core.tracer.root("station.back", Kind.Internal);
           span.set("stillfail.station", link.address);
-          const back = new Back(span, () => core.host.nowMs(), wake.away, wake.network, link.heard !== null);
+          const back = new Back(span, () => core.host.monotonicMs(), wake.away, wake.network, link.heard !== null);
           link.back = back;
           const over = Effect.sync(() => {
             if (link.back !== back) return;
@@ -850,10 +866,16 @@ export class Links {
     if (!link || !this.reachable(address)) return;
     const wants = this.#wants(address);
     if (!anew && link.events && covers(link.events.wants, wants)) return;
-    // Handed over from a stream that is open and heard lately (wanted for more or less now): it kept the records
-    // current until the new one opens, so the new one reads nothing again. One quiet past a keepalive may have died
-    // unnoticed (the device asleep): what it may have missed is read.
-    const handover = (!anew || keepHandover) && link.events !== null && link.heard !== null && this.#core.host.nowMs() - link.heard < STREAM_QUIET_MS;
+    // Handed over from a stream that is open and alive (wanted for more or less now): it kept the records current until
+    // the new one opens, so the new one reads nothing again (it goes on from the old one's last event, `since`; a
+    // station that cannot tell all after it says `missed`, and is read afresh). One quiet past a keepalive may have died
+    // unnoticed (the device asleep): what it may have missed is read. One the Hub carries asks no pings of the station
+    // (`noping=1`) and is quiet as long as nothing changes: the Hub's own WebSocket, heard and not under suspicion
+    // (`wire.hubAlive`), says it lives, never how long ago it spoke.
+    const alive = link.heard !== null && (link.viaHub
+      ? this.#requests.wire.hubAlive?.(link.addr) === true
+      : this.#core.host.nowMs() - link.heard < STREAM_QUIET_MS);
+    const handover = (!anew || keepHandover) && link.events !== null && alive;
     if (link.events) {
       link.replaced?.pipe((f) => this.#core.runner.interrupt(f as Fiber.Fiber<unknown, unknown>));
       link.replaced = link.events.fiber;
@@ -924,6 +946,7 @@ export class Links {
         const startWakeGen = link.wakeGen;
         const span = core.tracer.root(first ? "station.connect" : "station.reconnect", Kind.Internal);
         first = false;
+        self.#told.freshTry?.(address);
         span.set("stillfail.station", address);
         if (previous) {
           span.set("stillfail.previous.end", previous.why);
@@ -981,6 +1004,7 @@ export class Links {
             }
             if ("dropped" in opened) {
               self.#requests.wire.reset?.(link.addr);
+              span.set("stillfail.cancelled", true);
               span.fail();
               span.end();
               return { again: true, why: GONE } as const;
@@ -1018,12 +1042,14 @@ export class Links {
             misses = 0;
             reached = true;
             link.heard = core.host.nowMs();
+            link.viaHub = opened.success.via === "hub";
             self.#noteContact(link, link.heard);
             const streamBuild = replyHeader(opened.success, BUILD_HEADER);
             if (typeof streamBuild === "string" && streamBuild !== "") link.build = streamBuild;
             // Live events are not in the event log. Even a resumed stream gives a new snapshot of running sessions.
             self.#told.ratesOpened(address, replyHeader(opened.success, LIVE_RATES) === "1");
             self.#setDiag(link, { misses: 0, slowBackoff: false, retryAt: null, retryWaitMs: null, downAt: null, cloudDown: core.status.cloudDown() }, false);
+            if (!handing && link.state.state !== "online") self.#told.freshOpening?.(address);
             self.setLink(address, { state: "online" });
             // Told what came after the last event heard (RESUMED): nothing is read again. Otherwise (the first stream,
             // one that could not be resumed, a station from before) what the station holds is read now, in the trace of
@@ -1043,6 +1069,7 @@ export class Links {
             if (snapshotted) self.#told.afresh(address, span.context);
             // Told what changed while it was away, or handed over from a stream still heard (nothing was away).
             else self.#told.goesOn(address, { away: !handing, restored: link.cursor.restored });
+            self.#told.freshOpened?.(address, resumed, opened.success.via ?? null);
             link.cursor.restored = false;
             handing = false;
             // Its way's pings say how the link is while the stream is quiet: every way missing DEAD_PINGS in a row shows
@@ -1141,6 +1168,7 @@ export class Links {
               link.heard = heard;
               self.#noteContact(link, heard);
               link.back?.heard();
+              self.#told.freshHeard?.(address);
               read += chunk.length;
               if (link.state.state === "reconnecting") self.setLink(address, { state: "online" });
               let authStale = false;
@@ -1202,6 +1230,7 @@ export class Links {
             }
             if (link.generation !== generation) return { done: true } as const;
             link.heard = null;
+            link.viaHub = false;
             const woke = why === GONE || why === NETWORK || why === t("station.core.replaced");
             const postWakeHurry = !woke && self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen);
             if (postWakeHurry) hurriedWakeGen = link.wakeGen;
@@ -1270,6 +1299,7 @@ export class Links {
         const pinged = change ? Effect.flatMap(change(link.addr, true), () => change(link.addr, false)) : Effect.never;
         const back = costly > 1 ? Effect.never : Effect.raceFirst(Deferred.await(self.#backOf(address)), Effect.asVoid(pinged));
         const waitFrom = core.host.nowMs();
+        const waitFromMono = core.host.monotonicMs();
         self.#setDiag(link, { misses, slowBackoff: offline, retryAt: waitFrom + wait, retryWaitMs: wait, downAt: link.down, cloudDown: core.status.cloudDown() }, true);
         record(core.host, "link wait", () => `${stationTag(address)} ${Math.round(wait / 1000)}s (${offline ? (misses >= LONG_MISSES ? "tried seldom: LONG_MISSES" : "tried seldom: the cloud says offline") : answered ? "answered" : held > backoff(misses) ? "brief streams" : "backoff"}) misses=${misses} why=${said(previous?.why ?? "")}`);
         const woken = yield* Effect.raceFirst(
@@ -1279,6 +1309,7 @@ export class Links {
             back.pipe(Effect.as("back" as const)),
           ),
         );
+        self.#told.freshBackoff?.(address, Math.max(0, core.host.monotonicMs() - waitFromMono), offline);
         const byWake = woken !== null && woken !== "back";
         if (byWake) self.#noteWake(link, woken.wake);
         record(core.host, "link woke", () => `${stationTag(address)} by ${woken === null ? "its time" : byWake ? "a wake (UI back, network, retry)" : "the cloud or its pings (back)"} after ${Math.round((core.host.nowMs() - waitFrom) / 1000)}s`);

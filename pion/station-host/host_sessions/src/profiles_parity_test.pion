@@ -92,6 +92,19 @@ test "accounts-quota: agy allowance, scope, verify URL, link clipping, and kiro 
   let long_msg = "Please verify: https://accounts.google.com/v3/signin/continue?plt=verylongtoken12345"
   debug_assert(clip_keeping_links(long_msg, 30) == long_msg, "url kept whole")
 
+  let agy_revoked = agy_quota_of_output("", "error: Eligibility check failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": oauth2: \"invalid_grant\" \"Bad Request\"", words, 1000L)
+  debug_assert(field(agy_revoked, "state") == "unavailable" && prop(agy_revoked, "signedOut") is Bool(true), "agy invalid_grant -> signedOut")
+  let agy_unauth = agy_quota_of_output("{\"status\":\"ERROR\",\"error\":\"UNAUTHENTICATED (code 401): Request had invalid authentication credentials.\"}", "", words, 1000L)
+  debug_assert(field(agy_unauth, "state") == "unavailable" && prop(agy_unauth, "signedOut") is Bool(true), "agy 401 -> signedOut")
+  let agy_prompt = agy_quota_of_output("Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth\nWaiting for authentication", "", words, 1000L)
+  debug_assert(field(agy_prompt, "state") == "unavailable" && prop(agy_prompt, "signedOut") is Bool(true), "agy prompt -> signedOut")
+  let agy_verify = agy_quota_of_output("", "Eligibility check failed: Verify your account to continue: https://accounts.google.com/v3/signin/continue?plt=abc", words, 1000L)
+  debug_assert(field(agy_verify, "state") == "blocked" && field(agy_verify, "detail").contains("https://accounts.google.com/v3/signin/continue?plt=abc"), "agy verify -> blocked")
+  let agy_net = agy_quota_of_output("", "Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": dial tcp: connection refused", words, 1000L)
+  debug_assert(field(agy_net, "state") == "unavailable" && prop(agy_net, "unanswered") is Bool(true) && !(prop(agy_net, "signedOut") is Bool(true)), "agy network -> unanswered")
+  let agy_loc = agy_quota_of_output("", "Eligibility check failed: Antigravity is not currently available in your location", words, 1000L)
+  debug_assert(field(agy_loc, "state") == "unavailable" && !(prop(agy_loc, "signedOut") is Bool(true)) && field(agy_loc, "detail") == words.tr("station.quota.agyLocation", []), "agy location -> agyLocation")
+
   debug_assert(region_from_arn("arn:aws:codewhisperer:us-west-2:123:profile/ABC") == Some("us-west-2"), "region from arn")
   debug_assert(format_kiro_credit(1000.0) == "1000" && format_kiro_credit(966.46) == "966.46" && format_kiro_credit(10.50) == "10.5", "format kiro credit")
   debug_assert(kiro_plan_title("KIRO STUDENT") == Some("Kiro Student") && kiro_plan_title("KIRO PRO+") == Some("Kiro Pro+"), "kiro plan title")

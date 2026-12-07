@@ -385,7 +385,7 @@ fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String
   }
   signin_save_decided(w,db,self.box,ws,decided.session,id)
   let notice = if browser_use {
-    match self.install_browser_use(w,ws,id,decided.session,browser) {
+    match self.install_browser_use(w,ws,id,decided.session,browser,stop=Some(host_runtime::CancelToken::new())) {
       Ok(_) => decided.text
       Err(_) => Some("The sign-in request "+id+" was approved, but its state could not be put into this chat's browser. Ask again when the browser is available.")
     }

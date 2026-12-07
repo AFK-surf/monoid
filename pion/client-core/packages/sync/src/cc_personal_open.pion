@@ -124,7 +124,7 @@ fn ClientCore::personal_begin_with_extra_k(
         None => ()
       }
       let body = form::Json::Obj([("sub", form::Json::Str(sub)), ("device", form::Json::Obj(device))])
-      st.seen_as_landed = None
+      st.seen_as_landed.clear()
       self.personal_begin_here_k(fence, handle, body, None, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         match r {
           // (begun meanwhile by another ask of this device's, by the same key: that lock is the one asked for)
@@ -134,7 +134,7 @@ fn ClientCore::personal_begin_with_extra_k(
             fail(e)
           }
           Ok(_) => {
-            st.seen_as_landed = None
+            st.seen_as_landed.clear()
             self.personal_put_seen([], None)
             self.pair_told(false, true)
             k(Ok((handle, xs)))

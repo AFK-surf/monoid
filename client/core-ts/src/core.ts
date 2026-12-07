@@ -87,6 +87,7 @@ import * as lockCalls from "./views/lock.ts";
 import * as pairing from "./views/pair.ts";
 import * as vaultCalls from "./views/vault.ts";
 import * as passwordCalls from "./views/passwords.ts";
+import * as pluginCalls from "./views/plugins.ts";
 import * as waysCalls from "./views/ways-stations.ts";
 import * as stationMarkCalls from "./views/station-marks.ts";
 import * as presetCalls from "./views/presets.ts";
@@ -484,9 +485,11 @@ export class Core {
       prefs.followApp(inner.data);
       // What goes out is what the clients' types say (client/core-ts/src/shapes/schema.ts).
       store.setShaped((path, error) => console.warn(`[shape] dropped ${path}: ${error}`));
-      store.setHeld((topic, forUi) => topic.topic === "draft"
-        ? inner.composers.readDraft(String(topic.station), String(topic.chat))
-        : forUi ? inner.data.held(topic) : inner.data.shared(topic), (topic) => inner.data.release(topic));
+      store.setHeld((topic, forUi) => {
+        if (topic.topic === "draft") return inner.composers.readDraft(String(topic.station), String(topic.chat));
+        if (topic.topic === "admin" && inner.cloudSync.adminDenial(String(topic.account))) return undefined;
+        return forUi ? inner.data.held(topic) : inner.data.shared(topic);
+      }, (topic) => inner.data.release(topic));
       inner.data.onChange((topic) => {
         if (topic.topic === "*") {
           for (const [ws] of inner.workspaces.owned()) syncWorkspaceAuth(inner, ws);
@@ -539,6 +542,7 @@ export class Core {
       pairing.install(inner);
       vaultCalls.install(inner);
       passwordCalls.install(inner);
+      pluginCalls.install(inner);
       waysCalls.install(inner);
       stationMarkCalls.install(inner);
       inner.presets = presetCalls.install(inner);
@@ -1431,7 +1435,7 @@ export function entryTargetsOf(me: unknown): Record<string, string> {
 
 /// Resolves the authoritative authorization target (`account`, `workspace`, `vault`) and whether a parsed
 /// `Call` is a protected write RPC that must carry matching `CallAuth` on a handshaked connection.
-function callAuthTarget(
+export function callAuthTarget(
   inner: Inner,
   client: ClientId,
   call: Call,
@@ -1450,6 +1454,9 @@ function callAuthTarget(
         ...(v !== undefined ? { vault: v } : {}),
       };
     }
+    case "plugin":
+      // (every `plugin.*` call but an ask read writes, held to the workspace it names: views/plugins.ts)
+      return { protectedWrite: call.call.kind !== "inspectAsk", workspace: call.call.workspace };
     case "lock": {
       const action = call.name;
       const readOnly = action === "state" || action === "prompts";
@@ -1495,6 +1502,13 @@ function callAuthTarget(
         ...(bound ? { workspace: bound.workspace, viewAuthGen: bound.authGen } : {}),
       };
     }
+    case "choose":
+      // (where a new chat goes, asked of a station: a write of the workspace's, as the Pion core gates it,
+      // cc_calls_choose_pick.pion `newChat.place`)
+      if (call.name === "newChat.place" && typeof call.params.scope === "string" && call.params.scope !== "") {
+        return { protectedWrite: true, workspace: call.params.scope };
+      }
+      return { protectedWrite: false };
     case "signOut":
     case "deleteAccount":
       return { protectedWrite: true, account: call.account };

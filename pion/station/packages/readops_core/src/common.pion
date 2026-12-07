@@ -165,10 +165,11 @@ pub fn ReaderState::learn_catalog(self : ReaderState, models : base_codec::Json)
 pub struct ReadSignals {
   pub mut prepare_up_jobs : Option[String]
   pub mut prepare_workspace_up_jobs : Bool
+  pub mut shared_etag : Option[String]
 }
 
 pub fn ReadSignals::new() -> ReadSignals {
-  ReadSignals::{ prepare_up_jobs: None, prepare_workspace_up_jobs: false }
+  ReadSignals::{ prepare_up_jobs: None, prepare_workspace_up_jobs: false, shared_etag: None }
 }
 
 // ── 20 Pure Hoisted Helpers (exact L0 closure) ──
@@ -211,6 +212,16 @@ pub fn js_text(v : base_codec::Json) -> String {
       }
     }
     other => sql_db::stringify_json(other)
+  }
+}
+
+/// Exact string key for an SQLite integer or text ID, preserving full 64-bit integer
+/// precision (> 2^53) from the raw decimal representation whenever present.
+pub fn id_key(v : base_codec::Json) -> String {
+  match v {
+    base_codec::Json::Str(s) => s
+    base_codec::Json::Num(_, repr) => if repr != "" { repr } else { js_text(v) }
+    _ => js_text(v)
   }
 }
 
@@ -620,11 +631,11 @@ pub fn str_split_byte(s : String, sep : Int) -> Array[String] {
   let mut start = 0
   for i in 0..<b.length() {
     if (b[i].to_int() & 0xFF) == sep {
-      out.push(host_shim::str_slice_bytes(s, start, i))
+      out.push(host_shim::slice_bytes_str(b, start, i))
       start = i + 1
     }
   }
-  out.push(host_shim::str_slice_bytes(s, start, b.length()))
+  out.push(host_shim::slice_bytes_str(b, start, b.length()))
   out
 }
 

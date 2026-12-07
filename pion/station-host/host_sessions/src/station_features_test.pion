@@ -70,7 +70,8 @@ test "parity(features): the overview says what is on and graduated features on e
   debug_assert(sf_eq(station_features_in(cfg_beta, stable, []), grad), "default registry with updateChannel=beta")
   debug_assert(sf_eq(station_features_in(empty, beta, reg), ["sampleBeta", "terminal", "projects", "stationMove"]), "beta feature precedes graduated")
   debug_assert(sf_eq(station_features_in(empty, stable, reg), grad), "stable omits beta feature")
-  debug_assert(base_codec::json_stringify(station_features_json(empty, beta)) == "[\"terminal\",\"projects\",\"stationMove\"]", "overview json matches")
+  debug_assert(base_codec::json_stringify(station_features_json(empty, beta)) == "[\"stationBackupSlowTiming\",\"terminal\",\"projects\",\"stationMove\"]", "overview json matches beta")
+  debug_assert(base_codec::json_stringify(station_features_json(empty, stable)) == "[\"terminal\",\"projects\",\"stationMove\"]", "overview json matches stable")
 
   let _ = station_sys::unlink(beta + "/CHANNEL")
   let _ = station_sys::rmdir(beta)

@@ -42,7 +42,7 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-wasm-vm.yml": 1,
     "pion-updater.yml": 3,
     "pion-station.yml": 10,       # 8 static + 2 dynamic (gate-natives)
-    "pion-station-main.yml": 21,  # 19 static + 2 dynamic (station-host-portable)
+    "pion-station-main.yml": 19,  # 17 static + 2 dynamic (station-host-portable)
     "pion-ui.yml": 19,            # 15 Linux work (ui-motion 4->3) + 1 branch plan + 3 Windows
 }
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around

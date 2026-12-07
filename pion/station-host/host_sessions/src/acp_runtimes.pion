@@ -21,6 +21,15 @@ struct AcpAsk {
 let AGY_NO_CATALOG_ERR : String = "Antigravity CLI could not load its model catalog: connection failed"
 let AGY_NO_EXPERIMENTS_ERR : String = "Antigravity CLI could not load its experiments: connection failed"
 
+// What a refused agy login's words are as a turn's failure: a sign-in's (the notice and failover say so) where the
+// station's failure words say auth, as agy.ts `failureOf` classifies the error `AgyDriver.begin` throws.
+fn agy_open_fail_kind(said : String) -> TurnFailKind {
+  match station_drivers::failure_of(said, station_drivers::FailureWords::empty()) {
+    station_drivers::FailureReason::Auth => TurnFailKind::Auth
+    _ => TurnFailKind::Other
+  }
+}
+
 // Extracts the `--log-file <path>` argument from an Antigravity CLI launch (direct or wrapped by a proxy).
 fn agy_log_file_from_args(args : Array[String]) -> Option[String] {
   let mut i = 0
@@ -191,11 +200,11 @@ fn AcpRun::session_valid(self : AcpRun, sid : String) -> Bool {
 
 // Whether the session asked for may be loaded (each driver's `starting`): the station keeps its transcript, and Antigravity
 // CLI still has its conversation; Grok Build has its directory. Else it goes on in a new one.
-fn AcpRun::resumable(self : AcpRun, w : World, input : RunnerInput, sid : String) -> Bool {
+fn AcpRun::resumable(self : AcpRun, input : RunnerInput, sid : String) -> Bool {
   if !self.session_valid(sid) { return false }
   match self.runtime {
     "grok" => grok_session_dir(self.home,sid).is_some()
-    "agy" => kept_exists(self.home,"agy",sid) && fs_exists(w,station_drivers::agy_gemini_dir(input.profile_home,"/")+"/antigravity-cli/conversations/"+sid+".db")
+    "agy" => kept_exists(self.home,"agy",sid) && station_sys::stat_raw_err(station_drivers::agy_gemini_dir(input.profile_home,"/")+"/antigravity-cli/conversations/"+sid+".db").is_ok()
     _ => kept_exists(self.home,self.runtime,sid)
   }
 }

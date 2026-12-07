@@ -24,11 +24,16 @@ on:
       - "station/src/read/runtime-view.ts"
       - "station/src/agents/runtime.ts"
       - "pion/station-host/host_sessions/src/runtime_compat.pion"
+      - "pion/station-host/host_sessions/src/plugins_door.pion"
+      - "pion/station-host/host_plugins/src/install.pion"
+      - "pion/station-host/host_plugins/src/asks.pion"
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
       # what pion/sched's sched_plugin links and loads beside the Wasm VM above: the plugin protocol and the example it runs
       - "pion/plugin_sdk/packages/plugin_proto/**"
+      # what the client core's sync links: a workspace's plugins' registry
+      - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
       - "client/hermes-host/**"
       - "bin/stillfail.ps1"
@@ -146,6 +151,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
             client/hermes-host
@@ -484,6 +491,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -653,6 +662,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -858,6 +869,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -1004,6 +1017,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -1178,6 +1193,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -1319,6 +1336,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -1457,6 +1476,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -1609,6 +1630,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -1772,6 +1795,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -1925,6 +1950,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -2209,6 +2236,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -2612,6 +2641,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -2932,6 +2963,8 @@ jobs:
             pion/app
             pion/wasm_vm/packages/wasm_vm
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
 
@@ -3246,6 +3279,7 @@ jobs:
             .github
             .node-version
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
             pion/base
             pion/rules
             pion/sched
@@ -3320,7 +3354,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
@@ -3334,6 +3368,22 @@ jobs:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
 
+      - name: Restore Zig arm64 sysroot cache
+        id: zig-sysroot-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/zig
+          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
+          restore-keys: |
+            pion-station-zig-sysroot-v1-linux-arm64-0.16.0
+
+      - name: Restore qemu-aarch64-static cache
+        id: qemu-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-qemu-aarch64
+          key: pion-qemu-aarch64-v1-ubuntu-24.04
+
       - name: Check and test pion/client-core and pion/rules
         run: |
           set -euo pipefail
@@ -3345,7 +3395,8 @@ jobs:
           test_root="$RUNNER_TEMP/client-core-tests"
           mkdir -p "$test_root/pion"
           trap 'rm -rf "$test_root"' EXIT
-          cp -a pion/{base,client-core,rules} "$test_root/pion/"
+          # (and what the client core's sync links, with the workspaces their pion.toml names deps of)
+          cp -a pion/{base,client-core,rules,plugin_registry,plugin_sdk} "$test_root/pion/"
           awk '
             { print }
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
@@ -3388,7 +3439,9 @@ jobs:
             chmod +x "$RUNNER_TEMP/pionc-parity"
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
             # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel)
-            PIONC="$RUNNER_TEMP/pionc-parity" node --test --test-concurrency=3 \
+            PIONC="$RUNNER_TEMP/pionc-parity" \
+              PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
+              node --test --test-concurrency=3 \
               pion/client-core/test/core-perf-gate.test.mjs \
               pion/client-core/test/parity-b6d2-budgets.test.mjs \
               pion/client-core/test/parity-b6e3-views.test.mjs \
@@ -3459,6 +3512,9 @@ jobs:
             "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
             "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
               --check pion/sched/packages/sched_core/conformance_vectors_test.pion
+            "$RUNNER_TEMP/stillfail-sched" projection pion/sched/vectors/projection.json
+            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/projection.json \
+              --check pion/sched/packages/sched_core/projection_vectors_test.pion
             # (schedule plugins on pion/wasm_vm: each vector twice on the same plugins, the CLI as its own
             # process held to sched_plugin in process byte for byte, the hand-assembled test plugins to their generator)
             "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json
@@ -3479,9 +3535,18 @@ jobs:
               tar -xf "$RUNNER_TEMP/zig/zig.tar.xz" -C "$RUNNER_TEMP/zig"
               zdir="$RUNNER_TEMP/zig/zig-x86_64-linux-0.16.0"
             fi
-            sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null \
-              || { sudo -n apt-get update -qq && sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null; }
-            ZIG="$zdir/zig" bash pion/sched/scripts/arm64-parity.sh "$RUNNER_TEMP/sched-arm64"
+            qemu_cached="$HOME/.cache/pion-qemu-aarch64/qemu-aarch64-static"
+            if [ -x "$qemu_cached" ] && "$qemu_cached" --version >/dev/null 2>&1; then
+              qemu_bin="$qemu_cached"
+            else
+              sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null \
+                || { sudo -n apt-get update -qq && sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null; }
+              qemu_bin="$(command -v qemu-aarch64-static)"
+              mkdir -p "$HOME/.cache/pion-qemu-aarch64"
+              cp -f "$qemu_bin" "$qemu_cached"
+              chmod +x "$qemu_cached"
+            fi
+            ZIG="$zdir/zig" QEMU="$qemu_bin" bash pion/sched/scripts/arm64-parity.sh "$RUNNER_TEMP/sched-arm64"
           ) > "$RUNNER_TEMP/arm64.log" 2>&1 &
           PID_ARM64=$!
           (
@@ -3504,6 +3569,7 @@ jobs:
           T3="$(date +%s)"
           RC_ARM64=0
           wait "$PID_ARM64" || RC_ARM64=$?
+          T4="$(date +%s)"
           if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
             "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
             cmp "$RUNNER_TEMP/sched-arm64/amd64.jsonl" "$RUNNER_TEMP/sched-arm64/arm64.jsonl" >> "$RUNNER_TEMP/arm64.log" 2>&1 || RC_ARM64=$?
@@ -3512,7 +3578,7 @@ jobs:
           echo "::group::pion/rules and pion/sched (fmt, check, release tests, conformance)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
           echo "::group::structure gate, secure natives, chat_tag"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
           echo "::group::pion/sched on arm64 (zig cross-build, qemu-user, the same plugin decisions as amd64)"; cat "$RUNNER_TEMP/arm64.log"; echo "::endgroup::"
-          echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, rules tail: $((T2 - T1))s, native C + chat_tag tail: $((T3 - T2))s"
+          echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, rules tail: $((T2 - T1))s, native C + chat_tag tail: $((T3 - T2))s, arm64 tail: $((T4 - T3))s"
           [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules or pion/sched fmt, check, tests or conformance failed ($RC_RULES)"
           [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, secure natives or chat_tag failed ($RC_NATIVE)"
           [ "$RC_ARM64" -eq 0 ] || echo "::error::pion/sched on arm64 failed or decided differently from amd64 ($RC_ARM64)"
@@ -3540,7 +3606,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -3550,6 +3616,24 @@ jobs:
         with:
           path: ~/.cache/pion/git
           key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock', 'pion/sched/pion.lock') }}
+
+      - name: Save Zig arm64 sysroot cache (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.zig-sysroot-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/zig
+          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
+
+      - name: Save qemu-aarch64-static cache (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.qemu-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-qemu-aarch64
+          key: pion-qemu-aarch64-v1-ubuntu-24.04
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -3584,6 +3668,7 @@ jobs:
             .github
             .node-version
             pion/client-core
+            pion/plugin_registry/packages/plugin_registry
             pion/base
             pion/rules
             # (only for the CAS key, which hashes these as pion-client-core-test's does, and pion/sched's
@@ -3600,8 +3685,17 @@ jobs:
             station/src/ops
             station/src/mesh/serve.ts
             pion/station-host/host_sessions/src/runtime_compat.pion
+            pion/station-host/host_sessions/src/plugins_door.pion
+            pion/station-host/host_plugins/src/install.pion
+            pion/station-host/host_plugins/src/asks.pion
             client/core-ts/src/station
             client/core-ts/src/shapes
+            # (the TypeScript core's database layer the cross-core test writes and reads with: ts-account-db.mjs)
+            client/core-ts/src/db
+            client/core-ts/src/titles.ts
+            client/core-ts/src/util.ts
+            client/core-ts/src/whitespace.ts
+            client/core-ts/src/work.ts
             client/i18n
             scripts
 
@@ -3666,7 +3760,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**') }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-

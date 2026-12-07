@@ -26,6 +26,7 @@ import { gzipSync, zstdCompressSync } from "node:zlib";
 import { registerRestartTests } from "./live-contract-restart.mjs";
 import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
+import { registerMultiAccountTests } from "./live-contract-multi-account.mjs";
 import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -148,6 +149,32 @@ const SAID = [
     'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1"];',
   ]],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
+
+  // (a workspace's plugins and an agent's asks, as the Pion station's member door and syncing thread answer them:
+  // client/core-ts/src/views/plugins.ts, pion/client-core cc_plugins.pion and cc_plugin_asks.pion)
+  ["pion/station-host/host_sessions/src/plugins_door.pion", read("pion/station-host/host_sessions/src/plugins_door.pion"), [
+    'route == ("GET", "/plugins")',
+    'route == ("GET", "/plugins/asks")',
+    'route == ("GET", "/plugins/module")',
+    'route == ("POST", "/plugins/install")',
+    'route == ("POST", "/plugins/clear-quarantine")',
+    'let manifest = ask.method == "GET" && of_ask && bits[4] == "manifest"',
+    'let reject = ask.method == "POST" && of_ask && bits[4] == "reject"',
+    '(Some(id), None) if host_plugins::is_ask_id(id) => PaAsk(host_plugins::Local::Module(true, id, offset, bare))',
+    '(None, Some(sha)) if plugin_proto::is_sha256_hex(sha) => PaAsk(host_plugins::Local::Module(false, sha, offset, bare))',
+    '(Str(id), Null) if host_plugins::is_ask_id(id) => PaAsk(host_plugins::Local::InstallAsk(text, id, expected, bare))',
+  ]],
+  ["pion/station-host/host_plugins/src/install.pion", read("pion/station-host/host_plugins/src/install.pion"), [
+    '("stillfail-total", total.to_string())',
+    '("askClosed", base_codec::json_bool(done.closed))',
+  ]],
+  ["pion/station-host/host_plugins/src/asks.pion", read("pion/station-host/host_plugins/src/asks.pion"), [
+    'refusal(410, "plugin_ask_gone"',
+    'refusal(409, "plugin_ask_hash"',
+    '("manifestSha256", base_codec::json_str(a.manifest_sha256)),',
+    '("wasmSha256", base_codec::json_str(a.wasm_sha256)),',
+    '("expectedEpoch", base_codec::json_int64(epoch)),',
+  ]],
 
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
   ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
@@ -2037,3 +2064,4 @@ for (const refused of [false, true]) {
 registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD });
 registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID, WS, BUILD });
 registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });
+registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });

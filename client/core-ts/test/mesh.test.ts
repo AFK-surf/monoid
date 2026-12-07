@@ -651,8 +651,26 @@ sim("the_main_endpoint_looks_in_the_dht_as_its_user_says_and_is_bound_anew_as_th
   await s.run(mesh.close());
   const plain: BindOptions[] = [];
   const other = await s.run(Mesh.make({ ...env(s), iroh: noting(s, plain) }, [relay]));
-  assert.deepEqual(plain.map((o) => [o.lookup, o.dht]), [[true, undefined]]);
+  assert.deepEqual(plain.map((o) => [o.lookup, o.dht, o.backupKeepAliveMs, o.backupIdleMs]), [[true, undefined, 5000, 15000]]);
   await s.run(other.close());
+
+  // Disabling via MeshEnv.backupTiming=null or STILLFAIL_NO_BACKUP_SLOW_TIMING=1 omits backupKeepAliveMs & backupIdleMs.
+  const disabledBinds: BindOptions[] = [];
+  const disabledMesh = await s.run(Mesh.make({ ...env(s), iroh: noting(s, disabledBinds), backupTiming: null }, [relay]));
+  assert.deepEqual(disabledBinds.map((o) => [o.backupKeepAliveMs, o.backupIdleMs]), [[undefined, undefined]]);
+  await s.run(disabledMesh.close());
+
+  const prevEnv = process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING;
+  process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING = "1";
+  try {
+    const envDisabledBinds: BindOptions[] = [];
+    const envDisabledMesh = await s.run(Mesh.make({ ...env(s), iroh: noting(s, envDisabledBinds), backupTiming: process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING === "1" ? null : undefined }, [relay]));
+    assert.deepEqual(envDisabledBinds.map((o) => [o.backupKeepAliveMs, o.backupIdleMs]), [[undefined, undefined]]);
+    await s.run(envDisabledMesh.close());
+  } finally {
+    if (prevEnv === undefined) delete process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING;
+    else process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING = prevEnv;
+  }
 });
 
 /// Another program's mesh, no station's: the protocol it names is dialled; a line of the control stream says its
@@ -7511,6 +7529,22 @@ sim("same_network_moderate_wake_gives_probe_head_start_before_dialling", async (
     await s.time.pass(2_500);
   } finally {
     await s.run(mesh.close());
+  }
+});
+
+sim("meshEnv_gates_slow_backup_timing_by_beta_channel_and_env_override", async (s) => {
+  const inner = { host: s.host, runner: s.runner, tracer: new Tracer(s.host, s.runner, 1, TRACES), wakes: s.wakes, data: { get: () => undefined } } as unknown as Inner;
+  s.host.onTestChannel = false;
+  assert.equal(meshEnv(inner, s.iroh).backupTiming, null, "stable channel disables slow backup timing");
+  s.host.onTestChannel = true;
+  assert.equal(meshEnv(inner, s.iroh).backupTiming, undefined, "beta channel enables slow backup timing by default");
+  const prev = process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING;
+  process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING = "1";
+  try {
+    assert.equal(meshEnv(inner, s.iroh).backupTiming, null, "env override disables slow backup timing on beta");
+  } finally {
+    if (prev === undefined) delete process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING;
+    else process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING = prev;
   }
 });
 

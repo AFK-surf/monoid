@@ -359,14 +359,14 @@ pub fn skill_sub_tokens(words : Array[String]) -> Array[String] {
       let (cp, step) = utf8_next_cp(wb, i)
       if is_cjk(cp) {
         if word_len >= 2 || (word_len == 1 && keep_single) {
-          push_sub_token(out, host_shim::str_slice_bytes(w, word_start, i))
+          push_sub_token(out, host_shim::slice_bytes_str(wb, word_start, i))
         }
         word_start = -1
         word_len = 0
-        cjk_run.push(host_shim::str_slice_bytes(w, i, i + step))
+        cjk_run.push(host_shim::slice_bytes_str(wb, i, i + step))
       } else if is_skill_sep(cp) {
         if word_len >= 2 || (word_len == 1 && keep_single) {
-          push_sub_token(out, host_shim::str_slice_bytes(w, word_start, i))
+          push_sub_token(out, host_shim::slice_bytes_str(wb, word_start, i))
         }
         word_start = -1
         word_len = 0
@@ -399,7 +399,7 @@ pub fn skill_sub_tokens(words : Array[String]) -> Array[String] {
       i = i + step
     }
     if word_len >= 2 || (word_len == 1 && keep_single) {
-      push_sub_token(out, host_shim::str_slice_bytes(w, word_start, wn))
+      push_sub_token(out, host_shim::slice_bytes_str(wb, word_start, wn))
     }
     if cjk_run.length() == 1 {
       if keep_single {

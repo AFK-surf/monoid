@@ -158,6 +158,9 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
       None => ()
     }
   }
+  if wake.station == "" {
+    sess.core.fresh_wake(wake.away, wake.network, wake.retry)
+  }
   for st in wake_stations(sess) {
     if wake.station.length() > 0 && st != wake.station {
       continue

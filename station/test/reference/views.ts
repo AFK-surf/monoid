@@ -266,7 +266,7 @@ function needView(api: Api, thread: number, agents: Json[], dismissed: Set<strin
   const started = field(turn, "startedAt");
   const ended = field(turn, "endedAt");
   const during: [number, number | bigint] = [Number.isInteger(started) ? started : 0, Number.isInteger(ended) ? ended : store.I64_MAX];
-  const asked = store.askingMessage(api.store, thread, seq, during);
+  const asked = store.askingMessage(api.store, thread, seq, during) ?? store.strandedAsk(api.store, thread, during[1]);
   if (asked === null) return null;
   const [m, earlier] = asked;
   const before = earlier.map((b) => messageView(b, names, api.store));

@@ -1,6 +1,9 @@
 # Publishes content-addressed native archives (all `--linux` and `--mac` parts
 # from `scripts/native.ts`) on `main` whenever `pipeline.yml` is queued behind
-# an earlier beta deploy (or superseded by a newer `main` push).
+# an earlier beta deploy (or superseded by a newer `main` push). A 15-minute
+# `schedule` sweep also catches any part whose inputs are outside `on.push.paths`
+# (such as `station-pion` under `pion/station-host/**`) without firing on every
+# station push.
 #
 # `pipeline.yml` must serialize `main` runs (`pipeline-refs/heads/main`) so beta
 # deploys and `deployed/beta` never race, which can queue or supersede `main`
@@ -8,9 +11,9 @@
 # unblocked publisher for every platform, a single Rust/native merge forces
 # every concurrent PR branch to rebuild 15+ cross-platform and Apple native VMs
 # from scratch (and fails 3-minute `pion-station*` runs on `main`). When
-# `pipeline.yml` is already unblocked (`plan` in_progress/succeeded), this
-# workflow skips without duplicating builds; when it does publish, both
-# `pipeline.yml` and every branch PR immediately hit the published keys.
+# `pipeline.yml` is already unblocked (`plan` in_progress/succeeded on an active
+# run), this workflow skips without duplicating builds; when it does publish,
+# both `pipeline.yml` and every branch PR immediately hit the published keys.
 name: main-natives-linux
 
 on:
@@ -43,6 +46,8 @@ on:
       - "scripts/mesh-base.ts"
       - ".github/actions/setup-native-linux/**"
       - ".github/workflows/main-natives-linux.yml"
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -91,15 +96,31 @@ jobs:
             exit 0
           fi
           echo "missing native parts: $(echo "$missing" | tr '\n' ' ')"
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            # Wait briefly to see whether the same-SHA pipeline.yml run already acquired the
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            prior_fails="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-natives-linux.yml/runs?head_sha=$GITHUB_SHA&event=schedule&status=failure" \
+              --jq '.total_count // 0' 2>/dev/null || echo 0)"
+            case "$prior_fails" in
+              ''|*[!0-9]*) prior_fails=0 ;;
+            esac
+            if [ "$prior_fails" -ge 2 ]; then
+              echo "schedule already failed $prior_fails times on $GITHUB_SHA; stopping retries to avoid starving shared runners"
+              emit_empty
+              exit 0
+            fi
+          fi
+          if [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # Check whether the same-SHA pipeline.yml run already acquired the
             # pipeline-refs/heads/main concurrency lock; skip duplicating its work if so.
-            for attempt in 1 2 3 4; do
+            # On push, retry briefly for the webhook-created run to appear; on schedule, check once.
+            max_attempts=4
+            [ "$GITHUB_EVENT_NAME" = schedule ] && max_attempts=1
+            attempt=1
+            while [ "$attempt" -le "$max_attempts" ]; do
               run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
                 --jq '.workflow_runs[0] | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null || true)"
               read -r run_id run_status run_conclusion <<< "$run_info"
               if [ -n "${run_id:-}" ]; then
-                if [ "${run_status:-}" = completed ] && [ "${run_conclusion:-}" != success ]; then
+                if [ "${run_status:-}" = completed ]; then
                   echo "same-SHA pipeline run $run_id already completed (${run_conclusion:-unknown}); publishing directly"
                   break
                 fi
@@ -115,7 +136,8 @@ jobs:
               else
                 echo "attempt $attempt: same-SHA pipeline run not visible yet"
               fi
-              [ "$attempt" -lt 4 ] && sleep 5
+              [ "$attempt" -lt "$max_attempts" ] && sleep 5
+              attempt=$((attempt + 1))
             done
           fi
 

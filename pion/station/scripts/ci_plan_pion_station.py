@@ -119,7 +119,7 @@ def parse_workflow_gate_tests(workflow_text: str) -> dict[str, set[str]]:
             continue
         if current_key is None:
             continue
-        for test_path in re.findall(r"station/test/[A-Za-z0-9_.-]+\.test\.ts", line):
+        for test_path in re.findall(r"(?:station/test|pion/station-host/tests/e2e)/[A-Za-z0-9_.-]+\.test\.ts", line):
             mapping.setdefault(test_path, set()).add(current_key)
     return mapping
 

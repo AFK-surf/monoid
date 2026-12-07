@@ -108,7 +108,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
       return Err("proxied Antigravity process cannot fall back to HTTP MCP")
     }
     self.stage = 2
-    let can_resume = match w { Some(world) => run.resumable(world,input,self.session); None => false }
+    let can_resume = run.resumable(input,self.session)
     if !can_resume { self.session = "" }
     self.loading = self.session != ""
     return self.send(p.io,acp_ask("open",if self.loading { "session/load" } else { "session/new" },acp_opening(spec,run,self.session,self.loading)))
@@ -194,7 +194,35 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   stall.stop.busy = true
   if p.proxied { state.seed_proxy_reset() }
   let _ = stall.arm_stall(clock_monotonic_us()/1000L)
-  while true {
+  let pending_interjects : Map[String, Bool] = Map::new()
+  while !host_runtime::cancelled(stop) {
+    if o.stage == 4 && o.session != "" && (spec.runtime is Devin || spec.runtime is Agy || spec.runtime is Grok) {
+      match input.inbox.receive() {
+        Some(raw_steer) => {
+          let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
+          let sid = acp_new_id("steer")
+          if spec.runtime is Grok {
+            acp_call(p.io,sid,"_x.ai/interject",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("text",base_codec::json_str(steer_text))]))?
+            pending_interjects.set(sid,true)
+          } else {
+            let take_over = spec.runtime is Agy
+            kept.write_events(
+              kept.session.injected(js_json::utf16_units(sid),take_over,js_json::utf16_units(steer_text)),
+              on_live=acp_emit_live(input,run.secrets),
+            )
+            acp_call(p.io,sid,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("prompt",base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(steer_text)))])]))]))?
+            if take_over {
+              o.waiting = acp_ask(sid,"session/prompt",base_codec::json_null())
+              o.prompt_id = sid
+              p.owner = sid
+            }
+            if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+            let _ = input.report(Request::Read(input.key,input.turn))
+          }
+        }
+        None => ()
+      }
+    }
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
       if p.proxied {
@@ -231,6 +259,14 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             continue
           }
           match prop(frame,"id") {
+            Str(id) if pending_interjects.contains(id) => {
+              let _ = pending_interjects.remove(id)
+              if matches_null(prop(frame,"error")) && !matches_null(prop(frame,"result")) {
+                if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+                let _ = input.report(Request::Read(input.key,input.turn))
+              }
+              continue
+            }
             Str(id) if id == o.waiting.id || (o.waiting.id == "" && o.stage == 4 && (id.starts_with("prompt:") || id.starts_with("steer:"))) => ()
             _ => continue
           }
@@ -261,7 +297,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             // (what it runs on checked before the session id is kept anywhere: agy.ts `ready` AgyNoCatalog)
             for ask in run.opened(o.session,res)? { o.asks.push(ask) }
             p.opened_on(res)
-            if run.keeps { kept.named(o.session,spec.cwd,!o.loading,header=run.header) }
+            if run.keeps {
+              kept.named(o.session,spec.cwd,!o.loading,header=run.header)
+            } else {
+              kept.session.session = js_json::utf16_units(o.session)
+              kept.session.opened(resumed=o.loading)
+            }
             state.tracker.session_id = o.session
             state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
             o.publish_id = !o.loading

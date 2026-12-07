@@ -22,6 +22,60 @@ struct Away {
   remote : Option[host_vault::Remote]
 }
 
+struct VaultStopBook {
+  in_flight : Mutex[Map[String,Array[(Int64,host_runtime::CancelToken)]]]
+  next_stop_id : AtomicInt
+}
+
+fn VaultStopBook::new() -> VaultStopBook {
+  VaultStopBook::{ in_flight: Mutex::new(Map::new()), next_stop_id: AtomicInt::new(1) }
+}
+
+fn VaultStopBook::begin(self : VaultStopBook, session : String, tok : host_runtime::CancelToken) -> Int64 {
+  let id = self.next_stop_id.fetch_add(1).to_int64()
+  let m = self.in_flight.lock()
+  match m.get(session) {
+    Some(xs) => xs.push((id, tok))
+    None => m.set(session, [(id, tok)])
+  }
+  self.in_flight.unlock()
+  id
+}
+
+fn VaultStopBook::end(self : VaultStopBook, session : String, id : Int64) -> Unit {
+  if id <= 0L { return }
+  let m = self.in_flight.lock()
+  match m.get(session) {
+    Some(xs) => {
+      let kept : Array[(Int64, host_runtime::CancelToken)] = []
+      for item in xs { if item.0 != id { kept.push(item) } }
+      if kept.length() == 0 { let _ = m.remove(session) } else { m.set(session, kept) }
+    }
+    None => ()
+  }
+  self.in_flight.unlock()
+}
+
+fn VaultStopBook::cancel_session(self : VaultStopBook, session : String) -> Int {
+  let m = self.in_flight.lock()
+  let toks = match m.get(session) {
+    Some(xs) => { let _ = m.remove(session); xs }
+    None => []
+  }
+  self.in_flight.unlock()
+  for item in toks { host_runtime::cancel(item.1) }
+  toks.length()
+}
+
+fn VaultStopBook::cancel_all(self : VaultStopBook) -> Unit {
+  let m = self.in_flight.lock()
+  let all : Array[host_runtime::CancelToken] = []
+  for k in m.keys() { for item in m[k] { all.push(item.1) } }
+  m.clear()
+  self.in_flight.unlock()
+  for t in all { host_runtime::cancel(t) }
+}
+
 struct VaultRuns {
   door : host_vault::VaultDoor
   plane : Option[host_mesh::PlaneInbox]
@@ -30,8 +84,22 @@ struct VaultRuns {
   rooms : RoomUses
   away : Mutex[Map[String,Away]]
   sent : Mutex[Map[String,Sent]]
+  // Per-session in-flight request CancelTokens (registered BEFORE enqueue so archive/evict cancels queued & waiting runs).
+  stops : VaultStopBook
   // The station stops: no command is sent anymore, and those waiting are told at once.
   stopped : AtomicInt
+}
+
+fn VaultRuns::begin_run_stop(self : VaultRuns, session : String, tok : host_runtime::CancelToken) -> Int64 {
+  self.stops.begin(session, tok)
+}
+
+fn VaultRuns::end_run_stop(self : VaultRuns, session : String, id : Int64) -> Unit {
+  self.stops.end(session, id)
+}
+
+fn VaultRuns::cancel_session(self : VaultRuns, session : String) -> Int {
+  self.stops.cancel_session(session)
 }
 
 struct RunAsk {
@@ -45,6 +113,8 @@ struct RunAsk {
   station : String
   env : String
   seconds : Int64
+  req_stop : Option[host_runtime::CancelToken]
+  stop_id : Int64
 }
 
 enum GrantJob {
@@ -84,11 +154,14 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
   match job {
     List(caller,home,person,rid,done) => answer(rid,self.door.list(w,caller,home,person),done)
     Run(ask,box,rooms,rid,done) => {
-      let ran = match self.door.run(w,ask.caller,ask.home,ask.grant,ask.command,ask.cwd,ask.under,ask.station,ask.env,ask.seconds,station_environment(),stop=Some(self.door.stop)) {
+      let req_stop = match ask.req_stop { Some(tok) => tok; None => host_runtime::CancelToken::new() }
+      let stop_id = if ask.stop_id > 0L { ask.stop_id } else { self.begin_run_stop(ask.session, req_stop) }
+      let ran = match self.door.run(w,ask.caller,ask.home,ask.grant,ask.command,ask.cwd,ask.under,ask.station,ask.env,ask.seconds,station_environment(),stop=Some(req_stop)) {
         Err(e) => Err(e)
         Ok(Here(text)) => Ok(text)
         Ok(Elsewhere(remote)) => self.elsewhere(w,ask.caller.workspace,ask.session,ask.seconds,remote)
       }
+      self.end_run_stop(ask.session, stop_id)
       release_room(box,rooms,ask.session)
       answer(rid,ran,done)
     }
@@ -203,6 +276,7 @@ fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : Stri
 // The station stops: those waiting for another station's end told at once (the channel closed), none sent after.
 fn VaultRuns::stop(self : VaultRuns) -> Unit {
   self.stopped.store(1)
+  self.stops.cancel_all()
   close_all(self.away)
 }
 
@@ -216,6 +290,7 @@ fn close_all(away : Mutex[Map[String,Away]]) -> Unit {
 // A session archived (or gone): the grants it sent with commands to other stations taken back there (secrets.ts,
 // the store's `sessionRemoved`).
 fn VaultRuns::archived(self : VaultRuns, session : String) -> Unit {
+  let _ = self.cancel_session(session)
   self.door.end_session(session)
   let plane = match self.plane { Some(p) => p; None => return }
   let held = self.away.lock()
@@ -305,8 +380,8 @@ fn post_system_card(w : World, db : sql_db::Db, session : String, text : String,
 
 // secret_list, secret_use, secret_cancel, secret_run (vault/tool.ts):
 // checked here; short requests run on waits' pool, commands (which may run an hour) on grants'.
-fn vault_command(w : World,waits : WaitPool,pool : WaitPool,box : host_runtime::Mailbox[Request],rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending, connects : Option[host_connects::ConnectsHandle] = None) -> Result[Unit,String] {
-  let home = home_workspace(w,data).unwrap_or("")
+fn vault_command(w : Option[World],waits : WaitPool,pool : WaitPool,box : host_runtime::Mailbox[Request],rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending, connects : Option[host_connects::ConnectsHandle] = None, stops : Option[VaultStopBook] = None, home_override : String = "") -> Result[Unit,String] {
+  let home = if home_override != "" { home_override } else { match w { Some(w) => home_workspace(w,data).unwrap_or(""); None => "" } }
   let ws = workspace.unwrap_or(home)
   let rid = base_codec::json_stringify(id)
   let caller = host_vault::Caller::{token:token,workspace:ws}
@@ -357,9 +432,19 @@ fn vault_command(w : World,waits : WaitPool,pool : WaitPool,box : host_runtime::
     Some(Num(n,_)) if n >= 1.0 && n <= 3600.0 && n.to_int64().to_double() == n => n.to_int64()
     _ => return Err("timeout_seconds must be between 1 and 3600")
   }
-  let ask = RunAsk::{caller:caller,home:home,session:session,grant:field(args,"grant"),command:field(args,"command"),cwd:cwd,under:if cwd == root { "" } else { cwd.slice(root.length()+1,cwd.length()) },station:field(args,"station"),env:field(args,"env"),seconds:seconds}
-  if !rooms.start(session,false) { return Err("workspace maintenance in progress") }
-  if !pool.submit(Grant(Run(ask,box,rooms,rid,done))) { rooms.end(session); return Err("the station is busy with grant commands; ask again shortly") }
+  let req_stop = host_runtime::CancelToken::new()
+  // Register per-request token BEFORE pool enqueue so archiving/evicting before worker start cancels it.
+  let stop_id = match stops { Some(s) => s.begin(session, req_stop); None => 0L }
+  let ask = RunAsk::{caller:caller,home:home,session:session,grant:field(args,"grant"),command:field(args,"command"),cwd:cwd,under:if cwd == root { "" } else { cwd.slice(root.length()+1,cwd.length()) },station:field(args,"station"),env:field(args,"env"),seconds:seconds,req_stop:Some(req_stop),stop_id:stop_id}
+  if !rooms.start(session,false) {
+    match stops { Some(s) => s.end(session, stop_id); None => () }
+    return Err("workspace maintenance in progress")
+  }
+  if !pool.submit(Grant(Run(ask,box,rooms,rid,done))) {
+    match stops { Some(s) => s.end(session, stop_id); None => () }
+    rooms.end(session)
+    return Err("the station is busy with grant commands; ask again shortly")
+  }
   Ok(())
 }
 

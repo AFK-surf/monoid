@@ -391,7 +391,7 @@ fn ClientCore::prereg_stations(self : ClientCore, ws : String, unread : Bool = f
   for s in self.vault_station_ids(ws) {
     let at = ws + "/" + s
     let may = self.vault.prereg.serves.get(at) == Some(true) ||
-    (unread && !self.vault.prereg.said.contains(at) && self.hub_carried(ws, at))
+    (unread && !self.vault.prereg.said.contains(at) && self.lock_hub_carried(ws, at))
     if may && !self.vault.prereg.old.contains(at) {
       out.push(s)
     }
@@ -746,7 +746,7 @@ fn ClientCore::prereg_revoked_k(self : ClientCore, put : PreRegPut, s : String, 
         None => k(false)
       }
     })
-  }, on_drop=fn() -> Unit { k(false) }, may=stands)
+  }, on_drop=fn() -> Unit { k(false) }, may=stands, dial=true)
   if !sent {
     k(false)
   }

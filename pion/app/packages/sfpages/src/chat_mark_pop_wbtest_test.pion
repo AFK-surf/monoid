@@ -9,7 +9,7 @@ import "ui"
 
 ///|
 test "chat_mark_node: silent on initial mount, pure fade-in over @sf.dur_ms with constant scale on tone change" {
-  let tone = signals::signal("done", same=fn(a, b) { a == b })
+  let tone = signals::signal("wait", same=fn(a, b) { a == b })
   let t = ui::Tester::new(fn(_c) { }, w=200.0, h=100.0, loc="src/sfpages/chat_mark_pop_wbtest.mbt:7:11-7:57@stillfail")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
@@ -30,7 +30,7 @@ test "chat_mark_node: silent on initial mount, pure fade-in over @sf.dur_ms with
     }, _ => panic("unreachable") }
     other => { panic("abort: fail at chat_mark_pop_wbtest.mbt:25: expected one initial dot rect, got \{repr_array(collections::arr_map(other, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
   }
-  // Tone changes from "done" to "alert": pure fade-in over @sf.dur_ms, scale stays 1.0 (dot size constant at 8.0).
+  // Tone changes from "wait" (a filled dot; "done" is a ring: bluedot_wbtest) to "alert": pure fade-in over @sf.dur_ms, scale stays 1.0 (dot size constant at 8.0).
   tone.set("alert")
   t.draw()
   let start = t.time()

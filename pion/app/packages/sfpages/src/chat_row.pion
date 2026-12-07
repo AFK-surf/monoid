@@ -290,6 +290,27 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }),))
     return items
   }
+  // what its dot says, let go from its row without opening it, a row's own (its page reads it, its cards under their
+  // posts): 标为已读 while something is unread (read up to its last message, `chat.read`), 忽略待处理 while a card waits
+  // on the viewer (that card let go, `decision.dismiss`, as 忽略 under it does); each alone, neither doing the other's
+  if page is None {
+    match (item.thread, item.last_seq) {
+      (Some(th), Some(seq)) if item.unread =>
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.markRead"), icon="check", fn() {
+        sfbase::act(src, sf::t("web-main.chat.markRead"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])), at_once=true)
+      }),))
+      _ => ()
+    }
+    match (item.thread, item.decision_seq) {
+      (Some(th), Some(seq)) if sfbase::row_tone(item) == "wait" =>
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.dismissAsk"), icon="bell", fn() {
+        ui::haptic(.Confirm)
+        sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
+      }),))
+      _ => ()
+    }
+    rule_after(items)
+  }
   match item.pinned {
     Some(p) =>
     items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon="pin", fn() {

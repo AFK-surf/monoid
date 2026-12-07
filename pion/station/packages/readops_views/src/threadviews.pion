@@ -30,6 +30,43 @@ struct ThreadSummary {
   said_at : Double
 }
 
+fn min_connect_of(sessions : Array[Map[String, base_codec::Json]]) -> Option[String] {
+  let mut best : Option[String] = None
+  for i in 0..<sessions.length() {
+    match readops_core::field(sessions[i], "connect") {
+      base_codec::Json::Null => ()
+      base_codec::Json::Str(c) => {
+        match best {
+          None => best = Some(c)
+          Some(prev) => if readops_core::by_bytes(c, prev) < 0 { best = Some(c) }
+        }
+      }
+      _ => return None
+    }
+  }
+  best
+}
+
+fn thread_people_from_preloaded(
+  sessions : Array[Map[String, base_codec::Json]],
+  authors : Array[base_codec::Json],
+  surface : base_codec::Json,
+) -> base_codec::Json {
+  if base_codec::json_eq(surface, base_codec::json_str("chat")) {
+    return base_codec::json_arr(authors)
+  }
+  match min_connect_of(sessions) {
+    Some(c) => {
+      let out : Array[base_codec::Json] = []
+      for i in 0..<authors.length() {
+        out.push(base_codec::json_str("slack:" + c + ":" + readops_core::js_text(authors[i])))
+      }
+      base_codec::json_arr(out)
+    }
+    None => base_codec::json_arr([])
+  }
+}
+
 /// store.ts `listThreads(s, viewer, session, thread, "count", visibleTo)`: of one thread, of one session's, or all.
 fn list_threads(
   db : sql_db::Db,
@@ -120,56 +157,229 @@ fn list_threads(
     Ok(b) => b
     Err(e) => return Err(e)
   }
+  let use_bulk = thread is None && session is None && rows.length() > 32
+  let sessions_by_thread : Map[String, Array[Map[String, base_codec::Json]]] = Map::new()
+  let last_entry_by_thread : Map[String, base_codec::Json] = Map::new()
+  let mut last_said_by_thread : Option[Map[String, base_codec::Json]] = None
+  let mut first_text_by_thread : Option[Map[String, base_codec::Json]] = None
+  let mut unread_by_thread : Option[Map[String, base_codec::Json]] = None
+  let people_by_thread : Map[String, Array[base_codec::Json]] = Map::new()
+  let letters_last_by_thread : Map[String, Double] = Map::new()
+  let kept_letters_by_thread : Map[String, Double] = Map::new()
+  if use_bulk {
+    let visible_ids : Array[base_codec::Json] = []
+    let chat_unread_args : Array[base_codec::Json] = []
+    let other_unread_args : Array[base_codec::Json] = []
+    for i in 0..<rows.length() {
+      let row = rows[i]
+      let id_k = readops_core::id_key(readops_core::field(row, "id"))
+      let id_s = base_codec::json_str(id_k)
+      visible_ids.push(id_s)
+      if !legacy {
+        let read_s = base_codec::json_str(readops_core::id_key(readops_core::field(row, "read_n")))
+        let pair = base_codec::json_arr([id_s, read_s])
+        if readops_chats::mb_json_eq(readops_core::field(row, "surface"), base_codec::json_str("chat")) {
+          chat_unread_args.push(pair)
+        } else {
+          other_unread_args.push(pair)
+        }
+      }
+    }
+    let visible_ids_param = readops_core::ids_json(visible_ids)
+    let ts_rows = match db.all(
+      "SELECT ts.* FROM json_each(?1) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER) ORDER BY ts.thread, ts.joined_at, ts.rowid",
+      [visible_ids_param],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    for i in 0..<ts_rows.length() {
+      let row = ts_rows[i]
+      let tk = readops_core::id_key(readops_core::field(row, "thread"))
+      match sessions_by_thread.get(tk) {
+        Some(arr) => arr.push(row)
+        None => sessions_by_thread.set(tk, [row])
+      }
+    }
+    let le_rows = match db.all(
+      "SELECT j.value AS thread, (SELECT MAX(n) FROM entries WHERE thread = CAST(j.value AS INTEGER)) AS n FROM json_each(?1) j",
+      [visible_ids_param],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    for i in 0..<le_rows.length() {
+      let row = le_rows[i]
+      let n = readops_core::field(row, "n")
+      match n {
+        base_codec::Json::Null => ()
+        _ => last_entry_by_thread.set(readops_core::id_key(readops_core::field(row, "thread")), n)
+      }
+    }
+    last_said_by_thread = match readops_core::last_said_batch(db, visible_ids) {
+      Ok(m) => m
+      Err(e) => return Err(e)
+    }
+    first_text_by_thread = match readops_core::first_text_batch(db, visible_ids) {
+      Ok(m) => m
+      Err(e) => return Err(e)
+    }
+    if !legacy {
+      let u_map : Map[String, base_codec::Json] = Map::new()
+      let unread_batch_sql = "SELECT json_extract(j.value, '$[0]') AS thread, (SELECT COUNT(*) FROM entries e WHERE e.thread = CAST(json_extract(j.value, '$[0]') AS INTEGER) AND e.n > CAST(json_extract(j.value, '$[1]') AS INTEGER) AND e.kind = 'message' AND e.letter IS NULL AND NOT (e.author_kind = 'person' AND e.author IN (SELECT value FROM json_each(?2)))) AS c FROM json_each(?1) j"
+      if chat_unread_args.length() > 0 {
+        let u_rows = match db.all(unread_batch_sql, [readops_core::ids_json(chat_unread_args), own]) {
+          Ok(rs) => rs
+          Err(e) => return Err(readops_core::ReadError::Sql(e))
+        }
+        for i in 0..<u_rows.length() {
+          let row = u_rows[i]
+          u_map.set(readops_core::id_key(readops_core::field(row, "thread")), readops_core::field(row, "c"))
+        }
+      }
+      if other_unread_args.length() > 0 {
+        let u_rows = match db.all(unread_batch_sql, [readops_core::ids_json(other_unread_args), slack_selves]) {
+          Ok(rs) => rs
+          Err(e) => return Err(readops_core::ReadError::Sql(e))
+        }
+        for i in 0..<u_rows.length() {
+          let row = u_rows[i]
+          u_map.set(readops_core::id_key(readops_core::field(row, "thread")), readops_core::field(row, "c"))
+        }
+      }
+      unread_by_thread = Some(u_map)
+    }
+    let p_rows = match db.all(
+      "SELECT tp.thread, tp.author FROM json_each(?1) j CROSS JOIN thread_people tp ON tp.thread = CAST(j.value AS INTEGER) ORDER BY tp.thread, tp.first_n",
+      [visible_ids_param],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<p_rows.length() {
+      let row = p_rows[i]
+      let tk = readops_core::id_key(readops_core::field(row, "thread"))
+      let author = readops_core::field(row, "author")
+      match people_by_thread.get(tk) {
+        Some(arr) => arr.push(author)
+        None => people_by_thread.set(tk, [author])
+      }
+    }
+    let ll_rows = match db.all(
+      "SELECT j.value AS thread, (SELECT MAX(n) FROM letters WHERE thread = CAST(j.value AS INTEGER)) AS n FROM json_each(?1) j",
+      [visible_ids_param],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    for i in 0..<ll_rows.length() {
+      let row = ll_rows[i]
+      match readops_core::field(row, "n") {
+        base_codec::Json::Null => ()
+        v => letters_last_by_thread.set(readops_core::id_key(readops_core::field(row, "thread")), readops_core::num(v))
+      }
+    }
+    let kl_rows = match db.all(
+      "SELECT t.thread, t.letters FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) WHERE t.letters IS NOT NULL AND t.letters != 0",
+      [visible_ids_param],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    for i in 0..<kl_rows.length() {
+      let row = kl_rows[i]
+      kept_letters_by_thread.set(
+        readops_core::id_key(readops_core::field(row, "thread")),
+        readops_core::num(readops_core::field(row, "letters")),
+      )
+    }
+  }
   let out : Array[ThreadSummary] = []
   for i in 0..<rows.length() {
     let r = rows[i]
     let id = readops_core::field(r, "id")
-    let sessions = match db.all("SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [id]) {
-      Ok(rs) => rs
-      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    let tid_k = readops_core::id_key(id)
+    let sessions = if use_bulk {
+      sessions_by_thread.get(tid_k).unwrap_or([])
+    } else {
+      match db.all("SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [id]) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
     }
-    let last = match readops_chats::last_entry(db, id) {
-      Ok(v) => v
-      Err(e) => return Err(e)
+    let last = if use_bulk {
+      last_entry_by_thread.get(tid_k).unwrap_or(base_codec::json_num(0.0))
+    } else {
+      match readops_chats::last_entry(db, id) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
     }
-    let last_message = match readops_core::last_said(db, id) {
-      Ok(v) => v
-      Err(e) => return Err(e)
+    let last_message = match last_said_by_thread {
+      Some(m) => m.get(tid_k).unwrap_or(base_codec::json_null())
+      None => {
+        match readops_core::last_said(db, id) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+      }
     }
     let read = readops_core::field(r, "read_n")
     let is_chat = readops_chats::mb_json_eq(readops_core::field(r, "surface"), base_codec::json_str("chat"))
     let selves = if !is_chat { slack_selves } else { own }
-    let unread = match readops_core::one(
-      db,
-      if legacy { readops_core::LEGACY_UNREAD_SQL } else { readops_core::UNREAD_SQL },
-      [id, read, selves],
-    ) {
-      Ok(Some(u)) => readops_core::field(u, "c")
-      Ok(None) => base_codec::json_num(0.0)
-      Err(e) => return Err(e)
-    }
-    let people = match readops_chats::thread_people(db, id, readops_core::field(r, "surface")) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let ft = match readops_core::first_text(db, id) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let ll_j = match max_n(db, "SELECT MAX(n) AS n FROM letters WHERE thread = ?", id) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let letters_last = readops_core::num(ll_j)
-    let kept_letters = match readops_core::one(db, "SELECT letters FROM thread_state WHERE thread = ?", [id]) {
-      Ok(Some(s)) => {
-        match readops_core::field(s, "letters") {
-          base_codec::Json::Null => 0.0
-          v => readops_core::num(v)
+    let unread = match unread_by_thread {
+      Some(m) => m.get(tid_k).unwrap_or(base_codec::json_num(0.0))
+      None => {
+        match readops_core::one(
+          db,
+          if legacy { readops_core::LEGACY_UNREAD_SQL } else { readops_core::UNREAD_SQL },
+          [id, read, selves],
+        ) {
+          Ok(Some(u)) => readops_core::field(u, "c")
+          Ok(None) => base_codec::json_num(0.0)
+          Err(e) => return Err(e)
         }
       }
-      Ok(None) => 0.0
-      Err(e) => return Err(e)
+    }
+    let people = if use_bulk {
+      thread_people_from_preloaded(sessions, people_by_thread.get(tid_k).unwrap_or([]), readops_core::field(r, "surface"))
+    } else {
+      match readops_chats::thread_people(db, id, readops_core::field(r, "surface")) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+    }
+    let ft = match first_text_by_thread {
+      Some(m) => m.get(tid_k).unwrap_or(base_codec::json_null())
+      None => {
+        match readops_core::first_text(db, id) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+      }
+    }
+    let letters_last = if use_bulk {
+      letters_last_by_thread.get(tid_k).unwrap_or(0.0)
+    } else {
+      let ll_j = match max_n(db, "SELECT MAX(n) AS n FROM letters WHERE thread = ?", id) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      readops_core::num(ll_j)
+    }
+    let kept_letters = if use_bulk {
+      kept_letters_by_thread.get(tid_k).unwrap_or(0.0)
+    } else {
+      match readops_core::one(db, "SELECT letters FROM thread_state WHERE thread = ?", [id]) {
+        Ok(Some(s)) => {
+          match readops_core::field(s, "letters") {
+            base_codec::Json::Null => 0.0
+            v => readops_core::num(v)
+          }
+        }
+        Ok(None) => 0.0
+        Err(e) => return Err(e)
+      }
     }
     let said_at = match readops_core::json_val(last_message, "createdAt") {
       Some(base_codec::Json::Num(n, _)) => n
@@ -452,6 +662,54 @@ fn listed_thread_json(t : Map[String, base_codec::Json]) -> Array[(String, base_
   v
 }
 
+/// Preloaded CC resolution for `thread_views` after `cc_missing_sessions` already verified
+/// readiness for every chat session in the same read snapshot.
+fn cc_threads_preloaded(
+  db : sql_db::Db,
+  sessions_rows : Array[Map[String, base_codec::Json]],
+  cc_by_session : Map[String, Array[base_codec::Json]],
+) -> Result[Array[Map[String, base_codec::Json]], readops_core::ReadError] {
+  let session_vals : Array[base_codec::Json] = []
+  for i in 0..<sessions_rows.length() {
+    session_vals.push(readops_core::field(sessions_rows[i], "session"))
+  }
+  let ordered_sessions = readops_core::stable_sort(
+    session_vals,
+    fn(a : base_codec::Json, b : base_codec::Json) -> Int {
+      readops_core::by_bytes(readops_core::js_text(a), readops_core::js_text(b))
+    },
+  )
+  let candidates : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<ordered_sessions.length() {
+    let s = ordered_sessions[i]
+    let sk = readops_core::js_text(s)
+    match cc_by_session.get(sk) {
+      Some(threads) => {
+        for j in 0..<threads.length() {
+          let t = threads[j]
+          let tk = readops_core::js_text(t)
+          if !seen.contains(tk) {
+            seen.set(tk, true)
+            candidates.push(base_codec::json_arr([t, s]))
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if candidates.length() == 0 {
+    return Ok([])
+  }
+  match db.all(
+    readops_core::CC_INDEXED_THREADS_SQL,
+    [base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(candidates)))],
+  ) {
+    Ok(rs) => Ok(rs)
+    Err(e) => Err(readops_core::ReadError::Sql(e))
+  }
+}
+
 /// sessions.ts `threadView`.
 fn thread_view(
   db : sql_db::Db,
@@ -459,11 +717,18 @@ fn thread_view(
   t : ThreadSummary,
   shares : Map[String, base_codec::Json],
   openers : Map[String, base_codec::Json],
+  preloaded_sessions : Option[Map[String, Map[String, base_codec::Json]]],
+  preloaded_cc : Option[Map[String, Array[base_codec::Json]]],
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let id = readops_core::field(t.thread, "id")
-  let names = match known.author_names(db, id) {
-    Ok(n) => n
-    Err(e) => return Err(e)
+  let names = match preloaded_sessions {
+    Some(smap) => known.author_names_preloaded(db, readops_core::field(t.thread, "surface"), t.sessions, smap)
+    None => {
+      match known.author_names(db, id) {
+        Ok(n) => n
+        Err(e) => return Err(e)
+      }
+    }
   }
   let v = listed_thread_json(t.thread)
   let sess_arr : Array[base_codec::Json] = []
@@ -520,9 +785,19 @@ fn thread_view(
   }
   v.push(("creator", creator))
   if own {
-    let to = match cc_threads(db, id) {
-      Ok(rs) => rs
-      Err(e) => return Err(e)
+    let to = match preloaded_cc {
+      Some(cc_map) => {
+        match cc_threads_preloaded(db, t.sessions, cc_map) {
+          Ok(rs) => rs
+          Err(e) => return Err(e)
+        }
+      }
+      None => {
+        match cc_threads(db, id) {
+          Ok(rs) => rs
+          Err(e) => return Err(e)
+        }
+      }
     }
     if to.length() > 0 {
       let cc : Array[base_codec::Json] = []
@@ -594,21 +869,130 @@ fn thread_views(
       }
     }
   }
-  let missing : Array[base_codec::Json] = []
-  for i in 0..<wanted.length() {
-    let s = wanted[i]
-    let rdy = match builders_requested::cc_ready(db, s) {
-      Ok(b) => b
-      Err(e) => return Err(readops_core::map_step_err(e))
-    }
-    if !rdy {
-      missing.push(s)
-    }
+  let missing = match builders_requested::cc_missing_sessions(db, wanted) {
+    Ok(ms) => ms
+    Err(e) => return Err(readops_core::map_step_err(e))
   }
   if missing.length() > 0 {
     return Err(
       readops_core::refused(503, CC_SESSIONS_PENDING + sql_db::stringify_json(base_codec::json_arr(missing))),
     )
+  }
+  let use_bulk_views = visible.length() > 32
+  let mut preloaded_sessions : Option[Map[String, Map[String, base_codec::Json]]] = None
+  let mut preloaded_cc : Option[Map[String, Array[base_codec::Json]]] = None
+  if use_bulk_views {
+    let need_sessions : Array[base_codec::Json] = []
+    let seen_need_sessions : Map[String, Bool] = Map::new()
+    for i in 0..<visible.length() {
+      let ts = visible[i].sessions
+      for j in 0..<ts.length() {
+        match readops_core::field(ts[j], "session") {
+          base_codec::Json::Str(sk) => {
+            if !seen_need_sessions.contains(sk) {
+              seen_need_sessions.set(sk, true)
+              need_sessions.push(base_codec::json_str(sk))
+            }
+          }
+          _ => ()
+        }
+      }
+      let m = visible[i].last_message
+      match m {
+        base_codec::Json::Obj(_) => {
+          if readops_core::js_text(readops_core::json_val_or_null(m, "authorKind")) == "agent" {
+            match readops_core::json_val(m, "author") {
+              Some(base_codec::Json::Str(a)) => {
+                if !seen_need_sessions.contains(a) {
+                  seen_need_sessions.set(a, true)
+                  need_sessions.push(base_codec::json_str(a))
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    let smap : Map[String, Map[String, base_codec::Json]] = Map::new()
+    if need_sessions.length() > 0 {
+      let s_rows = match db.all(
+        "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",
+        [readops_core::ids_json(need_sessions)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      for i in 0..<s_rows.length() {
+        let row = s_rows[i]
+        smap.set(readops_core::js_text(readops_core::field(row, "key")), row)
+      }
+    }
+    preloaded_sessions = Some(smap)
+    let cc_map : Map[String, Array[base_codec::Json]] = Map::new()
+    if wanted.length() > 0 {
+      let active_cc_sessions = match db.all(
+        "SELECT j.value AS session FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM cc_session_rows r INDEXED BY cc_session_order WHERE r.session = j.value AND r.surface != 'chat')",
+        [readops_core::ids_json(wanted)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      for i in 0..<active_cc_sessions.length() {
+        let s_val = readops_core::field(active_cc_sessions[i], "session")
+        let sk = readops_core::js_text(s_val)
+        let c_rows = match db.all(readops_core::CC_SESSION_KEYS_SQL, [s_val]) {
+          Ok(rs) => rs
+          Err(e) => return Err(readops_core::ReadError::Sql(e))
+        }
+        let tids : Array[base_codec::Json] = []
+        for j in 0..<c_rows.length() {
+          tids.push(readops_core::field(c_rows[j], "thread"))
+        }
+        if tids.length() > 0 {
+          cc_map.set(sk, tids)
+        }
+      }
+    }
+    preloaded_cc = Some(cc_map)
+    let orig_keys : Array[String] = []
+    let orig_seen : Map[String, Bool] = Map::new()
+    for i in 0..<visible.length() {
+      let m = visible[i].last_message
+      match m {
+        base_codec::Json::Obj(_) => {
+          if readops_core::js_text(readops_core::json_val_or_null(m, "authorKind")) == "agent" {
+            let ident = readops_core::json_val_or_null(m, "agentIdentity")
+            let has_rt = match ident {
+              base_codec::Json::Obj(_) => {
+                match readops_core::json_val(ident, "runtime") {
+                  Some(base_codec::Json::Str(_)) => true
+                  _ => false
+                }
+              }
+              _ => false
+            }
+            if !has_rt {
+              match readops_core::json_val(m, "author") {
+                Some(base_codec::Json::Str(a)) => {
+                  if !orig_seen.contains(a) {
+                    orig_seen.set(a, true)
+                    orig_keys.push(a)
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    match known.prefetch_original_runtimes(db, orig_keys) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
   }
   let share_keys : Array[String] = []
   for i in 0..<visible.length() {
@@ -630,7 +1014,7 @@ fn thread_views(
   let openers = readops_chats::openers_of(db, Some(opener_keys))
   let out : Array[base_codec::Json] = []
   for i in 0..<visible.length() {
-    match thread_view(db, known, visible[i], shares, openers) {
+    match thread_view(db, known, visible[i], shares, openers, preloaded_sessions, preloaded_cc) {
       Ok(tv) => out.push(tv)
       Err(e) => return Err(e)
     }
@@ -773,6 +1157,8 @@ pub fn thread_of(
     found,
     shares_of(db, [share_key(found)], known.now),
     readops_chats::openers_of(db, Some(thread_keys(found))),
+    None,
+    None,
   )
 }
 

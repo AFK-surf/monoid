@@ -67,7 +67,8 @@ pub enum ProfileDone {
   Given(Int64,String)
   // Profile `id`'s check (its JSON text); whether its allowance is asked after (a sign-in's); the check's ticket and the
   // login's generation it was asked of.
-  Checked(Int64,String,String,Bool,Int64,String)
+  // (the last: the allowance the check read on its way, kept with it, "" for none: `check_profile_with_quota`)
+  Checked(Int64,String,String,Bool,Int64,String,String)
   // Profile `id`'s quota probe result (JSON text), with its request ticket and logical login generation.
   QuotaChecked(Int64,String,String,Int64,Int64)
   // Rate-limit reset result: ask, id, key, status, body JSON, fresh quota JSON, notify_share.
@@ -124,14 +125,15 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
         Err(e) => self.refused(500,e)
       }
     }
-    Check(id,home,then,ticket,generation) => self.told(Checked(self.ask,id,base_codec::json_stringify(claude_subscription_check(w,self.stop,self.data,home)),then,ticket,generation))
+    Check(id,home,then,ticket,generation) => self.told(Checked(self.ask,id,base_codec::json_stringify(claude_subscription_check(w,self.stop,self.data,home)),then,ticket,generation,""))
     CheckAny(id,profile_json,recheck,ticket,generation) => {
       let prof = if profile_json == "" {
         match config_profile(w,self.data,id) { Some(p) => p; None => return }
       } else {
         match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
       }
-      self.told(Checked(self.ask,id,base_codec::json_stringify(check_profile_full(w,self.stop,self.data,prof,recheck)),false,ticket,generation))
+      let (check,quota) = check_profile_with_quota(w,self.stop,self.data,prof,recheck)
+      self.told(Checked(self.ask,id,base_codec::json_stringify(check),false,ticket,generation,match quota { Some(q) => base_codec::json_stringify(q); None => "" }))
     }
     QuotaAny(id,profile_json,ticket,login_gen) => {
       let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }

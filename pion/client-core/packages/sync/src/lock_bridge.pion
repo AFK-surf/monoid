@@ -105,8 +105,10 @@ pub fn form_to_codec(j : form::Json) -> base_codec::Json {
 
 /// Compute the Ed25519 key id (`ed25519:<64hex>`) for a 32-byte seed.
 pub fn ed25519_key_id(seed : Bytes) -> String {
-  let (pk, _) = mesh::ed25519_sign(seed, Bytes::new(0))
-  "ed25519:" + base_codec::hex_encode(pk)
+  match vault_core::ed25519_key_id(seed) {
+    Some(id) => id
+    None => "ed25519:"
+  }
 }
 
 /// Sign a lock entry (without `sig`) using an Ed25519 32-byte seed and attach `sig`.

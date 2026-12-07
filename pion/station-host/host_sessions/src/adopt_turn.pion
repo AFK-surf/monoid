@@ -59,7 +59,7 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 
 // As the station starts, after the runners left were found (`take_up_left`): each turn left under way on one is
 // followed; every other turn left under way (one `handed` names, or a running session's) is ended as cut off.
-fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String]) -> Unit {
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false) -> Unit {
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
   for id in owner.left.keys() { ids.push(id) }
@@ -87,6 +87,25 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   for key in rest.keys() {
     if owner.active.contains(key) { continue }
     match turn_left_under_way(db, key, handed.get(key)) {
+      Some(turn) if auto_resume_cut_off => {
+        let at = owner.wall_ms(w)
+        let tid = match db.first("SELECT thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+          Ok(Some(r)) => int_column(r, "thread")
+          _ => 0L
+        }
+        match end_cut_off_in_db(db, key, turn, at, bind_notice=false) {
+          Ok(true) => {
+            let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
+            if owner.rooms.held(key) {
+              owner.rooms.defer_recovery(key, turn, tid)
+            } else {
+              launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid)
+            }
+          }
+          Ok(false) => ()
+          Err(err) => io_eprintln(w, "handover: a turn cut off not ended: " + err.message)
+        }
+      }
       Some(turn) => end_cut_off(w, e, db, owner, key, turn)
       // (marked running between a turn and the nudge after it, or mid-compaction crash: nothing runs it now)
       None if rest[key] => {
@@ -104,9 +123,58 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
 }
 
+fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
+  if owner.active.contains(key) || owner.rooms.held(key) { return }
+  let srow = match db.first(
+    "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let mut words = station_drivers::RESUME_AFTER_RESTART
+  let mut pending_input : Option[PendingInput] = None
+  match pending_batches(db, owner.notices, bots=owner.connect_bots) {
+    Ok(batches) => {
+      for b in batches {
+        if text_column(b.session, "key") == key && b.messages.length() > 0 {
+          words = words + "\n\n" + b.messages.join("\n\n")
+          pending_input = Some(PendingInput::{
+            deliveries: b.deliveries,
+            notices_upto: b.notices_upto,
+            choices: [],
+            widgets: [],
+            newest: b.trigger_ts,
+          })
+          break
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  let ok = if tid > 0L {
+    match resume_turn(w, s, e, db, owner, srow, key, tid, words, fail_on_plan_err=true, pending=pending_input) {
+      Ok(_) => true
+      Err(why) => {
+        io_eprintln(w, "handover: auto-resume failed for " + key + " (" + why.1 + "); falling back to manual resume")
+        false
+      }
+    }
+  } else {
+    false
+  }
+  if !ok {
+    let at = owner.wall_ms(w)
+    if turn != "" {
+      let _ = turn_notice_at(db, key, turn, RESTART_CUT_OFF_NOTICE, at, bind_retry=true)
+    }
+    owner.interrupted.set(key, true)
+  }
+}
+
 let RESTART_CUT_OFF_NOTICE : String = "the station started again and could not take up the agent's process; its turn was ended"
 
-fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64) -> Result[Bool, sql_db::SqlError] {
+fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, bind_notice~ : Bool = true) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let row = match t.first("SELECT thread, declared, about_n FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)])? {
       Some(r) => r
@@ -126,7 +194,7 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64) -
       [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(at)],
     )?
     // Only bind a new cut-off retry notice when the turn has no preserved state/card (retryable cut-off).
-    let retryable_cut_off = (prev_declared == "" || prev_declared == "waiting") && !has_about
+    let retryable_cut_off = bind_notice && (prev_declared == "" || prev_declared == "waiting") && !has_about
     if retryable_cut_off && tid > 0L {
       let msg = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(RESTART_CUT_OFF_NOTICE),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
       let (n, _) = station_store::insert_message_in_tx(t, msg)?
@@ -280,7 +348,7 @@ fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
       let said = match r.told.try_recv() { Ok(Some(t)) => t; _ => "" }
-      owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L + owner.warm_grace, agent=said)
+      owner.leave_runner(r.id, key, owner.mono_ms() + owner.warm_grace, agent=said)
     }
     _ => ()
   }

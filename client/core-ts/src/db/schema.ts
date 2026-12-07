@@ -662,7 +662,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   const archiveSql = snap.indexes.get("chat_archive");
   const unmadeSql = snap.indexes.get("chat_unmade");
   const sessionSql = snap.indexes.get("chat_session");
-  const requiredIndexes = ["chat_named_id", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_marks", "chat_client", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
+  const requiredIndexes = ["chat_named_id", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   if (
@@ -755,6 +755,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE ${unmade};
       CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1;
+      CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1;
       CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
       DROP INDEX IF EXISTS chat_marked;
@@ -902,7 +903,16 @@ export function ensureMoved(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// no `mineOf`, no `answeredBy`), per-station viewer identity/language/build metadata (`shared_meta`), and keyed viewer
 /// marks (`shared_mark`) so cold-start mark diffs re-project only changed rows by index. Made where missing at every
 /// open, as `said` and `moved`.
+export function ensureSyncTag(sql: Sql, snapshot?: SchemaSnapshot): void {
+  const has = snapshot ? snapshot.tables.has("sync_tag") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_tag'").length > 0;
+  if (has) return;
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS sync_tag (station TEXT NOT NULL, kind TEXT NOT NULL, etag TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (station, kind)) WITHOUT ROWID",
+  );
+}
+
 export function ensureSharedSidecar(sql: Sql, snapshot?: SchemaSnapshot): void {
+  ensureSyncTag(sql, snapshot);
   const snap = snapshot ?? readSchemaSnapshot(sql);
   if (snap.tables.has("shared_sidecar") && snap.tables.has("shared_mark") && snap.tables.has("shared_meta")) return;
   sql.exec(`

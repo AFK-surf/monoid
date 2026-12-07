@@ -2,7 +2,7 @@ name: pion-tui
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     paths:
       - "pion/tui/**"
       - "pion/app/TOOLCHAIN"
@@ -64,6 +64,8 @@ jobs:
             /pion/base/
             /pion/rules/
             /pion/client-core/
+            /pion/plugin_registry/packages/plugin_registry/
+            /pion/plugin_sdk/packages/plugin_proto/
             /pion/tui/
 
       - id: pion-ui

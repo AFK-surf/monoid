@@ -817,7 +817,12 @@ pub fn need_view(
   let to = if is_integer_json(ended) { ended } else { readops_core::as_integer(base_codec::json_str(readops_core::I64_MAX_STR)) }
   let (m, earlier) = match asking_message(db, thread, seq, from, to) {
     Ok(Some(pair)) => pair
-    Ok(None) => return Ok(base_codec::json_null())
+    Ok(None) =>
+    match stranded_ask(db, thread, to) {
+      Ok(Some(pair)) => pair
+      Ok(None) => return Ok(base_codec::json_null())
+      Err(e) => return Err(e)
+    }
     Err(e) => return Err(e)
   }
   let before : Array[base_codec::Json] = []

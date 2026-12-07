@@ -45,6 +45,7 @@ const cases: [string, boolean, boolean][] = [
   ["pion/station/TOOLCHAIN", true, true],
   ["pion/station/scripts/ensure-pionc.sh", true, true],
   ["pion/rules/packages/lock/src/lock.pion", true, true],
+  ["pion/sched/packages/sched_core/src/decide.pion", true, true],
   ["pion/base/packages/base_codec/src/codec.pion", true, true],
   ["station/native/runner/src/main.rs", true, true],
   ["station/native/mesh/src/lib.rs", true, true],

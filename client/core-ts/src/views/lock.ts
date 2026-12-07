@@ -801,7 +801,7 @@ function readStations(inner: Inner, ws: string): Effect.Effect<void> {
   return Effect.forEach(
     [...f.stations.keys()],
     (id) =>
-      Effect.map(Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock?after=999999999", null, { quiet: true })), (r) => {
+      Effect.map(Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock?after=999999999", null, { quiet: true, dial: true })), (r) => {
         if (r._tag !== "Success") return;
         // (told only where it says another head than it did: a read that brought nothing new makes nothing again)
         const head = readHead(get(r.success, "head"));
@@ -1181,7 +1181,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     const p = part(inner, ws);
     const was = held(inner, ws);
     const off = was?.head ? fold(was.entries).disabled : true;
-    const ask = (id: string, path: string) => Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", path, null, { quiet: true }));
+    const ask = (id: string, path: string) => Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", path, null, { quiet: true, dial: true }));
     // (whether a station said another head than it did before: what its lock shows, `keeps`, told as the lock is held)
     let headsMoved = false;
     let probesChanged = false;
@@ -1605,7 +1605,7 @@ function givenOf(inner: Inner, ws: string, id: string, o: { heads: boolean; bodi
   return Effect.gen(function* () {
     const still = NOTHING_STILL;
     const at = new StationAddr(ws, id);
-    const ask = (method: "GET" | "POST", path: string, body: unknown = null) => Effect.result(inner.stations.requests.call(at, method, path, body, { quiet: true }));
+    const ask = (method: "GET" | "POST", path: string, body: unknown = null) => Effect.result(inner.stations.requests.call(at, method, path, body, { quiet: true, dial: true }));
     const strings = (x: unknown) => arr(x).filter((y): y is string => typeof y === "string");
     let bodies: J[] = [], lacking: string[] = [], logs: J[] = [];
     if (o.heads) {
@@ -1705,7 +1705,7 @@ export function readSeen(inner: Inner, ws: string): Effect.Effect<J[] | null> {
       Effect.gen(function* () {
         const answers = yield* answersOf(
           inner,
-          stations.map((id) => Effect.map(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock/devices", null, { quiet: true }), (r) => ({ id, seen: arr(get(r, "devices")) }))),
+          stations.map((id) => Effect.map(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock/devices", null, { quiet: true, dial: true }), (r) => ({ id, seen: arr(get(r, "devices")) }))),
           () => OTHERS_MS,
           stations.map((id) => `${ws}/${id}`),
         );
@@ -2357,6 +2357,51 @@ export function signsAs(inner: Inner, ws: string): { locked: boolean; as: "lock"
   const signer = signerOf(inner);
   const mine = base === null ? undefined : f.devices.get(base);
   return { locked, as: mine !== undefined && mine.sub === sub && signer !== null && mine.sign_key === signer && mine.own !== false ? "lock" : null };
+}
+
+/// The owner this device signs for in workspace `ws`'s lock in force, as a station's plugins' safe mode takes a head
+/// signature from (pion/station-host host_plugins `owner_keys`: the rules' signer of its key, an owner, their own device)
+/// and it is this account's: their `sub` and the key; null where it signs for no owner there (no lock on, a web page,
+/// an admin, a device someone else put in under an owner's name, another person's). Never `person`: a key on the
+/// person's own lock approves no plugin.
+export function ownerSignerHere(inner: Inner, ws: string): { sub: string; key: string } | null {
+  const sub = inner.workspaces.owner(ws);
+  const key = signerOf(inner);
+  const h = held(inner, ws);
+  if (sub === null || key === null || !inner.host.appKeys || !h?.head) return null;
+  try {
+    const at = now(inner);
+    const force = inForceOf(inner, ws, h.entries);
+    if (force.f.disabled) return null;
+    const by = signerIn(force.checked ?? checkedChain(h.entries, at), key, at);
+    return by !== null && by.sub === sub && by.role === "owner" && by.own && !by.passkey ? { sub, key } : null;
+  } catch {
+    return null;
+  }
+}
+
+/// The owners' devices that approve in workspace `ws` by the lock in force here, each key with the member the lock
+/// says it is: as a station's plugins' safe mode takes them (pion/station-host host_plugins `owner_keys`: every
+/// device's signing key the rules' signer says is an owner's own, never a passkey). None where no lock is on.
+export function ownerKeysHere(inner: Inner, ws: string): { key_id: string; sub: string }[] {
+  const h = held(inner, ws);
+  if (!h?.head) return [];
+  try {
+    const at = now(inner);
+    const force = inForceOf(inner, ws, h.entries);
+    if (force.f.disabled) return [];
+    const checked = force.checked ?? checkedChain(h.entries, at);
+    const out: { key_id: string; sub: string }[] = [];
+    for (const d of allFoldedDevices(force.f)) {
+      const key = d?.sign_key;
+      if (typeof key !== "string" || !/^ed25519:[0-9a-f]{64}$/.test(key) || out.some((o) => o.key_id === key)) continue;
+      const by = signerIn(checked, key, at);
+      if (by !== null && by.role === "owner" && by.own && !by.passkey) out.push({ key_id: key, sub: by.sub });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 /// The entry of workspace `ws`'s lock a rig that pins none yet is to pin, as `enrolled` names one to a new station: its
@@ -3139,7 +3184,7 @@ function personAsk(inner: Inner, sub: string, at: StationAddr, join = false): Ef
           const was = held.get(k);
           let tag: string | null = null;
           return Effect.map(
-            inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true, held: was?.tag != null ? { tag: was.tag, answer: was.answer } : null, tagged: (t) => void (tag = t) }),
+            inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true, dial: true, held: was?.tag != null ? { tag: was.tag, answer: was.answer } : null, tagged: (t) => void (tag = t) }),
             (answer): PersonAsked => {
               // (an answer begun before one kept since says nothing of the tag held now)
               if (n >= (held.get(k)?.n ?? 0)) held.set(k, tag !== null ? { n, tag, answer } : { n, tag: null, answer: null });
@@ -3441,8 +3486,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       if (asked.length === 0) return [];
       if (!usesHub(sub) && !asked.some((at) => hubCarried(inner, at))) return null;
       const shown = new Set(inner.store.liveTopics().flatMap((topic) =>
-        (topic.topic === "lock" || topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses") &&
-        typeof topic.workspace === "string" && inner.store.inUse(topic) ? [topic.workspace] : []));
+        // (a decision shown, `lockLive`: never the `lock` or `vaults` every frame of the app shows)
+        topic.topic === "lockLive" && typeof topic.workspace === "string" && inner.store.inUse(topic) ? [topic.workspace] : []));
       const decisions = asked.map((at) => {
         // Keep deferred workspaces behind their existing station-sync lane.
         const later = only === undefined && inner.stations.dialsLaterIn?.(at.workspace) === true;
@@ -3736,10 +3781,34 @@ const NONE = { available: false, locked: false, notice: false, role: "member", m
 const NO_PROMPTS = { waiting: [], prompt: null };
 const NO_DRAFT = { available: false, loading: false, canSign: false, owner: false, ready: false, members: [], devices: [], stations: [] };
 
+/// Shown: the lock read again now, what is held showing meanwhile; then what its stations keep (`readStations`), the
+/// devices that came to them (`readSeen`) and, behind a Hub, the person's own lock.
+function readShown(inner: Inner, ws: string): void {
+  inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => {
+    const sub = inner.workspaces.owner(ws);
+    if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
+    inner.runner.fork(readStations(inner, ws));
+    // (and the devices that came to them, each one's last use shown there: `readSeen`)
+    inner.runner.fork(readSeen(inner, ws));
+  })));
+}
+
+/// Whether the `lock` topic subscribed reads nothing of `ws`: a workspace behind a Hub where nothing says there is a
+/// lock (none held and the cloud's view saying none or not come yet, or the one held turned off and nothing saying it
+/// moved on: `offSettled`). Every frame of the app shows it, so a read there dialed every station of the workspace as
+/// the app started (`lock` behind a Hub is read only for a hint at odds with what is held, or a decision: `lockLive`,
+/// views/AGENTS.md). A cloud's view saying a lock comes as `readSaid`; one turned on reaches no Hub (`hubConfigured`).
+export function lockQuiet(inner: Inner, ws: string): boolean {
+  if (inner.stations?.wire?.hubConfigured?.(ws) !== true) return false;
+  if (held(inner, ws)?.head) return offSettled(inner, ws);
+  const says = cloudSays(view(inner, ws));
+  return says === undefined || says === "";
+}
+
 /// The topics.
 function owner(inner: Inner): Owner {
   return {
-    owns: (t: Topic) => t.topic === "lock" || t.topic === "lockDraft" || t.topic === "lockPrompts",
+    owns: (t: Topic) => t.topic === "lock" || t.topic === "lockLive" || t.topic === "lockDraft" || t.topic === "lockPrompts",
     start: (t: Topic) => {
       if (inner.provider.kind !== "stillfail") return;
       const ws = t.workspace as string;
@@ -3757,16 +3826,15 @@ function owner(inner: Inner): Owner {
       // The prompts are of what each workspace's lock holds, read as their workspaces change.
       if (t.topic === "lockPrompts") return;
       if (t.topic === "lockDraft") inner.scheduler.enqueue("cloud", `lock/${ws}/draft`, Priority.shown, draft(inner, ws));
-      // Shown: read again now, what is held showing meanwhile; then what its stations keep.
-      else inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => {
-        const sub = inner.workspaces.owner(ws);
-        if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
-        inner.runner.fork(readStations(inner, ws));
-        // (and the devices that came to them, each one's last use shown there: `readSeen`)
-        inner.runner.fork(readSeen(inner, ws));
-      })));
+      // A page deciding of the lock shown (设置 › 安全, the vault, waiting to be let in): read of its stations always.
+      else if (t.topic === "lockLive") readShown(inner, ws);
+      // The lock as every frame of the app shows it (its bars, the settings' list): of a workspace behind a Hub with
+      // nothing to say there is a lock, nothing is read, not a station dialed (`lockQuiet`).
+      else if (!lockQuiet(inner, ws)) readShown(inner, ws);
     },
     compute: (t: Topic) => {
+      // (`lockLive` says only that it is shown)
+      if (t.topic === "lockLive") return { ok: true };
       const ws = typeof t.workspace === "string" ? t.workspace : "";
       const seen = lockSeen(inner);
       seen.read("self");
@@ -4306,12 +4374,12 @@ function draft(inner: Inner, ws: string): Effect.Effect<void, CoreError> {
       arr(get(view(inner, ws), "stations")),
       (s) =>
         Effect.gen(function* () {
-          const r = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock", null, { quiet: true }));
+          const r = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock", null, { quiet: true, dial: true }));
           // One that answers with a lock of its own keeps another (turned on before, not off there): reset first.
           p.probes.set(s.id, r._tag === "Success" ? (readHead(get(r.success, "head")) === null ? "ok" : "other") : r.failure.status === 404 || /404|no route/.test(r.failure.message) ? "old" : "offline");
           lockSeen(inner).touch(`draft ${ws}`);
           if (r._tag !== "Success" || !arr(get(r.success, "serves")).includes("devices")) return;
-          const d = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock/devices", null, { quiet: true }));
+          const d = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock/devices", null, { quiet: true, dial: true }));
           if (d._tag === "Success") came.push(arr(get(d.success, "devices")));
         }),
       { concurrency: 4, discard: true },
@@ -5107,7 +5175,7 @@ function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, exp
         Effect.gen(function* () {
           p.refused.delete(id);
           const res = yield* Effect.timeoutOption(
-            Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock", null, { quiet: true })),
+            Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock", null, { quiet: true, dial: true })),
             ASKED_MS,
           );
           if (res._tag === "None") {
@@ -6331,7 +6399,7 @@ function stationMoved(inner: Inner, sub: string, ws: string, station: string): E
 function protectAgain(inner: Inner, ws: string, station: string, name: string): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const at = new StationAddr(ws, station);
-    const asked = yield* Effect.result(inner.stations.requests.call(at, "GET", "/lock", null, { quiet: true }));
+    const asked = yield* Effect.result(inner.stations.requests.call(at, "GET", "/lock", null, { quiet: true, dial: true }));
     if (asked._tag === "Failure") return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.stationOffline", { name })));
     const h = held(inner, ws);
     const p = part(inner, ws);
@@ -6560,8 +6628,9 @@ export class Lock {
     return this.#byHand ? Effect.retry(asked, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }) : asked;
   }
 
+  /// (what a lock's own act waits on: its reads may dial, requests.ts `P2P_DIAL`)
   #station(id: string, method: string, path: string, body: unknown = null) {
-    return this.#inner.stations.requests.call(new StationAddr(this.ws, id), method, path, body, { ctx: this.#ctx });
+    return this.#inner.stations.requests.call(new StationAddr(this.ws, id), method, path, body, { ctx: this.#ctx, dial: true });
   }
 
   /// This device's base key: the mesh's device key.
@@ -6650,7 +6719,7 @@ export class Lock {
           named,
           (id) =>
             Effect.map(
-              Effect.result(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true })),
+              Effect.result(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true, dial: true })),
               (r): { ok: true; receipt?: LockResetReceipt } | null => {
                 if (r._tag !== "Success") return null;
                 const c = classifyLockHead(r.success);
@@ -6996,7 +7065,7 @@ export class Lock {
               targetIds,
               (id) =>
                 Effect.map(
-                  Effect.result(Effect.timeoutOption(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true }), ASKED_MS)),
+                  Effect.result(Effect.timeoutOption(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true, dial: true }), ASKED_MS)),
                   (r): { kind: "pinned"; head: Head } | { kind: "empty" | "other" | "unknown" } => {
                     if (r._tag !== "Success" || r.success._tag !== "Some") return { kind: "unknown" };
                     const c = classifyLockHead(r.success.value);
@@ -7470,7 +7539,7 @@ export class Lock {
       let refused: Refused | null = null;
       for (const id of stations)
         self.#inner.runner.fork(Effect.flatMap(Effect.result(self.#station(id, "POST", "/lock", { entries })), (r) =>
-          Effect.flatMap(r._tag === "Success" ? (letGo(entries, r.success) ? Effect.succeed(true) : taken(id, get(r.success, "head"))) : Effect.succeed(false), (took) => Effect.sync(() => {
+          Effect.flatMap(r._tag === "Success" ? (letGo(entries, r.success) ? Effect.succeed(true) : taken(id, get(r.success, "head"))) : self.#letGoBefore(id, entries, r.failure), (took) => Effect.sync(() => {
             if (took) return void Deferred.doneUnsafe(done, Effect.succeed(true));
             refused ??= self.#refusedBy(id, r, genesis);
             if (--left === 0) Deferred.doneUnsafe(done, Effect.succeed(false));
@@ -7493,6 +7562,13 @@ export class Lock {
   /// before (404), the network. Which lock it keeps is as it last said this run (`part.heads`, its GET /lock): its 409
   /// carries its head, but a station's refusal reaches the core as its code, words and status alone
   /// (station/requests.ts `httpError`). What becomes of the entry then is `#lost`'s.
+  /// A `disable` a station refused (409) and that keeps no lock when asked after: it took the `disable` first another
+  /// way (the cloud's push) and let this lock go, which is what was asked (`letGo`), never a refusal.
+  #letGoBefore(id: string, entries: readonly Entry[], failure: CoreError): Effect.Effect<boolean> {
+    if (failure.status !== 409 || entries[entries.length - 1]?.kind !== "disable") return Effect.succeed(false);
+    return Effect.map(Effect.result(this.#station(id, "GET", "/lock?after=999999999")), (r) => r._tag === "Success" && get(r.success, "head") === null);
+  }
+
   #refusedBy(id: string, r: Result.Result<unknown, CoreError>, genesis: string): Refused | null {
     if (r._tag !== "Failure" || r.failure.status !== 409) return null;
     const theirs = part(this.#inner, this.ws).heads.get(id);

@@ -1,0 +1,23 @@
+import "base_codec"
+import "form"
+import "station_drivers"
+
+// A new chat's admission (session_admit_sched.pion) where the policy it was read of is in force no more by the pick;
+// what it admits under one in force is tests/hub_rig's `session-admit`. Made-up accounts.
+test "a policy turned off between a chat's admission and its pick leaves the full accounts out, as with no policy" {
+  let db = sched_db()
+  let dir = sched_scratch("session-admit-off")
+  let cfg = wire_cfg(wire_profile("acct-sub", "subscription", ",\"maxConcurrentSessions\":8") + "," + wire_profile("acct-payg", "anthropic-api", ""), "")
+  let admit = SessionAdmit::{ policy: form::Json::Null, request: base_codec::json_null(), station: base_codec::json_null(), soft: [] }
+  let pick = fn(ids : Array[String], active : Int) -> Result[String, String] {
+    let candidates = wire_candidates(cfg, dir, ids)
+    let turns : Map[String, Int] = Map::new()
+    turns.set("acct-sub", active)
+    let signals = station_drivers::PoolSignals::{ ..wire_signals(db, turns), max_sessions_fn: fn(id : String) -> Option[Int] { if id == "acct-sub" { Some(8) } else { None } } }
+    match pick_among(db, dir, cfg, "w-off", values(prop(cfg, "profiles")), candidates, "claude", None, false, signals, Map::new(), Map::new(), fn() -> Map[String, Int] { turns }, admit=Some(admit)) { Ok(p) => Ok(p.id); Err(e) => Err(e) }
+  }
+  sched_must(pick(["acct-sub", "acct-payg"], 7) == Ok("acct-sub"), "a session free: the subscription")
+  sched_must(pick(["acct-sub", "acct-payg"], 8) == Ok("acct-payg"), "full: the other, as with no policy")
+  sched_must(pick(["acct-sub"], 8) is Err(_), "full and alone: none")
+  db.close()
+}

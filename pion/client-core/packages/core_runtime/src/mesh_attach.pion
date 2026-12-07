@@ -136,16 +136,21 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
   let app = dev.core.device_kind == "app"
   dev.slots.station_mesh_gen += 1
   let gen = dev.slots.station_mesh_gen
-  let sm = sync::StationMesh::new(dev.sh, runtime_mesh_store(dev), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder(), trace=dev.core.client_mesh_trace())
+  let sm = sync::StationMesh::new(dev.sh, runtime_mesh_store(dev), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder(), trace=dev.core.client_mesh_trace(), backup_timing=sync::channel_backup_timing())
   sm.set_on_made(fn(m : mesh::Mesh) -> Unit {
     let d = slot_dev(dev)
     // (its id is this device's base key: known now even before a station is linked)
     publish_mesh_device_id(d, m.device_id())
     if app {
-      // (taken while this mesh is the session's still: never by the mesh itself, which would keep it for good)
-      d.core.pair_take_loop(m, fn() -> Bool { !d.stopped && d.slots.station_mesh_gen == gen && d.slots.station_mesh.is_some() }, fn() -> Unit {
-        let _ = drain_and_emit(d)
-      })
+      // (taken while this mesh is the session's still: never by the mesh itself, which would keep it for good; served
+      // by whichever slot is the primary as each comes, the one it was made under signed out or not, its hello handed
+      // to the account it asks of: `pair_hand_over`)
+      d.core.pair_take_loop(m, fn() -> Bool {
+        let now = slot_dev(dev)
+        !now.stopped && now.slots.station_mesh_gen == gen && now.slots.station_mesh.is_some()
+      }, fn() -> Unit {
+        let _ = drain_and_emit(slot_dev(dev))
+      }, serve_by=Some(fn() -> sync::ClientCore { slot_dev(dev).core }))
     }
   })
   // (an idle station: nothing the pages hold shows it, any account's router subscriptions or this runtime's own)
@@ -397,6 +402,7 @@ fn runtime_attach_mesh_station(
     streams=Some(wrapped.streams()),
     event_stream=Some(record_station_events(wrapped.event_stream(), target_st, sm.inbound())),
     mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
+    hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
       match sm.now() {
         Some(m) => m.health_change_k(peer_id, was, k, link_scope=target_ws)

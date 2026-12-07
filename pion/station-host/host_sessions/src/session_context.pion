@@ -179,7 +179,7 @@ fn clear_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bo
     Ok(None) => return Err((404,"unknown session " + key))
     Err(e) => return Err((500,e.message))
   }
-  if owner.active.contains(key) || owner.rooms.held(key) { return Err((409,words.tr("station.context.busy",[]))) }
+  if owner.active.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { return Err((409,words.tr("station.context.busy",[]))) }
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Err((409,words.tr("station.context.empty",[]))) }
   let read_back = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(j) => prop(j,"readBack") is Bool(true); Err(_) => false }
@@ -284,7 +284,7 @@ fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back :
 fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
   // (none kept warm here: one started would only be ended again, `trim_warm_runners`)
   if owner.warm_count <= 0 { return Ok(()) }
-  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) { return Ok(()) }
+  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { return Ok(()) }
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND running=0",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
@@ -300,7 +300,7 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
   match warm_start(w,s,owner,row,bin,spec,owner.read_back.contains(key),WarmTurn::{input:input,prompt:"",warm_only:true}) {
     Err(e) => { inbox.release(w); Err(e) }
     Ok(_) => {
-      match owner.warm.get(key) { Some(r) => r.idle_at = clock_monotonic_us() / 1000L; None => () }
+      match owner.warm.get(key) { Some(r) => r.idle_at = owner.mono_ms(); None => () }
       Ok(())
     }
   }

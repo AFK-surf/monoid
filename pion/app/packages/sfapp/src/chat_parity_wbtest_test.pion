@@ -53,10 +53,11 @@ fn with_chat_message(chat : codec::Json, seq : Double, more : Array[(String, cod
 ///|
 /// The app over the fixture in `mode`, its topics' values edited by `edit` (by the topic's name), its calls kept and
 /// answered with `answer`'s (nothing by default).
-fn edited_core(calls : Array[Made], mode : String, edit : (String, codec::Json) -> codec::Json, answer? : (String) -> codec::Json, epoch? : signals::Signal[Int], platform? : Int) -> ui::Tester {
+fn edited_core(calls : Array[Made], mode : String, edit : (String, codec::Json) -> codec::Json, answer? : (String) -> codec::Json, epoch? : signals::Signal[Int], platform? : Int, env? : Array[(String, String)]) -> ui::Tester {
   let answer = match answer { Some(x) => x, None => fn(_) { codec::Json::Object(collections::ordered_map_new()) } }
   let epoch = match epoch { Some(x) => x, None => signals::signal(0) }
   let platform = match platform { Some(x) => x, None => 2 }
+  let env = match env { Some(x) => x, None => [] }
 
   new_run()
   let base = sffixture::fixture(mode)
@@ -73,7 +74,7 @@ fn edited_core(calls : Array[Made], mode : String, edit : (String, codec::Json) 
     done(Ok(answer(name)))
   } }
   open_fixture_over(mode, src)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/chat_parity_wbtest.mbt:75:11-75:99@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, env=env, loc="src/sfapp/chat_parity_wbtest.mbt:75:11-75:99@stillfail")
   t.run_for(ui::move_most_ms)
   t
 }
@@ -783,4 +784,89 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
     w = w + rl.adv[c]
   }
   if !(w <= rl.w + 0.01 && rl.w < 390.0) { panic("assertion failed at chat_parity_wbtest.mbt:1003: capsule \{dmath::format_double_shortest(w)} in a line of \{dmath::format_double_shortest(rl.w)}") }
+}
+
+///|
+test "right-click open link in browser on beta desktop rewrites still.fail service and chat links to beta origin with web=1" {
+  let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
+  let chat_url = "https://app.still.fail/o/ws1/st1/s-c2"
+  let md : codec::Json = codec::Json::Array([
+    codec::Json::Array([
+      codec::Json::String("p"),
+      codec::Json::Array([
+        codec::Json::String("打开 "),
+        codec::Json::Array([
+          codec::Json::String("a"),
+          codec::Json::Array([codec::Json::String("集群监控")]),
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("href", codec::Json::String(svc_url)),
+            ("to", codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::String("service")), ("station", codec::Json::String("ws1/st1")), ("job", codec::Json::String("j-web"))]))),
+          ])),
+        ]),
+        codec::Json::String(" 或 "),
+        codec::Json::Array([
+          codec::Json::String("a"),
+          codec::Json::Array([codec::Json::String("目标对话")]),
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("href", codec::Json::String(chat_url)),
+            ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True), ("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c2")), ("title", codec::Json::String("目标对话"))]))),
+          ])),
+        ]),
+      ]),
+    ]),
+  ])
+  let words = "打开 [集群监控](\{svc_url}) 或 [目标对话](\{chat_url})"
+  let cases : Array[(String, Array[(String, String)], Bool, String, String, String)] = [
+    ("youdid.wtf", [("MBUI_OWN", "1"), ("MBUI_BETA", "1")], true, "still.fail", "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.youdid.wtf/o/ws1/st1/s-c2?web=1"),
+    ("monoid.zone", [("MBUI_OWN", "1"), ("MBUI_BETA", "1"), ("MBUI_CLOUD", "https://app.monoid.build"), ("MBUI_PRODUCT", "monoid")], true, "monoid", "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.monoid.zone/o/ws1/st1/s-c2?web=1"),
+    ("still.fail", [("MBUI_OWN", "1")], false, "still.fail", "https://app.still.fail/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.still.fail/o/ws1/st1/s-c2?web=1"),
+  ]
+  for c in cases {
+    let (label, env, beta, product, want_svc, want_chat) = c
+    let calls : Array[Made] = []
+    let t = edited_core(calls, "chat", fn(name, v) {
+      if name == "chat" {
+        let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+          ("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)),
+          ("ts", codec::Json::String("t-beta-links")),
+          ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)),
+          ("outgoing", codec::Json::False),
+          ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude"))]))),
+          ("text", codec::Json::String(words)),
+          ("md", md),
+          ("attachments", codec::Json::Array([])),
+        ]))
+        with_fields(v, [("messages", codec::Json::Array([msg]))])
+      } else if name == "job" {
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("j-web")),
+          ("session", codec::Json::String("s-c1")),
+          ("name", codec::Json::String("集群监控")),
+          ("port", codec::Json::Number(Double::from_bits(0x40BF900000000000UL.reinterpret_as_int64()), Option::None)),
+          ("open", codec::Json::True),
+          ("word", codec::Json::String("在线")),
+        ]))
+      } else if name == "prefs" {
+        with_fields(v, [("testChannel", if beta { codec::Json::True } else { codec::Json::False }), ("product", codec::Json::String(product))])
+      } else {
+        v
+      }
+    }, platform=0, env=env)
+    let (sx, sy, sw, sh) = t.run_rects("集群监控")[0]
+    t.right_click(sx + sw / 2.0, sy + sh / 2.0)
+    t.run_for(sf::presented_rest() - t.time())
+    t.tap_text("在浏览器中打开链接")
+    t.run_for(sf::presented_rest() - t.time())
+    if !t.opened().contains(want_svc) {
+      panic("\{label}: expected service link \{want_svc}, got " + t.opened().join(","))
+    }
+    let (cx, cy, cw, ch) = t.run_rects("目标对话")[0]
+    t.right_click(cx + cw / 2.0, cy + ch / 2.0)
+    t.run_for(sf::presented_rest() - t.time())
+    t.tap_text("在浏览器中打开链接")
+    t.run_for(sf::presented_rest() - t.time())
+    if !t.opened().contains(want_chat) {
+      panic("\{label}: expected chat link \{want_chat}, got " + t.opened().join(","))
+    }
+  }
 }

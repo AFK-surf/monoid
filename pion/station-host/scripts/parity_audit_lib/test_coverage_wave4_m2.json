@@ -179,15 +179,19 @@
         {
           "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
           "test": "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck+tried cap+accountKey spent, Codex modelWhy"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_live_parity_test.pion",
+          "test": "parity(codex-model-failover): live subprocess codex app-server notification drives codex_handle_notification model_unsupported and compaction"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/{failover_state,failover,actor,turns}.pion: wired accountKey-keyed model_unsupported negative cache (10m TTL, stale-vs-converged check auto-clear, unified resolve_account_key including Codex auth.json account_id+JWT sub), production on_refresh_models WaitPool CheckAny hook, unlisted custom model strict=false fix, and coded station.notice.modelWhy in finish_with."
       ],
       "missing_assertions": [
-        "Live Codex app-server subprocess E2E with async WaitPool CheckAny model-list convergence (codex_turn_completed -> actor_handle_ended_with -> finish_with coded station.notice.modelWhy preserving raw provider reason and sibling auth.json account_id negative cache are covered)"
+        "station/test/codex-model-failover.test.ts:131-162: full World-threaded codex_actor app-server main-loop account failover and async WaitPool model-list convergence clearing negative cache"
       ],
-      "notes": "Codex driver codex_turn_completed -> actor_handle_ended_with -> finish_with coded station.notice.modelWhy preserving raw provider reason, WaitPool on_refresh_models enqueue, and sibling auth.json account_id negative cache verified; live Codex app-server subprocess E2E remains partial."
+      "notes": "Codex live subprocess notification -> codex_handle_notification/codex_turn_completed (model_unsupported + contextCompaction), actor_handle_ended_with, and sibling auth.json account_id negative cache covered; World-threaded codex_actor async model-list convergence remains partial."
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
@@ -221,13 +225,17 @@
         {
           "file": "pion/station/packages/parse_codex/src/codex_test.pion",
           "test": "parse_codex: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
+          "test": "parity(codex): build_codex_launch MCP/plugin/resume config and live app-server notification lifecycle"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Codex app-server subprocess lifecycle, transcript path learning, text-only MCP/shell disabling, plugin disabling, and runner adoption (1464-line driver suite)"
+        "station/test/codex.test.ts: full 1464-line World-threaded codex_actor app-server subprocess lifecycle, transcript path learning, and runner adoption"
       ],
-      "notes": "Notification parsing, failure classification, and UTF-16 lone surrogate parity covered in parse_codex/src/codex_test.pion."
+      "notes": "Notification parsing, failure classification, UTF-16 lone surrogate parity, build_codex_launch CODEX_HOME/app-server args, and live subprocess turn/started -> item/agentMessage/delta -> turn/completed lifecycle covered; full World-threaded codex_actor driver suite remains partial."
     },
     {
       "ts_file": "station/test/colab-mesh-dispatch.test.ts",
@@ -465,13 +473,17 @@
         {
           "file": "pion/station-host/host_sessions/src/context_start_errors_parity_test.pion",
           "test": "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD threshold, skips when running or below, and cleared_note appends long-chat warning"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(context): context cap bounds validation and live Command::Compact turn execution"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live CLI child-process /compact invocation and full Hub cold-context turn-start E2E assertions"
+        "station/test/context.test.ts:92-105: lowering contextCap via Settings on an idle session with tokens above the new cap immediately triggers compaction and preserves the previous cap marker until compaction finishes"
       ],
-      "notes": "Cleared/afresh context continuation, long-chat readback, and recheck_cold_context_in_tx auto-afresh threshold verified; live CLI /compact E2E remains partial."
+      "notes": "Real actor.pion::run + HubTestRig (suite_context_compact) plus existing unit suites cover context cap bounds validation (100k..10M & null), live Command::Compact turn execution, and live deliver_pending -> maybe_clear_cold_context clearing runtime_session_id and posting station.notice.afreshCold; lowering contextCap on an idle over-cap session remains partial."
     },
     {
       "ts_file": "station/test/control-plane.test.ts",
@@ -542,13 +554,23 @@
         {
           "file": "pion/station-host/host_main/src/copilot_door_test.pion",
           "test": "copilot_door: strict session auth checks runtime, archived, profile, bound workspace and borrowed config"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
+          "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion",
+          "test": "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Copilot SDK bridge subprocess turns, borrowed profile /meta 401 renewal and /models fallback, missing-SDK wait, and tool restriction propagation"
+      "bugs_fixed": [
+        "host_sessions/src/cursor.pion & agent_io.pion: extracted private cursor_bridge_exchange(AgentIo) with prompt validation before spawn and non-starving stderr/stdout child_io polling."
       ],
-      "notes": "Borrowed door auth tested in copilot_door_test.pion; full 555-line Copilot driver/SDK bridge suite not yet ported."
+      "missing_assertions": [
+        "station/test/copilot.test.ts:201-249: external @microsoft/copilot-sdk bridge live /meta 401 token renewal and /models fallback"
+      ],
+      "notes": "Borrowed door auth (copilot_door_test.pion), copilot_prepare_launch, build_copilot_launch borrowed credential isolation & resume setup, and live subprocess cursor_bridge_exchange compact/Notice/steer/cancel/resume covered; external @microsoft/copilot-sdk bridge /meta 401 renewal remains partial."
     },
     {
       "ts_file": "station/test/cpu-profile.test.ts",
@@ -618,7 +640,7 @@
     },
     {
       "ts_file": "station/test/cursor.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/parse_cursor/src/cases_test.pion",
@@ -631,13 +653,19 @@
         {
           "file": "pion/station/packages/parse_cursor/src/cases_test.pion",
           "test": "parse_cursor: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
+          "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion",
+          "test": "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and session-id guard"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Cursor SDK bridge subprocess turn, steer, abort, toolsLost, resume-without-transcript refusal, rules folder rewrite, and snapshot/crash handover"
-      ],
-      "notes": "Cursor bridge line parsing, crash replay, and lone surrogate parity covered in parse_cursor/src/cases_test.pion."
+      "missing_assertions": [],
+      "notes": "parse_cursor line/replay/lone-surrogate, cursor_prepare_launch rules folder, live subprocess cursor_bridge_exchange (open, RuntimeId, tool_call, end, secret-redacted open refusal, inbox steer, abort, error/toolsLost, session-id traversal guard), and live stillfail-runner reattach/replay covered."
     },
     {
       "ts_file": "station/test/delete-marks-bounded.test.ts",

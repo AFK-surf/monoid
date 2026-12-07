@@ -65,7 +65,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertTrue(res_shim[k], k)
 
     def test_host_unit_test_only_skips_heavy_suites(self) -> None:
-        res = planner.plan_paths(["pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion"])
+        res = planner.plan_paths(["pion/station-host/host_vault/src/vault_test.pion"])
         self.assertTrue(res["host_unit"])
         self.assertFalse(res["c_shims"])
         self.assertFalse(res["main_unit"])
@@ -77,6 +77,17 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(res["host_token"])
         self.assertFalse(res["host_engines"])
         self.assertEqual(planner.portable_targets_of(res), [])
+
+        for path in (
+            "pion/station-host/host_mesh/src/peer_test.pion",
+            "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion",
+            "pion/station-host/host_connects/src/slack_test.pion",
+        ):
+            r_up = planner.plan_paths([path])
+            self.assertTrue(r_up["host_upkeep"], path)
+            self.assertTrue(r_up["host_unit"], path)
+            self.assertFalse(r_up["host_e2e"], path)
+            self.assertFalse(r_up["host_portable_x64"], path)
 
     def test_host_production_source_skips_main_unit_and_harness(self) -> None:
         res = planner.plan_paths(["pion/station-host/host_sessions/src/app.pion"])
@@ -91,6 +102,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for path in [
             "pion/plugin_registry/packages/plugin_registry/src/sync.pion",
             "pion/plugin_sdk/packages/plugin_proto/src/manifest.pion",
+            "pion/sched/packages/sched_plugin/src/runtime.pion",
+            "pion/wasm_vm/packages/wasm_vm/src/exec.pion",
         ]:
             res = planner.plan_paths([path])
             self.assertFalse(res["main_unit"], path)
@@ -156,6 +169,10 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/host_devices/tests/integration/src/main.pion",
             "pion/station-host/host_mesh/integration/src/main.pion",
             "pion/station-host/host_vault/tests/src/main.pion",
+            "pion/station-host/host_plugins/tests/src/main.pion",
+            "pion/station-host/tests/runtime/src/main.pion",
+            "pion/station-host/tests/streams/src/main.pion",
+            "pion/station-host/tests/hub_rig/src/main.pion",
         ):
             res = planner.plan_paths([path])
             self.assertTrue(res["host_upkeep"], path)
@@ -164,6 +181,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertFalse(res["host_token"], path)
             self.assertFalse(res["host_engines"], path)
             self.assertFalse(res["host_portable_x64"], path)
+
+        r_hr_js = planner.plan_paths(["pion/station-host/tests/hub_rig/hub_rig.test.mjs"])
+        self.assertTrue(r_hr_js["host_upkeep"])
+        self.assertFalse(r_hr_js["host_unit"])
+        self.assertFalse(r_hr_js["host_e2e"])
 
         r_nat = planner.plan_paths(["scripts/acquire-pipeline-natives.sh"])
         self.assertTrue(r_nat["host_upkeep"])
@@ -225,6 +247,19 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for k in planner.ALL_WORK_KEYS:
             self.assertTrue(res[k], k)
         self.assertFalse(res["c_shims"])
+
+    def test_sched_core_runs_what_links_it(self) -> None:
+        # The station host links pion/sched's sched_core: a change to it runs the host's checks as one to a package
+        # of its own does, its tests alone only this workspace's unit job; the CLI beside it is not the station's.
+        res = planner.plan_paths(["pion/sched/packages/sched_core/src/decide.pion"])
+        for k in planner.ALL_WORK_KEYS:
+            self.assertTrue(res[k], k)
+        res = planner.plan_paths(["pion/sched/packages/sched_core/sched_test.pion"])
+        self.assertTrue(res["main_unit"])
+        self.assertFalse(res["host_unit"])
+        self.assertFalse(res["host_e2e"])
+        res = planner.plan_paths(["pion/sched/packages/sched_cli/src/main.pion"])
+        self.assertFalse(any(res.values()))
 
     def test_guards_only_files_enable_zero_heavy_jobs(self) -> None:
         # launcher-and-guards runs independently in ~18s using prebuilt launcher.
@@ -381,11 +416,26 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         sh_block = m.group(1)
         self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_block)
         self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_block)
-        self.assertIn("pionc test --json --exclude host_sessions pion/station-host", sh_block)
+        self.assertIn(
+            "pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host",
+            sh_block,
+        )
+
+        m_upkeep = re.search(r"^  station-host-upkeep:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
+        self.assertIsNotNone(m_upkeep, "pion-station-main.yml must define station-host-upkeep")
+        upkeep_block = m_upkeep.group(1)
+        self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", upkeep_block)
+        self.assertIn(
+            "pionc test --json --package host_upkeep pion/station-host",
+            upkeep_block,
+        )
 
         m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
-        self.assertIsNotNone(m_sched, "pion-station-main.yml must define schedule/workflow_dispatch station-host-sessions")
+        self.assertIsNotNone(m_sched, "pion-station-main.yml must define station-host-sessions")
         sched_block = m_sched.group(1)
+        self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", sched_block)
+        self.assertIn("pionc test --json --package host_mesh --package host_connects pion/station-host", sched_block)
+        self.assertIn("pion/station-host/tests/hub_rig", sched_block)
         self.assertIn("github.event_name == 'schedule'", sched_block)
         self.assertIn("github.event_name == 'workflow_dispatch'", sched_block)
         self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sched_block)
