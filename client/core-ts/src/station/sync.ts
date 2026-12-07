@@ -1429,7 +1429,7 @@ export class StationsSync {
   /// (A page whose size changed as a person scrolled left its other sizes kept a minute each, every one read again at
   /// each telling: drill 27, 36 reads a second for one page watched.)
   #movesShown(address: string): void {
-    for (const t of this.#core.store.liveTopics()) if (t.topic === "stationMove" && t.station === address && this.#core.store.inUse(t)) this.moveShown(t);
+    for (const t of this.#core.store.liveTopics()) if (t.topic === "stationMove" && t.station === address && t.targetsOnly !== true && this.#core.store.inUse(t)) this.moveShown(t);
   }
 
   #move(topic: Topic): Effect.Effect<void, CoreError> {

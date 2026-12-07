@@ -135,11 +135,18 @@ fn ClientCore::move_held(self : ClientCore, run : MoveRun, gen : Int) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == run.key })
 }
 
+fn move_targets_only(topic : protocol::Topic) -> Bool {
+  match topic.param("targetsOnly") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+}
+
 /// `#movesShown`: each `stationMove` of `st` shown read again (told it changed, or a move asked).
 pub fn ClientCore::moves_again(self : ClientCore, st : String) -> Unit {
   let seen : Array[String] = []
   for t in self.all_active_topics() {
-    if t.name == "stationMove" && topic_text(t, "station") == st {
+    if t.name == "stationMove" && topic_text(t, "station") == st && !move_targets_only(t) {
       let k = protocol::topic_key(t)
       if !seen.contains(k) {
         seen.push(k)
@@ -201,6 +208,15 @@ fn ClientCore::evaluate_station_move_topic(self : ClientCore, id : Int64, topic 
   }
   if !self.station_read_open(st) {
     return Some(protocol::CoreEvent::Waiting(id))
+  }
+  if move_targets_only(topic) {
+    if self.station_down(st) {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+        code: "offline",
+        message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_name_of(st, self.own_topic_host()))]),
+      }))
+    }
+    return Some(protocol::CoreEvent::Value(id, self.move_value(topic, base_codec::json_obj([])), None))
   }
   let key = protocol::topic_key(topic)
   match self.card_now(st, "stationMove\n" + key) {

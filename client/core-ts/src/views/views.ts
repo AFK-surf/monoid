@@ -4237,18 +4237,24 @@ export class Views implements Owner {
   /// archive, being archived from here, gone); none yet while the station's chats were never listed. Read of the device
   /// alone: one record by its key, not the station's list.
   #wholeRow(station: string, session: string): Value | undefined {
-    const stations = this.#stationsOr(ofAddress(station));
-    if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-    const s = stations.find((x) => x.address === station);
-    if (s === undefined) return { ok: null };
+    const srcStations = this.#stationsOr(ofAddress(station));
+    if (srcStations === undefined || !Array.isArray(srcStations)) return srcStations as Value | undefined;
+    if (!srcStations.some((x) => x.address === station)) return { ok: null };
     const data = this.#core.data;
-    if (!data.listed(station, "chats")) return undefined;
-    this.local.settle(station, data.rowsRev(station));
-    const raw: J = data.chatForSession(station, session)
-      ?? this.local.pendingRows(station).find((r) => get(r, "session") === session || get(r, "clientKey") === session);
-    if (raw === undefined || this.local.beingArchived(station, raw)) return { ok: null };
-    const row = this.#wholeOf(s, stations.length > 1, this.local.asChanging(station, raw));
-    return { ok: row === null ? null : this.#unsentRow(station, row, undefined, raw) };
+    const moved = data.chatNow(station, { session });
+    const target = moved !== null ? moved.station : station;
+    const targetSession = moved !== null ? moved.session : session;
+    const stations = target === station || ofAddress(target) === ofAddress(station) ? srcStations : this.#stationsOr(ofAddress(target));
+    if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
+    const s = stations.find((x) => x.address === target);
+    if (s === undefined) return { ok: null };
+    if (!data.listed(target, "chats")) return undefined;
+    this.local.settle(target, data.rowsRev(target));
+    const raw: J = data.chatForSession(target, targetSession)
+      ?? this.local.pendingRows(target).find((r) => get(r, "session") === targetSession || get(r, "clientKey") === targetSession);
+    if (raw === undefined || this.local.beingArchived(target, raw)) return { ok: null };
+    const row = this.#wholeOf(s, stations.length > 1, this.local.asChanging(target, raw));
+    return { ok: row === null ? null : this.#unsentRow(target, row, undefined, raw) };
   }
 
   /// Compact watched-chat projection (`chatWatch {station, session}`, emitted while unseen for native background
