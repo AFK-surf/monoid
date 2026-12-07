@@ -150,8 +150,11 @@ const SAID = [
   ]],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
 
-  // (a workspace's plugins and an agent's asks, as the Pion station's member door and syncing thread answer them:
-  // client/core-ts/src/views/plugins.ts, pion/client-core cc_plugins.pion and cc_plugin_asks.pion)
+  // (a workspace's plugins, an agent's asks and an installed plugin's module, as the Pion station's member door and
+  // syncing thread answer them: client/core-ts/src/views/plugins.ts and plugin-module.ts, pion/client-core
+  // cc_plugins.pion, cc_plugin_asks.pion and cc_plugin_module.pion)
+  ["client/core-ts/src/views/plugin-module.ts", read("client/core-ts/src/views/plugin-module.ts"), ['moduleOf(env, at, `sha256=${c.sha256}`, size, c.sha256, stands)']],
+  ["pion/client-core/packages/sync/src/cc_plugin_module.pion", read("pion/client-core/packages/sync/src/cc_plugin_module.pion"), ['self.plugin_module_k(st, f, "sha256=" + a.sha256, size.to_int(), a.sha256,']],
   ["pion/station-host/host_sessions/src/plugins_door.pion", read("pion/station-host/host_sessions/src/plugins_door.pion"), [
     'route == ("GET", "/plugins")',
     'route == ("GET", "/plugins/asks")',

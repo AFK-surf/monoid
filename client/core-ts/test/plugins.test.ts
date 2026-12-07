@@ -15,7 +15,7 @@ import { PAGE_SIZE, cut, pluginValue, pluginsValue, readOf } from "../src/plugin
 import type { StationAddr } from "../src/station/addr.ts";
 import { type PluginsEnv, runPlugin } from "../src/views/plugins.ts";
 import { hex } from "../src/util.ts";
-import { SUB, WS, answerOf, entryOf, registryOf } from "./plugins-fixture.ts";
+import { NO_MODULES, SUB, WS, answerOf, entryOf, registryOf } from "./plugins-fixture.ts";
 
 holdLanguage();
 
@@ -136,6 +136,7 @@ function envOf(st: Station, o: { locked?: boolean; manages?: boolean; owner?: bo
     ask: (reason) => Effect.sync(() => void asked.push(reason)),
     signer: () => Effect.succeed({ id: KEY, signBytes: (b: Uint8Array) => (signed++, hex(ed25519.sign(b, SEED))) }),
     changed: () => void changes++,
+    ...NO_MODULES,
   };
   return { env, asked, bump: () => gen++, signedCount: () => signed, changes: () => changes };
 }

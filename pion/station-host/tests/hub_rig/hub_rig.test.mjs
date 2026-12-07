@@ -118,3 +118,10 @@ test("hub-rig(context-compaction): idle/busy/waiting cap lowering, failed compac
 test("hub-rig(legacy-store-live-retry): live ReadIndexBuilder concurrent cancel, SQLITE_BUSY retry, and startup decision_time auto-registration", () => runSuite("legacy-store-live-retry"));
 test("hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said", () => runSuite("messages-page-legacy-live"));
 test("hub-rig(notice-bounded-live): live concurrent turnNotices multi-chat batch and legacy-edits handover/cancel isolation", () => runSuite("notice-bounded-live"));
+test("hub-rig(wave6-memory-builder): live MemoryProgram missing-binary retry, subprocess spawn, IDLE_MS eviction, and restart", () => runSuite("wave6-memory-builder"));
+test("hub-rig(wave6-card-posts-live): live multi-threaded ReadIndexBuilder batches chats and chatMarks without manual stepping", () => runSuite("wave6-card-posts-live"));
+test("hub-rig(wave6-reclaim-rebuildable-orphans): archive pack retry/cursor advance, orphan room + worktree prune, and >64 full orphan transcript reclaim", () => runSuite("wave6-reclaim-rebuildable-orphans"));
+test("hub-rig(wave6-reclaim-storage): exact worktree removal preserving sibling, locked worktree preservation, outside-data preservation, and OS flock contention", () => runSuite("wave6-reclaim-storage"));
+test("hub-rig(wave6-repo-branch-cleanup): stale >14d unpushed branch bundling, process-only cleanup, and relieve_repos_now eviction vs counterexamples", () => runSuite("wave6-repo-branch-cleanup"));
+test("hub-rig(wave6-resources-watch-follower): live ProcessWatchHandle::follow receives samples and stops on unfollow", () => runSuite("wave6-resources-watch-follower"));
+test("hub-rig(wave6-review-pending-card-reader): live WaitPool ReviewDecisionsGather attaches separate reader and sends edited pendingCard to Jev", () => runSuite("wave6-review-pending-card-reader"));
