@@ -94,3 +94,5 @@ test("hub-rig(agents-door): MCP Bearer auth 401/200, JobNotify token rejection, 
 test("hub-rig(upload-waits): message with attachment persists and delivers cleanly through live actor", () => runSuite("upload-waits"));
 test("hub-rig(store-wave2): forward schema columns, automated turn attribution, card projection via thread_entries", () => runSuite("store-wave2"));
 test("hub-rig(fb98-borrowed-recovery): unavailable borrowed profile skipped until host recovery restores selection", () => runSuite("fb98-borrowed-recovery"));
+test("hub-rig(replica-handoff-e2e): live HandoffOpen creates SQLite chat, wakes agent turn, reuses idempotent key, and refuses unavailable runtime", () => runSuite("replica-handoff-e2e"));
+test("hub-rig(peer-handover-nonblocking): slow stale-link session.message forward does not block move.open or concurrent text+attachment forwarding", () => runSuite("peer-handover-nonblocking"));
