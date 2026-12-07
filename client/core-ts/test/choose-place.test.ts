@@ -307,3 +307,18 @@ test("the preset picked as it is asked is the chat's, and a speed it did not car
   const slow = r.choose.create("ws1/office", "new", { runtime: "claude", model: OPUS, fast: true });
   assert.equal(slow.speed, undefined);
 });
+
+test("none on the allowlist, the policy in force: a member who never picked is in automatic assignment and asks where; with none in force, not", () => {
+  const office = ALL[0];
+  const other = { ...ALL[2], acceptAutoChats: false };
+  const on = rig([office, other], undefined, { overview: { office: { schedulingEnforced: true } } });
+  const v = on.view();
+  assert.deepEqual([v.autoStation, v.autoPoolCount], [true, 2], JSON.stringify(v));
+  assert.equal(on.choose.autoMode("ws1"), true);
+  on.answers(enforce({ action: "admit_now", selected: { targetId: "mm1" } }));
+  assert.equal(placed(on.place(`ws1/${v.station.id}`)), "ws1/mm1");
+  assert.equal(on.asked.length, 1);
+  const off = rig([office, other]);
+  const w = off.view();
+  assert.deepEqual([w.autoStation, w.autoPoolCount], [false, 0], JSON.stringify(w));
+});

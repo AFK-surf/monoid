@@ -868,7 +868,7 @@ export class Choose implements Owner {
     const kept = this.#kept(scope);
     if (kept === AUTO_STATION) return true;
     const presetAuto = picked !== undefined && get(picked.p, "autoStation") === true;
-    return kept === "" && (this.#allowlisted(online).length > 0 || presetAuto);
+    return kept === "" && (this.#autoPool(online, this.#allowlisted(online)).length > 0 || presetAuto);
   }
 
   /// The scope's stations up now, each its row (StationRow); an error (null: not known yet; a string: why it failed).
@@ -900,7 +900,7 @@ export class Choose implements Owner {
     const [online, any] = found;
     view.any = any;
     const allowlisted = this.#allowlisted(online);
-    view.autoPoolCount = allowlisted.length;
+    view.autoPoolCount = this.#autoPool(online, allowlisted).length;
     const picked = this.#pickedOne(scope);
     const binds = picked === undefined ? null : presetBinds(picked.p);
     const autoMode = this.#isAutoMode(scope, online, picked);

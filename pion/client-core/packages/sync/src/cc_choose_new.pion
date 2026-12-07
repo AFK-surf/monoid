@@ -242,7 +242,7 @@ fn ClientCore::choose_is_auto_mode(self : ClientCore, scope_ws : String, online 
     Some((p, _, _)) => present::cj_true(p, "autoStation")
     None => false
   }
-  kept.length() == 0 && (choose_allowlisted(online).length() > 0 || preset_auto)
+  kept.length() == 0 && (self.choose_auto_pool(online, choose_allowlisted(online)).length() > 0 || preset_auto)
 }
 
 /// `#onStation`: station `addr`'s models as a new chat there runs them (of profiles enabled and open to its
@@ -399,7 +399,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   }
   set("any", base_codec::json_bool(any))
   let allowlisted = choose_allowlisted(online)
-  set("autoPoolCount", base_codec::json_int(allowlisted.length()))
+  set("autoPoolCount", base_codec::json_int(self.choose_auto_pool(online, allowlisted).length()))
   let picked = self.choose_picked_one(scope_ws)
   let (binds_model, binds_stations) = match picked {
     Some((p, _, _)) => present::preset_binds(p)

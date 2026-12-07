@@ -286,3 +286,18 @@ test "newChat.create of a key never placed, the policy putting it here on its ot
   let _ = rt.run_ready()
   ch_must(oak.body_of("POST", "/sessions").contains("\"profile\":\"q3\""), "with the policy's account: " + oak.body_of("POST", "/sessions"))
 }
+
+test "none on the allowlist, the policy in force: a member who never picked is in automatic assignment and asks where; with none in force, not" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let off = ch_core(rt, st1)
+  ch_overview(off, "st3", "{\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  let w = ch_new_chat(off, 1)
+  ch_must(ch_s(w, "autoStation") == "false" && ch_s(w, "autoPoolCount") == "0", "none in force: " + base_codec::json_stringify(w))
+  let core = ch_core(effect::Runtime::new(), st1)
+  let ov = ch_ov1()
+  ch_overview(core, "st1", ov.slice(0, ov.length() - 1) + ",\"schedulingEnforced\":true}")
+  ch_overview(core, "st3", "{\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  let v = ch_new_chat(core, 2)
+  ch_must(ch_s(v, "autoStation") == "true" && ch_s(v, "autoPoolCount") == "2" && core.choose_auto_mode(CH_WS), "in force: " + base_codec::json_stringify(v))
+}
