@@ -10,7 +10,8 @@ import "view"
 
 ///|
 /// 进度汇报 made once as nodes in node `v`, laid out by the `width` its frame gives it: how long they may post nothing,
-/// and whether they are told to report or reminded to; each followed as the core says it.
+/// whether they are told to report or reminded to, and whether a running turn is reminded too (a switch, off unless
+/// turned on); each followed as the core says it.
 pub fn progress_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let scope_ = fn() { here().workspace }
   let params_of = fn(ws : String) -> collections::OrderedMap[String, codec::Json] { ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(pairs) }) }
@@ -44,7 +45,6 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
     offered
   }
   let strengths = ["require", "remind"]
-  let whens = [false, true]
   let send_progress = fn(ws : String, of : (String, codec::Json), finish : (Bool, Option[Int64]) -> Unit) {
     settings::act(core, sf::t("web-pages.progress.saveAction"), "progress.set", settings::obj([("workspace", settings::str(ws)), of]), then=fn(ans) { finish(true, opt_seq(Some(ans), "seq")) }, failed=fn() { finish(false, Option::None) })
   }
@@ -71,15 +71,14 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
         }, loc="src/sfpages/progress.pion@stillfail")
         sf::page_note_node(sec, fn() { sf::t("web-pages.progress." + strength_now() + "Note") }, loc="src/sfpages/progress.pion@stillfail")
       }, loc="src/sfpages/progress.pion@stillfail")
+      // (one switch, off unless turned on: its title shown on a wide page alone, as 网络's)
       _ =>
-      sf::section_node(b, fn() { sf::t("web-pages.progress.when") }, fn(sec) {
-        sf::page_choice_node(sec, fn() { [sf::t("web-pages.progress.waitingOnly"), sf::t("web-pages.progress.duringTurn")] }, fn() { if during_turn_now() { 1 } else { 0 } }, fn(i) {
-          if i >= 0 && i < whens.length() {
-            let want = whens[i]
+      sf::section_node(b, fn() { sf::t("web-pages.progress.when") }, heads=false, fn(sec) {
+        sf::group_node(sec, fn(g) {
+          sf::switch_row_node(g, fn() { sf::t("web-pages.progress.duringTurn") }, during_turn_now, fn(want) {
             during_turn_opt.submit(want, fn(ws, finish) { send_progress(ws, ("duringTurn", if want { codec::Json::True } else { codec::Json::False }), finish) })
-          }
+          }, note=fn() { sf::t("web-pages.progress.duringTurnNote") }, loc="src/sfpages/progress.pion@stillfail")
         }, loc="src/sfpages/progress.pion@stillfail")
-        sf::page_note_node(sec, fn() { sf::t(if during_turn_now() { "web-pages.progress.duringTurnNote" } else { "web-pages.progress.waitingOnlyNote" }) }, loc="src/sfpages/progress.pion@stillfail")
       }, loc="src/sfpages/progress.pion@stillfail")
     }
   })
