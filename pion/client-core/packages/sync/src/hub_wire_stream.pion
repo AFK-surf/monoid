@@ -515,7 +515,23 @@ fn SharedHubLink::exchange_k(
           }))
         }
         let read = HubRead::{ link: self, stream: st, may_send: may_send, on_head: on_head, on_piece: on_piece, headed: false }
+        // (a stream's own deadline for its response head, `hub-wire.ts` `HUB_REQ_TIMEOUT_MS`: none come by then, it is
+        // given up `hub_timeout`, which the P2P link may carry instead; a head come, or the stream ended, lets it go)
+        let deadline = self.sh.rt.fork_quiet_named("hub-head-deadline", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // timer: a deadline for one stream's response head.
+          effect::sleep_k(HUB_REQ_TIMEOUT_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+            match ex {
+              effect::Exit::Succeeded(_) => if !read.headed && st.error.is_none() && !st.remote_ended {
+                st.stop(hub_error(HUB_TIMEOUT))
+                self.reset_stream(st, HUB_CANCEL)
+              }
+              _ => ()
+            }
+            done(effect::Exit::Succeeded(()))
+          })
+        })
         read.next_k(fn(end : effect::Exit[Unit]) -> Unit {
+          deadline.interrupt()
           self.streams.remove(st.sid)
           self.stream_ended()
           st.inbox.shutdown()

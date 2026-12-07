@@ -4,7 +4,8 @@
 // `client/core-ts/src/station/topics.ts` `stationMove` / `#moveShown` (the workspace's other stations, those it may go
 // to first, each with its room or why not; the viewer may move as an owner or admin), shaped by `present`'s
 // `move_view.pion`. Read as it is shown, as its station tells `move` and as a move asked here is taken (`OpEffect::Move`);
-// held as the cards are (`LinkCards`, by its topic's key, the latest `FILE_PEEKS_KEPT` of a station).
+// held as the cards are (`LinkCards`, by its topic's key, the latest `FILE_PEEKS_KEPT` of a station) and kept in the
+// account's database as the link's memory keeps it (`memory\n<topic key>`), shown after a restart.
 
 import "base_codec"
 import "present"
@@ -130,7 +131,7 @@ fn ClientCore::move_held(self : ClientCore, run : MoveRun, gen : Int) -> Unit {
     Some(was) => if present::cj_eq(was, held) { return }
     None => ()
   }
-  self.link_cards.put(run.st, "stationMove\n" + run.key, held, gen)
+  self.keep_card(run.st, "stationMove\n" + run.key, held)
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == run.key })
 }
 
