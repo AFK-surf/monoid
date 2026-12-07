@@ -215,3 +215,12 @@ test "surface api: a schedule API the host does not speak is said as the version
     None => panic("v2alpha1 runs")
   }
 }
+
+test "surface api: experiments off and a host of alphas alone, the newest it speaks still says which side is behind" {
+  let m = sa_m(full_manifest())
+  let a2 = [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 2L }]
+  ck(compat_text(check_surface_api(m, "views.sidebar_applet", a2, false)) == "plugin_too_old views.sidebar_applet v1alpha1 [v1alpha2]", "v1alpha1 on v1alpha2, experiments off")
+  let a0 = [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 1L }]
+  let m3 = sa_m(with_api(full_manifest(), "{\"views.sidebar_applet\":\"v1alpha3\"}"))
+  ck(compat_text(check_surface_api(m3, "views.sidebar_applet", a0, false)) == "host_too_old views.sidebar_applet v1alpha3 [v1alpha1]", "v1alpha3 on v1alpha1, experiments off")
+}

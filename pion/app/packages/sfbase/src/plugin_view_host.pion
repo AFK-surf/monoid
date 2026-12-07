@@ -80,8 +80,9 @@ pub struct PluginView {
   mut sha : String
   /// The SHA-256 of the module asked of the core and not yet answered ("": none).
   mut asked : String
-  /// The SHA-256 of a module refused for its API (plugin_view_api): not asked for again while it is the one named.
-  mut api_refused : String
+  /// The entry (`<module SHA-256>:<installed epoch>`) whose module was refused for its API version (not experiments
+  /// being off): not asked for again while it is the one named (plugin_view_follow); "": none.
+  pub mut api_refused : String
   mut manifest : Option[proto::Manifest]
   mut bytes : Option[Bytes]
   mut inst : Option[wasm_vm::WasmInstance]
@@ -232,6 +233,7 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   v.released = false
   v.sha = ""
   v.asked = ""
+  v.api_refused = ""
   v.state.set(PluginViewState::Stopped(why))
 }
 
@@ -271,10 +273,9 @@ pub fn plugin_view_left(v : PluginView) -> Unit {
 pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, granted : String, bytes : Bytes) -> Result[Unit, String] {
   plugin_view_drop(v)
   match pv_check(v, sha, manifest_text, granted, bytes) {
+    // (one plugin_view_follow keeps, so the same entry is not asked for again while it is the one named)
     Err(PvRefused::Api(code)) => {
       plugin_view_stop(v, code)
-      // (kept, so the same module is not asked for again while it is the one named: plugin_view_follow)
-      v.api_refused = sha
       return Err(code)
     }
     Err(PvRefused::Checks(e)) => {
@@ -282,6 +283,7 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
       return Err(e)
     }
     Ok(m) => {
+      v.api_refused = ""
       v.sha = sha
       v.manifest = Some(m)
       v.bytes = Some(bytes)

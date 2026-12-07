@@ -176,10 +176,8 @@ fn install_future(data : String, id : String, text : String, wasm : Bytes) -> Un
   must(save_registry(data, r), "save")
 }
 
-test "api gate: a copy synced from another station keeps the plugins this one cannot read beside those it can" {
-  let a = temp_data("api-sync-a")
-  let b = temp_data("api-sync-b")
-  let c = temp_data("api-sync-c")
+/// Station `a` with the sibling (0.2.0) and two plugins this host cannot read, `b` synced from it: their ids.
+fn future_pair(a : String, b : String) -> reg::PluginRegistry {
   let w1 = plugin_module("vn", 64)
   let _ = install_on(a, vn_manifest(crypto::sha256_hex(w1), "0.1.0"), w1, 1)
   ck(must(commit_from(b, WS, must(load_registry(a, WS), "a"), policy_is(locked()), admitted(), BlobCache::new(), ask_disk(a)), "first") is Some(_), "the sibling synced")
@@ -193,6 +191,14 @@ test "api gate: a copy synced from another station keeps the plugins this one ca
   let _ = install_on(a, vn_manifest(crypto::sha256_hex(w2), "0.2.0"), w2, 1)
   let ra = must(load_registry(a, WS), "a")
   ck(must(commit_from(b, WS, ra, policy_is(locked()), admitted(), BlobCache::new(), ask_disk(a)), "sync") is Some(_), "the whole copy taken")
+  ra
+}
+
+test "api gate: a copy synced from another station keeps the plugins this one cannot read beside those it can" {
+  let a = temp_data("api-sync-a")
+  let b = temp_data("api-sync-b")
+  let c = temp_data("api-sync-c")
+  let ra = future_pair(a, b)
   let rk = must(reckon(b, WS, locked()), "reckon")
   ck(rk.registry.epoch == ra.epoch, "at A's epoch")
   match rk.usable(VN) {
@@ -213,4 +219,49 @@ test "api gate: a copy synced from another station keeps the plugins this one ca
   remove_tree(a)
   remove_tree(b)
   remove_tree(c)
+}
+
+/// Signs `r`'s head as owner `n` and hands it to station `d` as a member's device would: the status.
+fn put_here(d : String, r : reg::PluginRegistry, blobs : String, expected : Int64, n : Int, policy : reg::SafeModePolicy) -> Int {
+  let signed = must(reg::sign_registry_head(seed(n), sub_of(n), r), "head")
+  status_of(install_here(d, WS, reg::canonical_json(signed), blobs, expected, policy_is(policy), admitted(), BlobCache::new()))
+}
+
+test "api gate: beside plugins this station cannot read, a member still installs, turns off, removes and signs again here" {
+  let a = temp_data("api-local-a")
+  let b = temp_data("api-local-b")
+  let _ = future_pair(a, b)
+  let now = fn() { must(load_registry(b, WS), "b") }
+  // (1) a new plugin it reads
+  let w3 = plugin_module("fresh", 32)
+  let card = must(reg::build_approval_request(WS, tool_manifest("acme.fresh", crypto::sha256_hex(w3)), w3), "card")
+  let e = reg::entry_of_request(card, "sub_member", Some(must(reg::sign_install_ed25519(seed(1), sub_of(1), card), "sign")))
+  let r0 = now()
+  ck(put_here(b, must(reg::install_entry(r0, e), "install"), blobs_of([w3]), r0.epoch, 1, locked()) == 200, "a new plugin installed")
+  // (2) the sibling turned off, then removed
+  let r1 = now()
+  ck(put_here(b, must(reg::set_enabled(r1, VN, false), "off"), "{}", r1.epoch, 1, locked()) == 200, "the sibling turned off")
+  let r2 = now()
+  ck(put_here(b, must(reg::uninstall(r2, VN), "rm"), "{}", r2.epoch, 1, locked()) == 200, "the sibling removed")
+  // (3) the plugins it cannot read turned off and removed
+  let r3 = now()
+  ck(put_here(b, must(reg::set_enabled(r3, "acme.future-slot", false), "off"), "{}", r3.epoch, 1, locked()) == 200, "the future slot turned off")
+  let r4 = now()
+  ck(put_here(b, must(reg::uninstall(r4, "acme.future-import"), "rm"), "{}", r4.epoch, 1, locked()) == 200, "the future import removed")
+  // (4) the same body signed again by the owner left in force
+  let only2 = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: key_id_of(2), sub: sub_of(2) }])
+  let r5 = now()
+  ck(put_here(b, r5, "{}", r5.epoch, 2, only2) == 200, "signed again")
+  // (5) a plugin it cannot read, asked here, is refused whole
+  let wf = module_importing("imp2", "future_call")
+  let ok_wasm = plugin_module("ok2", 16)
+  let fcard = must(reg::build_approval_request(WS, tool_manifest("acme.future-two", crypto::sha256_hex(ok_wasm)), ok_wasm), "card")
+  let ftext = tool_manifest("acme.future-two", crypto::sha256_hex(wf))
+  let future = reg::ApprovalRequest::{ ..fcard, manifest_json: ftext, manifest_sha256: reg::sha256_text(ftext), wasm_sha256: crypto::sha256_hex(wf), wasm_size: wf.length().to_int64() }
+  let fe = reg::entry_of_request(future, "sub_member", Some(must(reg::sign_install_ed25519(seed(2), sub_of(2), future), "sign")))
+  let r6 = now()
+  ck(put_here(b, must(reg::install_entry(r6, fe), "install"), blobs_of([wf]), r6.epoch, 2, only2) == 400, "refused whole")
+  ck(now().epoch == r6.epoch, "nothing kept")
+  remove_tree(a)
+  remove_tree(b)
 }

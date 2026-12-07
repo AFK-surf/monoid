@@ -1629,6 +1629,11 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
         Some(codec::Json::Object(o)) => o
         _ => return
       }
+      // (a fallback with a `when` of its own: drawn as any node, its `when` judged first)
+      if viz_has_when(codec::Json::Object(obj)) {
+        viz_render_node(parent, store, hears, codec::Json::Object(obj), path + "/f", depth + 1, in_row=in_row, in_row_grow=in_row_grow, in_card=in_card)
+        return
+      }
       // (one name a type: viz_mbui_vocabulary says its others)
       let kind = viz_mbui_canonical(sf::lower(viz_json_str(obj, "type", viz_json_str(obj, "kind", if collections::ordered_map_contains_mapkey(obj, "chart") { "chart" } else { "col" }))))
       match kind {

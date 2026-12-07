@@ -314,9 +314,9 @@ pub fn check_surface_api(m : Manifest, point : String, supported : Array[Surface
       }
     }
   }
-  let newer = match top {
+  // (experiments off and the host speaks only alphas or betas: the newest of all it speaks says which side is behind)
+  let newer = match match top { Some(t) => Some(t), None => api_host_version(supported, None) } {
     Some(t) => api_version_cmp(v, t) > 0
-    // (experiments off and the host speaks nothing else: it is still the host that would run one)
     None => true
   }
   if newer {

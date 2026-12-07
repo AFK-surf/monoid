@@ -98,13 +98,26 @@ pub fn viz_mbui_vocabulary() -> Array[(String, Array[String])] {
 /// The name viz_render_node draws `kind` (lower case) as: its type's first name, else `kind` as it is (no type of
 /// this app's: its children drawn, else nothing).
 pub fn viz_mbui_canonical(kind : String) -> String {
+  match viz_mbui_names.get(kind) {
+    Some(n) => n
+    Option::None => kind
+  }
+}
+
+///|
+// Each name of viz_mbui_vocabulary's types, to its type's first: made once, read for every node drawn.
+let viz_mbui_names : Map[String, String] = viz_mbui_names_of()
+
+///|
+fn viz_mbui_names_of() -> Map[String, String] {
+  let out : Map[String, String] = Map([])
   for t in viz_mbui_vocabulary() {
     let names = t.0.split("|")
-    if names.contains(kind) {
-      return names[0]
+    for n in names {
+      out.set(n, names[0])
     }
   }
-  kind
+  out
 }
 
 ///|
@@ -120,7 +133,8 @@ pub fn viz_admitted_children(children : Array[codec::Json]) -> Array[codec::Json
   let out : Array[codec::Json] = []
   for c in children {
     match viz_node_admitted(c) {
-      Some(x) => out.push(x)
+      // (a child with a `when` of its own is kept as it is: its `when` is judged before anything of it is drawn)
+      Some(x) => out.push(if viz_has_when(c) { c } else { x })
       Option::None => ()
     }
   }
@@ -128,14 +142,18 @@ pub fn viz_admitted_children(children : Array[codec::Json]) -> Array[codec::Json
 }
 
 ///|
+/// Whether node `n` says when it is drawn (`when`, `if`).
+pub fn viz_has_when(n : codec::Json) -> Bool {
+  match n {
+    codec::Json::Object(o) => collections::ordered_map_contains_mapkey(o, "when") || collections::ordered_map_contains_mapkey(o, "if")
+    _ => false
+  }
+}
+
+///|
 /// Whether this app draws a node of type `kind` (lower case) as its own.
 pub fn viz_mbui_known_type(kind : String) -> Bool {
-  for t in viz_mbui_vocabulary() {
-    if t.0.split("|").contains(kind) {
-      return true
-    }
-  }
-  false
+  viz_mbui_names.get(kind) is Some(_)
 }
 
 ///|

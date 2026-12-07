@@ -221,11 +221,28 @@ test "plugin view api: a view is told the newest API of its major this app speak
   pvt_must(plugin_view_api_with(m, [proto::SurfaceApiSupport::{ major: 2L, max_minor: 0L, stage: proto::ApiStage::Ga, pre: 0L }], true) == Err("api_plugin_too_old"), "too old for v2.0")
 }
 
-test "plugin view api: a module refused for its API is kept by its hash, its title untouched" {
+test "plugin view api: a module refused for its API is refused before its title is said" {
   plugin_views_clear()
   let (v, r) = pva_load("ws-api-kept", pva_manifest("v1.0"))
-  pvt_must(r == Err("api_host_too_old") && v.api_refused == pvt_sha() && v.title.untracked() == "", "kept, untitled: " + v.title.untracked())
+  pvt_must(r == Err("api_host_too_old") && v.title.untracked() == "", "untitled: " + v.title.untracked())
+  // (what plugin_view_follow keeps of it is let go of as the view stops or loads)
+  v.api_refused = "x:1"
+  pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest, fx::view_counter_granted, pvt_wasm()) is Ok(_) && v.api_refused == "", "loaded: none kept")
+  v.api_refused = "x:1"
+  plugin_view_stop(v, "disabled")
+  pvt_must(v.api_refused == "", "stopped: none kept")
   plugin_views_clear()
+}
+
+test "mbui contract: a fallback's own when, and a row's or grid's child's when, are judged before it is drawn" {
+  pvt_must(!pva_render(pva_node("{\"type\":\"zz\",\"fallback\":{\"when\":false,\"type\":\"text\",\"text\":\"FB\"}}")).contains("FB@"), "a fallback's own when false: not drawn")
+  pvt_must(pva_render(pva_node("{\"type\":\"zz\",\"fallback\":{\"when\":true,\"type\":\"text\",\"text\":\"FB\"}}")).contains("FB@"), "a fallback's own when true: drawn")
+  for kind in ["row", "grid"] {
+    let hidden = pva_render(pva_node("{\"type\":\"" + kind + "\",\"children\":[\"a\",{\"when\":false,\"type\":\"zz\",\"fallback\":{\"type\":\"text\",\"text\":\"FB\"}},\"b\"]}"))
+    pvt_must(!hidden.contains("FB@"), kind + ": a child whose when is false: its fallback not drawn: " + hidden)
+    let shown = pva_render(pva_node("{\"type\":\"" + kind + "\",\"children\":[\"a\",{\"when\":true,\"type\":\"zz\",\"fallback\":{\"type\":\"text\",\"text\":\"FB\"}},\"b\"]}"))
+    pvt_must(shown.contains("FB@"), kind + ": a child whose when is true: its fallback drawn")
+  }
 }
 
 test "mbui contract: a node asking nothing new is drawn as it is, an unknown key ignored" {
