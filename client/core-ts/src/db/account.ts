@@ -647,8 +647,16 @@ export class AccountDb {
   // ── documents: one JSON value by key ──
 
   accountDoc(name: string): J { return this.#docs.accountDoc(name); }
-  putAccountDoc(name: string, value: J, confirmed: number | null, topic: Topic | null): void { this.#docs.putAccountDoc(name, value, confirmed, topic); }
+  /// True when the document was accepted by SQLite. The burst can still roll back.
+  putAccountDoc(name: string, value: J, confirmed: number | null, topic: Topic | null): boolean { return this.#docs.putAccountDoc(name, value, confirmed, topic); }
   dropAccountDoc(name: string, topic: Topic | null): void { this.#docs.dropAccountDoc(name, topic); }
+  dropAdminDocs(): void {
+    if (this.readOnly || this.#closed) return;
+    for (const [name] of this.sql.all("SELECT name FROM account_doc WHERE name GLOB 'admin/*'")) {
+      const list = String(name).slice("admin/".length);
+      this.dropAccountDoc(String(name), { topic: "admin", account: this.sub, list });
+    }
+  }
   workspace(id: string): J { return this.#docs.workspace(id); }
   workspaceMemberships(id: string): J { return this.#docs.workspaceMemberships(id); }
   putWorkspace(id: string, value: J, confirmed: number | null): void { this.#docs.putWorkspace(id, value, confirmed); }

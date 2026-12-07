@@ -513,7 +513,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   }
   let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
   let picked = connect_picked(w, db, owner, cfg, ws, home, ev, auto)
-  let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
+  let now = owner.wall_ms_opt(w)
   // (where the workspace's scheduling policy is in force a new chat's account is its pick, and a chat it lets no
   // account run is not begun here: connect_account_sched.pion)
   // (its usual run read of the connect's own bind, so one that binds a model alone keeps it: as a chat handed to

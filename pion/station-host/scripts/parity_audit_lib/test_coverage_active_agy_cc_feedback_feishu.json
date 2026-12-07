@@ -295,6 +295,10 @@
       {
         "file": "pion/station-host/host_sessions/src/active_jobs_quota_parity_test.pion",
         "test": "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 30m unanswered-only TTL, real tickets, and logical login generation"
+      },
+      {
+        "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+        "test": "hub-rig(fb44-accounts-revoked): transient 429 keeps ok for retry, force=true revokes, recovery restores"
       }
     ],
     "bugs_fixed": [
@@ -320,6 +324,10 @@
       {
         "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
         "test": "pick_profile prefers reachable host over host_unreachable and falls back when all hosts are unreachable"
+      },
+      {
+        "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+        "test": "hub-rig(fb44-auth-failover): multi-hop revoked failover, all-dead stops once, force recheck on 2nd refusal, login skip"
       }
     ],
     "bugs_fixed": [],

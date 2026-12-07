@@ -1,0 +1,46 @@
+import "base_codec"
+import "host_mesh"
+import "plugin_registry" as reg
+
+// A workspace's installed plugins as its members reach them over the mesh (host_plugins): what is installed and its
+// state here (GET /plugins, every member), a registry a device made installed (POST /plugins/install) and this
+// station's quarantine of one lifted (POST /plugins/clear-quarantine), both for the workspace's owners and admins.
+// Each is handed to the syncing thread holding the workspace and answered there, never on this actor; refused (503)
+// where the box is full, the station stops or has no plugins' thread. What waits keeps the ask without its body.
+
+let PLUGINS_BODY_MOST : Int = 8388608
+
+fn Remoting::plugins_route(self : Remoting, ask : host_mesh::MemberAsk, path : String) -> SettingsRouted {
+  let route = (ask.method, path)
+  if route != ("GET", "/plugins") && route != ("POST", "/plugins/install") && route != ("POST", "/plugins/clear-quarantine") {
+    return SettingsNot
+  }
+  let v = ask.viewer
+  if !sched_member(v) { return SettingsAnswered(said(403, "plugins belong to a workspace")) }
+  if ask.method == "POST" && !v.manages() { return SettingsAnswered(said(403, "only workspace owners and admins can change its plugins")) }
+  let plugins = match self.plugins { Some(p) => p; None => return SettingsAnswered(said(503, "plugins are not available on this station yet; try again shortly")) }
+  if ask.body.to_bytes().length() > PLUGINS_BODY_MOST { return SettingsAnswered(said(413, "request too large")) }
+  let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(f)) => base_codec::json_obj(f); _ => return SettingsAnswered(said(400, "invalid JSON")) }
+  let kept = if path == "/plugins" {
+    plugins.read(v.workspace, ask.bare())
+  } else if path == "/plugins/install" {
+    let expected = match prop(body, "expectedEpoch") {
+      Num(n, _) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => n.to_int64()
+      _ => return SettingsAnswered(said(400, "expected {registry, blobs, expectedEpoch}: expectedEpoch is the epoch read"))
+    }
+    let (text, blobs) = match (prop(body, "registry"), prop(body, "blobs")) {
+      (Str(t), Obj(b)) => (t, base_codec::json_stringify(base_codec::json_obj(b)))
+      (Str(t), Null) => (t, "{}")
+      _ => return SettingsAnswered(said(400, "expected {registry, blobs, expectedEpoch}: registry is its canonical text"))
+    }
+    if text.length() > reg::MAX_REGISTRY_BYTES { return SettingsAnswered(said(413, "the registry is larger than 2 MiB")) }
+    plugins.install(v.workspace, text, blobs, expected, ask.bare())
+  } else {
+    match (prop(body, "workspace"), prop(body, "id")) {
+      (Str(ws), Str(id)) if ws == v.workspace && id != "" => plugins.clear_quarantine(ws, id, ask.bare())
+      (Str(_), Str(_)) => return SettingsAnswered(said(403, "a quarantine is lifted only in your own workspace"))
+      _ => return SettingsAnswered(said(400, "expected {workspace, id}"))
+    }
+  }
+  if kept { SettingsLater } else { SettingsAnswered(said(503, "the station is busy with plugins; try again shortly")) }
+}

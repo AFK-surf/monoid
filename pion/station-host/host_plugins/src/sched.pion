@@ -1,0 +1,99 @@
+// A workspace's schedule plugins as one evaluation runs them (`POST /scheduling/explain`, `/scheduling/simulate`),
+// on the thread that decides (a wait pool's), never kept past it nor handed to another thread: each evaluation reads
+// the policy (`policy_of`) and the registry now, loads each plugin ready here that contributes schedule hooks through
+// `load_plugin` (every byte hashed again, its quarantine and approval asked now), compiles and starts it, and lets
+// every instance's memory go when it is done. A plugin that fails to load, compile or start is left out and every
+// fault it makes as it runs is no opinion (`sched_plugin`): the decision goes on as without it, at worst
+// `decide_json`'s own bytes. Only a module that fails as it loads while it is still the one installed and ready here
+// is recorded as a trap through the box (`install.pion`); what a plugin does as it runs is said in the answer alone
+// (`pluginFaults`), so no member's evaluation, whatever world it gives, can quarantine a sound plugin.
+
+import "form"
+import "plugin_registry" as reg
+import "sched_plugin"
+
+pub struct SchedPlugins {
+  rt : sched_plugin::SchedPluginRuntime
+}
+
+/// The schedule plugins of workspace `ws` ready here, loaded and started for one evaluation.
+pub fn PluginTools::sched_plugins(self : PluginTools, w : World, ws : String) -> SchedPlugins {
+  sched_plugins_with(self.data, ws, policy_of(store_of(w, self.data), ws, now_secs()), fn(id, sha, why) { self.trap(ws, id, sha, why) })
+}
+
+/// Whether `e` schedules as the workspace granted it (`effective_manifest`: no `sched.hooks` granted, no hooks).
+fn sched_granted(ws : String, e : reg::InstalledPlugin) -> Bool {
+  match (reg::entry_static(ws, e), reg::granted_keys(e.granted_caps)) {
+    (Ok(m), Ok(keys)) => reg::effective_manifest(m, keys).contributes.sched.is_some()
+    _ => false
+  }
+}
+
+/// The plugins ready here that schedule as granted, with their modules' SHA-256.
+fn ready_sched(data : String, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let (states, r) = match (plugin_states(data, ws, policy), load_registry(data, ws)) {
+    (Ok(states), Ok(r)) => (states, r)
+    _ => return out
+  }
+  for s in states {
+    match reg::find_entry(r, s.0) {
+      Some(e) if s.1 == "ready" && sched_granted(ws, e) => out.push((e.id, e.wasm_sha256))
+      _ => ()
+    }
+  }
+  out
+}
+
+/// `sched_plugins` under `policy`, each module that fails as it loads handed to `trap` (plugin id, module, why).
+pub fn sched_plugins_with(data : String, ws : String, policy : reg::SafeModePolicy, trap : (String, String, String) -> Unit) -> SchedPlugins {
+  let compiled : Array[sched_plugin::CompiledSchedPlugin] = []
+  for p in ready_sched(data, ws, policy) {
+    let failed = match load_plugin(data, ws, p.0, policy) {
+      // (the entry as it was checked to load: one no longer granted its hooks is left out, no trap)
+      Ok((e, _)) if !sched_granted(ws, e) => None
+      Ok((e, bytes)) =>
+      match sched_plugin::compile_sched_plugin(e.manifest_json, bytes) {
+        Ok(c) => {
+          compiled.push(c)
+          None
+        }
+        Err(why) => Some(why)
+      }
+      Err(why) => Some(why)
+    }
+    match failed {
+      // (disabled, removed, upgraded or no longer approved meanwhile: a change of state, not a module failing)
+      Some(why) if ready_sched(data, ws, policy).contains(p) => trap(p.0, p.1, why)
+      _ => ()
+    }
+  }
+  let rt = match sched_plugin::SchedPluginRuntime::new(compiled) {
+    Ok(rt) => rt
+    Err(_) => sched_plugin::SchedPluginRuntime::empty()
+  }
+  SchedPlugins::{ rt }
+}
+
+/// The ids of the plugins this evaluation runs.
+pub fn SchedPlugins::ids(self : SchedPlugins) -> Array[String] {
+  self.rt.ids()
+}
+
+/// One decision with the plugins (`decide_json`'s bytes with none, else with `pluginFaults`).
+pub fn SchedPlugins::decide(self : SchedPlugins, input : form::Json) -> form::Json {
+  sched_plugin::decide_json_with_plugins(input, self.rt)
+}
+
+/// Lets every instance's memory go; the plugins that still hold any (none, as it should be).
+pub fn SchedPlugins::done(self : SchedPlugins) -> Array[String] {
+  let _ = self.rt.release_memory()
+  let held : Array[String] = []
+  for id in self.rt.ids() {
+    match self.rt.instance(id) {
+      Some(i) if i.memory_bytes() != 0L => held.push(id)
+      _ => ()
+    }
+  }
+  held
+}

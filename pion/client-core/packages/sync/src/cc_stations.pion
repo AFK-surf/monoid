@@ -158,6 +158,7 @@ pub fn ClientCore::attach_station_transport(
       ev.woke.mesh_health_k = mesh_health_k
       ev.viewer_email = self.events.viewer_email
       ev.viewer_selves = self.events.viewer_selves
+      ev.shared_lang = self.lang
       let sy = SyncScheduler::new(target_ws, station, ev, transport)
       self.wire_station_hooks(station, ev, sy)
       self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)

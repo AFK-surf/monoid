@@ -81,11 +81,11 @@ fn presenting_tester(at : (Int, Double, Double), open : (Anchor) -> Unit, button
   let button_at = match button_at { Some(v) => v, None => .JStart }
 
   presenters_reset()
-  // (the words their keys, as these tests press them (`common.cancel`): a file run before this one in the same
-  // program may have given the library its own, player_wbtest's table says 取消 for it, and they stay as given)
-  set_words(fn(key, _) { key })
   let (platform, w, h) = at
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, platform=platform, loc="src/controls/presenters_wbtest.mbt:82:11-82:75@ui")
+  // (the words their keys, as these tests press them (`common.cancel`): set after Tester::new so ui::on_reset
+  // restores built-in default_words for subsequent tests in the same shared batch)
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
@@ -1406,9 +1406,8 @@ test "Small sheet_node: last_presented returns the reused sheet serial after pan
 
 ///|
 test "Large Menu -> Confirm: inline popover slide, no AsDialog/scrim, Dialog a11y, danger vs non-danger keyboard, Back/Esc/Cmd+., and single-shot execution" {
-  set_words(fn(key, _) { key })
-  let back_label = t("common.back")
-  let cancel_label = t("common.cancel")
+  let back_label = "common.back"
+  let cancel_label = "common.cancel"
   let runs = signals::ref_new(0)
   let non_danger_runs = signals::ref_new(0)
   let t = presenting_tester(desk, fn(from) {
@@ -1597,8 +1596,7 @@ test "Menu -> Confirm lifecycle: run() opening another confirm does not reuse cl
 
 ///|
 test "Small Sheet Menu -> Confirm: Escape/Back returns to menu page, Cancel closes menu sheet, Confirm executes once" {
-  set_words(fn(key, _) { key })
-  let cancel_label = t("common.cancel")
+  let cancel_label = "common.cancel"
   let ran = signals::ref_new(0)
   let t = presenting_tester(phone, fn(from) {
     menu([Some(menu_item_of("编辑", fn() { })), Some(menu_item_of("删除", fn() { confirm("删除项？", "无法恢复。", "删除", fn() { ran.v += 1 }, danger=true) }, danger=true),)], from=beside_of(from))

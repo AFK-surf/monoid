@@ -307,7 +307,7 @@ fn build_overview_fields(
   ]
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)
-  match station_scheduling_of(cfg) {
+  match host_upkeep::station_scheduling_of(cfg) {
     Obj(sched) => overview.push(("scheduling", base_codec::json_obj([("station", base_codec::json_obj(sched)), ("canEdit", base_codec::json_bool(match viewer { Some(v) => sched_station_editor(v); None => true }))])))
     _ => ()
   }

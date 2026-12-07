@@ -49,8 +49,8 @@ export class DocsStore {
     return this.#doc(K("acct", name), "SELECT json FROM account_doc WHERE name = ?", [name]);
   }
 
-  putAccountDoc(name: string, value: J, confirmed: number | null, topic: Topic | null): void {
-    this.#putDoc(K("acct", name), value, { table: "account_doc", keys: ["name"], of: [name], confirmed }, topic);
+  putAccountDoc(name: string, value: J, confirmed: number | null, topic: Topic | null): boolean {
+    return this.#putDoc(K("acct", name), value, { table: "account_doc", keys: ["name"], of: [name], confirmed }, topic);
   }
 
   dropAccountDoc(name: string, topic: Topic | null): void {
@@ -366,7 +366,8 @@ export class DocsStore {
   /// beside it: #overviewWritten). Whether it is the same as the one held is SQLite's to say, by a number: no document's
   /// text comes back to be compared. The same: only when it was confirmed changes. Another, or none held: it is put,
   /// kept in the cache as it is, and told.
-  #putDoc(key: string, value: J, doc: Doc, topic: Topic | null, around?: (put: () => void) => void, cache = true): void {
+  #putDoc(key: string, value: J, doc: Doc, topic: Topic | null, around?: (put: () => void) => void, cache = true): boolean {
+    let applied = false;
     this.#env.write(() => {
       const json = JSON.stringify(value);
       const where = doc.keys.map((c) => `${c} = ?`).join(" AND ");
@@ -376,6 +377,7 @@ export class DocsStore {
       if (same?.[0] === 1) {
         if (doc.confirmed !== undefined && doc.confirmed !== null && same[1] !== doc.confirmed) this.#env.run(`UPDATE ${doc.table} SET confirmed = ? WHERE ${where}`, [doc.confirmed, ...doc.of]);
         if (!cache) this.#env.cache.delete(key);
+        applied = true;
         return;
       }
       const columns = [...doc.keys, "json", ...(doc.confirmed === undefined ? [] : ["confirmed"])];
@@ -394,10 +396,12 @@ export class DocsStore {
         if (cache) this.#env.cache.set(key, frozen(JSON.parse(json)));
         else this.#env.cache.delete(key);
         if (topic) this.#env.tell(topic);
+        applied = true;
       };
       if (around === undefined) put();
       else around(put);
     });
+    return applied;
   }
 
   #dropDoc(key: string, del: string, params: SqlValue[], topic: Topic | null): void {

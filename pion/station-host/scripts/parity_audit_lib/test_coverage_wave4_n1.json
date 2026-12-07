@@ -581,6 +581,10 @@
         {
           "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
           "test": "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck+tried cap+accountKey spent, Codex modelWhy"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(fb39-warm-auth-concurrency): auth_retry short-circuits dead/pinned, switches unpinned, skips passive nudge"
         }
       ],
       "bugs_fixed": [
@@ -627,6 +631,10 @@
         {
           "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
           "test": "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(fb68-account-restricted): Verification Portal restriction fails over immediately and persists across restart"
         }
       ],
       "bugs_fixed": [],
@@ -638,7 +646,12 @@
     {
       "ts_file": "station/test/fb98-borrowed-recovery.test.ts",
       "status": "partial",
-      "pion_tests": [],
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(fb98-borrowed-recovery): unavailable borrowed profile skipped until host recovery restores selection"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
         "Borrowed-profile recheck per-host concurrency cap, 10m cooldown, and Accounts actor health writeback (station/test/fb98-borrowed-recovery.test.ts:1-116)",

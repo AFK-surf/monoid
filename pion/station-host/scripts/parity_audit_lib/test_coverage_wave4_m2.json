@@ -469,13 +469,17 @@
         {
           "file": "pion/station-host/host_sessions/src/context_start_errors_parity_test.pion",
           "test": "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD threshold, skips when running or below, and cleared_note appends long-chat warning"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(context): context cap bounds validation and live Command::Compact turn execution"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live CLI child-process /compact invocation and full Hub cold-context turn-start E2E assertions"
+        "station/test/context.test.ts:92-105: lowering contextCap via Settings on an idle session with tokens above the new cap immediately triggers compaction and preserves the previous cap marker until compaction finishes"
       ],
-      "notes": "Cleared/afresh context continuation, long-chat readback, and recheck_cold_context_in_tx auto-afresh threshold verified; live CLI /compact E2E remains partial."
+      "notes": "Real actor.pion::run + HubTestRig (suite_context_compact) plus existing unit suites cover context cap bounds validation (100k..10M & null), live Command::Compact turn execution, and live deliver_pending -> maybe_clear_cold_context clearing runtime_session_id and posting station.notice.afreshCold; lowering contextCap on an idle over-cap session remains partial."
     },
     {
       "ts_file": "station/test/control-plane.test.ts",

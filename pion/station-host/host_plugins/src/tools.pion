@@ -3,8 +3,8 @@
 //
 // A tool is listed, and called, only from the same reckoning: its name is its plugin's, the first in the registry's
 // order to have it, and the plugin loads (`load_plugin`: the registry's head and the entry's approval taken by the
-// policy in force, its module hashing to its name, not quarantined here), its grants naming `tool:<name>`. Listing
-// checks each module and keeps none of them; a call loads its own plugin's alone. Every check of what a call may do is
+// policy in force, its module hashing to its name, not quarantined here), its grants naming `tool:<name>`. Each reads
+// the registry once (`reckon`): listing reads no module, a call reads and checks its own plugin's alone. Every check of what a call may do is
 // made against the plugin's effective manifest (`reg::effective_manifest`), never the one it asked with. A tool's
 // name is `p_<first 8 hex of sha256(plugin id)>_<tool>`: `[A-Za-z0-9_-]`, no `__`, and short enough that a runtime's
 // `mcp__<server>__` before it keeps it within 64.
@@ -37,10 +37,12 @@ pub struct PluginTools {
   box : SyncBox
   // (one plugin KV write at a time: kv.pion)
   kv : Mutex[Map[String, Int]]
+  // (what its reckonings read)
+  tally : DiskTally
 }
 
 pub fn PluginTools::new(data : String, box : SyncBox) -> PluginTools {
-  PluginTools::{ data, box, kv: Mutex::new(Map::new()) }
+  PluginTools::{ data, box, kv: Mutex::new(Map::new()), tally: DiskTally::new() }
 }
 
 /// The policy in force here for workspace `ws` (`policy_of`), or None where this is not a full station of it now.
@@ -85,28 +87,9 @@ struct Named {
   name : String
 }
 
-// Tool `name` of entry `e` as its grants leave it.
-fn tool_of(e : reg::InstalledPlugin, name : String) -> Option[Named] {
-  let m = match (proto::parse_manifest(e.manifest_json), reg::granted_keys(e.granted_caps)) {
-    (Ok(m), Ok(keys)) => reg::effective_manifest(m, keys)
-    _ => return None
-  }
-  for t in m.contributes.tools {
-    if tool_name(e.id, t.name) == name {
-      return Some(Named::{ entry: e, m, tool: t, name })
-    }
-  }
-  None
-}
-
-// Every granted tool of the registry under its name, the first in the registry's order owning a name (no module read):
-// which plugin a name is; what it is comes from the entry `load_plugin` checked (`tool_of`), never from here.
-fn named(data : String, ws : String) -> Array[Named] {
+// Every granted tool of registry `r` under its name, the first in the registry's order owning a name (no module read).
+fn named(r : reg::PluginRegistry) -> Array[Named] {
   let out : Array[Named] = []
-  let r = match load_registry(data, ws) {
-    Ok(r) => r
-    Err(_) => return out
-  }
   let seen : Map[String, Bool] = Map::new()
   for e in r.entries {
     let m = match (proto::parse_manifest(e.manifest_json), reg::granted_keys(e.granted_caps)) {
@@ -124,27 +107,24 @@ fn named(data : String, ws : String) -> Array[Named] {
   out
 }
 
-/// The tools a chat of workspace `ws` is shown, but for names `taken` by the station's own or other servers' tools.
+/// The tools a chat of workspace `ws` is shown, but for names `taken` by the station's own or other servers' tools:
+/// one reckoning (the registry read and its head checked once), each plugin judged once from it, no module read.
 pub fn PluginTools::list(self : PluginTools, ws : String, policy : reg::SafeModePolicy, taken : (String) -> Bool) -> Array[PluginTool] {
   let out : Array[PluginTool] = []
-  let loads : Map[String, Option[reg::InstalledPlugin]] = Map::new()
-  for n in named(self.data, ws) {
+  let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
+    Ok(rk) => rk
+    Err(_) => return out
+  }
+  let usable : Map[String, Bool] = Map::new()
+  for n in named(rk.registry) {
     if taken(n.name) {
       continue
     }
-    if !loads.contains(n.entry.id) {
-      loads.set(n.entry.id, match load_plugin(self.data, ws, n.entry.id, policy) {
-        Ok((e, _)) => Some(e)
-        Err(_) => None
-      })
+    if !usable.contains(n.entry.id) {
+      usable.set(n.entry.id, rk.usable(n.entry.id) is Ok(_))
     }
-    match loads.get(n.entry.id) {
-      Some(Some(e)) =>
-      match tool_of(e, n.name) {
-        Some(v) => out.push(PluginTool::{ name: v.name, description: v.tool.description + " (plugin " + e.id + ")", input_schema: proto::json_text(v.tool.input_schema) })
-        None => ()
-      }
-      _ => ()
+    if usable.get(n.entry.id) == Some(true) {
+      out.push(PluginTool::{ name: n.name, description: n.tool.description + " (plugin " + n.entry.id + ")", input_schema: proto::json_text(n.tool.input_schema) })
     }
   }
   out
@@ -172,51 +152,62 @@ fn said(text : String, is_error : Bool) -> ToolAnswer {
 }
 
 /// What one call runs with: the vault's word on a plugin's secret `(plugin, key, host)`, the network, the station's
-/// stop, and when the call began.
+/// stop, when the call began (as the plugin is told it), and the clock every deadline of the call is read from
+/// (`wall_clock` here; tests hold their own).
 pub struct CallEnv {
   pub secret : (String, String, String) -> Result[Secret, proto::PolicyError]
   pub net : Net
   pub stop : host_runtime::CancelToken
   pub now_ms : Int64
+  pub clock : () -> Int64
+}
+
+/// The station's clock for a call's deadlines.
+pub fn wall_clock() -> Int64 {
+  host_shim::wall_ms()
+}
+
+// Tool `name` of workspace `ws` and its module, from one reckoning: the registry read once, the module of the plugin
+// owning the name alone read and checked (`load_entry`). A name no plugin has is `unknown tool`; one whose plugin may
+// not run here says why (needing approval, disabled, quarantined, its module missing or changed).
+fn PluginTools::found(self : PluginTools, ws : String, policy : reg::SafeModePolicy, name : String) -> Result[(Named, Bytes), String] {
+  let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
+    Ok(rk) => rk
+    Err(why) => return Err("the workspace's plugins cannot be read here: " + why)
+  }
+  for n in named(rk.registry) {
+    if n.name == name {
+      return match load_entry(self.data, rk, n.entry.id) {
+        Ok((_, b)) => Ok((n, b))
+        Err(why) => Err("the plugin " + n.entry.id + " cannot run here: " + why)
+      }
+    }
+  }
+  Err("unknown tool: " + name)
 }
 
 /// Calls tool `name` of workspace `ws` with `args` (JSON text).
 pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeModePolicy, name : String, args : String, env : CallEnv) -> ToolAnswer {
-  let mut found : Option[Named] = None
-  for n in named(self.data, ws) {
-    if n.name == name {
-      found = Some(n)
-      break
-    }
-  }
-  let (n, wasm) = match found {
-    Some(f) =>
-    match load_plugin(self.data, ws, f.entry.id, policy) {
-      Ok((e, b)) =>
-      match tool_of(e, name) {
-        Some(n) => (n, b)
-        None => return said("unknown tool: " + name, true)
-      }
-      Err(_) => return said("unknown tool: " + name, true)
-    }
-    None => return said("unknown tool: " + name, true)
+  let (n, wasm) = match self.found(ws, policy, name) {
+    Ok(f) => f
+    Err(why) => return said(why, true)
   }
   let a = match proto::parse_json_limited(if args == "" { "{}" } else { args }, proto::JSON_MAX_NODES) {
     Ok(j) => j
     Err(e) => return said("bad_args: " + e, true)
   }
   let id = n.entry.id
-  let run = Run::{ tools: self, ws, n, env, given: [], deadline: host_shim::wall_ms() + CALL_DEADLINE_MS }
+  let run = Run::{ tools: self, ws, n, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS }
   let ran = run.go(wasm, a)
   // (kept at the time the call ended, so calls ending in another order are counted as they ended)
   let end = host_shim::wall_ms()
   match ran {
     Ran::Trapped(why) => {
-      let _ = self.box.trap(ws, TrapRec::{ id, at_ms: end, reason: why, ok: false })
+      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: n.entry.wasm_sha256, at_ms: end, reason: why, ok: false })
       said("the plugin " + id + " failed: " + why, true)
     }
     Ran::Answered(r) => {
-      let _ = self.box.trap(ws, TrapRec::{ id, at_ms: end, reason: "", ok: true })
+      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: n.entry.wasm_sha256, at_ms: end, reason: "", ok: true })
       match r {
         proto::InvokeResult::Done(j) => said(proto::json_text(j), false)
         proto::InvokeResult::Err(code, msg) => said(code + ": " + msg, true)
@@ -226,14 +217,19 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
   }
 }
 
-/// Writes what calls saw into `local-state.json`; only the syncing thread holding `ws` calls it.
+/// Writes what calls saw into `local-state.json`; only the syncing thread holding `ws` calls it. What was seen of a
+/// module no longer the one installed (upgraded or removed since) is let go.
 pub fn keep_traps(data : String, ws : String, recs : Array[TrapRec]) -> Unit {
-  let st0 = match load_local(data, ws) {
-    Ok(st) => st
-    Err(_) => return
+  let (st0, r) = match (load_local(data, ws), load_registry(data, ws)) {
+    (Ok(st), Ok(r)) => (st, r)
+    _ => return
   }
   let mut st = st0
   for t in recs {
+    match reg::find_entry(r, t.id) {
+      Some(e) if e.wasm_sha256 == t.wasm_sha256 => ()
+      _ => continue
+    }
     st = if t.ok { reg::record_ok(st, t.id) } else { reg::record_trap(st, t.id, t.at_ms, t.reason) }
   }
   if reg::local_json(st) != reg::local_json(st0) {
@@ -301,18 +297,28 @@ fn Run::fuel(self : Run) -> Int64 {
 }
 
 fn Run::go(self : Run, wasm : Bytes, args : proto::Json) -> Ran {
+  match self.start(wasm) {
+    Ok(inst) => release(inst, self.drive(inst, args))
+    Err(r) => r
+  }
+}
+
+// The call's own instance of the module.
+fn Run::start(self : Run, wasm : Bytes) -> Result[wasm_vm::WasmInstance, Ran] {
   // (the VM holds memory to the sandbox's 4 or 16 MiB; the manifest's own limit is held after every invoke)
   let cfg = if self.n.m.limits.max_memory_pages <= 64L { wasm_vm::WasmConfig::sandbox_4mib() } else { wasm_vm::WasmConfig::sandbox_16mib() }
   let module = match wasm_vm::compile(wasm, cfg) {
     Ok(m) => m
-    Err(e) => return Ran::Trapped("the module does not load: " + e)
+    Err(e) => return Err(Ran::Trapped("the module does not load: " + e))
   }
-  let inst = match wasm_vm::instantiate(module, linker(self.n.m, self.env.now_ms), cfg) {
-    Ok(i) => i
-    Err(e) => return Ran::Trapped("the module does not start: " + e)
+  match wasm_vm::instantiate(module, linker(self.n.m, self.env.now_ms), cfg) {
+    Ok(i) => Ok(i)
+    Err(e) => Err(Ran::Trapped("the module does not start: " + e))
   }
-  let out = self.drive(inst, args)
-  // (the instance's memory goes as the call ends, whatever happened)
+}
+
+// The instance's memory goes as the call ends, whatever happened.
+fn release(inst : wasm_vm::WasmInstance, out : Ran) -> Ran {
   match inst.release_memory() {
     Ok(_) if inst.memory_size() == 0L => out
     _ => answered("host", "the plugin's memory could not be let go of")
@@ -375,7 +381,7 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, args : proto::Json) -> R
 fn Run::over(self : Run) -> Option[Ran] {
   if host_runtime::cancelled(self.env.stop) {
     Some(answered("stopped", "the station is stopping"))
-  } else if host_shim::wall_ms() >= self.deadline {
+  } else if (self.env.clock)() >= self.deadline {
     Some(answered("timeout", "the call took longer than " + CALL_DEADLINE_MS.to_string() + " ms"))
   } else {
     None
@@ -450,7 +456,7 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
     let r = match (refused, e) {
       (Some(pe), _) => proto::AsyncResult::Failed(id, pe.code, pe.message)
       (None, proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref)) =>
-      match fetch(m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, self.deadline, self.env.stop) {
+      match fetch(m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock) {
         Ok((status, rh, rb)) => proto::AsyncResult::HttpResponse(id, status, rh, rb)
         Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
       }
