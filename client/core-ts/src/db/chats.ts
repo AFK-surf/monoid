@@ -988,7 +988,7 @@ export class ChatsStore {
     const out = new Map<string, string>();
     if (!this.#sharedSidecarMade) return out;
     for (const r of this.#env.sql.all(
-      "SELECT s.id, s.digest FROM shared_sidecar AS s INNER JOIN chat AS c ON c.station = s.station AND c.id = s.id AND c.archived = 0 WHERE s.station = ? AND coalesce(c.title, '') != ''",
+      "SELECT s.id, s.digest FROM shared_sidecar AS s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id)",
       [station],
     )) {
       out.set(String(r[0]), String(r[1]));
@@ -1006,7 +1006,7 @@ export class ChatsStore {
     const out = new Map<string, SharedSidecar>();
     if (!this.#sharedSidecarMade) return out;
     for (const r of this.#env.sql.all(
-      "SELECT s.id, s.digest, s.said, s.named, s.quoted_only, s.local_admin FROM shared_sidecar AS s INNER JOIN chat AS c ON c.station = s.station AND c.id = s.id AND c.archived = 0 WHERE s.station = ?",
+      "SELECT s.id, s.digest, s.said, s.named, s.quoted_only, s.local_admin FROM shared_sidecar AS s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id)",
       [station],
     )) {
       out.set(String(r[0]), this.#parseSidecar(r.slice(1)));

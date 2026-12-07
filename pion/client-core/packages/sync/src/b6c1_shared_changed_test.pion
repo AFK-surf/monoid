@@ -71,7 +71,7 @@ fn ScDbHarness::new(rt : effect::Runtime, name : String) -> ScDbHarness {
           chat_writes[0] += 1
         }
       } else if op == "sql.all" {
-        if stmt == "SELECT s.id, s.digest FROM shared_sidecar s INNER JOIN chat c ON c.station = s.station AND c.id = s.id AND c.archived = 0 WHERE s.station = ? AND coalesce(c.title, '') != '' ORDER BY s.id" {
+        if stmt == "SELECT s.id, s.digest FROM shared_sidecar s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id) ORDER BY s.id" {
           let st = p_str(0)
           let prefix = st + ":"
           let rows : Array[base_codec::Json] = []
@@ -80,11 +80,8 @@ fn ScDbHarness::new(rt : effect::Runtime, name : String) -> ScDbHarness {
               let id = k.slice(prefix.length(), k.length())
               match sim.chats.get(st + ":0:" + id) {
                 Some(chat) if chat.archived == 0 => {
-                  let title = j_str(sim_shared_json(chat.json), "title")
-                  if title.length() > 0 {
-                    let d = digests.get(k).unwrap_or("")
-                    rows.push(base_codec::json_arr([base_codec::json_str(id), base_codec::json_str(d)]))
-                  }
+                  let d = digests.get(k).unwrap_or("")
+                  rows.push(base_codec::json_arr([base_codec::json_str(id), base_codec::json_str(d)]))
                 }
                 _ => ()
               }
@@ -741,7 +738,7 @@ test "a changed shared row keeps an unknown agent and pushes the update notice a
   ch_must(h.digests.get(st + ":chat-10") == Some("changed-agents"), "the original digest is kept")
 }
 
-test "session-removed and thread-removed delete shared_sidecar, and read_shared_baseline_digests skips orphans and blank titles" {
+test "session-removed and thread-removed delete shared_sidecar, and read_shared_baseline_digests skips orphans" {
   let rt = effect::Runtime::new()
   let h = ScDbHarness::new(rt, "shared-orphan-heal")
   let peer = ChStation::new()
@@ -774,20 +771,12 @@ test "session-removed and thread-removed delete shared_sidecar, and read_shared_
   }
   b6c1_sc_must(h.digests.get(st + ":chat-2").is_none(), "thread-removed must delete shared_sidecar for chat-2")
 
-  // 3) Simulate a pre-existing orphaned shared_sidecar row (missing from chat) and a blank-title chat row.
+  // 3) Simulate a pre-existing orphaned shared_sidecar row (missing from chat).
   h.digests.set(st + ":orphan-1", "dig-orphan")
-  let blank = j_set_field(b6c1_sc_row("chat-blank", "Temp", 400.0), "title", base_codec::json_str(""))
-  let blank_no_named = j_without_keys(blank, ["named", "mineOf", "said", "answeredBy", "digest"])
-  h.sim.chats.set(st + ":0:chat-blank", SimChatRow::{
-    station: st, archived: 0, id: "chat-blank", ord: -400.0, thread: Some(40), session: Some("chat-blank"),
-    pinned_at: None, last_active: 400L, unread: 0, tone: None, asks: 0,
-    json: base_codec::json_stringify(blank_no_named),
-  })
-  h.digests.set(st + ":chat-blank", "dig-blank")
 
-  // read_shared_baseline_digests MUST include only live chat-3 (omitting orphan-1 and blank-title chat-blank).
+  // read_shared_baseline_digests MUST include only live chat-3 (omitting orphan-1).
   let held = core.events.read_shared_baseline_digests()
-  b6c1_sc_must(held.length() == 1 && held[0].0 == "chat-3", "only healthy live chat-3 should remain in held digests, got " + held.length().to_string())
+  b6c1_sc_must(held.length() == 1 && held[0].0 == "chat-3", "only live chat-3 should remain in held digests, got " + held.length().to_string())
 
   // 4) Extra station events inherit ClientCore::lang into shared_lang.
   core.set_row_language("en")

@@ -721,14 +721,13 @@ test("controlled interleavings: marks->read->delta, whole marks vs queued write,
   }
 });
 
-test("sharedDigests omits orphaned sidecars and blank-title chat rows so POST /changed/shared self-heals them", async () => {
+test("sharedDigests omits orphaned sidecars via PK-covering EXISTS so POST /changed/shared self-heals missing chats without scanning chat.json", async () => {
   const r1 = sharedRow("k1", 10, { title: "Missing Chat", lastActiveAt: 2000 });
-  const r2 = sharedRow("k2", 11, { title: "Blank Title Chat", lastActiveAt: 1500 });
-  const r3 = sharedRow("k3", 12, { title: "Healthy Chat", lastActiveAt: 1000 });
+  const r2 = sharedRow("k2", 11, { title: "Healthy Chat", lastActiveAt: 1000 });
   const answers: Record<string, unknown> = {
     ...base(),
-    "GET /chats?marks=1": { ...MARKS, reads: { "10": 5, "11": 5, "12": 5 } },
-    "GET /chats?shared=1": [r1, r2, r3],
+    "GET /chats?marks=1": { ...MARKS, reads: { "10": 5, "11": 5 } },
+    "GET /chats?shared=1": [r1, r2],
   };
   const s = await started(answers);
   let cold: Core | undefined;
@@ -737,17 +736,23 @@ test("sharedDigests omits orphaned sidecars and blank-title chat rows so POST /c
     await s.host.settle();
     await run(s.core.inner.data.written);
 
-    // Simulate legacy Pion Core leaving an orphaned shared_sidecar for k1 (chat deleted without deleting sidecar)
-    // and a corrupted blank-title chat row for k2 (title = '').
+    // Verify EXPLAIN QUERY PLAN uses the covering primary-key index on chat (never scans chat rows/json).
     const db = s.core.inner.data.of(ST)!;
-    db.sql.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", [ST, "k1"]);
-    const k2Row = db.sql.all("SELECT json FROM chat WHERE station = ? AND archived = 0 AND id = ?", [ST, "k2"])[0];
-    const k2Blank = JSON.stringify({ ...JSON.parse(String(k2Row![0])), title: "" });
-    db.sql.run("UPDATE chat SET json = ?, title = '' WHERE station = ? AND archived = 0 AND id = ?", [k2Blank, ST, "k2"]);
+    const plan = db.sql
+      .all(
+        "EXPLAIN QUERY PLAN SELECT s.id, s.digest FROM shared_sidecar AS s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id)",
+        [ST],
+      )
+      .map((r) => String(r[3]))
+      .join("\n");
+    assert.match(plan, /COVERING INDEX.*chat/i, `expected covering PK index on chat, got:\n${plan}`);
 
-    // sharedDigests must report ONLY healthy k3 (omitting orphan k1 and blank-title k2).
+    // Simulate legacy Pion Core leaving an orphaned shared_sidecar for k1 (chat deleted without deleting sidecar).
+    db.sql.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", [ST, "k1"]);
+
+    // sharedDigests must report ONLY live k2 (omitting orphan k1).
     const digestsBefore = db.sharedDigests(ST);
-    assert.deepEqual([...digestsBefore.keys()], ["k3"]);
+    assert.deepEqual([...digestsBefore.keys()], ["k2"]);
 
     s.core.close();
     await s.host.settle();
@@ -762,8 +767,8 @@ test("sharedDigests omits orphaned sidecars and blank-title chat rows so POST /c
     const rows = cold.inner.data.get({ topic: "chatRows", station: ST }) as J[];
     assert.deepEqual(
       rows.map((r) => [r.id, r.title]),
-      [["k1", "Missing Chat"], ["k2", "Blank Title Chat"], ["k3", "Healthy Chat"]],
-      "orphaned chat k1 and blank-title chat k2 must self-heal on next POST /changed/shared",
+      [["k1", "Missing Chat"], ["k2", "Healthy Chat"]],
+      "orphaned chat k1 must self-heal on next POST /changed/shared",
     );
   } finally {
     cold?.close();

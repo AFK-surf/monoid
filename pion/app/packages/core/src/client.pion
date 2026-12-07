@@ -160,6 +160,9 @@ fn prune_workspace_from_workspaces_json(v : Option[codec::Json], ws : String) ->
               _ => ()
             }
             if touched {
+              // Transiently clear `error` alongside `loaded: false` so `workspaces_read` reports `answered = false`
+              // (showing loading rather than a stale error) for the brief window until Core's immediate post-boundary
+              // full `workspaces` snapshot arrives and restores the authoritative loaded/error state.
               next_m.set("loaded", codec::Json::False)
               next_m.remove("error")
             }

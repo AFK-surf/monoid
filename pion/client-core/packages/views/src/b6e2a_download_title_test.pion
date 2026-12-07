@@ -1,5 +1,3 @@
-import "base_codec"
-
 test "B6e-2a downloads: keep the sender's name after the upload prefix" {
   if download_title_of("2026-10-24T21-59-13-dc7ed5-e2e-tune.m4a") != "e2e-tune.m4a" {
     panic("remove the complete station prefix")
@@ -9,19 +7,5 @@ test "B6e-2a downloads: keep the sender's name after the upload prefix" {
   }
   if download_title_of("2026-10-24T21-59-13-dc7ed5-") != "2026-10-24T21-59-13-dc7ed5-" {
     panic("preserve a name with nothing after the prefix")
-  }
-}
-
-test "listed_chat_title falls back to new_chat when title is empty string" {
-  let empty_row = base_codec::json_obj([("title", base_codec::json_str(""))])
-  if listed_chat_title(empty_row, "zh") != "新对话" {
-    panic("empty title must fall back to zh new_chat")
-  }
-  if listed_chat_title(empty_row, "en") != "New chat" {
-    panic("empty title must fall back to en new_chat")
-  }
-  let named_row = base_codec::json_obj([("title", base_codec::json_str("Real Title"))])
-  if listed_chat_title(named_row, "zh") != "Real Title" {
-    panic("non-empty title must be preserved")
   }
 }

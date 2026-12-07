@@ -4044,7 +4044,6 @@ export class Views implements Owner {
     if (!whole) return watching && !present.watches(arr(get(raw, "agents"))) ? null : this.#listRow(s, raw, me, slackUsers, members_, mark, hint, gone);
     work.rowsCloned++;
     let row = structuredClone(raw);
-    if (typeof row.title !== "string" || row.title === "") row.title = t("core-views.new_chat");
     Object.assign(row, this.#placeOf(s, raw, mark));
     const agents = arr(row.agents);
     const watch = present.rowWatch(agents);
@@ -4128,7 +4127,6 @@ export class Views implements Owner {
       const v = raw[k];
       if (v !== undefined) row[k] = sharedOrCopied(v);
     }
-    if (typeof row.title !== "string" || row.title === "") row.title = t("core-views.new_chat");
     Object.assign(row, this.#placeOf(s, raw, mark));
     const agents = arr(raw.agents);
     if (raw.agents !== undefined) row.agents = Array.isArray(raw.agents) ? agents.map((a: J) => present.listedAgent(a)) : sharedOrCopied(raw.agents);

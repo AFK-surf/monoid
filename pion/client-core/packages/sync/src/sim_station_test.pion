@@ -2497,18 +2497,15 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         break
       }
     }
-  } else if stmt == "SELECT s.id, s.digest FROM shared_sidecar s INNER JOIN chat c ON c.station = s.station AND c.id = s.id AND c.archived = 0 WHERE s.station = ? AND coalesce(c.title, '') != '' ORDER BY s.id" {
+  } else if stmt == "SELECT s.id, s.digest FROM shared_sidecar s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id) ORDER BY s.id" {
     let prefix = p_str(p, 0) + ":0:"
     for key in self.shared_sidecars.keys() {
       if key.starts_with(prefix) {
         match self.chats.get(key) {
           Some(chat) if chat.archived == 0 => {
-            let title = j_str(sim_shared_json(chat.json), "title")
-            if title.length() > 0 {
-              let id = key.slice(prefix.length(), key.length())
-              let dig = self.shared_sidecar_digests.get(key).unwrap_or(id)
-              rows.push(base_codec::json_arr([base_codec::json_str(id), base_codec::json_str(dig)]))
-            }
+            let id = key.slice(prefix.length(), key.length())
+            let dig = self.shared_sidecar_digests.get(key).unwrap_or(id)
+            rows.push(base_codec::json_arr([base_codec::json_str(id), base_codec::json_str(dig)]))
           }
           _ => ()
         }
