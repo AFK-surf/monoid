@@ -781,7 +781,7 @@ test("preferred relay failure falls back and clears preferred; recovery after RE
   assert.ok(r.pingedUrls.slice(beforeSteady).every((u) => u === slow), "stays on preferred until RELAY_RANK_MS");
   assert.equal(r.net.seen()?.ping?.relay, slow);
 
-  // After RELAY_RANK_MS (20 * 30s = 600s): re-ranks and switches back to fast.
+  // After RELAY_RANK_MS: re-ranks and switches back to fast.
   await r.tick(RELAY_RANK_MS / 30_000 - 1);
   assert.equal(r.net.seen()?.ping?.relay, fast, "re-ranks after RELAY_RANK_MS and switches back to faster relay");
 
@@ -1270,4 +1270,75 @@ test("connected relays keep publicRelays off when HTTP /ping fails, and a slow c
     await settle(10);
   }
   assert.equal(net.seen()?.ping?.relay, fast, "slow connected preferred relay re-ranks after RELAY_RANK_MS");
+});
+
+test("preferred relay absent from relayStatus (dynamically inserted) and /ping-blocked connected relays do not re-rank every 30s", async (t) => {
+  const slow = SLOW_HOME.replace(/\/+$/, "");
+  const fast = FAST_LOCAL.replace(/\/+$/, "");
+  const pingedUrls: string[] = [];
+  let wallNow = 10_000;
+  const savedWallNow = wall.now;
+  wall.now = () => wallNow;
+  t.after(() => void (wall.now = savedWallNow));
+
+  let blockAll = false;
+  // FAST_LOCAL is dynamically inserted (absent from home_relay_status), while SLOW_HOME is connected.
+  const status: Status = [{ url: SLOW_HOME, connected: true, access: SLOW_HOME }];
+  const endpoint = {
+    home: () => SLOW_HOME,
+    insertRelay: async () => {},
+    removeRelay: async () => {},
+    publicRelays: async () => {},
+    keep: () => {},
+    relayStatus: () => status,
+  } as unknown as Endpoint;
+  const cloud = {
+    data: mkdtempSync(join(tmpdir(), "keep-relays-absent-pref-")),
+    state: null,
+    relays: () => [SLOW_HOME, FAST_LOCAL],
+    memberships: () => [{ workspace: "w" }],
+    waysSaid: () => ({ relays: [], off: [] }),
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const key = String(url).replace(/\/ping$/, "").replace(/\/+$/, "");
+    pingedUrls.push(key);
+    if (blockAll) throw new Error("blocked");
+    wallNow += key === fast ? 15 : 250;
+    return new Response("pong");
+  }) as typeof fetch;
+  t.after(() => void (globalThis.fetch = fetched));
+
+  const net = new Net();
+  net.attach(() => endpoint.home());
+  const clock = testClock();
+  const plane = { state: cloud, changes: Stream.never } as never;
+  const fiber = Effect.runFork(keepRelays(endpoint, net).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)));
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
+
+  // Startup ranks and picks FAST_LOCAL (15ms), which is absent from relayStatus().
+  await settle(15);
+  assert.equal(net.seen()?.ping?.relay, fast);
+  const afterStart = pingedUrls.length;
+
+  // Next 5 ticks (< RELAY_PING_MS): zero fetches (must NOT treat missing status row as disconnected).
+  for (let i = 0; i < 5; i++) {
+    await clock.adjust(30_000);
+    await settle(10);
+  }
+  assert.equal(pingedUrls.length, afterStart, "preferred relay absent from relayStatus must not trigger 30s re-rank");
+
+  // Block all HTTP /ping and advance to a refresh tick -> preferred clears, connected fallback sets backoff.
+  blockAll = true;
+  for (let i = 0; i < RELAY_PING_MS / 30_000; i++) {
+    await clock.adjust(30_000);
+    await settle(10);
+  }
+  const afterBlocked = pingedUrls.length;
+  // Next 5 ticks while /ping stays blocked and SLOW_HOME is still connected: zero fetches (backed off to RELAY_PING_MS).
+  for (let i = 0; i < 5; i++) {
+    await clock.adjust(30_000);
+    await settle(10);
+  }
+  assert.equal(pingedUrls.length, afterBlocked, "connected relays with blocked HTTP /ping must back off to RELAY_PING_MS");
 });

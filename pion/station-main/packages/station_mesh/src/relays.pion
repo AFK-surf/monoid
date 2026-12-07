@@ -167,6 +167,7 @@ pub struct RelayRanker {
   mut preferred : Option[(String, Int64)]
   mut preferred_ms : Option[Int64]
   mut last_ping_at : Option[Int64]
+  mut last_rank_at : Option[Int64]
   mut ranked : Array[String]
   mut ranked_ours : Array[String]
   mut public_added : Option[Bool]
@@ -177,6 +178,7 @@ pub fn RelayRanker::new() -> RelayRanker {
     preferred: None,
     preferred_ms: None,
     last_ping_at: None,
+    last_rank_at: None,
     ranked: [],
     ranked_ours: [],
     public_added: None,
@@ -189,31 +191,52 @@ pub fn RelayRanker::need_rank(
   relays : Array[String],
   net_enabled : Bool,
   connected_relays : Array[String] = [],
+  disconnected_relays : Array[String] = [],
 ) -> Bool {
   if !net_enabled || relays.length() <= 1 {
+    return false
+  }
+  let mut list_changed = false
+  match self.preferred {
+    Some((pref, _)) if !has_url(relays, pref) => list_changed = true
+    _ => ()
+  }
+  if !list_changed && self.ranked_ours.length() > 0 {
+    for i in 0..<relays.length() {
+      if !has_url(self.ranked_ours, relays[i]) {
+        list_changed = true
+        break
+      }
+    }
+  }
+  if list_changed {
+    return true
+  }
+  let rank_cooldown_ok = if connected_relays.length() == 0 {
+    true
+  } else {
+    match self.last_rank_at {
+      None => true
+      Some(at) => now_ms - at >= RELAY_PING_MS
+    }
+  }
+  if !rank_cooldown_ok {
     return false
   }
   match self.preferred {
     None => true
     Some((pref, at)) => {
-      if !has_url(relays, pref) {
+      let pref_disconnected = has_url(disconnected_relays, pref)
+      if connected_relays.length() > 0 && pref_disconnected {
         return true
       }
-      let pref_connected = has_url(connected_relays, pref)
-      if connected_relays.length() > 0 && !pref_connected {
-        return true
-      }
+      let pref_healthy = !pref_disconnected
       let pref_fast = match self.preferred_ms {
         Some(ms) => ms <= FAST_RELAY_MS
         None => false
       }
-      if now_ms - at >= RELAY_RANK_MS && !(pref_connected && pref_fast) {
+      if now_ms - at >= RELAY_RANK_MS && !(connected_relays.length() > 0 && pref_healthy && pref_fast) {
         return true
-      }
-      for i in 0..<relays.length() {
-        if !has_url(self.ranked_ours, relays[i]) {
-          return true
-        }
       }
       false
     }
@@ -287,6 +310,7 @@ pub fn RelayRanker::check_tick(
   seq_ping : (String) -> (Bool, Option[Int64]),
   apply_public_relays : (Bool) -> Bool = fn(_v) { true },
   connected_relays : Array[String] = [],
+  disconnected_relays : Array[String] = [],
 ) -> RelayPingOutcome {
   let mut up = false
   let mut reachable : Option[String] = None
@@ -302,6 +326,7 @@ pub fn RelayRanker::check_tick(
   if !use_rank {
     self.preferred = None
     self.preferred_ms = None
+    self.last_rank_at = None
     self.ranked = []
     self.ranked_ours = []
   }
@@ -328,16 +353,22 @@ pub fn RelayRanker::check_tick(
       }
     }
   } else {
-    let pref_connected = match self.preferred {
-      Some((pref, _)) => has_url(connected_ours, pref)
+    let pref_disconnected = match self.preferred {
+      Some((pref, _)) => has_url(disconnected_relays, pref)
       None => false
     }
-    let need = self.need_rank(now_ms, relays, net_enabled, connected_relays=connected_ours)
+    let need = self.need_rank(
+      now_ms,
+      relays,
+      net_enabled,
+      connected_relays=connected_ours,
+      disconnected_relays=disconnected_relays,
+    )
     let ping_fresh = match self.last_ping_at {
       Some(at) => now_ms - at < RELAY_PING_MS
       None => false
     }
-    if !need && connected_ours.length() > 0 && ping_fresh && (!use_rank || pref_connected) {
+    if !need && connected_ours.length() > 0 && ping_fresh && (!use_rank || !pref_disconnected) {
       up = true
       if use_rank {
         let mut picked = connected_ours[0]
@@ -389,6 +420,7 @@ pub fn RelayRanker::check_tick(
       }
     }
     if !up && need {
+      self.last_rank_at = Some(now_ms)
       let samples = rank_measure(relays)
       let rtt_by_url : Map[String, Int64] = Map::new()
       for si in 0..<samples.length() {
@@ -404,19 +436,26 @@ pub fn RelayRanker::check_tick(
           None => ()
         }
       }
-      let ok_sorted : Array[(String, Int64, Int)] = []
+      let ok_sorted : Array[(String, Int64, Int, Int)] = []
       for idx in 0..<relays.length() {
         match rtt_by_url.get(same_url(relays[idx])) {
-          Some(ms) => ok_sorted.push((relays[idx], ms, idx))
+          Some(ms) => {
+            let dis = if connected_ours.length() > 0 && has_url(disconnected_relays, relays[idx]) { 1 } else { 0 }
+            ok_sorted.push((relays[idx], ms, idx, dis))
+          }
           None => ()
         }
       }
-      // Stable sort by (rtt_ms ASC, idx ASC)
+      // Stable sort by (disconnected ASC, rtt_ms ASC, idx ASC)
       let mut i = 1
       while i < ok_sorted.length() {
         let cur = ok_sorted[i]
         let mut j = i - 1
-        while j >= 0 && (ok_sorted[j].1 > cur.1 || (ok_sorted[j].1 == cur.1 && ok_sorted[j].2 > cur.2)) {
+        while j >= 0 && (
+          ok_sorted[j].3 > cur.3 ||
+          (ok_sorted[j].3 == cur.3 && ok_sorted[j].1 > cur.1) ||
+          (ok_sorted[j].3 == cur.3 && ok_sorted[j].1 == cur.1 && ok_sorted[j].2 > cur.2)
+        ) {
           ok_sorted[j + 1] = ok_sorted[j]
           j = j - 1
         }

@@ -129,6 +129,7 @@ impl Scopes {
             .alpns(vec![ALPN.to_vec()])
             .relay_allowlist(relays.clone())
             .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(on_relays) })
+            .net_report_config(iroh::NetReportConfig::minimal())
             .bind().await.map_err(|e|e.to_string())?;
         let runtime = Runtime::start_proven(endpoint.clone(), binding.clone(), peers, false)?;
         runtime.trusted_transit(trusted).await?;

@@ -830,9 +830,13 @@ test "RelayRanker skips HTTP pings when connected relays exist and throttles ste
   let s4 = ranker.check_tick(t0 + RELAY_RANK_MS + RELAY_PING_MS, [slow, fast], Some(slow), true, false, do_rank, do_seq, connected_relays=[slow, fast])
   assert(s4.up && opt_str_is(s4.reachable, fast) && rank_calls == 1 && seq_calls == 2)
 
-  // Preferred fast disconnects: immediate full re-rank!
-  let s5 = ranker.check_tick(t0 + RELAY_RANK_MS + RELAY_PING_MS + 30000L, [slow, fast], Some(slow), true, false, do_rank, do_seq, connected_relays=[slow])
-  assert(s5.up && rank_calls == 2)
+  // Preferred fast absent from connected_relays (e.g. dynamically inserted, not explicitly disconnected): no 30s re-rank!
+  let s4b = ranker.check_tick(t0 + RELAY_RANK_MS + RELAY_PING_MS + 30000L, [slow, fast], Some(slow), true, false, do_rank, do_seq, connected_relays=[slow])
+  assert(s4b.up && rank_calls == 1 && seq_calls == 2)
+
+  // Preferred fast explicitly disconnected: immediate full re-rank once cooldown elapsed, preferring connected slow!
+  let s5 = ranker.check_tick(t0 + RELAY_RANK_MS + RELAY_PING_MS + 60000L, [slow, fast], Some(slow), true, false, do_rank, do_seq, connected_relays=[slow], disconnected_relays=[fast])
+  assert(s5.up && rank_calls == 2 && opt_str_is(s5.reachable, slow))
   assert(slow_bare != fast_bare)
 }
 

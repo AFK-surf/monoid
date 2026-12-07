@@ -507,6 +507,7 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
 
     let preferred: { relay: string; hitUrl: string; at: number; ms: number | null } | null = null;
     let lastPingAt: number | null = null;
+    let lastRankAt: number | null = null;
     let ranked: string[] = [];
     let rankedOurs: string[] = [];
 
@@ -519,10 +520,12 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
         let rest: string[] = [];
         const status = endpoint.relayStatus?.() ?? [];
         const connectedSet = new Set(status.filter((s) => s.connected).map((s) => sameUrl(s.url)));
+        const disconnectedSet = new Set(status.filter((s) => !s.connected).map((s) => sameUrl(s.url)));
         const connectedOurs = list.filter((u) => connectedSet.has(sameUrl(u)));
         const useRank = net !== undefined && list.length > 1;
         if (!useRank) {
           preferred = null;
+          lastRankAt = null;
           ranked = [];
           rankedOurs = [];
         }
@@ -532,25 +535,32 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
           up = true;
           rest = list.filter((u) => sameUrl(u) !== sameUrl(reachable!));
         } else {
-          const preferredConnected = preferred !== null && connectedSet.has(sameUrl(preferred.relay));
+          // Only treat `preferred` as disconnected when `relayStatus()` explicitly reports it `connected: false`
+          // (relays inserted after bind live on transport 0 / keepers and do not appear in `home_relay_status`).
+          const preferredDisconnected = preferred !== null && disconnectedSet.has(sameUrl(preferred.relay));
+          const preferredHealthy = preferred !== null && !preferredDisconnected;
           const preferredFast = preferred !== null && preferred.ms !== null && preferred.ms <= FAST_RELAY_MS;
+          const listChanged =
+            (preferred !== null && !among(list, preferred.relay)) ||
+            (rankedOurs.length > 0 && list.some((u) => !among(rankedOurs, u)));
+          const rankCooldownOk = connectedOurs.length === 0 || lastRankAt === null || now - lastRankAt >= RELAY_PING_MS;
           const rankExpired =
             preferred !== null &&
             now - preferred.at >= RELAY_RANK_MS &&
-            !(preferredConnected && preferredFast);
+            !(connectedOurs.length > 0 && preferredHealthy && preferredFast);
           const needRank =
             useRank &&
-            (preferred === null ||
-              !among(list, preferred.relay) ||
-              (connectedOurs.length > 0 && !preferredConnected) ||
-              rankExpired ||
-              list.some((u) => !among(rankedOurs, u)));
+            (listChanged ||
+              (rankCooldownOk &&
+                (preferred === null ||
+                  (connectedOurs.length > 0 && preferredDisconnected) ||
+                  rankExpired)));
           if (
             !needRank &&
             connectedOurs.length > 0 &&
             lastPingAt !== null &&
             now - lastPingAt < RELAY_PING_MS &&
-            (!useRank || preferredConnected)
+            (!useRank || !preferredDisconnected)
           ) {
             up = true;
             if (useRank && preferred !== null) {
@@ -564,6 +574,7 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
             }
           }
           if (!up && needRank) {
+            lastRankAt = now;
             const results = await Promise.all(
               list.map(async (relay, idx): Promise<{ relay: string; hitUrl: string; ms: number; idx: number } | null> => {
                 try {
@@ -582,7 +593,14 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
             );
             const okSorted = results
               .filter((x): x is { relay: string; hitUrl: string; ms: number; idx: number } => x !== null)
-              .sort((a, b) => a.ms - b.ms || a.idx - b.idx);
+              .sort((a, b) => {
+                if (connectedOurs.length > 0) {
+                  const da = disconnectedSet.has(sameUrl(a.relay)) ? 1 : 0;
+                  const db = disconnectedSet.has(sameUrl(b.relay)) ? 1 : 0;
+                  if (da !== db) return da - db;
+                }
+                return a.ms - b.ms || a.idx - b.idx;
+              });
             if (okSorted.length > 0) {
               const fastest = okSorted[0]!;
               const okIdx = new Set(okSorted.map((x) => x.idx));
