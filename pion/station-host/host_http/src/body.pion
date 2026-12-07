@@ -65,10 +65,9 @@ pub fn TraceObserver::push(self : TraceObserver, sample : TraceSample) -> Bool {
   })
 }
 
-pub fn TraceObserver::drain(self : TraceObserver) -> Array[TraceSample] {
-  self.items.with_lock(fn(xs : Array[TraceSample]) -> Array[TraceSample] {
-    let out : Array[TraceSample] = []
-    for item in xs { out.push(item) }
+pub fn TraceObserver::drain(self : TraceObserver) -> ImmArray[TraceSample] {
+  self.items.with_lock(fn(xs : Array[TraceSample]) -> ImmArray[TraceSample] {
+    let out = xs.to_imm()
     xs.clear()
     out
   })
