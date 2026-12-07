@@ -550,9 +550,11 @@ fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (R
     ran_at:None,notices:[],next_restart_at:None,stop_deadline_at:None,
   }
   let sandbox_arg : Option[base_codec::Json] = match arg(args,8) { Obj(fs) => Some(base_codec::json_obj(fs)); _ => None }
+  // (its asks kept first: asks kept for a job that was never made are let go with the next line read, never a job
+  // kept without them)
+  match keep_job_asks(self.db,self.jobs.asks,id,queue) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
   match insert_job_with_sandbox(self.db, j, sandbox_arg) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
   match sandbox_arg { Some(obj) => self.job_sandboxes.set(id, obj); None => () }
-  match keep_job_asks(self.db,self.jobs.asks,id,queue) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
   self.jobs.jobs.set(id,j)
   self.jobs.job_ids.push(id)
   self.jobs.token_to_job.set(token,id)

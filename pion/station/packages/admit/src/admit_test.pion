@@ -390,3 +390,15 @@ test "a task held for is never kept from the screen by one it holds back" {
   let late = 1000.0 + BACKFILL_HOLD_MS
   assert(picked_eq(pick([later, held], [r("x", cpus=4, ran_at=10.0)], Some("normal"), false, fn(s : String) -> Option[Double] { if s == "s1" { Some(5.0) } else { None } }, free_claims(), slots=8, now=late), Some(Picked::Start(held))))
 }
+
+test "small tasks start however far what runs is over the slots" {
+  let small = w("small", "s1", 1000.0, small=true)
+  let plain = w("plain", "s2", 500.0)
+  assert(picked_eq(slotted([plain, small], [r("x", cpus=16, ran_at=10.0)], 8, 2000.0), Some(Picked::Start(small))))
+  assert(picked_eq(slotted([plain, small], [r("x", cpus=4, ran_at=10.0)], 2, 2000.0), Some(Picked::Start(small))))
+  assert(picked_eq(slotted([plain, small], [r("x", cpus=1, ran_at=10.0)], 0, 2000.0), Some(Picked::Start(small))))
+  assert(picked_eq(slotted([plain, small], [r("x", cpus=6, ran_at=10.0), r("y", cpus=6, ran_at=20.0)], 8, 2000.0), Some(Picked::Start(small))))
+  // (and a task that takes slots waits until what runs is under them again)
+  assert(picked_eq(slotted([plain], [r("x", cpus=16, ran_at=10.0)], 8, 2000.0), Some(Picked::Wait("cpu_slots"))))
+  assert(picked_eq(slotted([plain], [r("x", cpus=4, ran_at=10.0)], 2, 2000.0), Some(Picked::Wait("cpu_slots"))))
+}

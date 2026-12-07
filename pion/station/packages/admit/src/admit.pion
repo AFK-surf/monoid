@@ -422,6 +422,10 @@ fn within_slots(line : Array[Waiting], running : Array[Started], slots : Int, no
   for r in running {
     free = free - (if r.cpus > 0 { r.cpus } else { 0 })
   }
+  // (none left, never fewer, where what runs takes more than the slots: they were cut, or a task asked more)
+  if free < 0 {
+    free = 0
+  }
   let mut held : Option[Waiting] = None
   for w in line {
     if w.small {
@@ -451,7 +455,7 @@ fn within_slots(line : Array[Waiting], running : Array[Started], slots : Int, no
     if !may {
       continue
     }
-    if takes > free {
+    if takes > 0 && takes > free {
       screen_waited = screen_waited || w.screen
     } else if !(w.screen && screen_waited) {
       return Picked::Start(w)
