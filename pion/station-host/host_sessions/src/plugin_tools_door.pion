@@ -20,9 +20,10 @@ import "station_tools"
 // `plugin_install` is the station's own tool beside them, listed and called the same way: an agent asks to install
 // a plugin it built (or to have an installed one approved again) and the workspace's owner answers the card
 // (host_plugins `asks.pion`). The package is read and checked on the pool, never the sessions actor. It is off
-// unless the station is started with `STILLFAIL_PLUGIN_INSTALL_TOOL=1`: until the apps draw its card, an agent
-// offered it would wait on a card nobody can answer. Off, it is neither listed nor
-// called (an unknown tool); on, it is listed only where this is a full station of the chat's workspace.
+// unless the station is started with `STILLFAIL_PLUGIN_INSTALL_TOOL=1`: the apps draw its card (pion/app settings
+// `plugin_ask_node.pion`) only behind the experimental `plugins` feature, so an agent offered it where nobody turned
+// that on would wait on a card nobody sees. Off, it is neither listed nor called (an unknown tool); on, it is listed
+// only where this is a full station of the chat's workspace.
 
 let PLUGIN_INSTALL : String = "plugin_install"
 

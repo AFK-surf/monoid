@@ -1261,8 +1261,10 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
   let value = match name {
     "stations" =>
     if settings::text(Some(codec::Json::Object(params)), "scope") == "ws-1" &&
-    (f.mode.starts_with("screen-center") || f.mode.starts_with("screen-stats") || f.mode.starts_with("screen-keys")) {
-      let row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws-1/st-1")), ("name", codec::Json::String("Windows")), ("online", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("os", codec::Json::String("Windows 11 Pro"))])))]))
+    (f.mode.starts_with("screen-center") || f.mode.starts_with("screen-stats") || f.mode.starts_with("screen-keys") || f.mode.starts_with("screen-deck")) {
+      // (全键盘's on a Mac names its keys as a Mac does)
+      let mac = f.mode.starts_with("screen-deck-mac")
+      let row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws-1/st-1")), ("name", codec::Json::String(if mac { "Mac" } else { "Windows" })), ("online", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("os", codec::Json::String(if mac { "macOS 26.1" } else { "Windows 11 Pro" }))])))]))
       Some(codec::Json::Array([row]))
     } else {
       match wholes() {
@@ -1444,6 +1446,10 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     "workspace" => fixture_plugins_workspace(f.mode, value)
     _ => value
   }
+  // (chat-plugin-unchecked: its station's plugins could not be read)
+  if name == "plugins" && f.mode == "chat-plugin-unchecked" {
+    return sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("没有回应"))]))), version: version }
+  }
   if name == "drive" && f.mode == "drive-failed" {
     let why = if sf::language() == "en" {
       "This Mac hasn't let still.fail Helper open “Documents” yet. A window is up on that Mac: click Allow there and it opens."
@@ -1562,6 +1568,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
     // the workspace's rigs (its stations that only run tasks) as a request's card for one goes by: on an app whose device is on its person's own
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
+    "workspace" | "plugins" if plugin_mode(f.mode) && (name == "plugins" || fixture_plugin_ask_topic(f.mode, name) is Some(_)) => fixture_plugin_ask_topic(f.mode, name)
     "rigs" if f.mode.starts_with("chat-rig") =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("app", (if (f.mode != "chat-rig-web") { codec::Json::True } else { codec::Json::False })), ("personal", if f.mode == "chat-rig-outside" { codec::Json::String("outside") } else { codec::Json::String("member") }), ("rigs", codec::Json::Array([]))])))
     // the workspace's own plugins on its station (plugins_fixture.pion)
@@ -2230,7 +2237,7 @@ fn fixture_experimental_items_json(test_channel : Bool, on : collections::Ordere
 fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
     ({ let pairs : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(pairs) })
-  } else if fix_plugins_on(mode) {
+  } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
     // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
     ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
   } else {
@@ -2608,6 +2615,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
       // a sign-in's card answered from Bitwarden (chat-signin-bitwarden…: chat_fixture.mbt fixture_signin_bitwarden)
       if name == "password.signinFill" && f.mode.starts_with("chat-signin-bitwarden") {
         done(fixture_signin_bitwarden(f.mode, params))
+        return
+      }
+      // chat-plugin's ask read and answered (plugin_fixture.pion)
+      if name.starts_with("plugin.") && fix_plugin_call(f, name, params, done) {
         return
       }
       // a chat of Willow's gone on with on Maple (chat_fixture.mbt fix_handoff_call)

@@ -264,7 +264,8 @@ fn sched_plugins_done(w : World, plugins : Option[host_plugins::SchedPlugins]) -
 }
 
 // (`live`: `world` is a projection's input, projected for each request's runtime: a station from before, which says
-// no account summary, is taken to have one account of the runtime asked for)
+// no account summary, is taken to have one account of the runtime asked for; a compute task's world is the one
+// station_task "auto" places it in)
 fn sched_answer(simulate : Bool, policy : base_codec::Json, world : base_codec::Json, body : base_codec::Json, now_ms : base_codec::Json, live : Bool = false) -> host_http::Reply {
   sched_answer_with(None,simulate,policy,world,body,now_ms,live=live)
 }
@@ -278,7 +279,8 @@ fn sched_answer_with(plugins : Option[host_plugins::SchedPlugins], simulate : Bo
   let decide_one = fn(request : base_codec::Json) -> base_codec::Json {
     let given : Array[(String,form::Json)] = []
     for kv in base { given.push(kv) }
-    given.push(("world",if live { station_rules_bridge::base_to_form(sched_projected(world,runtime=field(request,"runtime"))) } else { fixed }))
+    let input = if live && field(request,"kind") == "compute_task" { sched_task_explained(world) } else { world }
+    given.push(("world",if live { station_rules_bridge::base_to_form(sched_projected(input,runtime=field(request,"runtime"))) } else { fixed }))
     sched_decide_with_plugins(plugins,live,given,request)
   }
   if !simulate {

@@ -1784,7 +1784,9 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
     }) }
   }
   let bitwarden = f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled"
-  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig && !bitwarden) {
+  // (chat-plugin…: an agent's ask to install a plugin, plugin_fixture.pion)
+  let plugin = plugin_mode(f.mode)
+  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig && !bitwarden && !plugin) {
     return v
   }
   match v {
@@ -1863,6 +1865,10 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       // chat-rig's request for a rig, last
       if rig {
         all.push(rig_post(f.mode != "chat-rig-other", device=f.mode == "chat-rig-device", asked=f.mode == "chat-rig-ended-asked" && !fix_decided.contains(63)))
+      }
+      // chat-plugin's ask to install a plugin, last
+      if plugin {
+        all.push(plugin_post(f.mode))
       }
       if f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled" {
         let ans = if f.mode == "chat-bitwarden-approve" { "approve" } else { "disabled" }

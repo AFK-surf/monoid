@@ -16,7 +16,7 @@ import "view"
 // 按键's, an entry of their own by the keyboard (pengxiao, 2026-11-12: 「常用键就不应该放控制中心，应该是个单独入口」).
 
 ///|
-/// What 控制中心 holds in `v`: 快捷操作, tiles each there only where it applies (全屏, 粘贴, 发送文件, 静音, 麦克风, 触控板, 手势说明,
+/// What 控制中心 holds in `v`: 快捷操作, tiles each there only where it applies (全屏, 粘贴, 发送文件, 静音, 麦克风, 触控板, 全键盘, 手势说明,
 /// 在新窗口打开), a toggle lit while on; 画面, a row each for 画质, 帧率 and (where the station changes them) 缩放 and 分辨率, its
 /// choice at its end, pressed its choices beside it; then 连接 (a step further in: the view's figures), who else is on
 /// it, 结束其他查看 and 断开. `from` what opened it; `done` closes it.
@@ -65,6 +65,8 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
     // (touch's: with a mouse it is the screen's pointer; a simulator is touched where it is)
     if sf::soft_keyboard() && s.driving() && !s.simulator() {
       ts.push("pad")
+      // (全键盘: the whole keyboard over the stage's foot, a finger slid on it the trackpad)
+      ts.push("deck")
     }
     // (a touch screen's: what a hand does on it, and 长按右键 where it drives it as a trackpad, a step further in)
     if sf::soft_keyboard() {
@@ -82,7 +84,9 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
   v.show(fn() { tiles().length() > 0 }, fn(q) {
     sf::panel_group_node(q, fn() { sf::t("web-pages.screen.quick") }, fn(g) {
       g.pick(tiles, fn(b, ids) {
-        tiles_node(b, ids.length(), 3, tile_gap(), fn(row, i) {
+        // (three to a row; four, seven or eight, four to a row: a row fewer, so 控制中心 needs no scrolling with 全键盘 among
+        // them, on an iPhone Duo on its side too, nor a press on a tile waits to see whether it scrolls)
+        tiles_node(b, ids.length(), if ids.length() == 4 || ids.length() == 7 || ids.length() == 8 { 4 } else { 3 }, tile_gap(), fn(row, i) {
           match ids[i] {
             "full" =>
             quick_tile_node(row, fn() { sf::t(if full_now(u) { "android-misc.screen.unfull" } else { "android-misc.screen.full" }) }, fn() { if full_now(u) { "shrink" } else { "expand" } }, fn() { full_now(u) }, fn() {
@@ -133,6 +137,11 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
                 pad_chosen(s, u, on)
               })
             }
+            "deck" =>
+            quick_tile_node(row, fn() { sf::t("web-pages.screen.deck") }, fn() { "keyboard" }, fn() { u.input_deck.get() }, fn() {
+              done()
+              deck_toggled(u)
+            })
             "curtain" =>
             quick_tile_node(row, fn() { sf::t("web-pages.screen.curtain") }, fn() { "shield-check" }, fn() {
               s.curtain_now() == Some(true)

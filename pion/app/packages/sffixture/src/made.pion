@@ -89,6 +89,9 @@ pub fn fixture_reset() -> Unit {
   fix_phone_link.v = ""
   fix_rig.v = ""
   fix_rig_asked.clear()
+  fix_plugin.v = ""
+  fix_plugin_asked.clear()
+  fix_plugin_reads.v = 0
   fix_working_now.v = ("call:1", working_step)
   fix_working_important.v = false
   fix_working_status.v = "running"
