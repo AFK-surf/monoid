@@ -382,7 +382,7 @@ pub fn is_kiro_token_rejected(status : Int, text : String) -> Bool {
   false
 }
 
-fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
   let _ = profile
   let db_path = home + "/kiro/data/kiro-cli/data.sqlite3"
   if !fs_exists(w, db_path) {
@@ -419,7 +419,7 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, home : String, 
     }
   }
   let url = kiro_quota_url(auth.region, auth.profile_arn, env_get(w, "STILLFAIL_KIRO_API").unwrap_or(""))
-  match host_connects::http_request_cancel(w, stop, "GET", url, [("authorization", "Bearer " + auth.access_token), ("accept", "application/json")], "", 15000) {
+  match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + auth.access_token), ("accept", "application/json")], "", 15000) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
       Ok(j) => parse_kiro_quota(j, words, now)
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))

@@ -233,7 +233,7 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
   hn_put_str(&j, url, strlen(url));
   hn_puts(&j, ",\"redirect\":\"manual\"");
   put_headers(&j, rq->headers, drop_auth);
-  const char *proxy = rq->proxy && *rq->proxy ? rq->proxy : env_proxy(url);
+  const char *proxy = rq->direct ? NULL : (rq->proxy && *rq->proxy ? rq->proxy : env_proxy(url));
   int proxied = proxy != NULL;
   if (proxied) { hn_puts(&j, ",\"proxy\":"); hn_put_str(&j, proxy, strlen(proxy)); }
   if (ca && *ca) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, ca, strlen(ca)); }
