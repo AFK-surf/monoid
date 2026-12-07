@@ -310,9 +310,9 @@ fn handle_group_inbound_message(
   quoted_files_json : String,
   bind_runtime : String,
   bind_profile : String,
-  // (a new chat's account where the workspace's scheduling policy is in force, or why it lets none run it here:
-  // connect_account_sched.pion `connect_account_of`; none given, as with no policy)
-  account : Option[(Option[String], String, String, Option[String]) -> Result[(String, String, Option[String]), String]] = None,
+  // (a new chat's account where the workspace's scheduling policy is in force, kept to the account its connect binds,
+  // or why none may run it here: connect_account_sched.pion `connect_account_of`; none given, as with no policy)
+  account : Option[(Option[String], String, String, Option[String], String) -> Result[(String, String, Option[String]), String]] = None,
 ) -> Result[Bool, String] {
   let (target_ws, live_mode, live_require_mention) = verify_group_connect_scope(w, data, connect_id, connect_ws, server, key_hex)?
   let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
@@ -473,7 +473,7 @@ fn handle_group_inbound_message(
     if wanted && !exists {
       let usual = resolve_connect_profile(data, bind_runtime, bind_profile)
       let (rt, prof, model_opt) = match account {
-        Some(pick) => match pick(target_ws, usual.0, usual.1, usual.2) { Ok(run) => run; Err(e) => return Err(reject(CONNECT_REFUSED + e)) }
+        Some(pick) => match pick(target_ws, usual.0, usual.1, usual.2, bind_profile) { Ok(run) => run; Err(e) => return Err(reject(CONNECT_REFUSED + e)) }
         None => usual
       }
       let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }

@@ -167,13 +167,20 @@ test "a hub connection is put the policy once as it welcomes and asks for the ot
   a.hub_sched_tick(5000L + HUB_SCHED_RETRY_MS * 2L,5000L)
   let third = hsc_puts(hp_drain_outbox(a))
   hsc_must(third.length() == 1,"and put again after it")
-  // Another write came first (`cas_mismatch`): put again too. Then the hub takes it: nothing waits, and nothing more is
-  // sent however long the connection lasts.
+  // Another write came first (`cas_mismatch`): put again too.
   hsc_put_err(a,third[0],"cas_mismatch",5100L)
   a.hub_sched_tick(9000L,9000L)
   a.hub_sched_tick(9000L + HUB_SCHED_RETRY_MS * 4L,9000L)
+  let lost = hsc_puts(hp_drain_outbox(a))
+  hsc_must(lost.length() == 1,"a put that lost to another write is put again")
+  // Monoid Hub could not write it (`error`: its store failed for now): put again, never taken for a refusal for good.
+  hsc_put_err(a,lost[0],"error",9010L)
+  hsc_must(!(match a.hub.sched.kept.get(HSC_WS) { Some(k) => k.refused; None => true }),"a write that failed at the hub is not a refusal for good")
+  a.hub_sched_tick(9020L,9020L)
+  a.hub_sched_tick(9020L + HUB_SCHED_RETRY_MS * 8L,9020L)
   let fourth = hsc_puts(hp_drain_outbox(a))
-  hsc_must(fourth.length() == 1,"a put that lost to another write is put again")
+  hsc_must(fourth.length() == 1,"a put the hub could not write is put again")
+  // Then the hub takes it: nothing waits, and nothing more is sent however long the connection lasts.
   a.hub_peer_frame(base_codec::json_obj([("type",base_codec::json_str("state.put.ok")),("id",base_codec::json_str(hub_text(fourth[0],"id"))),("seq",base_codec::json_int64(40L))]),9100L,9100L)
   let taken = match a.hub.sched.kept.get(HSC_WS) { Some(k) => k; None => panic("kept") }
   hsc_must(taken.again_at == 0L && taken.again_ms == 0L && taken.put == taken.mark(),"taken: nothing waits and the backoff starts over")

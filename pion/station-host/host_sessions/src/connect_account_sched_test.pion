@@ -38,20 +38,31 @@ fn cas_usual(dir : String, ev : host_connects::ConnectInboundEvent) -> () -> Inb
   fn() -> InboundRun { inbound_run(dir, ev, base_codec::json_null(), None) }
 }
 
-// A `connect.event` of another station's connect (station-main's), a message that begins a chat here.
-fn cas_request(thread : String) -> base_codec::Json {
+// A `connect.event` of another station's connect (station-main's), a message that begins a chat here. `bind`: the
+// connect's bind as its station sends it.
+fn cas_request(thread : String, bind : String = "{\"runtime\":\"claude\"}") -> base_codec::Json {
   base_codec::json_obj([
     ("connect", base_codec::json_obj([("id", base_codec::json_str("connect-team")), ("origin", base_codec::json_str("station-main"))])),
-    ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("w1")), ("team", base_codec::json_str("T1")), ("requireMention", base_codec::json_bool(true)), ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))]))])),
+    ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("w1")), ("team", base_codec::json_str("T1")), ("requireMention", base_codec::json_bool(true)), ("bind", sched_j(bind))])),
     ("event", rc_msg_event("chan-1", thread, "hello", true)),
   ])
 }
 
-fn cas_handed(db : sql_db::Db, dir : String, owner : TurnOwner, thread : String) -> Result[Bool, String] {
-  let account = fn(ev : host_connects::ConnectInboundEvent, desc : base_codec::Json) -> (Option[InboundRun], String) {
-    connect_run(None, db, owner, Some("w1"), None, fn() -> InboundRun { inbound_run(dir, ev, prop(desc, "bind"), None) }, 1800000000000L)
+// The event taken as remote_connects.pion `Remoting::connect_event` takes it: a new chat's run asked of the policy.
+fn cas_handed(db : sql_db::Db, dir : String, owner : TurnOwner, thread : String, bind : String = "{\"runtime\":\"claude\"}") -> Result[Bool, String] {
+  let account = fn(ev : host_connects::ConnectInboundEvent, said : base_codec::Json) -> (Option[InboundRun], String) {
+    connect_run(None, db, owner, Some("w1"), None, fn() -> InboundRun { inbound_run(dir, ev, said, None) }, 1800000000000L, bound=connect_bound(ev, said))
   }
-  handle_connect_event_db(db, dir, "station-b", Some("w1"), 1800000000000L, "station-main", "w1", cas_request(thread), account=Some(account))
+  handle_connect_event_db(db, dir, "station-b", Some("w1"), 1800000000000L, "station-main", "w1", cas_request(thread, bind=bind), account=Some(account))
+}
+
+// The chats made, oldest first: each one's account, model, the accounts it keeps to and whether it is pinned.
+fn cas_runs(db : sql_db::Db) -> Array[String] {
+  let out : Array[String] = []
+  for r in db.all("SELECT profile, COALESCE(model,'') AS model, COALESCE(profiles,'') AS profiles, profile_pinned FROM sessions ORDER BY created_at, key", []).unwrap_or([]) {
+    out.push(text_column(r, "profile") + " " + text_column(r, "model") + " " + text_column(r, "profiles") + " " + (match sql_db::row_val(r, "profile_pinned") { Num(n, _) => n.to_int().to_string(); _ => "?" }))
+  }
+  out
 }
 
 fn cas_sessions(db : sql_db::Db) -> Array[String] {
@@ -139,5 +150,97 @@ test "a policy store that cannot be read never reads as no policy" {
   sched_must(sched_route_policy(db, "w-unread") is Err(_) && sched_policy_standing(db, "w-unread") is Err(_) && sched_said_account_policies(db, "w-unread") is Err(_), "nothing read yet: the error, not no policy")
   let (_, why) = connect_run(None, db, owner, Some("w-unread"), None, cas_usual(dir, ev), 1800000000000L)
   sched_must(why.contains("cannot read the scheduling policy"), "and no chat is begun without it: " + why)
+  db.close()
+}
+
+test "a chat handed here keeps to the model and the accounts its connect binds, as its station said them" {
+  let three = CAS_WEST_FIRST + ",{\"id\":\"acct-east-2\",\"runtime\":\"claude\",\"home\":\"homes/acct-east-2\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"}"
+  let (db, dir, owner) = cas_station("bound", three)
+  cas_enforce(db, 2L)
+  // The connect binds a model and two accounts: the chat is made on one of them the policy admits, with that model,
+  // and keeps to them.
+  sched_must(cas_handed(db, dir, owner, "500.1", bind="{\"runtime\":\"claude\",\"model\":\"model-x\",\"profiles\":[\"acct-west\",\"acct-east-2\"]}") == Ok(true), "taken")
+  sched_must(cas_runs(db) == ["acct-east-2 model-x [\"acct-west\",\"acct-east-2\"] 0"], "the bound account the policy admits, the bind's model: " + cas_runs(db).join(" | "))
+  // One account bound (`profile`): that one alone. The east's first account is free and is not taken in its place.
+  sched_must(cas_handed(db, dir, owner, "500.2", bind="{\"runtime\":\"claude\",\"profile\":\"acct-east-2\",\"model\":\"model-y\"}") == Ok(true), "taken")
+  sched_must(cas_runs(db).length() == 2 && cas_runs(db)[1] == "acct-east-2 model-y [\"acct-east-2\"] 1", "the one bound account, pinned: " + cas_runs(db).join(" | "))
+  // Bound to an account the policy refuses here, or to one this station has not: refused, never moved to another.
+  for bind in ["{\"runtime\":\"claude\",\"profile\":\"acct-west\"}", "{\"runtime\":\"claude\",\"profile\":\"acct-elsewhere\"}", "{\"runtime\":\"claude\",\"profiles\":[\"acct-west\",\"acct-elsewhere\"]}"] {
+    let answer = cas_handed(db, dir, owner, "500.3", bind=bind)
+    sched_must(answer is Err(e) && e.starts_with(CONNECT_REFUSED) && cas_runs(db).length() == 2, "outside what the policy admits of its binding: refused, " + bind)
+  }
+  // A message that names a model of its own picks among every account serving it, as with no policy: not the bind's.
+  let ev = cas_event("500.4")
+  sched_must(connect_bound(ev, sched_j("{\"profile\":\"acct-west\"}")) == ["acct-west"] && connect_bound(ev, sched_j("{\"profiles\":[\"a\",\"b\"],\"profile\":\"c\"}")) == ["a", "b"], "the bind's accounts")
+  sched_must(connect_bound(host_connects::ConnectInboundEvent::{ ..ev, bind_profile: "acct-east" }, base_codec::json_null()) == ["acct-east"] && connect_bound(ev, base_codec::json_null()).length() == 0, "else the one its event carries, else none")
+  sched_must(connect_bound(host_connects::ConnectInboundEvent::{ ..ev, bind_profile: "acct-east", explicit_model: "model-z" }, sched_j("{\"profile\":\"acct-west\"}")).length() == 0, "a message naming its own model is bound to none")
+  // A group connect's chat (group_live.pion), which keeps to no list: kept to the account its connect binds.
+  let usual = InboundRun::{ runtime: "claude", profile: "acct-west", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
+  sched_must(connect_account(None, db, owner, Some("w1"), usual, 1800000000000L, bound=["acct-east"]) is Ok(run) && run.profile == "acct-east" && run.pinned && listed_of(run.profiles) == ["acct-east"], "bound to the east's account: on it, and kept to it")
+  sched_must(connect_account(None, db, owner, Some("w1"), usual, 1800000000000L, bound=["acct-west"]) is Err(e) && e.starts_with(SCHED_REFUSED), "bound to the west's account: refused, not moved")
+  sched_must(connect_account(None, db, owner, Some("w1"), usual, 1800000000000L) is Ok(run) && run.profile != "acct-west" && run.profiles is Null, "bound to none: any the policy admits")
+  db.close()
+}
+
+test "a station with no account free for a chat stays in the placement as full, so a rule that spills over on capacity goes on" {
+  let policy = match sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"offline\",\"capacity\"]}]}").enforced() { Some(p) => p; None => panic("in force") }
+  let ask = connect_placement_request("connect-team", "connect-team/chan-1/600.1", "chan-1", "claude", "")
+  let standby = ("station-standby", wire_described("{\"labels\":{\"role\":\"standby\"}}", "normal", 0, summary=Some([wire_subscription("", 0)])))
+  let rows = fn(left : Array[(String, base_codec::Json)]) -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for t in left { out.push(connect_row(t.0, t.1, "station-main", 0)) }
+    out
+  }
+  // This station (the main one, whose connect it is) says 8 of 8 in its own row: the policy spills over on capacity
+  // by what the station says of itself, with nothing taken out beforehand.
+  let full_said = ("station-main", wire_described("{\"labels\":{\"role\":\"main\"}}", "normal", 1, summary=Some([wire_subscription("", 8)])))
+  sched_must(wire_place(policy, rows([full_said, standby]), ask) == "station-standby", "8 of 8 as the station says it: spilled over, " + wire_place(policy, rows([full_said, standby]), ask))
+  // Left out instead (as it was when this station said beforehand that it had no account), the main pool has no
+  // station, which is not "capacity": the rule would refuse the chat.
+  sched_must(wire_place(policy, rows([standby]), ask).starts_with("refused: "), "left out, a rule that spills on offline and capacity alone refuses: " + wire_place(policy, rows([standby]), ask))
+  // Its summary still says a session free (a turn began since), the policy picks it, and it has no account free:
+  // kept in as full, the policy asked again goes on to the standby.
+  let stale = ("station-main", wire_described("{\"labels\":{\"role\":\"main\"}}", "normal", 1, summary=Some([wire_subscription("", 7)])))
+  sched_must(wire_place(policy, rows([stale, standby]), ask) == "station-main", "(picked by what it last said)")
+  let refusal = CONNECT_REFUSED + CONNECT_FULL + " (no profile to run on)"
+  sched_must(!may_have_taken_connect_error(refusal) && connect_station_said_no(refusal), "a refusal for no session free is the station's own word, of a chat never begun")
+  let as_full = connect_left_without([stale, standby], "w1", "station-main", refusal, true)
+  sched_must(as_full.length() == 2 && sched_num(prop(prop(as_full[0].1, "scheduling"), "maxSessions")) == 1.0 && sched_num(prop(prop(as_full[0].1, "scheduling"), "activeSessions")) == 1.0 && field(prop(prop(as_full[0].1, "scheduling"), "labels"), "role") == "main", "kept in, its sessions at its cap, still of its pool: " + base_codec::json_stringify(as_full[0].1))
+  sched_must(wire_place(policy, rows(as_full), ask) == "station-standby", "full: spilled over to the standby, " + wire_place(policy, rows(as_full), ask))
+  // A station that says a cap of its own keeps it.
+  let capped = connect_full(sched_j("{\"mode\":\"full\",\"scheduling\":{\"maxSessions\":12,\"activeSessions\":3,\"labels\":{\"role\":\"main\"}}}"))
+  sched_must(base_codec::json_stringify(prop(capped, "scheduling")) == "{\"labels\":{\"role\":\"main\"},\"maxSessions\":12,\"activeSessions\":12}" && field(capped, "mode") == "full", "at the cap it says: " + base_codec::json_stringify(capped))
+  // One that refused for another reason (the policy lets none of its accounts run it) is left out; one that could not
+  // be reached is offline.
+  let unfit = connect_left_without([stale, standby], "w1", "station-main", CONNECT_REFUSED + SCHED_REFUSED + " of this station run claude here", true)
+  sched_must(unfit.length() == 1 && unfit[0].0 == "station-standby", "unfit: left out")
+  let away = connect_left_without([stale, standby], "w1", "station-main", "the other station could not be reached", false)
+  sched_must(away.length() == 2 && prop(away[0].1, "offline") is Bool(true), "unreachable: offline")
+}
+
+test "the policy read for a judgment is the one last kept, and a store made by a station that keeps none gets its table" {
+  let (db, _, _) = cas_station("kept", CAS_WEST_ONLY)
+  cas_enforce(db, 2L)
+  sched_must(sched_policy_standing(db, "w1") is Ok(p) && p.epoch == 2L, "read")
+  // A newer policy is kept (as a PUT or another station's `sched.policy` keeps it): what stands is that one at once,
+  // also for a judgment made while the store cannot be read.
+  let off = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]}"), epoch: 3L }
+  sched_must(sched_policy_merge(db, "w1", off) is Ok((_, true)), "a newer policy kept")
+  sched_must(db.exec("ALTER TABLE scheduling_policy RENAME TO scheduling_policy_gone").is_ok(), "the store stops answering")
+  sched_must(sched_policy_standing(db, "w1") is Ok(p) && p.epoch == 3L && p.enforced().is_none(), "the policy kept last stands, not the one read before it")
+  sched_must(sched_route_policy(db, "w1") is Err(_), "what a pick read of the one before was let go: nothing is judged by a policy that no longer stands")
+  // The store says another policy stands now, and its text cannot be read: the error, never the one read before.
+  sched_must(db.exec("ALTER TABLE scheduling_policy_gone RENAME TO scheduling_policy").is_ok(), "back")
+  cas_enforce(db, 4L)
+  sched_must(sched_route_policy(db, "w1") is Ok(Some(_)), "in force again, read")
+  sched_must(db.exec("DROP TABLE scheduling_policy").is_ok() && db.exec("CREATE TABLE scheduling_policy (ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL)").is_ok() && db.run("INSERT INTO scheduling_policy (ws, epoch, policy_hash) VALUES ('w1', 5, 'ffff')", []) is Ok(_), "another policy's mark, its text unreadable")
+  sched_must(sched_route_policy(db, "w1") is Err(_), "another policy stands and cannot be read: the error, not the one before")
+  // A store the Node station made has no such table: every read fails until the table is made, which the sessions
+  // actor does as it starts; then no policy is kept, and everything is as before.
+  sched_must(db.exec("DROP TABLE scheduling_policy").is_ok(), "a store with no table")
+  sched_must(sched_route_policy(db, "w-node") is Err(_) && sched_policy_read(db, "w-node") is Err(_), "(no table: the read fails)")
+  sched_must(sched_policy_ensure(db) is Ok(_) && sched_policy_ensure(db) is Ok(_), "the table made, once or again")
+  sched_must(sched_route_policy(db, "w-node") is Ok(None) && sched_policy_read(db, "w-node") is Ok(p) && p.epoch == 0L, "no policy kept: as before")
+  sched_must(sched_policy_merge(db, "w-node", SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[]}"), epoch: 1L }) is Ok((_, true)) && sched_route_policy(db, "w-node") is Ok(Some(_)), "and one can be kept")
   db.close()
 }

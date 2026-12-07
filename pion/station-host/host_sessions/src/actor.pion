@@ -63,6 +63,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let comma_bridge = host_connects::CommaBridge::new()
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
   remoting.xshare = xshare
+  match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
   remoting.sched_stands_all()
   remoting.events.status_sink = status_events
   remoting.events.status_procs = status_procs

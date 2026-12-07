@@ -253,7 +253,8 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
 /// Validates and persists a `connect.event` request (Node `connects/workspace.ts:382-417`).
 /// Returns whether a deliverable message was persisted, or why it could not be handled.
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
-/// (connect_account_sched.pion `connect_run`, of the event and the connect's description), none given: as with no policy.
+/// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
+/// description's, else the one the forwarding station sent), none given: as with no policy.
 fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None) -> Result[Bool, String] {
   let known = prop(request, "connect")
   let (id, origin) = if peer == station_mesh::HUB_PEER {
@@ -324,7 +325,8 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       let desc = if from_hub {
         match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }
       } else { base_codec::json_null() }
-      let (picked, refused) = match account { Some(f) => f(ev, desc); None => (None, "") }
+      let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
+      let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
       handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json)
     }
   }
@@ -474,8 +476,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   // (a chat this event begins runs on the account the workspace's scheduling policy picks where one is in force, and is
   // refused where it lets none: the station that placed it here then asks the policy again without this one)
   let home = home_workspace(w, self.data)
-  let account = fn(ev : host_connects::ConnectInboundEvent, desc : base_codec::Json) -> (Option[InboundRun], String) {
-    connect_run(Some(w), self.db, owner, if ev.workspace != "" { Some(ev.workspace) } else { home }, None, fn() -> InboundRun { inbound_run(self.data, ev, prop(desc, "bind"), None) }, clock_now_ms(w))
+  // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
+  let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
+    connect_run(Some(w), self.db, owner, if ev.workspace != "" { Some(ev.workspace) } else { home }, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, clock_now_ms(w), bound=connect_bound(ev, bind))
   }
   match handle_connect_event_db(self.db, self.data, here, home, clock_now_ms(w), author, req.workspace, request, imported=imported, account=Some(account)) {
     Ok(deliver) => {

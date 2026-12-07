@@ -51,7 +51,8 @@ fn sched_route_policy_of(policy : base_codec::Json) -> SchedRoutePolicy {
 
 // What stands for workspace `ws` (none kept: no policy). A store that cannot be read never reads as no policy: what
 // was last read stands, and with nothing read yet the error is said, so nothing is judged without the policy that may
-// be in force.
+// be in force. Where the store says another policy stands now and its text cannot be read, the error is said too:
+// the one read before is not the one in force.
 fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKept],String] {
   if ws == "" { return Ok(None) }
   let mut kept : Option[SchedRouteKept] = None
@@ -74,7 +75,8 @@ fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKep
         said:if live { sched_core::policy_of(station_rules_bridge::base_to_form(policy)).account_policies } else { [] },
       }
     }
-    Err(e) => return match kept { Some(k) => Ok(Some(k)); None => Err(e) }
+    // (another policy stands now than the one read before: what that one said is no word of this one)
+    Err(e) => return Err(e)
   }
   SCHED_ROUTE_POLICIES.with_lock(fn(m : Map[String,SchedRouteKept]) -> Unit { m.set(ws,read) })
   Ok(Some(read))
@@ -126,8 +128,8 @@ fn candidate_named(candidates : Array[station_drivers::Profile], id : String) ->
 // the runtime asked for (what made it a candidate), its models left to the station's own reading of them, and its
 // health as the pick's signals say it: the sessions on it here and elsewhere against its cap (a subscription's alone,
 // as `is_session_capped`), whether its host can be reached, how its quota paces and whether its short window is crowded.
-fn sched_route_account(entry : base_codec::Json, prof : station_drivers::Profile, here : String, runtime : String, model : Option[String], signals : station_drivers::PoolSignals, host_down : Bool, here_egress : String = "") -> base_codec::Json {
-  let fields = sched_account_fields(entry,here,[],here_egress=here_egress)
+fn sched_route_account(entry : base_codec::Json, prof : station_drivers::Profile, here : String, runtime : String, model : Option[String], signals : station_drivers::PoolSignals, host_down : Bool) -> base_codec::Json {
+  let fields = sched_account_fields(entry,here,[])
   base_codec::json_obj_set(fields,"runtime",base_codec::json_str(runtime))
   fields_drop(fields,"models")
   let health_now = (signals.health_fn)(prof.id)
@@ -162,10 +164,9 @@ fn sched_pick_account(policy : form::Json, request : base_codec::Json, cfg : bas
   for p in candidates { if station_drivers::profile_serves_model(p,model) { serving.push(p) } }
   if serving.length() == 0 && !strict { for p in candidates { if !station_drivers::profile_refuses_model(p,model) { serving.push(p) } } }
   let accounts : Array[base_codec::Json] = []
-  let egress = station_egress_of(cfg)
   for p in serving {
     for entry in raw {
-      if field(entry,"id") == p.id { accounts.push(sched_route_account(entry,p,here,runtime,model,signals,down.get(p.id).unwrap_or(false),here_egress=egress)); break }
+      if field(entry,"id") == p.id { accounts.push(sched_route_account(entry,p,here,runtime,model,signals,down.get(p.id).unwrap_or(false))); break }
     }
   }
   let world = base_codec::json_obj([("targets",base_codec::json_arr([sched_route_station(cfg,here)])),("accounts",base_codec::json_arr(accounts))])
@@ -177,4 +178,9 @@ fn sched_pick_account(policy : form::Json, request : base_codec::Json, cfg : bas
   let refusals = values(prop(prop(out,"trace"),"filteredOut"))
   let why = if refusals.length() > 0 { field(refusals[0],"code") + ": " + field(refusals[0],"detail") } else { match prop(prop(out,"decision"),"why") { Str(s) => s; _ => field(out,"error") } }
   Err(SCHED_REFUSED + " of this station run " + runtime + " here (" + why + "); change the policy, or the account's egress group, labels or taints")
+}
+
+// A workspace's policy was kept anew: what was read of the one before is let go, so the next judgment reads this one.
+fn sched_route_forget(ws : String) -> Unit {
+  SCHED_ROUTE_POLICIES.with_lock(fn(m : Map[String,SchedRouteKept]) -> Unit { let _ = m.remove(ws) })
 }

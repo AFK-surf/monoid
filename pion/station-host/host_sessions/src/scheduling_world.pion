@@ -47,9 +47,10 @@ fn sched_share_scope(p : base_codec::Json, here : String, auto : Array[String]) 
   match allow { Arr(_) => base_codec::json_obj([("stations",allow)]); _ => base_codec::json_str("all") }
 }
 
-// The egress group said for a copy whose lender said none of its account (a station from before: one that knows of
-// egress groups says "" where the account has none, host_upkeep `share_lent`), on a station that has one: no
-// station's, so the copy is kept off this station's egress instead of sent through it unasked.
+// The egress group said for a copy whose lender said nothing of its account's (a station from before: one that knows
+// of egress groups says "" where the account has none, host_upkeep `share_lent`): no station's, so the copy is kept
+// off every station while a policy judges it, this one too whether or not it has an egress group of its own (its
+// account may be bound to one nobody told this station of).
 let EGRESS_UNSAID : String = "(unsaid by its host)"
 
 // This station's egress group as config.json's `scheduling` says it ("": none).
@@ -63,17 +64,19 @@ fn entry_metered(p : base_codec::Json) -> Bool {
   station_drivers::billed_per_use(station_drivers::Profile::{..base,access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_provider:optional(field(access,"provider"))})
 }
 
-// One of config.json's profiles as a pion/sched account (`here`: this station, the host of its own ones; `here_egress`:
-// this station's egress group, "" for none).
-fn sched_account(p : base_codec::Json, here : String, auto : Array[String], here_egress : String = "") -> base_codec::Json { base_codec::json_obj(sched_account_fields(p,here,auto,here_egress=here_egress)) }
+// One of config.json's profiles as a pion/sched account (`here`: this station, the host of its own ones). Its
+// `profileId`, what the workspace's `accountPolicies` name it by, is the id it has on its host: a lent copy's is the
+// one its host said (`sourceProfileId`), else its own.
+fn sched_account(p : base_codec::Json, here : String, auto : Array[String]) -> base_codec::Json { base_codec::json_obj(sched_account_fields(p,here,auto)) }
 
-fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String], here_egress : String = "") -> Array[(String,base_codec::Json)] {
+fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String]) -> Array[(String,base_codec::Json)] {
   let id = field(p,"id")
   let share = prop(p,"share")
   let borrowed = prop(share,"borrowed") is Bool(true)
   let host = if borrowed { field(share,"host") } else { here }
+  let named = if borrowed && field(p,"sourceProfileId") != "" { field(p,"sourceProfileId") } else { id }
   let fields : Array[(String,base_codec::Json)] = [
-    ("id",base_codec::json_str(id)),("profileId",base_codec::json_str(id)),("runtime",base_codec::json_str(field(p,"runtime"))),
+    ("id",base_codec::json_str(id)),("profileId",base_codec::json_str(named)),("runtime",base_codec::json_str(field(p,"runtime"))),
     ("billing",base_codec::json_str(if entry_metered(p) { "metered" } else { "prepaid" })),
     ("hostStationId",base_codec::json_str(host)),
   ]
@@ -82,7 +85,7 @@ fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String
   match prop(p,"egressGroup") {
     // ("": its host said it has none)
     Str(g) => if g != "" { fields.push(("egressGroup",base_codec::json_str(g))) }
-    _ => if borrowed && here_egress != "" { fields.push(("egressGroup",base_codec::json_str(EGRESS_UNSAID))) }
+    _ => if borrowed { fields.push(("egressGroup",base_codec::json_str(EGRESS_UNSAID))) }
   }
   match prop(p,"taints") { Arr(_) => fields.push(("taints",prop(p,"taints"))); _ => () }
   match prop(p,"labels") { Obj(_) => fields.push(("labels",prop(p,"labels"))); _ => () }
@@ -107,12 +110,13 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
     if id != "" && !id.starts_with("sandbox:") && !rig && prop(row,"acceptAutoChats") is Bool(true) { auto.push(id) }
   }
   let accounts : Array[base_codec::Json] = []
-  let egress = station_egress_of(cfg)
   match usable {
     Some(given) => {
       for a in given {
-        let fields = sched_account_fields(a.entry,here,auto,here_egress=egress)
+        let fields = sched_account_fields(a.entry,here,auto)
         base_codec::json_obj_set(fields,"runtime",base_codec::json_str(a.runtime))
+        // (the models it runs, none it has turned off: what the summary says of it)
+        match a.models { Some(ms) => base_codec::json_obj_set(fields,"models",strs_json(ms)); None => fields_drop(fields,"models") }
         let health : Array[(String,base_codec::Json)] = [("globalActiveSessions",base_codec::json_int(a.active))]
         match a.cap { Some(cap) if cap > 0 => health.push(("maxConcurrentSessions",base_codec::json_int(cap))); _ => () }
         fields.push(("health",base_codec::json_obj(health)))
@@ -122,7 +126,7 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
     None => {
       for p in values(prop(cfg,"profiles")) {
         if field(p,"id") == "" || prop(p,"enabled") is Bool(false) || !profile_serves_ws(p,Some(ws),home) { continue }
-        accounts.push(sched_account(p,here,auto,here_egress=egress))
+        accounts.push(sched_account(p,here,auto))
       }
     }
   }

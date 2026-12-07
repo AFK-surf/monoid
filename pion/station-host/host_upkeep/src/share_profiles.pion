@@ -45,10 +45,13 @@ pub fn share_portable(p : base_codec::Json) -> base_codec::Json { portable_of(p,
 
 // `share_portable` as its host lends it: an account with no egress group says so (`egressGroup` ""), so the station
 // that takes the copy can tell it from one lent by a station from before, which said nothing of it (host_sessions
-// scheduling_world.pion keeps such a copy off a station that has an egress group).
+// scheduling_world.pion keeps such a copy off every station while a scheduling policy is in force); and the id the
+// profile has on its host (`sourceProfileId`), which a workspace's `accountPolicies` name it by wherever it runs (a
+// copy's own id is its share's).
 pub fn share_lent(p : base_codec::Json) -> base_codec::Json {
   let fields = obj_fields(share_portable(p))
   match base_codec::json_obj_get(fields,"egressGroup") { Some(Str(_)) => (); _ => base_codec::json_obj_set(fields,"egressGroup",base_codec::json_str("")) }
+  base_codec::json_obj_set(fields,"sourceProfileId",base_codec::json_str(jstr(p,"id")))
   base_codec::json_obj(fields)
 }
 
@@ -58,7 +61,7 @@ fn portable_moving(p : base_codec::Json) -> base_codec::Json { portable_of(p,tru
 
 fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
   let out : Array[(String,base_codec::Json)] = []
-  for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","agyFastReset","priority","contextDefault","egressGroup","labels","taints"] {
+  for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","agyFastReset","priority","contextDefault","egressGroup","labels","taints","sourceProfileId"] {
     match base_codec::json_get(p,k) {
       None => ()
       Some(v) => {

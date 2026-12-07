@@ -497,7 +497,8 @@ fn maybe_forward_connect_inbound(
         on_done,
         groups,
         policy,
-        runtime: if ev.explicit_runtime != "" { ev.explicit_runtime } else { entry.bind_runtime },
+        // (a connect that binds no runtime runs Claude Code, as its chats are made: model_tiers.pion `inbound_run`)
+        runtime: if ev.explicit_runtime != "" { ev.explicit_runtime } else if entry.bind_runtime != "" { entry.bind_runtime } else { "claude" },
         model: if ev.explicit_model != "" { ev.explicit_model } else { field(entry.bind_json, "model") },
         here_refused,
       }))

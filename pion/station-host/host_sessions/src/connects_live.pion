@@ -514,7 +514,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   // (where the workspace's scheduling policy is in force a new chat's account is its pick, and a chat it lets no
   // account run is not begun here: connect_account_sched.pion)
-  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, base_codec::json_null(), auto) }, now)
+  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, base_codec::json_null(), auto) }, now, bound=connect_local_bound(cfg, ev, auto))
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }

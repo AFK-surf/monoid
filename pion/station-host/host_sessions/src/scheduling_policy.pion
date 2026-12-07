@@ -78,6 +78,17 @@ fn default_policy() -> base_codec::Json {
   base_codec::json_obj([("version",base_codec::json_int(1)),("mode",base_codec::json_str("enforce")),("pools",base_codec::json_arr([])),("rules",base_codec::json_arr([]))])
 }
 
+// The policies' table made where the store has none: a store the Node station made and handed over (which keeps no
+// scheduling policy, so its schema has no such table) or one from before the table. Done as the sessions actor
+// starts, before anything reads a policy: a read that fails is never taken for no policy, so without the table no
+// account could be picked at all.
+fn sched_policy_ensure(db : sql_db::Db) -> Result[Unit,String] {
+  match db.exec("CREATE TABLE IF NOT EXISTS scheduling_policy (ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL, json TEXT NOT NULL)") {
+    Ok(_) => Ok(())
+    Err(e) => Err("cannot make the scheduling policies' table: " + e.message)
+  }
+}
+
 fn sched_policy_read(db : sql_db::Db, ws : String) -> Result[SchedPolicy,String] {
   match db.first("SELECT epoch, policy_hash, json FROM scheduling_policy WHERE ws=?1",[base_codec::json_str(ws)]) {
     Ok(Some(r)) => {
@@ -108,6 +119,13 @@ fn sched_policy_standing(db : sql_db::Db, ws : String) -> Result[SchedPolicy,Str
   }
 }
 
+// `p` was kept for `ws` (its transaction done): what stands is this one from now, for a judgment made while the
+// store cannot be read, and what a pick read of the one before is let go.
+fn sched_policy_kept(ws : String, p : SchedPolicy) -> Unit {
+  SCHED_POLICY_STOOD.with_lock(fn(m : Map[String,SchedPolicy]) -> Unit { m.set(ws,p) })
+  sched_route_forget(ws)
+}
+
 fn sched_policy_keep(db : sql_db::Db, ws : String, p : SchedPolicy) -> Result[Unit,sql_db::SqlError] {
   let _ = db.run("INSERT INTO scheduling_policy (ws, epoch, policy_hash, json) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws) DO UPDATE SET epoch = excluded.epoch, policy_hash = excluded.policy_hash, json = excluded.json",
     [base_codec::json_str(ws),base_codec::json_int64(p.epoch),base_codec::json_str(p.hash),base_codec::json_str(p.text)])?
@@ -117,12 +135,14 @@ fn sched_policy_keep(db : sql_db::Db, ws : String, p : SchedPolicy) -> Result[Un
 // Another station's policy taken in where it stands over the one kept (one transaction): what stands now, and whether
 // it changed here.
 fn sched_policy_merge(db : sql_db::Db, ws : String, remote : SchedPolicy) -> Result[(SchedPolicy,Bool),String] {
-  db.tx_err(fn(t : sql_db::Db) -> Result[(SchedPolicy,Bool),String] {
+  let merged = db.tx_err(fn(t : sql_db::Db) -> Result[(SchedPolicy,Bool),String] {
     let local = sched_policy_read(t,ws)?
     let won = newer_scheduling_policy(local,remote)
     if won.same(local) { return Ok((local,false)) }
     match sched_policy_keep(t,ws,won) { Ok(_) => Ok((won,true)); Err(e) => Err("cannot save the scheduling policy: " + e.message) }
   },fn(e : sql_db::SqlError) -> String { "cannot save the scheduling policy: " + e.message })
+  match merged { Ok((won,true)) => sched_policy_kept(ws,won); _ => () }
+  merged
 }
 
 // Members' streams told the workspace's policy changed (they read it again by GET /scheduling/policy).

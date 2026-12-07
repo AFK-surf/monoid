@@ -146,13 +146,14 @@ fn Plane::hub_sched_put_done(self : Plane, key : String) -> Unit {
 
 // The hub refused or did not answer the put of `key` (`code`: the hub's, or "timeout", or "closed" for a connection
 // gone, whose next welcome puts it anyway): where it was this station's policy record it counts as not put. One the
-// hub did not answer, lost to another write or could not take for now is put again after a backoff; any other refusal
-// stands for this connection (a hub from before, which knows no such kind, would refuse it each time).
+// hub did not answer, lost to another write or could not take for now (Monoid Hub says a write that failed as
+// `error`) is put again after a backoff; any other refusal stands for this connection (a hub from before, which knows
+// no such kind, says `invalid` each time).
 fn Plane::hub_sched_put_failed(self : Plane, key : String, code : String) -> Unit {
   let k = match self.hub_sched_of(key) { Some(k) => k; None => return }
   k.put = ""
   if code == "closed" { return }
-  if code == "timeout" || code == "cas_mismatch" || code == "busy" || code == "unavailable" || code == "rate_limited" || code == "internal" { k.wait() } else { k.refused = true }
+  if code == "timeout" || code == "error" || code == "cas_mismatch" || code == "busy" || code == "unavailable" || code == "rate_limited" || code == "internal" { k.wait() } else { k.refused = true }
 }
 
 // Station `from`'s own record in `ws` as the hub said it (a state event or a sync's item, its sender admitted by

@@ -224,28 +224,40 @@ pub fn ShareHandle::slots_snapshot(self : ShareHandle) -> Map[String, String] {
   out
 }
 
-/// `ShareHandle::remote_active` of profile `p` (config.json's entry) over a snapshot of the view.
-pub fn remote_active_in(view : Map[String, String], p : base_codec::Json) -> Int {
-  let sid = jstr(jget(p, "share"), "id")
-  if sid == "" { return 0 }
-  let raw = view.get(sid).unwrap_or("")
+// A share's entry of the view (`<active>:<cap>`, "" for none) read as the sessions elsewhere and the host's cap.
+fn slot_active_of(raw : String) -> Int {
   let colon = raw.index_of(":")
   if colon <= 0 { return 0 }
   match sql_db::parse_int64_strict(raw.slice(0, colon)) { Some(n) => n.to_int(); None => 0 }
 }
 
-/// `ShareHandle::remote_cap` of profile `p` (config.json's entry) over a snapshot of the view.
-pub fn remote_cap_in(view : Map[String, String], p : base_codec::Json) -> Option[Int] {
-  if !borrowed_profile(p) || !subscription(p) { return None }
-  let sid = jstr(jget(p, "share"), "id")
-  if sid == "" { return None }
-  let raw = view.get(sid).unwrap_or("")
+fn slot_cap_of(raw : String) -> Option[Int] {
   let colon = raw.index_of(":")
   if colon < 0 { return None }
   match sql_db::parse_int64_strict(raw.slice(colon + 1, raw.length())) {
     Some(n) if n > 0L => Some(n.to_int())
     _ => None
   }
+}
+
+// One share's entry of the view, read under its lock ("": none, or no share).
+fn ShareHandle::slot_of(self : ShareHandle, sid : String) -> String {
+  if sid == "" { return "" }
+  let view = self.slots_view.lock()
+  let raw = view.get(sid).unwrap_or("")
+  self.slots_view.unlock()
+  raw
+}
+
+/// `ShareHandle::remote_active` of profile `p` (config.json's entry) over a snapshot of the view.
+pub fn remote_active_in(view : Map[String, String], p : base_codec::Json) -> Int {
+  slot_active_of(view.get(jstr(jget(p, "share"), "id")).unwrap_or(""))
+}
+
+/// `ShareHandle::remote_cap` of profile `p` (config.json's entry) over a snapshot of the view.
+pub fn remote_cap_in(view : Map[String, String], p : base_codec::Json) -> Option[Int] {
+  if !borrowed_profile(p) || !subscription(p) { return None }
+  slot_cap_of(view.get(jstr(jget(p, "share"), "id")).unwrap_or(""))
 }
 
 /// Whether `host` ("": none) is unreachable as a snapshot of the view says it.
@@ -293,13 +305,15 @@ pub fn ShareHandle::set_local_active(self : ShareHandle, counts : Map[String, In
 /// Active sessions on other stations sharing `profile_id`'s account (`share/index.ts` `remoteActive`).
 pub fn ShareHandle::remote_active(self : ShareHandle, w : World, data : String, profile_id : String) -> Int {
   let _ = w
-  match profile_by_id_disk(data, profile_id) { Some(p) => remote_active_in(self.slots_snapshot(), p); None => 0 }
+  match profile_by_id_disk(data, profile_id) { Some(p) => slot_active_of(self.slot_of(jstr(jget(p, "share"), "id"))); None => 0 }
 }
 
 /// Host-reported concurrency cap for a borrowed profile (`share/index.ts` `remoteCap`).
 pub fn ShareHandle::remote_cap(self : ShareHandle, w : World, data : String, profile_id : String) -> Option[Int] {
   let _ = w
-  match profile_by_id_disk(data, profile_id) { Some(p) => remote_cap_in(self.slots_snapshot(), p); None => None }
+  let p = match profile_by_id_disk(data, profile_id) { Some(p) => p; None => return None }
+  if !borrowed_profile(p) || !subscription(p) { return None }
+  slot_cap_of(self.slot_of(jstr(jget(p, "share"), "id")))
 }
 
 fn Sharing::broadcast_slots_for_account(self : Sharing, now : Int64, account_key : String, skip_peer : String) -> Unit {

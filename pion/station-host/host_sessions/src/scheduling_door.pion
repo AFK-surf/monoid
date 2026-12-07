@@ -100,7 +100,7 @@ fn sched_policy_put(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -
     Ok((was,now)) => {
       if stale(was) { return (sched_reply(409,[("ok",base_codec::json_bool(false)),("error",base_codec::json_str("the scheduling policy was changed meanwhile: read it again")),("epoch",base_codec::json_int64(was.epoch)),("policyHash",base_codec::json_str(was.hash))]),false) }
       let changed = !now.same(was)
-      if changed { sched_policy_told(events,ws,now) }
+      if changed { sched_policy_kept(ws,now); sched_policy_told(events,ws,now) }
       (sched_reply(200,now.fields(before=[("ok",base_codec::json_bool(true))])),changed)
     }
   }

@@ -81,19 +81,27 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   of its own, is written in this host. A policy store that cannot be read is never read as no policy: what was last read
   stands, and with nothing read the judgment is refused.
 - A connect's new chat runs on the account `select_profile` gives on the station it begins on, whichever station its
-  message came through; where it gives none the chat is not begun there, and the station that placed it is answered so
-  (`connect.event refused`), leaves that station out and asks the policy again. A station that does not answer stays in
-  the placement's world as offline with the labels it last said, never left out: a rule's spillover on "offline" reads it.
+  message came through, among the accounts its connect binds and never outside them; where it gives none the chat is
+  not begun there, and the station that placed it is answered so (`connect.event refused`) and asks the policy again.
+  Nothing is taken out of a placement before the policy is asked: a station whose accounts are full stays in as full
+  and one that does not answer as offline with the labels it last said, so a rule's spillover on capacity or offline
+  reads it; only a station unfit for another reason is left out.
 - A station says its accounts to the others only as `describe.scheduling.accountSummary`: buckets with no account's
   id, the asking workspace's alone, each account folded through that workspace's `accountPolicies` first (of a policy
   in force or shadowed). An account is what the pick counts as one (`resolve_account_key`): two profiles of one
-  subscription are one account with one cap. A bucket is of one runtime, egress group, billing and set of models. The
-  sessions actor says it as a turn starts or ends, as an account's standing changes and as the sessions other stations
-  run on a shared account change, never the sampler; the same bytes again tell nobody. It is left out until first
-  counted (a station from before says none), then `[]` where no account is usable.
-- A lent copy carries what a policy judges its account by (egress group, labels, taints), and its host says an account
-  with no egress group as `egressGroup` "". A copy that says nothing of it (lent by a station from before) is kept off
-  a station that has an egress group, never sent through that station's.
+  subscription are one account with one cap, its sessions counted over every profile of it on the station whichever
+  workspace each serves, those other stations run on it once. A bucket is of one runtime, egress group, billing and
+  set of models (none a profile turned off), the same bytes whatever the profiles' order. The sessions actor says it
+  as a turn starts or ends, as an account's standing changes and as the sessions other stations run on a shared
+  account change, never the sampler; the same bytes again tell nobody. It is left out until first counted (a station
+  from before says none), then `[]` where no account is usable.
+- A lent copy carries what a policy judges its account by (egress group, labels, taints) and the id it has on its
+  host (`sourceProfileId`), which `accountPolicies` name it by; its host says an account with no egress group as
+  `egressGroup` "". A copy that says nothing of it (lent by a station from before) runs on no station while a policy
+  judges it. A copy that may not run here (not to be borrowed, of another egress group, or of none said) is in no
+  summary of this station's.
+- The policies' table is made as the sessions actor starts (`sched_policy_ensure`): a store the Node station made has
+  none, and a read that fails is never taken for no policy.
 - A move or connect claim is kept on disk before it is acted on, settled before it is asked again, and never taken
   because a station went quiet. A connect moving is neither edited nor deleted (409).
 

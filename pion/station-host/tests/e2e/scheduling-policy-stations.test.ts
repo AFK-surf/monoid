@@ -493,3 +493,44 @@ test("a connect's mentions are begun as real chats where the policy places them,
     await w.stopAll();
   }
 });
+
+test("a connect on the main station itself keeps its chats there to the eighth session and hands the ninth to the standby: full is said as capacity, never as no station", { skip, timeout: 120_000 }, async () => {
+  const chat = await slack();
+  // The connect is the main station's own: its chats begin there with no hand-off, and the one past its accounts'
+  // sessions is handed to the standby (`connect.event`), which picks its own account for it.
+  const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude" } };
+  const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east" }, profiles: [account("acct-main-west", "egress-west"), account("acct-main", "egress-east")], connects: [connect] };
+  const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")] };
+  const w = await workspace(true, [main, standby], true, [{ STILLFAIL_SLACK_API: chat.api }, {}]);
+  try {
+    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
+    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    await given("the connect's socket", () => chat.connected(), w.detail);
+    assert.equal((await write(toA, mainFirstStrict)).status, 200);
+    await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
+    const sessions = (data: string) => rows<{ profile: string }>(data, "SELECT profile FROM sessions ORDER BY created_at, key").map((r) => r.profile);
+    const running = (data: string) => rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM sessions WHERE running = 1")[0]!.n;
+    const started = () => (existsSync(join(w.out, "started")) ? readFileSync(join(w.out, "started"), "utf8").trim().split("\n") : []);
+    const east = (station: string) => (w.p.describesOf(station).at(-1)?.scheduling?.accountSummary as any[] | undefined)?.find((b) => b.egressGroup === "egress-east");
+    const state = () => `main ${JSON.stringify(sessions(w.a.data))} standby ${JSON.stringify(sessions(w.b.data))} started ${JSON.stringify(started())}\n${w.detail()}`;
+    await given("each station said its accounts", () => east(w.a.id)?.activeSessions === 0 && east(w.b.id)?.activeSessions === 0, state);
+    // Eight mentions begin on the connect's own station, each on its account of the east, never the first of its
+    // runtime.
+    for (let i = 1; i <= 8; i++) {
+      chat.mention();
+      await given(`chat ${i} under way on the main station`, () => running(w.a.data) === i, state);
+    }
+    assert.deepEqual([sessions(w.a.data), sessions(w.b.data)], [Array(8).fill("acct-main"), []], "eight chats on the connect's own station, on the account the policy picked");
+    await given("8 of 8 said", () => east(w.a.id)?.activeSessions === 8, state);
+    // The ninth: the main station is full, which the rule spills over on. It is handed to the standby and begun
+    // there; its thread is told nothing of a station away.
+    const ninth = chat.mention();
+    await given("the ninth under way on the standby", () => running(w.b.data) === 1, () => `${JSON.stringify(chat.said(ninth))}\n${state()}`);
+    assert.deepEqual([sessions(w.a.data).length, sessions(w.b.data)], [8, ["acct-standby"]], "8 of 8 on the connect's own station: the next chat began on the standby");
+    await given("nine processes took their first message", () => started().length === 9, state);
+    assert.deepEqual(started().sort(), [...Array(8).fill("a acct-main"), "b acct-standby"].sort());
+    assert.deepEqual(chat.said(ninth).filter((t) => /can't be reached/.test(t)), [], "the full station is not said to be away");
+  } finally {
+    await w.stopAll();
+  }
+});
