@@ -227,7 +227,7 @@ fn reveal_wait_whole(o : view::View, likeness : () -> String, loc~ : String = ""
     .image(.By(fn() { if likeness() == "" { Option::None } else { Some((likeness(), "", reveal_likeness_px)) } }), loc="src/controls/image_reveal_node.pion@ui")
     .image_fades(.Is(false), loc="src/controls/image_reveal_node.pion@ui")
     |> ignore
-    style_node(l, fn() { if likeness() == "" { reveal_ground } else { reveal_clear } }, loc="src/controls/image_reveal_node.pion@ui")
+    style_node(l, fn() { if likeness() == "" { reveal_ground() } else { reveal_clear() } }, loc="src/controls/image_reveal_node.pion@ui")
   }, loc="src/controls/image_reveal_node.pion@ui")
   |> ignore
 }
@@ -265,7 +265,7 @@ fn reveal_wait_strip(s : view::View, likeness : () -> String, w : () -> Double, 
     .image(.By(fn() { if likeness() == "" { Option::None } else { Some((likeness(), "", reveal_likeness_px)) } }), loc="src/controls/image_reveal_node.pion@ui")
     .image_fades(.Is(false), loc="src/controls/image_reveal_node.pion@ui")
     |> ignore
-    style_node(l, fn() { if likeness() == "" { reveal_ground } else { reveal_clear } }, loc="src/controls/image_reveal_node.pion@ui")
+    style_node(l, fn() { if likeness() == "" { reveal_ground() } else { reveal_clear() } }, loc="src/controls/image_reveal_node.pion@ui")
   }, loc="src/controls/image_reveal_node.pion@ui")
   |> ignore
 }

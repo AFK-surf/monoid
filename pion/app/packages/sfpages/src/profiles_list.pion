@@ -316,7 +316,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         g.pick(fn() { (settings::field(one(), "overview") is Option::None || settings::station_part(core, here(), only, "profiles") is Option::None) && settings::flag(one(), "online") }, fn(p, reading) {
           if reading {
             p.box(fn(w) {
-              sf::style_node(w, fn() { pl_wait_room }, loc="src/sfpages/profiles_list.pion@stillfail")
+              sf::style_node(w, fn() { pl_wait_room() }, loc="src/sfpages/profiles_list.pion@stillfail")
               sf::wait_line_node(w, fn() { sf::t("common.reading") }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
             }, loc="src/sfpages/profiles_list.pion@stillfail")
             |> ignore
@@ -330,7 +330,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       "reading" =>
       sf::group_node(b, fn(g) {
         g.box(fn(w) {
-          sf::style_node(w, fn() { pl_wait_room }, loc="src/sfpages/profiles_list.pion@stillfail")
+          sf::style_node(w, fn() { pl_wait_room() }, loc="src/sfpages/profiles_list.pion@stillfail")
           sf::wait_line_node(w, fn() {
             match settings::text(wait(), "text") {
               "" => sf::t("common.reading")
@@ -577,7 +577,7 @@ fn pl_plan_tag(p : Option[codec::Json]) -> String {
 fn pl_station_slot_node(parent : view::View, st_info : () -> Option[PlStationInfo]) -> Unit {
   let name = fn() { collections::opt_map(st_info(), fn(s) { s.name }).unwrap_or("") }
   parent.show(at_once=true, fn() { name() != "" }, fn(st) {
-    sf::style_node(st, fn() { pl_station_slot }, loc="src/sfpages/profiles_list.pion@stillfail")
+    sf::style_node(st, fn() { pl_station_slot() }, loc="src/sfpages/profiles_list.pion@stillfail")
     // No fixed width cap: share remaining row space proportionally with inline siblings.
     st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     sfbase::station_mark_at_node(st, fn() { collections::opt_map(st_info(), fn(s) { s.address }).unwrap_or("") }, fn() { collections::opt_map(st_info(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(st_info(), fn(s) { s.icon }).unwrap_or("") }, sfbase::StationMarkAt::Inline, faint=fn() { collections::opt_map(st_info(), fn(s) { !s.online }).unwrap_or(false) }, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -678,7 +678,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
   }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { pl_row_multi }, loc="src/sfpages/profiles_list.pion@stillfail")
+    sf::style_node(row, fn() { pl_row_multi() }, loc="src/sfpages/profiles_list.pion@stillfail")
     row.radius(.Is(sf::row_corner), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     row.alpha(.By(fn() { if usable() { 1.0 } else { pl_away } }), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     if !sample {
@@ -706,9 +706,9 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
     // Line 1: 20x20 mark box, name + droppable plan tag, and silent right status dot or sort controls
     let is_key_row = sortable_key
     row.box(fn(head) {
-      sf::style_node(head, fn() { pl_head }, loc="src/sfpages/profiles_list.pion@stillfail")
+      sf::style_node(head, fn() { pl_head() }, loc="src/sfpages/profiles_list.pion@stillfail")
       head.box(fn(m) {
-        sf::style_node(m, fn() { pl_mark_box }, in_row=true, loc="src/sfpages/profiles_list.pion@stillfail")
+        sf::style_node(m, fn() { pl_mark_box() }, in_row=true, loc="src/sfpages/profiles_list.pion@stillfail")
         sfbase::provider_mark_node(m, fn() { (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark")) }, pl_logo, loc="src/sfpages/profiles_list.pion@stillfail")
       }, loc="src/sfpages/profiles_list.pion@stillfail")
       |> ignore
@@ -722,7 +722,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }
       head.box(fn(n) {
-        sf::style_node(n, fn() { pl_name_row }, loc="src/sfpages/profiles_list.pion@stillfail")
+        sf::style_node(n, fn() { pl_name_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
         n.grow(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail").fits(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         sf::words_node(n, name, fn() { if usable() { pl_name } else { pl_name_off } }, loc="src/sfpages/profiles_list.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
@@ -773,7 +773,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
     |> ignore
     // Line 2: station mark + name, with optional inline state/trouble text (matching wide sidebar)
     row.show(at_once=true, fn() { has_station() || state_text() != "" }, fn(meta) {
-      sf::style_node(meta, fn() { pl_sub_row }, loc="src/sfpages/profiles_list.pion@stillfail")
+      sf::style_node(meta, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
       pl_station_slot_node(meta, st_info)
       meta.show(at_once=true, fn() { state_text() != "" }, fn(st) {
         st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
@@ -801,7 +801,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
       q.pick(sub_foot_kind, at_once=true, fn(sub, mode) {
         match mode {
           1 => {
-            sf::style_node(sub, fn() { pl_sub_row }, loc="src/sfpages/profiles_list.pion@stillfail")
+            sf::style_node(sub, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
             sf::words_node(sub, fn() { settings::text(quota(), "creditsText") }, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail")
@@ -812,7 +812,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
             }, loc="src/sfpages/profiles_list.pion@stillfail")
           }
           2 => {
-            sf::style_node(sub, fn() { pl_sub_row }, loc="src/sfpages/profiles_list.pion@stillfail")
+            sf::style_node(sub, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
             sf::words_node(sub, fallback_text, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
           }
           _ => ()
@@ -891,7 +891,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
   }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { pl_row_multi }, loc="src/sfpages/profiles_list.pion@stillfail")
+    sf::style_node(row, fn() { pl_row_multi() }, loc="src/sfpages/profiles_list.pion@stillfail")
     row.radius(.Is(sf::row_corner), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     match (lit, key_now) {
       (Some(g), Some(k)) => g.bind_top_now(k, row)
@@ -911,9 +911,9 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
     // Line 1: mark, name + droppable plan tag, right-aligned sort controls or doing mark
     let is_key_row = sortable_key
     row.box(fn(head) {
-      sf::style_node(head, fn() { pl_head }, loc="src/sfpages/profiles_list.pion@stillfail")
+      sf::style_node(head, fn() { pl_head() }, loc="src/sfpages/profiles_list.pion@stillfail")
       head.box(fn(m) {
-        sf::style_node(m, fn() { pl_mark_box }, in_row=true, loc="src/sfpages/profiles_list.pion@stillfail")
+        sf::style_node(m, fn() { pl_mark_box() }, in_row=true, loc="src/sfpages/profiles_list.pion@stillfail")
         sfbase::provider_mark_node(m, fn() { (settings::text(pv(), "runtime"), settings::text(settings::field(pv(), "access"), "kind"), settings::text(pv(), "providerMark")) }, pl_logo, loc="src/sfpages/profiles_list.pion@stillfail")
       }, loc="src/sfpages/profiles_list.pion@stillfail")
       |> ignore
@@ -927,7 +927,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }
       head.box(fn(n) {
-        sf::style_node(n, fn() { pl_name_row }, loc="src/sfpages/profiles_list.pion@stillfail")
+        sf::style_node(n, fn() { pl_name_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
         n.grow(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail").fits(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         sf::words_node(n, name, fn() { pl_name }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         n.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && plan_tag() != "" }, fn(a) {
@@ -959,7 +959,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }
       head.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && (settings::is_doing(core, calls, on()) || settings::failed_of(core, calls, on()) is Some(_)) }, fn(t) {
-        sf::style_node(t, fn() { pl_tail }, in_row=true, loc="src/sfpages/profiles_list.pion@stillfail")
+        sf::style_node(t, fn() { pl_tail() }, in_row=true, loc="src/sfpages/profiles_list.pion@stillfail")
         doing_mark_node(t, fn() { settings::is_doing(core, calls, on()) }, fn() { settings::failed_of(core, calls, on()) }, tips=tips)
       }, loc="src/sfpages/profiles_list.pion@stillfail")
     }, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -969,7 +969,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
       if has_q {
         sfbase::quota_compact_node(sub, quota, group?=group, at_foot=fn() { trouble_title() == "" && trouble_detail() == "" }, tips=tips, loc="src/sfpages/profiles_list.pion@stillfail")
       } else {
-        sf::style_node(sub, fn() { pl_sub_row }, loc="src/sfpages/profiles_list.pion@stillfail")
+        sf::style_node(sub, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
         sub.show(at_once=true, fn() { settings::text(pv(), "checkText") != "" }, fn(x) {
           sf::words_node(x, fn() { settings::text(pv(), "checkText") }, fn() { pl_meta_muted }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -985,7 +985,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     // Trouble + seeFix when present
     row.show(at_once=true, fn() { trouble_title() != "" || trouble_detail() != "" }, fn(c) {
-      sf::style_node(c, fn() { pl_trouble }, loc="src/sfpages/profiles_list.pion@stillfail")
+      sf::style_node(c, fn() { pl_trouble() }, loc="src/sfpages/profiles_list.pion@stillfail")
       c.show(at_once=true, fn() { trouble_title() != "" }, fn(tt) {
         sf::words_node(tt, trouble_title, fn() { pl_offer_note }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
       }, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -1109,11 +1109,11 @@ fn machine_offers_list_node(b : view::View, core : settings::Core, station : Str
             })
             r.below(fn(q) {
               q.box(fn(c) {
-                sf::style_node(c, fn() { pl_offer_under }, loc="src/sfpages/profiles_list.pion@stillfail")
+                sf::style_node(c, fn() { pl_offer_under() }, loc="src/sfpages/profiles_list.pion@stillfail")
                 c.grow(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
                 // (how it is signed in: a dot in its tone, then status and email as separate nodes, no `·`)
                 c.box(fn(line) {
-                  sf::style_node(line, fn() { pl_offer_signed }, loc="src/sfpages/profiles_list.pion@stillfail")
+                  sf::style_node(line, fn() { pl_offer_signed() }, loc="src/sfpages/profiles_list.pion@stillfail")
                   sf::state_dot_node(line, fn() { if blocked() { "error" } else { "online" } }, size=pl_offer_dot, loc="src/sfpages/profiles_list.pion@stillfail")
                   sf::words_node(line, fn() {
                     sf::t(if blocked() { "android-settings.quota.blocked" } else { "android-settings.machine.signedIn" })
@@ -1150,7 +1150,7 @@ fn machine_offers_list_node(b : view::View, core : settings::Core, station : Str
 /// The machine's own logins' section on the profiles' list, in node `x`: a list's section heading (`heading`) over
 /// what `body` makes.
 fn pl_offers_frame(x : view::View, heading : () -> String, body : (view::View) -> Unit) -> Unit {
-  sf::style_node(x, fn() { pl_offers }, loc="src/sfpages/profiles_list.pion@stillfail")
+  sf::style_node(x, fn() { pl_offers() }, loc="src/sfpages/profiles_list.pion@stillfail")
   sf::section_heading_node(x, heading, loc="src/sfpages/profiles_list.pion@stillfail")
   body(x)
 }

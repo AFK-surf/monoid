@@ -278,7 +278,7 @@ fn pair_wait_text(row : Option[codec::Json]) -> String {
 /// What holds some of the steps (`v`): as the page's column lays them out, 14 apart, each as wide as it is, in the
 /// middle (wait_column's); `in_card`, from where the card's words start.
 fn lock_steps_node(v : view::View, in_card : Bool) -> Unit {
-  sf::style_node(v, fn() { if in_card { lock_steps_carded } else { lock_steps } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+  sf::style_node(v, fn() { if in_card { lock_steps_carded() } else { lock_steps() } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
 }
 
 ///|
@@ -297,7 +297,7 @@ fn lock_this_code_node(parent : view::View, code : () -> String, in_card? : Bool
   let in_card = match in_card { Some(v) => v, None => false }
 
   parent.box(fn(box) {
-    sf::style_node(box, fn() { lock_this_code_box }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+    sf::style_node(box, fn() { lock_this_code_box() }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     box
     .words_runs(.By(fn() {
       [text::span(sf::t("web-pages.security.thisDeviceCodeLabel"), color=sf::theme().p.muted), text::span(code(), mono=true, bold=true, color=sf::theme().p.text)]
@@ -320,7 +320,7 @@ fn lock_note_node(parent : view::View, words : () -> String, turning? : Bool, in
   let in_card = match in_card { Some(v) => v, None => false }
 
   parent.box(fn(row) {
-    sf::style_node(row, fn() { if turning { lock_note_turning } else { lock_note } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+    sf::style_node(row, fn() { if turning { lock_note_turning() } else { lock_note() } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     if turning {
       // (the ring on the words' first line, in the middle of it, never on the middle of words of two lines; a line
       // after it starts where the first's words do: the row as wide as its words, in the middle of the steps)
@@ -356,9 +356,9 @@ fn lock_note_node(parent : view::View, words : () -> String, turning? : Bool, in
 /// start.
 fn lock_devices_node(parent : view::View, list : () -> Array[codec::Json], in_card : Bool) -> Unit {
   parent.show(fn() { list().length() > 0 }, fn(room) {
-    sf::style_node(room, fn() { if in_card { lock_devices_carded } else { lock_devices } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+    sf::style_node(room, fn() { if in_card { lock_devices_carded() } else { lock_devices() } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     room.box(fn(card) {
-      sf::style_node(card, fn() { if in_card { lock_devices_rows } else { lock_devices_card } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+      sf::style_node(card, fn() { if in_card { lock_devices_rows() } else { lock_devices_card() } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
       // (as wide as its rows, no wider than the steps: a long name goes on in another line)
       card.max_width(.Is(Some(lock_devices_most)), within=true, loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
       card.each(fn() { indexed(list()) }, fn(e) { e.0 }, fn(row, e) {
@@ -392,11 +392,11 @@ fn lock_actions_node(parent : view::View, in_card : Bool, devices : () -> Array[
   parent.box(fn(row) {
     sf::style_node(row, fn() {
       if !in_card {
-        lock_actions_centred
+        lock_actions_centred()
       } else if devices().is_empty() && !below() {
-        lock_actions.then(sf::foot_reach(sf::button_height()))
+        lock_actions().then(sf::foot_reach(sf::button_height()))
       } else {
-        lock_actions.then(sf::over_foot_reach(sf::button_height()))
+        lock_actions().then(sf::over_foot_reach(sf::button_height()))
       }
     }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     row.wraps(.Is(Some(ui::Space::S2_5.px())), reverse=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore

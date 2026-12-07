@@ -145,15 +145,15 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
       // pointer, the selected's chosen, the accent's ringed where a drop goes in; faded while something is under way)
       sf::style_node(g, fn() {
         let base = if lit() is Some(_) {
-          entry_drop
+          entry_drop()
         } else if (row.chosen)() {
-          entry_chosen
+          entry_chosen()
         } else if along() || open_now() {
-          entry_along
+          entry_along()
         } else {
-          entry_plain
+          entry_plain()
         }
-        let shape = if sf::more_held() { entry_held } else { entry_capsule }
+        let shape = if sf::more_held() { entry_held() } else { entry_capsule() }
         base.then(shape)
       }, loc="src/sfpages/drive_row_node.pion@stillfail")
       // (faded while something is under way: its opacity said on the node, which style_node does not set)
@@ -192,11 +192,11 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
         sf::style_node(inner, fn() {
           let items = sf::theme().items
           (if compact && tree {
-            row_tree_compact
+            row_tree_compact()
           } else if tree {
-            row_tree
+            row_tree()
           } else if compact {
-            row_compact
+            row_compact()
           } else {
             row_style
           })
@@ -208,7 +208,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
           // (in by its depth: 18 a step, past the 6 every tree row is in by)
           inner.box(fn(i) { i.width(.Is(Some(indent)), loc="src/sfpages/drive_row_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
           inner.box(fn(d) {
-            sf::style_node(d, fn() { disclosure_box }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
+            sf::style_node(d, fn() { disclosure_box() }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
             if dir {
               sf::disclosure_key_node(d, fn() { sf::t(if expanded() { "web-pages.files.collapse" } else { "web-pages.files.expand" }, args=[("name", e().name)]) }, expanded, on_toggle, icon_size=disclosure_icon, loc="src/sfpages/drive_row_node.pion@stillfail")
             }
@@ -220,7 +220,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
         // (its name being changed, a field in the row's middle, what it is under it hidden: its mark there with it)
         let on_first_line = fn() { !compact && !column && (s.stacked)() && !(row.renaming)() }
         inner.box(fn(m) {
-          sf::style_node(m, fn() { if on_first_line() { mark_first_line } else { mark_in_line } }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
+          sf::style_node(m, fn() { if on_first_line() { mark_first_line() } else { mark_in_line() } }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
           // (in a box as tall as the name's line at the system's size of words, across its middle)
           name_line_node(m, fn(l) {
             sf::icon_node(l, "", signals::untracked(fn() { mark_size(compact) }), .By(fn() { sf::theme().p.muted }), name_now=fn() {
@@ -233,7 +233,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
         |> ignore
         // its name (a field while it is changed), what it is under it where its row is too narrow for its columns
         inner.box(fn(n) {
-          sf::style_node(n, fn() { if compact { name_cell_compact } else { name_cell } }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
+          sf::style_node(n, fn() { if compact { name_cell_compact() } else { name_cell() } }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
           // (its name; changed in place, the field over its line, its line's room kept: the row as tall either way)
           n.box(fn(line) {
             line.min_width(.Is(Some(0.0)), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
@@ -257,7 +257,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
           // row's middle as its mark is)
           n.show(fn() { (row.renaming)() }, at_once=true, fn(o) {
             o.over(.Is(true), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
-            sf::style_node(o, fn() { name_field_over }, in_row=false, loc="src/sfpages/drive_row_node.pion@stillfail")
+            sf::style_node(o, fn() { name_field_over() }, in_row=false, loc="src/sfpages/drive_row_node.pion@stillfail")
             name_field_node(o, s.b, e, row)
           }, loc="src/sfpages/drive_row_node.pion@stillfail")
         }, loc="src/sfpages/drive_row_node.pion@stillfail")
@@ -271,17 +271,17 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
             }
           }, fn() { sf::theme().items.meta }, loc="src/sfpages/drive_row_node.pion@stillfail")
           |> ignore
-          inner.box(fn(x) { sf::style_node(x, fn() { end_compact }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail") }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
+          inner.box(fn(x) { sf::style_node(x, fn() { end_compact() }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail") }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
         } else {
           // (short of room, the size leaves first, then the time, as the heads do)
           inner.box(fn(c) {
-            sf::style_node(c, fn() { size_cell }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
+            sf::style_node(c, fn() { size_cell() }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
             c.laid_nowhere(.By(fn() { (s.stacked)() }), loc="src/sfpages/drive_row_node.pion@stillfail").drops(.Is(list_drop_size), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
             sf::words_node(c, fn() { if dir || column { "" } else { e().size_text } }, fn() { sf::theme().items.meta }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/drive_row_node.pion@stillfail")
           |> ignore
           inner.box(fn(c) {
-            sf::style_node(c, fn() { time_cell }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
+            sf::style_node(c, fn() { time_cell() }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
             c.laid_nowhere(.By(fn() { (s.stacked)() }), loc="src/sfpages/drive_row_node.pion@stillfail").drops(.Is(list_drop_time), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
             sf::words_node(c, fn() { e().time_text }, fn() { sf::theme().items.meta }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/drive_row_node.pion@stillfail")
@@ -294,7 +294,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
           // (a folder's › and how far it was read on its name's line where what it is is under the name; something
           // under way and how far it has come down, on its ground, in the row's middle, clear of its corner)
           sf::style_node(f, fn() {
-            if (s.stacked)() && !(row.renaming)() && !busy() && (compact || fetching() is None) { end_flow.then(end_first_line) } else { end_flow }
+            if (s.stacked)() && !(row.renaming)() && !busy() && (compact || fetching() is None) { end_flow().then(end_first_line()) } else { end_flow() }
           }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
           let laid = fn() { (s.stacked)() || sf::more_held() }
           f.laid_nowhere(.By(fn() { !laid() }), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
@@ -323,7 +323,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
         |> ignore
         if !compact {
           inner.box(fn(x) {
-            sf::style_node(x, fn() { end_cell }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
+            sf::style_node(x, fn() { end_cell() }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail")
             x.laid_nowhere(.By(fn() { sf::more_held() }), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/drive_row_node.pion@stillfail")
           |> ignore
@@ -335,7 +335,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
       g.box(fn(o) {
         o.over(.Is(true), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
         o.laid_nowhere(.By(fn() { sf::more_held() }), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
-        sf::style_node(o, fn() { more_place }, loc="src/sfpages/drive_row_node.pion@stillfail")
+        sf::style_node(o, fn() { more_place() }, loc="src/sfpages/drive_row_node.pion@stillfail")
         // (a square as tall as the row at its end, what is in it in its middle: as far from the row's end as from its top
         // and foot, concentric with the row's capsule end however tall the row is)
         o.box(fn(sq) {
@@ -353,7 +353,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
               1 => sf::spinner_node(m, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
               3 =>
               m.box(fn(nx) {
-                sf::style_node(nx, fn() { next_box }, loc="src/sfpages/drive_row_node.pion@stillfail")
+                sf::style_node(nx, fn() { next_box() }, loc="src/sfpages/drive_row_node.pion@stillfail")
                 sf::icon_node(nx, "chevron-right", disclosure_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
               }, loc="src/sfpages/drive_row_node.pion@stillfail")
               |> ignore
@@ -396,7 +396,7 @@ fn mark_size(compact : Bool) -> Double {
 /// A name changed in place (NameField) in `parent`: the library's name changed in place (@sf.inline_rename_node), the
 /// name but its extension picked (browse_rename_start picks it); ⏎ or leaving it keeps it, esc leaves it as it was.
 fn name_field_node(parent : view::View, b : Browse, e : () -> sfbase::DvEntry, row : RowOf) -> Unit {
-  sf::inline_rename_node(parent, b.rename_field(), signals::untracked(e).name, sf::t("web-pages.drive.rename"), fn(words) { (row.rename)(Some(words)) }, fn() { (row.rename)(Option::None) }, frame=fn(box) { sf::style_node(box, fn() { name_field_box }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail") }, loc="src/sfpages/drive_row_node.pion@stillfail")
+  sf::inline_rename_node(parent, b.rename_field(), signals::untracked(e).name, sf::t("web-pages.drive.rename"), fn(words) { (row.rename)(Some(words)) }, fn() { (row.rename)(Option::None) }, frame=fn(box) { sf::style_node(box, fn() { name_field_box() }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail") }, loc="src/sfpages/drive_row_node.pion@stillfail")
   |> ignore
 }
 
@@ -448,11 +448,11 @@ fn download_chip_node(parent : view::View, percent : () -> Int) -> Unit {
   }
   let fill = motion::NodeWay::new(signals::untracked(p).to_double())
   parent.box(fn(chip) {
-    sf::style_node(chip, fn() { chip_box.then(ui::style(min_w=.Fixed(download_chip_min_w(chip)))) }, loc="src/sfpages/drive_row_node.pion@stillfail")
+    sf::style_node(chip, fn() { chip_box().then(ui::style(min_w=.Fixed(download_chip_min_w(chip)))) }, loc="src/sfpages/drive_row_node.pion@stillfail")
     chip.reacts(p, fn(now) { fill.go_ms(chip, now.to_double(), chip_fill_ms, loc="src/sfpages/drive_row_node.pion@stillfail") }, at_start=false)
     chip.box(fn(track) {
       track.over(.Is(true), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
-      sf::style_node(track, fn() { chip_track }, loc="src/sfpages/drive_row_node.pion@stillfail")
+      sf::style_node(track, fn() { chip_track() }, loc="src/sfpages/drive_row_node.pion@stillfail")
       track.by_room(fn(inner, room) {
         inner.over(.Is(true), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
         inner.box(fn(done) {
@@ -481,7 +481,7 @@ fn download_chip_node(parent : view::View, percent : () -> Int) -> Unit {
     }, loc="src/sfpages/drive_row_node.pion@stillfail")
     |> ignore
     chip.box(fn(w) {
-      sf::style_node(w, fn() { chip_words_box }, loc="src/sfpages/drive_row_node.pion@stillfail")
+      sf::style_node(w, fn() { chip_words_box() }, loc="src/sfpages/drive_row_node.pion@stillfail")
       sf::words_node(w, fn() { "\{p()}%" }, fn() { chip_words }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/drive_row_node.pion@stillfail")
     |> ignore
@@ -542,13 +542,13 @@ pub fn list_head_node(parent : view::View, a : () -> sfbase::Arrangement, on_sor
     |> ignore
   }
   parent.box(fn(row) {
-    sf::style_node(row, fn() { list_head_row }, loc="src/sfpages/drive_row_node.pion@stillfail")
+    sf::style_node(row, fn() { list_head_row() }, loc="src/sfpages/drive_row_node.pion@stillfail")
     row.fits(.Is(true), loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
-    row.box(fn(m) { sf::style_node(m, fn() { head_mark }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail") }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
-    head(row, "name", sf::t("web-pages.drive.sortBy.nameHead"), head_name, 0)
-    head(row, "size", sf::t("web-pages.drive.sortBy.sizeHead"), head_size, list_drop_size)
-    head(row, "time", sf::t("web-pages.drive.sortBy.timeHead"), head_time, list_drop_time)
-    row.box(fn(x) { sf::style_node(x, fn() { end_cell }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail") }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
+    row.box(fn(m) { sf::style_node(m, fn() { head_mark() }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail") }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
+    head(row, "name", sf::t("web-pages.drive.sortBy.nameHead"), head_name(), 0)
+    head(row, "size", sf::t("web-pages.drive.sortBy.sizeHead"), head_size(), list_drop_size)
+    head(row, "time", sf::t("web-pages.drive.sortBy.timeHead"), head_time(), list_drop_time)
+    row.box(fn(x) { sf::style_node(x, fn() { end_cell() }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail") }, loc="src/sfpages/drive_row_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/drive_row_node.pion@stillfail")
   |> ignore
 }

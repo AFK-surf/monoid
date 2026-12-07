@@ -84,7 +84,7 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           let l = theme().chat_list
           let pad = band_pad_in(at)
           let end_room = if held() { room_of(dmax(0.0, pad - (l.band_h - l.band_icon) / 2.0)) } else { room_of(pad) }
-          search_input_ground.then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
+          search_input_ground().then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
         }, loc="src/controls/search_input_node.pion@ui")
         g.show(held, fn(k) {
           // (its sizes the native input's, the same all the run (@sf.native_input): read once, as icon_button_node takes
@@ -107,7 +107,7 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
         let hot = fn() { hovered_node(g) || typed.focused() }
         let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
         g.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(g, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/search_input_node.pion@ui") })
-        style_node(g, fn() { panel_search_ground.then(ui::style(h=ui::Len::Fixed(menu_row_min))) }, loc="src/controls/search_input_node.pion@ui")
+        style_node(g, fn() { panel_search_ground().then(ui::style(h=ui::Len::Fixed(menu_row_min))) }, loc="src/controls/search_input_node.pion@ui")
         g.ground(.By(fn() {
           let t = ui::tree_theme()
           let p = hot_w.shown(g)

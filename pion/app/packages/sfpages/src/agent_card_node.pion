@@ -66,16 +66,16 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
     }
   }
   v.box(fn(b) {
-    sf::style_node(b, fn() { if across { agent_card_across } else { agent_card_box } }, loc="src/sfpages/agent_card_node.pion@stillfail")
+    sf::style_node(b, fn() { if across { agent_card_across() } else { agent_card_box() } }, loc="src/sfpages/agent_card_node.pion@stillfail")
     agent_card_head_node(b, a, s, tips, runs, hand)
     agent_card_stands_node(b, src, station, key, a, s, tips)
     // its latest lines, what it does now in the words' colour
     b.show(fn() { settings::items(card(), "latest").length() > 0 }, fn(l) {
-      sf::style_node(l, fn() { agent_card_lines }, loc="src/sfpages/agent_card_node.pion@stillfail")
+      sf::style_node(l, fn() { agent_card_lines() }, loc="src/sfpages/agent_card_node.pion@stillfail")
       l.each(fn() { settings::items(card(), "latest") }, fn(line) { settings::text(Some(line), "key") }, fn(row, line) {
         let k = settings::text(Some(line.untracked()), "key")
         sf::action_box_node(row, fn() { settings::text(Some(line.get()), "text") }, fn(_) { history(line_entry(k)) }, fn(n) {
-          sf::style_node(n, fn() { agent_card_line_box }, loc="src/sfpages/agent_card_node.pion@stillfail")
+          sf::style_node(n, fn() { agent_card_line_box() }, loc="src/sfpages/agent_card_node.pion@stillfail")
           sf::words_node(n, fn() { settings::text(Some(line.get()), "text") }, fn() {
             if settings::flag(Some(line.get()), "now") || sf::lit_node(n) {
               agent_card_now
@@ -91,7 +91,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
     // what it has going in the background and its checklist, in a line: to its execution history
     b.show(fn() { settings::text(card(), "workLine") != "" }, fn(w) {
       sf::action_box_node(w, fn() { settings::text(card(), "workLine") }, fn(_) { history(Option::None) }, fn(x) {
-        sf::style_node(x, fn() { work_line_inset }, loc="src/sfpages/agent_card_node.pion@stillfail")
+        sf::style_node(x, fn() { work_line_inset() }, loc="src/sfpages/agent_card_node.pion@stillfail")
         sf::words_node(x, fn() { settings::text(card(), "workLine") }, fn() {
           if sf::lit_node(x) {
             work_line_hot
@@ -125,7 +125,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       sf::words_node(x, fn() { quiet().join(" · ") }, fn() { agent_card_quiet }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
     b.show(fn() { settings::text(card(), "jobs") != "" || settings::items(card(), "attention").length() > 0 }, fn(x) {
-      sf::style_node(x, fn() { agent_card_notes }, loc="src/sfpages/agent_card_node.pion@stillfail")
+      sf::style_node(x, fn() { agent_card_notes() }, loc="src/sfpages/agent_card_node.pion@stillfail")
       x.show(fn() { settings::text(card(), "jobs") != "" }, fn(j) {
         agent_card_link_node(j, fn() { settings::text(card(), "jobs") }, fn() { agent_card_action }, fn() { agent_card_action }, fn() {
           (sfbase::chat_jobs_open.v)(src, r, j.window_w())
@@ -171,18 +171,18 @@ fn agent_card_head_node(p : view::View, a : () -> Option[codec::Json], s : () ->
   let windows = fn() { if settings::text(quota(), "state") == "ok" { settings::items(quota(), "windows") } else { [] } }
   sf::panel_content_row_node(p, fn() { settings::text(s(), "agentText") }, fn(_) { runs() }, fn(h) {
     // (its corners concentric with the card's, its ground the small panel's row's: agent_card_head's Inner)
-    sf::style_node(h, fn() { agent_card_head.then(agent_card_head_round) }, loc="src/sfpages/agent_card_node.pion@stillfail")
+    sf::style_node(h, fn() { agent_card_head().then(agent_card_head_round()) }, loc="src/sfpages/agent_card_node.pion@stillfail")
     h.focus_ring_theme(loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
     // (the hand come to it, a pointer over it or a finger down on it: what its press opens asked ahead)
     h.reacts(fn() { sf::lit_node(h) }, hand, at_start=false)
     h.owns(fn() { hand(false) }) |> ignore
     agent_card_mark_node(h, a, s)
     h.box(fn(w) {
-      sf::style_node(w, fn() { agent_card_who }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+      sf::style_node(w, fn() { agent_card_who() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
       sf::words_node(w, fn() { settings::text(s(), "agentText") }, fn() { agent_card_label }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
       w.show(fn() { account() is Some(_) || windows().length() > 0 }, fn(ways) {
         // (beside its account's name where the line has the room for both whole; else under it, at the line's end)
-        sf::style_node(ways, fn() { agent_card_account_ways }, loc="src/sfpages/agent_card_node.pion@stillfail")
+        sf::style_node(ways, fn() { agent_card_account_ways() }, loc="src/sfpages/agent_card_node.pion@stillfail")
         ways.one_of(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
         let identity = fn(n : view::View, cut : Bool) {
           // (a row only with a tier: alone, the name keeps the old card's box, the room's width or, cut, its words')
@@ -205,9 +205,9 @@ fn agent_card_head_node(p : view::View, a : () -> Option[codec::Json], s : () ->
           sfbase::quota_chips_node(c, quota, small=true, gap=agent_card_chips_gap.px(), tips=tips, tips_within=true, localized_marks=true)
         }
         ways.box(fn(o) {
-          sf::style_node(o, fn() { agent_card_account }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+          sf::style_node(o, fn() { agent_card_account() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
           o.box(fn(n) {
-            sf::style_node(n, fn() { agent_card_name_room }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+            sf::style_node(n, fn() { agent_card_name_room() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
             identity(n, false)
           }, loc="src/sfpages/agent_card_node.pion@stillfail")
           |> ignore
@@ -215,9 +215,9 @@ fn agent_card_head_node(p : view::View, a : () -> Option[codec::Json], s : () ->
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
         |> ignore
         ways.box(fn(o) {
-          sf::style_node(o, fn() { agent_card_account_under }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+          sf::style_node(o, fn() { agent_card_account_under() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
           o.box(fn(n) {
-            sf::style_node(n, fn() { agent_card_line_box }, loc="src/sfpages/agent_card_node.pion@stillfail")
+            sf::style_node(n, fn() { agent_card_line_box() }, loc="src/sfpages/agent_card_node.pion@stillfail")
             identity(n, true)
           }, loc="src/sfpages/agent_card_node.pion@stillfail")
           |> ignore
@@ -243,7 +243,7 @@ fn agent_card_head_node(p : view::View, a : () -> Option[codec::Json], s : () ->
 fn agent_card_mark_node(p : view::View, a : () -> Option[codec::Json], s : () -> Option[codec::Json]) -> Unit {
   let side = agent_card_mark
   p.box(fn(t) {
-    sf::style_node(t, fn() { agent_tile.then(agent_card_mark_tile) }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+    sf::style_node(t, fn() { agent_tile().then(agent_card_mark_tile()) }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
     t.shrink(.Is(0.0), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
     t.says(.By(fn() {
       match settings::text(s(), "badgeText") {
@@ -276,13 +276,13 @@ fn agent_card_stands_node(p : view::View, src : sfbase::Source, station : String
   let status = fn() { settings::text(a(), "status") }
   let working = fn() { status() == "running" || status() == "queued" }
   p.box(fn(row) {
-    sf::style_node(row, fn() { agent_card_stands }, loc="src/sfpages/agent_card_node.pion@stillfail")
+    sf::style_node(row, fn() { agent_card_stands() }, loc="src/sfpages/agent_card_node.pion@stillfail")
     row.box(fn(st) {
-      sf::style_node(st, fn() { agent_card_status }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+      sf::style_node(st, fn() { agent_card_status() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
       st.box(fn(d) {
-        sf::style_node(d, fn() { agent_card_dot_room }, loc="src/sfpages/agent_card_node.pion@stillfail")
+        sf::style_node(d, fn() { agent_card_dot_room() }, loc="src/sfpages/agent_card_node.pion@stillfail")
         d.box(fn(dot) {
-          sf::style_node(dot, fn() { agent_card_dot.then(ui::style(bg=tone_token(settings::text(s(), "tone")))) }, loc="src/sfpages/agent_card_node.pion@stillfail")
+          sf::style_node(dot, fn() { agent_card_dot().then(ui::style(bg=tone_token(settings::text(s(), "tone")))) }, loc="src/sfpages/agent_card_node.pion@stillfail")
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -303,7 +303,7 @@ fn agent_card_stands_node(p : view::View, src : sfbase::Source, station : String
         .words_look(.By(fn() { ui::style_words(agent_card_words) }), loc="src/sfpages/agent_card_node.pion@stillfail")
         .ink(.By(fn() { ui::style_ink(agent_card_words) }), loc="src/sfpages/agent_card_node.pion@stillfail")
         |> ignore
-        sf::style_node(w, fn() { agent_card_words_room }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+        sf::style_node(w, fn() { agent_card_words_room() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -404,7 +404,7 @@ fn agent_card_stop_node(p : view::View, src : sfbase::Source, station : String, 
       sfbase::act(src, sf::t("web-pages.chat.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
     }
   }, fn(b) {
-    sf::style_node(b, fn() { agent_card_stop_box }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+    sf::style_node(b, fn() { agent_card_stop_box() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
     sf::tip_node(tips, b, label) |> ignore
     b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
       if busy {
@@ -421,7 +421,7 @@ fn agent_card_stop_node(p : view::View, src : sfbase::Source, station : String, 
 /// Words of the card that lead somewhere (agent_card_link's) in `p`: in `style`, in `hot` under the hand; `press`.
 fn agent_card_link_node(p : view::View, words : () -> String, style : () -> ui::TextStyle, hot : () -> ui::TextStyle, press : () -> Unit) -> Unit {
   sf::action_box_node(p, words, fn(_) { press() }, fn(b) {
-    sf::style_node(b, fn() { agent_card_link_box }, loc="src/sfpages/agent_card_node.pion@stillfail")
+    sf::style_node(b, fn() { agent_card_link_box() }, loc="src/sfpages/agent_card_node.pion@stillfail")
     sf::words_node(b, words, fn() { if sf::lit_node(b) { hot() } else { style() } }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/agent_card_node.pion@stillfail")
   |> ignore

@@ -18,7 +18,7 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
   let disabled = match disabled { Some(x) => x, None => fn() { false } }
 
   parent.box(made_for=loc, fn(r) {
-    style_node(r, fn() { check_row_box.then(ui::style(min_h=.Fixed(theme().items.least))) }, loc="src/controls/check_row_node.pion@ui")
+    style_node(r, fn() { check_row_box().then(ui::style(min_h=.Fixed(theme().items.least))) }, loc="src/controls/check_row_node.pion@ui")
     // (check_row_box's hovered{bg=Hover} pressed{bg=Hover}: a mouse over any of it, or it pressed)
     hover_ground_node(r, on=fn() { !disabled() }, lit=Some(fn() { hovered_in_node(r) || r.press_shown() || r.focus_shown() }))
     // (the row pressed, past its box: ticked or not as its box would be)
@@ -57,7 +57,7 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
     }
     // (its words as a setting row's: what is left of the row)
     r.box(fn(words) {
-      style_node(words, fn() { switch_row_words }, in_row=true, loc="src/controls/check_row_node.pion@ui")
+      style_node(words, fn() { switch_row_words() }, in_row=true, loc="src/controls/check_row_node.pion@ui")
       words_node(words, label, fn() { theme().rows.title }, loc="src/controls/check_row_node.pion@ui") |> ignore
       words.show(fn() { note() != "" }, fn(n) { styled_words(n, note, fn() { theme().rows.note }) |> ignore }, loc="src/controls/check_row_node.pion@ui")
     }, loc="src/controls/check_row_node.pion@ui")

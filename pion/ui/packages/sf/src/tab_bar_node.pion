@@ -299,8 +299,8 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
 /// The bar's row: as wide as what holds it gives it, giving way to what is beside it.
 fn tab_bar_look(look : TabLook) -> ui::Style {
   match look {
-    .Chip => tab_bar_chips
-    _ => tab_bar_row
+    .Chip => tab_bar_chips()
+    _ => tab_bar_row()
   }
 }
 
@@ -308,9 +308,9 @@ fn tab_bar_look(look : TabLook) -> ui::Style {
 /// The tabs' list: a row of capsules 2 apart (Capsule), a groove (Groove), pills 6 apart going on in lines (Chip).
 fn tab_list_look(look : TabLook) -> ui::Style {
   match look {
-    .Capsule => tab_list_capsules
-    .Groove => tab_list_groove
-    .Chip => tab_list_chips
+    .Capsule => tab_list_capsules()
+    .Groove => tab_list_groove()
+    .Chip => tab_list_chips()
   }
 }
 
@@ -319,9 +319,9 @@ fn tab_list_look(look : TabLook) -> ui::Style {
 /// concentric with them.
 fn tab_look(look : TabLook, front : Bool, lit : Bool) -> ui::Style {
   match look {
-    .Capsule => if !front && lit { tab_capsule_lit } else { tab_capsule }
-    .Groove => if !front && lit { tab_groove_lit } else { tab_groove }
-    .Chip => if front { tab_chip_front } else { tab_chip }
+    .Capsule => if !front && lit { tab_capsule_lit() } else { tab_capsule() }
+    .Groove => if !front && lit { tab_groove_lit() } else { tab_groove() }
+    .Chip => if front { tab_chip_front() } else { tab_chip() }
   }
 }
 
@@ -331,9 +331,9 @@ fn tab_look(look : TabLook, front : Bool, lit : Bool) -> ui::Style {
 /// capsule's end as the mark is from its start.
 fn tab_body_look(look : TabLook, closes : Bool) -> ui::Style {
   match look {
-    .Capsule => if closes { tab_capsule_body } else { tab_capsule_body_open }
-    .Groove => tab_groove_body
-    .Chip => tab_chip_body
+    .Capsule => if closes { tab_capsule_body() } else { tab_capsule_body_open() }
+    .Groove => tab_groove_body()
+    .Chip => tab_chip_body()
   }
 }
 

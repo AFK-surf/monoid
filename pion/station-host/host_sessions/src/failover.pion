@@ -824,11 +824,17 @@ fn handle_turn_ended_failover_with(
   now_ms : Int64,
   now_mono_ms : Int64,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+  fail_kind~ : TurnFailKind = TurnFailKind::Other,
 ) -> Bool {
   if error_msg == "model_unsupported" || error_msg.starts_with("model_unsupported:") {
     return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
   }
-  let reason = station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+  let reason = match fail_kind {
+    TurnFailKind::ModelUnsupported => station_drivers::FailureReason::Model
+    TurnFailKind::RateLimit => station_drivers::FailureReason::RateLimit
+    TurnFailKind::Auth => station_drivers::FailureReason::Auth
+    _ => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+  }
   match reason {
     station_drivers::FailureReason::Model => {
       return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)

@@ -85,7 +85,7 @@ fn gestures_node(v : view::View, s : ScreenSess) -> Unit {
       let (key, items) = grp
       sf::panel_group_node(b, fn() { sf::t("web-pages.screen.gestures." + key) }, fn(g) {
         g.box(fn(col) {
-          sf::style_node(col, fn() { gesture_rows.then(sf::panel_words_in_or_node(col, sf::text_in)) }, loc="src/sfpages/screen_gestures.pion:rows")
+          sf::style_node(col, fn() { gesture_rows().then(sf::panel_words_in_or_node(col, sf::text_in)) }, loc="src/sfpages/screen_gestures.pion:rows")
           for it in items {
             gesture_row_node(col, it.0, it.1)
           }
@@ -104,7 +104,7 @@ fn gesture_row_node(parent : view::View, key : String, glyph : GestureGlyph) -> 
   let title = fn() { sf::t("web-pages.screen.gestures." + key + ".title") }
   let note = fn() { sf::t("web-pages.screen.gestures." + key + ".note") }
   parent.box(fn(r) {
-    sf::style_node(r, fn() { gesture_row }, loc="src/sfpages/screen_gestures.pion:row")
+    sf::style_node(r, fn() { gesture_row() }, loc="src/sfpages/screen_gestures.pion:row")
     r.says(.By(fn() { Some(view::said(view::Role::Text, label=title() + ", " + note())) }), loc="src/sfpages/screen_gestures.pion:says") |> ignore
     r.box(fn(pic) {
       pic
@@ -116,7 +116,7 @@ fn gesture_row_node(parent : view::View, key : String, glyph : GestureGlyph) -> 
     }, loc="src/sfpages/screen_gestures.pion:pic")
     |> ignore
     r.box(fn(w) {
-      sf::style_node(w, fn() { gesture_words_box }, in_row=true, loc="src/sfpages/screen_gestures.pion:words")
+      sf::style_node(w, fn() { gesture_words_box() }, in_row=true, loc="src/sfpages/screen_gestures.pion:words")
       sf::words_node(w, title, fn() { gesture_title_words }, loc="src/sfpages/screen_gestures.pion:title") |> ignore
       sf::words_node(w, note, fn() { gesture_note_words }, loc="src/sfpages/screen_gestures.pion:note") |> ignore
     }, loc="src/sfpages/screen_gestures.pion:words-box")

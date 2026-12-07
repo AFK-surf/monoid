@@ -96,7 +96,7 @@ fn safe_mode_strip_node(parent : view::View, block : () -> Option[codec::Json], 
   let on_station_page = match on_station_page { Some(v) => v, None => false }
 
   parent.box(fn(row) {
-    sf::style_node(row, fn() { if compact { sm_strip_compact } else { sm_strip } }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+    sf::style_node(row, fn() { if compact { sm_strip_compact() } else { sm_strip() } }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
     row.box(fn(left) {
       left.grow(.Is(1.0), loc="src/sfpages/safe_mode_hint.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/safe_mode_hint.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
       sf::words_node(left, words, fn() { if compact { sm_strip_words_compact } else { sm_strip_words } }, loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
@@ -221,7 +221,7 @@ fn safe_mode_banner_card_node(parent : view::View, core : settings::Core, here :
   }
   let on_open_security = fn() { (core.push)(.Security) }
   parent.box(fn(room) {
-    sf::style_node(room, fn() { sm_banner_room }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+    sf::style_node(room, fn() { sm_banner_room() }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
     safe_mode_strip_node(room, block, fn() { safe_mode_banner_body(block()) }, on_protect, on_update, on_open_station, on_open_security, busy, on_station_page=on_station_page)
   }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
   |> ignore

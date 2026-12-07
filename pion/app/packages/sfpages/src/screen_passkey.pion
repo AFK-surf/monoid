@@ -184,7 +184,7 @@ fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
   }
   // (what it is about read first, so it is followed whatever the host has)
   c.show(at_once=true, fn() { !(ask() is Option::None && s.passkey_step.get() == "") && hostapi::passkeys() }, fn(card) {
-    sf::style_node(card, fn() { drops_box }, loc="src/sfpages/screen_passkey.pion@stillfail")
+    sf::style_node(card, fn() { drops_box() }, loc="src/sfpages/screen_passkey.pion@stillfail")
     floats_panel_node(card)
     let step = fn() { s.passkey_step.get() }
     card.pick(at_once=true, fn() { step() == "said" }, fn(slot, is_said) {
@@ -193,7 +193,7 @@ fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
         return
       }
       slot.box(fn(row) {
-        sf::style_node(row, fn() { drop_notice_row_box }, in_row=true, loc="src/sfpages/screen_passkey.pion@stillfail")
+        sf::style_node(row, fn() { drop_notice_row_box() }, in_row=true, loc="src/sfpages/screen_passkey.pion@stillfail")
         sf::first_line_node(row, .Ui, fn(l) {
           sf::icon_node(l, "key", drop_icon, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/screen_passkey.pion@stillfail") |> ignore
         }, loc="src/sfpages/screen_passkey.pion@stillfail").min_height(.Is(Some(drop_key_side)), loc="src/sfpages/screen_passkey.pion@stillfail")
@@ -206,7 +206,7 @@ fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
             }
           }
           first.box(fn(w) {
-            sf::style_node(w, fn() { drop_words }, in_row=true, loc="src/sfpages/screen_passkey.pion@stillfail")
+            sf::style_node(w, fn() { drop_words() }, in_row=true, loc="src/sfpages/screen_passkey.pion@stillfail")
             sf::words_node(w, title, fn() { drop_name }, loc="src/sfpages/screen_passkey.pion@stillfail") |> ignore
           }, loc="src/sfpages/screen_passkey.pion@stillfail")
           |> ignore
@@ -218,7 +218,7 @@ fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
               sf::words_node(h, fn() { settings::text(ask(), "host") }, fn() { drop_path_words }, loc="src/sfpages/screen_passkey.pion@stillfail") |> ignore
             }, loc="src/sfpages/screen_passkey.pion@stillfail")
             u.box(fn(b) {
-              sf::style_node(b, fn() { drop_buttons }, in_row=true, loc="src/sfpages/screen_passkey.pion@stillfail")
+              sf::style_node(b, fn() { drop_buttons() }, in_row=true, loc="src/sfpages/screen_passkey.pion@stillfail")
               soft_button_node(b, fn() { sf::t("android-misc.screen.passkey.button") }, fn() { s.passkey_start() })
             }, loc="src/sfpages/screen_passkey.pion@stillfail")
             |> ignore

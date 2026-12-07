@@ -235,7 +235,7 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
     station_profile_row_node(b, core, address, id, fn() { profile(id) }, fn() { state(id) }, close)
   }
   v.show(searched, fn(s) {
-    sf::style_node(s, fn() { sf::panel_words_in_node(s).then(st_profiles_search) }, loc="src/sfpages/station_page.pion@stillfail")
+    sf::style_node(s, fn() { sf::panel_words_in_node(s).then(st_profiles_search()) }, loc="src/sfpages/station_page.pion@stillfail")
     let f = sf::input_node(s, query, placeholder=sf::t("common.search"), small=true)
     // (a long kind's: the keys there as it opens beside what opened it, not on a sheet)
     if many {
@@ -247,7 +247,7 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
     sf::panel_list_node(v, found, row, est=st_profile_row_est, loc="src/sfpages/station_page.pion@stillfail") |> ignore
   } else {
     v.box(fn(rows) {
-      sf::style_node(rows, fn() { st_profiles_rows }, loc="src/sfpages/station_page.pion@stillfail")
+      sf::style_node(rows, fn() { st_profiles_rows() }, loc="src/sfpages/station_page.pion@stillfail")
       rows.each(found, fn(id) { id }, fn(r, id) { row(r, id.untracked()) }, loc="src/sfpages/station_page.pion@stillfail")
     }, loc="src/sfpages/station_page.pion@stillfail")
     |> ignore
@@ -282,7 +282,7 @@ fn station_profile_row_node(b : view::View, core : settings::Core, address : Str
     (core.push)(.Profile(address, id))
   }, note=facts, lead=.LeadLine(fn(l) {
     l.box(fn(m) {
-      sf::style_node(m, fn() { st_profile_mark.then(sf::row_lead_out_node(m)) }, loc="src/sfpages/station_page.pion@stillfail")
+      sf::style_node(m, fn() { st_profile_mark().then(sf::row_lead_out_node(m)) }, loc="src/sfpages/station_page.pion@stillfail")
       m.pick(fn() { (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark")) }, fn(k, mk) {
         sf::provider_logo_node(k, mk.0, mk.1, st_profile_glyph, mk.2, loc="src/sfpages/station_page.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_page.pion@stillfail")

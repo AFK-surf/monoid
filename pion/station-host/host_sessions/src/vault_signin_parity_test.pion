@@ -90,7 +90,7 @@ fn vsp_owner() -> TurnOwner {
     stopping: Map::new(),
     progress_reminded: Map::new(),
     interrupted: Map::new(),
-    read_back: Map::new(),
+    read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),

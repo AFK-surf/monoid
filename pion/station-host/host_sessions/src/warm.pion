@@ -245,7 +245,8 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
       if wait.wait(w,-1).is_err() || host_runtime::cancelled(stop) { break }
       match box.receive() { Some(req) => { current = req; continue }; None => break }
     }
-    let result = (agent.turn)(t)
+    let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
+    let result = (agent.turn)(t, fail_kind)
     match result {
       Err(e) if retry_open && first_turn && agy_retryable_open_error(e) && !(agent.leavable)() && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) => {
         wait.close(w)
@@ -260,8 +261,12 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
     match result { Err(_) => host_runtime::cancel(stop); Ok(_) => () }
     // (a turn cut as the station stops while it opened its process, its prompt not written: ended as a turn the station's
     // stop ends, its message given again by the next process; its process ended with it)
-    let error = match result { Err(_) if host_runtime::cancelled(leave) && !(agent.leavable)() => Some("station stopped"); Err(e) => Some(e); Ok(_) => None }
-    let posted = t.input.report(Request::Ended(t.input.key,t.input.turn,error))
+    let (error, kind) = match result {
+      Err(_) if host_runtime::cancelled(leave) && !(agent.leavable)() => (Some("station stopped"), TurnFailKind::Other)
+      Err(e) => (Some(e), fail_kind[0])
+      Ok(_) => (None, TurnFailKind::Other)
+    }
+    let posted = t.input.report(Request::Ended(t.input.key,t.input.turn,error,kind))
     if !posted || error.is_some() { break }
     if wait.wait(w,-1).is_err() || host_runtime::cancelled(stop) { break }
     match box.receive() { Some(req) => current=req; None => break }
@@ -713,8 +718,8 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     if !prev_ok {
       host_runtime::cancel(stop)
       box.stop()
-      let _ = first.input.report(Request::Ended(key,first.input.turn,Some("previous runner did not exit")))
-      match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"))) }; None => () }
+      let _ = first.input.report(Request::Ended(key,first.input.turn,Some("previous runner did not exit"),TurnFailKind::Other))
+      match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"),TurnFailKind::Other)) }; None => () }
       box.release(w)
       let _ = joined.send(false)
       let _ = first.input.report(Request::WarmClosed(key,stamp,true))
@@ -761,8 +766,8 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     if exited { forget_who(runners,id) }
     host_runtime::cancel(stop)
     box.stop()
-    match result { Err(e) => { let _ = active_turn.input.report(Request::Ended(key,active_turn.input.turn,Some(e))) }; Ok(_) => () }
-    match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"))) }; None => () }
+    match result { Err(e) => { let _ = active_turn.input.report(Request::Ended(key,active_turn.input.turn,Some(e),TurnFailKind::Other)) }; Ok(_) => () }
+    match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"),TurnFailKind::Other)) }; None => () }
     box.release(w)
     let retry_left = !exited && !host_runtime::cancelled(leave)
     let _ = joined.send(exited)

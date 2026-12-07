@@ -51,28 +51,28 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
     style_node(b, fn() {
       let base = chip_box_at(b.words_scale(), small)
       let boxed = if in_overlay && theme().dark {
-        base.then(chip_box_dark_overlay)
+        base.then(chip_box_dark_overlay())
       } else {
         base
       }
       let words_st = if is_refill() {
         if small {
-          if mark() == "" { chip_refill_words_small_unmarked } else { chip_refill_words_small }
+          if mark() == "" { chip_refill_words_small_unmarked() } else { chip_refill_words_small() }
         } else if mark() == "" {
-          chip_refill_words_unmarked
+          chip_refill_words_unmarked()
         } else {
-          chip_refill_words
+          chip_refill_words()
         }
       } else {
-        let s = if small { chip_words_small } else { chip_words }
+        let s = if small { chip_words_small() } else { chip_words() }
         if mark() == "" || (!label_muted && chip_joined(mark(), words())) {
-          s.then(chip_joined_gap)
+          s.then(chip_joined_gap())
         } else {
           s
         }
       }
       let styled = boxed.then(words_st)
-      if squeezes { styled } else { styled.then(chip_box_centered) }
+      if squeezes { styled } else { styled.then(chip_box_centered()) }
     }, loc="src/controls/meter_atoms_node.pion@ui")
     b.bone_whole(.Is(true), loc="src/controls/meter_atoms_node.pion@ui").shrink(.Is(if squeezes { 1.0 } else { 0.0 }), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
     if squeezes {
@@ -181,7 +181,7 @@ pub fn dials_node(parent : view::View, dials : () -> Array[Dial], details? : () 
     dial_node(d, fn() { one.get() }, fn() { detail.get() }, fn() { detailed.get() }, short, wraps, narrow, columns, pressed, loc="src/controls/meter_atoms_node.pion@ui")
   }
   let line = fn(r : view::View, short : Bool) {
-    style_node(r, fn() { if narrow { dl_row_narrow } else { dl_row_wide } }, in_row=narrow, loc="src/controls/meter_atoms_node.pion@ui")
+    style_node(r, fn() { if narrow { dl_row_narrow() } else { dl_row_wide() } }, in_row=narrow, loc="src/controls/meter_atoms_node.pion@ui")
     if !narrow {
       r.wraps(.Is(Some(dl_lines)), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
     }
@@ -191,16 +191,16 @@ pub fn dials_node(parent : view::View, dials : () -> Array[Dial], details? : () 
   }
   // (a line `per` of them, the last one's room kept where it has fewer)
   let in_lines = fn(b : view::View, per : Int, wraps : Bool) {
-    style_node(b, fn() { dl_rows }, loc="src/controls/meter_atoms_node.pion@ui")
+    style_node(b, fn() { dl_rows() }, loc="src/controls/meter_atoms_node.pion@ui")
     b.each(fn() { collections::arr_makei((dials().length() + per - 1) / per, fn(k) { k }) }, fn(k) { k }, fn(r, k) {
       let start = k.untracked() * per
-      style_node(r, fn() { dl_row_narrow }, loc="src/controls/meter_atoms_node.pion@ui")
+      style_node(r, fn() { dl_row_narrow() }, loc="src/controls/meter_atoms_node.pion@ui")
       for i in start..<(start + per) {
         r.pick(fn() { i < dials().length() }, fn(d, there) {
           if there {
             dial(d, i, false, wraps)
           } else {
-            style_node(d, fn() { dl_dial_narrow }, in_row=true, loc="src/controls/meter_atoms_node.pion@ui")
+            style_node(d, fn() { dl_dial_narrow() }, in_row=true, loc="src/controls/meter_atoms_node.pion@ui")
           }
         }, loc="src/controls/meter_atoms_node.pion@ui")
       }
@@ -215,7 +215,7 @@ pub fn dials_node(parent : view::View, dials : () -> Array[Dial], details? : () 
       // all of them in their full words where the line has the room for all, else all in their short ones: the full
       // line left out of its row where it has not the room, the short one there only while it is (View::drops)
       let ways = fn() { collections::arr_iter(dials()).any(fn(d) { d.label_short != "" || d.note_short != "" }) }
-      style_node(b, fn() { dl_row_ways }, loc="src/controls/meter_atoms_node.pion@ui")
+      style_node(b, fn() { dl_row_ways() }, loc="src/controls/meter_atoms_node.pion@ui")
       b.fits(.Is(true), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
       b.box(fn(r) {
         r.drops(.By(fn() { if ways() { 1 } else { 0 } }), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
@@ -266,7 +266,7 @@ fn dial_node(d : view::View, dial : () -> Option[Dial], detail : () -> Option[St
     dmath::round_half_up((fill.to_double() / 10.0)).to_int()
   }, loc="src/controls/meter_atoms_node.pion@ui")
   let lit = fn() { lit_now.get() }
-  style_node(d, fn() { if narrow { dl_dial_narrow } else if columns > 0 { dl_dial_wide_fixed } else { dl_dial_wide } }, in_row=true, loc="src/controls/meter_atoms_node.pion@ui")
+  style_node(d, fn() { if narrow { dl_dial_narrow() } else if columns > 0 { dl_dial_wide_fixed() } else { dl_dial_wide() } }, in_row=true, loc="src/controls/meter_atoms_node.pion@ui")
   // (the dial itself the button where it turns: its look is what follows, drawn alike pressable or not)
   if press is Some(p) {
     let turns = signals::computed(fn(_) { now().turns }, loc="src/controls/meter_atoms_node.pion@ui")
@@ -287,8 +287,8 @@ fn dial_node(d : view::View, dial : () -> Option[Dial], detail : () -> Option[St
   }, loc="src/controls/meter_atoms_node.pion@ui")
   |> ignore
   d.box(fn(cells) {
-    style_node(cells, fn() { if narrow { dl_cells_narrow } else { dl_cells_wide } }, loc="src/controls/meter_atoms_node.pion@ui")
-    let cell = if narrow { dl_cell_narrow } else { dl_cell_wide }
+    style_node(cells, fn() { if narrow { dl_cells_narrow() } else { dl_cells_wide() } }, loc="src/controls/meter_atoms_node.pion@ui")
+    let cell = if narrow { dl_cell_narrow() } else { dl_cell_wide() }
     for i in 0..<10 {
       cells.box(fn(x) { style_node(x, fn() { if i < lit() { cell.then(ui::style(bg=.Data(ink()))) } else { cell } }, in_row=true, loc="src/controls/meter_atoms_node.pion@ui") }, loc="src/controls/meter_atoms_node.pion@ui")
       |> ignore
@@ -318,9 +318,9 @@ fn dial_node(d : view::View, dial : () -> Option[Dial], detail : () -> Option[St
 /// drawn at that size where that is higher than the chip (box_at: kept for the last theme and size, each its own).
 fn chip_box_at(scale : Double, small : Bool) -> ui::Style {
   if small {
-    box_at(chip_small_kept, chip_box_small, fill_chip_small_h, chip_text, scale)
+    box_at(chip_small_kept, chip_box_small(), fill_chip_small_h, chip_text, scale)
   } else {
-    box_at(chip_kept, chip_box, fill_chip_h, chip_text, scale)
+    box_at(chip_kept, chip_box(), fill_chip_h, chip_text, scale)
   }
 }
 

@@ -60,13 +60,13 @@ pub fn skeleton_card_node(parent : view::View, lines? : Int, loc~ : String = "")
   let lines = match lines { Some(v) => v, None => 3 }
 
   parent.box(made_for=loc, fn(card) {
-    style_node(card, fn() { skeleton_card }, loc="src/controls/skeleton_node.pion@ui")
+    style_node(card, fn() { skeleton_card() }, loc="src/controls/skeleton_node.pion@ui")
     card.hides(.Is(true), loc="src/controls/skeleton_node.pion@ui") |> ignore
     card.box(fn(head) {
-      style_node(head, fn() { skeleton_card_head }, loc="src/controls/skeleton_node.pion@ui")
+      style_node(head, fn() { skeleton_card_head() }, loc="src/controls/skeleton_node.pion@ui")
       skeleton_circle_node(head, size=skeleton_card_face, loc="src/controls/skeleton_node.pion@ui") |> ignore
       head.box(fn(words) {
-        style_node(words, fn() { skeleton_card_words }, loc="src/controls/skeleton_node.pion@ui")
+        style_node(words, fn() { skeleton_card_words() }, loc="src/controls/skeleton_node.pion@ui")
         words.grow(.Is(1.0), loc="src/controls/skeleton_node.pion@ui") |> ignore
         skeleton_line_node(words, share=0.5, h=12.0, loc="src/controls/skeleton_node.pion@ui") |> ignore
         skeleton_line_node(words, share=0.3, h=10.0, loc="src/controls/skeleton_node.pion@ui") |> ignore

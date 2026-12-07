@@ -110,7 +110,7 @@ fn screen_content_node(fill : view::View, pg : ScreenPage, pair? : () -> Bool) -
       w.reacts(fn() { settings::flag(s.state_now(), "debug") }, fn(on) { d.beside.set(on) })
       w.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
       w.box(fn(body) {
-        sf::style_node(body, fn() { if top_bar { debug_stage_wide_body } else { debug_stage_body } }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
+        sf::style_node(body, fn() { if top_bar { debug_stage_wide_body() } else { debug_stage_body() } }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
         body.basis(.Is(Some(0.0)), loc="src/sfpages/screen_debug.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_debug.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_debug.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
         screen_stage_node(body, pg)
       }, loc="src/sfpages/screen_debug.pion@stillfail")
@@ -120,18 +120,18 @@ fn screen_content_node(fill : view::View, pg : ScreenPage, pair? : () -> Bool) -
       d.by_device.set(false)
       d.beside.set(false)
       n.box(fn(body) {
-        sf::style_node(body, fn() { debug_stage_body }, loc="src/sfpages/screen_debug.pion@stillfail")
+        sf::style_node(body, fn() { debug_stage_body() }, loc="src/sfpages/screen_debug.pion@stillfail")
         body.basis(.Is(Some(0.0)), loc="src/sfpages/screen_debug.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_debug.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_debug.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
         screen_stage_node(body, pg)
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       |> ignore
       // (a row of its own: with the buttons there is no room for all of them on a narrow page)
       n.show(at_once=true, fn() { s.driving_now() && settings::flag(s.state_now(), "poses") }, fn(bar) {
-        sf::style_node(bar, fn() { debug_tools_bar }, loc="src/sfpages/screen_debug.pion@stillfail")
+        sf::style_node(bar, fn() { debug_tools_bar() }, loc="src/sfpages/screen_debug.pion@stillfail")
         debug_poses_node(bar, pg, icons=false)
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       n.box(fn(bar) {
-        sf::style_node(bar, fn() { debug_tools_bar }, loc="src/sfpages/screen_debug.pion@stillfail")
+        sf::style_node(bar, fn() { debug_tools_bar() }, loc="src/sfpages/screen_debug.pion@stillfail")
         debug_tools_node(bar, pg)
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       |> ignore
@@ -184,7 +184,7 @@ fn debug_by_device_node(f : view::View, pg : ScreenPage, size : () -> Option[(In
         }), loc="src/sfpages/screen_debug.pion@stillfail")
         |> ignore
       } else {
-        sf::style_node(b, fn() { debug_row_place }, loc="src/sfpages/screen_debug.pion@stillfail")
+        sf::style_node(b, fn() { debug_row_place() }, loc="src/sfpages/screen_debug.pion@stillfail")
         // (as tall as the room debug_room keeps for it: over the stage, a box of no height said would be the stage's)
         b.height(.Is(Some(debug_row_h)), loc="src/sfpages/screen_debug.pion@stillfail").offset(.By(fn() {
           let r = u.picture_on(b)
@@ -209,7 +209,7 @@ fn debug_row_node(parent : view::View, pg : ScreenPage, column : Bool) -> Unit {
   let d = u.logs
   debug_said_by(parent, pg)
   parent.box(fn(bar) {
-    sf::style_node(bar, fn() { if column { debug_tools_column } else { debug_tools_bar } }, loc="src/sfpages/screen_debug.pion@stillfail")
+    sf::style_node(bar, fn() { if column { debug_tools_column() } else { debug_tools_bar() } }, loc="src/sfpages/screen_debug.pion@stillfail")
     bar.show(at_once=true, fn() { s.driving_now() }, fn(k) {
       k.row(.Is(!column), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
       debug_device_keys_node(k, pg, beside=true)
@@ -422,7 +422,7 @@ fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String,
   let danger = match danger { Some(x) => x, None => false }
 
   sf::action_box_node(parent, label, on=lit, press, fn(v) {
-    sf::style_node(v, fn() { sim_pill_btn }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
+    sf::style_node(v, fn() { sim_pill_btn() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
     v.ground(.By(fn() {
       if !lit() {
         0L
@@ -482,7 +482,7 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
   let u = pg.u
   let d = u.logs
   parent.show(at_once=true, fn() { s.driving_now() || settings::flag(s.state_now(), "debug") }, fn(row) {
-    sf::style_node(row, fn() { sim_bar_tools_group }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
+    sf::style_node(row, fn() { sim_bar_tools_group() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
     row.shrink(.Is(0.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
     sf::bar_pill_group_node(row, height=36.0, pad=2.0, gap=2.0, fn(pill) {
       pill.show(at_once=true, fn() { s.driving_now() }, fn(k) {
@@ -537,7 +537,7 @@ fn sim_debug_toggle_node(parent : view::View, pg : ScreenPage, corner? : view::L
     d.shown_set = true
     d.shown.set(!d.shown.untracked())
   }, fn(v) {
-    sf::style_node(v, fn() { sim_debug_btn }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
+    sf::style_node(v, fn() { sim_debug_btn() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
     v.shrink(.Is(0.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
     match corner {
       Some(r) => v.radius(r, loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
@@ -1234,15 +1234,15 @@ fn debug_pane_node(k : view::View, pg : ScreenPage) -> Unit {
   // (its slot in the row beside the device, a 1px vertical hairline separating the pane from the canvas)
   k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
   k.box(fn(rule) {
-    sf::style_node(rule, fn() { debug_pane_rule }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
+    sf::style_node(rule, fn() { debug_pane_rule() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
     rule.shrink(.Is(0.0), loc="src/sfpages/screen_debug.pion@stillfail").ground(.By(sf::rule_color), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
   }, loc="src/sfpages/screen_debug.pion@stillfail")
   |> ignore
   k.box(fn(pane) {
-    sf::style_node(pane, fn() { debug_pane_box.then(ui::css("h=Full")) }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
+    sf::style_node(pane, fn() { debug_pane_box().then(ui::css("h=Full")) }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
     pane.width(.Is(Some(debug_pane_w)), loc="src/sfpages/screen_debug.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
     pane.box(fn(head) {
-      sf::style_node(head, fn() { debug_pane_head }, loc="src/sfpages/screen_debug.pion@stillfail")
+      sf::style_node(head, fn() { debug_pane_head() }, loc="src/sfpages/screen_debug.pion@stillfail")
       // (as wide as its options, 复制日志 at the head's other end on 日志: the old pane's)
       sf::seg_node(head, debug_tab_labels, fn() { d.tab.get() }, fn(i) { d.tab.set(i) }, loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
       head.show(at_once=true, fn() { d.tab.get() == debug_tab_logs && !d.lines.get().is_empty() }, fn(k) {
@@ -1259,7 +1259,7 @@ fn debug_pane_node(k : view::View, pg : ScreenPage) -> Unit {
             t.grow(.Is(1.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
             debug_lines_node(t, s, d, copy=false)
           } else {
-            sf::style_node(t, fn() { debug_device_box }, loc="src/sfpages/screen_debug.pion@stillfail")
+            sf::style_node(t, fn() { debug_device_box() }, loc="src/sfpages/screen_debug.pion@stillfail")
             if tab == debug_tab_device {
               debug_device_node(t, s, u, beside=true)
             } else {

@@ -9,16 +9,16 @@ import "view"
 /// (or directly to `words` when `title` is empty, e.g. stale refresh notices), followed by readable wrapping copy.
 fn drive_err_lines_node(parent : view::View, title : () -> String, words : () -> String) -> Unit {
   parent.pick(fn() { title() != "" }, at_once=true, fn(slot, titled) {
-    sf::style_node(slot, fn() { drive_err_body }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
+    sf::style_node(slot, fn() { drive_err_body() }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
     if titled {
       slot.box(fn(head) {
-        sf::style_node(head, fn() { drive_err_head }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
+        sf::style_node(head, fn() { drive_err_head() }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
         sf::first_line_node(head, .Body, fn(m) {
           sf::icon_node(m, "info", drive_err_icon, .By(fn() { sf::theme().p.red }), loc="src/sfpages/drive_narrow_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
         |> ignore
         head.box(fn(w) {
-          sf::style_node(w, fn() { drive_err_words_grow }, in_row=true, loc="src/sfpages/drive_narrow_node.pion@stillfail")
+          sf::style_node(w, fn() { drive_err_words_grow() }, in_row=true, loc="src/sfpages/drive_narrow_node.pion@stillfail")
           sf::words_node(w, title, fn() { drive_err_title }, loc="src/sfpages/drive_narrow_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
         |> ignore
@@ -32,13 +32,13 @@ fn drive_err_lines_node(parent : view::View, title : () -> String, words : () ->
       }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
     } else {
       slot.box(fn(head) {
-        sf::style_node(head, fn() { drive_err_head }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
+        sf::style_node(head, fn() { drive_err_head() }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
         sf::first_line_node(head, .Ui, leading=.L5, fn(m) {
           sf::icon_node(m, "info", drive_err_stale_icon, .By(fn() { sf::theme().p.red }), loc="src/sfpages/drive_narrow_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
         |> ignore
         head.box(fn(w) {
-          sf::style_node(w, fn() { drive_err_words_grow }, in_row=true, loc="src/sfpages/drive_narrow_node.pion@stillfail")
+          sf::style_node(w, fn() { drive_err_words_grow() }, in_row=true, loc="src/sfpages/drive_narrow_node.pion@stillfail")
           sf::words_node(w, words, fn() { drive_err_stale_words }, loc="src/sfpages/drive_narrow_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
         |> ignore
@@ -79,16 +79,16 @@ pub fn drive_panel_error_node(parent : view::View, words : () -> String, retry :
   parent.box(fn(b) {
     sf::style_node(b, fn() {
       if compact {
-        drive_panel_err_compact
+        drive_panel_err_compact()
       } else if sf::panel_parts_gap_node(b) > 0.0 {
-        sf::panel_words_in_node(b).then(drive_panel_err_panel)
+        sf::panel_words_in_node(b).then(drive_panel_err_panel())
       } else {
-        drive_panel_err_box
+        drive_panel_err_box()
       }
     }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
     drive_err_lines_node(b, title, words)
     b.box(fn(act) {
-      sf::style_node(act, fn() { drive_panel_err_act }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
+      sf::style_node(act, fn() { drive_panel_err_act() }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
       sf::button_node(act, fn() { sf::t("web-pages.drive.retry") }, retry, tone=tone, icon="retry", busy=busy, loc="src/sfpages/drive_narrow_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
     |> ignore
@@ -111,9 +111,9 @@ fn narrow_empty_node(v : view::View, words : () -> String, action : Option[(() -
   v.box(fn(b) {
     // (its words as wide as it, their lines in its middle, narrow_empty_words' w=Full and center; its mark and its
     // button in its middle, narrow_empty_box's align)
-    sf::style_node(b, fn() { narrow_empty_across }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
+    sf::style_node(b, fn() { narrow_empty_across() }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
     b.box(fn(m) {
-      sf::style_node(m, fn() { narrow_in_middle }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
+      sf::style_node(m, fn() { narrow_in_middle() }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
       sf::icon_node(m, "folder", narrow_empty_icon, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/drive_narrow_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
     |> ignore
@@ -121,7 +121,7 @@ fn narrow_empty_node(v : view::View, words : () -> String, action : Option[(() -
     match action {
       Some((label, go)) =>
       b.box(fn(m) {
-        sf::style_node(m, fn() { narrow_in_middle }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
+        sf::style_node(m, fn() { narrow_in_middle() }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
         sf::button_node(m, label, go, tone=.Ghost, loc="src/sfpages/drive_narrow_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/drive_narrow_node.pion@stillfail")
       |> ignore
@@ -146,8 +146,8 @@ fn narrow_empty_node(v : view::View, words : () -> String, action : Option[(() -
 /// subtle.
 fn narrow_way() -> sf::WayLook {
   sf::WayLook::{
-    line: narrow_crumbs_row,
-    step: narrow_crumb,
+    line: narrow_crumbs_row(),
+    step: narrow_crumb(),
     words: narrow_crumb_words,
     here: narrow_crumb_here,
     chevron: narrow_crumb_chevron,

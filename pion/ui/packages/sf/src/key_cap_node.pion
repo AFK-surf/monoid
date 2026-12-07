@@ -187,7 +187,7 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
       }
     }
     KeyLook::Pill => {
-      style_node(v, fn() { key_pill }, in_row=true, loc="src/controls/key_cap_node.pion@ui")
+      style_node(v, fn() { key_pill() }, in_row=true, loc="src/controls/key_cap_node.pion@ui")
       v.ground(.By(fn() { ui::tree_theme().color(if held() { .Fg } else { .Tint }) }), loc="src/controls/key_cap_node.pion@ui") |> ignore
       hover_ground_node(v)
       if icon != "" {
@@ -222,11 +222,11 @@ pub fn tool_round_node(parent : view::View, icon : String, label : () -> String,
     focus_ring_node(v)
     match look {
       ToolLook::Plain => {
-        style_node(v, fn() { tool_round }, in_row=true, loc="src/controls/key_cap_node.pion@ui")
+        style_node(v, fn() { tool_round() }, in_row=true, loc="src/controls/key_cap_node.pion@ui")
         hover_ground_node(v, lit=Some(fn() { b.hovered() || b.pressed() || b.focus_shown() }))
       }
       ToolLook::Floating => {
-        style_node(v, fn() { tool_round_floating }, in_row=true, loc="src/controls/key_cap_node.pion@ui")
+        style_node(v, fn() { tool_round_floating() }, in_row=true, loc="src/controls/key_cap_node.pion@ui")
         glass_capsule_node(v, min_height=Some(44.0), radius=Some(22.0), sharing=true, interactive=true, panel=true)
         |> ignore
         hover_ground_node(v, lit=Some(fn() { b.pressed() }))

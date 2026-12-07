@@ -198,24 +198,24 @@ pub fn first_one_node(parent : view::View, title : () -> String, actions : (view
   let lead = match lead { Some(v) => v, None => fn() { "" } }
 
   parent.box(made_for=loc, fn(r) {
-    style_node(r, fn() { first_room }, loc="src/controls/settings_rows_node.pion@ui")
+    style_node(r, fn() { first_room() }, loc="src/controls/settings_rows_node.pion@ui")
     r.box(fn(b) {
-      style_node(b, fn() { first_box }, loc="src/controls/settings_rows_node.pion@ui")
+      style_node(b, fn() { first_box() }, loc="src/controls/settings_rows_node.pion@ui")
       match art {
         Some(f) => f(b)
         Option::None => ()
       }
       b.box(fn(t) {
-        style_node(t, fn() { first_title_at }, loc="src/controls/settings_rows_node.pion@ui")
+        style_node(t, fn() { first_title_at() }, loc="src/controls/settings_rows_node.pion@ui")
         words_node(t, title, fn() { first_title }, loc="src/controls/settings_rows_node.pion@ui") |> ignore
       }, loc="src/controls/settings_rows_node.pion@ui")
       |> ignore
       b.show(fn() { lead() != "" }, fn(l) {
-        style_node(l, fn() { first_lead_box }, loc="src/controls/settings_rows_node.pion@ui")
+        style_node(l, fn() { first_lead_box() }, loc="src/controls/settings_rows_node.pion@ui")
         words_node(l, lead, fn() { first_lead }, loc="src/controls/settings_rows_node.pion@ui") |> ignore
       }, loc="src/controls/settings_rows_node.pion@ui")
       b.box(fn(a) {
-        style_node(a, fn() { first_actions }, loc="src/controls/settings_rows_node.pion@ui")
+        style_node(a, fn() { first_actions() }, loc="src/controls/settings_rows_node.pion@ui")
         actions(a)
       }, loc="src/controls/settings_rows_node.pion@ui")
       |> ignore

@@ -131,7 +131,7 @@ pub fn chat_project_label(project : Option[String]) -> String {
 /// Hairline rule inside a picker or section.
 fn proj_rule_node(parent : view::View) -> Unit {
   parent.box(fn(r) {
-    sf::style_node(r, fn() { proj_rule_style }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    sf::style_node(r, fn() { proj_rule_style() }, loc="src/sfpages/chat_project_node.pion@stillfail")
     r.height(.Is(Some(sf::rule_w)), loc="src/sfpages/chat_project_node.pion@stillfail").ground(.By(fn() { sf::rule_color() }), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/chat_project_node.pion@stillfail")
   |> ignore
@@ -318,7 +318,7 @@ pub fn open_chat_project_picker(src : sfbase::Source, r : sfbase::ChatRef, view 
       }
     }
     body.box(fn(col) {
-      sf::style_node(col, fn() { proj_picker_pad }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/chat_project_node.pion@stillfail")
       // Search / create input
       sf::input_node(col, field, placeholder_by=fn() { proj_t("web-main.projects.search_project") }, small=true, edited=fn(s) {
         query.set(s)
@@ -341,7 +341,7 @@ pub fn open_chat_project_picker(src : sfbase::Source, r : sfbase::ChatRef, view 
         chain.bind(list_host, src)
         let snap = fn() { chain.read(src) }
         list_host.box(fn(list_col) {
-          sf::style_node(list_col, fn() { proj_picker_list }, loc="src/sfpages/chat_project_node.pion@stillfail")
+          sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
           let has_create = fn() {
             q != "" && !collections::arr_iter(snap().items).any(fn(it) { it.name == q })
           }
@@ -379,7 +379,7 @@ pub fn open_chat_project_picker(src : sfbase::Source, r : sfbase::ChatRef, view 
 /// Single-line selectable row in project/tag combobox: right-side checkmark ONLY (no background + checkmark double emphasis).
 fn proj_picker_item_row(parent : view::View, label : () -> String, selected : () -> Bool, on_pick : () -> Unit) -> Unit {
   sf::panel_content_row_node(parent, label, fn(_) { on_pick() }, highlighted=sf::lit_node, fn(b) {
-    sf::style_node(b, fn() { proj_picker_row_style }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    sf::style_node(b, fn() { proj_picker_row_style() }, loc="src/sfpages/chat_project_node.pion@stillfail")
     b.radius(.Is(sf::small_panel_inner(sf::r_menu)), loc="src/sfpages/chat_project_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
     sf::focus_ring_node(b)
     b.box(fn(w) {
@@ -400,7 +400,7 @@ fn proj_picker_item_row(parent : view::View, label : () -> String, selected : ()
 /// Action row inside a picker (e.g. `+ 新建项目「…」`, `加载更多`, `不归入项目`).
 fn proj_picker_action_row(parent : view::View, icon : String, label : () -> String, on_press : () -> Unit) -> Unit {
   sf::panel_content_row_node(parent, label, fn(_) { on_press() }, highlighted=sf::lit_node, fn(b) {
-    sf::style_node(b, fn() { proj_picker_row_style }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    sf::style_node(b, fn() { proj_picker_row_style() }, loc="src/sfpages/chat_project_node.pion@stillfail")
     b.radius(.Is(sf::small_panel_inner(sf::r_menu)), loc="src/sfpages/chat_project_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
     sf::focus_ring_node(b)
     if icon != "" {
@@ -463,7 +463,7 @@ pub fn open_chat_tag_picker(src : sfbase::Source, r : sfbase::ChatRef, view : ()
       }
     }
     body.box(fn(col) {
-      sf::style_node(col, fn() { proj_picker_pad }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/chat_project_node.pion@stillfail")
       sf::input_node(col, field, placeholder_by=fn() { proj_t("web-main.projects.tags_placeholder") }, small=true, edited=fn(s) {
         query.set(s)
         err.set("")
@@ -504,7 +504,7 @@ pub fn open_chat_tag_picker(src : sfbase::Source, r : sfbase::ChatRef, view : ()
           out
         }
         list_host.box(fn(list_col) {
-          sf::style_node(list_col, fn() { proj_picker_list }, loc="src/sfpages/chat_project_node.pion@stillfail")
+          sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
           list_col.each(merged_tags, fn(t) { t }, fn(row_slot, tag_sig) {
             let tname = fn() { tag_sig.get() }
             proj_picker_item_row(row_slot, fn() { "#" + tname() }, fn() { cur_tags().contains(tname()) }, fn() { toggle_tag(signals::untracked(tname)) })
@@ -592,9 +592,9 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
       let sheet_in_panel = in_sheet && sheet_sides > 0.0
       sf::style_node(box, fn() {
         if in_sheet {
-          if sheet_in_panel { proj_info_sheet_pad } else { proj_info_sheet_standalone_pad }
+          if sheet_in_panel { proj_info_sheet_pad() } else { proj_info_sheet_standalone_pad() }
         } else {
-          proj_info_panel_pad
+          proj_info_panel_pad()
         }
       }, loc="src/sfpages/chat_project_node.pion@stillfail")
       if !in_sheet {
@@ -653,7 +653,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
       }, loc="src/sfpages/chat_project_node.pion@stillfail")
       // Tags wrapping row: neutral `#tag` removable chips + `+ 添加标签` button (max 3)
       box.box(fn(trow) {
-        sf::style_node(trow, fn() { proj_info_tags_row }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        sf::style_node(trow, fn() { proj_info_tags_row() }, loc="src/sfpages/chat_project_node.pion@stillfail")
         trow.wraps(.Is(Some(6.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
         trow.each(tags_now, fn(tag) { tag }, fn(slot, tag_sig) {
           let tname = fn() { tag_sig.get() }
@@ -820,7 +820,7 @@ fn open_proposal_edit_panel(src : sfbase::Source, station : String, thread : Dou
       })
     }
     body.box(fn(col) {
-      sf::style_node(col, fn() { proj_picker_pad }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/chat_project_node.pion@stillfail")
       // 1. Pre-filled project name + 创建并归入
       sf::input_node(col, field, placeholder_by=fn() { proj_t("web-main.projects.proposal_name_placeholder") }, small=true, edited=fn(s) {
         name_sig.set(s)
@@ -840,7 +840,7 @@ fn open_proposal_edit_panel(src : sfbase::Source, station : String, thread : Dou
         let chain = sfbase::ProjectListChain::new(scope_)
         chain.bind(list_host, src)
         let snap = fn() { chain.read(src) }
-        sf::style_node(list_host, fn() { proj_picker_list }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        sf::style_node(list_host, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
         list_host.each(fn() { snap().items }, fn(it) { it.name }, fn(row_slot, it_sig) {
           let pname = fn() { it_sig.get().name }
           proj_picker_action_row(row_slot, "folder", pname, fn() {
@@ -875,7 +875,7 @@ pub fn agent_proposal_node(b : view::View, src : sfbase::Source, here : MessageN
     only_while() && (here.view)().projects && m().proposal is Some(_)
   }
   b.show(shown, at_once=true, fn(wrap) {
-    sf::style_node(wrap, fn() { under_post_room }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    sf::style_node(wrap, fn() { under_post_room() }, loc="src/sfpages/chat_project_node.pion@stillfail")
     wrap.padding(.Is((0.0, 8.0, 0.0, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
     let thread_now = fn() { (here.view)().thread.unwrap_or(0.0) }
     let eff = fn() -> (String, Option[String]) {
@@ -972,7 +972,7 @@ pub fn agent_proposal_node(b : view::View, src : sfbase::Source, here : MessageN
     }, fn(slot) {
       // Converged quiet single-line state: muted icon + muted ink (no bright green checkmark), first-line aligned
       slot.box(fn(done_row) {
-        sf::style_node(done_row, fn() { proj_proposal_done_row }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        sf::style_node(done_row, fn() { proj_proposal_done_row() }, loc="src/sfpages/chat_project_node.pion@stillfail")
         done_row.box(fn(ic) {
           ic
           .height(.By(fn() { Some(sf::node_sp(ic, sf::theme().t.meta_line)) }), loc="src/sfpages/chat_project_node.pion@stillfail")

@@ -178,7 +178,7 @@ fn note_waits(note : Option[codec::Json]) -> Bool {
 fn archive_search_node(parent : view::View, q : signals::Signal[String], asked_again : () -> Unit) -> Unit {
   let own = ui::Field::new(text=q.untracked())
   parent.box(fn(page) {
-    sf::style_node(page, fn() { archive_search_page }, loc="src/sfpages/archive_node.pion@stillfail")
+    sf::style_node(page, fn() { archive_search_page() }, loc="src/sfpages/archive_node.pion@stillfail")
     page.reacts(fn() { own.text() }, fn(w) {
       let trimmed = utf16::trim(w, chars=" \t\n")
       if trimmed != q.untracked() {

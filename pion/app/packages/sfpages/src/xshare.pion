@@ -115,7 +115,7 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
 fn xshare_body(v : view::View, share : () -> Option[codec::Json]) -> Unit {
   v.reacts(share, xsharing_read)
   v.box(fn(list) {
-    sf::style_node(list, fn() { xshare_list }, loc="src/sfpages/xshare.pion@stillfail")
+    sf::style_node(list, fn() { xshare_list() }, loc="src/sfpages/xshare.pion@stillfail")
     list.each(fn() { settings::items(share(), "places") }, fn(p) { settings::text(Some(p), "workspace") }, fn(row, p) {
       let ws = settings::text(Some(p.untracked()), "workspace")
       let place = fn(k : String) { settings::text(Some(p.get()), k) }
@@ -124,7 +124,7 @@ fn xshare_body(v : view::View, share : () -> Option[codec::Json]) -> Unit {
   }, loc="src/sfpages/xshare.pion@stillfail")
   |> ignore
   v.box(fn(w) {
-    sf::style_node(w, fn() { xshare_write }, loc="src/sfpages/xshare.pion@stillfail")
+    sf::style_node(w, fn() { xshare_write() }, loc="src/sfpages/xshare.pion@stillfail")
     sf::panel_switch_row_node(w, fn() { sf::t("web-pages.chat.xshare.write") }, fn() { xsharing.write.get() }, fn(on) { xsharing.write.set(on) }, note=fn() { sf::t("web-pages.chat.xshare.writeNote") }, disabled=fn() { xsharing.ticked.get().is_empty() }, loc="src/sfpages/xshare.pion@stillfail")
   }, loc="src/sfpages/xshare.pion@stillfail")
   |> ignore

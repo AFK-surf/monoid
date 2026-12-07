@@ -221,7 +221,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       }
     } else {
       sf::style_node(b, fn() {
-        let pad = if has_embedded() { bubble_embedded_pad } else { bubble }
+        let pad = if has_embedded() { bubble_embedded_pad() } else { bubble() }
         pad.then(ui::style(max_w=.Fixed(mine_most_of((here.width)()))))
       }, loc="src/sfpages/message_words_node.pion@stillfail")
       glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength) |> ignore
@@ -387,7 +387,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         |> ignore
       }, loc="src/sfpages/message_words_node.pion@stillfail")
       b.box(fn(wbox) {
-        sf::style_node(wbox, fn() { if has_embedded() { bubble_embedded_words } else { bubble_plain_words } }, loc="src/sfpages/message_words_node.pion@stillfail")
+        sf::style_node(wbox, fn() { if has_embedded() { bubble_embedded_words() } else { bubble_plain_words() } }, loc="src/sfpages/message_words_node.pion@stillfail")
         match flies_from {
           Some((x, y)) => {
             let cut_from = fn(to : (Double, Double, Double, Double)) {
@@ -488,7 +488,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   }
   message_row_frame_node(v, key, side, top, fn(r) {
     r.box(fn(col) {
-      sf::style_node(col, fn() { mine_column }, loc="src/sfpages/message_words_node.pion@stillfail")
+      sf::style_node(col, fn() { mine_column() }, loc="src/sfpages/message_words_node.pion@stillfail")
       // (what it quotes ahead of its files and words, in the order the composer held them: mine_message's; its place
       // the row's as it was made, what was sent from here its key's: the row's own, which the core's row that takes it
       // over is told as too (sfbase's thumb_occurrence, by rows_sent_as), so its thumbnails and a preview opened from

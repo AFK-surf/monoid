@@ -274,7 +274,7 @@ fn screen_notice_key_pad(v : view::View) -> Double {
 /// icon and trailing `×` aligned with the first line of wrapping `drop_note_words`, symmetric vertical room top and foot.
 fn screen_notice_row_node(parent : view::View, icon : String, words : () -> String, dismiss : () -> Unit) -> Unit {
   parent.box(fn(row) {
-    sf::style_node(row, fn() { drop_notice_row_box }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
+    sf::style_node(row, fn() { drop_notice_row_box() }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
     row.box(fn(l) {
       l.shrink(.Is(0.0), loc="src/sfpages/screen_fill.pion@stillfail").padding(.By(fn() { (0.0, screen_notice_pad(l), 0.0, 0.0) }), loc="src/sfpages/screen_fill.pion@stillfail") |> ignore
       sf::first_line_node(l, .Meta, leading=.L5, fn(m) {
@@ -284,7 +284,7 @@ fn screen_notice_row_node(parent : view::View, icon : String, words : () -> Stri
     }, loc="src/sfpages/screen_fill.pion@stillfail")
     |> ignore
     row.box(fn(w) {
-      sf::style_node(w, fn() { drop_words }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
+      sf::style_node(w, fn() { drop_words() }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
       w.padding(.By(fn() {
         let p = screen_notice_pad(w)
         (0.0, p, 0.0, p)
@@ -342,7 +342,7 @@ fn login_fill_node(c : view::View, s : ScreenSess) -> Unit {
   }
   // (what it is about read first, so it is followed whatever the host has: a host's manager is its from its start)
   c.show(at_once=true, fn() { !(host() is Option::None && s.fill_step.get() == "") && (op() || hostapi::autofill()) }, fn(card) {
-    sf::style_node(card, fn() { drops_box }, loc="src/sfpages/screen_fill.pion@stillfail")
+    sf::style_node(card, fn() { drops_box() }, loc="src/sfpages/screen_fill.pion@stillfail")
     floats_panel_node(card)
     let step = fn() { s.fill_step.get() }
     card.pick(at_once=true, fn() { step() == "said" }, fn(slot, is_said) {
@@ -351,7 +351,7 @@ fn login_fill_node(c : view::View, s : ScreenSess) -> Unit {
         return
       }
       slot.box(fn(row) {
-        sf::style_node(row, fn() { drop_notice_row_box }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
+        sf::style_node(row, fn() { drop_notice_row_box() }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
         sf::first_line_node(row, .Ui, fn(l) {
           sf::icon_node(l, "key", drop_icon, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/screen_fill.pion@stillfail") |> ignore
         }, loc="src/sfpages/screen_fill.pion@stillfail")
@@ -368,7 +368,7 @@ fn login_fill_node(c : view::View, s : ScreenSess) -> Unit {
             }
           }
           first.box(fn(w) {
-            sf::style_node(w, fn() { drop_words }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
+            sf::style_node(w, fn() { drop_words() }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
             sf::words_node(w, title, fn() { drop_name }, loc="src/sfpages/screen_fill.pion@stillfail") |> ignore
           }, loc="src/sfpages/screen_fill.pion@stillfail")
           |> ignore
@@ -382,7 +382,7 @@ fn login_fill_node(c : view::View, s : ScreenSess) -> Unit {
                   sf::words_node(h, fn() { host().unwrap_or("") }, fn() { drop_path_words }, loc="src/sfpages/screen_fill.pion@stillfail") |> ignore
                 }, loc="src/sfpages/screen_fill.pion@stillfail")
                 u.box(fn(b) {
-                  sf::style_node(b, fn() { drop_buttons }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
+                  sf::style_node(b, fn() { drop_buttons() }, in_row=true, loc="src/sfpages/screen_fill.pion@stillfail")
                   soft_button_node(b, fn() { sf::t("android-misc.screen.fill.button") }, fn() { s.fill_start() })
                 }, loc="src/sfpages/screen_fill.pion@stillfail")
                 |> ignore
@@ -390,7 +390,7 @@ fn login_fill_node(c : view::View, s : ScreenSess) -> Unit {
               "choosing" =>
               // one under another, as wide as its words (none out to the panel's corner)
               u.box(fn(list) {
-                sf::style_node(list, fn() { fill_choice_list }, loc="src/sfpages/screen_fill.pion@stillfail")
+                sf::style_node(list, fn() { fill_choice_list() }, loc="src/sfpages/screen_fill.pion@stillfail")
                 list.each(at_once=true, fn() { s.fill_step.get() |> ignore; s.fill_choices.copy() }, fn(l) { l.id }, fn(slot, l) {
                   let l = l.untracked()
                   let words = if l.username == "" { l.title } else { l.title + " · " + l.username }

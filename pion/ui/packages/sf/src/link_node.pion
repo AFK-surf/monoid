@@ -42,7 +42,7 @@ pub fn link_opens_node(parent : view::View, words : () -> String, open : (view::
 
 fn link_made(parent : view::View, words : () -> String, press : (view::View) -> Unit, icon : String, chevron : Bool, style : () -> ui::TextStyle, ink : () -> Int64, on : () -> Bool, shrink : Double, role : view::Role, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { link_box }, in_row=true, loc="src/controls/link_node.pion@ui")
+    style_node(b, fn() { link_box() }, in_row=true, loc="src/controls/link_node.pion@ui")
     b.shrink(.Is(shrink), loc="src/controls/link_node.pion@ui") |> ignore
     presses_node(b, fn() { press(b) }, on=on)
     b.says(.By(fn() { Some(view::said(role, label=words())) }), loc="src/controls/link_node.pion@ui") |> ignore
