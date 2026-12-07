@@ -315,3 +315,49 @@ test "plugin views: a module that comes once no page shows its view begins nothi
   ]))), Option::None))
   if !calls.contains("plugin.module") || sfbase::plugin_view_memory(v) != 0L || v.sha_now() != "" || v.state.untracked() != sfbase::PluginViewState::Loading { panic("begun: " + calls.join(",")) }
 }
+
+///|
+test "plugin views: a module of an API this app does not speak stops the view with its words, and is not asked for again while it is the one named" {
+  let (_, base) = pvw_tester("plugin-view-side", 1440.0, [], [])
+  let v = pvw_view()
+  let sha = v.sha_now()
+  if sha == "" || v.mounts <= 0 { panic("the counter runs, shown") }
+  let calls : Array[String] = []
+  // (the core hands its manifest as a newer app's view would say it)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    read_bytes: fn(name, params, done) {
+      calls.push(name)
+      (base.read_bytes)(name, params, fn(r) {
+        match r {
+          Ok((said, bytes)) =>
+          match codec::parse_json(said.stringify().replace("views.sidebar_applet\\\": \\\"v1alpha1", "views.sidebar_applet\\\": \\\"v9.0")) {
+            Ok(j) => done(Ok((j, bytes)))
+            Err(_) => panic("said")
+          }
+          Err(e) => done(Err(e))
+        }
+      })
+    },
+  }
+  sfbase::plugin_view_stop(v, "")
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("id", codec::Json::String(pvw_plugin)),
+    ("enabled", codec::Json::True),
+    ("state", codec::Json::String("ready")),
+    ("views", codec::Json::Array([codec::Json::String("counter")])),
+    ("wasmSha256", codec::Json::String(sha)),
+    ("installedEpoch", codec::Json::Number(3.0, Option::None)),
+  ])
+  let read = sfbase::TopicState::{ value: Some(codec::Json::Object(o)), error: Option::None, version: 5, waiting: false }
+  sfbase::plugin_view_follow(src, v, "ws1", "st1", read)
+  if !(v.state.untracked() == sfbase::PluginViewState::Stopped("api_host_too_old")) || sfbase::plugin_view_memory(v) != 0L { panic("stopped for its API") }
+  if calls.length() != 1 { panic("asked once: " + calls.join(",")) }
+  if v.api_refused != sha + ":3" { panic("kept by its entry: " + v.api_refused) }
+  sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ ..read, version: 6 })
+  if calls.length() != 1 || !(v.state.untracked() == sfbase::PluginViewState::Stopped("api_host_too_old")) { panic("not asked again: " + calls.join(",")) }
+  // (installed again with the same module, its manifest changed: asked again)
+  o.set("installedEpoch", codec::Json::Number(4.0, Option::None))
+  sfbase::plugin_view_follow(src, v, "ws1", "st1", sfbase::TopicState::{ value: Some(codec::Json::Object(o)), error: Option::None, version: 7, waiting: false })
+  if calls.length() != 2 { panic("asked again for another entry: " + calls.join(",")) }
+}

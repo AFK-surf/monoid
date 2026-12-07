@@ -30,6 +30,12 @@ import "wasm_vm"
 // in place, its tree and state as they were, its instance let go of (begun again at the next press), and no other view
 // is touched.
 //
+// Before its module is audited or compiled, the view's API (`views.sidebar_applet`, `plugin_proto`'s surface_api.pion) is held to
+// what this app speaks, its alphas only while 实验性功能's `plugins` is on (plugin_view_api): one built for a newer app,
+// an older one, or an experiment turned off stops it at once (`api_host_too_old`, `api_plugin_too_old`,
+// `api_alpha_disabled`), no module compiled, no memory held. `OP_UI_INIT` tells it what it runs under: `hostApi` (the
+// version both speak) and `capabilities` (plugin_view_capabilities), each a field a view built before may ignore.
+//
 // Its linear memory is let go of as the mini-programs' is (viz_mbui_release_idle) and as no page shows it any longer
 // (plugin_view_left: nothing follows its plugin then), and its module begun again as it is
 // next pressed (`monoid_plugin_init`, never `OP_UI_INIT` again: the tree and state shown are the app's). A plugin that
@@ -74,6 +80,9 @@ pub struct PluginView {
   mut sha : String
   /// The SHA-256 of the module asked of the core and not yet answered ("": none).
   mut asked : String
+  /// The entry (`<module SHA-256>:<installed epoch>`) whose module was refused for its API version (not experiments
+  /// being off): not asked for again while it is the one named (plugin_view_follow); "": none.
+  pub mut api_refused : String
   mut manifest : Option[proto::Manifest]
   mut bytes : Option[Bytes]
   mut inst : Option[wasm_vm::WasmInstance]
@@ -145,6 +154,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     view,
     sha: "",
     asked: "",
+    api_refused: "",
     manifest: Option::None,
     bytes: Option::None,
     inst: Option::None,
@@ -223,6 +233,7 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   v.released = false
   v.sha = ""
   v.asked = ""
+  v.api_refused = ""
   v.state.set(PluginViewState::Stopped(why))
 }
 
@@ -261,27 +272,74 @@ pub fn plugin_view_left(v : PluginView) -> Unit {
 /// (the view stopped), or why it did not open.
 pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, granted : String, bytes : Bytes) -> Result[Unit, String] {
   plugin_view_drop(v)
-  let checked = pv_check(v, sha, manifest_text, granted, bytes)
-  match checked {
-    Err(e) => {
+  match pv_check(v, sha, manifest_text, granted, bytes) {
+    // (one plugin_view_follow keeps, so the same entry is not asked for again while it is the one named)
+    Err(PvRefused::Api(code)) => {
+      plugin_view_stop(v, code)
+      return Err(code)
+    }
+    Err(PvRefused::Checks(e)) => {
       plugin_view_stop(v, "refused:" + e)
       return Err(e)
     }
     Ok(m) => {
+      v.api_refused = ""
       v.sha = sha
       v.manifest = Some(m)
       v.bytes = Some(bytes)
       v.released = false
     }
   }
-  pv_run(v, proto::OP_UI_INIT, [("state", pv_state_proto(v))])
+  pv_run(v, proto::OP_UI_INIT, pv_init_fields(v))
+}
+
+///|
+/// What a sidebar applet's view may run under here: `Ok` the API version both speak, else the refusal's code
+/// (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while 实验性功能's `plugins` is on.
+pub fn plugin_view_api(m : proto::Manifest) -> Result[String, String] {
+  plugin_view_api_with(m, proto::api_supports_of("views.sidebar_applet"), plugins_feature.untracked())
+}
+
+///|
+/// plugin_view_api for an app speaking `supported`: `Ok` the newest version it speaks of the view's major (what the
+/// view is told it runs under, `hostApi`).
+pub fn plugin_view_api_with(m : proto::Manifest, supported : Array[proto::SurfaceApiSupport], allow_alpha : Bool) -> Result[String, String] {
+  match proto::check_surface_api(m, "views.sidebar_applet", supported, allow_alpha) {
+    proto::ApiCompat::Compatible(v) =>
+    match proto::api_host_version(supported, Some(v)) {
+      Some(h) => Ok(proto::api_version_text(h))
+      Option::None => Ok(proto::api_version_text(v))
+    }
+    other => Err(proto::api_compat_code(other))
+  }
+}
+
+///|
+/// What `OP_UI_INIT` hands the view: its state, the newest API of its major this app speaks and what this app's
+/// renderer does.
+fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
+  let fields = [("state", pv_state_proto(v))]
+  match v.manifest {
+    Some(m) =>
+    match plugin_view_api(m) {
+      Ok(api) => fields.push(("hostApi", proto::js(api)))
+      Err(_) => ()
+    }
+    Option::None => ()
+  }
+  let caps : Array[proto::Json] = []
+  for c in plugin_view_capabilities() {
+    caps.push(proto::js(c))
+  }
+  fields.push(("capabilities", proto::Json::Arr(caps)))
+  fields
 }
 
 ///|
 /// A view that did not open (Unopened) asked again for its tree.
 pub fn plugin_view_retry(v : PluginView) -> Unit {
   if v.state.untracked() is PluginViewState::Unopened(_) && v.bytes is Some(_) {
-    pv_run(v, proto::OP_UI_INIT, [("state", pv_state_proto(v))]) |> ignore
+    pv_run(v, proto::OP_UI_INIT, pv_init_fields(v)) |> ignore
   }
 }
 
@@ -289,19 +347,29 @@ pub fn plugin_view_retry(v : PluginView) -> Unit {
 /// The manifest `text` cut to `granted`, which the module `bytes` runs under, where all are what the registry names: the
 /// bytes hash to `sha`, the manifest is valid and names that hash, this sidebar applet is in it and granted, and the
 /// module passes its audit.
-fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes : Bytes) -> Result[proto::Manifest, String] {
+fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes : Bytes) -> Result[proto::Manifest, PvRefused] {
   let actual = crypto::sha256_hex(bytes)
   if actual != sha {
-    return Err("module hash " + actual + " is not the registry's " + sha)
+    return Err(PvRefused::Checks("module hash " + actual + " is not the registry's " + sha))
   }
   let asked = match proto::parse_manifest(text) {
     Ok(m) => m
-    Err(issues) => return Err("manifest: " + (if issues.length() > 0 { issues[0].path + " " + issues[0].message } else { "invalid" }))
+    Err(issues) => return Err(PvRefused::Checks("manifest: " + (if issues.length() > 0 { issues[0].path + " " + issues[0].message } else { "invalid" })))
   }
   if asked.id != v.plugin {
-    return Err("manifest is of " + asked.id)
+    return Err(PvRefused::Checks("manifest is of " + asked.id))
   }
-  let m = reg::effective_manifest(asked, reg::granted_keys(granted)?)
+  // (its API before its module is audited or its title said: one built for a newer app may import what this one
+  // does not serve)
+  match plugin_view_api(asked) {
+    Err(code) => return Err(PvRefused::Api(code))
+    Ok(_) => ()
+  }
+  let granted_keys = match reg::granted_keys(granted) {
+    Ok(k) => k
+    Err(e) => return Err(PvRefused::Checks(e))
+  }
+  let m = reg::effective_manifest(asked, granted_keys)
   let mut title = Option::None
   for c in m.contributes.views {
     if c.slot == "sidebar_applet" && c.id == v.view {
@@ -310,13 +378,20 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
   }
   match title {
     Some(t) => v.title.set(if t.length() > 0 { t } else { m.name })
-    Option::None => return Err("no sidebar applet `" + v.view + "` granted")
+    Option::None => return Err(PvRefused::Checks("no sidebar applet `" + v.view + "` granted"))
   }
   let report = proto::audit_wasm(m, bytes, actual)
   if !report.ok {
-    return Err("audit: " + (if report.issues.length() > 0 { report.issues[0].code + " " + report.issues[0].message } else { "refused" }))
+    return Err(PvRefused::Checks("audit: " + (if report.issues.length() > 0 { report.issues[0].code + " " + report.issues[0].message } else { "refused" })))
   }
   Ok(m)
+}
+
+///|
+/// Why pv_check refused a module: its API (the refusal's code), or anything else (its words).
+enum PvRefused {
+  Api(String)
+  Checks(String)
 }
 
 ///|

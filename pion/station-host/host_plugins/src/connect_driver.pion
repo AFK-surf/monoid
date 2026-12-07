@@ -578,7 +578,8 @@ pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : re
   }
   for e in rk.registry.entries {
     match effective_of(e) {
-      Some(m) if m.contributes.connect.is_some() && rk.usable(e.id) is Ok(_) => out.push((e.id, e.wasm_sha256))
+      // (one of a connect API this station does not speak is left out: it would claim the connect from a station that runs it)
+      Some(m) if m.contributes.connect.is_some() && api_refusal(m, "connect") == "" && rk.usable(e.id) is Ok(_) => out.push((e.id, e.wasm_sha256))
       _ => ()
     }
   }
@@ -586,9 +587,23 @@ pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : re
 }
 
 /// Connect plugin `id` of `ws` as it may run here: its effective manifest, its module's hash and the module, read
-/// and checked (`load_entry`).
+/// and checked (`load_entry`); one of a connect API this station does not speak is refused before its module is read,
+/// never a trap.
 pub fn PluginTools::connect_module(self : PluginTools, ws : String, policy : reg::SafeModePolicy, id : String) -> Result[(proto::Manifest, String, Bytes), String] {
   let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
+  match reg::find_entry(rk.registry, id) {
+    Some(e) =>
+    match effective_of(e) {
+      Some(m) => {
+        let api = api_refusal(m, "connect")
+        if api != "" {
+          return Err(id + " cannot run here: " + api)
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
   let (e, wasm) = load_entry(self.data, rk, id)?
   match effective_of(e) {
     Some(m) if m.contributes.connect.is_some() => Ok((m, e.wasm_sha256, wasm))

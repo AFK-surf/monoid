@@ -276,6 +276,11 @@ pub fn PluginTools::hook(self : PluginTools, ws : String, policy : reg::SafeMode
     if host_runtime::cancelled(env.stop) || (env.clock)() >= deadline {
       break
     }
+    let api = api_refusal(m, "hooks")
+    if api != "" {
+      out.push(HookRan::{ id: entry.id, outcome: "not run " + api })
+      continue
+    }
     let wasm = match load_entry(self.data, rk, entry.id) {
       Ok((_, b)) => b
       Err(why) => {

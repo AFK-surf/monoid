@@ -60,3 +60,17 @@ test "cli: a schedule module of another protocol is refused, a registry's readin
     )
   }
 }
+
+test "cli: a surface no host of this build runs at the version its manifest says is refused" {
+  let newer = manifest(ZERO).replace(
+    "\"contributes\": { \"sched\": { \"hooks\": [\"score\"], \"protocol\": 2 } }",
+    "\"apiVersions\": { \"tools\": \"v2.0\" }, \"contributes\": { \"tools\": [{ \"name\": \"add\", \"description\": \"Adds.\" }] }",
+  )
+  ck(newer.contains("v2.0"), "replaced")
+  let v = verify(newer, Bytes::new(16))
+  let mut said = false
+  for i in proto::jarr(v.report, "issues") {
+    said = said || proto::jstr_or(i, "code", "") == "api_host_too_old"
+  }
+  ck(!v.ok && proto::jstr_or(v.report, "stage", "") == "manifest" && said, "refused as too new for this host")
+}
