@@ -441,6 +441,56 @@ test("a_share_whose_new_workspace_was_not_told_is_finished_after_a_restart", asy
   again.close();
 });
 
+test("incremental add preserves another recipient still awaiting registration", async () => {
+  const { host, core, wire } = await setUp("admin", threadView(7, 3), [row()], "admin");
+  try {
+    wire.served.add("wc/c1").add("wc/c2");
+    const targets = [{ workspace: "wa", name: "甲" }, { workspace: "ws", name: "W" }];
+    shareAnswers(host, () => ({ xshare: { to: targets, write: false } }));
+    const key = "wc/c1\tk1";
+    core.inner.data.put("xshareOwed", "wc", { owed: { [key]: ["wa"] } });
+    const ui = core.connect();
+    const values = new Map<number, unknown>();
+    subscribe(core, ui, 1, { topic: "chatSearch", scope: "ws", query: "部署", elsewhere: true, limit: 8 });
+    await host.settle();
+    await host.time.pass(2000);
+    await host.settle();
+    apply(host, values);
+    const item = v(values, 1).items.find((i: J) => i.station === "wc/c1");
+    call(core, ui, 2, "chat.xshareAdd", { station: "wc/c1", id: item.id, workspace: "ws", prefer: "ws/st" });
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 2));
+    assert.deepEqual(core.inner.data.record("xshareOwed", "wc"), { owed: { [key]: ["wa"] } });
+  } finally {
+    core.close();
+  }
+});
+
+test("a_share_whose_owed_workspaces_cannot_be_written_down_asks_its_station_nothing", async () => {
+  const { host, core, wire } = await setUp();
+  const bodies = shareAnswers(host);
+  const { SqlError } = await import("../src/host.ts");
+  // (every commit refused: the disk full)
+  const restore: (() => void)[] = [];
+  for (const sql of host.sqls.values()) {
+    const exec = sql.exec.bind(sql);
+    sql.exec = (query: string) => {
+      if (query === "COMMIT") throw new SqlError("database or disk is full", "full");
+      return exec(query);
+    };
+    restore.push(() => (sql.exec = exec));
+  }
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  call(core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await host.settle();
+  for (const r of restore) r();
+  assert.equal(answerOf(host, values, 1).error?.code, "storage");
+  assert.deepEqual(bodies, [], "its station not asked");
+  assert.deepEqual(wire.asked, []);
+  core.close();
+});
+
 test("a_row_offers_in_its_menu_what_its_page_does_sharing_it_and_a_picture_of_it", async () => {
   // The viewer (a@x.com) as a member, its starter, an admin, a read-only member: a row's mayShare and mayPublish as its
   // page's xshare.may and publish.may (its whole row's, `chatRow`, as its menu reads it; the list's rows say none).

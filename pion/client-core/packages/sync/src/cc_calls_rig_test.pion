@@ -1226,3 +1226,42 @@ test "station.join of a whole station another account reaches: either side confi
   }
   let _ = a
 }
+
+test "station.join of a whole station another account reaches: confirmed again while enrolled or while the station answers: nothing sent or taken" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (_a, b, _h, _g, _asked) = rg_two_accounts(rt, "rg-join-xs-stands", lw_seed(238), st)
+  // (the enrollment held until the test answers it)
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  let mays : Array[() -> Bool] = []
+  b.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    held.push(k)
+    mays.push(may)
+  })
+  let join = "{\"workspace\":\"" + RG_WS2 + "\",\"station\":\"" + LW_WS + "/" + LW_ST + "\"}"
+  let _ = lw_call(b, 1, "station.join", join)
+  let _ = rt.run_ready()
+  rg_must(held.length() == 1, "enrolling")
+  let gen = b.auth.workspace_auth_gen(RG_WS2).to_int64()
+  let _ = b.membership.install_pending_auth_confirm(RG_WS2, gen, 2L)
+  rg_must(!(mays[0])(), "the enrollment not made once confirmed again")
+  (held[0])(Ok(base_codec::json_obj([("token", base_codec::json_str("t-9"))])))
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(b, 1)).0 == ClientCore::pending_confirm_err().code && rg_held(st, "POST /workspaces/join") == 0, "the workspace joined confirmed again: nothing sent")
+  // the station's home confirmed again while the station answers: its answer not taken
+  let st2 = LwStation::new(rt)
+  let (a2, b2, _h2, _g2, _asked2) = rg_two_accounts(rt, "rg-join-xs-stands-2", lw_seed(239), st2)
+  let _ = lw_call(b2, 2, "station.join", join)
+  let _ = rt.run_ready()
+  rg_must(rg_held(st2, "POST /workspaces/join") == 1, "sent")
+  let gen2 = a2.auth.workspace_auth_gen(LW_WS).to_int64()
+  let _ = a2.membership.install_pending_auth_confirm(LW_WS, gen2, 2L)
+  let _ = rg_answer(st2, "POST /workspaces/join", 200, "{\"workspaces\":[],\"canJoin\":true,\"joined\":{\"workspace\":\"" + RG_WS2 + "\"}}")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(b2, 2)).0 == ClientCore::pending_confirm_err().code, "not taken: " + rg_s(rg_frame(b2, 2)))
+  match store::get_workspace_pref(a2.db, LW_WS, "memberships:" + LW_WS + "/" + LW_ST) {
+    sql::SqlResult::Ok(None) => ()
+    _ => rg_must(false, "nothing written of it")
+  }
+}

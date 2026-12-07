@@ -200,7 +200,7 @@ fn ClientCore::adb_renew_offers(self : ClientCore) -> Unit {
       self.adb_stop_manual(keep_tunnels=true)
       self.adb.manual_offer = Some(self.adb_open_offer(o.station, o.ports, o.cap, o.until, true, tunnels=Some(o.tunnels)))
     }
-    Some(_) => self.adb_stop_manual()
+    Some(o) => self.adb_stop_manual(why=self.adb_ended_why(o))
     // (none: nothing to offer again, why the last one ended still said)
     None => ()
   }

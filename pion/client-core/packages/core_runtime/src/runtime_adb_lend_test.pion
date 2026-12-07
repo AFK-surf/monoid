@@ -253,6 +253,16 @@ test "core-flows: the same station offered anew on another port keeps its tunnel
   runtime_integration_must(base_codec::json_get(now, "phase") is Some(base_codec::Json::Str("offered")), "still offered: " + base_codec::json_stringify(now))
   runtime_integration_must(base_codec::json_get(now, "adb") is Some(base_codec::Json::Str("connected")), "the new offer's state: " + base_codec::json_stringify(now))
   runtime_integration_must(proto_int_rt(now, "connectPort") == Some(41299), "its new port: " + base_codec::json_stringify(now))
+  // back to the first port: its old refusal not said again, it is tried anew
+  send(h, sess, "{\"id\":505,\"call\":\"adb.share\",\"params\":{\"station\":\"" + st + "\",\"connect\":41234}}")
+  let _ = drain_and_emit(sess)
+  phone_shell_handle(h, phone_shell_take(h, "conn.openBi", 7001), 7111)
+  phone_shell_reply(h, phone_shell_take(h, "istream.write", 7111), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.finish", 7111), base_codec::json_obj([]))
+  phone_shell_reply(h, phone_shell_take(h, "istream.read", 7111), base_codec::json_obj([]), bytes=Some("{\"status\":200,\"headers\":{}}\n{\"adb\":\"connected\"}\n".to_bytes()))
+  let _ = drain_and_emit(sess)
+  let back = emitted_view(503L)
+  runtime_integration_must(proto_int_rt(back, "connectPort") == Some(41234) && base_codec::json_get(back, "refusedPort").is_none(), "A again, not said refused: " + base_codec::json_stringify(back))
 }
 
 fn proto_int_rt(j : base_codec::Json, k : String) -> Option[Int] {

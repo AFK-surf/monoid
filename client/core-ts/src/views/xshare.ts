@@ -181,8 +181,6 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
     // station shares it with that was not told yet: a sharing asked again finishes what one before left). Written down
     // before its station is asked: it may take it and its answer never come.
     const tell = targets.filter((t) => (!before.to.some((w) => w.workspace === t.workspace) || owes(inner, station, key, t.workspace)) && t.stations.length > 0);
-    const willAdd = a.add === undefined || targets.some((t) => t.workspace === a.add);
-    if (willAdd && tell.length > 0) owe(inner, station, key, [...arr(owedHeld(inner, station)[key]), ...tell.map((t) => t.workspace)]);
     const done = yield* Effect.result(
       Effect.gen(function* () {
         // (the conversation shared, so a station refuses where the session's key would give another: 409)
@@ -193,6 +191,11 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
         // is to be updated first.
         // (an add whose workspace is none to add, the chat's own, writes nothing: never the whole list)
         if (a.add !== undefined && added === undefined) return null;
+        // (what is owed on disk first: one that could not be written down asks its station nothing)
+        if (tell.length > 0) {
+          owe(inner, station, key, [...arr(owedHeld(inner, station)[key]), ...tell.map((t) => t.workspace)]);
+          yield* Effect.mapError(inner.data.writtenDurableForWorkspace(addr.workspace), (e) => new CoreError("storage", e.message));
+        }
         const asked = added === undefined
           ? put(whole)
           : Effect.catch(put({ add: added, ...(thread !== null ? { thread } : {}) }), (e: CoreError) => Effect.fail(e.status === 400 && e.message.startsWith("to:") ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e));
@@ -206,8 +209,12 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
           const now = inner.data.thread(station, thread);
           if (isObject(now)) inner.stations.putThread(station, { ...now, xshare: get(answer, "xshare") ?? null });
         }
-        // (its station answered: what it no longer shares it with is owed nothing)
-        owe(inner, station, key, arr(owedHeld(inner, station)[key]).filter((w: string) => targets.some((t) => t.workspace === w)));
+        // (its station answered: what it no longer shares it with, as it says, is owed nothing; an answer that says
+        // nothing of it leaves what is owed as it was)
+        if (isObject(answer) && "xshare" in answer) {
+          const shared = new Set(arr(get(get(answer, "xshare"), "to")).map((w) => str(get(w, "workspace"))));
+          owe(inner, station, key, arr(owedHeld(inner, station)[key]).filter((w: string) => shared.has(w)));
+        }
         const stationName = inner.views.stationName(station);
         for (const target of tell) {
           const body = { workspace: addr.workspace, name: here?.name ?? addr.workspace, station: addr.station, stationName };

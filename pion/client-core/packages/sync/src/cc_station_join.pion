@@ -145,8 +145,8 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
   }
   let enroll = fn(person : Option[String]) -> Unit {
     let path = "/v1/workspaces/" + present::encode_uri_component(ws) + (if tasks { "/rigs/enrollments" } else { "/enrollments" })
-    exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), false, fn() -> Bool { signed_in().is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      match signed_in() {
+    exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), false, fn() -> Bool { stands().is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match stands() {
         Some(e) => {
           fail(e)
           return
@@ -186,8 +186,8 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
         None => ()
       }
       let sent = src.station_send_k(st, "POST", "/workspaces/join", base_codec::json_obj(body), "station-join", fn(got : StationGot) -> Unit {
-        // (an answer after either side moved on: nothing of it taken)
-        match signed_in() {
+        // (an answer after either side moved on, confirmed again or its permissions changed: nothing of it taken)
+        match stands() {
           Some(e) => {
             fail(e)
             return
@@ -202,13 +202,6 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
           } else {
             // (taken into that lock where this device may sign it in; else that workspace's owner confirms it by its code)
             if lock_head.is_some() && !tasks {
-              match stands() {
-                Some(e) => {
-                  fail(e)
-                  return
-                }
-                None => ()
-              }
               self.join_take_in(ws, sub, sid, fn() -> Unit {
                 match signed_in() {
                   Some(e) => fail(e)

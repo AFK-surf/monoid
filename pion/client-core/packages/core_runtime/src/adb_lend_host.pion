@@ -58,6 +58,15 @@ fn wire_adb_lending(sess : RuntimeSession) -> Unit {
       let run = match runs.get(st) {
         Some(was) if physical_equal(was.lifetime, lifetime) && !lifetime.is_closed() => {
           // (the same lending offered anew: what it offers now, its tunnels as they are)
+          // (a refusal said of the port offered before is said of none now: offered A, B, then A again, A is tried anew)
+          let same_port = match (was.port, port) {
+            (Some(o), Some(n)) => base_codec::json_stringify(o) == base_codec::json_stringify(n)
+            (None, None) => true
+            _ => false
+          }
+          if !same_port {
+            was.refused_port = None
+          }
           was.may = may
           was.show = show
           was.ports = ports
