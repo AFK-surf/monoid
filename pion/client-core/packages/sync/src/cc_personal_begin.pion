@@ -273,7 +273,7 @@ fn ClientCore::personal_sign_genesis_k(
       match r {
         Err(err) => k(Err(err))
         Ok(_) => {
-          if st.seen.length() > 0 {
+          if st.seen.length() > 0 && st.seen_as_landed.is_none() {
             st.seen_as_landed = Some(lock_entry_hash(codec_to_form(st.seen[0]), c))
           }
           st.seen = []
@@ -364,7 +364,12 @@ fn ClientCore::personal_sign_genesis_k(
                   None => ()
                 }
                 match again {
-                  CloudLockStep::Done(_) => after_cloud()
+                  // (the root replaced at the cloud is one the restart leaves, as one seen as it landed: told by a
+                  // station after, it is never taken for this lock begun anew elsewhere, `#leave`)
+                  CloudLockStep::Done(_) => {
+                    st.seen_as_landed = Some(g)
+                    after_cloud()
+                  }
                   CloudLockStep::Refused(e2, _, _) => if e2.code == "lock_exists" { reject() } else { k(Err(e2)) }
                 }
               })
@@ -532,7 +537,7 @@ fn ClientCore::personal_begin_here_k(
       }
       None => ()
     }
-    if self.personal_standing() != replace_from {
+    if personal_standing_class(self.personal_standing()) != personal_standing_class(replace_from) {
       done()
       k(Err(self.personal_begun_err()))
       return
@@ -540,6 +545,13 @@ fn ClientCore::personal_begin_here_k(
     st.beginning = Some(over)
     self.personal_sign_genesis_k(fence, handle, body, true, replace, finish, still=still)
   })
+}
+
+/// A standing as a begin goes by it (`#beginHere`, which compares the root alone): a device on no lock of its person's
+/// that a station told it of meanwhile (`none` to `outside`, or back) stands where it did, the root pinned the same; a
+/// device taken off the lock it was on (`member` to `outside`) does not.
+fn personal_standing_class(standing : String) -> String {
+  if standing == "none" { "outside" } else { standing }
 }
 
 /// This person's lock begun anew here, this device its first and only one, in place of the one pinned (`restart`,
@@ -618,7 +630,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       }
       None => ()
     }
-    if self.personal_standing() != replace_from || self.personal_root() != over {
+    if personal_standing_class(self.personal_standing()) != personal_standing_class(replace_from) || self.personal_root() != over {
       finish(Err(self.personal_begun_err()))
       return
     }

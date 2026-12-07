@@ -2906,7 +2906,10 @@ export class PersonalLock {
                 ? rootOf(cur.entries)
                 : null;
             if (genesis === null) return Effect.fail(err);
+            // (the root replaced at the cloud is one the restart leaves, as one seen as it landed: told by a station
+            // after, it is never taken for this lock begun anew elsewhere, `#leave`)
             return postCloud(genesis).pipe(
+              Effect.tap(() => Effect.sync(() => void this.#seenAsLanded.set(sub, genesis))),
               Effect.catch((e2) => (e2.code === "lock_exists" ? rejectGenesis() : Effect.fail(e2))),
             );
           });
@@ -2981,7 +2984,7 @@ export class PersonalLock {
         if (!this.#beginning.has(sub) || this.root(sub) !== this.#beginning.get(sub)) return yield* Effect.fail(this.#begunMeanwhile());
         yield* this.#pin(sub, [e]);
         const seenThen = this.#seen.get(sub);
-        if (seenThen !== undefined) this.#seenAsLanded.set(sub, rootOf(seenThen));
+        if (seenThen !== undefined && !this.#seenAsLanded.has(sub)) this.#seenAsLanded.set(sub, rootOf(seenThen));
         this.#putSeen(sub, null);
         this.#env.changed();
         return Effect.succeed(null);

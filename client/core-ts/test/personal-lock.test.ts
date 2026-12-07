@@ -1950,6 +1950,10 @@ test("strict CAS cloud: explicit restart sends replace (retrying once via GET wh
     assert.deepEqual(posts[0], { cas: true, replace: undefined, seq: 0 });
     assert.deepEqual(posts[1], { cas: true, replace: existingRoot, seq: 0 });
     assert.notEqual(entryHash(stored[0]!), existingRoot, "cloud lock replaced by explicit restart");
+    // (the root it replaced, never seen here, is one it left: a station telling it after never takes this device for
+    // one of a lock begun anew elsewhere, `#leave`)
+    const left = await z.runner.run(z.host.storageGet(`personal-lock-left-${Buffer.from(SUB).toString("hex")}`));
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(left!)), [existingRoot]);
   } finally {
     z.runner.shutdown();
   }
