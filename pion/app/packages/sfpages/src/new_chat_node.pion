@@ -959,6 +959,41 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
+  if signals::untracked(fn() { fresh.starting.get() }) || new_chat_state.placing {
+    return
+  }
+  let v = signals::untracked(on.view)
+  // (by automatic assignment, a chat not made yet: where the workspace's scheduler puts it asked first, before anything
+  // of it goes anywhere, so its files, the chat and its first words all go to the one station it answers
+  // (`newChat.place`); refused, nothing went and the words stay where they are)
+  let key = settings::text(v, "next")
+  if settings::flag(v, "autoStation") && signals::untracked(fn() { fresh.made.get() }) == "" && key != "" {
+    new_chat_state.placing = true
+    let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(on.w.id)), ("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
+    (src.call)("newChat.place", codec::Json::Object(asked), fn(res) {
+      new_chat_state.placing = false
+      match res {
+        Ok(at) => {
+          let there = settings::text(Some(at), "station")
+          let there_name = settings::text(Some(at), "name")
+          new_send_at(on, if there == "" { station } else { there }, if there == "" || there == station || there_name == "" { name } else { there_name }, d)
+        }
+        Err(e) => {
+          ui::haptic(.Reject)
+          sfbase::toast_later(sf::t("web-main.draft.notSent", args=[("error", settings::text(Some(e), "message"))]))
+        }
+      }
+    })
+    return
+  }
+  new_send_at(on, station, name, d)
+}
+
+///|
+/// `new_send_node`'s, once where the chat goes is known: to `station` (its name `name`).
+fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing) -> Unit {
+  let src = on.src
+  let fresh = sfbase::fresh
   if signals::untracked(fn() { fresh.starting.get() }) {
     return
   }

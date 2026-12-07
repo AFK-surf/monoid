@@ -1,58 +1,120 @@
-// Where the workspace's scheduler puts a new chat made by automatic assignment: `POST /scheduling/place` on the
-// station it is about to be made on, asked once as `newChat.create` makes it (choose-calls.ts), never by the core
-// deciding for itself (pion/sched is the station's alone: pion/station-host scheduling_place.pion). A station from
-// before it (404, 405, 501) and a policy `off` or `shadow` leave the chat where it was to be made. Under `enforce` the
-// chat is made only where the policy put it: elsewhere it is not made here (the page has bound its files and first
-// words to the station it showed), the policy's station becomes the pick (choose.ts `placeOn`) and the person is told
-// to send again; refused, or the station failing to answer, nothing is made (never the policy got round).
+// Where the workspace's scheduler puts a new chat made by automatic assignment: `POST /scheduling/place` on a station
+// of the workspace that is up, never decided by the core itself (pion/sched is the station's alone:
+// pion/station-host scheduling_place.pion). The page asks `newChat.place` as its first words are sent, before anything
+// of them goes anywhere, and sends its files, the chat and its first words to the one station it answers; the chat
+// is made there with what was picked on the station shown. A station from before it (404, 405, 501) and a policy
+// `off` or `shadow` leave the chat where it was to be made. Anything else but a policy's station that is up (a
+// refusal, a station not up or task-only, an answer that is not one, a station failing, the workspace's permissions
+// changed meanwhile) places nothing: nothing is made, never the policy got round. `newChat.create` of a key never
+// placed asks once itself and makes the chat only where it was to be made (choose-calls.ts).
 // pion/client-core cc_choose_place.pion is 1:1 with it.
 import { Effect } from "effect";
-import type { Choose } from "./choose.ts";
+import type { Choose, Placement } from "./choose.ts";
 import type { Inner } from "./core.ts";
 import { CoreError } from "./error.ts";
 import { t } from "./i18n.ts";
 import { StationAddr } from "./station/addr.ts";
-import { get as getU } from "./util.ts";
+import { get as getU, isObject } from "./util.ts";
 import { ofAddress } from "./workspace.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
 const get = (v: unknown, k: string): J => getU(v, k);
+const text = (v: J): string | null => (typeof v === "string" && v !== "" ? v : null);
 
 /// What a station from before `/scheduling/place` answers it.
 const BEFORE = [404, 405, 501];
+/// What was picked on the station shown that the chat takes where the scheduler puts it.
+const CARRIED = ["runtime", "model", "effort", "fast", "context"];
 
-/// Asks the scheduler where a new chat on `station` made with `ask` goes: succeeds where it is to be made there,
-/// fails (nothing to be made) otherwise.
-export function placeNew(inner: Inner, choose: Choose, station: string, oName: string, ask: J): Effect.Effect<void, CoreError> {
+/// Where a new chat of scope `scope` by key `key` goes, shown on `station` ("": no station up was shown): the station it
+/// is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.
+export function placeNew(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string): Effect.Effect<{ station: string; name: string | null }, CoreError> {
   return Effect.suspend(() => {
-    const request = choose.placeAsk(station, oName, ask);
-    if (request === null) return Effect.void;
-    const asked = Effect.flatMap(
-      Effect.try({ try: () => inner.stations.link(station)?.addr ?? StationAddr.parse(station), catch: (e) => (e instanceof CoreError ? e : CoreError.invalid(String(e))) }),
-      (addr) => inner.stations.requests.call(addr, "POST", "/scheduling/place", { request }, { quiet: true }),
-    );
-    return Effect.flatMap(
-      Effect.catch(asked, (e) =>
-        e.status !== undefined && BEFORE.includes(e.status)
-          ? Effect.succeed(null)
-          : Effect.fail(CoreError.invalid(t("core-logic.choose.error.place_failed", { error: e.message })))),
-      (answer) => Effect.suspend(() => placed(choose, station, answer)),
-    );
+    if (oName !== "new" || !choose.autoMode(scope)) {
+      if (station === "") return Effect.fail(CoreError.invalid(t("core-logic.choose.error.auto_empty")));
+      return Effect.succeed({ station, name: null });
+    }
+    return Effect.map(decide(inner, choose, scope, station, key, oName), (p) => {
+      choose.place(key, p);
+      return { station: p.station, name: nameOf(choose, scope, p.station) };
+    });
   });
 }
 
-function placed(choose: Choose, station: string, answer: J): Effect.Effect<void, CoreError> {
-  if (answer === null || get(answer, "mode") !== "enforce") return Effect.void;
-  const decision = get(answer, "decision");
-  const target = get(get(decision, "selected"), "targetId");
-  if (typeof target !== "string" || target === "") {
-    const why = get(decision, "why");
-    return Effect.fail(CoreError.invalid(t("core-logic.choose.error.place_refused", { why: typeof why === "string" && why !== "" ? why : String(get(decision, "action") ?? "") })));
-  }
-  if (target === station.slice(station.lastIndexOf("/") + 1)) return Effect.void;
-  const name = choose.placeOn(ofAddress(station), target);
-  return Effect.fail(CoreError.invalid(name !== undefined
-    ? t("core-logic.choose.error.place_moved", { name })
-    : t("core-logic.choose.error.place_unavailable", { name: target })));
+/// `newChat.create` of a key `newChat.place` did not place (an older page, a direct call): asked once, made only where
+/// it was to be made.
+export function placeHere(inner: Inner, choose: Choose, station: string, key: string, oName: string): Effect.Effect<void, CoreError> {
+  return Effect.suspend(() => {
+    const scope = ofAddress(station);
+    if (oName !== "new" || !choose.autoMode(scope)) return Effect.void;
+    return Effect.flatMap(decide(inner, choose, scope, station, key, oName), (p) =>
+      p.station === station
+        ? Effect.void
+        : Effect.fail(CoreError.invalid(t("core-logic.choose.error.place_elsewhere", { name: nameOf(choose, scope, p.station) ?? p.station }))));
+  });
+}
+
+function nameOf(choose: Choose, scope: string, station: string): string | null {
+  const s = choose.upIn(scope, station.slice(station.lastIndexOf("/") + 1));
+  return typeof s?.name === "string" && s.name !== "" ? s.name : null;
+}
+
+function decide(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string): Effect.Effect<Placement, CoreError> {
+  return Effect.suspend(() => {
+    // (asked of the station shown, else of any of the workspace's up: an empty allowlist leaves the policy its say)
+    const shownId = station === "" ? null : station.slice(station.lastIndexOf("/") + 1);
+    const asked = (shownId !== null ? choose.upIn(scope, shownId) : undefined) ?? choose.upIn(scope, null);
+    if (asked === undefined) return Effect.fail(CoreError.invalid(t("core-logic.choose.error.auto_empty")));
+    const at: string = asked.station;
+    const preview = choose.preview(at, oName);
+    const sticky = choose.autoRecent(scope);
+    const preset = text(get(preview, "preset")) ?? text(get(get(preview, "presetCopy"), "id"));
+    const request: J = { kind: "chat", workspace: scope, ...(key !== "" ? { key } : {}) };
+    for (const f of ["runtime", "model", "effort"]) if (text(get(preview, f)) !== null) request[f] = preview[f];
+    if (preset !== null) request.presetId = preset;
+    if (sticky !== undefined) request.stickyStation = sticky;
+    const gen = inner.store.authGen.workspaceAuthGen(scope);
+    const failed = (error: string) => CoreError.invalid(t("core-logic.choose.error.place_failed", { error }));
+    const call = Effect.flatMap(
+      Effect.try({ try: () => inner.stations.link(at)?.addr ?? StationAddr.parse(at), catch: (e) => (e instanceof CoreError ? e : failed(String(e))) }),
+      (addr) => inner.stations.requests.call(addr, "POST", "/scheduling/place", { request }, { quiet: true }),
+    );
+    return Effect.flatMap(
+      Effect.match(call, { onFailure: (e): { e: CoreError } => ({ e }), onSuccess: (answer): { answer: J } => ({ answer }) }),
+      (got): Effect.Effect<Placement, CoreError> => {
+        // (what it was asked under gone meanwhile: its answer dropped, nothing made)
+        if (inner.store.authGen.workspaceAuthGen(scope) !== gen) return Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
+        // (where it was to be made, the allowlist checked there as before: choose.ts `assertCreateStation`)
+        const before: Effect.Effect<Placement, CoreError> = station !== ""
+          ? Effect.succeed({ station, policy: false })
+          : Effect.fail(CoreError.invalid(t("core-logic.choose.error.auto_empty")));
+        if ("e" in got) return got.e.status !== undefined && BEFORE.includes(got.e.status) ? before : Effect.fail(failed(got.e.message));
+        const answer = got.answer;
+        const mode = get(answer, "mode");
+        if (!isObject(answer) || get(answer, "ok") !== true || (mode !== "off" && mode !== "shadow" && mode !== "enforce")) {
+          return Effect.fail(failed(t("core-logic.choose.error.place_unread")));
+        }
+        if (mode !== "enforce") return before;
+        const decision = get(answer, "decision");
+        const selected = get(decision, "selected");
+        const target = text(get(selected, "targetId"));
+        if (get(decision, "action") !== "admit_now" || target === null) {
+          const why = text(get(decision, "why")) ?? text(get(decision, "action")) ?? "";
+          return Effect.fail(CoreError.invalid(t("core-logic.choose.error.place_refused", { why })));
+        }
+        const up = choose.upIn(scope, target);
+        if (up === undefined) return Effect.fail(CoreError.invalid(t("core-logic.choose.error.place_unavailable", { name: target })));
+        const there: string = up.station;
+        // (where the page showed: as picked there, the person's account too)
+        if (there === station) return Effect.succeed({ station, policy: true });
+        const carry: J = {};
+        for (const f of CARRIED) if (get(preview, f) !== undefined && get(preview, f) !== null) carry[f] = preview[f];
+        // (the account the policy chose, where it is the station's own; else the station picks by the same policy)
+        const account = text(get(selected, "accountId"));
+        if (account !== null && choose.hasProfile(there, account)) carry.profile = account;
+        return Effect.succeed({ station: there, policy: true, carry });
+      },
+    );
+  });
 }

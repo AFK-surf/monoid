@@ -34,6 +34,8 @@ import "view"
 struct NewChatPage {
   mut asked : String
   mut send_seq : Int
+  /// Where the workspace's scheduler puts the chat being sent is asked (`newChat.place`): another send waits for it.
+  mut placing : Bool
 }
 
 ///|
@@ -46,6 +48,7 @@ struct NewChatPage {
 ///|
 fn new_chat_reset() -> Unit {
   new_chat_state.asked = ""
+  new_chat_state.placing = false
   new_chat_asked_seq.set(0)
 }
 

@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.rig.card.hintOwner" => Some(LangEntries::{ zh: CatalogEntry::Plain("请它的所有者 {owner} 在 still.fail app 中批准。"), zh_tw: CatalogEntry::Plain("請它的所有者 {owner} 在 still.fail app 中核准。"), en: CatalogEntry::Plain("Its owner {owner} must approve it in the still.fail app."), ja: CatalogEntry::Plain("所有者の {owner} さんが still.fail アプリで承認してください。"), ko: CatalogEntry::Plain("소유자 {owner}님이 still.fail 앱에서 승인해야 합니다.") })
     "station.rig.card.titleDevice" => Some(LangEntries::{ zh: CatalogEntry::Plain("申请使用设备「{device}」（在 station「{rig}」上）：{reason}"), zh_tw: CatalogEntry::Plain("申請使用裝置「{device}」（在 station「{rig}」上）：{reason}"), en: CatalogEntry::Plain("Request to use device “{device}” (on station “{rig}”): {reason}"), ja: CatalogEntry::Plain("station「{rig}」上のデバイス「{device}」の使用を申請：{reason}"), ko: CatalogEntry::Plain("station “{rig}”의 기기 “{device}” 사용 요청: {reason}") })
     "station.rig.card.titleRig" => Some(LangEntries::{ zh: CatalogEntry::Plain("申请使用 station「{rig}」：{reason}"), zh_tw: CatalogEntry::Plain("申請使用 station「{rig}」：{reason}"), en: CatalogEntry::Plain("Request to use station “{rig}”: {reason}"), ja: CatalogEntry::Plain("station「{rig}」の使用を申請：{reason}"), ko: CatalogEntry::Plain("station “{rig}” 사용 요청: {reason}") })
     "station.rig.ended.archived" => Some(LangEntries::{ zh: CatalogEntry::Plain("对话已归档"), zh_tw: CatalogEntry::Plain("對話已封存"), en: CatalogEntry::Plain("The chat was archived"), ja: CatalogEntry::Plain("チャットがアーカイブされました"), ko: CatalogEntry::Plain("대화가 보관되었습니다") })

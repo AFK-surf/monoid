@@ -797,7 +797,7 @@ pub fn ClientCore::choose_overview_came(self : ClientCore, station : String, cha
 /// Whether `call_name` is one of the choose calls (`core/calls.ts` `kind: "choose"`).
 fn is_choose_call(call_name : String) -> Bool {
   match call_name {
-    "newChat.pick" | "newChat.create" | "newChat.migrate" | "pick.set" | "pick.defaultTui" | "pick.like" | "pick.forget" | "pick.save" | "pick.repick" | "pick.borrow" => true
+    "newChat.pick" | "newChat.create" | "newChat.place" | "newChat.migrate" | "pick.set" | "pick.defaultTui" | "pick.like" | "pick.forget" | "pick.save" | "pick.repick" | "pick.borrow" => true
     _ => false
   }
 }
@@ -819,7 +819,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       Err(e) => Some(protocol::CoreEvent::Err(id, e))
     }
   }
-  let needs : Array[String] = if call_name == "newChat.pick" { ["scope"] } else if call_name == "newChat.create" { ["station"] } else if call_name.starts_with("pick.") { ["station", "of"] } else { [] }
+  let needs : Array[String] = if call_name == "newChat.pick" { ["scope"] } else if call_name == "newChat.create" { ["station"] } else if call_name == "newChat.place" { ["scope", "key"] } else if call_name.starts_with("pick.") { ["station", "of"] } else { [] }
   for i in 0..<needs.length() {
     if present::cj_text(params, needs[i]).is_none() {
       return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", needs[i])]))))
@@ -844,6 +844,20 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
     }
     if station.length() > 0 && station != present::AUTO_STATION {
       match self.write_refused(choose_address(scope_ws, station)) {
+        Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+        None => ()
+      }
+    }
+  } else if call_name == "newChat.place" {
+    let scope_ws = field("scope")
+    if !self.choose_ws_held(scope_ws) {
+      return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+    }
+    if self.membership.has_pending_auth_confirm(scope_ws) {
+      return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
+    }
+    if station.length() > 0 {
+      match self.write_refused(station) {
         Some(e) => return Some(protocol::CoreEvent::Err(id, e))
         None => ()
       }
@@ -875,28 +889,51 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         Some(e) => return err(e)
         None => ()
       }
-      match self.choose_assert_create_station(station, of_name) {
+      // (by the key the page named it by as its first words were sent: the topic's `next`)
+      let key = field("key")
+      // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: cc_choose_place.pion)
+      let placed = if of_name == "new" && key.length() > 0 { self.choose_placed_taken(key, station) } else { None }
+      match self.choose_assert_create_station(station, of_name, placed) {
         Ok(_) => ()
         Err(e) => return err(e)
       }
-      let ask = match self.choose_create(station, of_name) {
-        Ok(a) => a
-        Err(e) => return err(e)
-      }
-      // (automatic assignment: made only where the workspace's scheduling policy puts it, cc_choose_place.pion; answered
-      // at once where the scheduler is not asked)
-      let key = field("key")
-      let now : Array[Option[protocol::CoreEvent]] = []
-      let later = [false]
-      self.choose_place_new(station, of_name, ask, fn(placed : Result[Unit, protocol::CoreError]) -> Unit {
-        let ev = match placed {
-          Ok(_) => self.choose_create_made(id, station, of_name, key, ask)
+      let carry = match placed { Some(p) => p.carry; None => None }
+      let made = fn() -> protocol::CoreEvent {
+        match self.choose_create(station, of_name, carry) {
+          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask)
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
-        if later[0] { self.reply_later(ev) } else { now.push(Some(ev)) }
+      }
+      if placed.is_some() {
+        return Some(made())
+      }
+      // (answered at once where the scheduler is not asked)
+      let now : Array[protocol::CoreEvent] = []
+      let later = [false]
+      self.choose_place_here(station, key, of_name, fn(here : Result[Unit, protocol::CoreError]) -> Unit {
+        let ev = match here {
+          Ok(_) => made()
+          Err(e) => protocol::CoreEvent::Err(id, e)
+        }
+        if later[0] { self.reply_later(ev) } else { now.push(ev) }
       })
       later[0] = true
-      if now.length() > 0 { now[0] } else { None }
+      if now.length() > 0 { Some(now[0]) } else { None }
+    }
+    "newChat.place" => {
+      // (where a new chat's first words go before anything of them does: cc_choose_place.pion)
+      let of_name = if field("of").length() > 0 { field("of") } else { "new" }
+      let now : Array[protocol::CoreEvent] = []
+      let later = [false]
+      self.choose_place_new(field("scope"), station, field("key"), of_name, fn(got : Result[(String, Option[String]), protocol::CoreError]) -> Unit {
+        let ev = match got {
+          Ok((at, name)) => protocol::CoreEvent::Ok(id, base_codec::json_obj([("station", base_codec::json_str(at)), ("name", present::cj_opt_str(name))]), None)
+          Err(e) => protocol::CoreEvent::Err(id, e)
+        }
+        if later[0] { self.reply_later(ev) } else { now.push(ev) }
+      })
+      later[0] = true
+      if now.length() > 0 { Some(now[0]) } else { None }
     }
     "pick.set" =>
     match self.choose_set(station, field("of"), params) {

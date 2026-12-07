@@ -974,6 +974,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       return { kind: "choose", name, params: read(params, [["tui", "bool", "req"]]) };
     case "newChat.pick":
     case "newChat.create":
+    case "newChat.place":
     case "newChat.migrate":
     case "pick.set":
     case "pick.like":
@@ -982,7 +983,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     case "pick.repick":
     case "pick.borrow": {
       const p = orEmpty(params);
-      const needs = name === "newChat.pick" ? ["scope"] : name === "newChat.create" ? ["station"] : name.startsWith("pick.") ? ["station", "of"] : [];
+      const needs = name === "newChat.pick" ? ["scope"] : name === "newChat.create" ? ["station"] : name === "newChat.place" ? ["scope", "key"] : name.startsWith("pick.") ? ["station", "of"] : [];
       const missing = needs.find((f) => {
         const v = get(p, f);
         return typeof v !== "string" || v === "";

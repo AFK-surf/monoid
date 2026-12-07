@@ -2,7 +2,7 @@
 // comes in (here the sync does it, whatever is shown: rule 6).
 import { Effect } from "effect";
 import { Choose } from "./choose.ts";
-import { placeNew } from "./choose-place.ts";
+import { placeHere, placeNew } from "./choose-place.ts";
 import type { Inner } from "./core.ts";
 import { handlers } from "./core/execute.ts";
 import type { Call } from "./core/calls.ts";
@@ -74,6 +74,9 @@ export function installChoose(inner: Inner): Choose {
       switch (c.name) {
         case "newChat.pick":
           return Effect.as(attempt(() => choose.pickNew(field("scope"), params)), null);
+        case "newChat.place":
+          // (where a new chat's first words go before anything of them does: choose-place.ts)
+          return Effect.map(placeNew(inner, choose, field("scope"), field("station"), field("key"), field("of") || "new"), (p) => ({ station: p.station, name: p.name }));
         case "newChat.migrate":
           return Effect.as(attempt(() => choose.migrate(params)), null);
         case "newChat.create":
@@ -81,12 +84,13 @@ export function installChoose(inner: Inner): Choose {
             // (as picked in the new chat's control, or in a board draft's: `of`, `board:<id>`)
             const of = field("of") || "new";
             const station = field("station");
-            yield* attempt(() => choose.assertCreateStation(station, of));
-            const ask = yield* attempt(() => choose.create(station, of));
-            // (automatic assignment: made only where the workspace's scheduling policy puts it, choose-place.ts)
-            yield* placeNew(inner, choose, station, of, ask);
             // (by the key the page named it by as its first words were sent: the topic's `next`)
             const key = field("key");
+            // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: choose-place.ts)
+            const placed = of === "new" && key !== "" ? choose.placedTaken(key, station) : undefined;
+            yield* attempt(() => choose.assertCreateStation(station, of, placed));
+            if (placed === undefined) yield* placeHere(inner, choose, station, key, of);
+            const ask = yield* attempt(() => choose.create(station, of, placed?.carry));
             const made = yield* handlers.chatCreate!(inner, { kind: "chatCreate", station, ask, ...(key !== "" ? { key } : {}) }, progress, at, ctx);
             choose.used(station, ask, of === "new" ? key : undefined);
             // (a draft's chat made: what was picked for it let go of with it)

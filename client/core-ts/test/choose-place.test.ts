@@ -1,5 +1,6 @@
-// POST /scheduling/place as a new chat is made by automatic assignment (src/choose-place.ts, choose-calls.ts): the
-// workspace's scheduling policy, answered by the station, decides where it is made. Made-up stations and people.
+// Where a new chat made by automatic assignment goes (src/choose-place.ts, choose-calls.ts): `newChat.place` asks the
+// workspace's scheduler (`POST /scheduling/place`) before anything of the chat goes anywhere, and `newChat.create`
+// makes it where that answered. Made-up stations and people.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect, Exit } from "effect";
@@ -18,39 +19,45 @@ holdLanguage();
 // deno-lint-ignore no-explicit-any
 type J = any;
 
-const PROFILE = [{ id: "p1", runtimes: ["claude"], enabled: true, models: ["claude-opus-5-5"] }];
-// (the office's own account: what a chat made there runs on)
-const OFFICE = [{ id: "o1", runtimes: ["claude"], enabled: true, models: ["claude-opus-5-5"] }];
-const STATIONS: J[] = [
+const OPUS = "claude-opus-5-5";
+const SONNET = "claude-sonnet-5-5";
+const PROFILE = [{ id: "p1", runtimes: ["claude"], enabled: true, models: [OPUS] }];
+// (the office's own account, running Sonnet alone: what it would pick by itself)
+const OFFICE = [{ id: "o1", runtimes: ["claude"], enabled: true, models: [SONNET, OPUS] }];
+const ALL: J[] = [
   { id: "office", station: "ws1/office", name: "Office", online: true, acceptAutoChats: false, overview: { counts: { running: 0 } } },
   { id: "rig1", station: "ws1/rig1", name: "Rig", online: true, mode: "tasks", acceptAutoChats: true, overview: { counts: { running: 0 } } },
   { id: "mm1", station: "ws1/mm1", name: "MM1", online: true, acceptAutoChats: true, overview: { counts: { running: 0 } } },
   { id: "mm2", station: "ws1/mm2", name: "MM2", online: true, acceptAutoChats: true, overview: { counts: { running: 2 } } },
 ];
 
-/// The choices of workspace ws1 over STATIONS, and a station answering `POST /scheduling/place` as `answer` says.
-function rig(make: (host: FakeHost, store: Store, data: Data) => Choose = (host, store, data) => new Choose({ store, data, now: () => host.nowMs(), agent: () => null })) {
+type Asked = { station: string; path: string; body: J };
+
+/// Workspace ws1 over `stations`, a station answering `POST /scheduling/place` as `answers` says, and a choose made by
+/// `make` (the core's own, installed with its calls, where a test asks them).
+function rig(stations: J[] = ALL, make?: (inner: J) => Choose) {
   const host = new FakeHost();
   const runner = new Runner(host.time.clock);
   const data = new Data(host, runner, { owner: () => "s1" });
   Effect.runSync(data.open(["s1"]));
   const store = new Store(host, runner);
-  const asked: { station: string; path: string; body: J }[] = [];
+  const asked: Asked[] = [];
   let answer: () => Effect.Effect<unknown, CoreError> = () => Effect.succeed({ ok: true, mode: "off", epoch: 0, policyHash: "" });
+  let during: () => void = () => {};
   const inner: J = {
-    store, data, host, router: { owners: [] }, scheduler: { enqueue: () => {} }, views: { agent: () => null },
+    store, data, host, router: { owners: [] }, scheduler: { enqueue: () => {} }, views: { agent: () => null }, presets: undefined,
     stations: {
       link: () => undefined,
-      requests: { call: (addr: J, method: string, path: string, body: J) => Effect.suspend(() => { asked.push({ station: addr.toString(), path: `${method} ${path}`, body }); return answer(); }) },
+      requests: { call: (addr: J, method: string, path: string, body: J) => Effect.suspend(() => { asked.push({ station: addr.toString(), path: `${method} ${path}`, body }); during(); return answer(); }) },
     },
   };
-  const choose = make(host, store, data);
+  const choose = make ? make(inner) : new Choose({ store, data, now: () => host.nowMs(), agent: () => null });
   store.watch({ topic: "stations", scope: "ws1" }, () => {});
-  store.set({ topic: "stations", scope: "ws1" }, { ok: STATIONS });
-  for (const s of STATIONS) {
+  store.set({ topic: "stations", scope: "ws1" }, { ok: stations });
+  for (const s of stations) {
+    const profiles = s.id === "office" ? OFFICE : PROFILE;
     const ov = { topic: "overview" as const, station: s.station };
     store.watch(ov, () => {});
-    const profiles = s.id === "office" ? OFFICE : PROFILE;
     store.set(ov, { ok: { profiles } });
     const part = { topic: "stationPart" as const, scope: "ws1", station: s.station, part: "profiles" };
     store.watch(part, () => {});
@@ -61,116 +68,153 @@ function rig(make: (host: FakeHost, store: Store, data: Data) => Choose = (host,
     assert.ok(v !== undefined && "ok" in v);
     return v.ok;
   };
-  const answers = (a: () => Effect.Effect<unknown, CoreError>) => { answer = a; };
-  const place = (station: string) => Effect.runSyncExit(placeNew(inner, choose, station, "new", { runtime: "claude", model: "claude-opus-5-5" }));
-  return { choose, inner, asked, answers, view, place };
+  return {
+    choose, inner, asked, view, store,
+    answers: (a: () => Effect.Effect<unknown, CoreError>) => { answer = a; },
+    meanwhile: (f: () => void) => { during = f; },
+    place: (station: string, key = "new:k1", of = "new") => Effect.runSyncExit(placeNew(inner, choose, "ws1", station, key, of)),
+  };
 }
 
 const enforce = (decision: J) => () => Effect.succeed({ ok: true, mode: "enforce", epoch: 3, policyHash: "h", decision });
-const failure = (exit: Exit.Exit<void, CoreError>): string => {
+const placed = (exit: Exit.Exit<{ station: string; name: string | null }, CoreError>): string => {
+  assert.ok(Exit.isSuccess(exit), String((exit as J).cause?.reasons?.[0]?.error?.message ?? (exit as J).cause?.reasons?.[0]?.defect?.stack));
+  return exit.value.station;
+};
+const refused = (exit: Exit.Exit<unknown, CoreError>): CoreError => {
   assert.ok(Exit.isFailure(exit), "refused");
   const reason = (exit.cause as J).reasons?.[0];
   assert.equal(reason?._tag, "Fail", String(reason?.defect?.stack ?? reason?.defect));
   assert.ok(reason.error instanceof CoreError);
-  return reason.error.message;
+  return reason.error;
 };
 
-test("automatic assignment asks the station once; a station from before, off and shadow make the chat where it was to be made", () => {
-  const { choose, asked, answers, view, place } = rig();
-  choose.pickNew("ws1", { autoStation: true });
-  assert.equal(view().station.id, "mm1");
-  const first = place("ws1/mm1");
-  assert.ok(Exit.isSuccess(first), "off: " + String((first as J).cause?.reasons?.[0]?.defect?.stack ?? (first as J).cause));
-  assert.deepEqual(asked, [{ station: "ws1/mm1", path: "POST /scheduling/place", body: { request: { kind: "chat", workspace: "ws1", runtime: "claude", model: "claude-opus-5-5" } } }]);
+test("newChat.place asks the station shown once with the draft's key; a station from before, off and shadow keep it", () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  assert.equal(r.view().station.id, "mm1");
+  assert.equal(placed(r.place("ws1/mm1")), "ws1/mm1", "off");
+  assert.deepEqual(r.asked, [{ station: "ws1/mm1", path: "POST /scheduling/place", body: { request: { kind: "chat", workspace: "ws1", key: "new:k1", runtime: "claude", model: OPUS } } }]);
   for (const status of [404, 405, 501]) {
-    answers(() => Effect.fail(new CoreError("station", "no route POST /scheduling/place", status)));
-    assert.ok(Exit.isSuccess(place("ws1/mm1")), `a station from before (${status})`);
+    r.answers(() => Effect.fail(new CoreError("station", "no route POST /scheduling/place", status)));
+    assert.equal(placed(r.place("ws1/mm1")), "ws1/mm1", `a station from before (${status})`);
   }
-  answers(() => Effect.succeed({ ok: true, mode: "shadow", epoch: 2, policyHash: "h", decision: { action: "admit_now", selected: { targetId: "mm2" } } }));
-  assert.ok(Exit.isSuccess(place("ws1/mm1")), "shadow: decided, not followed");
-  assert.equal(view().station.id, "mm1", "shadow changes no pick");
-  answers(enforce({ action: "admit_now", selected: { targetId: "mm1", accountId: "p1" } }));
-  assert.ok(Exit.isSuccess(place("ws1/mm1")), "enforce on the station shown");
-  assert.equal(asked.length, 6);
+  r.answers(() => Effect.succeed({ ok: true, mode: "shadow", epoch: 2, policyHash: "h", decision: { action: "admit_now", selected: { targetId: "mm2" } } }));
+  assert.equal(placed(r.place("ws1/mm1")), "ws1/mm1", "shadow: decided, not followed");
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1", accountId: "p1" } }));
+  assert.equal(placed(r.place("ws1/mm1")), "ws1/mm1", "enforce on the station shown");
+  // (a chat made by automatic assignment: the next asks to stay with it, `prefer.stickyStation`)
+  r.choose.create("ws1/mm1");
+  r.place("ws1/mm2", "new:k2");
+  assert.equal((r.asked.at(-1)!.body as J).request.stickyStation, "mm1");
+  assert.equal((r.asked.at(-1)!.body as J).request.key, "new:k2");
 });
 
-test("enforce elsewhere: nothing made here, the policy's station picked, and sending again makes it there without asking again", () => {
-  const { choose, asked, answers, view, place } = rig();
-  choose.pickNew("ws1", { autoStation: true });
-  assert.equal(view().station.id, "mm1");
-  answers(enforce({ action: "admit_now", selected: { targetId: "office", accountId: "office-claude" } }));
-  assert.match(failure(place("ws1/mm1")), /Office/);
-  // (the policy's, though not on the allowlist: what the station decided stands over the core's own pick)
-  assert.equal(view().station.id, "office");
-  choose.assertCreateStation("ws1/office");
-  // (made there with what is picked there: its own profiles, never the first station's)
-  choose.pickNew("ws1", { profile: "p1" });
-  const ask = choose.create("ws1/office");
-  assert.notEqual(ask.profile, "p1", "never the first station's account");
-  assert.ok(Exit.isSuccess(Effect.runSyncExit(placeNew(rig().inner, choose, "ws1/office", "new", ask))), "taken without asking");
-  assert.equal(asked.length, 1, "asked once");
-  // (taken: the next new chat is asked again)
-  assert.notEqual(choose.placeAsk("ws1/office", "new", ask), null);
+test("enforce elsewhere: placed on the policy's station in one go, made there as picked on the one shown, never its first account", () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "office", accountId: "p1" } }));
+  const exit = r.place("ws1/mm1");
+  assert.equal(placed(exit), "ws1/office");
+  assert.equal((exit as J).value.name, "Office");
+  // (made there under the same key: not asked again, though off the allowlist; Opus as picked on MM1, never the
+  // office's own Sonnet, nor MM1's account, which the office does not have)
+  const ticket = r.choose.placedTaken("new:k1", "ws1/office");
+  assert.ok(ticket !== undefined && ticket.policy);
+  r.choose.assertCreateStation("ws1/office", "new", ticket);
+  const ask = r.choose.create("ws1/office", "new", ticket.carry);
+  assert.deepEqual([ask.runtime, ask.model, ask.profile], ["claude", OPUS, undefined]);
+  // (the policy's account, where the station has it)
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "office", accountId: "o1" } }));
+  r.place("ws1/mm1", "new:k3");
+  assert.equal(r.choose.placedTaken("new:k3", "ws1/office")?.carry?.profile, "o1");
+  // (a placement is the key's alone, on that station alone)
+  r.place("ws1/mm1", "new:k4");
+  assert.equal(r.choose.placedTaken("new:k4", "ws1/mm2"), undefined);
+  assert.equal(r.choose.placedTaken("new:k4", "ws1/office"), undefined, "taken once");
 });
 
-test("enforce refused, a station of the policy's not up, or the station failing: nothing made, never the policy got round", () => {
-  const { choose, answers, view, place } = rig();
-  choose.pickNew("ws1", { autoStation: true });
-  answers(enforce({ action: "reject", selected: null, candidates: [], why: "capacity" }));
-  assert.match(failure(place("ws1/mm1")), /capacity/);
-  assert.equal(view().station.id, "mm1", "refused: the pick stays");
-  answers(enforce({ action: "admit_now", selected: { targetId: "gone-9" } }));
-  assert.match(failure(place("ws1/mm1")), /gone-9/);
-  answers(enforce({ action: "admit_now", selected: { targetId: "rig1" } }));
-  assert.match(failure(place("ws1/mm1")), /rig1/, "a task-only station takes no chat");
-  for (const status of [500, 503, 403]) {
-    answers(() => Effect.fail(new CoreError("station", "the station is busy; try again shortly", status)));
-    assert.match(failure(place("ws1/mm1")), /busy/, `${status}`);
+test("anything but a policy's station up places nothing", () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  const cases: [string, () => Effect.Effect<unknown, CoreError>, RegExp][] = [
+    ["reject", enforce({ action: "reject", selected: null, candidates: [], why: "capacity" }), /capacity/],
+    ["not up", enforce({ action: "admit_now", selected: { targetId: "gone-9" } }), /gone-9/],
+    ["task-only", enforce({ action: "admit_now", selected: { targetId: "rig1" } }), /rig1/],
+    ["queued", enforce({ action: "queue", selected: { targetId: "mm2" }, why: "cpu_slots" }), /cpu_slots/],
+    ["500", () => Effect.fail(new CoreError("station", "cannot read the scheduling policy", 500)), /cannot read/],
+    ["503", () => Effect.fail(new CoreError("station", "the station is busy; try again shortly", 503)), /busy/],
+    ["403", () => Effect.fail(new CoreError("station", "the scheduler belongs to a workspace", 403)), /workspace/],
+    ["offline", () => Effect.fail(new CoreError("mesh", "offline")), /offline/],
+    ["not JSON", () => Effect.succeed("<html>"), /could not be read|无法读取/],
+    ["no mode", () => Effect.succeed({ ok: true }), /could not be read|无法读取/],
+    ["a mode unknown", () => Effect.succeed({ ok: true, mode: "maybe" }), /could not be read|无法读取/],
+    ["not ok", () => Effect.succeed({ ok: false, mode: "enforce" }), /could not be read|无法读取/],
+  ];
+  for (const [name, answer, said] of cases) {
+    r.answers(answer);
+    assert.match(refused(r.place("ws1/mm1", `new:${name}`)).message, said, name);
+    assert.equal(r.choose.placedTaken(`new:${name}`, "ws1/mm1"), undefined, `${name}: nothing placed`);
   }
-  answers(() => Effect.fail(new CoreError("mesh", "offline")));
-  assert.match(failure(place("ws1/mm1")), /offline/);
 });
 
-test("a station picked by hand or a board draft's: the scheduler is not asked", () => {
-  const { choose, asked, view, place, inner } = rig();
-  choose.pickNew("ws1", { station: "mm2" });
-  assert.equal(view().autoStation, false);
-  assert.ok(Exit.isSuccess(place("ws1/mm2")));
-  choose.pickNew("ws1", { autoStation: true });
-  assert.ok(Exit.isSuccess(Effect.runSyncExit(placeNew(inner, choose, "ws1/mm1", "board:b1", { runtime: "claude" }))));
-  assert.equal(asked.length, 0);
+test("the workspace's permissions changed while it was asked: the answer dropped, nothing placed", () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "office" } }));
+  r.meanwhile(() => r.store.authGen.bumpWorkspace("ws1"));
+  assert.equal(refused(r.place("ws1/mm1")).code, "auth_stale");
+  assert.equal(r.choose.placedTaken("new:k1", "ws1/office"), undefined);
 });
 
-test("newChat.create: refused by the policy, no chat is asked to be made; picked by hand, made as before", async () => {
-  let choose!: Choose;
+test("no station on the allowlist: the policy is still asked, of a station up", () => {
+  const r = rig([ALL[0], ALL[1]]);
+  r.choose.pickNew("ws1", { autoStation: true });
+  assert.equal(r.view().blocked, "auto_empty");
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "office" } }));
+  assert.equal(placed(r.place("")), "ws1/office");
+  assert.equal(r.asked[0].station, "ws1/office");
+  // (no policy: as before, nowhere to make it)
+  r.answers(() => Effect.succeed({ ok: true, mode: "off", epoch: 0, policyHash: "" }));
+  assert.match(refused(r.place("", "new:k2")).message, /allowlist|白名单/);
+});
+
+test("a station picked by hand or a board draft's: placed where it is, nothing asked", () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { station: "mm2" });
+  assert.equal(placed(r.place("ws1/mm2")), "ws1/mm2");
+  r.choose.pickNew("ws1", { autoStation: true });
+  assert.equal(placed(r.place("ws1/mm1", "new:b", "board:b1")), "ws1/mm1");
+  assert.equal(r.asked.length, 0);
+});
+
+test("newChat.place then newChat.create: one send made on the policy's station; create of a key never placed asks and makes it only where shown", async () => {
   const made: string[] = [];
-  const held: { inner?: J } = {};
-  let refuse = true;
-  rig((host, store, data) => {
-    const inner: J = {
-      store, data, host, router: { owners: [] }, scheduler: { enqueue: () => {} }, views: { agent: () => null }, presets: undefined,
-      stations: { link: () => undefined, requests: { call: (addr: J, method: string, path: string, body: J) => Effect.suspend(() => { made.push(`${method} ${path} ${addr}`); return refuse ? enforce({ action: "reject", selected: null, why: "capacity" })() : Effect.succeed({ ok: true, mode: "off" }); }) } },
-    };
-    choose = installChoose(inner);
-    held.inner = inner;
-    return choose;
-  });
+  const r = rig(ALL, (inner) => installChoose(inner));
   const was = handlers.chatCreate;
-  handlers.chatCreate = (_i, call) => Effect.sync(() => { made.push(`chatCreate ${(call as J).station}`); return { key: "pending:1" }; });
+  handlers.chatCreate = (_i, call) => Effect.sync(() => { const c = call as J; made.push(`${c.station} ${c.ask.model} ${c.ask.profile ?? "-"}`); return { key: c.key }; });
   try {
-    const create = (station: string) => Effect.runPromiseExit(handlers.choose!(held.inner!, { kind: "choose", name: "newChat.create", params: { station } }, (() => {}) as J, ["c", "r"] as J, null as J));
-    choose.pickNew("ws1", { autoStation: true });
-    const refused = await create("ws1/mm1");
-    assert.ok(Exit.isFailure(refused));
-    assert.deepEqual(made, ["POST /scheduling/place ws1/mm1"], "0 chatCreate");
-    refuse = false;
-    made.length = 0;
-    assert.ok(Exit.isSuccess(await create("ws1/mm1")));
-    assert.deepEqual(made, ["POST /scheduling/place ws1/mm1", "chatCreate ws1/mm1"]);
-    made.length = 0;
-    choose.pickNew("ws1", { station: "mm2" });
-    assert.ok(Exit.isSuccess(await create("ws1/mm2")));
-    assert.deepEqual(made, ["chatCreate ws1/mm2"], "picked by hand: not asked");
+    const call = (name: string, params: J) => Effect.runPromiseExit(handlers.choose!(r.inner, { kind: "choose", name, params }, (() => {}) as J, ["c", "r"] as J, null as J));
+    r.choose.pickNew("ws1", { autoStation: true });
+    r.answers(enforce({ action: "admit_now", selected: { targetId: "office" } }));
+    const where = await call("newChat.place", { scope: "ws1", station: "ws1/mm1", key: "new:k1" });
+    assert.ok(Exit.isSuccess(where));
+    assert.deepEqual(where.value, { station: "ws1/office", name: "Office" });
+    assert.ok(Exit.isSuccess(await call("newChat.create", { station: "ws1/office", key: "new:k1" })));
+    assert.deepEqual(made, [`ws1/office ${OPUS} -`], "made on the office, as picked on MM1");
+    assert.equal(r.asked.length, 1, "asked once for the one send");
+    // (a key never placed, the policy putting it elsewhere: nothing made, said where)
+    assert.equal(refused(await call("newChat.create", { station: "ws1/mm1", key: "new:k2" })).message.includes("Office"), true);
+    assert.equal(made.length, 1, "0 chatCreate");
+    // (put where shown: made)
+    r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1" } }));
+    assert.ok(Exit.isSuccess(await call("newChat.create", { station: "ws1/mm1", key: "new:k3" })));
+    assert.equal(made.length, 2);
+    // (picked by hand: nothing asked)
+    const n = r.asked.length;
+    r.choose.pickNew("ws1", { station: "mm2" });
+    assert.ok(Exit.isSuccess(await call("newChat.create", { station: "ws1/mm2", key: "new:k4" })));
+    assert.equal(r.asked.length, n);
   } finally {
     handlers.chatCreate = was;
   }

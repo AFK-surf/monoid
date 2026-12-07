@@ -1,0 +1,65 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// A new chat by automatic assignment (new_chat_node.pion new_send_node): where the workspace's scheduler puts it is
+// asked first (`newChat.place`), and its words, the chat and its first message all go to the one station it answers,
+// never a word of it to the station shown first; refused, nothing goes anywhere and the words stay. Made-up stations.
+
+///|
+/// The made-up home, its new chats by automatic assignment, `newChat.place` answered by `placed`: each call's name and
+/// the station it named, in order, in `seen`.
+fn placing_core(seen : Array[String], placed : (codec::Json) -> Result[codec::Json, codec::Json]) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "newChat.place" || name == "composer.take" || name == "newChat.create" || name == "chat.send" {
+      seen.push(name + " " + settings::text(Some(params), "station"))
+    }
+    if name == "newChat.place" { done(placed(params)) } else { (base.call)(name, params, done) }
+  } }
+  (src.call)("newChat.pick", codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("autoStation", codec::Json::True)])), fn(_) { })
+  ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_place_wbtest.mbt:24:3-24:97@stillfail")
+}
+
+///|
+fn placing_sent(t : ui::Tester, words : String) -> Unit {
+  let (_, y) = bar_places_at()
+  t.tap(bar_action_x, y)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("做任何事")
+  t.type_text(words)
+  t.draw()
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "automatic assignment: one send asks where first, then takes, makes and sends on the station the scheduler put it on" {
+  let seen : Array[String] = []
+  let t = placing_core(seen, fn(_) {
+    Ok(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple"))])))
+  })
+  placing_sent(t, "把发布说明写一下")
+  if !(seen.length() >= 4 && seen[0] == "newChat.place ws1/st1") { panic("asked first, of the station shown: " + seen.join(" | ")) }
+  for i in 1..<seen.length() {
+    if !seen[i].ends_with(" ws1/st2") { panic("all of it to Maple, none to Willow: " + seen.join(" | ")) }
+  }
+  if !(sfbase::app.nav.top() is .Chat(r) && r.station == "ws1/st2") { panic("the page became the chat on Maple") }
+}
+
+///|
+test "automatic assignment refused: nothing taken, made or sent, the words where they were" {
+  let seen : Array[String] = []
+  let t = placing_core(seen, fn(_) {
+    Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("no station for this new chat (capacity)"))])))
+  })
+  placing_sent(t, "把发布说明写一下")
+  if !(seen == ["newChat.place ws1/st1"]) { panic("nothing but asked: " + seen.join(" | ")) }
+  if sfbase::app.nav.top() is .Chat(_) { panic("still the new chat") }
+  let (_, field, _, _) = t.ime()
+  if !(field == "把发布说明写一下") { panic("the words where they were: " + field) }
+}
