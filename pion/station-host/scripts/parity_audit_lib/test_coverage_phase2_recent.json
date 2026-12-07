@@ -33,7 +33,7 @@
     },
     {
       "ts_file": "station/test/config-durable.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/tests/integration.mjs",
@@ -41,10 +41,8 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Node ConfigFile in-memory snapshot and two-notification listener order (station/test/config-durable.test.ts:15-25)"
-      ],
-      "notes": "Verified in host_upkeep/tests/contract/src/config_durable.pion (integration.mjs): concurrent two-thread durable edits both land on disk, pre-commit visibility barrier confirms disk never exposes uncommitted state, on_fail runs strictly before upkeep_config_unlock() under lock contention, Unix 0600 mode verified, Ok(false) no-op, and corrupt JSON refusal."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: verified in host_upkeep/tests/contract/src/config_durable.pion (integration.mjs): concurrent two-thread durable edits both land on disk, pre-commit visibility barrier confirms disk never exposes uncommitted state, on_fail runs strictly before upkeep_config_unlock() under lock contention, Unix 0600 mode verified, Ok(false) no-op, corrupt JSON refusal, and 20-thread write_private race; pure Pion has no Node ConfigFile in-memory listener object because all writers/readers go directly through host_upkeep::update_config."
     },
     {
       "ts_file": "station/test/connect-directory.test.ts",
@@ -71,7 +69,7 @@
     },
     {
       "ts_file": "station/test/default-visibility.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
@@ -108,15 +106,17 @@
         {
           "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
           "test": "default-visibility parity: choose_new_with asks tier+listed in one Jev request, non-tier listing is unheld, and Comma Worker vs Router visibility"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave7-default-visibility-live): live actor + mock Jev HTTP server unholds auto+tiers and async-hides/surfaces auto-without-tiers"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/model_tiers.pion: extracted decide_many_with / choose_new_with from choose_new for deterministic Jev multi-question dispatch testing."
       ],
-      "missing_assertions": [
-        "station/test/default-visibility.test.ts:335-455: live Slack/CMFT inbound actor unhold + async list-write E2E with mock Jev HTTP server"
-      ],
-      "notes": "Store default_hidden/shown_chats/surface_asked_rows (>20 chats), default_hidden_asked card trigger, Comma Router vs Worker visibility, PUT /connects/:id defaultVisibility, joining-existing-chat begun skip, CMFT model-override keeping listing after dropped tier, single-request tier+listed Jev dispatch, non-tier listing, provider-500 fail-open, and blackbox HTTP E2E verified; live actor unhold + async list-write E2E with mock Jev HTTP server remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: store default_hidden/shown_chats/surface_asked (>20 chats), default_hidden_asked card trigger, Comma Router vs Worker visibility, PUT /connects/:id defaultVisibility, joining-existing-chat begun skip, CMFT model-override keeping listing after dropped tier, single-request tier+listed Jev dispatch, provider-500 fail-open, blackbox HTTP E2E, AND live actor + loopback mock Jev HTTP server unhold/async-hide/need_human surface_asked all verified."
     },
     {
       "ts_file": "station/test/hub-connector.test.ts",
