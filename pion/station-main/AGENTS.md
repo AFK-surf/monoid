@@ -20,11 +20,11 @@ Standalone sibling Pion workspace (`pion.toml`) holding the 23 shared station do
 
 ### Production file names and test hooks
 
-`scripts/pion-station-hygiene.mjs` checks production files in `pion/station-main/` and `pion/station/` against `hygiene-exceptions.json`.
+`scripts/pion-station-hygiene.mjs` checks production files in `pion/station-main/` and `pion/station/` against `hygiene-exceptions.json`:
 
-- No file named for a wave, patch or part (`w7_…`, `w17…`, `wave_…`, `…_patch`, `…_part2`, `…_extra.pion`): name it for what it does. Listed ones may only be deleted.
-- No `selftest`, `smoke_`, `in_memory` or `mem_*port` fn in production code; tests and fakes go in `*_test.pion`. Listed counts may only fall.
-- Run `node scripts/pion-station-hygiene.mjs --update-ratchet` to remove obsolete exceptions. The check rejects new exceptions (except files git proves were renamed or extracted from a listed one, sharing its budget) and increases to existing hook counts.
+- No wave/patch/part file names (`w7_…`, `wave_…`, `…_patch`, `…_part2`, `…_extra.pion`). Listed ones may only be deleted.
+- No `selftest`, `smoke_`, `in_memory` or `mem_*port` fns in production code (use `*_test.pion`). Listed counts only fall.
+- `--update-ratchet` drops obsolete entries; new exceptions (outside git-proven renames/extractions sharing source budget) and raises fail.
 
 Review and PR rules:
 
