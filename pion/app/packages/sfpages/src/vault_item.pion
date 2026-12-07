@@ -237,7 +237,10 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
         sf::icon_node(i, icon, if side <= 32.0 { vi_mark_small } else { vi_mark_glyph }, .By(fn() { sf::theme().p.text }), loc="src/sfpages/vault_item.pion@stillfail") |> ignore
       }, loc="src/sfpages/vault_item.pion@stillfail")
     }, fn() { if rv() is Some(_) { settings::text(rv(), "name") } else { sf::t("web-pages.vault.title") } }, renames=fn() { false }, lines=fn() { if rv() is Some(_) { [sub()] } else { [] } }, actions=actions, loc="src/sfpages/vault_item.pion@stillfail")
-  }, fn() { keys.get() }, fn(b, key) {
+  }, fn() {
+    lock_live(core, ws())
+    keys.get()
+  }, fn(b, key) {
     match key {
       "waiting" =>
       sf::waiting_node(b, fn(s) {

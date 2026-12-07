@@ -1052,6 +1052,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
       stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
+      // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
+      self.hub_live = hub_watched[0]
       self.back_opened(rt.now(), stream_resumed[0], hub_watched[0])
     }
     let on_chunk = fn(chunk : Bytes) -> Unit {
@@ -1289,6 +1291,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     stop_local_health()
     self.active_stream_fiber = None
     self.active_cancel = None
+    // (none open now: `link.ts` `link.viaHub = false` as it ends)
+    self.hub_live = false
     if self.stopped || effect::is_interrupted() {
       if !opened_box[0] {
         emit_open_span(2, true)

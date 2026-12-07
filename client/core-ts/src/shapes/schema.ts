@@ -130,6 +130,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   workspaceWays: "WorkspaceWaysView",
   lock: "LockView",
   lockDraft: "LockDraftView",
+  lockLive: "bool",
   lockPrompts: "LockPromptsView",
   vaults: "VaultsView",
   vaultItems: "VaultItemsView",

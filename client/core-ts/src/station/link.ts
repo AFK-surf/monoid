@@ -201,6 +201,9 @@ export class Link {
   replaced: Fiber.Fiber<void, never> | null = null;
   /// When the open stream last gave anything; null while none is open.
   heard: number | null = null;
+  /// Whether the open stream came by the Hub (`via: "hub"`), which keeps it alive by its own WebSocket's pings (the
+  /// stream asks `noping=1`): what says whether it lives is the Hub (`wire.hubAlive`), not `heard`. False while none is open.
+  viaHub = false;
   /// When its link stopped being online; null while it is (or until it first was).
   down: number | null = null;
   /// When the station last answered a request (2xx); null until one is.
@@ -850,10 +853,16 @@ export class Links {
     if (!link || !this.reachable(address)) return;
     const wants = this.#wants(address);
     if (!anew && link.events && covers(link.events.wants, wants)) return;
-    // Handed over from a stream that is open and heard lately (wanted for more or less now): it kept the records
-    // current until the new one opens, so the new one reads nothing again. One quiet past a keepalive may have died
-    // unnoticed (the device asleep): what it may have missed is read.
-    const handover = (!anew || keepHandover) && link.events !== null && link.heard !== null && this.#core.host.nowMs() - link.heard < STREAM_QUIET_MS;
+    // Handed over from a stream that is open and alive (wanted for more or less now): it kept the records current until
+    // the new one opens, so the new one reads nothing again (it goes on from the old one's last event, `since`; a
+    // station that cannot tell all after it says `missed`, and is read afresh). One quiet past a keepalive may have died
+    // unnoticed (the device asleep): what it may have missed is read. One the Hub carries asks no pings of the station
+    // (`noping=1`) and is quiet as long as nothing changes: the Hub's own WebSocket, heard and not under suspicion
+    // (`wire.hubAlive`), says it lives, never how long ago it spoke.
+    const alive = link.heard !== null && (link.viaHub
+      ? this.#requests.wire.hubAlive?.(link.addr) === true
+      : this.#core.host.nowMs() - link.heard < STREAM_QUIET_MS);
+    const handover = (!anew || keepHandover) && link.events !== null && alive;
     if (link.events) {
       link.replaced?.pipe((f) => this.#core.runner.interrupt(f as Fiber.Fiber<unknown, unknown>));
       link.replaced = link.events.fiber;
@@ -1018,6 +1027,7 @@ export class Links {
             misses = 0;
             reached = true;
             link.heard = core.host.nowMs();
+            link.viaHub = opened.success.via === "hub";
             self.#noteContact(link, link.heard);
             const streamBuild = replyHeader(opened.success, BUILD_HEADER);
             if (typeof streamBuild === "string" && streamBuild !== "") link.build = streamBuild;
@@ -1202,6 +1212,7 @@ export class Links {
             }
             if (link.generation !== generation) return { done: true } as const;
             link.heard = null;
+            link.viaHub = false;
             const woke = why === GONE || why === NETWORK || why === t("station.core.replaced");
             const postWakeHurry = !woke && self.#mayPostWakeHurry(link, startWakeGen, hurriedWakeGen);
             if (postWakeHurry) hurriedWakeGen = link.wakeGen;

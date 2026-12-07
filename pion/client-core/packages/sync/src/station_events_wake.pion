@@ -826,6 +826,7 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.clear_overview_baselines()
   self.clear_handover()
   self.heard_at = -1L
+  self.hub_live = false
   self.heard_wall_at = -1L
   self.drop_wait()
   self.last_event_id = None
