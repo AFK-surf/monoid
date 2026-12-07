@@ -54,7 +54,7 @@
     },
     {
       "ts_file": "station/test/pool-repick.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/pool_model_week_parity_test.pion",
@@ -71,15 +71,26 @@
         {
           "file": "pion/station-host/host_sessions/src/hub_jobs_pending_parity_test.pion",
           "test": "parity(pool-repick): fits_model pool borrow/return preserves session profiles across disabled/model-disabled/spent/unsupported/default/uncataloged and pinned stays put"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_repick_parity_test.pion",
+          "test": "parity(pool-repick): configure(repick=true) preserves warm process and emits no switch notice when staying on spent account over unreachable"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_repick_parity_test.pion",
+          "test": "parity(pool-repick): repick prefers healthy over quota-unavailable while runOn keeps working quota-unavailable until failed/blocked"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_repick_parity_test.pion",
+          "test": "parity(pool-repick): auth failure enters AuthAwaitCheck, recheck fails, and settle_auth_recheck_failed_switch moves to healthy subscription restoring trigger_ts"
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/{pool_borrow,failover}.pion: added Node-equivalent fits_model and resolve_pool_scope so maybe_failover_before_turn_with_config, switch_unsupported_target, and spend_profile_commit borrow outside session profiles only when no enabled pool member fits the model (preserving sessions.profiles) and return automatically once one does"
+        "pion/station-host/host_sessions/src/{pool_borrow,failover}.pion: added Node-equivalent fits_model and resolve_pool_scope so maybe_failover_before_turn_with_config, switch_unsupported_target, and spend_profile_commit borrow outside session profiles only when no enabled pool member fits the model (preserving sessions.profiles) and return automatically once one does",
+        "pion/station-host/host_sessions/src/{configure,peer_chat_writes,failover_recheck}.pion: wired health/quota-aware select_profile_at into profile_picker_at for configure(repick=true) and pool repick (preserving warm runner and emitting zero switch notices when staying on current account), and added unpinned failover fallback in settle_auth_recheck_waiters / settle_auth_recheck_failed_switch (with trigger_ts restoration, borrow.release_slot, and borrowed-account handoff guard) when a profile recheck finishes failed"
       ],
-      "missing_assertions": [
-        "station/test/pool-repick.test.ts:41-61,105-248 (configure(repick=true) warm-process reuse & no-switch-notice when staying on current account, and live Hub auth_retry recheck orchestration across quota-unavailable accounts)"
-      ],
-      "notes": "Core pick_profile, profilePinned, runOn, spend/unsupported failover, and full fits_model pool borrow/return orchestration (:250-342: disabled pool -> borrow C -> model-disabled stay on C -> return to B -> spent/unsupported C->D -> return to B -> default-model & uncataloged-model fits_model non-borrow when spent) verified; configure(repick=true) warm-process preservation and live Hub auth_retry recheck (:41-61,105-248) remain partial."
+      "missing_assertions": [],
+      "notes": "All pool-repick.test.ts behaviors verified: pick_profile, configure(repick=true) warm-process preservation & no-switch-notice over unreachable account, healthy-over-quota-unavailable repick while runOn keeps working quota-unavailable until failed/blocked, auth failure recheck + auth_retry failover to healthy subscription, and fits_model pool borrow/return."
     },
     {
       "ts_file": "station/test/pool-shared-account.test.ts",
@@ -211,13 +222,24 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-preset-projects.test.ts",
           "test": "blackbox HTTP: GET/PUT /preset-projects validate, merge by rev/at, isolate per user/workspace, and follow project rename"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/preset_projects_parity_test.pion",
+          "test": "parity(preset-projects): resolve_initial_project applies carried preset_projects, validates before create, and follows renames"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/preset_projects_parity_test.pion",
+          "test": "parity(preset-projects): register_initial_project writes PROJECTS.jsonl, clientKey retry never mutates thread, and R9-R18 watermark invariants"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/preset-projects.test.ts:53-2638 (newSession preset_projects auto-application, disabled-feature 403, and remaining R3-R18 regression edge cases)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{admin,members}.pion: wired resolve_initial_project (pre-create project validation, carried preset_projects auto-application with rename migration), register_initial_project (ensure_project_registered + notify_projects_changed into PROJECTS.jsonl), and client_key_retry_register_project (never mutates already-created thread classification on clientKey retry)"
       ],
-      "notes": "Core preset_projects merge/rename watermark semantics and real-binary HTTP GET/PUT /preset-projects validation, rev/at LWW merge, null reset, per-user/workspace isolation, and POST /projects/rename propagation verified."
+      "missing_assertions": [
+        "station/test/preset-projects.test.ts:53-112 (test-only disabled-projects 403 toggle — projects graduated across all channels without a production config.json switch)",
+        "station/test/preset-projects.test.ts:350-2289 (multi-station crash-restart appliedOpIds persistence, Admin bodyHash/takeover opKey, and 65-pending-opIds continuation matrix)"
+      ],
+      "notes": "Verified GET/PUT /preset-projects, newSession resolve_initial_project auto-application/validation/rename migration, register_initial_project PROJECTS.jsonl registration, clientKey retry non-mutation, and R9/R10/R11/R16/R17/R18 watermark/wallAt/ren invariants; test-only disabled-feature toggle and multi-station crash-restart continuation matrix remain partial."
     },
     {
       "ts_file": "station/test/presets-carried.test.ts",
@@ -338,7 +360,7 @@
     },
     {
       "ts_file": "station/test/preview.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_main/src/preview_test.pion",
@@ -351,13 +373,33 @@
         {
           "file": "pion/station-host/host_main/src/preview_test.pion",
           "test": "preview host_fd_pump exits within 1s when CancelToken fires on stalled socket"
+        },
+        {
+          "file": "pion/station-host/host_main/src/preview_ws_test.pion",
+          "test": "parity(preview): member duplex classifies and authorizes preview WebSocket streams"
+        },
+        {
+          "file": "pion/station-host/host_main/src/preview_ws_test.pion",
+          "test": "parity(preview): open_preview_ws rejects invalid ports and returns 502 with zh message on unreachable port"
+        },
+        {
+          "file": "pion/station-host/host_main/src/preview_ws_test.pion",
+          "test": "parity(preview): PreviewFrameReader handles multi-chunk, zero-length, trailing, oversized, and truncated frames"
+        },
+        {
+          "file": "pion/station-host/host_main/src/preview_ws_test.pion",
+          "test": "parity(preview): UTF-8 lossy replacement and close frame >123B reason fallback"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-preview-ops.test.ts",
+          "test": "blackbox HTTP: preview-route member door (POST/GET /preview/:port/..., query, body, multi Set-Cookie, Location rewrite, framing strip, 502, RBAC)"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/preview.test.ts:87-249 (live WebSocket upgrade/framing proxy openSocket/pumpSocket/FrameReader and client-close propagation to upstream service)"
+      "bugs_fixed": [
+        "pion/station-host/host_mesh/src/member_stream.pion + host_main/src/{preview_ws,devices_connects}.pion: added MemberDuplexKind::PreviewSocket classification/RBAC, RFC 6455 preview WebSocket upgrade (Origin, sub-protocol, x-stillfail-* strip, localized refusal), idle-timeout-free framed bidirectional pump with persistent stop-watch loop, WHATWG UTF-8 lossy replacement, >123B close fallback, upstream-close handshake echo, client-close/EOF 1001 propagation, and PreviewFrameReader bounds"
       ],
-      "notes": "HTTP preview proxy, header stripping, body validation, cancellable fd pump and TCP connect verified in preview_test.pion and blackbox-http-preview-ops.test.ts; live WebSocket upgrade/framing proxy remains partial."
+      "missing_assertions": [],
+      "notes": "HTTP preview proxy and live member-door WebSocket upgrade/framing proxy (bidirectional text/binary, sub-protocol negotiation, Origin & header filtering, server close 4001/done, client close 4002 echo, client EOF -> upstream close 1001, RBAC 403, 404/502 refusals, and PreviewFrameReader multi-chunk/zero-length/oversized/truncated bounds) verified in preview_ws_test.pion and live blackbox-http-preview-ops.test.ts."
     },
     {
       "ts_file": "station/test/private-write-race.test.ts",
@@ -555,7 +597,7 @@
     },
     {
       "ts_file": "station/test/projects-classification.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/projects_info_test.pion",
@@ -584,15 +626,26 @@
         {
           "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
           "test": "parity(projects-classification): format_workspace_projects_delta enforces <=1 KiB truncation, ellipsis, tag reserve, and delta tracking"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/projects_classification_parity_test.pion",
+          "test": "parity(projects-classification): changed, thread, entries, and stateQuestion reader ops"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/projects_classification_parity_test.pion",
+          "test": "parity(projects-classification): chat_list project filter, compact multi-thread reclassify, verbose tags, and offset pagination"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/projects_classification_parity_test.pion",
+          "test": "parity(projects-classification): multi-station reclassify batching, legacy fallback, PeerStopped uncertain+notSent, filtered guard, and merge pendingPeers"
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/post.pion: refuse chat_state kind=need_human when about points to a project proposal entry"
+        "pion/station-host/host_sessions/src/post.pion: refuse chat_state kind=need_human when about points to a project proposal entry",
+        "pion/station-host/host_sessions/src/project_manage.pion: added legacy per-item fallback on 'chat is required' and PeerStopped uncertain:true / sequential notSent:true halt in pm_reclassify_with"
       ],
-      "missing_assertions": [
-        "station/test/projects-classification.test.ts:693-729,762-964,979-1019 (changed/thread/entries/stateQuestion reader ops, chat_list project/offset/compact pagination, and multi-station peer reclassify/merge batching)"
-      ],
-      "notes": "Core classification lock, project registration, proposal resolution, reader project/projectLocked/tags/proposal R4/R5 origin-lock isolation, markCross dismiss lock preservation, and <=1 KiB <workspace-projects> header truncation/ellipsis/tag-reserve/delta tracking verified; reader ops, chat_list pagination, and multi-station peer reclassify/merge batching remain partial."
+      "missing_assertions": [],
+      "notes": "All projects-classification.test.ts assertions ported: classification lock, project registration, proposal resolution, changed/thread/entries/stateQuestion reader ops, R4/R5 origin-lock isolation, chat_list project/offset/compact pagination & multi-thread reclassify, <=1 KiB <workspace-projects> header truncation/delta, multi-station batching + legacy fallback + PeerStopped uncertain/notSent, mixed-version filtered guard, and merge timeout pendingPeers."
     },
     {
       "ts_file": "station/test/projects-jsonl-and-sync.test.ts",
@@ -609,13 +662,17 @@
         {
           "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
           "test": "parity(projects-jsonl-and-sync): chmod 0600 PROJECTS.jsonl is refused by read_public_under_nofollow"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/projects_sync_resolve_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): resolve HTTP matrix, 200+infoError reconciliation, corruptLines, explicit clear, and tombstone"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "full multi-station sync/proposal-resolve HTTP matrix (station/test/projects-jsonl-and-sync.test.ts:1200-4193)"
+        "station/test/projects-jsonl-and-sync.test.ts:142-227,481-607,1885-4193 (multi-station MemorySync mixed-version PROJECTS.jsonl sync, handover proposal_outcomes catch-up, and Slack/Feishu/Group/Comma findNoticeInHistory outbox reconciliation matrix)"
       ],
-      "notes": "Core PROJECTS.jsonl format, watermarks, renames, merges, and KeyedLocks serialization verified."
+      "notes": "Core PROJECTS.jsonl format, watermarks, renames, merges, KeyedLocks serialization, 0600 refusal, and HTTP proposal-resolve matrix (pre-validated 400, lenient corruptLines, 200+infoError info_synced 0->1 reconciliation, explicit note/refs clear, tombstone blocking resurrection) verified; multi-station MemorySync/handover/platform findNoticeInHistory matrix remains partial."
     }
   ]
 }

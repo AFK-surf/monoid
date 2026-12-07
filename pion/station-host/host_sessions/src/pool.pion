@@ -630,6 +630,7 @@ fn answer(rid : String, value : Result[String,String], done : host_http::Pending
 }
 
 fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
+  if host_runtime::cancelled(self.stop) || self.done.is_gone() { return Err("request cancelled") }
   let params = match base_codec::json_parse(self.args) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let home = home_workspace(w,self.data)
   let raw_station = field(params,"station").trim()
@@ -668,7 +669,7 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
           ("session", base_codec::json_str(self.session)),
         ]
         match base_codec::json_get(p_args, "file") { Some(v) => fields.push(("file", v)); None => () }
-        let answer = p.ask(self.workspace, peer, base_codec::json_obj(fields), None)?
+        let answer = p.ask_cancel(self.stop, self.workspace, peer, base_codec::json_obj(fields), None)?
         Ok(answer.json())
       },
     )

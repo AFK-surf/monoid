@@ -5,7 +5,7 @@
 // order to have it, and the plugin loads (`load_plugin`: the registry's head and the entry's approval taken by the
 // policy in force, its module hashing to its name, not quarantined here), its grants naming `tool:<name>`. Each reads
 // the registry once (`reckon`): listing reads no module, a call reads and checks its own plugin's alone. Every check of what a call may do is
-// made against the plugin's effective manifest (`reg::effective_manifest`), never the one it asked with. A tool's
+// made against the plugin's effective manifest (`proto::effective_manifest`), never the one it asked with. A tool's
 // name is `p_<first 8 hex of sha256(plugin id)>_<tool>`: `[A-Za-z0-9_-]`, no `__`, and short enough that a runtime's
 // `mcp__<server>__` before it keeps it within 64.
 //
@@ -93,8 +93,8 @@ struct Named {
 
 // Entry `e`'s manifest cut to its grants (None: either cannot be read).
 fn effective_of(e : reg::InstalledPlugin) -> Option[proto::Manifest] {
-  match (proto::parse_manifest(e.manifest_json), reg::granted_keys(e.granted_caps)) {
-    (Ok(m), Ok(keys)) => Some(reg::effective_manifest(m, keys))
+  match (proto::parse_manifest(e.manifest_json), proto::granted_keys(e.granted_caps)) {
+    (Ok(m), Ok(keys)) => Some(proto::effective_manifest(m, keys))
     _ => None
   }
 }

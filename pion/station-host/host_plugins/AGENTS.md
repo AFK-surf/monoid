@@ -24,7 +24,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   never on disk, another station or `cloud/`), bounded per run, plugin, target, workspace and in all, each a
   `PreferNoSchedule` taint living `HOST_MAX_SIGNAL_TTL_MS` at most, so no plugin can take a candidate away. The
   syncing thread settles a workspace's gate after every change it makes or hears of that could stop a plugin running
-  (`settle_signals`, the rosters too): a plugin the gate leaves out has its signals dropped, any it asks for later
+  (`settle_gates`, the rosters and locks too): a plugin the gate leaves out has its signals dropped, any it asks for later
   (a call still under way) refused, and none read, on the sessions actor too. A decision off the actor also reads
   only those of plugins its own reckoning finds usable and granted.
 - A member's ask waits in the box without its body or headers, every `Local` counted in its bytes, and reads have a
@@ -47,7 +47,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - A plugin's tool is listed and called from one reckoning (`reckon`: the registry read and its head checked once;
   `Reckoning::usable`, not quarantined, `tool:<name>` granted; a listing reads no module, a call its own through
   `load_entry`), and every policy check of a call is given the effective manifest
-  (`plugin_registry::effective_manifest`) alone, never the manifest the plugin asked with. A call runs off the
+  (`plugin_proto::effective_manifest`) alone, never the manifest the plugin asked with. A call runs off the
   sessions actor in an instance of its own, let go of as it ends whatever happened, holding its own plugin's module
   alone, within a whole-call deadline and the station's stop (its token's wake given to every socket; with no wake,
   no call).
@@ -72,7 +72,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   order across events is kept: a plugin orders them by `atMs`. `chat.created` is a manifest's to name but is not fed
   yet, nor Comma's silent close of a card by a reply, nor what a restart's take-up (`adopt_turn`) or a failover's
   recheck writes to the store directly.
-- A tool, hook, connect or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of
+- A tool, hook, connect, provider or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of
   the effective manifest before a module is read): one of another is refused for that surface alone, never a trap (a
   connect of another is not listed to run, so this station never claims it from one that runs it), and `GET /plugins`
   says why (`apiIssues`); an agent's package none of whose surfaces runs here is not asked, before its module is
@@ -119,7 +119,17 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   is read on a thread of its own that holds nothing but its handle and writes only its pongs. A driver waits on its
   inbox until its earliest deadline, never on a timer looking for work, and redials only as the host starts it again
   after a backoff. What a plugin posts is named by the host (`connect_author`, `connect_thread`), never by the plugin.
-  A connect has no session behind it, so no lease or person's item backs its secret: a socket naming one
-  (`secretRef`) is refused (`connect_secret`) and dialed again at the longest backoff; only a socket with no secret
-  runs. A timer is at least `MIN_TIMER_MS` and fires once a call; one external user posts at most
+  A connect has no session behind it, so no lease or person's item backs its secret: it is a `credentials` provider's of
+  the workspace, else the vault item its owner opened to the workspace (host_sessions `connect_secret`), and with neither
+  the socket is refused and dialed again at the longest backoff. One granted otherwise since is started anew, never
+  left running on the grants it had. A timer is at least `MIN_TIMER_MS` and fires once a call; one external user posts at most
   `MAX_EMITS_PER_USER` a minute, all of a connect's users `MAX_EMITS_PER_CONNECT`.
+- A provider plugin (`providers.pion`) is asked or run only as granted (`provider`). A `credentials` provider is told who
+  asks (`plugin`) beside the key and host, or any plugin declaring the same key would be given the secret; its own
+  requests' secrets never come from a provider; what it gives is never logged, kept or told an agent, nor are its
+  errors' words. A `signal` provider runs on every full station (signals are a station's own) as a connect with no
+  socket; a plugin with a connect signals from that.
+- Whether a plugin may take external users for members is reckoned with the signals' gate (`settle_gates`) after every
+  change of the registry, `local-state.json`, the rosters or a lock (`watch_member_authority`: a lock changes with no
+  roster changing), and kept in memory for station_store `plugin_identity.pion`: never read from a manifest alone, never from disk
+  by a judgment itself, and nothing until reckoned.

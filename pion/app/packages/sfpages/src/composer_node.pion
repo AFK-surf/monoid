@@ -1971,22 +1971,31 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
   // (how many lines it shows at most as the system's size of words and the window are now: followed, not as made)
   let live_max_lines = fn() { node_text_lines(scale(), words.window_h()) }
   // (its lines as shown, what the input method composes in them counted: a line more or fewer as it composes, or as
-  // what it composed is chosen, is a line more or fewer as typed words are, its height its way. What it showed as it
-  // was last told, by `edited` or `typed.reacts` whichever is told first (`shown_was`, `composing_was`, `text_was`).
-  // An edit tells `edited` first inside its event's batch, `typed.reacts` as the batch ends; words put in outside one
-  // (tree_words_into, tree_fields_pasting) tell `typed.reacts` first: it keeps what showed before them for the
-  // `edited` of those words (`before_edit`, the words they came to with it), so either way `edited` grows from what
-  // showed before its edit, never from an edit before it or words set from outside since (Field::set, told to no
-  // `edited`))
+  // what it composed is chosen, is a line more or fewer as typed words are, its height its way. Measured with
+  // Field::size_at after refs_edited so look-hidden brackets, Markdown sets and words face styles match ui::field's
+  // layout exactly, compared against its last placed height (or synced_h when multiple edits land at the same
+  // cause_at before layout runs).)
   let shown_was = signals::ref_new(signals::untracked(fn() { w.field.composed_said() }))
   let composing_was = signals::ref_new(signals::untracked(fn() { w.field.composing() }))
   let text_was = signals::ref_new(signals::untracked(fn() { w.field.text() }))
-  let before_edit : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
-  let sync_height = fn(was : String, now : String) {
+  let synced_at = signals::ref_new(-1.0)
+  let synced_h = signals::ref_new(0.0)
+  let typed_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sync_height = fn() {
+    guard typed_ref.v is Some(tv) && tv.was_placed() else { return }
+    let (_, _, wide, placed_h) = tv.placed_now()
+    guard wide > 0.0 else { return }
+    let at = words.cause_at()
+    let h0 = if synced_at.v == at { synced_h.v } else { placed_h }
     let max_lines = signals::untracked(live_max_lines)
-    match field_comes_other(w.field, signals::untracked(wl_now), max_lines, was, now) {
-      Some(by) => regrow(by)
-      Option::None => ()
+    let wl_cur = signals::untracked(wl_now)
+    let (_, h1) = signals::untracked(fn() {
+      w.field.size_at(Some(wide), font_size=wl_cur.size, line=wl_cur.line, max_lines=max_lines, trim=true)
+    })
+    synced_at.v = at
+    synced_h.v = h1
+    if (h1 - h0).abs() > 0.01 {
+      regrow(h1 - h0)
     }
   }
   let typed = ui::field(words, w.field, placeholder_by=hint, font_size=wl.size, line=wl.line, size_by=fn() { wl_now().size }, line_by=fn() { wl_now().line }, trim=true, max_lines_by=live_max_lines, words=true, paste_limit_by=fn() { if no_files() || w.starting.get() { 0 } else { sfbase::paste_threshold_now(src) } }, look=sfbase::refs_look_by(w.key, fn() { sf::theme().p.accent }), colors_by=fn() {
@@ -1999,21 +2008,17 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       on_skill_edit()
     }
     sfbase::skills_edited(src, w.key, w.field, e)
+    if e.now != e.was {
+      let shown_now = signals::untracked(fn() { w.field.composed_said() })
+      let txt_now = signals::untracked(fn() { w.field.text() })
+      if !signals::untracked(fn() { w.starting.get() }) {
+        sync_height()
+      }
+      shown_was.v = shown_now
+      composing_was.v = signals::untracked(fn() { w.field.composing() })
+      text_was.v = txt_now
+    }
   }, edited=fn(now) {
-    // (a line more or fewer than it showed before the edit, composed words counted: its height its way; the same
-    // lines, nothing said, so nothing coming in its column in the same change is set off with it)
-    let was = match before_edit.v {
-      Some((prev, target)) if target == now => prev
-      _ => shown_was.v
-    }
-    before_edit.v = Option::None
-    let shown_now = signals::untracked(fn() { w.field.composed_said() })
-    if !signals::untracked(fn() { w.starting.get() }) {
-      sync_height(was, shown_now)
-    }
-    shown_was.v = shown_now
-    composing_was.v = signals::untracked(fn() { w.field.composing() })
-    text_was.v = now
     // (a message of its history shown: the edit that message's, never the draft's words: composer_recall.mbt)
     if recall_on(w.key) {
       recall_edited(src, w, now) |> ignore
@@ -2046,6 +2051,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       }
     }
   })
+  typed_ref.v = Some(typed)
   // (as 快捷键's 发送 says now (prefs sendKey), followed: changed while it is made, the next Enter goes by it)
   ui::field_sends_by(typed, fn() {
     let command = by_command()
@@ -2082,11 +2088,9 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       on_focus_wait_done()
     })
   }
-  // (what the input method composes, its words as they were: `edited` is told of no such change, so its lines are
-  // followed here. Told of an edit `edited` was told of already (inside its event's batch), nothing left to do; told of
-  // words before their `edited` (put in outside a batch), what showed before them kept for it (`before_edit`). Words
-  // set from outside (the core's draft, Field::set and Field::follow) are laid out at once, nothing grown, and taken
-  // as what shows now, so the next edit grows from them)
+  // (what the input method composes, its words as they were: `edit` is told of no such change, so its lines are
+  // followed here. Words set from outside (the core's draft, Field::set and Field::follow) are laid out at once,
+  // nothing grown.)
   typed.reacts(fn() { (w.field.composed_said(), w.field.composing(), w.field.text()) }, fn(now) {
     let (shown, comp, txt) = now
     let prev_shown = shown_was.v
@@ -2095,16 +2099,12 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
     shown_was.v = shown
     composing_was.v = comp
     text_was.v = txt
-    if txt != prev_txt {
-      before_edit.v = Some((prev_shown, txt))
-    } else {
-      before_edit.v = Option::None
-      if shown != prev_shown &&
-      (comp || prev_comp) &&
-      !view::answering_now() &&
-      !signals::untracked(fn() { w.starting.get() }) {
-        sync_height(prev_shown, shown)
-      }
+    if txt == prev_txt &&
+    shown != prev_shown &&
+    (comp || prev_comp) &&
+    !view::answering_now() &&
+    !signals::untracked(fn() { w.starting.get() }) {
+      sync_height()
     }
   }, at_start=false)
   typed.grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
@@ -2119,24 +2119,6 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       |> ignore
     }
     Option::None => ()
-  }
-}
-
-///|
-/// Whether field `field` (composer_field_node's: words `wl`, `max_lines` at most) comes out another height with `now` in
-/// it than with `was`, as wide as its words were laid out last: a line more or fewer. None where it is not laid out yet
-/// (what it is as it is first laid out is there at once).
-fn field_comes_other(field : ui::Field, wl : view::WordsLook, max_lines : Int, was : String, now : String) -> Option[Double] {
-  guard field.lines() is Some(lines) else { return Option::None }
-  let wide = lines.room.2 / (if lines.scale > 0.0 { lines.scale } else { 1.0 })
-  guard wide > 0.0 else { return Option::None }
-  let laid = signals::untracked(fn() { field.laid(font_size=wl.size, line=wl.line, max_lines=max_lines, trim=true) })
-  let (_, h0) = ui::FieldLaid::{ ..laid, words: was }.size(Some(wide))
-  let (_, h1) = ui::FieldLaid::{ ..laid, words: now }.size(Some(wide))
-  if (h1 - h0).abs() > 0.01 {
-    Some(h1 - h0)
-  } else {
-    Option::None
   }
 }
 

@@ -1464,3 +1464,64 @@ test("pion-station-main token and engines jobs reuse multi-call stillfail-pion s
   assert.match(portAcq, /\blauncher\b/, `station-host-portable must acquire launcher in parallel: ${portAcq}`);
   assert.match(portBody, /STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-e2e"[\s\\]*\n?\s*node scripts\/native\.ts fetch launcher/, "station-host-portable must fetch launcher from natives-e2e inbox");
 });
+
+test("pion-station gate jobs skip when build-linux was skipped due to wait-shell failure", () => {
+  const wf = readFileSync(join(root, ".github/workflows/pion-station.yml"), "utf8");
+  const expectedJobs = [
+    "gate-data-2",
+    "gate-data-1-replica",
+    "gate-workers-sqlite",
+    "gate-w8-sessions-1",
+    "gate-w7-w8-sessions",
+  ];
+  const needsBuildLinux = (body: string): boolean => {
+    const m = /^([ \t]+)needs:[ \t]*(.*)$/m.exec(body);
+    if (!m) return false;
+    const indent = m[1] ?? "";
+    const rest = m[2] ?? "";
+    const inline = rest.replace(/#.*$/, "").trim();
+    if (inline) {
+      if (inline.startsWith("[")) return /(^|[\s,\['"])build-linux($|[\s,\]'"])/.test(inline);
+      return inline.replace(/^['"]|['"]$/g, "") === "build-linux";
+    }
+    const tail = body.slice(m.index + m[0].length);
+    for (const line of tail.split("\n").slice(1)) {
+      if (/^\s*(?:#.*)?$/.test(line)) continue;
+      const stripped = line.replace(/#.*$/, "");
+      const lineIndent = /^[ \t]*/.exec(stripped)?.[0] ?? "";
+      if (lineIndent.length < indent.length) break;
+      const trimmed = stripped.slice(lineIndent.length).trim();
+      if (lineIndent.length === indent.length && !trimmed.startsWith("-")) break;
+      if (/^-[ \t]+['"]?build-linux['"]?$/.test(trimmed)) return true;
+    }
+    return false;
+  };
+  // Discover every job in pion-station.yml that lists build-linux in needs: (inline, scalar, or block list)
+  const jobBlocks = [...wf.matchAll(/\n  ([a-z0-9_-]+):\n([\s\S]*?)(?=\n  [a-z0-9_-]+:\n|$)/g)];
+  const buildLinuxConsumers = jobBlocks.flatMap((m) => {
+    const name = m[1];
+    const body = m[2];
+    return name && body && needsBuildLinux(body) ? [{ name, body }] : [];
+  });
+  assert.deepEqual(
+    buildLinuxConsumers.map((j) => j.name).sort(),
+    [...expectedJobs].sort(),
+    "update expectedJobs if new build-linux consumers are added to pion-station.yml",
+  );
+  const guardedExpr =
+    "(needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true'))";
+  for (const { name, body } of buildLinuxConsumers) {
+    const ifLine = body.match(/^\s+if:\s*(.+)$/m)?.[1] ?? "";
+    assert.ok(ifLine.length > 0, `${name} must have a job-level if: guard`);
+    assert.ok(
+      ifLine.includes(guardedExpr),
+      `${name} must require build-linux success whenever run_build_linux == 'true'`,
+    );
+    const remaining = ifLine.replace(guardedExpr, "");
+    assert.doesNotMatch(
+      remaining,
+      /\bneeds\.build-linux\.result\b/,
+      `${name} must not bypass the guarded build-linux result check elsewhere in if:`,
+    );
+  }
+});

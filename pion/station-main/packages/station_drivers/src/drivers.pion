@@ -343,6 +343,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     rules_dir: None,
     silent_subagents_enabled: !bare,
     pty_mode: tui,
+    no_local_tools: opts.no_local_tools,
   })
 }
 
@@ -516,6 +517,7 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -872,6 +874,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -950,6 +953,7 @@ pub fn build_cursor_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     rules_dir: Some(rules_plan.dir),
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1074,6 +1078,7 @@ pub fn build_copilot_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Stri
     rules_dir: None,
     silent_subagents_enabled: true,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1267,6 +1272,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1501,6 +1507,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1595,6 +1602,7 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
     rules_dir: Some(rules_plan.dir),
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1693,6 +1701,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 
@@ -1860,6 +1869,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     rules_dir: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   })
 }
 

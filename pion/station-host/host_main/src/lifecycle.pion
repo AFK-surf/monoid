@@ -75,9 +75,9 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
     let wait_us = if carried_left > 0L && carried_left < left { carried_left } else { left }
     for event in r.wait(w, ((wait_us + 999L) / 1000L).to_int())? {
       match event {
-        Cancelled => return Ok(())
-        Source(Signal, _) => return Ok(())
-        Source(ChannelReady, _) => if !control.read(w, data, dir)? { return Ok(()) }
+        Cancelled => { g_cpu_profile.mark_stopping(); return Ok(()) }
+        Source(Signal, _) => { g_cpu_profile.mark_stopping(); return Ok(()) }
+        Source(ChannelReady, _) => if !control.read(w, data, dir)? { g_cpu_profile.mark_stopping(); return Ok(()) }
         Source(Directory, _) => { host_clear_watch(watch); answer_requests(w,data,dir) }
         Source(Previous, _) => ()
         Timeout => ()
@@ -365,7 +365,7 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       fn(text : String) -> Result[Unit, String] { self.say(w, text) },
       fn() -> Unit {
         if data != "" && dir != "" {
-          match self.updates { Some(u) => { heap_request(w, dir); u.hup() }; None => answer_requests(w, data, dir) }
+          match self.updates { Some(u) => { heap_request(w, dir); cpu_profile_request(w, dir); u.hup() }; None => answer_requests(w, data, dir) }
         }
       },
       fn() -> Option[json::JsonValue] {

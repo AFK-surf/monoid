@@ -347,10 +347,27 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
         }
       }
       let body = form::Json::Obj([("key", form::Json::Str(station)), ("name", form::Json::Str(name))])
-      self.lock_append_k(fence, "station", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [station], fn(
-        r : Result[base_codec::Json, protocol::CoreError],
-      ) -> Unit {
-        self.lock_call_done(id, fence, r)
+      // (the person asked first, `askLinear`; what the call was asked under looked at again once they answered)
+      self.ask_linear_k(ws, "station", body, fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+        match asked {
+          Err(e) => {
+            self.reply_later(protocol::CoreEvent::Err(id, e))
+            return
+          }
+          Ok(_) => ()
+        }
+        match self.fence_broken(fence) {
+          Some(e) => {
+            self.reply_later(protocol::CoreEvent::Err(id, e))
+            return
+          }
+          None => ()
+        }
+        self.lock_append_k(fence, "station", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [station], fn(
+          r : Result[base_codec::Json, protocol::CoreError],
+        ) -> Unit {
+          self.lock_call_done(id, fence, r)
+        })
       })
       None
     }

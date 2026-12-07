@@ -503,7 +503,7 @@ test "a chat placed here that this station has no account for is placed again on
   let job = PeerConnectRouteJob::{
     plane: host_mesh::PlaneInbox::new(), stop: host_runtime::CancelToken::new(), box: match box { Ok(b) => b; Err(e) => panic(e) }, data: "/data", home_ws: "w1",
     here: "station-main", ws: "w1", connect_id: ev.connect_id, kind: "slack", existing_target: "station-gone", is_message: true, is_mention: true, auto_mode: true,
-    raw_allow: [], route_key: rkey, request: base_codec::json_null(), local_item: PendingInboundItem::Direct(ev, None), ev: ev, on_done: None, groups: None, plugins: None,
+    raw_allow: [], route_key: rkey, routed_ts: ev.thread_ts, request: base_codec::json_null(), local_item: PendingInboundItem::Direct(ev, None), ev: ev, on_done: None, groups: None, plugins: None,
     policy: SchedPolicy::none(), runtime: "claude", model: "", here_refused: "",
   }
   // The policy placed the thread's chat here: its job is kept with the item, and the thread's turn is held.

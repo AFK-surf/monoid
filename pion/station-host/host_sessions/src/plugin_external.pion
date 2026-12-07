@@ -7,21 +7,19 @@
 // called (through `station_tool` too), and each is refused again where it is served (the vault's `authenticate`, chats
 // and letters made, `chat_configure`, `password_command`, the devices' and connects' tools, `skill_read`, a job's Git
 // identity), so neither layer stands alone.
+//
+// The one exception is a thread of a claiming plugin's that the member who began the session claimed as theirs
+// (station_store `plugin_identity.pion`) in a workspace with a lock, asked each time: it is that member's chat, and nobody's
+// the moment the claim, the plugin's grant or the member's place on the lock as one who may write is gone.
 
 import "base_codec"
 import "sql_db"
+import "station_store"
 
-/// Whether `session` is an external user's: begun by one (`created_by` `plugin:…`), or in a connect plugin's thread
-/// (whoever wrote last: a member writing there too gives the chat nothing of theirs). An unreadable store is one.
+/// Whether `session` is an external user's, as it stands now (station_store `external_plugin_session`): the vault asks
+/// the same.
 pub fn is_external_plugin_session(db : sql_db::Db, session : String) -> Bool {
-  match db.first(
-    "SELECT 1 FROM sessions s WHERE s.key=?1 AND (LOWER(TRIM(COALESCE(s.created_by,''))) LIKE 'plugin:%' OR EXISTS (SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=s.key AND LOWER(TRIM(COALESCE(t.surface,''))) LIKE 'plugin:%')) LIMIT 1",
-    [base_codec::json_str(session)],
-  ) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(_) => true
-  }
+  station_store::external_plugin_session(db, session)
 }
 
 /// The only tools an external user's session is shown and let call, each kept to its own threads.

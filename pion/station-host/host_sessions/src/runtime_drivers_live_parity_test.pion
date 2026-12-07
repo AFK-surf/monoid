@@ -207,6 +207,7 @@ fn rdl_base_spec(rt : station_drivers::RuntimeKind, setup_json : Option[String],
     opening_meta_json: meta_json,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   }
 }
 
@@ -339,6 +340,7 @@ test "parity(dsh): live subprocess dsh_exchange handles open, streaming turn, st
     opening_meta_json: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   }
   debug_assert(dsh_prepare_launch(dir, "k-dsh", spec).is_ok(), "dsh_prepare_launch writes patch yaml")
   let patch_path = station_drivers::dsh_patch_file_path(dir, "k-dsh", "/")
