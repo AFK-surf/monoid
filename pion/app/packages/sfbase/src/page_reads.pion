@@ -228,7 +228,34 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // (its first page: sfbase bars.mbt place_reads')
     .Archive => reads_of([("archive", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("limit", codec::Json::Number(60.0, Option::None))]; collections::ordered_map_from_array(pairs) }))])
     .AdbShare(_) => reads_of([("adbShare", collections::ordered_map_new())])
-    .Plugins | .Plugin(_) => reads_of([("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
+    // (the built-in plugins' view; with 实验性功能's `plugins` on, the workspace's plugins of the station plugins_station
+    // picks of its rows, and nothing of them where it is off)
+    .Plugins => {
+      let passwords = ("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))
+      let prefs = ("prefs", collections::ordered_map_new())
+      OpenReads::{
+        asks: [passwords, prefs],
+        then: Some(fn(read) {
+          if !settings::feature_from(read(prefs), "plugins") {
+            return []
+          }
+          match read(stations) {
+            Some(codec::Json::Array(rows)) =>
+            match plugins_station(rows) {
+              "" => [stations]
+              station => [stations, plugins_ask(ws, station, 0)]
+            }
+            _ => [stations]
+          }
+        }),
+      }
+    }
+    .Plugin(arg) =>
+    match plugin_route_of(arg) {
+      // (a workspace's plugin of the station its route names; the workspace's role says who may lift a quarantine)
+      Some((station, id)) => reads_of([plugin_ask(ws, station, id), stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
+      Option::None => reads_of([("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
+    }
     // (the draft of the account it makes is the page's own, opened as it is made: never asked ahead)
     // (the draft of the account it makes is the page's own, opened as it is made: never asked ahead)
     .NewProfile(address) => reads_of([stations, station_ask(ws, address)])

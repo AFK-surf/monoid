@@ -8,9 +8,8 @@ import "ui"
 import "utf16"
 import "view"
 
-// Built-in client plugins (`设置 › 插件`, native apps only).
-// Plugins are a general extensible surface for the app; currently Bitwarden is
-// the sole built-in plugin (off by default), providing external vault credentials locally.
+// 设置 › 插件 (native apps only): the built-in plugins, Bitwarden alone (off by default, external vault credentials kept
+// here), and under them the workspace's own plugins (plugin_workspace.pion), each with its page.
 
 ///|
 /// Concise status label for the Bitwarden plugin from the `passwords` topic value.
@@ -68,27 +67,53 @@ fn bw_display_host(url : String) -> String {
 }
 
 ///|
-/// Built-in plugins list page (`设置 › 插件`).
+/// The plugins' page (`设置 › 插件`): the built-in ones, and the workspace's own under them while 实验性功能's
+/// `plugins` is on (off by default: then this page is the built-in ones alone, as it was, and reads nothing of the
+/// workspace's plugins).
 pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
   let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
-  sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.lead") }, fn() { ["builtin"] }, fn(b, _key) {
-    sf::group_node(b, fn(g) {
-      sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.name") }, press=fn() { (core.push)(.Plugin("bitwarden")) }, fn(r) {
-        r.icon("shield-check")
-        r.title()
-        r.note(fn() { sf::t("web-pages.plugins.bitwarden.summary") })
-        r.value(fn() { bitwarden_plugin_status(view()) })
-        r.chevron()
-      }, loc="src/sfpages/plugins.pion@stillfail")
+  let theirs = workspace_plugins(core, here)
+  let on = fn() { settings::experimental_on(core, "plugins") }
+  let bitwarden_row = fn(g : view::View) {
+    sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.name") }, press=fn() { (core.push)(.Plugin("bitwarden")) }, fn(r) {
+      r.icon("shield-check")
+      r.title()
+      r.note(fn() { sf::t("web-pages.plugins.bitwarden.summary") })
+      r.value(fn() { bitwarden_plugin_status(view()) })
+      r.chevron()
     }, loc="src/sfpages/plugins.pion@stillfail")
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() {
+    if on() {
+      sf::t("web-pages.plugins.leadWorkspace")
+    } else {
+      sf::t("web-pages.plugins.lead")
+    }
+  }, fn() { if on() { ["builtin", "ws-group"] } else { ["bitwarden"] } }, fn(b, key) {
+    match key {
+      // (the built-in ones alone, the switch off)
+      "bitwarden" => sf::group_node(b, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail")
+      "builtin" =>
+      sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) { sf::group_node(s, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
+      _ => workspace_plugins_block_node(b, core, here, theirs, key)
+    }
   })
 }
 
 ///|
-/// Built-in plugin detail page (`设置 › 插件 › Bitwarden`).
+/// A plugin's page (`设置 › 插件 › …`) by its route's argument: a workspace's plugin (`<station>#<id>`,
+/// sfbase's plugin_route_of) or the built-in Bitwarden's.
 pub fn plugin_detail_node(v : view::View, core : settings::Core, here : () -> settings::Here, plugin_id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  ignore(plugin_id)
+  match sfbase::plugin_route_of(plugin_id) {
+    Some((station, id)) => workspace_plugin_node(v, core, here, station, id, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
+    Option::None => bitwarden_detail_node(v, core, here, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
+  }
+}
+
+///|
+/// The built-in Bitwarden's page (`设置 › 插件 › Bitwarden`).
+fn bitwarden_detail_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
   let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
   let keys = signals::computed(fn(_) {

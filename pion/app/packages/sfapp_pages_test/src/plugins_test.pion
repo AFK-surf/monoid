@@ -151,3 +151,184 @@ test "plugins: a password card without Bitwarden set up offers typing it in, app
   }
   if !(t.audit() == []) { panic("assert_eq failed at plugins_test.mbt:169") }
 }
+
+///|
+/// The workspace's plugins' page on a tester `h` tall, opened at fixture `mode`, every call it makes kept in `calls`.
+fn ws_plugins_tester(mode : String, calls : Array[(String, codec::Json)], h? : Double) -> ui::Tester {
+  let h = match h { Some(x) => x, None => 844.0 }
+  let base = sffixture::fixture(mode)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, reply) {
+    calls.push((name, params))
+    reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+  } }
+  sfapp::new_run()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=h, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:184@stillfail")
+  t.draw()
+  sfapp::open_fixture_over(mode, src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// The params of the one call named `name` in `calls` (it fails where there is not exactly one).
+fn ws_plugin_call(calls : Array[(String, codec::Json)], name : String) -> codec::Json {
+  let made = collections::arr_filter(calls, fn(c) { c.0 == name })
+  if made.length() != 1 {
+    panic("expected one " + name + ", got " + made.length().to_string() + " of " + collections::arr_map(calls, fn(c) { c.0 }).join(", "))
+  }
+  made[0].1
+}
+
+///|
+fn ws_param(params : codec::Json, key : String) -> Option[codec::Json] {
+  match params {
+    codec::Json::Object(o) => collections::ordered_map_get_mapkey(o, key)
+    _ => Option::None
+  }
+}
+
+///|
+test "plugins: the workspace's plugins are listed under the built-in ones, each with its state, and open their page" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = ws_plugins_tester("settings-plugins", calls)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  for w in ["内置插件", "Bitwarden", "工作区插件", "在 Willow 上的状态", "Linear 同步", "可用", "调度亲和", "待重新批准", "审计钩子", "已隔离", "计数器", "已停用", "每周摘要", "无法运行", "版本 0.3.1，可联网或对外操作"] {
+    if t.find(w) is Option::None { panic("list shows " + w + ", got: " + said()) }
+  }
+  // (no key shown as it is, no button where this owner's device may change them and the registry is signed)
+  if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("web-pages.") }) { panic("a bare key: " + said()) }
+  if t.find("插件列表待重新签名") is Some(_) { panic("signed registry asks no signing") }
+  if t.find("只有工作区所有者本人的受信任设备") is Some(_) { panic("owner sees no read-only note") }
+  if !(t.audit() == []) { panic("list audit: " + said()) }
+  t.tap_text("审计钩子")
+  t.run_for(ui::move_most_ms)
+  for w in ["已隔离", "出错 3 次：trap: out of bounds memory access", "解除本站隔离", "在工作区启用", "等级 2", "已授予的能力", "接收工作区事件", "turn.started、turn.completed", "私有存储", "工作区共用，上限 256 KB", "林"] {
+    if t.find(w) is Option::None { panic("detail shows " + w + ", got: " + said()) }
+  }
+  if collections::arr_iter(calls).any(fn(c) { c.0.starts_with("plugin.") }) { panic("opening changes nothing") }
+}
+
+///|
+test "plugins: a quarantined plugin is lifted on its station, switched for the workspace and uninstalled after asking" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = ws_plugins_tester("settings-plugin-quarantined", calls, h=2400.0)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  t.click(.Button, label="解除本站隔离")
+  t.run_for(ui::move_most_ms)
+  let lift = ws_plugin_call(calls, "plugin.clearQuarantine")
+  if !(ws_param(lift, "workspace") == Some(codec::Json::String("ws1")) && ws_param(lift, "station") == Some(codec::Json::String("st1")) && ws_param(lift, "id") == Some(codec::Json::String("dev.example.audit-hook"))) { panic("clearQuarantine params: " + lift.stringify()) }
+  t.click(.Switch, label="在工作区启用")
+  t.run_for(ui::move_most_ms)
+  let turn = ws_plugin_call(calls, "plugin.setEnabled")
+  if !(ws_param(turn, "enabled") == Some(codec::Json::False) && ws_param(turn, "expectedEpoch") == Some(codec::Json::Number(12.0, Option::None)) && ws_param(turn, "id") == Some(codec::Json::String("dev.example.audit-hook"))) { panic("setEnabled params: " + turn.stringify()) }
+  // (asked first: nothing goes until it is said)
+  t.tap_text("卸载插件")
+  t.run_for(ui::move_most_ms)
+  if collections::arr_iter(calls).any(fn(c) { c.0 == "plugin.uninstall" }) { panic("uninstall waits for the confirm") }
+  if t.find("dev.example.audit-hook") is Option::None { panic("the confirm names the plugin's id in its facts, got: " + said()) }
+  t.click(.Button, label="卸载")
+  t.run_for(ui::move_most_ms)
+  let gone = ws_plugin_call(calls, "plugin.uninstall")
+  if !(ws_param(gone, "station") == Some(codec::Json::String("st1")) && ws_param(gone, "expectedEpoch") == Some(codec::Json::Number(12.0, Option::None))) { panic("uninstall params: " + gone.stringify()) }
+  if !(t.audit() == []) { panic("detail audit: " + said()) }
+}
+
+///|
+test "plugins: a registry no owner signed is signed again from the list by an owner's own device" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = ws_plugins_tester("settings-plugins-resign", calls)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  if t.find("插件列表待重新签名") is Option::None { panic("unsigned registry's card, got: " + said()) }
+  t.click(.Button, label="重新签名")
+  t.run_for(ui::move_most_ms)
+  let signed = ws_plugin_call(calls, "plugin.resignHead")
+  if !(ws_param(signed, "station") == Some(codec::Json::String("st1")) && ws_param(signed, "expectedEpoch") == Some(codec::Json::Number(12.0, Option::None)) && ws_param(signed, "id") is Option::None) { panic("resignHead params: " + signed.stringify()) }
+  if !(t.audit() == []) { panic("resign audit: " + said()) }
+}
+
+///|
+test "plugins: a member's device is told why it changes nothing, and is shown no button that would" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = ws_plugins_tester("settings-plugins-member", calls)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  if t.find("安全模式下，只有工作区所有者本人的受信任设备可以更改插件。") is Option::None { panic("list's read-only note, got: " + said()) }
+  let d = ws_plugins_tester("settings-plugin-member", calls, h=2400.0)
+  let dsaid = fn() { collections::arr_map(d.words(), fn(w) { w.0 }).join(" | ") }
+  if d.find("安全模式下，只有工作区所有者本人的受信任设备可以更改插件。") is Option::None { panic("detail's read-only note, got: " + dsaid()) }
+  if d.find("已启用") is Option::None { panic("its switch said as words") }
+  if d.query(.Switch, label="在工作区启用") is Some(_) { panic("no switch a member cannot turn") }
+  if d.find("卸载插件") is Some(_) { panic("no uninstall for a member") }
+  if d.find("解除本站隔离") is Some(_) { panic("a member lifts no quarantine") }
+  if collections::arr_iter(calls).any(fn(c) { c.0.starts_with("plugin.") }) { panic("a member changes nothing") }
+  if !(d.audit() == []) { panic("member audit: " + dsaid()) }
+}
+
+///|
+test "plugins: a plugin's route names its station, and the list reads the first station online" {
+  if !(sfbase::plugin_route_of(sfbase::plugin_route("st1", "dev.example.a")) == Some(("st1", "dev.example.a"))) { panic("route round trip") }
+  if !(sfbase::plugin_route_of("bitwarden") is Option::None) { panic("bitwarden is built in") }
+  if !(sfbase::plugin_route_of("#x") is Option::None && sfbase::plugin_route_of("st1#") is Option::None) { panic("half a route") }
+  let row = fn(id : String, online : Bool) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("online", if online { codec::Json::True } else { codec::Json::False })])) }
+  if !(sfbase::plugins_station([row("a", false), row("b", true)]) == "b") { panic("first online") }
+  if !(sfbase::plugins_station([row("a", false), row("b", false)]) == "a") { panic("else first") }
+  if !(sfbase::plugins_station([]) == "") { panic("none") }
+  let (name, first) = sfbase::plugins_ask("ws1", "st1", 0)
+  let (_, second) = sfbase::plugins_ask("ws1", "st1", 1)
+  if !(name == "plugins" && collections::ordered_map_get_mapkey(first, "page") is Option::None && collections::ordered_map_get_mapkey(second, "page") == Some(codec::Json::Number(1.0, Option::None))) { panic("pages asked") }
+}
+
+///|
+test "plugins: a station away or gone from the workspace is said, never waited on" {
+  let calls : Array[(String, codec::Json)] = []
+  let away = "Willow 当前离线，上线后这里会显示它上面的插件。"
+  // (each tester read whole before the next is made)
+  let says = fn(mode : String, words : String) {
+    let t = ws_plugins_tester(mode, calls)
+    if t.find(words) is Option::None { panic(mode + " says " + words + ", got: " + collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")) }
+    if t.find("正在读取 Willow 上的插件…") is Some(_) { panic(mode + " waits on nothing") }
+    if !(t.audit() == []) { panic(mode + " audit") }
+  }
+  says("settings-plugins-offline", away)
+  says("settings-plugin-offline", away)
+  says("settings-plugin:st9#dev.example.audit-hook", "这台 station 已不在这个工作区，回到插件列表查看其它 station。")
+  says("settings-plugin:st1#dev.example.nope", "这个插件已不在这台 station 上。")
+}
+
+///|
+test "plugins: more than a page of plugins asks the next page once, each plugin listed once" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = ws_plugins_tester("settings-plugins-many", calls, h=6000.0)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  if t.find("再显示 6 个") is Option::None { panic("70 plugins, 64 shown, got: " + said()) }
+  if t.find("Tool 59") is Option::None || t.find("Tool 60") is Some(_) { panic("the first page is 64 of them") }
+  t.tap_text("再显示 6 个")
+  t.run_for(ui::move_most_ms)
+  if t.find("Tool 65") is Option::None { panic("the second page shown, got: " + said()) }
+  if t.find("再显示 6 个") is Some(_) { panic("no more to show") }
+  if collections::arr_filter(t.words(), fn(w) { w.0 == "Tool 01" }).length() != 1 { panic("each plugin once") }
+  if !(t.audit() == []) { panic("many audit: " + said()) }
+}
+
+///|
+test "plugins: with 实验性功能's plugins off (by default) the page is the built-in ones alone and reads nothing of the workspace's" {
+  let asked : Array[String] = []
+  let base = sffixture::fixture("settings-plugins-off")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    asked.push(name)
+    (base.topic_read)(name, params)
+  } }
+  sfapp::new_run()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:330@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins-off", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let said = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+  if t.find("Bitwarden") is Option::None || t.find("按需开启内置插件，扩展工作区能力。") is Option::None { panic("the built-in ones as before, got: " + said) }
+  for w in ["内置插件", "工作区插件", "在 Willow 上的状态", "Linear 同步"] {
+    if collections::arr_iter(t.words()).any(fn(x) { x.0 == w }) { panic("nothing of the workspace's plugins: " + w + " in " + said) }
+  }
+  if asked.contains("plugins") || asked.contains("plugin") { panic("no plugins topic read: " + asked.join(", ")) }
+  if !(t.audit() == []) { panic("off audit: " + said) }
+}

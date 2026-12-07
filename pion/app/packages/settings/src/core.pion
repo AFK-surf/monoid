@@ -719,7 +719,7 @@ pub fn route_of(name : String) -> Option[Route] {
 
 ///|
 /// The number `s` writes (digits only), else `or_else`.
-fn int_of(s : String, or_else : Int) -> Int {
+pub fn int_of(s : String, or_else : Int) -> Int {
   if s == "" {
     return or_else
   }
