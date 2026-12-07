@@ -182,14 +182,16 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
       });
       targets.push({ workspace: id, name: place.name, stations });
     }
+    // (what was asked before it, kept to be put back where this one asks its station nothing)
+    const askedBefore = askedOf(inner, station).get(key);
     askedOf(inner, station).set(key, { to, write: a.write });
     // Each workspace newly given it trusts the chat's station, told through one of its own that answers (and each its
     // station shares it with that was not told yet: a sharing asked again finishes what one before left). Written down
     // before its station is asked: it may take it and its answer never come.
     const tell = targets.filter((t) => (!before.to.some((w) => w.workspace === t.workspace) || owes(inner, station, key, t.workspace)) && t.stations.length > 0);
     const seqs = seqOf(inner, station);
-    const mySeq = ++seqs.n;
-    seqs.last.set(key, mySeq);
+    // (numbered as its station is about to be asked, never before: one that asks it nothing displaces no other)
+    let mySeq = -1;
     const done = yield* Effect.result(
       Effect.gen(function* () {
         // (the conversation shared, so a station refuses where the session's key would give another: 409)
@@ -205,6 +207,8 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
           owe(inner, station, key, [...arr(owedHeld(inner, station)[key]), ...tell.map((t) => t.workspace)]);
           yield* Effect.mapError(inner.data.writtenDurableForWorkspace(addr.workspace), (e) => new CoreError("storage", e.message));
         }
+        mySeq = ++seqs.n;
+        seqs.last.set(key, mySeq);
         const asked = added === undefined
           ? put(whole)
           : Effect.catch(put({ add: added, ...(thread !== null ? { thread } : {}) }), (e: CoreError) => Effect.fail(e.status === 400 && e.message.startsWith("to:") ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e));
@@ -247,7 +251,10 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
       }),
     );
     // (only its own asking let go: one asked after it, still on its way, stays shown)
-    if (seqs.last.get(key) === mySeq) askedOf(inner, station).delete(key);
+    if (mySeq === -1) {
+      if (askedBefore !== undefined) askedOf(inner, station).set(key, askedBefore);
+      else askedOf(inner, station).delete(key);
+    } else if (seqs.last.get(key) === mySeq) askedOf(inner, station).delete(key);
     if (done._tag === "Failure") return yield* Effect.fail(done.failure);
     return done.success;
   });

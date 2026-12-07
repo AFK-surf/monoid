@@ -605,6 +605,44 @@ test("a_share_of_an_account_kept_in_memory_alone_asks_its_station_nothing", asyn
   }
 });
 
+test("a_successful_share_remains_visible_when_the_later_change_is_refused", async () => {
+  const { host, core } = await setUp();
+  try {
+    const accepted = shareAnswers(host);
+    const { SqlError } = await import("../src/host.ts");
+    const ui = core.connect();
+    const values = new Map<number, unknown>();
+    subscribe(core, ui, 1, { topic: "chat", station: "ws/st", thread: 7 });
+    await host.settle();
+    const params = { station: "ws/st", session: "k1", thread: 7, write: false };
+    const deliverFirst = host.hold("/sessions/k1/xshare");
+    call(core, ui, 501, "chat.xshare", { ...params, to: ["wa"] });
+    await host.settle();
+    const restore: (() => void)[] = [];
+    for (const sql of host.sqls.values()) {
+      const exec = sql.exec.bind(sql);
+      sql.exec = (query: string) => {
+        if (query === "BEGIN IMMEDIATE") throw new SqlError("database or disk is full", "full");
+        return exec(query);
+      };
+      restore.push(() => {
+        sql.exec = exec;
+      });
+    }
+    call(core, ui, 502, "chat.xshare", { ...params, to: ["wa", "wc"] });
+    await host.settle();
+    for (const reset of restore) reset();
+    assert.equal(answerOf(host, values, 502).error.code, "storage");
+    deliverFirst();
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 501));
+    assert.deepEqual(accepted.map((body) => body.to.map((w: J) => w.workspace)), [["wa"]]);
+    assert.deepEqual(v(values, 1).xshare.to.map((w: J) => w.workspace), ["wa"]);
+  } finally {
+    core.close();
+  }
+});
+
 test("a_row_offers_in_its_menu_what_its_page_does_sharing_it_and_a_picture_of_it", async () => {
   // The viewer (a@x.com) as a member, its starter, an admin, a read-only member: a row's mayShare and mayPublish as its
   // page's xshare.may and publish.may (its whole row's, `chatRow`, as its menu reads it; the list's rows say none).
