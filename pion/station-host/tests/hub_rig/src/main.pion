@@ -125,6 +125,8 @@ pub fn main(w : World) -> Int {
     ("upload-waits", suite_upload_waits),
     ("store-wave2", suite_store_wave2),
     ("fb98-borrowed-recovery", suite_fb98_borrowed_recovery),
+    ("replica-handoff-e2e", suite_replica_handoff),
+    ("peer-handover-nonblocking", suite_peer_handover_nonblocking),
   ]
   let mut ran = 0
   for item in suites {

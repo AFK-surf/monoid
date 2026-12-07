@@ -71,6 +71,11 @@ fn nh_heard(self : NoticesHeard, ws : String) -> Array[views::NoticeItemInput] {
   }
 }
 
+/// The workspaces that heard anything (what `value` of none goes through).
+pub fn NoticesHeard::workspaces(self : NoticesHeard) -> Array[String] {
+  self.items.keys()
+}
+
 /// A workspace's notices (`value(workspace)`); with none given, every workspace's, the latest `KEEP` (`value(null)`:
 /// sorted by the number in their ids, which `localId`'s random ones never have, so in the order of the workspaces'
 /// ids, `Workspaces.all()`).

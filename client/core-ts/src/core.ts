@@ -1497,6 +1497,13 @@ function callAuthTarget(
         ...(bound ? { workspace: bound.workspace, viewAuthGen: bound.authGen } : {}),
       };
     }
+    case "choose":
+      // (where a new chat goes, asked of a station: a write of the workspace's, as the Pion core gates it,
+      // cc_calls_choose_pick.pion `newChat.place`)
+      if (call.name === "newChat.place" && typeof call.params.scope === "string" && call.params.scope !== "") {
+        return { protectedWrite: true, workspace: call.params.scope };
+      }
+      return { protectedWrite: false };
     case "signOut":
     case "deleteAccount":
       return { protectedWrite: true, account: call.account };

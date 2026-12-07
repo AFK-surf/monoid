@@ -1362,6 +1362,8 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("said", codec::Json::String("已切到 Claude 备用订阅"))]))))
     }
+    // (where the scheduler puts it: where it is shown, as with no policy kept)
+    "newChat.place" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("station", settings::field(Some(params), "station").unwrap_or(codec::Json::String(""))), ("name", codec::Json::Null)]))))
     "newChat.create" => {
       n.made += 1
       // (under the key the page had for it, `next`)

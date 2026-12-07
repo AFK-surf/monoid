@@ -47,7 +47,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
   `scripts/examples.sh --stamp <out>`, commit the manifests and copy `<out>/sched_vn_affinity.wasm` over
   `pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm` and `<out>/tool_linear_demo.wasm` and
-  `<out>/kv_counter.wasm` into `pion/station-host/host_plugins/testdata/` (the hosts' fixtures, held to the manifests'
+  `<out>/kv_counter.wasm` and `<out>/hook_audit.wasm` into `pion/station-host/host_plugins/testdata/` (the hosts' fixtures, held to the manifests'
   hashes). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
 
 ## Verification
