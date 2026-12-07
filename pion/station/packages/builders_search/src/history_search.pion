@@ -801,12 +801,17 @@ pub fn hist_step_prod(
   finder : locate::Finder,
   is_cancelled : Bool,
   now_override : Option[Int64] = None,
+  on_text_read : Option[() -> Unit] = None,
+  now_fn : Option[() -> Int64] = None,
 ) -> HistStepResult {
   let driver = HistDriver::{
     now_ms: fn() -> Int64 {
-      match now_override {
-        Some(t) => t
-        None => host_shim::now_ms()
+      match now_fn {
+        Some(f) => f()
+        None => match now_override {
+          Some(t) => t
+          None => host_shim::now_ms()
+        }
       }
     },
     init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] {
@@ -916,6 +921,10 @@ pub fn hist_step_prod(
       }
     },
     text_next: fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      match on_text_read {
+        Some(f) => f()
+        None => ()
+      }
       match client.shell_sync_json("text.next", base_codec::json_obj([("id", hid)])) {
         Ok(base_codec::Json::Str(text)) => Ok(Some(text))
         Ok(_) => Ok(None)
