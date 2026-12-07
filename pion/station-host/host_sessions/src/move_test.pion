@@ -103,6 +103,9 @@ test "MoveHandle peer_tool holds UpdateHold while executing both told and direct
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/move-test"),
     sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
   }
   let plane = host_mesh::PlaneInbox::new()
@@ -213,6 +216,9 @@ test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC c
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(data),
     sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
   }
   h.held_plan.set("w1\nst-peer", snap)
@@ -298,6 +304,9 @@ test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/move-turn-held"),
     sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
   }
   let snap = host_upkeep::MoveSnapshot::{
