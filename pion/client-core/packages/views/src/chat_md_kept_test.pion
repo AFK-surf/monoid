@@ -13,6 +13,7 @@ fn mk_message(n : Int, text : String) -> (Int, base_codec::Json) {
     ("author", base_codec::json_str("a1")),
     ("ts", base_codec::json_str("1.00000" + n.to_string())),
     ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(1000L)),
   ]))
 }
 
@@ -24,6 +25,15 @@ fn mk_md_one_reads(fake : ViewsFakeDb, from : Int) -> Int {
   let mut n = 0
   for i in from..<fake.ran.length() {
     if fake.ran[i] == store::sql_md_one() { n += 1 }
+  }
+  n
+}
+
+/// Every read of `md_kept` since `from`: one key or many.
+fn mk_md_reads(fake : ViewsFakeDb, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<fake.ran.length() {
+    if fake.ran[i] == store::sql_md_one() || fake.ran[i].starts_with(store::sql_md_many_head()) { n += 1 }
   }
   n
 }
@@ -42,8 +52,9 @@ test "chat-md: a current tree is drawn again without the store after it let it g
   }))
   let memo = ChatMessages::new()
   let entries = [mk_message(1, current), mk_message(2, provisional)]
+  let at = [2000L]
   let shown = fn(page : Array[(Int, base_codec::Json)]) -> base_codec::Json {
-    match project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(page), message_memo=Some(memo)) {
+    match project_chat(db, md, st, 7, "lin@example.com", at[0], page_entries=Some(page), message_memo=Some(memo)) {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(e) => panic(e.message)
     }
@@ -63,6 +74,22 @@ test "chat-md: a current tree is drawn again without the store after it let it g
   if mk_md_of(second, 0) != current_tree { panic("the current tree stands") }
   if md.pending() { panic("the current tree neither read nor kept again after the store let it go") }
   if mk_md_one_reads(fake, mark) != 1 { panic("md_kept asked of the provisional message alone: " + mk_md_one_reads(fake, mark).to_string()) }
+  // Minutes on, its time in words changes: the message is made again of its tree, still without the store, and stays
+  // one whose tree is read as words are read now (a redraw after it neither reads nor keeps it again).
+  let page = [entries[0], entries[1]]
+  let ago_of = fn(v : base_codec::Json) -> String {
+    let time = base_codec::json_get(j_arr(v, "messages")[0], "time").unwrap_or(base_codec::Json::Null)
+    j_str(base_codec::json_get(time, "createdAt").unwrap_or(base_codec::Json::Null), "ago")
+  }
+  for minutes in [3, 4] {
+    at[0] = 2000L + minutes.to_int64() * 60000L
+    let before = fake.ran.length()
+    let redrawn = shown(page)
+    if ago_of(redrawn) == ago_of(second) { panic("its time in words moved on: " + ago_of(redrawn)) }
+    if mk_md_of(redrawn, 0) != current_tree { panic("the current tree stands, minute " + minutes.to_string()) }
+    if mk_md_reads(fake, before) != 0 { panic("md_kept read again as its time moved on: " + mk_md_reads(fake, before).to_string()) }
+    if md.pending() { panic("the current tree kept again as its time moved on, minute " + minutes.to_string()) }
+  }
   // Its reading anew comes in: the provisional message takes it.
   md.put_prepared(store::md_key(provisional), base_codec::json_stringify(parse_md_ast(provisional)), "t:7", 2000L)
   let third = shown(entries)

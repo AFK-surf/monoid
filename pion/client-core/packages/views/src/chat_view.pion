@@ -431,10 +431,16 @@ struct ToolCallItem {
 
 /// `text` read as Markdown, kept by its words (`md_kept`) and read from there again.
 pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> base_codec::Json {
+  md_of_kept(md_store, text, thread, now_ms).0
+}
+
+/// `md_of`, and the tree as kept where it is read as words are read now (none: a tree of an older reading, taken till
+/// its own is read anew in the background: `markdown.ts` `isProvisionalMarkdown`).
+fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> (base_codec::Json, Option[String]) {
   let md_k = store::md_key(text)
   match md_store.get(md_k, now_ms) {
     Some(cached_json) => match base_codec::json_parse(cached_json) {
-      base_codec::JsonParseResult::Ok(j) => return j
+      base_codec::JsonParseResult::Ok(j) => return (j, Some(cached_json))
       base_codec::JsonParseResult::Err(_) => ()
     }
     None => ()
@@ -448,7 +454,7 @@ pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : In
         match base_codec::json_parse(raw) {
           base_codec::JsonParseResult::Ok(tree) => {
             refresh(md_store.station, thread, text, md_k, old)
-            return tree
+            return (tree, None)
           }
           _ => ()
         }
@@ -459,8 +465,9 @@ pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : In
     None => ()
   }
   let parsed_md = parse_md_ast(text)
-  md_store.put_prepared(md_k, base_codec::json_stringify(parsed_md), "t:" + thread.to_string(), now_ms)
-  parsed_md
+  let json = base_codec::json_stringify(parsed_md)
+  md_store.put_prepared(md_k, json, "t:" + thread.to_string(), now_ms)
+  (parsed_md, Some(json))
 }
 
 /// Project a chat's detail view (`ChatView`) from SQLite with **zero SQL writes** on cold open.
@@ -987,6 +994,8 @@ pub fn project_chat(
       ("waiting", base_codec::json_bool(waiting)),
     ]
     // The edit timestamp stays with the core entry. The page receives its current text.
+    // (its tree as kept where it is read as words are read now: `ShownMessage.markdown`)
+    let mut md_kept : Option[String] = None
     if author_kind == "agent" && text.length() > 0 {
       let old = match message_memo { Some(m) => m.items.get(n); None => None }
       // Rewording a timestamp or applying a reaction makes a new message. Its tree read as the words are read now is
@@ -995,10 +1004,23 @@ pub fn project_chat(
       // own was not kept yet) is asked for again, to take the one read anew in the background.
       let tree = match old {
         Some(was) if was.text == text && was.markdown.is_some() =>
-        base_codec::json_get(was.value, "md")
+        match base_codec::json_get(was.value, "md") {
+          Some(j) => {
+            md_kept = was.markdown
+            Some(j)
+          }
+          None => None
+        }
         _ => None
       }
-      mf.push(("md", match tree { Some(j) => j; None => md_of(md_store, text, thread, now_ms) }))
+      mf.push(("md", match tree {
+        Some(j) => j
+        None => {
+          let (j, kept_json) = md_of_kept(md_store, text, thread, now_ms)
+          md_kept = kept_json
+          j
+        }
+      }))
     } else if author_kind == "person" {
       // (a person's words drawn as they wrote them: `views.ts` `drawn`, `refLinks.ts` `personWords`)
       mf.push(("words", drawn_words(words_units(text), false)))
@@ -1060,7 +1082,7 @@ pub fn project_chat(
         if cacheable {
           let key = if author_kind == "agent" && text.length() > 0 { store::md_key(text) } else { "" }
           kept.set(n, ShownMessage::{ source: raw, text, legacy_sender, lang, offset: utc_offset_min, ago, mine, waiting, outgoing: outgoing_ck, agent: message_agent,
-            md_key: key, markdown: if key.length() > 0 { md_store.get(key, now_ms) } else { None }, value })
+            md_key: key, markdown: md_kept, value })
         }
       }
       None => ()
