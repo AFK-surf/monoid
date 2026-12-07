@@ -56,6 +56,14 @@ pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : bas
       None => None
     }
   }
+  // (a chat shared with another workspace: its own station's, whose owner writes to it; the workspace it is shared with
+  // is only what it says)
+  if name == "chat.xshareAdd" {
+    match ca_str(params, "station") {
+      Some(st) if st.contains("/") => return Some(ca_of_address(st))
+      _ => ()
+    }
+  }
   if name == "chats.window" || name == "shareIn.open" {
     match ca_str(params, "scope") {
       Some(s) => return Some(s)

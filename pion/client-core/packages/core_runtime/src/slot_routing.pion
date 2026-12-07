@@ -176,11 +176,12 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
   }
 }
 
-/// The calls of the device that every slot's core is told (its preferences, attention, keys, notices of a wake),
-/// answered by the primary's.
+/// The calls of the device that every slot's core is told (its preferences, attention, keys, notices of a wake, what
+/// it notifies, the files kept stopped), answered by the primary's.
 fn is_device_call(name : String) -> Bool {
   name == "client.focus" || name == "client.attend" || name == "prefs.set" || name == "client.device" ||
-  name == "client.reports" || name == "keys.set" || name == "notify.set" || name == "notify.permission"
+  name == "client.reports" || name == "keys.set" || name == "notify.set" || name == "notify.permission" ||
+  name == "fill.stopAll"
 }
 
 /// One message from the app, handed to the slot that answers it.
@@ -245,13 +246,23 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
       if !physical_equal(s, dev) {
         note_call(dev, id, slot_sub(s))
       }
+      // (a device call told to the other slots first: what the primary answers, and the topics it says again, made of
+      // every slot as it stands after it)
+      let told_first = physical_equal(s, dev) && slots_multi(dev) && is_device_call(name)
+      if told_first {
+        shadow_hold()
+        tell_other_slots(dev, name, params, req)
+      }
       deliver_request(s, raw, req)
+      if told_first {
+        shadow_release(dev)
+      }
       if is_told_call(name) {
         // (said again to a slot opened after it: `replay_device_calls`)
         let window = match opt_str_param(params, "window") { Some(w) => w; None => "" }
         dev.slots.told.set(name + "\u{0}" + window, (name, params))
       }
-      if physical_equal(s, dev) && slots_multi(dev) {
+      if physical_equal(s, dev) && slots_multi(dev) && !told_first {
         tell_other_slots(dev, name, params, req)
       }
     }

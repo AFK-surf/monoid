@@ -66,6 +66,26 @@ fn ClientCore::peer_takes(self : ClientCore, c : ClientCore, ws : String, seen :
   }
 }
 
+/// Whether `c` is workspace `ws`'s owner's core, or no owner of it is known (each of several of its records then).
+fn ClientCore::peer_owns(self : ClientCore, c : ClientCore, ws : String) -> Bool {
+  match self.slot_peers {
+    Some(p) => match (p.owner)(ws) {
+      Some(o) => physical_equal(o, c)
+      None => true
+    }
+    None => true
+  }
+}
+
+/// Whether this core answers what the device does once (its push registration, its notice settings written): the
+/// primary's where several accounts run here, this one alone otherwise.
+pub fn ClientCore::answers_device(self : ClientCore) -> Bool {
+  match self.slot_peers {
+    Some(p) => (p.answers_all)()
+    None => true
+  }
+}
+
 // ── `workspaceMarks` ──
 
 /// Every account's workspaces' marks (`marks`): each workspace's as its owner's core makes it, in the accounts' order.
@@ -178,9 +198,10 @@ fn ClientCore::notify_of_all(self : ClientCore, own : base_codec::Json) -> base_
   }
   let wss : Array[base_codec::Json] = []
   let ids : Map[String, Bool] = Map::new()
-  let muted : Array[base_codec::Json] = []
-  let muted_ids : Map[String, Bool] = Map::new()
   let show : Array[(Int64, base_codec::Json)] = []
+  // (the workspaces turned off are the device's, one list whichever core holds it: this one's, the primary's, that
+  // every `notify.set` reaches first; each workspace said on or off by it)
+  let muted_all = self.notify_muted
   for c in cores {
     let v = if physical_equal(c, self) {
       own
@@ -194,18 +215,9 @@ fn ClientCore::notify_of_all(self : ClientCore, own : base_codec::Json) -> base_
       match present::cj_text(w, "id") {
         Some(id) => if !ids.contains(id) {
           ids.set(id, true)
-          wss.push(w)
+          wss.push(notify_entry_on(w, !muted_all.contains(id)))
         }
         None => ()
-      }
-    }
-    for m in present::cj_arr(v, "muted") {
-      match m {
-        base_codec::Json::Str(id) => if !muted_ids.contains(id) {
-          muted_ids.set(id, true)
-          muted.push(m)
-        }
-        _ => ()
       }
     }
     for s in present::cj_arr(v, "show") {
@@ -230,6 +242,12 @@ fn ClientCore::notify_of_all(self : ClientCore, own : base_codec::Json) -> base_
   for s in show {
     shown.push(s.1)
   }
+  let muted : Array[base_codec::Json] = []
+  for id in muted_all {
+    if ids.contains(id) {
+      muted.push(base_codec::json_str(id))
+    }
+  }
   let out : Array[(String, base_codec::Json)] = []
   match own {
     base_codec::Json::Obj(fs) => {
@@ -248,6 +266,24 @@ fn ClientCore::notify_of_all(self : ClientCore, own : base_codec::Json) -> base_
     _ => return own
   }
   base_codec::json_obj(out)
+}
+
+/// A `notify` workspace entry said `on` as given, its other fields as they were.
+fn notify_entry_on(w : base_codec::Json, on : Bool) -> base_codec::Json {
+  match w {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if f.0 == "on" {
+          out.push(("on", base_codec::json_bool(on)))
+        } else {
+          out.push(f)
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => w
+  }
 }
 
 // ── `status` of no workspace ──
@@ -322,6 +358,16 @@ fn ClientCore::lock_prompts_of_all(self : ClientCore) -> (Array[views::LockPairi
       found.push(f)
     }
   }
+  // (as each new device came, the oldest first: `views/pair.ts` `shown`)
+  for i in 1..<prompts.length() {
+    let cur = prompts[i]
+    let mut j = i - 1
+    while j >= 0 && prompts[j].created_at > cur.created_at {
+      prompts[j + 1] = prompts[j]
+      j -= 1
+    }
+    prompts[j + 1] = cur
+  }
   (prompts, vault_asks_shown(found))
 }
 
@@ -331,15 +377,28 @@ fn ClientCore::downloads_of_all(self : ClientCore) -> (Array[views::DownloadRow]
     Some(cs) => cs
     None => return self.own_downloads()
   }
+  // (a download is its own core's, asked there and named by an id of its own: each said once, wherever it runs, so one
+  // still under way is never hidden; the files being kept come of the device's one store every core reads
+  // (`drive_kept`): a workspace two accounts are in said once, by its owner)
   let rows : Array[views::DownloadRow] = []
   let keeping : Array[base_codec::Json] = []
+  let row_ids : Map[String, Bool] = Map::new()
+  let kept_ids : Map[String, Bool] = Map::new()
   for c in cores {
     let (rs, ks) = c.own_downloads()
     for r in rs {
-      rows.push(r)
+      if !row_ids.contains(r.id) {
+        row_ids.set(r.id, true)
+        rows.push(r)
+      }
     }
     for k in ks {
-      keeping.push(k)
+      let kid = present::cj_text(k, "id").unwrap_or("")
+      let kst = present::cj_text(k, "station").unwrap_or("")
+      if !kept_ids.contains(kid) && (kst.length() == 0 || self.peer_owns(c, xshare_ws_of(kst))) {
+        kept_ids.set(kid, true)
+        keeping.push(k)
+      }
     }
   }
   (rows, keeping)
@@ -347,12 +406,22 @@ fn ClientCore::downloads_of_all(self : ClientCore) -> (Array[views::DownloadRow]
 
 // ── what the app's calls name by an id this core holds ──
 
-/// Whether a call naming a download or a notice by its id (`download.retry|take|read|done|cancel`, `notice.claim`)
-/// names one this core holds: the account's slot that holds it answers it.
+/// Whether a call naming a download, a file being kept, a notice or a new device's prompt by its id
+/// (`download.retry|take|read|done|cancel`, `fill.start|stop`, `notice.claim`, `lockPrompt.deny|hide` by its
+/// `device`) names one this core holds: the account's slot that holds it answers it.
 fn ClientCore::holds_call_id(self : ClientCore, name : String, params : base_codec::Json) -> Option[Bool] {
+  if name == "lockPrompt.deny" || name == "lockPrompt.hide" {
+    let device = match base_codec::json_get(params, "device") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return Some(false)
+    }
+    return Some(self.pair_asks_device(device))
+  }
   let kind = if name == "download.retry" || name == "download.take" || name == "download.read" || name == "download.done" ||
   name == "download.cancel" {
     "download"
+  } else if name == "fill.start" || name == "fill.stop" {
+    "fill"
   } else if name == "notice.claim" {
     "notice"
   } else {
@@ -364,9 +433,32 @@ fn ClientCore::holds_call_id(self : ClientCore, name : String, params : base_cod
   }
   if kind == "download" {
     Some(self.downloads.held.contains(id))
+  } else if kind == "fill" {
+    Some(self.fill_holds(id))
   } else {
     Some(self.notify_holds(id) || self.notices.heard.holds(id))
   }
+}
+
+/// Whether a file being kept by this core is `id` (`fill.start`, `fill.stop`).
+fn ClientCore::fill_holds(self : ClientCore, id : String) -> Bool {
+  for u in self.fill.list {
+    if u.id == id {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether a new device showing this core's code is `device`, under the account this core holds now (what
+/// `pair_deny` and `pair_hide` take).
+fn ClientCore::pair_asks_device(self : ClientCore, device : String) -> Bool {
+  for a in self.pair.askings {
+    if a.device == device && a.epoch == self.account_epoch {
+      return true
+    }
+  }
+  false
 }
 
 // ── the places of every account ──
@@ -425,8 +517,9 @@ pub fn ClientCore::xshare_places(self : ClientCore) -> Array[XsharePlace] {
 // ── a new device met face to face, of another account's lock ──
 
 /// The core of the account a new device's hello asks of where it is another account's signed in here (`placesFor`'s
-/// `owner(ws)`, `personalAsked`'s `accounts.list()`): the owner of the first workspace it names whose owner is known,
-/// else the first account its own lock names (`personal`'s `sub`, `subs`) that runs here; none where it is this one's.
+/// `owner(ws)`, `personalAsked`'s `accounts.list()`): the owner of the workspace a root's confirmation names, else of
+/// the first workspace it names whose owner is known, else the first account its own lock names (`personal`'s `sub`,
+/// `subs`) that runs here; none where it is this one's.
 fn ClientCore::pair_hello_core(self : ClientCore, hello : base_codec::Json) -> Option[ClientCore] {
   let peers = match self.slot_peers {
     Some(p) => p
@@ -437,6 +530,17 @@ fn ClientCore::pair_hello_core(self : ClientCore, hello : base_codec::Json) -> O
     return None
   }
   let pick = fn(c : ClientCore) -> Option[ClientCore] { if physical_equal(c, self) { None } else { Some(c) } }
+  // (a root's confirmation names its workspace alone: `adoptRootAsked`)
+  match base_codec::json_get(hello, "adoptRoot") {
+    Some(a) => match present::cj_text(a, "ws") {
+      Some(ws) => match (peers.owner)(ws) {
+        Some(c) => return pick(c)
+        None => ()
+      }
+      None => ()
+    }
+    None => ()
+  }
   for k in ["workspaces", "fallbackWorkspaces"] {
     for w in present::cj_arr(hello, k) {
       match present::cj_text(w, "ws") {

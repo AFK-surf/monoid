@@ -56,8 +56,32 @@ fn shadow_frame(j : String) -> Option[String] {
 /// more of it).
 let g_shadow_saying : Array[Bool] = [false]
 
+/// While a device call is told to the other slots before the primary answers it (`route_request`): the topics their
+/// shadows said changed, said again by the primary once it answered (`shadow_release`), never a value made between.
+let g_shadow_holding : Array[Bool] = [false]
+let g_shadow_held : Map[String, Bool] = Map::new()
+
+fn shadow_hold() -> Unit {
+  g_shadow_holding[0] = true
+}
+
+fn shadow_release(dev : RuntimeSession) -> Unit {
+  g_shadow_holding[0] = false
+  let names = g_shadow_held.keys()
+  g_shadow_held.clear()
+  for name in names {
+    if !dev.stopped {
+      emit_topic_refresh(dev, name)
+    }
+  }
+}
+
 /// A frame said to a shadow subscription: the primary's subscriptions to that topic said again (`emit_wire`).
 fn shadow_said(name : String) -> Unit {
+  if g_shadow_holding[0] {
+    g_shadow_held.set(name, true)
+    return
+  }
   if g_shadow_saying[0] {
     return
   }

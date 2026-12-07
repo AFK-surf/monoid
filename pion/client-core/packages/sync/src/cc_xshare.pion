@@ -812,14 +812,17 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     if ws == here {
       continue
     }
-    let row = self.xshare_row(chat_st, chat_id)
+    // (the chat read, and who is looking at it, of its workspace's owner: another account's where it owns it)
+    let owner = self.core_of_workspace(ws)
+    let row = owner.xshare_row(chat_st, chat_id)
     let (shared_to, _) = xshare_row_share(row)
     if shared_to.contains(here) {
       continue
     }
     let place = xshare_place(all, ws)
+    let owner_me = if physical_equal(owner, self) { me } else if owner.viewer_marks.me.length() > 0 { Some(owner.viewer_marks.me) } else { None }
     let my = match place {
-      Some(_) => me
+      Some(_) => owner_me
       None => None
     }
     let starter = match (my, row) {
@@ -1014,7 +1017,8 @@ fn ClientCore::call_chat_outside_share(self : ClientCore, id : Int64, params : b
     if left[0] == 0 {
       break
     }
-    self.xshare_add(may[i].0, may[i].1, xshare_ws_of(station), Some(station), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    // (each shared by its own workspace's owner: another account's where it owns it)
+    self.core_of_workspace(xshare_ws_of(may[i].0)).xshare_add(may[i].0, may[i].1, xshare_ws_of(station), Some(station), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       if left[0] == 0 {
         return
       }

@@ -285,9 +285,14 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
     core.set_cloud_origin(dev.origin)
   }
   core.membership.set_unauthenticated(true)
-  core.set_device_notify(dev.core.device_notify_doc(), fn(kept : base_codec::Json) -> Unit { dev.device_writes.queue(dev.sh, "notify", kept) })
   wire_former_chat_places(core, dev.sh)
   let slot = new_slot_runtime_session(dev, db, core)
+  // (the device's notice settings as the primary holds them, written by the primary alone: `answers_device`)
+  core.set_device_notify(dev.core.device_notify_doc(), fn(kept : base_codec::Json) -> Unit {
+    if is_primary_slot(slot) {
+      slot.device_writes.queue(slot.sh, "notify", kept)
+    }
+  })
   wire_core_session_hooks(slot)
   // (what it answers to a device call told it beside the primary is never said: `tell_other_slots`)
   let told = "{\"id\":" + TOLD_ID.to_string() + ","
