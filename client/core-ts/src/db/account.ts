@@ -219,7 +219,6 @@ export class AccountDb {
         // No room to make them: the logs' numbers are read by their primary keys this time.
       }
       this.#chats.openMoved(snapshot);
-      this.#chats.openDeleting();
       this.#chats.openSharedSidecar(snapshot);
       this.#logs.openSaid(false, snapshot);
       this.#docs.openParts(false, snapshot);
@@ -863,8 +862,6 @@ export class AccountDb {
   movedThread(station: string, thread: number): string | undefined { return this.#chats.movedThread(station, thread); }
   movedFrom(station: string): string[] { return this.#chats.movedFrom(station); }
   putMoved(station: string, session: string, to: MovedTo | null): boolean { return this.#chats.putMoved(station, session, to); }
-  deleting(station: string): string[] { return this.#chats.deleting(station); }
-  putDeleting(station: string, session: string, at: number | null, free = false): boolean { return this.#chats.putDeleting(station, session, at, free); }
   dropChatsOf(station: string, session: string): void { this.#chats.dropChatsOf(station, session); }
   chatFound<P>(read: ChatRead<P>, p: P, wants: (cols: SqlRow) => boolean = () => true): ChatFound[] { return this.#chats.chatFound(read, p, wants); }
   chatRecords(found: ChatFound[]): void { this.#chats.chatRecords(found); }

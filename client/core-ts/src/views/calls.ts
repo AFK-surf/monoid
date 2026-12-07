@@ -23,7 +23,7 @@ import { MOVED } from "../station/requests.ts";
 import type { SendTraceHandle } from "../station/send-trace.ts";
 import { arr as arrU, get as getU, hex, isObject, utf8 } from "../util.ts";
 import { keptCode } from "../notice-code.ts";
-import { PENDING_PREFIX, sentAs } from "./local.ts";
+import { PENDING_PREFIX, sentAs, type Change } from "./local.ts";
 import type { Views } from "./views.ts";
 import type { AccountDb } from "../db/account.ts";
 
@@ -79,8 +79,8 @@ export class ViewCalls {
   readonly #resumed = new WeakSet<AccountDb>();
   readonly #views: Views;
   readonly #deliveries = new Map<string, Deferred.Deferred<unknown, CoreError>>();
-  /// The chats being deleted of their stations now (`#deleteNow`), by `station␁session`: asked once at a time.
-  readonly #deletingNow = new Set<string>();
+  /// The archives held for their stations (local.ts `held`) being asked of them now (`#archiveAgain`), by change id.
+  readonly #archivingNow = new Set<number>();
   readonly #tails = new Map<string, Deferred.Deferred<unknown, CoreError>>();
   readonly #writes = new Map<string, Deferred.Deferred<unknown, CoreError>>();
   readonly #profileModels = new Map<string, ProfileModelsSlot>();
@@ -454,46 +454,33 @@ export class ViewCalls {
       this.#local.outboxState(station, thread, id, null);
       this.#inner.runner.fork(Effect.ignore(this.deliver(station, thread, id, null, true), { log: "Unhandled", message: "message delivered" }));
     }
-    // and the chats deleted here meanwhile (or before the core last stopped) are deleted of it
-    for (const session of this.#inner.data.deleting(station)) {
-      if (!this.#deletingNow.has(`${station}\u0001${session}`)) this.#inner.runner.fork(Effect.ignore(this.#deleteAgain(station, session), { log: "Unhandled", message: "chat deleted" }));
+    // and the chats archived here while it was not (or before the core last stopped) are archived of it
+    for (const change of this.#local.held(station)) {
+      if (!this.#archivingNow.has(change.id)) this.#inner.runner.fork(Effect.ignore(this.#archiveAgain(change), { log: "Unhandled", message: "chat archived" }));
     }
   }
 
-  /// A chat deleted here, asked of its station now its link is up (`stationBack`): under way and failed as a call is
-  /// (`doing`), as nobody waits on it.
-  #deleteAgain(station: string, session: string): Effect.Effect<void, CoreError> {
+  /// An archive held for its station, asked of it now it is reached (`stationBack`): under way and failed as a call is
+  /// (`doing`), as nobody waits on it. Done: settled as an archive is. Refused: its row back, and why. Not reached again:
+  /// held still.
+  #archiveAgain(change: Change): Effect.Effect<void, CoreError> {
     const inner = this.#inner;
+    const { id, station, thread, session } = change;
     return Effect.gen({ self: this }, function* () {
-      const op = yield* request("chat.delete", { station, session });
-      const params = { station, session };
-      const doing = inner.doing.start("chat.delete", params, inner.host.nowMs());
-      const r = yield* Effect.result(this.#deleteNow(station, session, inner.stations.perform(op, null)));
+      const params = thread === null ? { station, session, archived: true } : { station, thread, session, archived: true };
+      const op = yield* request("chat.archive", params);
+      this.#archivingNow.add(id);
+      const doing = inner.doing.start("chat.archive", params, inner.host.nowMs());
+      const r = yield* Effect.result(this.#archiveInOrder(station, thread, session, inner.stations.perform(op, null))).pipe(
+        Effect.ensuring(Effect.sync(() => this.#archivingNow.delete(id))),
+      );
+      if (r._tag === "Failure" && r.failure.status === undefined && unreachedCode(r.failure)) return inner.doing.end(doing);
+      this.#local.changed(id, r._tag === "Success", inner.data.rowsRev(station));
       if (r._tag === "Success") return inner.doing.end(doing);
       inner.doing.fail(doing, r.failure.message);
       yield* Effect.sleep(FAILED_SHOWN_MS); // timer: deadline of a failure shown, as a call's (core.ts)
       inner.doing.end(doing);
     });
-  }
-
-  /// A chat's deletion asked of its station (`sent`, its request). Done, or the chat not there (404): kept as deleted no
-  /// more. Refused: no more either, its rows made again, and it fails with why. Its station not reached (the network,
-  /// the link): still kept, asked again as its link next comes up (`stationBack`), answered `waiting`.
-  #deleteNow(station: string, session: string, sent: Effect.Effect<unknown, CoreError>): Effect.Effect<unknown, CoreError> {
-    const key = `${station}\u0001${session}`;
-    const data = this.#inner.data;
-    return Effect.suspend(() => {
-      this.#deletingNow.add(key);
-      return Effect.flatMap(Effect.result(sent), (r): Effect.Effect<unknown, CoreError> => {
-        if (r._tag === "Success" || r.failure.status === 404) {
-          data.putDeleting(station, session, null);
-          return Effect.succeed(r._tag === "Success" ? r.success : null);
-        }
-        if (r.failure.status === undefined && unreachedCode(r.failure)) return Effect.succeed({ waiting: true });
-        data.putDeleting(station, session, null, true);
-        return Effect.fail(r.failure);
-      });
-    }).pipe(Effect.ensuring(Effect.sync(() => this.#deletingNow.delete(key))));
   }
 
   /// What was on its way when the core last stopped goes on: messages sent and not answered, chats asked for.
@@ -696,31 +683,24 @@ export class ViewCalls {
             return null;
           }
         }
+        // Taken out again before its archive was asked of its station (held: the station not reached): taken back here
+        // alone, the station never told.
+        if (!c.archived && local.unhold(station, thread, session, (id) => self.#archivingNow.has(id))) return null;
         const change = local.changing(station, thread, session, {}, c.archived);
+        // Archived while its station is not reached: held, its row out of the lists meanwhile (across restarts too), and
+        // asked of the station as it is reached again (`stationBack`); so too where asking it now did not reach it.
+        if (c.archived && !inner.stations.online(station)) {
+          local.hold(change);
+          return { waiting: true };
+        }
         const result = yield* Effect.result(self.#archiveInOrder(station, thread, session, handlers.op!(inner, { kind: "op", op }, progress, at, ctx)));
+        if (c.archived && result._tag === "Failure" && result.failure.status === undefined && unreachedCode(result.failure)) {
+          local.hold(change);
+          return { waiting: true };
+        }
         local.changed(change, result._tag === "Success", inner.data.rowsRev(station));
         if (!c.archived && result._tag === "Success") inner.stations.checkRestores(station, { change });
         return yield* settle(result);
-      });
-    };
-    // A chat deleted (its station's, not one asked for here and not made: that is archived here alone, chat.archive):
-    // kept here as deleted and its rows gone from every list, durably, before anything is asked of its station (data.ts
-    // `putDeleting`); asked at once while its link is up (`#deleteNow`), else answered `waiting` and asked as it comes
-    // up (`stationBack`).
-    handlers.chatDelete = (_inner, call, progress, at, ctx) => {
-      const c = call as Of<"chatDelete">;
-      const self = this;
-      return Effect.gen(function* () {
-        yield* ready(c.station);
-        if (c.session === "" || c.session.startsWith(PENDING_PREFIX)) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_chat")));
-        const fresh = inner.data.putDeleting(c.station, c.session, Math.trunc(inner.host.nowMs()));
-        const kept = yield* Effect.result(inner.data.writtenDurableOf(c.station));
-        if (kept._tag === "Failure") {
-          if (fresh) inner.data.putDeleting(c.station, c.session, null, true);
-          return yield* Effect.fail(new CoreError("storage", kept.failure.message));
-        }
-        if (!inner.stations.online(c.station) || self.#deletingNow.has(`${c.station}\u0001${c.session}`)) return { waiting: true };
-        return yield* self.#deleteNow(c.station, c.session, handlers.op!(inner, { kind: "op", op: c.op }, progress, at, ctx));
       });
     };
     handlers.chatChange = (_inner, call, progress, at, ctx) => {

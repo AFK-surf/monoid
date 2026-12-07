@@ -547,19 +547,6 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
 // ── Chat operations (13) ──
 
 fn ops_chat_request(op : String, params : base_codec::Json) -> OpResult {
-  // (`ops.ts` `chat.delete`: as `session.delete`, by the chat's session; done through `call_chat_delete`)
-  if op == "chat.delete" {
-    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    let sess_enc = match p_at(params, "session") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    return OpResult::Ok(OpRequest::{
-      target: OpTarget::Station(station),
-      method: "DELETE",
-      path: "/sessions/" + sess_enc,
-      body: None,
-      fallback: None,
-      effect: OpEffect::Session(p_word(params, "session")),
-    })
-  }
   if op == "chat.archive" {
     let method_name = if p_bool(params, "archived") { "POST" } else { "DELETE" }
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }

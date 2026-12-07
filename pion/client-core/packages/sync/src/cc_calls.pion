@@ -223,7 +223,6 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "notice.bring" => return self.call_notice_bring(id, params)
     "station.updateNotice" => return self.call_station_update_notice(id, params)
     "chat.dismissMoveFailed" => return self.call_chat_dismiss_move_failed(id, params)
-    "chat.delete" => return self.call_chat_delete(id, params)
     "mermaid.chart" => return self.call_mermaid_chart(id, params)
     "mermaid.load" => return self.call_mermaid_load(id, bytes)
     _ => ()
@@ -336,6 +335,17 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
     match self.archive_local_chat(id, with_lang) {
       Some(answer) => return Some(Some(answer))
       None => ()
+    }
+    // (taken out again before its archive was asked of its station, held for it: taken back here alone, nothing sent:
+    // local_outbox_held.pion)
+    if !j_bool(with_lang, "archived") {
+      match self.call_station_param(with_lang) {
+        Ok(st) =>
+        if self.local_outbox.unhold_archive(st, proto_str(with_lang, "session").unwrap_or(""), proto_int(with_lang, "thread")) {
+          return Some(Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None)))
+        }
+        Err(_) => ()
+      }
     }
   }
   let op_probe = ops_request(call_name, with_lang)

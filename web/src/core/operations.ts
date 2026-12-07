@@ -38,7 +38,6 @@ export interface OperationParams {
   "session.delete": { key: string };
   "session.settings": { key: string; runtime?: string | null | undefined; profile?: string | null | undefined; profiles?: string[] | null | undefined; model?: string | null | undefined; effort?: string | null | undefined; fast?: boolean | null | undefined; speed?: string | null | undefined; tui?: boolean | null | undefined; context?: number | null | undefined; repick?: boolean | null | undefined; afresh?: boolean | null | undefined };
   "chat.archive": { archived?: boolean | null | undefined; session: string; thread?: number | null | undefined };
-  "chat.delete": { session: string };
   "chat.keep": { kept?: boolean | null | undefined; thread: number };
   "chat.hide": { hidden: boolean; thread: number };
   "chat.mute": { muted: boolean; thread: number };
@@ -289,7 +288,6 @@ export function bindStationOperations(call: Call) {
     sessionDelete: <T = unknown>(params: OperationParams["session.delete"]) => call("session.delete", params) as Promise<T>,
     sessionSettings: <T = unknown>(params: OperationParams["session.settings"]) => call("session.settings", params) as Promise<T>,
     chatArchive: <T = unknown>(params: OperationParams["chat.archive"]) => call("chat.archive", params) as Promise<T>,
-    chatDelete: <T = unknown>(params: OperationParams["chat.delete"]) => call("chat.delete", params) as Promise<T>,
     chatKeep: <T = unknown>(params: OperationParams["chat.keep"]) => call("chat.keep", params) as Promise<T>,
     chatHide: <T = unknown>(params: OperationParams["chat.hide"]) => call("chat.hide", params) as Promise<T>,
     chatMute: <T = unknown>(params: OperationParams["chat.mute"]) => call("chat.mute", params) as Promise<T>,

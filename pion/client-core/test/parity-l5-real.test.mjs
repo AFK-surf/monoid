@@ -25,7 +25,7 @@ import { AccountDb } from "../../../client/core-ts/src/db/account.ts";
 import { ensureSharedSidecar } from "../../../client/core-ts/src/db/schema.ts";
 import { Runner } from "../../../client/core-ts/src/runtime.ts";
 import { TestTime } from "../../../client/core-ts/src/testing.ts";
-import { sentAs as tsSentAs } from "../../../client/core-ts/src/views/local.ts";
+import { Local as TsLocal, sentAs as tsSentAs } from "../../../client/core-ts/src/views/local.ts";
 import { bodiesOf as tsBodiesOf, byHash as tsByHash, plan as tsPlan } from "../../../client/core-ts/src/lock-statements.ts";
 
 holdLanguage();
@@ -243,8 +243,6 @@ test("Gate #3: ops.ts request(name, params) 1:1 parity (target, method, path, bo
     ["chat.report", { station: "ws-1/st-1", thread: 9, seq: 15 }],
     // session.*
     ["session.delete", { station: "ws-1/st-1", key: "s-del/1" }],
-    // chat.delete (by the chat's session, as session.delete)
-    ["chat.delete", { station: "ws-1/st-1", session: "s-del/1" }],
     ["session.stop", { station: "ws-1/st-1", key: "s-1" }],
     ["session.cancelRetry", { station: "ws-1/st-1", key: "s-1", thread: 4, seq: 8 }],
     ["session.retry", { station: "ws-1/st-1", key: "s-1", thread: 4, seq: 8 }],
@@ -590,75 +588,6 @@ test("Gate #5: real node:sqlite dual-DB SSE ingestion parity (TS AccountDb vs Pi
 // ===========================================================================
 // Gate #7: Real On-Disk SQLite Outbox Restart Recovery + TS Cross-Read + FIFO
 // ===========================================================================
-
-test("Gate #5d: a chat deleted here (chat.delete): its meta row, its rows dropped, a station's row of it not written while it stands, let go and forgotten with its station, TS AccountDb vs Pion 0 diffs", async () => {
-  const station = "ws-1/st-1";
-  const time = new TestTime();
-  const tsSql = makeNodeSql(":memory:");
-  const pionSql = makeNodeSql(":memory:");
-  const tsAcct = new AccountDb("sub-1", "ts-delete", tsSql, new Runner(time.clock), makeDummyDerive());
-  const pionInitAcct = new AccountDb("sub-1", "pion-delete", pionSql, new Runner(time.clock), makeDummyDerive());
-  const chat1 = { id: "c-1", thread: 7, session: "s-1", title: "One", unread: false, hidden: false, muted: false, last: { seq: 1 } };
-  const chat2 = { id: "c-2", thread: 8, session: "s-2", title: "Two", unread: false, hidden: false, muted: false, last: { seq: 1 } };
-  for (const acct of [tsAcct, pionInitAcct]) {
-    acct.setChats(station, false, [chat1, chat2], 1000);
-    acct.commitNow();
-  }
-  const pion = (args) => rpc.call("l5real.chatsDeleting", { station, ...args }, { sql: pionSql });
-  const meta = (sqlObj) => sqlObj.all("SELECT key, value FROM meta WHERE key = 'chatsDeleting'");
-  const chats = (sqlObj) => sqlObj.all("SELECT station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json FROM chat ORDER BY station, archived, id");
-  const ids = (sqlObj) => sqlObj.all("SELECT station, id, session FROM chat ORDER BY station, archived, id");
-
-  // Deleted here, the later first: one row of meta (by station, then session), their rows gone.
-  assert.equal(tsAcct.putDeleting(station, "s-2", 5000), true);
-  assert.equal(tsAcct.putDeleting(station, "s-1", 6000), true);
-  assert.equal(tsAcct.putDeleting(station, "s-1", 7000), false, "asked again: as it was");
-  tsAcct.commitNow();
-  assert.equal((await pion({ do: "put", session: "s-2", at: 5000 })).changed, true);
-  assert.equal((await pion({ do: "put", session: "s-1", at: 6000 })).changed, true);
-  assert.equal((await pion({ do: "put", session: "s-1", at: 7000 })).changed, false);
-  assert.deepEqual(meta(pionSql), meta(tsSql), "meta chatsDeleting: same statement, same value");
-  assert.deepEqual(meta(tsSql), [["chatsDeleting", JSON.stringify([[station, "s-1", 6000], [station, "s-2", 5000]])]]);
-  assert.deepEqual(chats(pionSql), chats(tsSql), "their rows gone alike");
-  assert.deepEqual(chats(tsSql), []);
-  assert.deepEqual(await pion({ do: "kept" }), tsAcct.deleting(station).sort());
-  counts.gate5Sse++;
-
-  // The station lists s-2 again while it stands: written by neither.
-  tsAcct.putChat(station, chat2);
-  tsAcct.setChats(station, false, [chat1, chat2], 1001);
-  tsAcct.commitNow();
-  assert.equal((await pion({ do: "upsert", id: "c-2", session: "s-2", thread: 8, json: JSON.stringify(chat2) })).written, 0);
-  assert.deepEqual(ids(tsSql), [], "TS: not listed again");
-  assert.deepEqual(ids(pionSql), [], "Pion: not listed again");
-  counts.gate5Sse++;
-
-  // Let go of (its station deleted it, or refused): the row of the other stands, and a row of it is written again.
-  assert.equal(tsAcct.putDeleting(station, "s-2", null, true), true);
-  tsAcct.commitNow();
-  assert.equal((await pion({ do: "clear", session: "s-2" })).changed, true);
-  assert.equal((await pion({ do: "clear", session: "s-2" })).changed, false);
-  assert.deepEqual(meta(pionSql), meta(tsSql));
-  assert.deepEqual(meta(tsSql), [["chatsDeleting", JSON.stringify([[station, "s-1", 6000]])]]);
-  tsAcct.putChat(station, chat2);
-  tsAcct.commitNow();
-  assert.equal((await pion({ do: "upsert", id: "c-2", session: "s-2", thread: 8, json: JSON.stringify(chat2) })).written, 1);
-  assert.deepEqual(ids(pionSql), ids(tsSql), "written again alike");
-  assert.deepEqual(ids(tsSql), [[station, "c-2", "s-2"]]);
-  counts.gate5Sse++;
-
-  // The station gone from the workspace: what was deleted of it goes with it.
-  tsAcct.forgetStation(station);
-  tsAcct.commitNow();
-  await pion({ do: "forget" });
-  assert.deepEqual(meta(pionSql), meta(tsSql));
-  assert.deepEqual(meta(tsSql), [["chatsDeleting", "[]"]]);
-  assert.deepEqual(tsAcct.deleting(station), []);
-  counts.gate5Sse++;
-
-  tsAcct.close();
-  pionInitAcct.close();
-});
 
 test("Gate #7: real SQLite file outbox restart recovery, TS AccountDb interop, and strict FIFO single-flight under concurrent flush", async () => {
   const station = "ws-1/st-1";
@@ -1208,6 +1137,60 @@ test("W25b-v3 P0-1: dual-order DB open (Pion->TS and TS->Pion) with real TS Acco
       }
     }
   }
+});
+
+test("Gate #7d: an archive asked while its station is not reached is held (`changing`'s `held`), kept across a restart, sent once as its link comes up, its refusal told, and taken back with nothing sent; the TypeScript core keeps the same record held", async () => {
+  const stA = "ws-1/st-a";
+  const stB = "ws-1/st-b";
+  const run = async (status, undo) => {
+    const time = new TestTime();
+    const sqlObj = makeNodeSql(":memory:");
+    const acct = new AccountDb("sub-1", "p7d", sqlObj, new Runner(time.clock), makeDummyDerive());
+    acct.commitNow();
+    const res = await rpc.call("l5real.archiveHeld", { stationA: stA, stationB: stB, status, undo }, { sql: sqlObj });
+    return { res, acct };
+  };
+
+  // Held: its record says so, as the TypeScript core's Change does (station, thread, session, archived, held).
+  const done = await run(200, false);
+  assert.equal(done.res.heldAfterCall.length, 1, "one record for the archive");
+  const held = done.res.heldAfterCall[0];
+  assert.deepEqual(
+    { station: held.station, thread: held.thread, session: held.session, archived: held.archived, held: held.held },
+    { station: stB, thread: 7, session: "s-1", archived: true, held: true },
+  );
+  assert.equal(done.res.heldAfterRestart, 1, "held still once started again");
+  assert.deepEqual(done.res.requests.map((r) => [r.method, r.path]), [["POST", "/threads/7/archive"]], "sent once as its link came up");
+  assert.ok(done.res.rowsAfter.every((r) => r.held !== true), "held no more once its station archived it");
+  assert.deepEqual(done.res.failed, []);
+  done.acct.close();
+
+  // Refused as its link came up: let go of (its row back) and why told as a failed call is.
+  const refused = await run(403, false);
+  assert.deepEqual(refused.res.requests.map((r) => [r.method, r.path]), [["POST", "/threads/7/archive"]]);
+  assert.deepEqual(refused.res.rowsAfter, [], "its record gone: the row back");
+  assert.equal(refused.res.failed.length, 1, "the refusal told");
+  refused.acct.close();
+
+  // Taken back before it went: gone here alone, nothing sent as its link came up.
+  const undone = await run(200, true);
+  assert.match(String(undone.res.undoAnswer), /"ok":null/, "taken back at once");
+  assert.deepEqual(undone.res.requests, [], "nothing sent");
+  assert.deepEqual(undone.res.rowsAfter, [], "nothing held");
+  undone.acct.close();
+
+  // The TypeScript core reading the record Pion held: kept held across its restart (not let go as unanswered).
+  const time = new TestTime();
+  const sqlObj = makeNodeSql(":memory:");
+  const acct = new AccountDb("sub-1", "p7d-ts", sqlObj, new Runner(time.clock), makeDummyDerive());
+  acct.putLocal("changing", stB, String(held.id ?? 1), held);
+  acct.commitNow();
+  const data = { dbs: () => [acct], of: () => acct, putLocal: (table, station, key, value) => acct.putLocal(table, station, key, value) };
+  const local = new TsLocal(data, () => 0);
+  local.opened(acct);
+  local.forgetUnansweredFor(acct);
+  assert.deepEqual(local.held(stB).map((c) => [c.station, c.session, c.archived, c.held]), [[stB, "s-1", true, true]], "the TypeScript core holds it too");
+  acct.close();
 });
 
 test("W25b-v3 P0-2: unregistered Station B NEVER leaks HTTP to default Station A, queues in B outbox, and flushes to B once registered", async () => {

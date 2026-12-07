@@ -107,7 +107,6 @@ export const PARAMS: Record<string, string> = {
   "session.delete": "key:string",
   "session.settings": "key:string runtime?:string profile?:string profiles?:strings model?:string effort?:string fast?:boolean speed?:string tui?:boolean context?:number repick?:boolean afresh?:boolean",
   "chat.archive": "archived?:boolean session:string thread?:number",
-  "chat.delete": "session:string",
   "chat.keep": "kept?:boolean thread:number",
   "chat.hide": "hidden:boolean thread:number",
   "chat.mute": "muted:boolean thread:number",
@@ -620,10 +619,6 @@ function stationOp(name: string, params: unknown): Request | null {
       r.fallback = fallback;
       return r;
     }
-    // A chat deleted for good (its session, history and folder), as `session.delete` by the chat's session: through
-    // views/calls.ts `chatDelete`, kept here as deleted first and asked of its station once its link is up.
-    case "chat.delete":
-      return op("DELETE", () => `/sessions/${p.at("session")}`, null, session("session"));
     case "chat.keep": {
       // The thread is read before the station here (its `?` is in the closure's arguments).
       const thread = p.u64("thread");

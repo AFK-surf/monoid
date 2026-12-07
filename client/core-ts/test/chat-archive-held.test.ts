@@ -1,7 +1,8 @@
-// A chat deleted from a row whose station is not reached (`chat.delete`, views/calls.ts `chatDelete`): kept here as
-// deleted (db/chats.ts `putDeleting`, the `meta` row `chatsDeleting`), gone from every list at once and across a restart
-// and the station's lists read again, and asked of the station as its link next comes up (`stationBack`), never on a
-// timer. Done there, or refused (its row back, the refusal told as a failed call is), it is kept no more.
+// A chat archived from a row whose station is not reached (`chat.archive`, views/calls.ts `chatArchive`): its row out of
+// the lists at once (the `changing` overlay, local.ts), held for its station (Change `held`) across a restart and its
+// station's lists read again, and asked of the station as its link next comes up (`stationBack`), never on a timer. Done
+// there: settled as an archive is. Refused: its row back, the refusal told as a failed call is. Taken back before it went:
+// back here alone, nothing sent. A station gone from its workspace takes what was held for it.
 // `ws/st` (st-a) and `ws/st2` (st-b), both answering at the same origin, the wire saying which a request is for.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -112,13 +113,24 @@ function applyEmitted(emitted: [number, unknown][], values: Map<number, unknown>
 /// The chat list's rows as [station, id].
 const listed = (values: Map<number, unknown>, id: number): [string, string][] => (v(values, id)?.days ?? []).flatMap((d: J) => d.items).map((i: J) => [i.station, i.id]);
 
-/// What is kept as deleted, as the account's database has it.
-const kept = (core: Core): J => {
-  const raw = ((core as J).inner.data.of(A) as J).sql.all("SELECT value FROM meta WHERE key = 'chatsDeleting'")[0]?.[0];
-  return typeof raw === "string" ? JSON.parse(raw).map((e: J) => [e[0], e[1]]) : [];
+/// The archives held for st-a, as the account's database keeps them: [session, held].
+const heldKept = (core: Core): [string, boolean][] =>
+  (((core as J).inner.data.of(A) as J).sql.all("SELECT json FROM changing WHERE station = ? ORDER BY id", [A]) as J[][])
+    .map((r) => JSON.parse(String(r[0])))
+    .filter((c: J) => c.archived === true && c.done === undefined)
+    .map((c: J) => [c.session, c.held === true]);
+
+const archives = (w: World) => w.sent.filter((x) => x.path.endsWith("/archive")).map((x) => [x.station, x.method, x.path]);
+
+/// st-a archiving s-1 (its thread 7) as asked: its row leaves its list.
+const archiving = (w: World) => (station: string, method: string, path: string) => {
+  if (station !== "st" || method !== "POST" || path !== "/threads/7/archive") return undefined;
+  w.rows.st = w.rows.st.filter((r) => r.id !== "s-1");
+  return { ok: true };
 };
 
-const deletes = (w: World) => w.sent.filter((x) => x.method === "DELETE" && x.path.startsWith("/sessions/")).map((x) => [x.station, x.path]);
+const ARCHIVE = { station: A, session: "s-1", thread: 7, archived: true };
+const UNARCHIVE = { station: A, session: "s-1", thread: 7, archived: false };
 
 /// A device that listed st-a's chats s-1 and s-2, started again with st-a off.
 async function offline(w: World) {
@@ -136,68 +148,61 @@ async function offline(w: World) {
   return first.host;
 }
 
-test("a_chat_deleted_while_its_station_is_off_is_gone_at_once_and_across_a_restart_and_is_deleted_there_as_its_link_comes_up", async () => {
+test("a_chat_archived_while_its_station_is_off_leaves_the_list_at_once_stays_out_across_a_restart_and_is_archived_there_as_its_link_comes_up", async () => {
   const w = world();
   const host = await offline(w);
   const s = await rig(w, host);
   const values = new Map<number, unknown>();
   subscribe(s.core, s.ui, 1, { topic: "chats", scope: "ws" });
-  subscribe(s.core, s.ui, 2, { topic: "search", scope: "ws", query: "" });
   await settle(host);
   apply(host, values);
   assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-1"], [A, "s-2"]], "listed from what is kept, st-a off");
-  call(s.core, s.ui, 10, "chat.delete", { station: A, session: "s-1" });
+  call(s.core, s.ui, 10, "chat.archive", ARCHIVE);
   await settle(host);
   const emitted = host.takeEmitted();
   assert.deepEqual(answers(emitted, 10), { id: 10, ok: { waiting: true } }, "answered as waiting for its station");
   applyEmitted(emitted, values);
-  assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-2"]], "gone from the list at once");
-  assert.ok(!JSON.stringify(v(values, 2) ?? null).includes("\"s-1\""), "gone from what search lists");
-  assert.deepEqual(kept(s.core), [[A, "s-1"]], "kept in the database before anything was sent");
-  assert.deepEqual(deletes(w), [], "nothing sent while st-a is off");
+  assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-2"]], "out of the list at once");
+  assert.deepEqual(heldKept(s.core), [["s-1", true]], "held in the database");
+  assert.deepEqual(archives(w), [], "nothing sent while st-a is off");
   s.core.close();
 
-  // Started again, st-a still off: still gone, still kept.
+  // Started again, st-a still off: still out, still held (not let go as unanswered).
   const again = await rig(w, host);
   const after = new Map<number, unknown>();
   subscribe(again.core, again.ui, 1, { topic: "chats", scope: "ws" });
   await settle(host);
   apply(host, after);
-  assert.deepEqual(listed(after, 1).filter(([st]) => st === A), [[A, "s-2"]], "gone across a restart");
-  assert.deepEqual(kept(again.core), [[A, "s-1"]]);
+  assert.deepEqual(listed(after, 1).filter(([st]) => st === A), [[A, "s-2"]], "out across a restart");
+  assert.deepEqual(heldKept(again.core), [["s-1", true]]);
 
-  // st-a comes back, still listing it (its lists read as its link opens): not listed again; the DELETE goes on the link
-  // coming up, and once done nothing is kept.
-  w.reply = (station, method, path) => {
-    if (station !== "st" || method !== "DELETE" || path !== "/sessions/s-1") return undefined;
-    w.rows.st = w.rows.st.filter((r) => r.id !== "s-1");
-    return { ok: true };
-  };
+  // st-a comes back, still listing it as its link opens: not listed again; the archive goes on the link coming up and
+  // settles as an archive does.
+  w.reply = archiving(w);
   w.off.delete("st");
-  await until(host, () => deletes(w).length > 0 && kept(again.core).length === 0);
-  apply(host, after);
-  assert.deepEqual(deletes(w), [["st", "/sessions/s-1"]], "sent once, as the link came up");
-  assert.deepEqual(kept(again.core), [], "kept no more once its station deleted it");
+  await until(host, () => archives(w).length > 0 && heldKept(again.core).length === 0);
+  assert.deepEqual(archives(w), [["st", "POST", "/threads/7/archive"]], "sent once, as the link came up");
+  assert.deepEqual(heldKept(again.core), [], "held no more once its station archived it");
   await settle(host);
   apply(host, after);
   assert.deepEqual(listed(after, 1).filter(([st]) => st === A), [[A, "s-2"]], "never listed again");
   again.core.close();
 });
 
-test("a_chat_deleted_while_its_station_is_off_is_not_listed_again_as_its_lists_are_read_until_the_delete_goes", async () => {
+test("a_chat_archived_while_its_station_is_off_is_not_listed_again_as_its_lists_are_read_until_the_archive_goes", async () => {
   const w = world();
   const host = await offline(w);
   const s = await rig(w, host);
   const values = new Map<number, unknown>();
   subscribe(s.core, s.ui, 1, { topic: "chats", scope: "ws" });
   await settle(host);
-  call(s.core, s.ui, 10, "chat.delete", { station: A, session: "s-1" });
+  call(s.core, s.ui, 10, "chat.archive", ARCHIVE);
   await settle(host);
-  // st-a reached again for its lists, its DELETE not (the link between going as it was sent): kept, not listed.
+  // st-a reached again for its lists, its archive not (the link going as it was sent): held, not listed.
   let dropping = true;
   let dropped = 0;
   w.drop = (station, head) => {
-    const drop = dropping && station === "st" && head.method === "DELETE";
+    const drop = dropping && station === "st" && head.method === "POST" && head.path.endsWith("/archive");
     if (drop) dropped++;
     return drop;
   };
@@ -206,22 +211,23 @@ test("a_chat_deleted_while_its_station_is_off_is_not_listed_again_as_its_lists_a
   await until(host, () => dropped > 0 && w.reads.st! > readBefore);
   await until(host, () => false, 4);
   apply(host, values);
-  assert.ok(dropped > 0, "its DELETE tried as the link came up");
+  assert.ok(dropped > 0, "its archive tried as the link came up");
   assert.ok(w.reads.st! > readBefore, "its lists read again, still listing it");
   assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-2"]], "its station's lists read again: still not listed");
-  assert.deepEqual(kept(s.core), [[A, "s-1"]], "not reached: still kept");
-  // The link goes down and comes up again: the DELETE goes then, and nothing is kept.
+  assert.deepEqual(heldKept(s.core), [["s-1", true]], "not reached: still held");
+  // The link goes down and comes up again: the archive goes then.
   dropping = false;
+  w.reply = archiving(w);
   w.off.add("st");
   await until(host, () => false, 8);
   w.off.delete("st");
-  await until(host, () => kept(s.core).length === 0);
-  assert.deepEqual(kept(s.core), [], "deleted as the link came up again");
-  assert.ok(w.sent.some((x) => x.station === "st" && x.method === "DELETE" && x.path === "/sessions/s-1"));
+  await until(host, () => heldKept(s.core).length === 0);
+  assert.deepEqual(heldKept(s.core), [], "archived as the link came up again");
+  assert.ok(w.sent.some((x) => x.station === "st" && x.method === "POST" && x.path === "/threads/7/archive"));
   s.core.close();
 });
 
-test("a_chat_whose_station_refuses_its_delete_comes_back_and_the_refusal_is_told", async () => {
+test("a_chat_whose_station_refuses_its_held_archive_comes_back_and_the_refusal_is_told", async () => {
   const w = world();
   const host = await offline(w);
   const s = await rig(w, host);
@@ -229,75 +235,100 @@ test("a_chat_whose_station_refuses_its_delete_comes_back_and_the_refusal_is_told
   subscribe(s.core, s.ui, 1, { topic: "chats", scope: "ws" });
   subscribe(s.core, s.ui, 2, { topic: "doing" });
   await settle(host);
-  call(s.core, s.ui, 10, "chat.delete", { station: A, session: "s-1" });
+  call(s.core, s.ui, 10, "chat.archive", ARCHIVE);
   await settle(host);
   apply(host, values);
   assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-2"]]);
-  w.reply = (station, method, path) => (station === "st" && method === "DELETE" && path === "/sessions/s-1" ? status(403, { error: "not yours to delete" }) : undefined);
+  w.reply = (station, method, path) => (station === "st" && method === "POST" && path === "/threads/7/archive" ? status(403, { error: "not yours to archive" }) : undefined);
   w.off.delete("st");
   let failed: J = null;
   await until(host, () => {
     apply(host, values);
-    failed = ((v(values, 2)?.doing ?? []) as J[]).find((d) => d.call === "chat.delete" && d.stage === "failed") ?? failed;
-    return failed !== null && kept(s.core).length === 0;
+    failed = ((v(values, 2)?.doing ?? []) as J[]).find((d) => d.call === "chat.archive" && d.stage === "failed") ?? failed;
+    return failed !== null && heldKept(s.core).length === 0;
   });
   assert.ok(failed !== null, "the refusal told as a failed call is");
   assert.equal(failed.params.station, A);
   assert.equal(failed.params.session, "s-1");
-  assert.match(String(failed.error), /not yours to delete/);
-  assert.deepEqual(kept(s.core), [], "kept no more once refused");
+  assert.match(String(failed.error), /not yours to archive/);
+  assert.deepEqual(heldKept(s.core), [], "held no more once refused");
   await settle(host);
   apply(host, values);
   assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-1"], [A, "s-2"]], "its row back");
   s.core.close();
 });
 
-test("a_chat_deleted_while_its_station_is_up_goes_at_once_and_its_row_with_it", async () => {
+test("an_archive_held_for_its_station_taken_back_before_it_went_brings_the_row_back_and_sends_nothing", async () => {
+  const w = world();
+  const host = await offline(w);
+  const s = await rig(w, host);
+  const values = new Map<number, unknown>();
+  subscribe(s.core, s.ui, 1, { topic: "chats", scope: "ws" });
+  await settle(host);
+  call(s.core, s.ui, 10, "chat.archive", ARCHIVE);
+  await settle(host);
+  apply(host, values);
+  assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-2"]]);
+  // 撤销: taken back here alone.
+  call(s.core, s.ui, 11, "chat.archive", UNARCHIVE);
+  await settle(host);
+  const emitted = host.takeEmitted();
+  assert.deepEqual(answers(emitted, 11), { id: 11, ok: null }, "taken back at once");
+  applyEmitted(emitted, values);
+  assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-1"], [A, "s-2"]], "its row back");
+  assert.deepEqual(heldKept(s.core), [], "nothing held");
+  // st-a back: nothing was owed it.
+  w.off.delete("st");
+  await until(host, () => false, 6);
+  assert.deepEqual(archives(w), [], "neither the archive nor its undo sent");
+  apply(host, values);
+  assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-1"], [A, "s-2"]]);
+  s.core.close();
+});
+
+test("a_chat_archived_while_its_station_is_up_goes_at_once_as_before", async () => {
   const w = world();
   w.rows.st = [{ id: "s-1", thread: 7, title: "one", at: 5000 }, { id: "s-2", thread: 8, title: "two", at: 4000 }];
-  w.reply = (station, method, path) => {
-    if (station === "st" && method === "DELETE" && path === "/sessions/s-1") {
-      w.rows.st = w.rows.st.filter((r) => r.id !== "s-1");
-      return { ok: true };
-    }
-    return undefined;
-  };
+  w.reply = archiving(w);
   const s = await rig(w);
   const values = new Map<number, unknown>();
   subscribe(s.core, s.ui, 1, { topic: "chats", scope: "ws" });
   await settle(s.host);
   apply(s.host, values);
   assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-1"], [A, "s-2"]]);
-  call(s.core, s.ui, 10, "chat.delete", { station: A, session: "s-1" });
+  call(s.core, s.ui, 10, "chat.archive", ARCHIVE);
   await settle(s.host);
   const emitted = s.host.takeEmitted();
-  assert.ok(answers(emitted, 10) && "ok" in answers(emitted, 10)!, JSON.stringify(answers(emitted, 10)));
+  const answered = answers(emitted, 10) as J;
+  assert.ok(answered && "ok" in answered && answered.ok?.waiting !== true, JSON.stringify(answered));
   applyEmitted(emitted, values);
-  assert.deepEqual(deletes(w), [["st", "/sessions/s-1"]], "sent at once");
-  assert.deepEqual(kept(s.core), [], "nothing left kept");
+  assert.deepEqual(archives(w), [["st", "POST", "/threads/7/archive"]], "sent at once");
+  assert.deepEqual(heldKept(s.core).filter(([, held]) => held), [], "nothing held");
   assert.deepEqual(listed(values, 1).filter(([st]) => st === A), [[A, "s-2"]]);
   s.core.close();
 });
 
-test("a_station_gone_from_the_workspace_takes_what_was_deleted_of_it_here", async () => {
+test("a_station_gone_from_the_workspace_takes_the_archives_held_for_it", async () => {
   const w = world();
   const host = await offline(w);
   const s = await rig(w, host);
   await settle(host);
-  call(s.core, s.ui, 10, "chat.delete", { station: A, session: "s-1" });
-  call(s.core, s.ui, 11, "chat.delete", { station: A, session: "s-2" });
+  call(s.core, s.ui, 10, "chat.archive", ARCHIVE);
+  call(s.core, s.ui, 11, "chat.archive", { station: A, session: "s-2", thread: 8, archived: true });
   await settle(host);
-  assert.deepEqual(kept(s.core), [[A, "s-1"], [A, "s-2"]]);
+  assert.deepEqual(heldKept(s.core), [["s-1", true], ["s-2", true]]);
   const data = (s.core as J).inner.data;
-  data.of(A).forgetStation(A);
+  data.retain((station: string) => station !== A, null);
   await settle(host);
-  assert.deepEqual(kept(s.core), [], "forgotten with its station");
-  assert.deepEqual(data.deleting(A), []);
-  s.core.close();
-  // and so after a restart too: nothing sent to it, were it reached
-  const again = await rig(w, host);
+  assert.deepEqual(heldKept(s.core), [], "forgotten with its station");
+  assert.deepEqual((s.core as J).inner.views.local.held(A), [], "and what is held in memory");
   w.off.delete("st");
   await until(host, () => false, 6);
-  assert.deepEqual(deletes(w), []);
+  assert.deepEqual(archives(w), [], "nothing sent to it as its link came up");
+  s.core.close();
+  // and so after a restart too
+  const again = await rig(w, host);
+  await until(host, () => false, 6);
+  assert.deepEqual(archives(w), []);
   again.core.close();
 });

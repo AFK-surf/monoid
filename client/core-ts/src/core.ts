@@ -407,6 +407,8 @@ export class Core {
         importFormer(inner.host, inner.runner, inner.data, inner.accounts.list().map((a) => a.sub), db);
       // What was done here and kept in it goes on once the database is published (opened after the start: deferred or signed in).
       inner.data.onPublished = (db) => inner.views?.local.opened(db);
+      // (an archive held for a station that left its workspace is never sent: local.ts `held`)
+      inner.data.onForgotten = (station) => inner.views?.local.forgetStation(station);
       inner.data.onSignedOut = (sub, me) => inner.cloudSync?.signedOut(sub, me);
       inner.data.onNote = () => inner.status.setDb(inner.data.notes);
       inner.data.onRoomAgain = (kept) => inner.stations?.roomAgain(kept);
@@ -1511,7 +1513,6 @@ function callAuthTarget(
     case "chatSendTo":
     case "chatCreate":
     case "chatArchive":
-    case "chatDelete":
     case "chatChange":
     case "chatRetry":
     case "chatRetryIn":

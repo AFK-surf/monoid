@@ -55,7 +55,6 @@ export type Call =
   | { kind: "profileModels"; op: ops.Request; id: string; models?: unknown; disabledModels?: unknown }
   | { kind: "profilesReorder"; scope: string; station: string | null; keys: string[] }
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
-  | { kind: "chatDelete"; op: ops.Request; station: string; session: string }
   | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null }
   | { kind: "widgetState"; op: ops.Request; key: string; path: string; state: unknown | undefined }
   | { kind: "chatXshare"; station: string; workspace: string | null; session: string; thread: number | null; to: string[]; write: boolean }
@@ -262,7 +261,6 @@ export function callStation(call: Call): string | null {
     case "op":
     case "profileModels":
     case "chatArchive":
-    case "chatDelete":
     case "chatChange":
     case "widgetState":
       return opStation(call.op);
@@ -314,7 +312,6 @@ export function counts(call: Call, name: string): boolean {
     case "op":
       return call.op.method !== "GET" && !ops.QUIET_WRITES.includes(name);
     case "chatArchive":
-    case "chatDelete":
     case "chatChange":
     case "chatXshare":
     case "chatXshareAdd":
@@ -1538,12 +1535,6 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     const session = get(p, "session");
     const thread = get(p, "thread");
     return { kind: "chatArchive", op, thread: typeof thread === "number" && Number.isInteger(thread) && thread >= 0 ? thread : null, session: typeof session === "string" ? session : "", archived: get(p, "archived") === true };
-  }
-  if (name === "chat.delete") {
-    const p = orEmpty(params);
-    const op = ops.request(name, p)!;
-    const session = get(p, "session");
-    return { kind: "chatDelete", op, station: "station" in op.target ? op.target.station : "", session: typeof session === "string" ? session : "" };
   }
   if (name === "decision.dismiss") {
     const p = orEmpty(params);

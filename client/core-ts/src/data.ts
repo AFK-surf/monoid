@@ -617,6 +617,8 @@ export class Data {
   onOpened: (db: AccountDb) => Effect.Effect<void> = () => Effect.void;
   /// Told once an opened database is published in `#dbs` and readable by views.
   onPublished: (db: AccountDb) => void = () => {};
+  /// Told once what was held of a station is gone (`retain`), so what is kept of it in memory goes too.
+  onForgotten: (station: string) => void = () => {};
   /// Told when a deferred account clears without publishing a DB (unrecoverable open failure) so callers can re-verify owners.
   onDeferredCleared: (sub: string) => void = () => {};
   /// Told after an account database settles a commit without being full (used to retry unpersisted `#liveMe`).
@@ -1279,27 +1281,6 @@ export class Data {
     const changed = this.of(station)?.putMoved(station, session, to) ?? false;
     if (changed) this.#movedSeen.touch(station);
     return changed;
-  }
-
-  /// The sessions of `station` deleted from here that it has not deleted yet (db/chats.ts `putDeleting`).
-  deleting(station: string): string[] {
-    return this.of(station)?.deleting(station) ?? [];
-  }
-
-  /// A chat of `station` deleted from here (`at`: when), or no more (null; `free`: its rows made again): whether that
-  /// changed what was known (its account's database not open: nothing kept).
-  putDeleting(station: string, session: string, at: number | null, free = false): boolean {
-    return this.of(station)?.putDeleting(station, session, at, free) ?? false;
-  }
-
-  /// Resolves ONLY once what was written of `station`'s account database is durably committed; fails with `SqlError`
-  /// where it could not be (or no database of it is open).
-  writtenDurableOf(station: string): Effect.Effect<void, SqlError> {
-    return Effect.suspend(() => {
-      const db = this.of(station);
-      if (db === undefined) return Effect.fail(new SqlError("station account database unavailable", "other"));
-      return db.writtenDurable;
-    });
   }
 
   /// Where a chat of `station` is now (by its session, or its thread there), as the stations said it went, station by
@@ -1996,7 +1977,10 @@ export class Data {
       for (const id of db.workspaceIds()) if ((workspaces !== null && !workspaces.has(id)) || (this.#owner(id) !== null && this.#owner(id) !== sub)) db.dropWorkspace(id);
       for (const station of db.stations()) {
         const owner = this.#owner(workspaceOf(station));
-        if (!keep(station) || (owner !== null && owner !== sub)) db.forgetStation(station);
+        if (!keep(station) || (owner !== null && owner !== sub)) {
+          db.forgetStation(station);
+          this.onForgotten(station);
+        }
       }
     }
   }
