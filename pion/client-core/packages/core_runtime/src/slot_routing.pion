@@ -95,23 +95,32 @@ fn route_topic(dev : RuntimeSession, topic : protocol::Topic, owned : Bool = fal
     return SlotRoute::To(dev)
   }
   match protocol::topic_scope_of(topic) {
-    protocol::TopicScope::Account(sub) => SlotRoute::To(route_account(dev, sub))
+    protocol::TopicScope::Account(sub) =>
+    match slot_of(dev, sub) {
+      Some(s) => SlotRoute::To(s)
+      // (signed in here, its slot not open yet: opened now, the page waiting for it; else the primary says it is not
+      // signed in)
+      None => if account_info_of(dev, sub).is_some() && !dev.slots.failed.contains(sub) {
+        open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+        if slot_of(dev, sub) is Some(s) { SlotRoute::To(s) } else { SlotRoute::Wait }
+      } else {
+        SlotRoute::To(dev)
+      }
+    }
     protocol::TopicScope::Workspace(ws) | protocol::TopicScope::VaultWorkspace(ws) | protocol::TopicScope::Vault(ws, _) =>
     route_workspace(dev, ws, owned=owned)
-    protocol::TopicScope::Device => SlotRoute::To(dev)
-    protocol::TopicScope::Global =>
-    if sync::is_default_workspace_scoped_topic(topic.name) {
-      route_workspace(dev, slots_focus_workspace(dev), owned=owned)
-    } else {
-      SlotRoute::To(dev)
-    }
+    // (a topic of a workspace never names none on the wire: `parse_client_message` asks each its `workspace`, `scope`
+    // or `station`, so one naming none is the device's or the accounts' together, the primary's to answer)
+    protocol::TopicScope::Device | protocol::TopicScope::Global => SlotRoute::To(dev)
   }
 }
 
 /// Where call `name` with `params` goes; a call of a workspace whose owner is not known yet goes to the primary, as
 /// it did before any other account ran.
 fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) -> RuntimeSession {
-  if !slots_multi(dev) {
+  // (the device's own calls, whatever workspace they name (`prefs.set`'s `workspace`), by the primary and told to the
+  // others: `tell_other_slots`)
+  if !slots_multi(dev) || is_device_call(name) || name == "client.wake" || name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
     return dev
   }
   match opt_str_param(params, "account") {
@@ -197,6 +206,11 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         note_call(dev, id, slot_sub(s))
       }
       deliver_request(s, raw, req)
+      if is_told_call(name) {
+        // (said again to a slot opened after it: `replay_device_calls`)
+        let window = match opt_str_param(params, "window") { Some(w) => w; None => "" }
+        dev.slots.told.set(name + "\u{0}" + window, (name, params))
+      }
       if physical_equal(s, dev) && slots_multi(dev) {
         tell_other_slots(dev, name, params, req)
       }
@@ -308,6 +322,11 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
       _ => ()
     }
   }
+}
+
+/// The device calls said again to a slot opened after them (`replay_device_calls`), the last of each by name and window.
+fn is_told_call(name : String) -> Bool {
+  name == "client.device" || name == "client.reports" || name == "client.focus" || name == "client.attend"
 }
 
 /// The id a device call is told to the other slots' cores under: what they answer to it is never said.

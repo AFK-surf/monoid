@@ -55,6 +55,14 @@ struct SlotSet {
   /// The accounts whose slot opens after the first chats (`core.ts`' `restSubs`), and those opening now.
   deferred : Array[String]
   opening : Map[String, Bool]
+  /// Who waits for a slot opening now (`open_account_slot_k`), told once it is open or not.
+  opening_waiters : Map[String, Array[(Option[RuntimeSession]) -> Unit]]
+  /// The accounts whose slot could not be mounted in this run: settled as answered, none of their workspaces waited
+  /// for (`slots_settled`), tried again by the next that asks for them.
+  failed : Map[String, Bool]
+  /// The device calls said last (`client.device`, `client.reports`, `client.focus`, `client.attend`, by name and
+  /// window), told again to a slot opened after them (`replay_device_calls`).
+  told : Map[String, (String, base_codec::Json)]
   held : Map[Int64, HeldSub]
   waiting : Array[WaitingSub]
   /// The calls let go to another slot than the primary, by id, so a `cancel` reaches it (the last
@@ -82,6 +90,9 @@ fn SlotSet::new() -> SlotSet {
     others: [],
     deferred: [],
     opening: Map::new(),
+    opening_waiters: Map::new(),
+    failed: Map::new(),
+    told: Map::new(),
     held: Map::new(),
     waiting: [],
     calls: Map::new(),
@@ -176,7 +187,8 @@ fn slots_settled(sess : RuntimeSession) -> Bool {
   for a in dev.accounts {
     match slot_of(dev, a.sub) {
       Some(s) => if !s.core.membership.cloud_me_loaded { return false }
-      None => return false
+      // (one whose slot could not be mounted this run answers nothing: never waited for)
+      None => if !dev.slots.failed.contains(a.sub) { return false }
     }
   }
   true
@@ -398,38 +410,113 @@ fn open_account_slot_k(sess : RuntimeSession, sub : String, done : (Option[Runti
       return
     }
   }
+  // (one opening already: told as it is open, with whoever else waits for it)
+  if dev.slots.opening.contains(sub) {
+    slot_wait_opening(dev, sub, done)
+    return
+  }
   // (one mounted on the primary alone: its slot is the primary, signed in; none other made beside a signed-out one)
-  if dev.stopped || dev.core.db_account_sub.is_none() || dev.slots.opening.contains(sub) {
+  if dev.stopped || dev.core.db_account_sub.is_none() {
     done(None)
     return
   }
   strs_remove(dev.slots.deferred, sub)
+  dev.slots.failed.remove(sub)
   let slot = match new_slot_session(dev) {
     Ok(s) => s
     Err(e) => {
       log_runtime_warn("account slot not made (" + sub + "): " + e)
+      dev.slots.failed.set(sub, true)
+      slots_changed(dev)
       done(None)
       return
     }
   }
   dev.slots.opening.set(sub, true)
+  slot_wait_opening(dev, sub, done)
   dev.slots.others.push(slot)
   share_device_records(dev)
+  wire_shared_resolvers(dev)
   mount_slot_account_k(slot, a, fn(r : Result[Unit, String]) -> Unit {
-    dev.slots.opening.remove(sub)
-    match r {
-      Ok(_) => {
-        slots_changed(dev)
-        done(Some(slot))
-      }
+    let opened = match r {
+      Ok(_) => Some(slot)
       Err(e) => {
         log_runtime_warn("account slot not mounted (" + sub + "): " + e)
         retire_slot(slot)
-        slots_changed(dev)
-        done(None)
+        dev.slots.failed.set(sub, true)
+        None
       }
     }
+    slot_opened(dev, sub, opened)
   })
+}
+
+fn slot_wait_opening(dev : RuntimeSession, sub : String, done : (Option[RuntimeSession]) -> Unit) -> Unit {
+  match dev.slots.opening_waiters.get(sub) {
+    Some(ws) => ws.push(done)
+    None => dev.slots.opening_waiters.set(sub, [done])
+  }
+}
+
+/// Account `sub`'s slot opening ended (`opened`: none where it failed): every one waiting for it told, after what
+/// waited for an owner was taken up (`slots_changed`).
+fn slot_opened(dev : RuntimeSession, sub : String, opened : Option[RuntimeSession]) -> Unit {
+  dev.slots.opening.remove(sub)
+  let waiting = dev.slots.opening_waiters.get(sub).unwrap_or([])
+  dev.slots.opening_waiters.remove(sub)
+  slots_changed(dev)
+  for w in waiting {
+    w(opened)
+  }
+}
+
+/// The generations' one tracker reads which workspace a bare station or a topic naming none is of across every
+/// account's slot, through whichever slot is the primary now (`ClientCore::new`'s `shared_auth` leaves them to the
+/// first core alone): never a core let go of.
+fn wire_shared_resolvers(dev : RuntimeSession) -> Unit {
+  dev.core.auth.set_station_ws_resolver(fn(st : String) -> String {
+    let d = slot_dev(dev)
+    for s in all_slots(d) {
+      if !s.stopped {
+        let ws = s.core.membership.station_workspace(st, fallback_ws="")
+        if ws.length() > 0 {
+          return ws
+        }
+      }
+    }
+    slots_focus_workspace(d)
+  })
+  dev.core.auth.set_default_workspace_resolver(fn() -> String { slots_focus_workspace(slot_dev(dev)) })
+}
+
+/// The device's preferences and its last device calls told to a slot just mounted (`client.device`'s build, language
+/// and locale, the reports' switch, attention and focus): a slot opened after them says what the device said.
+fn replay_device_calls(slot : RuntimeSession) -> Unit {
+  let dev = slot_dev(slot)
+  if !slot.db.is_read_only() && dev.prefs.keys().length() > 0 {
+    let pairs : Array[(String, base_codec::Json)] = []
+    for k in dev.prefs.keys() {
+      match dev.prefs.get(k) {
+        Some(v) => pairs.push((k, v))
+        None => ()
+      }
+    }
+    let _ = store::put_account_doc(slot.db, "prefs", base_codec::json_stringify(base_codec::json_obj(pairs)))
+    match dev.prefs.get("lang") {
+      Some(base_codec::Json::Str(l)) => slot.core.set_row_language(i18n::normalize_lang(l))
+      _ => ()
+    }
+  }
+  for name in ["client.device", "client.reports", "client.attend", "client.focus"] {
+    for key in dev.slots.told.keys() {
+      match dev.slots.told.get(key) {
+        Some((n, params)) => if n == name {
+          dispatch_to_core(slot, protocol::CoreRequest::Call(TOLD_ID, n, params, None), quiet=true)
+        }
+        None => ()
+      }
+    }
+  }
 }
 
 fn account_info_of(sess : RuntimeSession, sub : String) -> Option[AccountInfo] {
@@ -515,6 +602,7 @@ fn mount_slot_account_k(slot : RuntimeSession, a : AccountInfo, done : (Result[U
       // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`; nothing of the generations
       // moved, the others' pages as they were: a slot new to the account held nothing before it)
       slot.core.personal_read_soon(None)
+      replay_device_calls(slot)
       done(Ok(()))
       fk(effect::Exit::Succeeded(()))
     })
@@ -621,6 +709,7 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
   // (what the device reads once: what changed in still.fail, the approving face to face endpoint; every account's
   // workspaces said by it)
   wire_workspaces_merge(next)
+  wire_shared_resolvers(next)
   next.core.changelog_start()
   keep_pair_mesh(next)
 }
@@ -726,21 +815,25 @@ fn add_account_slot_k(
     }
   }
   dev.slots.opening.set(new_stored.sub, true)
+  dev.slots.failed.remove(new_stored.sub)
   dev.slots.others.push(slot)
   share_device_records(dev)
+  wire_shared_resolvers(dev)
   finish_verified_auth_complete_k(slot, id, slot.login_gen, req_origin, new_stored, session_id, return_to, answer_null=answer_null, answer_account=answer_account, mount_refresh=true, fn() -> Unit {
-    dev.slots.opening.remove(new_stored.sub)
-    if slot.stopped || slot.core.db_account_sub != Some(new_stored.sub) {
+    let opened = if slot.stopped || slot.core.db_account_sub != Some(new_stored.sub) {
       retire_slot(slot)
+      None
     } else {
-      // (every slot's core told of the accounts as they are now)
+      // (every slot's core told of the accounts as they are now, the new one of what the device said)
       for s in all_slots(dev) {
         if !physical_equal(s, slot) {
           slot_take_accounts(s)
         }
       }
+      replay_device_calls(slot)
+      Some(slot)
     }
-    slots_changed(dev)
+    slot_opened(dev, new_stored.sub, opened)
     done()
   })
 }
