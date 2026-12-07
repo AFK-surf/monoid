@@ -99,21 +99,19 @@ fn spellings(key : String, ids : Array[String]) -> (String, Array[String]) {
   (sorted[0], sorted)
 }
 
-/// Keys sorted by `model.compareOrder`, a stable insertion sort.
+/// Keys sorted by `model.compareOrder`, stable O(N log N) over precomputed `OrderKey`s.
 fn sort_model_order(keys : Array[String], lang : String) -> Array[String] {
-  let out : Array[String] = []
+  if keys.length() <= 1 {
+    return keys.copy()
+  }
+  let order_keys : Array[OrderKey] = []
   for i in 0..<keys.length() {
-    let mut pos = out.length()
-    while pos > 0 && compare_model_order(out[pos - 1], keys[i], lang) > 0 {
-      pos -= 1
-    }
-    out.push(keys[i])
-    let mut q = out.length() - 1
-    while q > pos {
-      out[q] = out[q - 1]
-      q -= 1
-    }
-    out[pos] = keys[i]
+    order_keys.push(order_key_of(keys[i], lang))
+  }
+  let idx = sort_order_key_indices(order_keys)
+  let out : Array[String] = []
+  for i in 0..<idx.length() {
+    out.push(keys[idx[i]])
   }
   out
 }
@@ -1154,21 +1152,16 @@ pub fn borrowable_options(stations : Array[ChooseStation], here : String, have :
       }
     }
   }
-  // (by `compareOrder` of their keys, a stable sort)
-  let sorted : Array[base_codec::Json] = []
+  // (by `compareOrder` of their keys, stable O(N log N) over precomputed OrderKeys)
+  let order_keys : Array[OrderKey] = []
   for i in 0..<out.length() {
     let ki = model_key(match cj_string(out[i], "model") { Some(m) => m; None => "" })
-    let mut pos = sorted.length()
-    while pos > 0 && compare_model_order(model_key(match cj_string(sorted[pos - 1], "model") { Some(m) => m; None => "" }), ki, lang) > 0 {
-      pos -= 1
-    }
-    sorted.push(out[i])
-    let mut q = sorted.length() - 1
-    while q > pos {
-      sorted[q] = sorted[q - 1]
-      q -= 1
-    }
-    sorted[pos] = out[i]
+    order_keys.push(order_key_of(ki, lang))
+  }
+  let idx = sort_order_key_indices(order_keys)
+  let sorted : Array[base_codec::Json] = []
+  for i in 0..<idx.length() {
+    sorted.push(out[idx[i]])
   }
   sorted
 }

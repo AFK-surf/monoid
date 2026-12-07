@@ -213,6 +213,9 @@ pub fn cj_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
     (base_codec::Json::Num(x, _), base_codec::Json::Num(y, _)) => x == y
     (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
     (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
+      if physical_equal(xs, ys) {
+        return true
+      }
       if xs.length() != ys.length() {
         return false
       }
@@ -224,6 +227,9 @@ pub fn cj_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
       true
     }
     (base_codec::Json::Obj(xs), base_codec::Json::Obj(ys)) => {
+      if physical_equal(xs, ys) {
+        return true
+      }
       if xs.length() != ys.length() {
         return false
       }
