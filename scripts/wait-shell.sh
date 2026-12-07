@@ -68,6 +68,8 @@ pipe_job_state() {
   printf '%s' "$json" | jq -r \
     --arg a "natives-build ($target · $slot)" \
     --arg b "natives-build ($target)" \
+    --arg a_host "natives-build-linux ($target · $slot)" \
+    --arg b_host "natives-build-linux ($target)" \
     --arg part "$part" \
     'def pick(xs):
        xs | map("\(.status) \(.conclusion // "")")
@@ -75,10 +77,10 @@ pipe_job_state() {
              // map(select(startswith("completed ") and . != "completed skipped"))[0]
              // map(select(startswith("in_progress ")))[0]
              // .[0] // empty);
-     ([.jobs[]? | select(.name == $a)] as $dedicated
+     ([.jobs[]? | select(.name == $a or .name == $a_host)] as $dedicated
       | if ($dedicated | length) > 0 then pick($dedicated)
         elif $part == "shell-station" then empty
-        else pick([.jobs[]? | select(.name == $b)]) end)' 2>/dev/null || true
+        else pick([.jobs[]? | select(.name == $b or .name == $b_host)]) end)' 2>/dev/null || true
 }
 
 main_pub_job_state() {
