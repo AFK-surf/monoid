@@ -159,11 +159,9 @@ fn qt_seen(s : QtState, w : Double, scale? : Double, hover? : Bool) -> (Array[Ar
 /// rest of what it says.
 fn qt_unknown(faults : Array[String]) -> Array[String] {
   collections::arr_filter(faults, fn(f) {
-    let pin = f.starts_with("words \"") && f.contains("ui/src/controls/quote_card_node.pion") &&
-    f.contains("#ffffff on #cc5a34 4.13:1")
     let room = f.starts_with("room: 「") &&
     (f.contains("ui/src/controls/quote_card_node.pion") || f.contains("stillfail/src/sfpages/message_head_node.pion"))
-    !pin && !room
+    !room
   })
 }
 

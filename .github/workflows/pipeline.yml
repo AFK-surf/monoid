@@ -67,6 +67,7 @@ jobs:
       mac_beta: ${{ steps.plan.outputs.mac_beta }}
       mac_updater: ${{ steps.plan.outputs.mac_updater }}
       win_beta: ${{ steps.plan.outputs.win_beta }}
+      win_updater_cached: ${{ steps.win-updater-ready.outputs.ready }}
       natives_mac: ${{ steps.natives.outputs.natives_mac }}
       natives_mac_reader: ${{ steps.natives.outputs.natives_mac_reader }}
       natives_mac_shell_station: ${{ steps.natives.outputs.natives_mac_shell_station }}
@@ -93,6 +94,7 @@ jobs:
       release_smoke: ${{ steps.plan.outputs.release_smoke }}
       check_mac: ${{ steps.plan.outputs.check_mac }}
       check_rust: ${{ steps.plan.outputs.check_rust }}
+      check_rust_matrix: ${{ steps.plan.outputs.check_rust_matrix }}
       win_installer_test: ${{ steps.plan.outputs.win_installer_test }}
       station_windows_test: ${{ steps.plan.outputs.station_windows_test }}
       side_core: ${{ steps.plan.outputs.side_core }}
@@ -301,6 +303,44 @@ jobs:
             echo 'natives_mac_reader_runner=["self-hosted","quick"]' >> "$GITHUB_OUTPUT"
           else
             echo 'natives_mac_reader_runner="macos-26"' >> "$GITHUB_OUTPUT"
+          fi
+      # On main, restore cached Windows Pion updaters directly in plan and upload the artifact so
+      # desktop-win and desktop-win-arm64 start immediately without waiting for desktop-updater-win's Ubuntu VM queue.
+      # Both cache restore and artifact upload are best-effort (continue-on-error: true): any transient failure falls
+      # back cleanly to desktop-updater-win without ever failing plan or blocking non-Windows main deployments.
+      - id: win-updater-cache
+        if: github.ref == 'refs/heads/main' && steps.plan.outputs.win_beta == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            pion/app/out/win-updater
+            ~/.cache/pion-station-toolchain
+          key: mbui-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+      - id: win-updater-check
+        if: github.ref == 'refs/heads/main' && steps.plan.outputs.win_beta == 'true' && steps.win-updater-cache.outcome == 'success' && steps.win-updater-cache.outputs.cache-hit == 'true'
+        run: |
+          if [ -s pion/app/out/win-updater/stillfail-updater-win32-x64.exe ] && [ -s pion/app/out/win-updater/stillfail-updater-win32-arm64.exe ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+      - id: win-updater-upload
+        if: steps.win-updater-check.outputs.ready == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-updater-win-${{ github.sha }}
+          path: pion/app/out/win-updater/
+          if-no-files-found: error
+          retention-days: 1
+      - id: win-updater-ready
+        if: always() && !cancelled()
+        run: |
+          if [ "${{ steps.win-updater-check.outputs.ready }}" = "true" ] && [ "${{ steps.win-updater-upload.outcome }}" = "success" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
   # Native artifacts remain private to the branch run. Main publishes by source key.
@@ -1194,7 +1234,7 @@ jobs:
             process.exit(!r.error && String(r.status) === want ? 0 : 1);
           ' "$1" "$(cygpath -w "$2")" "${@:3}"; }
           node scripts/native.ts check-win "$app" win32-arm64 --redist agent-desktop.exe
-          expect 0 "$app/station/stillfail-pion.exe" --version
+          expect 0 "$app/station/stillfail-station-pion.exe" --pion-reader --version
           grep -q 'target=win32-arm64' "$RUNNER_TEMP/said"
           expect 0 "$app/station/stillfail-station-pion.exe" --version
           expect 0 "$app/mesh/target/release/stillfail-station.exe" handoff-version
@@ -1409,22 +1449,12 @@ jobs:
   # Rust checks have their own runners so several cold Cargo builds cannot exhaust one job's five minutes.
   check-rust:
     needs: plan
-    if: needs.plan.outputs.check_rust == 'true'
+    if: needs.plan.outputs.check_rust == 'true' && needs.plan.outputs.check_rust_matrix != '{"include":[]}'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { crate: launcher, dir: station/native/launcher }
-          - { crate: runner, dir: station/native/runner }
-          - { crate: mesh, dir: station/native/mesh }
-          - { crate: rescue, dir: station/native/rescue }
-          - { crate: screen, dir: station/native/screen }
-          - { crate: screen-linux, dir: station/native/screen-linux }
-          - { crate: mesh-transport, dir: libs/mesh-transport }
-          - { crate: client, dir: client }
-          - { crate: pdf-wasm, dir: client/pdf-wasm }
+      matrix: ${{ fromJSON(needs.plan.outputs.check_rust_matrix) }}
     env:
       STILLFAIL_CHECK_PART: rust
       STILLFAIL_RUST_CRATE: ${{ matrix.crate }}
@@ -3324,7 +3354,7 @@ jobs:
   # `desktop-win` and `desktop-win-arm64` never spend time building Pion inside their tight 5-minute Windows budgets.
   desktop-updater-win:
     needs: [plan]
-    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' && needs.plan.outputs.win_updater_cached != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:

@@ -748,7 +748,7 @@ fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[M
         inner.grow(view::Live::Is(1.0), loc="src/controls/markdown_node.pion@ui").basis(view::Live::Is(Some(0.0)), loc="src/controls/markdown_node.pion@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/markdown_node.pion@ui").padding(view::Live::Is((md_quote_in, 0.0, 0.0, 0.0)), loc="src/controls/markdown_node.pion@ui") |> ignore
         // (its paragraphs copied as one quote: @ui.picked_html)
         ui::words_shaped(inner, fn() { ui::WordsShape::Quote(inner.id()) }) |> ignore
-        let quoted = MdNode::{ ..md, ink: fn() { web().muted }, bleed: fn() { 0.0 } }
+        let quoted = MdNode::{ ..md, ink: fn() { web().muted }, bleed: fn() { 0.0 }, apart: false, table_rows: Option::None, rows_by: Option::None }
         md_blocks_node(inner, quoted, fn() {
           match block() {
             Some(MdBlock::Quote(bs)) => bs
@@ -1171,7 +1171,7 @@ fn md_line(md : MdNode, size : Double) -> Double {
 fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth : Int, items? : Option[(Int, Int)], items_by? : () -> Option[(Int, Int)]) -> Unit {
   let items = match items { Some(v) => v, None => Option::None }
 
-  let inner_md = MdNode::{ ..md, bleed: fn() { 0.0 }, table_rows: Option::None, rows_by: Option::None }
+  let inner_md = MdNode::{ ..md, bleed: fn() { 0.0 }, apart: false, table_rows: Option::None, rows_by: Option::None }
   let s = md.size
   // (the list's own, worked out once for all its items as what they are worked out of changes)
   let ordered_now = signals::computed(fn(_) { collections::opt_map(list(), fn(l) { l.ordered }).unwrap_or(false) }, loc="src/controls/markdown_node.pion@ui")

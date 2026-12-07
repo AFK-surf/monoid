@@ -101,13 +101,50 @@ fn md_min(a : Int, b : Int) -> Int {
 }
 
 ///|
-/// Where `probe` is in `text` from `from` up to `to` (code units), none where it is not.
+/// Where `probe` is in `text` from `from` up to `to` (code units), none where it is not. One pass over the text's
+/// bytes between the two, counting code units as it goes.
 fn md_find(text : String, probe : String, from : Int, to : Int) -> Option[Int] {
   let n = utf16::len(probe)
   guard n > 0 else { return Option::None }
-  let mut i = md_max(0, from)
-  let end = md_min(to, utf16::len(text)) - n
-  while i <= end {
+  let lo = md_max(0, from)
+  let hi = md_min(to, utf16::len(text))
+  guard lo <= hi && n <= hi - lo else { return Option::None }
+  // (a probe with U+FFFD in it, or bytes out of a whole character read as one, can be where the text has bytes read
+  // as one: compared code unit by code unit)
+  guard md_plain_utf8(probe) else { return md_find_units(text, probe, lo, hi) }
+  // (`lo` between the two halves of a pair: nothing starts there, so from the character after it)
+  let mut b = utf16::to_utf8_off(text, lo)
+  let mut u = lo
+  let c0 = utf16::code_unit_at(text, lo)
+  if c0 >= 0xDC00 && c0 < 0xE000 {
+    b = b + 4
+    u = lo + 1
+  }
+  let end = utf16::to_utf8_off(text, hi) - probe.length()
+  let p0 = probe.code_unit_at(0)
+  while b <= end {
+    let c = text.code_unit_at(b)
+    if c == p0 && md_bytes_at(text, b, probe) {
+      return Some(u)
+    }
+    if c < 0x80 {
+      b += 1
+      u += 1
+    } else {
+      let (_, next) = utf16::cursor_step(text, b)
+      u += if next - b == 4 { 2 } else { 1 }
+      b = next
+    }
+  }
+  Option::None
+}
+
+///|
+/// Where `probe` (`n` code units) is in `text` from `lo` up to `hi`, code unit by code unit.
+fn md_find_units(text : String, probe : String, lo : Int, hi : Int) -> Option[Int] {
+  let n = utf16::len(probe)
+  let mut i = lo
+  while i <= hi - n {
     let mut j = 0
     while j < n && utf16::code_unit_at(text, i + j) == utf16::code_unit_at(probe, j) {
       j += 1
@@ -121,12 +158,43 @@ fn md_find(text : String, probe : String, from : Int, to : Int) -> Option[Int] {
 }
 
 ///|
-/// The line of `text` (from 1) offset `at` is on.
+/// Whether `s` is whole UTF-8 characters with no U+FFFD among them.
+fn md_plain_utf8(s : String) -> Bool {
+  let mut i = 0
+  while i < s.length() {
+    if s.code_unit_at(i) < 0x80 {
+      i += 1
+    } else {
+      let (c, next) = utf16::cursor_step(s, i)
+      if next - i == 1 || c.to_int() == 0xFFFD {
+        return false
+      }
+      i = next
+    }
+  }
+  true
+}
+
+///|
+/// Whether `probe`'s bytes are `text`'s from byte `at` (all of them within it).
+fn md_bytes_at(text : String, at : Int, probe : String) -> Bool {
+  let mut k = 1
+  while k < probe.length() && text.code_unit_at(at + k) == probe.code_unit_at(k) {
+    k += 1
+  }
+  k == probe.length()
+}
+
+///|
+/// The line of `text` (from 1) offset `at` is on: its line breaks before it, counted in its bytes (a line break is one
+/// byte and one code unit alike).
 fn md_line_at(text : String, at : Int) -> Int {
-  let mut n = 1
   let end = md_min(at, utf16::len(text))
-  for i in 0..<end {
-    if utf16::code_unit_at(text, i).to_int() == 10 {
+  guard end > 0 else { return 1 }
+  let b = utf16::to_utf8_off(text, end)
+  let mut n = 1
+  for i in 0..<b {
+    if text.code_unit_at(i) == 10 {
       n += 1
     }
   }

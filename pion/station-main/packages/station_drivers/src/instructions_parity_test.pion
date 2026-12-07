@@ -103,3 +103,38 @@ test "parity(instructions): overgrown bounds, file-by-file formatting, person_ta
     panic("Comma memory overlay mismatch")
   }
 }
+
+test "parity(instructions): person_tag reserved names, 80-char boundary, and collision disambiguation" {
+  // 1) Windows/portable reserved stems (e.g. con.a@x.io, aux.b@x.io, nul.c@x.io) hash under `_`
+  for reserved in ["con.a@x.io", "aux.b@x.io", "nul.c@x.io", "prn.d@x.io", "com1.e@x.io", "lpt1.f@x.io"] {
+    let t = person_tag(reserved)
+    if t == reserved || !t.starts_with("_") {
+      panic("reserved name must hash under _: " + reserved + " -> " + t)
+    }
+  }
+  // 2) 80-char boundary: exact 80 chars stays verbatim; 81 chars hashes under `_`
+  let at80 = ip_repeat("a", 75) + "@x.io"
+  if at80.length() != 80 || person_tag(at80) != at80 {
+    panic("80-char email must stay verbatim: " + person_tag(at80))
+  }
+  let at81 = ip_repeat("a", 76) + "@x.io"
+  let t81 = person_tag(at81)
+  if at81.length() != 81 || !t81.starts_with("_") || t81.length() > 80 {
+    panic("81-char email must hash under _ within 80 chars: " + t81)
+  }
+  // 3) Collision disambiguation: distinct special-char emails with same sanitized stem produce distinct tags
+  let h1 = person_tag("alice+one@example.com")
+  let h2 = person_tag("alice/one@example.com")
+  if h1 == h2 || !h1.starts_with("_") || !h2.starts_with("_") {
+    panic("distinct special-char emails must not collide: " + h1 + " vs " + h2)
+  }
+  // 4) Leading/trailing dot/dash/underscore or `..` hashes safely
+  let dotdot = person_tag("a..b@example.com")
+  if dotdot == "a..b@example.com" || !dotdot.starts_with("_") || dotdot.contains("..") {
+    panic("dotdot email must hash safely: " + dotdot)
+  }
+  // 5) Whitespace or multi-@ or local/slack: returns empty
+  if person_tag("a b@x.io") != "" || person_tag("a@b@c.io") != "" || person_tag("local") != "" || person_tag("slack:C1:U1") != "" {
+    panic("invalid person emails must return empty")
+  }
+}

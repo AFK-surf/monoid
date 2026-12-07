@@ -293,6 +293,33 @@ pub fn opencode_quota_of(body : base_codec::Json, now : Int64) -> base_codec::Js
   base_codec::json_obj(make_quota("ok", windows, None, now))
 }
 
+fn check_kimi_quota_core(
+  now : Int64,
+  key : String,
+  base : String,
+  words : host_upkeep::Words,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> base_codec::Json {
+  let hdrs = [("authorization", "Bearer " + key), ("accept", "application/json")]
+  match http_fn("GET", base + "/usages", hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => {
+        let has_limits = match prop(j, "limits") { Arr(a) => a.length() > 0; _ => false }
+        if (prop(j, "usage") is Null) && !has_limits {
+          return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.kimiNone", [])), now))
+        }
+        let ws = kimi_windows_of(j)
+        if ws.length() == 0 { return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.kimiNoWindows", [])), now)) }
+        base_codec::json_obj(make_quota("ok", ws, None, now))
+      }
+      Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.kimiNoWindows", [])), now))
+    }
+    Ok((st, text)) => quota_refused_saying("Kimi Code ", st, text, words, now)
+    Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+  }
+}
+
+// Entry for check_quota_full (line 550):
 /// Parses Kimi Code `/coding/v1/usages` (`quota.ts` `kimiWindows`, `kimiQuota`).
 pub fn kimi_windows_of(body : base_codec::Json) -> Array[base_codec::Json] {
   let num_of = fn(v : base_codec::Json) -> Option[Double] {
@@ -552,23 +579,12 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         match fs_read(w, home + "/kimi-code.token") { Ok(t) => t.trim(); Err(_) => "" }
       } else { raw_key }
       let base = env_get(w, "STILLFAIL_KIMI_API").unwrap_or("https://api.kimi.com/coding/v1")
-      let hdrs = [("authorization", "Bearer " + key), ("accept", "application/json")]
-      match host_connects::http_request_cancel(w, stop, "GET", base + "/usages", hdrs, "", 15000) {
-        Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-          Ok(j) => {
-            let has_limits = match prop(j, "limits") { Arr(a) => a.length() > 0; _ => false }
-            if (prop(j, "usage") is Null) && !has_limits {
-              return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.kimiNone", [])), now))
-            }
-            let ws = kimi_windows_of(j)
-            if ws.length() == 0 { return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.kimiNoWindows", [])), now)) }
-            return base_codec::json_obj(make_quota("ok", ws, None, now))
-          }
-          Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.kimiNoWindows", [])), now))
+      return check_kimi_quota_core(now, key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
+        match host_connects::http_request_cancel(w, stop, m, u, h, b, t) {
+          Ok((st, body, _)) => Ok((st, body))
+          Err(e) => Err(e)
         }
-        Ok((st, text, _)) => return quota_refused_saying("Kimi Code ", st, text, words, now)
-        Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
-      }
+      })
     }
     if provider == "minimax-cn" && raw_key.starts_with("sk-cp") {
       let url = env_get(w, "STILLFAIL_MINIMAX_QUOTA_URL").unwrap_or("https://www.minimaxi.com/v1/token_plan/remains")

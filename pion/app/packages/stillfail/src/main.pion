@@ -389,6 +389,8 @@ fn main() -> Unit {
   }
   // crash reports and the bar's timing, where the host has them (reports.mbt: Android)
   reports_start()
+  // which of its two cores an app carrying both runs, and its fallback told (core_mode.pion: Android's dual)
+  core_mode_start()
   // (a browser's tab keeps the workspace it shows apart from the site's other tabs: sfbase's TabWorkspace)
   sfbase::tab_workspace_given(tab_workspace())
   sfbase::use_core_markdown(core_source)
@@ -432,6 +434,7 @@ fn main() -> Unit {
     if !boot_ready_sent.v && is_boot_ready(accounts.value, (core_source.fatal)()) {
       boot_ready_sent.v = true
       host_tell("boot_ready", "", "", 1, 0) |> ignore
+      core_mode_boot_ready()
     }
   }, tree=sfapp::app_tree(core_source))
 }
