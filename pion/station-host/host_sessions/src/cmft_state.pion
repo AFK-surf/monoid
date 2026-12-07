@@ -269,12 +269,13 @@ fn cmft_host_isolated(db : sql_db::Db, key : String) -> Bool {
 }
 
 // Whether a session's plugin tools are kept from it: a host-isolated one, or a cloud channel's whose isolation cannot
-// be read now (never taken for not isolated).
+// be read now (never taken for not isolated). A connect's chat (`channel:c:`) gets them only once its row says how it
+// speaks: its session and its row are written apart.
 fn cmft_plugins_refused(db : sql_db::Db, key : String) -> Bool {
   if !key.starts_with(station_connects::CLOUD_CHANNEL_PREFIX) { return false }
   match db.first("SELECT outbound_mode FROM cloud_channel_sessions WHERE chat_key=?1 LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "outbound_mode") == "mcp_only"
-    Ok(None) => false
+    Ok(None) => key.starts_with(station_connects::CLOUD_CHANNEL_PREFIX + "c:")
     Err(_) => true
   }
 }
