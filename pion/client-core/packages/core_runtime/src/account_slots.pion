@@ -750,7 +750,6 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
   wire_workspaces_merge(next)
   wire_shared_resolvers(next)
   wire_slot_peers(next)
-  next.core.adb_became_writer()
   next.core.changelog_start()
   keep_pair_mesh(next)
 }
@@ -915,6 +914,9 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
         promote_slot(dev, n)
       }
       retire_slot(slot)
+      // (this phone's adb kept of the accounts left, written by the primary once the one signed out is let go of:
+      // `adb_account_left`)
+      n.core.adb_account_left(sub)
       slots_changed(n)
       // (what every account's said again without it, whether or not the slots left still need deciding: one with no
       // workspace of its own moved none)

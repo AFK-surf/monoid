@@ -10,12 +10,12 @@ import "protocol"
 
 /// Two accounts signed in, the primary's adb wired as `start_runtime` wires it, what is kept of it read by both slots
 /// (the switch off, nothing granted or taken back) and the device said to be an Android phone.
-fn ab_signed_in(h : Harness) -> (RuntimeSession, RuntimeSession, AccountInfo, AccountInfo) {
+fn ab_signed_in(h : Harness, grants : Option[String] = None) -> (RuntimeSession, RuntimeSession, AccountInfo, AccountInfo) {
   let (sess, cs, p, c) = ag_signed_in(h)
   wire_adb_kept(sess.core, h.sh)
   wire_adb_lending(sess)
   let _ = h.rt.run_ready()
-  reply_storage(h, "adb-grants", None)
+  reply_storage(h, "adb-grants", match grants { Some(t) => Some(t.to_bytes()); None => None })
   reply_storage(h, "adb-on", Some("false".to_bytes()))
   settle_storage(h)
   send(h, sess, "{\"id\":300,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"build\":\"1\"}}")
@@ -165,10 +165,14 @@ test "multi-account B8c: an account signed out takes its grants out of adbShare;
   sl_must(ab_writes(h, "adb-on").0 == n, "nothing of the device's written by a slot let go of")
 }
 
-test "multi-account B8c: the slot made the primary as the first signs out writes every account's grants and the switch" {
+test "multi-account B8c: the slot made the primary as the first signs out writes every account's grants left and the switch, never the one signed out's" {
   let h = Harness::new()
-  let (sess, cs, p, _) = ab_signed_in(h)
+  let personal = SL_WP + "/" + SL_STP
+  // (what the personal account kept before, read by both slots as they started: the company's holds it as another's)
+  let kept = "{\"" + personal + "\":{\"sub\":\"u-personal\",\"grants\":[" + base_codec::json_stringify(ab_grant("g-disk", personal, 0)) + "]}}"
+  let (sess, cs, p, _) = ab_signed_in(h, grants=Some(kept))
   let company = SL_WC + "/" + SL_STC
+  sess.core.station_memory_told(personal, "adb-grant", ab_grant("g-personal", personal, 1))
   cs.core.station_memory_told(company, "adb-grant", ab_grant("g-company", company, 2))
   let _ = drain_and_emit(sess)
   settle_storage(h)
@@ -181,6 +185,15 @@ test "multi-account B8c: the slot made the primary as the first signs out writes
   sl_must(is_primary_slot(cs) && sess.stopped, "the company's slot the primary")
   let (after, last) = ab_writes(h, "adb-grants")
   sl_must(after > before && last.contains("\"" + company + "\":{\"sub\":\"u-company\"") && last.contains("g-company"), "written by the slot made the primary: " + last)
+  // (no write since it signed out holds its grants: not even one made while its slot was still let go of)
+  let mut seen = 0
+  for c in h.held {
+    if c.op == "storage.set" && base_codec::json_get(c.args, "key") is Some(base_codec::Json::Str(k)) && k == "adb-grants" {
+      seen += 1
+      let body = match c.bytes { Some(b) => bytes_to_str(b); None => "" }
+      sl_must(seen <= before || !body.contains("g-personal") && !body.contains("g-disk") && !body.contains("u-personal"), "nothing of the account signed out written back: " + body)
+    }
+  }
   let (on_before, _) = ab_writes(h, "adb-on")
   send(h, cs, "{\"id\":332,\"call\":\"adb.on\",\"params\":{\"on\":true}}")
   settle_storage(h)

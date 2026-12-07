@@ -267,7 +267,11 @@ fn ClientCore::adb_infer_on(self : ClientCore) -> Unit {
   }
   match self.adb_writer() {
     Some(w) if !physical_equal(w, self) => {
-      if w.adb.on_known && !w.adb.on_missing {
+      // (this core's read may be the last the writer waited for)
+      if w.adb.on_missing {
+        w.adb_infer_on()
+      }
+      if self.adb.on_missing && w.adb.on_known && !w.adb.on_missing {
         self.adb.on_missing = false
         self.adb.on = w.adb.on
       }
@@ -276,12 +280,16 @@ fn ClientCore::adb_infer_on(self : ClientCore) -> Unit {
     None => return
     _ => ()
   }
-  if self.adb.known && self.adb.revoked_known {
-    self.adb.on_missing = false
-    self.adb.on = self.adb_wanted_of_all().length() > 0
-    self.adb_keep_on()
-    self.adb_tell_switch()
+  // (every account's core running here read what is kept first: one read later may hold the grant that lent)
+  for c in self.adb_all_cores() {
+    if !c.adb.known || !c.adb.revoked_known {
+      return
+    }
   }
+  self.adb.on_missing = false
+  self.adb.on = self.adb_wanted_of_all().length() > 0 || self.adb_others_lent()
+  self.adb_keep_on()
+  self.adb_tell_switch()
 }
 
 /// Read the switch independently of the grants. A valid switch remains in force if the grants cannot be read.
@@ -445,7 +453,12 @@ fn ClientCore::adb_grants_snapshot(self : ClientCore) -> base_codec::Json {
       continue
     }
     match self.adb.others.get(others[i]) {
-      Some(raw) => if !speaks.contains(adb_str(raw, "sub").unwrap_or("")) { out.push((others[i], raw)) }
+      Some(raw) => if speaks.contains(adb_str(raw, "sub").unwrap_or("")) {
+        // (no shadow of it kept: once that account signs out, a row it let go of never comes back)
+        self.adb.others.remove(others[i])
+      } else {
+        out.push((others[i], raw))
+      }
       None => ()
     }
   }

@@ -5,7 +5,10 @@
 
 import "base_codec"
 import "effect"
+import "form"
+import "mesh"
 import "sql"
+import "views"
 
 let AS_WB : String = "01CX5ZZKBKACTAV9WEVGEMMVRZ"
 
@@ -51,7 +54,34 @@ fn as_bob(rt : effect::Runtime, st : LwStation) -> ClientCore {
   core.set_viewer("bob@example.com", sub="u-bob", role="owner")
   core.membership.set_role(AS_WB, "owner")
   core.membership.set_role(LW_WS, "member")
+  // (bob's own lock pinned here, his phone on it: what signs his grants)
+  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(AS_BOB_SEED))), ("id", lw_s(lw_pub_hex(lw_seed(241)))), ("label", lw_s("Bob Phone"))]
+  let genesis = lw_entry(AS_BOB_SEED, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-bob")), ("device", form::Json::Obj(dev))]))
+  ad_must(core.load_person_lock_json(lw_codec([genesis]), "u-bob"), "bob's lock pinned")
   core
+}
+
+let AS_BOB_SEED : Bytes = lw_seed(239)
+
+/// A grant of bob's station `st`, live until `exp` and signed by his phone on his own lock.
+fn as_bob_grant(st : String, id : String, exp : Int64) -> base_codec::Json {
+  let g = ad_grant(id, st + "/chat-" + id, "granted", 1, [("scope", base_codec::json_str("chat")), ("exp", base_codec::json_int64(exp))])
+  let body = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("sub", base_codec::json_str("u-bob")),
+    ("station", base_codec::json_str(st)),
+    ("request", base_codec::json_str(id)),
+    ("session", base_codec::json_str("s-" + id)),
+    ("chat", base_codec::json_str(st + "/chat-" + id)),
+    ("scope", base_codec::json_str("chat")),
+    ("exp", base_codec::json_int64(exp)),
+  ])
+  let bytes = match adb_signed_bytes(ADB_GRANT_TAG, body) { Some(b) => b; None => panic("no bytes") }
+  let (_, sig) = mesh::ed25519_sign(AS_BOB_SEED, bytes)
+  j_set_field(g, "signed", base_codec::json_obj([
+    ("body", body),
+    ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(AS_BOB_SEED))), ("sig", base_codec::json_str(base_codec::hex_encode(sig)))])),
+  ]))
 }
 
 /// Alice's core (the primary) and bob's, told of each other, over one device storage `kept`.
@@ -161,6 +191,97 @@ test "adb slots: the switch is written by the primary alone; a missing one infer
   }
   let _ = rt.run_ready()
   ad_must(as_count(writes, "alice:" + ADB_ON_KEY) == 2 && as_count(writes, "bob:" + ADB_ON_KEY) == 0 && kept.kv.get(ADB_ON_KEY) == Some("true"), "once more, by alice's: " + writes.join(","))
+  a.stop()
+  b.stop()
+}
+
+test "adb slots: bob's account signed out, nothing he let go of comes back, his rows gone and another account's left as read" {
+  let rt = effect::Runtime::new()
+  let kept = AdKept::new()
+  let bobs = AS_WB + "/" + LW_ST2
+  let carols = "01EX5ZZKBKACTAV9WEVGEMMVRZ/" + LW_ST
+  // (bob's row as the primary last wrote it, and carol's, an account never signed in here)
+  kept.kv.set(ADB_GRANTS_KEY, "{\"" + bobs + "\":{\"sub\":\"u-bob\",\"grants\":[" + base_codec::json_stringify(ad_grant("g-old", bobs + "/c9", "pending", 1, [])) +
+    "]},\"" + carols + "\":{\"sub\":\"u-carol\",\"grants\":[" + base_codec::json_stringify(ad_grant("g-carol", carols + "/c7", "pending", 1, [])) + "]}}")
+  let writes : Array[String] = []
+  let (a, b, _, _) = as_two(rt, kept, writes)
+  b.station_memory_told(bobs, "adb-grant", ad_grant("g-old", bobs + "/c9", "ended", 1, []))
+  b.station_memory_told(bobs, "adb-grant", ad_grant("g-kept", bobs + "/c8", "pending", 2, []))
+  let _ = rt.run_ready()
+  ad_must(!ad_t(kept.kv.get(ADB_GRANTS_KEY)).contains("g-old"), "ended, gone")
+  // bob signs out: his slot let go of, alice's core alone, told he left
+  b.adb_leave_device()
+  b.set_slot_peers(None)
+  let owner = fn(ws : String) -> Option[ClientCore] { if ws == LW_WS { Some(a) } else { None } }
+  a.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a] }, owner, answers_all: fn() -> Bool { true } }))
+  a.adb_account_left("u-bob")
+  a.station_memory_told(LW_WS + "/" + LW_ST, "adb-grant", ad_grant("g-alice", LW_WS + "/" + LW_ST + "/c1", "pending", 3, []))
+  let _ = rt.run_ready()
+  let disk = ad_t(kept.kv.get(ADB_GRANTS_KEY))
+  ad_must(!disk.contains("g-old") && !disk.contains("g-kept") && !disk.contains("u-bob"), "nothing of bob's: " + disk)
+  ad_must(disk.contains("g-carol") && disk.contains("g-alice"), "carol's as read, alice's own: " + disk)
+  a.stop()
+  b.stop()
+}
+
+test "adb slots: a switch missing waits for every account's read: bob's live grant read after alice's turns it on" {
+  let rt = effect::Runtime::new()
+  let kept = AdKept::new()
+  let bobs = AS_WB + "/" + LW_ST2
+  let exp = rt.now() / 1000L + 3600L
+  kept.kv.set(ADB_GRANTS_KEY, "{\"" + bobs + "\":{\"sub\":\"u-bob\",\"grants\":[" + base_codec::json_stringify(as_bob_grant(bobs, "g-live", exp)) + "]}}")
+  let writes : Array[String] = []
+  let (a, b, _, _) = as_two(rt, kept, writes)
+  ad_must(b.adb_wanted() == [bobs], "bob's grant lends: " + b.adb_wanted().join(","))
+  ad_must(as_count(writes, "alice:" + ADB_ON_KEY) == 1 && kept.kv.get(ADB_ON_KEY) == Some("true"), "inferred on, once, after bob's read: " + writes.join(","))
+  ad_must(a.adb.on && b.adb.on && !b.adb.on_missing, "both on")
+  a.stop()
+  b.stop()
+}
+
+test "adb slots: a switch missing is inferred on for a live grant of another account signed in whose slot is not open yet" {
+  let rt = effect::Runtime::new()
+  let kept = AdKept::new()
+  let bobs = AS_WB + "/" + LW_ST2
+  let exp = rt.now() / 1000L + 3600L
+  let (a, _) = ad_core(rt, "adb-slots-deferred", lw_seed(233), LwStation::new(rt), kept)
+  kept.kv.remove(ADB_ON_KEY)
+  kept.kv.set(ADB_GRANTS_KEY, "{\"" + bobs + "\":{\"sub\":\"u-bob\",\"grants\":[" + base_codec::json_stringify(as_bob_grant(bobs, "g-live", exp)) + "]}}")
+  a.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bob@example.com", name: "", picture: "", access: "", refresh: "", access_expires: 0L })
+  a.set_adb_host(kept.host())
+  let _ = rt.run_ready()
+  ad_must(kept.kv.get(ADB_ON_KEY) == Some("true") && a.adb.on, "on for bob's live grant: " + kept.kv.get(ADB_ON_KEY).unwrap_or("none"))
+  // (one never signed in here lends nothing of it)
+  let kept2 = AdKept::new()
+  let (c, _) = ad_core(rt, "adb-slots-stranger", lw_seed(235), LwStation::new(rt), kept2)
+  kept2.kv.remove(ADB_ON_KEY)
+  kept2.kv.set(ADB_GRANTS_KEY, ad_t(kept.kv.get(ADB_GRANTS_KEY)))
+  c.set_adb_host(kept2.host())
+  let _ = rt.run_ready()
+  ad_must(kept2.kv.get(ADB_ON_KEY) == Some("false"), "off for an account not signed in")
+  a.stop()
+  c.stop()
+}
+
+test "adb slots: pairing finds the ports of a lending in bob's core" {
+  let rt = effect::Runtime::new()
+  let kept = AdKept::new()
+  let writes : Array[String] = []
+  let (a, b, _, _) = as_two(rt, kept, writes)
+  a.device_app = "android"
+  b.device_app = "android"
+  let host = AdbLendHost::{
+    transport: fn(_st : String, _may : () -> Bool) -> Option[StationTransport] { None },
+    start: fn(_c : ClientCore, _st : String, _l : String, _p : base_codec::Json, _s : effect::EffectScope, _m : () -> Bool, _w : (base_codec::Json) -> Unit) -> ((effect::Exit[AdbOfferEnd]) -> Unit) -> Unit {
+      fn(_k : (effect::Exit[AdbOfferEnd]) -> Unit) -> Unit { () }
+    },
+  }
+  a.set_adb_lend_host(host)
+  b.set_adb_lend_host(host)
+  let shared = lw_call(b, 1, "adb.share", "{\"station\":\"" + AS_WB + "/" + LW_ST2 + "\",\"connect\":41234,\"pair\":41235}")
+  ad_must(match shared { Some(t) => t.contains("\"ok\""); None => false }, "bob's station lent: " + shared.unwrap_or("none"))
+  let ports = a.adb_pair_ports()
+  ad_must(proto_int(ports, "pair") == Some(41235), "alice's core finds the pairing port: " + base_codec::json_stringify(ports))
   a.stop()
   b.stop()
 }

@@ -254,19 +254,14 @@ fn ClientCore::adb_grant_lent_here_k(self : ClientCore, station : String, k : (R
   }
 }
 
+/// The ports adbd's pairing is at (`#pairHere`): the app's, else those of a lending, of every account's
+/// (`[legacy, ...lends].map(ports)`).
 fn ClientCore::adb_pair_ports(self : ClientCore) -> base_codec::Json {
   if self.adb.ports is Some(ports) { return ports }
-  match self.adb.manual_offer {
-    Some(o) if self.adb_offer_valid(o) => return o.ports
-    _ => ()
+  match self.adb_focus_in(self.adb_all_cores()) {
+    Some((_, o)) => o.ports
+    None => base_codec::json_null()
   }
-  for st in self.adb_wanted() {
-    match self.adb.grant_offers.get(st) {
-      Some(o) if self.adb_offer_valid(o) => return o.ports
-      _ => ()
-    }
-  }
-  base_codec::json_null()
 }
 
 fn ClientCore::adb_focused_offer(self : ClientCore) -> Option[AdbOffer] {

@@ -59,6 +59,43 @@ fn ClientCore::adb_wanted_of_all(self : ClientCore) -> Array[String] {
   out
 }
 
+/// Whether what is kept of another account signed in here whose core does not run yet held a grant that lent then
+/// (live, not taken back): a switch missing is inferred on for it as for one of a running core's (`wanted`).
+fn ClientCore::adb_others_lent(self : ClientCore) -> Bool {
+  let running : Array[String] = []
+  for c in self.adb_all_cores() {
+    running.push(c.membership.effective_sub())
+  }
+  let signed : Array[String] = []
+  for a in self.auth_store.accounts {
+    if !running.contains(a.sub) {
+      signed.push(a.sub)
+    }
+  }
+  let now = self.rt.now().to_double() / 1000.0
+  for st in self.adb.others.keys() {
+    let raw = match self.adb.others.get(st) {
+      Some(r) => r
+      None => continue
+    }
+    if !signed.contains(adb_str(raw, "sub").unwrap_or("")) {
+      continue
+    }
+    match base_codec::json_get(raw, "grants") {
+      Some(base_codec::Json::Arr(gs)) => {
+        for g in gs {
+          let id = adb_str(g, "id").unwrap_or("")
+          if adb_str(g, "status") == Some("granted") && adb_num_or_zero(g, "exp") > now && !self.adb.revoked.contains(id) {
+            return true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
 /// The switch this core inferred told to the other accounts' cores that have not read it either.
 fn ClientCore::adb_tell_switch(self : ClientCore) -> Unit {
   for c in self.adb_all_cores() {
@@ -260,8 +297,25 @@ pub fn ClientCore::adb_leave_device(self : ClientCore) -> Unit {
   self.adb.left = true
 }
 
-/// This core answers what the device does once from now (the primary's account signed out): what is kept of the
-/// device's adb written by it, every account's as it holds them.
+/// Account `sub`'s slot let go of while this core's runs on (signed out; this core made the primary where it was the
+/// primary's): nothing of what `sub` kept held here any more, and what is kept of the device's adb written again by the
+/// core that writes it, of the accounts left (`#keep` writes the valid entries alone). What another account kept,
+/// never running here, stays as it was read.
+pub fn ClientCore::adb_account_left(self : ClientCore, sub : String) -> Unit {
+  for st in self.adb.others.keys() {
+    match self.adb.others.get(st) {
+      Some(raw) => if adb_str(raw, "sub") == Some(sub) { self.adb.others.remove(st) }
+      None => ()
+    }
+  }
+  match self.adb_writer() {
+    Some(w) if physical_equal(w, self) => self.adb_became_writer()
+    _ => ()
+  }
+}
+
+/// This core answers what the device does once from now: what is kept of the device's adb written by it, every
+/// account's as it holds them.
 pub fn ClientCore::adb_became_writer(self : ClientCore) -> Unit {
   if self.adb.known {
     self.adb_keep()
