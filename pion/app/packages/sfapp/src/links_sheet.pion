@@ -216,12 +216,12 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
     }
   }
   v.pick(stands, fn(p, at) {
-    sf::style_node(p, fn() { sf::panel_words_in_node(p).then(invite_column) }, loc="src/sfapp/links_sheet.pion@stillfail")
+    sf::style_node(p, fn() { sf::panel_words_in_node(p).then(invite_column()) }, loc="src/sfapp/links_sheet.pion@stillfail")
     let lead = fn(words : () -> String) { sf::words_node(p, words, fn() { invite_lead }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore }
     let buttons = fn(make : (view::View) -> Unit) {
       p.box(fn(b) {
         // (24 under them on a sheet; in a dialog its own room under what it holds is that already)
-        sf::style_node(b, fn() { if sf::in_dialog_node(b) { invite_buttons_in_dialog } else { invite_buttons } }, loc="src/sfapp/links_sheet.pion@stillfail")
+        sf::style_node(b, fn() { if sf::in_dialog_node(b) { invite_buttons_in_dialog() } else { invite_buttons() } }, loc="src/sfapp/links_sheet.pion@stillfail")
         make(b)
       }, loc="src/sfapp/links_sheet.pion@stillfail")
       |> ignore

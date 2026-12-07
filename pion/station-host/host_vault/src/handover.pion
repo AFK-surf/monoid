@@ -1069,6 +1069,32 @@ fn VaultActor::reconcile_carried_saves_in_db(
   reconciled
 }
 
+/// Bounded automatic retry for `reconcile_carried_saves_in_db` after transient SQL errors.
+fn VaultActor::reconcile_carried_saves_with_retry(
+  self : VaultActor,
+  db : sql_db::Db,
+  lock_for : (String) -> Option[lock::LockState],
+  on_retry : (Int) -> Unit,
+  max_attempts : Int = 5,
+  on_told : Option[(String) -> Unit] = None,
+) -> Int {
+  let mut total = 0
+  let attempts = if max_attempts < 1 { 1 } else { max_attempts }
+  for attempt in 0..<attempts {
+    total += self.reconcile_carried_saves_in_db(db, lock_for, on_told=on_told)
+    let pending = self.handover.carried_saves.lock()
+    let remaining = pending.length()
+    self.handover.carried_saves.unlock()
+    if remaining == 0 {
+      break
+    }
+    if attempt + 1 < attempts {
+      on_retry(attempt + 1)
+    }
+  }
+  total
+}
+
 /// Apply carried vault handover payload from the launcher using live workspace locks.
 pub fn VaultDoor::carry_handover(self : VaultDoor, w : World, carried : base_codec::Json) -> Unit {
   let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws) }
@@ -1082,7 +1108,10 @@ pub fn VaultDoor::finish_handover(self : VaultDoor, w : World) -> Unit {
   let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws) }
   match sql_db::Db::attach(self.actor.path, wait_ms=2000) {
     Ok(db) => {
-      let _ = self.actor.reconcile_carried_saves_in_db(db, lock_for)
+      let _ = self.actor.reconcile_carried_saves_with_retry(db, lock_for, fn(attempt : Int) -> Unit {
+        // timer: bounded retry backoff for transient SQL errors during carried-save handover reconciliation
+        sleep_ms(w, attempt * 25)
+      })
       db.close()
     }
     Err(_) => ()

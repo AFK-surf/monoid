@@ -480,6 +480,7 @@ pub fn JobManager::prepare_job_files(self : JobManager, job : JobRecord) -> Stri
   let _ = (self.fs.remove_file)(exit_p)
   let _ = (self.fs.remove_file)(exit_p + ".tmp")
   let _ = (self.fs.remove_file)(exit_p + ".lost")
+  let _ = (self.fs.remove_file)(exit_p + ".scope")
   exit_p
 }
 

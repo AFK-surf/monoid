@@ -1,3 +1,4 @@
+import "base_codec"
 import "flate"
 import "station_sys"
 
@@ -195,4 +196,83 @@ test "parity(sim-mask): panel corners, clip skipping, Apple curves, overshoot, m
 
   let _ = station_sys::unlink(file)
   let _ = station_sys::rmdir(dir)
+}
+
+test "parity(sim-mask): sim_device_type_from enumerates bundle PDF masks, skips sensor_bar, and populates SimulatorScreen panels" {
+  let tag = match station_sys::random_hex(6) { Ok(h) => h; Err(_) => "smdev" }
+  let bundle = station_sys::tmpdir() + "/sim-devtype-" + tag + ".simdevicetype"
+  let res = bundle + "/Contents/Resources"
+  debug_assert(station_sys::mkdir_p(res), "mkdir bundle Resources")
+  let cover_pdf = sm_pdf("0 0 466 678", "q Q q " + sm_round(466.0, 678.0, 10.25, 75.6, 75.6, 10.25))
+  let sensor_pdf = sm_pdf("0 0 100 100", sm_round(100.0, 100.0, 10.0, 10.0, 10.0, 10.0))
+  debug_assert(station_sys::write_file_atomic(res + "/mask_cover.pdf", cover_pdf, 420), "write mask_cover.pdf")
+  debug_assert(station_sys::write_file_atomic(res + "/sensor_bar_top.pdf", sensor_pdf, 420), "write sensor_bar_top.pdf")
+
+  let type_id = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+  let types = [
+    base_codec::json_obj([
+      input_word("identifier", type_id),
+      input_word("name", "iPhone 17 Pro"),
+      input_word("bundlePath", bundle),
+    ]),
+  ]
+  let caps_json = base_codec::json_obj([
+    ("capabilities", base_codec::json_obj([
+      ("ScreenDimensionsCapability", base_codec::json_obj([
+        input_int("main-screen-width", 1206),
+        input_int("main-screen-height", 2622),
+        input_int("main-screen-scale", 3),
+      ])),
+    ])),
+  ])
+  let profile_json = base_codec::json_obj([
+    input_word("framebufferMask", "mask_cover"),
+  ])
+  let typed = sim_device_type_from(types, type_id, fn(path : String) -> base_codec::Json {
+    if path.ends_with("capabilities.plist") { caps_json } else { profile_json }
+  })
+  debug_assert(typed.name == "iPhone 17 Pro" && typed.width == 1206 && typed.height == 2622, "device type metadata")
+  debug_assert(typed.panels.length() == 1, "exactly 1 panel mask enumerated (sensor_bar skipped)")
+  debug_assert(typed.panels[0].size.width == 466.0 && typed.panels[0].size.height == 678.0, "panel dimensions")
+  sm_assert_near(typed.panels[0].corners, [0.022, 0.1622, 0.1622, 0.022], "device type enumerated panel corners")
+
+  let screen = SimulatorScreen::{
+    id: "simulator:01234567-89AB-CDEF-0000-123456789ABC",
+    udid: "01234567-89AB-CDEF-0000-123456789ABC",
+    title: "iPhone 17 Pro · iOS 26.0",
+    model: typed.name,
+    type_id,
+    details: Some(typed),
+    since: 1L,
+    install_folder: "",
+  }
+  let shape_json = screen.shape(ScreenViews::new())
+  let wire = base_codec::json_stringify(shape_json)
+  let parsed = match base_codec::json_parse(wire) {
+    Ok(j) => j
+    Err(e) => { debug_assert(false, "parse SimulatorScreen::shape wire JSON: " + e); return }
+  }
+  let panels_arr = sim_rows(parsed, "panels")
+  debug_assert(panels_arr.length() == 1, "SimulatorScreen::shape panels length == 1")
+  let p0 = panels_arr[0]
+  let pw = sim_num(p0, "width")
+  let ph = sim_num(p0, "height")
+  debug_assert(pw == 466.0 && ph == 678.0, "wire panel dimensions match 466x678")
+  let corners_arr = sim_rows(p0, "corners")
+  debug_assert(corners_arr.length() == 4, "wire panel has 4 corners")
+  let mut c0 = -1.0
+  let mut c1 = -1.0
+  let mut c2 = -1.0
+  let mut c3 = -1.0
+  match corners_arr[0] { Num(n, _) => c0 = n; _ => () }
+  match corners_arr[1] { Num(n, _) => c1 = n; _ => () }
+  match corners_arr[2] { Num(n, _) => c2 = n; _ => () }
+  match corners_arr[3] { Num(n, _) => c3 = n; _ => () }
+  sm_assert_near(ImmArray::from_array([c0, c1, c2, c3]), [0.022, 0.1622, 0.1622, 0.022], "wire panel corners match expected")
+
+  let _ = station_sys::unlink(res + "/mask_cover.pdf")
+  let _ = station_sys::unlink(res + "/sensor_bar_top.pdf")
+  let _ = station_sys::rmdir(res)
+  let _ = station_sys::rmdir(bundle + "/Contents")
+  let _ = station_sys::rmdir(bundle)
 }

@@ -666,7 +666,7 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
       match viz_mbui_parse(full.name, html) {
         Some(widget) =>
         body.box(fn(b) {
-          sf::style_node(b, fn() { viz_full_mbui_box }, loc="src/sfbase/viz_page.pion@stillfail")
+          sf::style_node(b, fn() { viz_full_mbui_box() }, loc="src/sfbase/viz_page.pion@stillfail")
           viz_mbui_node(b, place, widget, fn() { viz_state_of(full.station, full.key, full.path).unwrap_or(state.unwrap_or(codec::Json::Null)) }, hears)
         }, loc="src/sfbase/viz_page.pion@stillfail")
         |> ignore

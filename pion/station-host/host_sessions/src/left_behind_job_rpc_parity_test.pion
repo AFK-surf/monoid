@@ -36,7 +36,8 @@ test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and
       }
     }))
     let row = match jobs_store_dispatch_op("getJob", sdb, jobs, sandboxes, [base_codec::json_str("left-job")]) {
-      Some(v) => v
+      Some(Ok(v)) => v
+      Some(Err(e)) => panic("jobs_store_dispatch_op getJob failed: " + e)
       None => panic("jobs_store_dispatch_op must handle getJob")
     }
     debug_assert(field(row, "id") == "left-job" && field(row, "state") == "running", "jobs_store getJob RPC returned left-job")

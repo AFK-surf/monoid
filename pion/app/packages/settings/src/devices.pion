@@ -375,7 +375,7 @@ fn add_airplay_scan(core : Core, here : Here, station : String, from : sf::Ancho
       sf::panel_note_node(o, fn() { sf::t("web-pages.devices.airplay.scanning") }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
     v.show(fn() { !scanning.get() && scan_error.get() != "" }, fn(o) {
-      sf::style_node(o, fn() { sf::panel_words_in_node(o).then(airplay_block_pad) }, loc="src/sfapp/settings/devices.pion@stillfail")
+      sf::style_node(o, fn() { sf::panel_words_in_node(o).then(airplay_block_pad()) }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::words_node(o, fn() { scan_error.get() }, fn() { airplay_error_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/devices.pion@stillfail")
     v.show(fn() { !scanning.get() && scan_error.get() == "" && !env_ready.get() }, fn(o) {
@@ -384,7 +384,7 @@ fn add_airplay_scan(core : Core, here : Here, station : String, from : sf::Ancho
         sf::panel_note_node(e, fn() { env_error.get() }, loc="src/sfapp/settings/devices.pion@stillfail")
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       o.box(fn(b) {
-        sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_block_pad) }, loc="src/sfapp/settings/devices.pion@stillfail")
+        sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_block_pad()) }, loc="src/sfapp/settings/devices.pion@stillfail")
         sf::button_node(b, fn() {
           if installing.get() {
             sf::t("web-pages.devices.airplay.installing")
@@ -555,7 +555,7 @@ fn open_airplay_pin_panel(core : Core, here : Here, station : String, pair_id : 
     }
   }, foot=foot, fn(v, close) {
     v.box(fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_form_column) }, loc="src/sfapp/settings/devices.pion@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_form_column()) }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::words_node(b, fn() {
         fill("web-pages.devices.airplay.pinStep", [("step", step_sig.get().to_string()), ("total", total_sig.get().to_string()), ("protocol", proto_sig.get())])
       }, fn() { airplay_step_words }, loc="src/sfapp/settings/devices.pion@stillfail")
@@ -667,7 +667,7 @@ fn ask_paired_device_name(core : Core, here : Here, station : String, kind : Str
     }
   }, foot=foot, fn(v, close) {
     v.box(fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_form_column) }, loc="src/sfapp/settings/devices.pion@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_form_column()) }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::words_node(b, fn() { sf::t("web-pages.devices.kindNote." + kind) }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
       let name_in = sf::input_node(b, name_field, placeholder=sf::t("web-pages.devices.namePlaceholder"), disabled=fn() { busy.get() }, submitted=fn(_) { submit(close) })
       sf::panel_opens_in_node(name_in)
@@ -846,7 +846,7 @@ fn add_android_tv_scan(core : Core, here : Here, station : String, from : sf::An
       sf::panel_note_node(o, fn() { sf::t("web-pages.devices.androidTv.scanning") }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
     v.show(fn() { !scanning.get() && scan_error.get() != "" }, fn(o) {
-      sf::style_node(o, fn() { sf::panel_words_in_node(o).then(airplay_block_pad) }, loc="src/sfapp/settings/devices.pion@stillfail")
+      sf::style_node(o, fn() { sf::panel_words_in_node(o).then(airplay_block_pad()) }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::words_node(o, fn() { scan_error.get() }, fn() { airplay_error_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/devices.pion@stillfail")
     v.show(fn() { !scanning.get() && scan_error.get() == "" && candidates.get().length() == 0 }, fn(o) {
@@ -978,7 +978,7 @@ fn add_android_tv_manual(core : Core, here : Here, station : String, from : sf::
 
   sf::panel_nodes(sf::t("web-pages.devices.target.android_tv"), from=from, form=true, gone=fn() { alive.v = false }, foot=foot, fn(v, close) {
     v.box(fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_form_column) }, loc="src/sfapp/settings/devices.pion@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_form_column()) }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::words_node(b, fn() { sf::t("web-pages.devices.kindNote.android_tv") }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
       let host_in = sf::input_node(b, host_field, placeholder=sf::t("web-pages.devices.target.android_tvPlaceholder"), disabled=fn() { probing.get() }, submitted=fn(_) { do_probe(close) })
       sf::panel_opens_in_node(host_in)
@@ -1186,19 +1186,19 @@ fn open_android_tv_pair_panel(core : Core, here : Here, station : String, pair_i
     }
   }, foot=foot, fn(v, close) {
     v.box(fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_form_column) }, loc="src/sfapp/settings/devices.pion@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(airplay_form_column()) }, loc="src/sfapp/settings/devices.pion@stillfail")
       sf::words_node(b, fn() {
         fill("web-pages.devices.airplay.pinStep", [("step", step_sig.get().to_string()), ("total", total_sig.get().to_string()), ("protocol", android_tv_proto_label(proto_sig.get()))])
       }, fn() { airplay_step_words }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore
       b.show(fn() { proto_sig.get() == "atv_remote" }, fn(o) {
-        sf::style_node(o, fn() { android_tv_step_column }, loc="src/sfapp/settings/devices.pion@stillfail")
+        sf::style_node(o, fn() { android_tv_step_column() }, loc="src/sfapp/settings/devices.pion@stillfail")
         sf::words_node(o, fn() { sf::t("web-pages.devices.androidTv.remotePinHint") }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
         let pin_in = sf::input_node(o, pin_field, placeholder=sf::t("web-pages.devices.androidTv.remotePinPlaceholder"), disabled=fn() { busy.get() }, submitted=fn(_) { finish_step(false, close) })
         sf::panel_opens_in_node(pin_in)
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       b.show(fn() { proto_sig.get() == "adb" && adb_mode_sig.get() == "tls_wireless" }, fn(o) {
-        sf::style_node(o, fn() { android_tv_step_column }, loc="src/sfapp/settings/devices.pion@stillfail")
+        sf::style_node(o, fn() { android_tv_step_column() }, loc="src/sfapp/settings/devices.pion@stillfail")
         sf::words_node(o, fn() { sf::t("web-pages.devices.androidTv.adbWirelessHint") }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
         sf::words_node(o, fn() { sf::t("web-pages.devices.androidTv.adbPairPort") }, fn() { android_tv_field_label }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
         sf::input_node(o, pair_port_field, placeholder=sf::t("web-pages.devices.androidTv.adbPairPortPlaceholder"), disabled=fn() { busy.get() })
@@ -1366,7 +1366,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore
       o.box(fn(c) {
-        sf::style_node(c, fn() { airplay_caps_at }, loc="src/sfapp/settings/devices.pion@stillfail")
+        sf::style_node(c, fn() { airplay_caps_at() }, loc="src/sfapp/settings/devices.pion@stillfail")
         sf::words_node(c, fn() { airplay_capabilities_text(d()) }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore
@@ -1394,7 +1394,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore
       o.box(fn(c) {
-        sf::style_node(c, fn() { airplay_caps_at }, loc="src/sfapp/settings/devices.pion@stillfail")
+        sf::style_node(c, fn() { airplay_caps_at() }, loc="src/sfapp/settings/devices.pion@stillfail")
         sf::words_node(c, fn() { android_tv_capabilities_text(d()) }, fn() { airplay_hint_words }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore

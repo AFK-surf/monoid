@@ -21,3 +21,7 @@ ui = { workspace = true }
 utf16 = { workspace = true }
 view = { workspace = true }
 zip = { workspace = true }
+
+[targets]
+"src/adb_texts_android.pion" = ["android"]
+"src/adb_texts_other.pion" = ["macos", "linux", "windows", "ios", "wasm"]

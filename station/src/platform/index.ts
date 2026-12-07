@@ -282,7 +282,8 @@ export type Platform = {
   /// where it is not read.
   inputIdleMs(): Promise<number | null>;
   /// Every process: its parent, group, program and memory in bytes (resident; its footprint on macOS when `exact`,
-  /// which takes longer to read but counts what is compressed or swapped out). None where it is not read (Windows).
+  /// which takes longer to read but counts what is compressed or swapped out; on Windows what each committed, read by
+  /// the runner, each process its own group). None when it cannot be read.
   processTable(exact: boolean): Promise<ProcessInfo[] | null>;
   /// The working directory of each of `pids` that says one.
   cwds(pids: number[]): Promise<Map<number, string>>;

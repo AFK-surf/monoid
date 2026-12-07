@@ -38,11 +38,11 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[codec::Json], smal
     }, loc="src/sfbase/quota_lines_node.pion@stillfail")
   }
   parent.show(loc=loc, fn() { has_quota(q()) }, fn(b) {
-    sf::style_node(b, fn() { quota_chips_line }, in_row=in_row, loc="src/sfbase/quota_lines_node.pion@stillfail")
+    sf::style_node(b, fn() { quota_chips_line() }, in_row=in_row, loc="src/sfbase/quota_lines_node.pion@stillfail")
     b.fits(.Is(true), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
     // (all of them in a line where it has the room: left out of its row where it has not, View::drops)
     b.box(fn(r) {
-      sf::style_node(r, fn() { quota_chips_row }, in_row=true, loc="src/sfbase/quota_lines_node.pion@stillfail")
+      sf::style_node(r, fn() { quota_chips_row() }, in_row=true, loc="src/sfbase/quota_lines_node.pion@stillfail")
       r.gap(.Is(gap), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
       r.drops(.Is(1), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
       chips(r, windows, 2)
@@ -51,7 +51,7 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[codec::Json], smal
     // (else the account's a line, its models' own under it, each going on in lines: there only while the line is
     // left out)
     b.box(fn(r) {
-      sf::style_node(r, fn() { quota_chips_parts }, in_row=true, loc="src/sfbase/quota_lines_node.pion@stillfail")
+      sf::style_node(r, fn() { quota_chips_parts() }, in_row=true, loc="src/sfbase/quota_lines_node.pion@stillfail")
       r.drops(.Is(-1), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
       let parts = fn() { quota_parts(windows()) }
       // (the i-th of quota_parts' two: the account's, then what its models have to themselves)
@@ -63,7 +63,7 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[codec::Json], smal
           }
         }
         r.show(fn() { part().length() > 0 }, fn(p) {
-          sf::style_node(p, fn() { quota_chips_part }, loc="src/sfbase/quota_lines_node.pion@stillfail")
+          sf::style_node(p, fn() { quota_chips_part() }, loc="src/sfbase/quota_lines_node.pion@stillfail")
           p.gap(.Is(gap), loc="src/sfbase/quota_lines_node.pion@stillfail").wraps(.Is(Some(quota_chips_part_lines)), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
           chips(p, part, 2)
         }, loc="src/sfbase/quota_lines_node.pion@stillfail")

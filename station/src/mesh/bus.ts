@@ -95,6 +95,16 @@ export class PeerBus {
     for (const f of this.onAttach.splice(0)) f();
   }
 
+  /// That transport gone (its mesh's run ended: mesh/mesh.ts, which binds anew after a backoff): requests wait for the
+  /// next one again, and the station says it is off the mesh (`isAttached`, health.json's `frontAttached`) until then,
+  /// so the launcher mends one that stays so (native/launcher lifecycle.rs `watch_mesh`). Another's, attached since,
+  /// is left as it is.
+  detach(call: PeerCall): void {
+    if (this.call !== call) return;
+    this.call = null;
+    this.attached = new Promise((resolve) => (this.markAttached = resolve));
+  }
+
   /// Whether the transport is there: off it, no other station can be asked.
   isAttached(): boolean {
     return this.call !== null;
