@@ -1164,7 +1164,7 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
                   took_at.push(ws + "/" + id)
                   finish()
                 } else {
-                  let e = station_http_error(self.lang, reply.status, reply.body)
+                  let e = station_http_error(self.lang, reply.status, reply.body, origin=self.cloud_origin)
                   if e.code == "person_full" {
                     if full[0].is_none() {
                       // (its station named, `bringPerson`)

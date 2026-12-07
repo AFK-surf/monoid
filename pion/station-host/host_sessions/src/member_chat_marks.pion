@@ -24,10 +24,10 @@ fn input_of(body : String) -> Option[base_codec::Json] {
 fn thread_named(db : sql_db::Db, raw : String) -> Result[(Int64,String),host_http::Reply] {
   let id = http::url_decode(raw.replace("+","%2B"))
   let digits = if id.starts_with("+") { id.slice(1,id.length()) } else { id }
-  let n = match sql_db::parse_int64_strict(digits) { Some(n) => n; None => return Err(said(404,"unknown thread " + id)) }
+  let n = match sql_db::parse_int64_strict(digits) { Some(n) => n; None => return Err(coded(404,"unknown thread " + id,"station.refused.chat.gone")) }
   match db.first("SELECT id, surface FROM threads WHERE id=?1",[sql_db::int64_to_json(n)]) {
     Ok(Some(row)) => Ok((n,text_column(row,"surface")))
-    Ok(None) => Err(said(404,"unknown thread " + id))
+    Ok(None) => Err(coded(404,"unknown thread " + id,"station.refused.chat.gone"))
     Err(e) => Err(said(500,e.message))
   }
 }
@@ -108,15 +108,15 @@ fn chat_mark(w : World, db : sql_db::Db, events : MemberEvents, data : String, n
   if !mine { return None }
   let lang = match base_codec::json_parse(headers) { Ok(h) => field(h,"stillfail-lang"); Err(_) => "" }
   let words = host_upkeep::config_lang(w,data).in_lang(if lang == "" { "zh" } else { lang })
-  if body.to_bytes().length() > 1000000 { return Some(said(413,"request too large")) }
-  let i = match input_of(body) { Some(i) => i; None => return Some(said(400,"invalid JSON")) }
+  if body.to_bytes().length() > 1000000 { return Some(generic(413,"request too large")) }
+  let i = match input_of(body) { Some(i) => i; None => return Some(generic(400,"invalid JSON")) }
   let email = base_codec::json_str(viewer.email)
   let now = sql_db::int64_to_json(events_now())
   if is_session {
     let key = http::url_decode(parts[2].replace("+","%2B"))
     match db.first("SELECT 1 FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
       Ok(Some(_)) => ()
-      Ok(None) => return Some(said(404,"unknown session " + key))
+      Ok(None) => return Some(coded(404,"unknown session " + key,"station.refused.chat.gone"))
       Err(e) => return Some(said(500,e.message))
     }
     if action == "title" {
@@ -145,25 +145,25 @@ fn chat_mark(w : World, db : sql_db::Db, events : MemberEvents, data : String, n
       Some(reply(200,base_codec::json_stringify(base_codec::json_obj([("kept",base_codec::json_bool(kept))]))))
     }
     "dismissed" => {
-      let n = match whole_of(base_codec::json_get(i,"n"),1L) { Some(n) => n; None => return Some(said(400,words.tr("station.admin.badN",[]))) }
+      let n = match whole_of(base_codec::json_get(i,"n"),1L) { Some(n) => n; None => return Some(said_coded(words,400,"station.admin.badN")) }
       let waiting = match db.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 AND (card IS NOT NULL OR options IS NOT NULL OR author_kind='agent')",[tid,sql_db::int64_to_json(n)]) {
         Ok(found) => found.is_some()
         Err(e) => return Some(said(500,e.message))
       }
-      if !waiting { return Some(said(404,words.tr("station.admin.nothingWaiting",[]))) }
+      if !waiting { return Some(said_coded(words,404,"station.admin.nothingWaiting")) }
       match db.run("INSERT OR IGNORE INTO dismissed (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4)",[email,tid,sql_db::int64_to_json(n),now]) { Err(e) => return Some(said(500,e.message)); Ok(_) => () }
       let card = base_codec::json_obj([("thread",tid),("n",sql_db::int64_to_json(n))])
       events.tell("dismiss",card,to,None)
       Some(reply(200,base_codec::json_stringify(base_codec::json_obj([("dismissed",card)]))))
     }
     _ => {
-      if surface != "chat" { return Some(said(400,words.tr("station.admin.renameOnlyStillfail",[]))) }
+      if surface != "chat" { return Some(said_coded(words,400,"station.admin.renameOnlyStillfail")) }
       match db.run("UPDATE threads SET title=?1 WHERE id=?2",[hand_title(i),tid]) { Err(e) => return Some(said(500,e.message)); Ok(_) => () }
       // (named by a person: a title being made meanwhile is not kept over it, member_infer.pion)
       retitled(id)
       events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",tid)])])
       // (answered with the chat as GET /threads/:id has it)
-      Some(member_read_view(w,db,data,names,viewer,headers,"/threads/" + id.to_string(),"").unwrap_or(said(404,"unknown thread " + id.to_string())))
+      Some(member_read_view(w,db,data,names,viewer,headers,"/threads/" + id.to_string(),"").unwrap_or(coded(404,"unknown thread " + id.to_string(),"station.refused.chat.gone")))
     }
   }
 }

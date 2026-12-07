@@ -664,6 +664,7 @@ test "parity(chat-list-index-reader): version=2 error refusal, limit=0 empty pag
   match err_res {
     Err(readops_core::ReadError::App(msg)) => debug_assert(msg.contains("incompatible or missing version"), "exact version=2 error text, got: " + msg)
     Err(readops_core::ReadError::Refused(_, msg)) => debug_assert(msg.contains("incompatible or missing version"), "exact version=2 error text, got: " + msg)
+    Err(readops_core::ReadError::RefusedCoded(_, msg, _)) => debug_assert(msg.contains("incompatible or missing version"), "exact version=2 error text, got: " + msg)
     Err(readops_core::ReadError::Sql(e)) => panic("unexpected Sql error: " + e.message)
     Ok(_) => panic("incompatible version=2 must be refused")
   }

@@ -1,0 +1,64 @@
+import "base_codec"
+
+fn rc_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+fn rc_same(got : String, want : String) -> Unit {
+  if got != want {
+    panic("got " + got + ", wanted " + want)
+  }
+}
+
+fn rc_str(c : Option[base_codec::Json]) -> String {
+  match c {
+    Some(j) => base_codec::json_stringify(j)
+    None => "none"
+  }
+}
+
+test "refusal_body: error first, the code right after it, and only a valid one" {
+  rc_same(refusal_body("nope", None), "{\"error\":\"nope\"}")
+  rc_same(
+    refusal_body("gone", Some(notice_code("station.refused.chat.gone"))),
+    "{\"error\":\"gone\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"}}",
+  )
+  let bad = base_codec::json_obj([("key", base_codec::json_str("station.refused.nowhere"))])
+  rc_same(refusal_body("x", Some(bad)), "{\"error\":\"x\"}")
+  rc_must(!refusal_body("x", Some(base_codec::json_null())).contains("errorCode"), "a null code writes no member")
+}
+
+test "with_error_code: after error, the other members kept in order, one already there left" {
+  let c = notice_code("station.refused.chat.gone")
+  rc_same(
+    with_error_code("{\"error\":\"e\",\"moved\":{\"a\":1}}", c),
+    "{\"error\":\"e\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"},\"moved\":{\"a\":1}}",
+  )
+  let has = "{\"error\":\"e\",\"errorCode\":{\"key\":\"station.refused.readOnly\"}}"
+  rc_same(with_error_code(has, c), has)
+  rc_same(with_error_code("[1]", c), "[1]")
+  rc_same(with_error_code("{\"error\":\"e\"}", base_codec::json_null()), "{\"error\":\"e\"}")
+}
+
+test "generic_code by status, as Node genericCode" {
+  rc_same(rc_str(generic_code(403)), "none")
+  rc_same(rc_str(generic_code(401)), "none")
+  rc_same(rc_str(generic_code(501)), "none")
+  rc_same(rc_str(generic_code(200)), "none")
+  rc_same(rc_str(generic_code(404)), "{\"key\":\"station.refused.notFound\",\"args\":{\"status\":404}}")
+  rc_same(rc_str(generic_code(410)), "{\"key\":\"station.refused.notFound\",\"args\":{\"status\":410}}")
+  rc_same(rc_str(generic_code(412)), "{\"key\":\"station.refused.conflict\",\"args\":{\"status\":412}}")
+  rc_same(rc_str(generic_code(413)), "{\"key\":\"station.refused.tooLarge\"}")
+  rc_same(rc_str(generic_code(503)), "{\"key\":\"station.refused.busy\",\"args\":{\"status\":503}}")
+  rc_same(rc_str(generic_code(500)), "{\"key\":\"station.refused.failed\",\"args\":{\"status\":500}}")
+  rc_same(rc_str(generic_code(422)), "{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":422}}")
+}
+
+test "no_route_code carries the method and the path" {
+  rc_same(
+    base_codec::json_stringify(no_route_code("GET", "/nope")),
+    "{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"GET\",\"path\":\"/nope\"}}",
+  )
+}

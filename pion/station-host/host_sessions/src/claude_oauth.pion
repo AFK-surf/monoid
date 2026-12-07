@@ -83,13 +83,13 @@ fn claude_renew_err_message(e : ClaudeRenewErr) -> String {
 }
 
 // `rejected` ("" none): the token a provider refused, renewed first if it is still the current one.
-fn claude_oauth_token(w : World, stop : host_runtime::CancelToken, dir : String, machine : Bool, rejected : String, version : String) -> Result[String, String] {
-  claude_oauth_token_at(w, stop, claude_token_url(w), dir, machine, rejected, version)
+fn claude_oauth_token(w : World, stop : host_runtime::CancelToken, dir : String, machine : Bool, rejected : String, version : String, data : String = "") -> Result[String, String] {
+  claude_oauth_token_at(w, stop, claude_token_url(w), dir, machine, rejected, version, data=data)
 }
 
 // As `claude_oauth_token`, renewed at `url`.
-pub fn claude_oauth_token_at(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String) -> Result[String, String] {
-  match claude_oauth_token_detailed(w, stop, url, dir, machine, rejected, version) {
+pub fn claude_oauth_token_at(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "") -> Result[String, String] {
+  match claude_oauth_token_detailed(w, stop, url, dir, machine, rejected, version, data=data) {
     Ok(t) => Ok(t)
     Err(e) => Err(claude_renew_err_message(e))
   }
@@ -97,7 +97,7 @@ pub fn claude_oauth_token_at(w : World, stop : host_runtime::CancelToken, url : 
 
 // As `claude_oauth_token_at`, preserving whether renewal was refused (missing refresh token or 400/401)
 // vs. failed transiently (5xx, network, lock, or I/O), matching `station/src/accounts/oauth.ts` `RenewRefused`.
-fn claude_oauth_token_detailed(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String) -> Result[String, ClaudeRenewErr] {
+fn claude_oauth_token_detailed(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "") -> Result[String, ClaudeRenewErr] {
   let initial = match claude_creds_read(w, stop, dir, machine) { Ok(c) => c; Err(e) => return Err(RenewFailed(e)) }
   match claude_usable(initial, rejected, clock_now_ms(w), CLAUDE_MARGIN_MS) { Some(t) => return Ok(t); None => () }
   let _ = station_sys::mkdir_p(dir)
@@ -108,7 +108,7 @@ fn claude_oauth_token_detailed(w : World, stop : host_runtime::CancelToken, url 
     let _ = station_sys::rmdir(current)
     return Err(RenewFailed("another renewal of this Claude login holds its lock"))
   }
-  let got = claude_renew(w, stop, url, dir, machine, rejected, version)
+  let got = claude_renew(w, stop, url, dir, machine, rejected, version, data=data)
   let _ = station_sys::rmdir(legacy)
   let _ = station_sys::rmdir(current)
   got
@@ -121,7 +121,7 @@ fn sane_seconds(v : base_codec::Json) -> Option[Int64] {
 }
 
 // oauth.ts `renew`, its locks held.
-fn claude_renew(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String) -> Result[String, ClaudeRenewErr] {
+fn claude_renew(w : World, stop : host_runtime::CancelToken, url : String, dir : String, machine : Bool, rejected : String, version : String, data : String = "") -> Result[String, ClaudeRenewErr] {
   let creds = match claude_creds_read(w, stop, dir, machine) { Ok(c) => c; Err(e) => return Err(RenewFailed(e)) }
   match claude_usable(creds, rejected, clock_now_ms(w), CLAUDE_MARGIN_MS) { Some(t) => return Ok(t); None => () }
   let oauth = prop(creds.data, "claudeAiOauth")
@@ -138,7 +138,7 @@ fn claude_renew(w : World, stop : host_runtime::CancelToken, url : String, dir :
   if scopes.length() > 0 { body.push(("scope", base_codec::json_str(scopes.join(" ")))) }
   let hdrs = [("content-type", "application/json")]
   if version != "" { hdrs.push(("user-agent", "claude-cli/" + version + " (external, cli)")) }
-  let answer = match host_connects::http_request_cancel(w, stop, "POST", url, hdrs, base_codec::json_stringify(base_codec::json_obj(body)), 30000) {
+  let answer = match profile_http_request(w, stop, data, "POST", url, hdrs, base_codec::json_stringify(base_codec::json_obj(body)), 30000) {
     Ok((st, text, _)) if st >= 200 && st < 300 => match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return Err(RenewFailed("the Claude login's renewal answered nothing readable")) }
     Ok((st, _, _)) => {
       // (a Claude Code using other locks may have won: its login is never erased or rolled back)

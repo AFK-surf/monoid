@@ -287,6 +287,7 @@ test "parity(notice-code-e2e): failed-turn notice stored in entries.notice retur
   let page = match readops_views::thread_entries(db, client, dir, "/", ask) {
     Ok(j) => j
     Err(readops_core::ReadError::Refused(c, m)) => { host_native::release_shell(); panic("thread_entries refused " + c.to_string() + ": " + m) }
+    Err(readops_core::ReadError::RefusedCoded(c, m, _)) => { host_native::release_shell(); panic("thread_entries refused " + c.to_string() + ": " + m) }
     Err(readops_core::ReadError::Sql(e)) => { host_native::release_shell(); panic("thread_entries sql: " + e.message) }
     Err(readops_core::ReadError::App(m)) => { host_native::release_shell(); panic("thread_entries app: " + m) }
   }

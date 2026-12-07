@@ -131,7 +131,8 @@ _MEMBER_SIG = re.compile(r"\bMemberAsk\b|\bViewer\b")
 _MEMBER_RUN = re.compile(r"^Member\w+::run$")
 # Note: `Some(None)` in `Option[Option[Reply]]` dispatchers means async-accepted (answered later), never a refusal.
 _REFUSAL = re.compile(
-    r"^\s*(?:return\s+)?(?:None|(?:Some\(\s*)*(?:said|said_json|no|json_error|refuse|lock_said|screen_admin_error)\(\s*4\d\d"
+    r"^\s*(?:return\s+)?(?:None|(?:Some\(\s*)*(?:said|said_json|no|json_error|refuse|lock_said|screen_admin_error|coded|generic)\(\s*4\d\d"
+    r"|(?:Some\(\s*)*(?:no_route\(|said_coded\(\s*[^,()]+,\s*4\d\d)"
     r"|(?:Some\(\s*)*host_http::Reply::\{\s*status\s*:\s*4\d\d|(?:Some\(\s*)*\(\s*4\d\d\s*,|Route::(?:Not|Missing|Refuse)\b)"
 )
 _INLINE_ASK = re.compile(r"^[ \t]*if\s+(ask\.method\s*==\s*\"[A-Z]+\"\s*&&\s*.*?(?:ask\.path|path_of\(ask\)).*?)\s*\{\s*$", re.M)

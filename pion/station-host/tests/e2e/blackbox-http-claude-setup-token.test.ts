@@ -6,7 +6,7 @@
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -59,12 +59,36 @@ test("blackbox HTTP: POST /profiles/claude-token & /login-token validate, check 
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
 
-  // Seed an old subscription credential in homes/sub-cc to verify login-token replaces it.
+  // Seed an old subscription credential and .claude.json in homes/sub-cc to verify login-token replaces it and clears oauthAccount.
   mkdirSync(join(a.data, "homes/sub-cc"), { recursive: true });
   writeFileSync(join(a.data, "homes/sub-cc/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "old-oauth-token", refreshToken: "old-refresh" } }));
+  writeFileSync(join(a.data, "homes/sub-cc/.claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "old@example.com" }, numStartups: 3 }));
+
+  // Provide a fake `claude` CLI in PATH that records its args/cwd and prints a `rate_limit_event` JSON line for one-turn Haiku quota probes.
+  const probeLog = join(fresh("claude-probe-log"), "probe.jsonl");
+  const probeBin = fresh("claude-probe-bin");
+  const future5h = Math.floor(Date.now() / 1000) + 3600;
+  const future7d = Math.floor(Date.now() / 1000) + 86400 * 3;
+  writeFileSync(
+    join(probeBin, "claude"),
+    `#!/bin/sh
+printf '%s\t%s\t%s\t%s\t%s\n' "$PWD" "$(ls -A "$PWD" | wc -l | tr -d ' ')" "\${ANTHROPIC_API_KEY:-}" "\${CLAUDE_CODE_OAUTH_TOKEN:-}" "$*" >> ${JSON.stringify(probeLog)}
+if [ "$1" = "--version" ]; then
+  printf '2.1.332 (Claude Code)\\n'
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  printf '{"loggedIn":true,"authMethod":"oauth"}\\n'
+  exit 0
+fi
+printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":${future5h},"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.12,"resetsAt":${future5h},"status":"allowed"},"seven_day":{"utilization":0.34,"resetsAt":${future7d},"status":"allowed"}}}}\\n'
+printf '{"type":"result","subtype":"success","result":"ok"}\\n'
+`,
+  );
+  chmodSync(join(probeBin, "claude"), 0o755);
 
   const station = await launch(a.data, a.app, {
-    PATH: binOf("a-reply"),
+    PATH: `${probeBin}:${binOf("a-reply")}`,
     FAKE_OUT: fresh("out"),
     FAKE_STATION: "a",
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
@@ -158,10 +182,35 @@ test("blackbox HTTP: POST /profiles/claude-token & /login-token validate, check 
     const subCred = JSON.parse(readFileSync(join(a.data, "homes/sub-cc/.credentials.json"), "utf8"));
     assert.equal(subCred.claudeAiOauth?.accessToken, newToken2);
     assert.equal(subCred.claudeAiOauth?.refreshToken, undefined, "replaced login must drop old refreshToken");
+    const subClaudeJson = JSON.parse(readFileSync(join(a.data, "homes/sub-cc/.claude.json"), "utf8"));
+    assert.equal(subClaudeJson.oauthAccount, undefined, "login-token must clear previous oauthAccount");
+    assert.equal(subClaudeJson.numStartups, 3, "login-token must preserve other .claude.json fields");
 
     const resetSubAfter = await ask(owner, "POST", "/profiles/sub-cc/reset-quota", {}, { "idempotency-key": "k-reset-sub" });
     assert.equal(resetSubAfter.status, 409, resetSubAfter.text);
     assert.equal(resetSubAfter.json?.error, "Accounts signed in with claude setup-token can't reset limits", resetSubAfter.text);
+
+    // 8. Live one-turn Haiku subprocess quota probe in isolated empty directory via POST /profiles/:id/quota.
+    const chkNew = await ask(owner, "POST", `/profiles/${encodeURIComponent(newId)}/check`, {});
+    assert.equal(chkNew.status, 200, chkNew.text);
+    const quotaRes = await ask(owner, "POST", `/profiles/${encodeURIComponent(newId)}/quota`, {});
+    assert.equal(quotaRes.status, 200, quotaRes.text);
+    const qObj = quotaRes.json?.quota ?? quotaRes.json;
+    assert.ok(existsSync(probeLog), `fake claude probe binary must have been invoked; quotaRes=${quotaRes.text}`);
+    assert.equal(qObj?.state, "ok", `${quotaRes.text}; probeLog=${readFileSync(probeLog, "utf8")}`);
+    const windows = Array.isArray(qObj?.windows) ? qObj.windows : [];
+    assert.ok(windows.length >= 2, `expected 5h and 7d quota windows from claude_probe, got ${quotaRes.text}`);
+    const probeEntries = readFileSync(probeLog, "utf8").trim().split("\n").map((l) => {
+      const [cwd = "", entriesCount = "", anthKey = "", oauthTok = "", ...rest] = l.split("\t");
+      return { cwd, entriesCount, anthKey, oauthTok, args: rest.join("\t") };
+    });
+    const probeCall = probeEntries.find((e) => e.args.includes("-p"));
+    assert.ok(probeCall, `expected -p probe invocation in ${JSON.stringify(probeEntries)}`);
+    assert.match(probeCall.args, /haiku/i, "claude probe must use Haiku model");
+    assert.notEqual(probeCall.cwd, a.data, "claude probe must run in an isolated directory, not station data root");
+    assert.equal(probeCall.entriesCount, "0", `claude probe directory must be empty, got ${JSON.stringify(probeCall)}`);
+    assert.equal(probeCall.anthKey, "", "claude probe must scrub ANTHROPIC_API_KEY");
+    assert.equal(probeCall.oauthTok, validToken, "claude probe must pass CLAUDE_CODE_OAUTH_TOKEN in env");
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

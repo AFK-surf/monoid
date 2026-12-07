@@ -890,7 +890,7 @@ fn ServeRunner::on_zstd_done(
     match builders_core::decode_shell_done(done) {
       Err(e) => {
         (self.note)("serve: a request failed: " + e.message)
-        self.send_raw_json_and_close(stream_id, 500, "{\"error\":\"read failed\"}")
+        self.send_raw_json_and_close(stream_id, 500, error_json("read failed"))
       }
       Ok((_, bytes_opt)) => {
         let out_bytes = match bytes_opt {
@@ -1205,7 +1205,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
   // 5. POST /admin/api/batch (`serve.mbt:439-481`).
   if method == "POST" && route == "/admin/api/batch" {
     if body.length() > 1000000 {
-      self.send_whole_and_close(stream_id, headers, 413, error_json("request too large").to_bytes())
+      self.send_whole_and_close(stream_id, headers, 413, generic_json(413, "request too large").to_bytes())
       return
     }
     let parsed = match parse_json_strict(host_shim::decode_utf8_lossy_bytes(body)) {
@@ -1241,7 +1241,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
         stream_id,
         headers,
         400,
-        error_json("gets: at most 64 paths to read").to_bytes(),
+        generic_json(400, "gets: at most 64 paths to read").to_bytes(),
       )
       return
     }
@@ -1252,12 +1252,12 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
       let one_res = if batched(groute) {
         self.read_path(who, lang, words, "/admin/api" + got, None)
       } else {
-        Ok(Done::Text(400, error_json("not read in a batch: " + groute)))
+        Ok(Done::Text(400, generic_json(400, "not read in a batch: " + groute)))
       }
       match one_res {
         Err(err) => {
           (self.note)("serve: a request failed: " + err)
-          self.send_raw_json_and_close(stream_id, 500, "{\"error\":\"read failed\"}")
+          self.send_raw_json_and_close(stream_id, 500, error_json("read failed"))
           return
         }
         Ok(Done::Give) => {
@@ -1292,7 +1292,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
       Ok(Done::Give) => self.start_fallback(stream_id)
       Err(err) => {
         (self.note)("serve: a request failed: " + err)
-        self.send_raw_json_and_close(stream_id, 500, "{\"error\":\"read failed\"}")
+        self.send_raw_json_and_close(stream_id, 500, error_json("read failed"))
       }
     }
     return
@@ -1325,7 +1325,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
       }
       Err(err) => {
         (self.note)("serve: a request failed: " + err)
-        self.send_raw_json_and_close(stream_id, 500, "{\"error\":\"read failed\"}")
+        self.send_raw_json_and_close(stream_id, 500, error_json("read failed"))
       }
     }
     return
@@ -1337,7 +1337,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
     Ok(Done::Give) => self.start_fallback(stream_id)
     Err(err) => {
       (self.note)("serve: a request failed: " + err)
-      self.send_raw_json_and_close(stream_id, 500, "{\"error\":\"read failed\"}")
+      self.send_raw_json_and_close(stream_id, 500, error_json("read failed"))
     }
   }
 }
@@ -1614,7 +1614,7 @@ fn ServeRunner::unseen(
       Err(e) => return Err(e)
     }
   }
-  Ok(Some((404, error_json(msg))))
+  Ok(Some((404, not_here(msg))))
 }
 
 fn ServeRunner::went(
@@ -1799,8 +1799,8 @@ fn ServeRunner::read_path(
   }
   let (op, args_raw) = match routed {
     Route::Read(op, args) => (op, args)
-    Route::Missing(m) => return Ok(Done::Text(404, error_json(m)))
-    Route::Refuse(status, m) => return Ok(Done::Text(status, error_json(m)))
+    Route::Missing(m) => return Ok(Done::Text(404, gone_json(m)))
+    Route::Refuse(status, m) => return Ok(Done::Text(status, generic_json(status, m)))
     Route::Not => return Ok(Done::Give)
   }
   match args_raw {
@@ -1839,32 +1839,37 @@ fn ServeRunner::read_path(
   ])
   match self.reader.read_text_for_serve(op, ask) {
     Ok(text) => Ok(Done::Text(200, text))
-    Err(readops_core::ReadError::Refused(status, m)) => {
-      let pending = match builders_core::json_get_last(self.set, "pending") {
-        Some(base_codec::Json::Arr(all)) => {
-          let mut matched = false
-          for i in 0..<all.length() {
-            match all[i] {
-              base_codec::Json::Str(p) => {
-                if (m).starts_with(p) {
-                  matched = true
-                  break
-                }
-              }
-              _ => ()
-            }
-          }
-          matched
+    // (a refusal whose words a pending read gives, coded or not, is Node's to answer: `Done::Give`)
+    Err(e) => {
+      let m = readops_core::read_error_message(e)
+      match read_refusal(e) {
+        Some((status, j)) => if read_pending(self.set, m) {
+          Ok(Done::Give)
+        } else {
+          Ok(Done::Text(status, sql_db::stringify_json(j)))
         }
-        _ => true
-      }
-      if pending {
-        Ok(Done::Give)
-      } else {
-        Ok(Done::Text(status, error_json(m)))
+        None => Err(m)
       }
     }
-    Err(e) => Err(readops_core::read_error_message(e))
+  }
+}
+
+/// Whether a read refused with `m` waits on something Node has yet to build (`set.pending`'s prefixes, Node
+/// `READS_PENDING`; none said: every refusal).
+fn read_pending(set : base_codec::Json, m : String) -> Bool {
+  match builders_core::json_get_last(set, "pending") {
+    Some(base_codec::Json::Arr(all)) => {
+      for i in 0..<all.length() {
+        match all[i] {
+          base_codec::Json::Str(p) => if m.starts_with(p) {
+            return true
+          }
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => true
   }
 }
 
@@ -1917,7 +1922,7 @@ fn ServeRunner::mark(
   let viewer = who.viewer
   let own = what == "read" || what == "hidden" || what == "muted" || what == "dismissed"
   if opt_is_json_str(builders_core::json_get_last(viewer, "role"), "viewer") && !own {
-    return Ok(Done::Text(403, error_json("read-only members cannot change this station")))
+    return Ok(Done::Text(403, error_coded_json("read-only members cannot change this station", readops_core::refusal_code("station.refused.readOnly"))))
   }
   match self.unseen(route, viewer, true, words) {
     Ok(Some((status, said))) => return Ok(Done::Text(status, said))
@@ -1934,7 +1939,7 @@ fn ServeRunner::mark(
     match parse_json_strict(host_shim::decode_utf8_lossy_bytes(body)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Obj(m)) => base_codec::Json::Obj(m)
       base_codec::JsonParseResult::Ok(_) => base_codec::json_obj([])
-      base_codec::JsonParseResult::Err(_) => return Ok(Done::Text(400, error_json("invalid JSON")))
+      base_codec::JsonParseResult::Err(_) => return Ok(Done::Text(400, generic_json(400, "invalid JSON")))
     }
   }
   let db = match self.reader.db_now() {
@@ -1956,7 +1961,7 @@ fn ServeRunner::mark(
       Err(e) => return Err(e.message)
     }
     if !exists {
-      return Ok(Done::Text(404, error_json("unknown session " + id)))
+      return Ok(Done::Text(404, gone_json("unknown session " + id)))
     }
     let anchor = match sql_db::conversation_of(db, id) {
       Ok(a) => a
@@ -2016,7 +2021,7 @@ fn ServeRunner::mark(
       Err(e) => return Err(e.message)
     }
     if !exists {
-      return Ok(Done::Text(404, error_json("unknown session " + id)))
+      return Ok(Done::Text(404, gone_json("unknown session " + id)))
     }
     let pinned = method == "PUT"
     let anchor = match sql_db::conversation_of(db, id) {
@@ -2094,7 +2099,7 @@ fn ServeRunner::mark(
   }
   // 3. Thread marks
   if !signed_digits(id) || host_shim::abs_double(signed_number(id)) > SAFE_INT_MAX {
-    return Ok(Done::Text(404, error_json("unknown thread " + id)))
+    return Ok(Done::Text(404, gone_json("unknown thread " + id)))
   }
   let thread = sql_db::double_to_json(signed_number(id))
   let found_rows = match db.all("SELECT surface FROM threads WHERE id = ?", [thread]) {
@@ -2102,13 +2107,13 @@ fn ServeRunner::mark(
     Err(e) => return Err(e.message)
   }
   if found_rows.length() == 0 {
-    return Ok(Done::Text(404, error_json("unknown thread " + id)))
+    return Ok(Done::Text(404, gone_json("unknown thread " + id)))
   }
   let found = found_rows[0]
   let v = base_codec::json_str(email)
   if what == "title" {
     if !is_json_str(sql_db::row_val(found, "surface"), "chat") {
-      return Ok(Done::Text(400, error_json(word("renameOnlyStillfail"))))
+      return Ok(Done::Text(400, worded_json(word("renameOnlyStillfail"), "station.admin.renameOnlyStillfail")))
     }
     let name = title_of(input)
     match db.tx_err(
@@ -2141,10 +2146,10 @@ fn ServeRunner::mark(
         if num >= 1.0 && js_json::is_integer(num) {
           sql_db::double_to_json(num)
         } else {
-          return Ok(Done::Text(400, error_json(word("badN"))))
+          return Ok(Done::Text(400, worded_json(word("badN"), "station.admin.badN")))
         }
       }
-      _ => return Ok(Done::Text(400, error_json(word("badN"))))
+      _ => return Ok(Done::Text(400, worded_json(word("badN"), "station.admin.badN")))
     }
     let asked = match db.all(
       "SELECT card, options, author_kind FROM entries WHERE thread = ? AND n >= ? AND n <= ? ORDER BY n",
@@ -2170,7 +2175,7 @@ fn ServeRunner::mark(
       false
     }
     if !waiting {
-      return Ok(Done::Text(404, error_json(word("nothingWaiting"))))
+      return Ok(Done::Text(404, worded_json(word("nothingWaiting"), "station.admin.nothingWaiting")))
     }
     match db.tx_err(
       fn(tx : sql_db::Db) -> Result[Unit, String] {
@@ -2200,10 +2205,10 @@ fn ServeRunner::mark(
         if num >= 0.0 && js_json::is_integer(num) {
           sql_db::double_to_json(num)
         } else {
-          return Ok(Done::Text(400, error_json(word("badN"))))
+          return Ok(Done::Text(400, worded_json(word("badN"), "station.admin.badN")))
         }
       }
-      _ => return Ok(Done::Text(400, error_json(word("badN"))))
+      _ => return Ok(Done::Text(400, worded_json(word("badN"), "station.admin.badN")))
     }
     let at = match db.tx_err(
       fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
@@ -2248,7 +2253,7 @@ fn ServeRunner::mark(
   if what == "hidden" || what == "muted" {
     let on = match builders_core::json_get_last(input, what) {
       Some(base_codec::Json::Bool(b)) => b
-      _ => return Ok(Done::Text(400, error_json(what + " must be a boolean")))
+      _ => return Ok(Done::Text(400, generic_json(400, what + " must be a boolean")))
     }
     let table = if what == "hidden" { "hidden_chats" } else { "muted_chats" }
     let as_kept = if what == "muted" { base_codec::json_str(jscase::lower(email)) } else { v }
@@ -2434,7 +2439,7 @@ fn ServeRunner::prepare_say(
   }
   let viewer = who.viewer
   if opt_is_json_str(builders_core::json_get_last(viewer, "role"), "viewer") {
-    return Ok(SayPrep::Immediate(403, error_json("read-only members cannot change this station")))
+    return Ok(SayPrep::Immediate(403, error_coded_json("read-only members cannot change this station", readops_core::refusal_code("station.refused.readOnly"))))
   }
   let route = "/admin/api/threads/" + raw + "/messages"
   match self.unseen(route, viewer, true, words) {
@@ -2448,7 +2453,7 @@ fn ServeRunner::prepare_say(
   }
   let id = segment(raw)
   if !signed_digits(id) || host_shim::abs_double(signed_number(id)) > SAFE_INT_MAX {
-    return Ok(SayPrep::Immediate(404, error_json("unknown thread " + id)))
+    return Ok(SayPrep::Immediate(404, gone_json("unknown thread " + id)))
   }
   let thread = sql_db::double_to_json(signed_number(id))
   let found = match db.all("SELECT surface, hidden_at, home FROM threads WHERE id = ?", [thread]) {
@@ -2456,14 +2461,14 @@ fn ServeRunner::prepare_say(
     Err(e) => return Err(e.message)
   }
   if found.length() == 0 {
-    return Ok(SayPrep::Immediate(404, error_json("unknown thread " + id)))
+    return Ok(SayPrep::Immediate(404, gone_json("unknown thread " + id)))
   }
   let t = found[0]
   if !is_json_str(sql_db::row_val(t, "surface"), "chat") {
-    return Ok(SayPrep::Immediate(400, error_json(word("postOnlyStillfail"))))
+    return Ok(SayPrep::Immediate(400, worded_json(word("postOnlyStillfail"), "station.admin.postOnlyStillfail")))
   }
   if body.length() > 1000000 {
-    return Ok(SayPrep::Immediate(413, error_json("request too large")))
+    return Ok(SayPrep::Immediate(413, generic_json(413, "request too large")))
   }
   let body_str = host_shim::decode_utf8_lossy_bytes(body)
   let input = if body.length() == 0 {
@@ -2472,7 +2477,7 @@ fn ServeRunner::prepare_say(
     match parse_json_strict(body_str) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Obj(m)) => base_codec::Json::Obj(m)
       base_codec::JsonParseResult::Ok(_) => base_codec::json_obj([])
-      base_codec::JsonParseResult::Err(_) => return Ok(SayPrep::Immediate(400, error_json("invalid JSON")))
+      base_codec::JsonParseResult::Err(_) => return Ok(SayPrep::Immediate(400, generic_json(400, "invalid JSON")))
     }
   }
   let is_listed = fn(k : String) -> Bool {
@@ -2503,7 +2508,7 @@ fn ServeRunner::prepare_say(
   let given_quotes = jval_get(js, "quotes")
   let quotes = quotes_for_say(given_quotes, words, lang)
   if said == "" && quotes.length() == 0 {
-    return Ok(SayPrep::Immediate(400, error_json(word("emptyMessage"))))
+    return Ok(SayPrep::Immediate(400, worded_json(word("emptyMessage"), "station.admin.emptyMessage")))
   }
   let original : Array[js_json::JValue] = match given_quotes {
     Some(js_json::JValue::Arr(all)) => all
@@ -2548,7 +2553,7 @@ fn ServeRunner::prepare_say(
           }
         }
         if selected && quoted {
-          return Ok(SayPrep::Immediate(409, error_json(word("updateClientForOption"))))
+          return Ok(SayPrep::Immediate(409, worded_json(word("updateClientForOption"), "station.admin.updateClientForOption")))
         }
         if quoted {
           answered = Some(asked_n)
@@ -2673,8 +2678,12 @@ fn ServeRunner::finish_say_claim(
     Ok(d) => d
     Err(e) => {
       let m = readops_core::read_error_message(e)
+      let body = match readops_core::read_error_code(e) {
+        Some(c) => error_coded_json(m, c)
+        None => error_json(m)
+      }
       self.say(base_codec::json_obj([("said", base_codec::json_null()), ("of", base_codec::json_int(req_id))]))
-      self.send_raw_json_and_close(stream_id, 500, error_json(m))
+      self.send_raw_json_and_close(stream_id, 500, body)
       return
     }
   }
@@ -2818,7 +2827,7 @@ fn ServeRunner::finish_say_claim(
             }
             Err(err) => {
               (self.note)("serve: a request failed: " + err)
-              self.send_raw_json_and_close(stream_id, 500, "{\"error\":\"read failed\"}")
+              self.send_raw_json_and_close(stream_id, 500, error_json("read failed"))
               return
             }
           }

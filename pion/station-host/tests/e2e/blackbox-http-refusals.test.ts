@@ -1,0 +1,195 @@
+// Black-box HTTP refusals (Refusals PR 1): the refusals the member door answers carry the code a client words them by,
+// beside the `error` bytes this station already said. Each scenario of station/test/fixtures/refusal-routes.json that
+// this station runs is asked of the built host and answered as the fixture says (`pionBody` and `pionStatus` where it
+// differs from Node's), and no body anywhere says `"errorCode":null`.
+// Full coverage on Node: station/test/refusal-routes.test.ts, refusal-routes-chats.test.ts
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { validCode } from "../../../../station/src/ops/notice-code.ts";
+import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
+import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+
+setupRetireHarness();
+
+async function bootStation() {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({
+    language: "en",
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+  });
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+  const membership = {
+    workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys,
+    joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers, revocations: [] }],
+  };
+  const p = await plane(() => ({ ...membership, workspaces: membership.joined }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const station = await launch(a.data, a.app, {
+    PATH: binOf("a-reply"),
+    FAKE_OUT: fresh("out"),
+    FAKE_STATION: "a",
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+  });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const eps = [await bound(), await bound(), await bound()];
+  const port = await given("mesh listening", () => station.meshPort(), station.err);
+  await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+  const at = `127.0.0.1:${port}`;
+  const member = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id(), "member", { sub: "user-kai", email: "kai@example.com" }));
+  const viewer = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "viewer", { sub: "user-ivy", email: "ivy@example.com" }));
+  const joined = await openAdminConn(eps[2]!, a.id, at, signMemberJwt("w2", eps[2]!.id(), "owner", { sub: "user-bob", email: "bob@example.com" }));
+  assert.ok(member.helloReply.ok && viewer.helloReply.ok && joined.helloReply.ok);
+
+  const ask = async (c: typeof member, method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}) => {
+    const bytes = body === undefined ? undefined : Buffer.isBuffer(body) ? body : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
+    const r = await adminRaw(
+      c.conn,
+      method,
+      path,
+      { "content-type": "application/json", "stillfail-lang": "en", ...extraHeaders, ...(bytes ? { "content-length": String(bytes.length) } : {}) },
+      bytes,
+    );
+    const text = r.body.toString("utf8");
+    let json: any = null;
+    try { json = JSON.parse(text); } catch {}
+    return { status: r.status, headers: r.headers, raw: r.body, text, json };
+  };
+  const close = async () => {
+    await Promise.all(eps.map((e) => e.close()));
+    await station.stop();
+  };
+  return { a, member, viewer, joined, ask, close };
+}
+
+
+type Row = { id: string; name: string; status: number; body: string; same: boolean; pionBody?: string | null; pionStatus?: number; nodeOnly?: boolean };
+const { scenarios } = JSON.parse(readFileSync(new URL("../../../../station/test/fixtures/refusal-routes.json", import.meta.url), "utf8")) as { scenarios: Row[] };
+const row = (name: string): Row => scenarios.find((s) => s.name === name) ?? assert.fail(`no scenario ${name}`);
+/// What this station answers of a scenario: the fixture's bytes, or its own where it differs (`same: false`).
+const pion = (s: Row): { status: number; body: string } => {
+  assert.ok(!s.nodeOnly, `${s.name} is Node's alone`);
+  return { status: s.pionStatus ?? s.status, body: s.same ? s.body : (s.pionBody as string) };
+};
+
+/// Every body this file saw: none may say `"errorCode":null` (B8), and a code a body has is one a client takes.
+const seen: string[] = [];
+const same = (got: { status: number; text: string }, s: Row) => {
+  seen.push(got.text);
+  const want = pion(s);
+  assert.deepEqual([got.status, got.text], [want.status, want.body], s.name);
+  const code = (JSON.parse(got.text) as { errorCode?: unknown }).errorCode;
+  if (code !== undefined) assert.ok(validCode(code), `${s.name}: a code a client takes`);
+};
+const coded = (got: { status: number; text: string }, status: number, error: string, key: string, args?: Record<string, unknown>) => {
+  seen.push(got.text);
+  assert.deepEqual([got.status, got.text], [status, JSON.stringify({ error, errorCode: args === undefined ? { key } : { key, args } })]);
+};
+
+test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 120000 }, async () => {
+  const s = await bootStation();
+  try {
+    const created = await s.ask(s.member, "POST", "/sessions", { runtime: "claude", profile: "cc" });
+    assert.equal(created.status, 200, created.text);
+    const key = created.json.key as string;
+    const encKey = encodeURIComponent(key);
+    const thread = created.json.thread.id as number;
+    const workspace = ((await s.ask(s.member, "GET", `/sessions/${encKey}`)).json.session as { workspace: string }).workspace;
+    mkdirSync(join(workspace, "uploads"), { recursive: true });
+    writeFileSync(join(workspace, "uploads/a.txt"), "x");
+
+    // B1: the fixture's scenarios this station runs.
+    same(await s.ask(s.member, "GET", `/sessions/${encKey}/files?name=nope`), row("files.lookupMiss"));
+    symlinkSync("/nonexistent-target-for-the-test", join(workspace, "uploads/gone.txt"));
+    same(await s.ask(s.member, "GET", `/sessions/${encKey}/files?name=gone.txt`), row("files.vanished"));
+    same(await s.ask(s.member, "GET", "/sessions/nokey/files?name=x"), row("files.unknownSession"));
+    mkdirSync(join(workspace, "src"), { recursive: true });
+    same(await s.ask(s.member, "GET", `/sessions/${encKey}/open?path=src`), row("open.isFolder"));
+    writeFileSync(join(workspace, "big.bin"), "");
+    truncateSync(join(workspace, "big.bin"), 16 * 1024 * 1024 + 1);
+    same(await s.ask(s.member, "GET", `/sessions/${encKey}/open?path=big.bin`), row("open.tooBig"));
+    same(await s.ask(s.member, "GET", `/sessions/${encKey}/parts?name=a.txt&offset=x`), row("parts.badRange"));
+    writeFileSync(join(workspace, "b.txt"), "x");
+    same(await s.ask(s.member, "GET", `/sessions/${encKey}/open?path=b.txt&raw=1&offset=x`), row("parts.badRange"));
+    same(await s.ask(s.member, "GET", "/nope"), row("noRoute"));
+    same(await s.ask(s.viewer, "POST", "/sessions", {}), row("readOnly"));
+    same(await s.ask(s.member, "PUT", "/progress", "{"), row("invalidJson"));
+    same(await s.ask(s.member, "PUT", "/progress", Buffer.alloc(1_000_001, 0x20)), row("tooLarge"));
+    same(await s.ask(s.member, "GET", "/threads/99"), row("thread.gone"));
+    same(await s.ask(s.member, "GET", "/threads/99/entries"), row("entries.gone"));
+    same(await s.ask(s.member, "POST", "/changed/sessions", "{}"), row("changed.badHeld"));
+    same(await s.ask(s.member, "POST", `/sessions/${encKey}/retry`, { thread, seq: 1 }), row("retry.nothingToRetry"));
+
+    // B2: the thread family.
+    coded(await s.ask(s.member, "PUT", `/threads/${thread}/dismissed`, { n: "x" }), 400, "n must be an integer", "station.admin.badN");
+    const hidden = await s.ask(s.member, "PUT", `/threads/${thread}/hidden`, { hidden: 1 });
+    seen.push(hidden.text);
+    assert.deepEqual([hidden.status, hidden.text], [400, '{"error":"hidden must be a boolean","errorCode":{"key":"station.refused.badRequest","args":{"status":400}}}']);
+    const none = await s.ask(s.member, "PUT", `/threads/${thread}/dismissed`, { n: 99 });
+    seen.push(none.text);
+    assert.equal(none.status, 404);
+    assert.equal(none.json.errorCode.key, "station.admin.nothingWaiting");
+
+    // B3: /batch embeds each answer as it is, code and all.
+    const many = await s.ask(s.member, "POST", "/batch", { gets: Array.from({ length: 65 }, () => "/status") });
+    seen.push(many.text);
+    assert.deepEqual([many.status, many.json.errorCode], [400, { key: "station.refused.badRequest", args: { status: 400 } }]);
+    const batch = await s.ask(s.member, "POST", "/batch", { gets: ["/threads/99", "/nope"] });
+    seen.push(batch.text);
+    assert.equal(batch.status, 200, batch.text);
+    const lines = (batch.json.answers ?? batch.json) as { status: number; body: { errorCode?: { key: string } } }[];
+    assert.deepEqual(lines.map((l) => [l.status, l.body.errorCode?.key]), [[404, "station.refused.chat.gone"], [400, "station.refused.badRequest"]]);
+
+    // B4: search, and who may set what it finds.
+    const long = await s.ask(s.member, "GET", `/search?q=${"x".repeat(201)}`);
+    coded(long, 400, "a search is at most 200 characters", "station.refused.search.tooLong", { limit: 200 });
+    const ro = await s.ask(s.viewer, "PUT", "/search/settings", { personal: true });
+    seen.push(ro.text);
+    assert.equal(ro.json.errorCode.key, "station.refused.readOnly");
+    const notManager = await s.ask(s.member, "PUT", "/search/settings", { personal: true });
+    seen.push(notManager.text);
+    assert.equal(notManager.status, 403);
+    assert.equal(notManager.json.errorCode.key, "station.refused.search.managersOnly");
+
+    // B7: a refused keyed write answers again byte for byte, its code with it.
+    const first = await s.ask(s.member, "PUT", "/progress", "{", { "idempotency-key": "k-refused-1" });
+    const again = await s.ask(s.member, "PUT", "/progress", "{", { "idempotency-key": "k-refused-1" });
+    seen.push(first.text, again.text);
+    assert.deepEqual([again.status, again.text], [first.status, first.text]);
+    assert.equal(first.json.errorCode.key, "station.refused.badRequest");
+
+    // B9: bodies that are not JSON, on the routes that read them as `input()` does, and the report and title routes.
+    const bad = { error: "invalid JSON", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } };
+    const badJson = async (who: typeof s.member, method: string, path: string, body: string = "{") => {
+      const got = await s.ask(who, method, path, body);
+      seen.push(got.text);
+      assert.deepEqual([got.status, got.json], [400, bad], `${method} ${path}`);
+    };
+    await badJson(s.member, "POST", "/threads");
+    await badJson(s.member, "POST", `/threads/${thread}/sessions`);
+    await badJson(s.member, "POST", "/machine-sessions");
+    await badJson(s.member, "PUT", "/preset-projects");
+    const bigProjects = await s.ask(s.member, "PUT", "/preset-projects", Buffer.alloc(262_145, 0x20));
+    seen.push(bigProjects.text);
+    assert.deepEqual([bigProjects.status, bigProjects.json.errorCode], [413, { key: "station.refused.tooLarge" }]);
+    const badN = await s.ask(s.member, "POST", `/threads/${thread}/report`, { n: "x" });
+    coded(badN, 400, "n must be an integer", "station.admin.badN");
+    const empty = await s.ask(s.member, "POST", `/threads/${thread}/regenerate-title`, {});
+    seen.push(empty.text);
+    assert.equal(empty.status, 400, empty.text);
+    assert.equal(empty.json.errorCode.key, "station.title.empty");
+    await badJson(s.joined, "PUT", "/mcp-servers");
+    await badJson(s.joined, "POST", "/workspaces/join");
+
+    // B8: no body of any answer says `"errorCode":null`.
+    assert.ok(seen.length >= 25, `${seen.length} bodies seen`);
+    for (const text of seen) assert.ok(!text.includes('"errorCode":null') && !text.includes('"errorCode": null'), text);
+  } finally {
+    await s.close();
+  }
+});

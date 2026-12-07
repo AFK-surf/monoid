@@ -474,3 +474,59 @@ test "4H-24 R1 station.join: an account let go of while its workspaces are read 
   rq_must(present::cj_text(e, "code") == Some(signed_out_error("zh").code), "signed out: " + pr_s(sp_of(a, 1)))
   rq_must(present::cj_get(sp_of(a, 1), "ok").is_none(), "no joined said")
 }
+
+// ── a station's refusal said by its code (`station_http_error`, `station_no_route`) ──
+
+/// `station_http_error` as `a2f2f2bd51` had it (`cc_calls_ops.pion:165–190`), the reader of every released core: NEVER EDIT.
+/// The error a station's refusal is said by (`station/requests.ts` `httpError`): its `code` when it is a
+/// word, else `http_<status>`; its `error` words, or that the request failed with the status.
+fn old_station_http_error(lang : String, status : Int, body : Bytes) -> protocol::CoreError {
+  let data = match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+  }
+  let code = match base_codec::json_get(data, "code") {
+    Some(base_codec::Json::Str(c)) => if is_error_word(c) { c } else { "http_" + status.to_string() }
+    _ => "http_" + status.to_string()
+  }
+  let failed = i18n::tr(lang, "station.core.requestFailed", [("status", status.to_string())])
+  let said = match base_codec::json_get(data, "error") {
+    // A refusal said by the key of its words (`station.files.notFound`…) the TypeScript core says in the
+    // device's words; this core's catalog holds only the keys its sources name, so it says the request failed.
+    Some(base_codec::Json::Str(e)) => if e.starts_with("station.") { failed } else { e }
+    _ => failed
+  }
+  // (a station older than this core talks to: `oldest.ts` `stationTooOld`'s words)
+  if status == 426 && code == "station_too_old" {
+    return protocol::CoreError::{ code: code, message: i18n::tr(lang, "station.core.stationTooOld") }
+  }
+  let eff_code = if status == 409 && base_codec::json_get(data, "moved").is_some() { "moved" } else { code }
+  protocol::CoreError::{ code: eff_code, message: said }
+}
+
+// (every shared refusal body, with the words of the TypeScript core and of main's reader, is `refusal_vectors_test.pion`'s,
+// generated from the route fixture)
+
+test "station_no_route: a 404 whose code or text says no route, and no other" {
+  let coded = "{\"error\":\"x\",\"errorCode\":{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"GET\",\"path\":\"/x\"}}}"
+  rq_must(station_no_route(404, coded.to_bytes()), "a code alone says it")
+  rq_must(station_no_route(404, "{\"error\":\"no route GET /x\"}".to_bytes()), "so does the text of a station from before")
+  rq_must(!station_no_route(404, "{\"error\":\"unknown session x\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"}}".to_bytes()), "a 404 of a chat gone is not")
+  rq_must(!station_no_route(404, "{\"error\":\"no route GET /x\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"}}".to_bytes()), "the code first")
+  rq_must(!station_no_route(400, coded.to_bytes()), "only a 404")
+  rq_must(!station_no_route(404, "not json".to_bytes()), "no body")
+}
+
+test "station_http_error: a code said in the reader's words, noRoute keeping the station's, a key as text said (R5, R6)" {
+  let s1 = "{\"error\":\"station.files.notFound\",\"errorCode\":{\"key\":\"station.files.notFound\"}}"
+  rq_must(station_http_error("ja", 404, s1.to_bytes()).message == "ファイルが見つかりません", "a code, in ja")
+  rq_must(station_http_error("en", 404, "{\"error\":\"station.files.notFound\"}".to_bytes()).message == "No such file", "a key as text (R6)")
+  let s9 = "{\"error\":\"no route GET /nope\",\"errorCode\":{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"GET\",\"path\":\"/nope\"}}}"
+  rq_must(station_http_error("ja", 404, s9.to_bytes()).message == "no route GET /nope", "R5: its words kept")
+  // (named in two parts: the generator reads a whole `station.` literal as a catalog key)
+  let nokey = "station.nothing." + "here"
+  rq_must(station_http_error("en", 400, ("{\"error\":\"" + nokey + "\"}").to_bytes()).message == i18n::tr("en", nokey), "a key-shaped text that is no catalog key is said as the TypeScript core's `t(e)` says it")
+  rq_must(station_http_error("en", 400, ("{\"error\":\"" + "station." + "nothing\"}").to_bytes()).message == "station.nothing", "a station. text that is no key-shaped word is kept as written")
+  let s8 = "{\"error\":\"invalid offset or length\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}"
+  rq_must(station_http_error("en", 400, s8.to_bytes(), origin="https://app.still.fail").message == "This station refused the request (400); update the app and the station, then try again", "with args")
+}

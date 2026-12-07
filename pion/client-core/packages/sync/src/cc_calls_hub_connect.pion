@@ -129,7 +129,7 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
           StationGot::Answered(status, value) if status >= 200 && status < 300 => k(Ok(value))
           StationGot::Answered(409, value) if name == "connect.hubResume" && j_str(value, "error") == "Prepare this connector move again" =>
           refused(hub_connect_fault(lang, "hub_resume_old_station").error)
-          StationGot::Answered(status, value) => refused(station_http_error(lang, status, base_codec::json_stringify(value).to_bytes()))
+          StationGot::Answered(status, value) => refused(station_http_error(lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin))
           StationGot::NotAnswered(_) => refused(unavailable)
         }
       }, on_drop=fn() { refused(unavailable) }, may=may) {
