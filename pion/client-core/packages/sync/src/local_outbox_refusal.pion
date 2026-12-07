@@ -1,0 +1,30 @@
+/// A station's refusal as its code and what the person is told: its `code` (else `http_<status>`); its `errorCode` said in
+/// `lang` as the cloud at `origin` says it where that is valid (`station_error_code`), else its `recovery`, else its
+/// `error` as it wrote it.
+fn parse_station_error(body : Bytes, status : Int, lang : String, origin : String) -> (String, String) {
+  let text = bytes_to_str(body)
+  let mut code = "http_" + status.to_string()
+  let mut recovery = "Retry after checking station permissions or connection."
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "code") {
+        Some(base_codec::Json::Str(c)) => { code = c }
+        _ => ()
+      }
+      match base_codec::json_get(j, "recovery") {
+        Some(base_codec::Json::Str(r)) => { recovery = r }
+        _ =>
+        match base_codec::json_get(j, "error") {
+          Some(base_codec::Json::Str(msg)) => { recovery = msg }
+          _ => ()
+        }
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => ()
+  }
+  match station_error_code(body) {
+    Some(coded) => { recovery = i18n::code_said(coded, lang, origin) }
+    None => ()
+  }
+  (code, recovery)
+}

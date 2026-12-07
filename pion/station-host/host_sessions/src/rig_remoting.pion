@@ -379,6 +379,31 @@ fn[Q] RigRemoting::serve_rig_only(self : RigRemoting[Q], w : World, req : host_m
 
 /// Lightweight pure-rig `RemoteHost` + shell pump actor: reuses `SessionEngine` (`#remote` + `#jobs`),
 /// `RemoteHost`, and `JobsHost` with no agent runners, connects, or local vault.
+fn attach_rig_jobs_ends(desk : RemoteJobsEndsDesk) -> WaitPool {
+  let waits = WaitPool::new(2, 16)
+  desk.waits = Some(waits)
+  waits
+}
+
+fn open_rig_remoting(
+  w : World,
+  engine : SessionEngine,
+  data : String,
+  mcp_port : Int,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  notices : InboxNotices,
+  plane : Option[host_mesh::PlaneInbox],
+  requests : host_runtime::Mailbox[Request],
+  dummy_admin : host_runtime::Mailbox[host_http::Publication],
+  comma_bridge : host_connects::CommaBridge,
+  devices : Option[host_devices::DevicesService] = None,
+) -> (Remoting, WaitPool) {
+  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, notices, plane, requests, dummy_admin, None, comma_bridge, devices=devices, rig_only=true)
+  let waits = attach_rig_jobs_ends(remoting.jobs_ends)
+  (remoting, waits)
+}
+
 pub fn run_rig_remoting(
   w : World,
   data : String,
@@ -407,11 +432,12 @@ pub fn run_rig_remoting(
   let notices = InboxNotices::new()
   let jobs = open_jobs(w, data, mcp_port, db, schedule, notices)
   let comma_bridge = host_connects::CommaBridge::new()
-  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, notices, Some(plane), requests, dummy_admin, None, comma_bridge, devices=Some(devices.clone()), rig_only=true)
+  let (remoting, waits) = open_rig_remoting(w, engine, data, mcp_port, db, jobs, notices, Some(plane), requests, dummy_admin, comma_bridge, devices=Some(devices.clone()))
   let dev_ev = host_devices::DeviceEventsQueue::new()
   devices.subscribe_device_events(dev_ev)
   let mut last_reconcile = 0L
   scope(w, fn(s : Scope) -> Unit {
+    waits.start(w, s, None)
     let (spool_ch, spool_gate) = spawn_rig_spool_checker(w, s, data, Some(devices.clone()))
     let sent : Mutex[Map[String,Sent]] = Mutex::new(Map::new())
     let commands : Channel[IncomingGrant] = Channel::new(8)
@@ -487,9 +513,15 @@ pub fn run_rig_remoting(
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
     }
+    waits.stop()
     requests.stop()
-    while requests.receive() is Some(Http(_, done)) {
-      let _ = done.send(reply(503, "the rig is stopping"))
+    while true {
+      match requests.receive() {
+        Some(Http(_, done)) => { let _ = done.send(reply(503, "the rig is stopping")) }
+        Some(RemoteJobsEndsDone(req_id, _)) => remoting.finish_jobs_ends(req_id, Err("the rig is stopping"))
+        None => break
+        Some(_) => ()
+      }
     }
     host_runtime::cancel(stop)
     commands.close()

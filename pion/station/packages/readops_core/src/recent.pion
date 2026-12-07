@@ -144,10 +144,10 @@ pub fn recent_chat_list(
       if js_json::is_safe_integer(n) && n >= 0.0 {
         n.to_int()
       } else {
-        return Err(refused(500, "recent chat page size must be nonnegative"))
+        return Err(refused_generic(500, "recent chat page size must be nonnegative"))
       }
     }
-    _ => return Err(refused(500, "recent chat page size must be nonnegative"))
+    _ => return Err(refused_generic(500, "recent chat page size must be nonnegative"))
   }
   let (ids, total) = match builders_recent::page(db, ws, home, limit) {
     Ok(Some(p)) => p

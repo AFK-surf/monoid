@@ -584,6 +584,11 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
       }
       None => ()
     }
+  } else if stmt == store::sql_md_one() {
+    match self.md.get(vt_param_str(p, 0) + ":" + vt_param_str(p, 1)) {
+      Some((u, j)) => rows.push(base_codec::json_arr([base_codec::json_int64(u), base_codec::json_str(j)]))
+      None => ()
+    }
   } else if stmt.starts_with(store::sql_md_many_head()) {
     let st = vt_param_str(p, 0)
     for i in 1..<p.length() {

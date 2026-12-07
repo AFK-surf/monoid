@@ -450,6 +450,9 @@ pub struct Account {
   ///| A copy of another station's account, as the station holding it says it (`borrowedCopy`): never its host's own
   ///| word on it, so it never runs on its host (whose own accounts or summary say what it has there).
   borrowed_copy : Bool
+  ///| A bucket of a station's `accountSummary` or its host-only `legacy:` account (`summary`): it has no profile, so
+  ///| no `accountPolicies` entry reaches it (its station folded the policy in before it summed).
+  is_summary : Bool
   taints : Array[Taint]
   circuit : String
   quota_exhausted : Bool
@@ -485,6 +488,7 @@ pub fn account_of(v : form::Json) -> Account {
     share_stations: stations,
     share_selector: selector,
     borrowed_copy: jbool(v, "borrowedCopy", false),
+    is_summary: jbool(v, "summary", false),
     taints: taints,
     circuit: jstr(h, "circuit", "closed"),
     quota_exhausted: jbool(h, "quotaExhausted", false),
@@ -525,6 +529,16 @@ pub fn share_scope_selector_json(all : Bool, auto : Bool, stations : Array[Strin
     s => e.push(("selector", s))
   }
   form::Json::Obj(e)
+}
+
+///| Whether only its own station may run an account: it has a host and lends itself nowhere (no `all`, `auto`,
+///| stations or share selector), so every other target refuses it.
+pub fn host_only(a : Account) -> Bool {
+  let no_selector = match a.share_selector {
+    form::Json::Null => true
+    _ => false
+  }
+  a.host != "" && !a.share_all && !a.share_auto && a.share_stations.length() == 0 && no_selector
 }
 
 ///| Whether an account's share selector lends it to a target.
@@ -829,8 +843,12 @@ pub fn policy_of(v : form::Json) -> Policy {
 }
 
 ///| The account as the policy says it is: a matching `accountPolicies` entry sets billing, priority, share scope,
-///| and `noBorrow` (a `NoBorrow:NoSchedule` taint that never expires).
+///| and `noBorrow` (a `NoBorrow:NoSchedule` taint that never expires). A summary's bucket (`is_summary`) is as its
+///| station said it: its id is made up here, never a profile an entry could name.
 pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account {
+  if a.is_summary {
+    return a
+  }
   let mut i = 0
   while i < aps.length() {
     let p = aps[i]
@@ -870,6 +888,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         share_stations: stations,
         share_selector: selector,
         borrowed_copy: a.borrowed_copy,
+        is_summary: a.is_summary,
         taints: taints,
         circuit: a.circuit,
         quota_exhausted: a.quota_exhausted,

@@ -49,6 +49,7 @@ pub struct OutboxMessage {
   pub mut final_failed : Bool
   pub mut unreached : Bool
   pub mut error : Option[String]
+  /// The entry as kept (`views/local.ts` `Out`), its `errorCode` beside `error` where it failed with a station's code.
   pub mut raw_json : base_codec::Json
 }
 
@@ -63,6 +64,9 @@ pub struct PendingChatOp {
   // it is to be asked for (again) when its station is reached.
   pub mut made : Option[(String, Int)]
   pub mut failed : Option[String]
+  // That refusal as its station's code (`failedCode`, `views/local.ts` `Pending.failedCode`), to say it in the language
+  // then; none for a no-route one or one without a valid code.
+  pub mut failed_code : Option[base_codec::Json]
   pub mut making : Bool
   // What was sent to it before its station made it (`views/local.ts` `Pending.queue`), oldest first: each goes to the
   // chat's outbox, in order, once it is made (`pendingMade`).
@@ -134,6 +138,10 @@ pub struct LocalOutbox {
   pub mut on_uploads_sent : (Array[String]) -> Unit
   pub mut on_archive_changed : (String) -> Unit
   pub mut on_pending_made : (String, String) -> Unit
+  /// The language its person reads in and the cloud's origin (`ClientCore.lang`, `cloud_origin`, set with them): what a
+  /// station's refusal is said in, and whose name it says (`parse_station_error`).
+  pub mut lang : String
+  pub mut origin : String
   pub mut on_overlay_changed : (String) -> Unit
   pub mut on_restore_done : (String, Int) -> Unit
 }
@@ -224,6 +232,8 @@ pub fn LocalOutbox::new(
     send_reports: None,
     on_archive_changed: fn(_st : String) -> Unit {},
     on_pending_made: fn(_st : String, _ckey : String) -> Unit {},
+    lang: "zh",
+    origin: "https://app.still.fail",
     on_overlay_changed: fn(_st : String) -> Unit {},
     on_restore_done: fn(_st : String, _op_id : Int) -> Unit {},
   }
@@ -730,7 +740,8 @@ fn encode_outbox_item(m : OutboxMessage) -> base_codec::Json {
   }
   match m.error {
     Some(err_s) => { obj = j_set_field(obj, "error", base_codec::json_str(err_s)) }
-    None => { obj = j_without_keys(obj, ["error"]) }
+    // (sent again: no failure to say, so no code beside it)
+    None => { obj = j_without_keys(obj, ["error", "errorCode"]) }
   }
   obj
 }
@@ -837,30 +848,6 @@ fn LocalOutbox::remove_queued_overlay(
     self.queued_overlays.push(kept[i])
   }
   found
-}
-
-fn parse_station_error(body : Bytes, status : Int) -> (String, String) {
-  let text = bytes_to_str(body)
-  let mut code = "http_" + status.to_string()
-  let mut recovery = "Retry after checking station permissions or connection."
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => {
-      match base_codec::json_get(j, "code") {
-        Some(base_codec::Json::Str(c)) => { code = c }
-        _ => ()
-      }
-      match base_codec::json_get(j, "recovery") {
-        Some(base_codec::Json::Str(r)) => { recovery = r }
-        _ =>
-        match base_codec::json_get(j, "error") {
-          Some(base_codec::Json::Str(msg)) => { recovery = msg }
-          _ => ()
-        }
-      }
-    }
-    base_codec::JsonParseResult::Err(_) => ()
-  }
-  (code, recovery)
 }
 
 /// A reply confirms delivery before the transcript arrives. Keep that state with the
@@ -1064,11 +1051,13 @@ fn LocalOutbox::mark_message_transient_failed(
   msg : OutboxMessage,
   code : String,
   recovery : String,
+  error_code~ : Option[base_codec::Json] = None,
 ) -> Unit {
   self.send_failed(msg.station, msg.client_key)
   msg.state = "failed"
   msg.unreached = true
   msg.error = Some(code)
+  msg.raw_json = outbox_raw_coded(msg.raw_json, error_code)
   let burst = sql::Burst::new(self.db)
   let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
@@ -1213,7 +1202,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
           } else if reply.status >= 400 && reply.status < 500 {
             match self.send_reports { Some(r) => r.send_failed(send, rt.now()); None => () }
             // Permanent station refusal: roll back local `outbox` and notify UI with recovery hint.
-            let (code, recovery) = parse_station_error(reply.body, reply.status)
+            let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
             let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
             let burst = sql::Burst::new(self.db)
             let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -1230,8 +1219,8 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
           } else {
             // 5xx / transient server error: mark `failed` + `unreached` and STOP pumping this thread
             // so later messages NEVER jump ahead of the failed head-of-line message; reconnect `flush_offline` retries in order.
-            let (code, recovery) = parse_station_error(reply.body, reply.status)
-            self.mark_message_transient_failed(msg, code, recovery)
+            let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
+            self.mark_message_transient_failed(msg, code, recovery, error_code=station_error_code(reply.body))
           }
           k(effect::Exit::Succeeded(()))
         }
