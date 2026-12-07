@@ -7,7 +7,8 @@ import "sf"
 // client/core-ts/src/shapes/plugins.ts), every one of them made up: five on Willow (ws1/st1) in each state a station
 // says, the workspace in safe mode and this device an owner's own trusted one. settings-plugins-resign: their registry
 // no owner signed (every plugin waits on it, as the core says them then); settings-plugins-member and
-// settings-plugin-member: this device a member's, which may change none of them.
+// settings-plugin-member: this device a member's, which may change none of them. settings-plugins-offline and
+// settings-plugin-offline: Willow away, so the core holds nothing of them. settings-plugins-many: 70 of them, two pages.
 
 ///|
 struct FixPlugin {
@@ -31,9 +32,28 @@ fn fix_plugins() -> Array[FixPlugin] {
     FixPlugin::{ id: "dev.example.linear-sync", name: w("Linear 同步", "Linear Sync"), version: "0.3.1", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("把 Linear 工单同步成工作区任务，并给智能体提供查询工单的工具。", "Syncs Linear issues into workspace tasks and gives agents a tool to look them up."), why: "", grants: [("tool", ["linear_issue"], "Tier2Networked"), ("net.http", ["api.linear.app"], "Tier2Networked"), ("secret.inject", ["linear_token", "Linear API Token", "api.linear.app"], "Tier2Networked"), ("kv", ["workspace", "65536"], "Tier1PureWorkspace")], traps: 0 },
     FixPlugin::{ id: "dev.example.vn-affinity", name: w("调度亲和", "Station Affinity"), version: "1.0.0", tier: "Tier1PureWorkspace", enabled: true, state: "needs_reapproval", summary: w("按 station 的负载给新会话挑选更合适的 station。", "Picks a less busy station for each new chat."), why: w("批准它的设备已不在安全模式里", "the device that approved it is no longer in safe mode"), grants: [("sched.hooks", ["filter", "score"], "Tier1PureWorkspace")], traps: 0 },
     FixPlugin::{ id: "dev.example.audit-hook", name: w("审计钩子", "Audit Hook"), version: "0.2.0", tier: "Tier2Networked", enabled: true, state: "quarantined", summary: w("把会话的开始与结束写进工作区的审计记录。", "Writes each chat's start and end into the workspace's audit log."), why: w("在这台 station 上连续出错 3 次", "it failed 3 times in a row on this station"), grants: [("hooks.events", ["session.started", "session.ended"], "Tier2Networked"), ("kv", ["workspace", "262144"], "Tier1PureWorkspace")], traps: 3 },
-    FixPlugin::{ id: "dev.example.kv-counter", name: w("计数器", "Counter"), version: "0.1.0", tier: "Tier1PureWorkspace", enabled: false, state: "disabled", summary: w("在消息里显示一个可以点按的计数卡片。", "Shows a counter card you can tap in a message."), why: "", grants: [("ui.view", ["message_card", w("计数卡片", "Counter card")], "Tier0Ephemeral"), ("kv", ["session", "4096"], "Tier1PureWorkspace")], traps: 0 },
+    FixPlugin::{ id: "dev.example.kv-counter", name: w("计数器", "Counter"), version: "0.1.0", tier: "Tier1PureWorkspace", enabled: false, state: "disabled", summary: w("在消息里显示一个可以点按的计数卡片。", "Shows a counter card you can tap in a message."), why: "", grants: [("ui.view", ["message_card", w("计数卡片", "Counter card")], "Tier0Ephemeral"), ("kv", ["station", "4096"], "Tier1PureWorkspace")], traps: 0 },
     FixPlugin::{ id: "dev.example.weekly-digest", name: w("每周摘要", "Weekly Digest"), version: "0.4.2", tier: "Tier2Networked", enabled: true, state: "invalid", summary: w("每周一把上周的会话整理成摘要发到频道。", "Every Monday, posts a digest of last week's chats to a channel."), why: w("这台 station 上没有它的模块", "its module is missing on this station"), grants: [("sched.signal", ["digest."], "Tier2Networked"), ("workspace.read", ["sessions", "members"], "Tier1PureWorkspace")], traps: 0 },
   ]
+}
+
+///|
+/// The plugins of fixture `mode`: 65 more after the five where it shows more than a page of them.
+fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
+  let all = fix_plugins()
+  if mode.starts_with("settings-plugins-many") {
+    for i in 1..=65 {
+      let n = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+      all.push(FixPlugin::{ id: "dev.example.tool-" + n, name: "Tool " + n, version: "1.0." + i.to_string(), tier: "Tier1PureWorkspace", enabled: true, state: "ready", summary: "", why: "", grants: [], traps: 0 })
+    }
+  }
+  all
+}
+
+///|
+/// Whether the core holds nothing of the plugins in fixture `mode` (their station away since it was opened).
+fn fix_plugins_away(mode : String) -> Bool {
+  mode.starts_with("settings-plugins-offline") || mode.starts_with("settings-plugin-offline")
 }
 
 ///|
@@ -81,17 +101,17 @@ fn fix_plugin_state(mode : String, p : FixPlugin) -> String {
 /// The `plugins` topic of workspace ws1's station `station`, page `page` (its five on Willow; none elsewhere).
 pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let p = Some(codec::Json::Object(params))
-  if settings::text(p, "workspace") != "ws1" || settings::text(p, "station") != "st1" {
+  if settings::text(p, "workspace") != "ws1" || settings::text(p, "station") != "st1" || fix_plugins_away(mode) {
     return Option::None
   }
   let page = match collections::ordered_map_get_mapkey(params, "page") {
     Some(codec::Json::Number(n, _)) => n.to_int()
     _ => 0
   }
-  let all = fix_plugins()
+  let all = fix_plugins_of(mode)
   let rows : Array[codec::Json] = []
-  if page == 0 {
-    for x in all {
+  for i, x in all {
+    if i >= page * 64 && i < (page + 1) * 64 {
       rows.push(settings::obj([("id", settings::str(x.id)), ("name", settings::str(x.name)), ("version", settings::str(x.version)), ("tier", settings::str(x.tier)), ("enabled", fix_bool(x.enabled)), ("state", settings::str(fix_plugin_state(mode, x)))]))
     }
   }
@@ -107,11 +127,11 @@ pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[Str
 /// The `plugin` topic: one of them whole, null where Willow has none of that id.
 pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let p = Some(codec::Json::Object(params))
-  if settings::text(p, "workspace") != "ws1" || settings::text(p, "station") != "st1" {
+  if settings::text(p, "workspace") != "ws1" || settings::text(p, "station") != "st1" || fix_plugins_away(mode) {
     return Option::None
   }
   let id = settings::text(p, "id")
-  for x in fix_plugins() {
+  for x in fix_plugins_of(mode) {
     if x.id == id {
       let o : Array[(String, codec::Json)] = [("id", settings::str(x.id)), ("name", settings::str(x.name)), ("version", settings::str(x.version)), ("tier", settings::str(x.tier)), ("enabled", fix_bool(x.enabled)), ("state", settings::str(fix_plugin_state(mode, x)))]
       o.extend(fix_plugin_viewer(mode))
@@ -119,7 +139,8 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
       o.push(("why", settings::str(x.why)))
       o.push(("wasmSha256", settings::str("4f1c0b7e9a2d63c58e1f0a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d")))
       o.push(("wasmSize", fix_num(48213)))
-      o.push(("installedBy", settings::str("lin@example.com")))
+      // (the account who installed it, as the registry keeps it: a member's sub, 林's)
+      o.push(("installedBy", settings::str("u1")))
       o.push(("installedEpoch", fix_num(9)))
       o.push(("permissions", codec::Json::Array(collections::arr_map(x.grants, fn(g) {
         settings::obj([("key", settings::str(g.0)), ("params", codec::Json::Array(collections::arr_map(g.1, settings::str))), ("tier", settings::str(g.2))])

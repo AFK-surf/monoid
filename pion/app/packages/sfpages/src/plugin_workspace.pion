@@ -107,7 +107,12 @@ fn plugin_grant_note(key : String, params : Array[String]) -> String {
         -1 => params[1]
         n => settings::size_words(n.to_double())
       }
-      sf::t("web-pages.plugins.ws.perm.kvNote", args=[("scope", params[0]), ("size", size)])
+      match params[0] {
+        "workspace" => sf::t("web-pages.plugins.ws.perm.kvNote", args=[("scope", sf::t("web-pages.plugins.ws.kvScope.workspace")), ("size", size)])
+        "station" => sf::t("web-pages.plugins.ws.perm.kvNote", args=[("scope", sf::t("web-pages.plugins.ws.kvScope.station")), ("size", size)])
+        "" => sf::t("web-pages.plugins.ws.perm.kvNoteBare", args=[("size", size)])
+        other => sf::t("web-pages.plugins.ws.perm.kvNote", args=[("scope", other), ("size", size)])
+      }
     }
     // ([key, label, hosts joined by commas])
     "secret.inject" if params.length() >= 3 =>
@@ -138,6 +143,36 @@ fn plugin_station_name(rows : Array[codec::Json], station : String) -> String {
     }
   }
   station
+}
+
+///|
+/// Whether the station of id `station` is among the workspace's stations' `rows`, and whether it is online.
+fn plugin_station_up(rows : Array[codec::Json], station : String) -> (Bool, Bool) {
+  for r in rows {
+    if settings::text(Some(r), "id") == station {
+      return (true, settings::flag(Some(r), "online"))
+    }
+  }
+  (false, false)
+}
+
+///|
+/// The member of the workspace whose account is `sub` (a plugin's `installedBy`), by their name, else their email;
+/// `sub` where the workspace lists no such member.
+fn plugin_member_name(core : settings::Core, here : settings::Here, sub : String) -> String {
+  for m in settings::items(settings::workspace_view(core, here).value, "members") {
+    if settings::text(Some(m), "sub") == sub {
+      return match settings::text(Some(m), "name") {
+        "" =>
+        match settings::text(Some(m), "email") {
+          "" => sub
+          e => e
+        }
+        n => n
+      }
+    }
+  }
+  sub
 }
 
 ///|
@@ -189,10 +224,15 @@ fn plugin_head_card_node(b : view::View, core : settings::Core, ws : () -> Strin
 }
 
 ///|
-/// Why this device changes nothing of them (`canWrite` false), as a page's note.
-fn plugin_readonly_words(v : Option[codec::Json]) -> String {
+/// Why this device changes nothing of them (`canWrite` false), as a page's note: in safe mode an admin (`manages`)
+/// is told too that a quarantine on a station is still theirs to lift.
+fn plugin_readonly_words(v : Option[codec::Json], manages : Bool) -> String {
   if settings::flag(v, "locked") {
-    sf::t("web-pages.plugins.ws.readonly.locked")
+    if manages {
+      sf::t("web-pages.plugins.ws.readonly.lockedAdmin")
+    } else {
+      sf::t("web-pages.plugins.ws.readonly.locked")
+    }
   } else {
     sf::t("web-pages.plugins.ws.readonly.role")
   }
@@ -203,7 +243,8 @@ fn plugin_readonly_words(v : Option[codec::Json]) -> String {
 /// page_node keys, each made by workspace_plugins_block_node), as their pages read now.
 pub struct WorkspacePlugins {
   station : () -> String
-  pages : signals::Signal[Int]
+  // (how many pages are shown, of which station: another station picked starts again at one)
+  pages : signals::Signal[(String, Int)]
   first : () -> settings::Read
   rows : () -> Array[codec::Json]
 }
@@ -212,7 +253,7 @@ pub struct WorkspacePlugins {
 /// The workspace's plugins of the station 设置 › 插件 shows them of, a page more each time more is asked.
 pub fn workspace_plugins(core : settings::Core, here : () -> settings::Here) -> WorkspacePlugins {
   let station = fn() { sfbase::plugins_station(plugin_rows(core, here)) }
-  let pages : signals::Signal[Int] = signals::signal(1)
+  let pages : signals::Signal[(String, Int)] = signals::signal(("", 1))
   let page = fn(i : Int) {
     let (name, params) = sfbase::plugins_ask(here().workspace, station(), i)
     (core.topic)(name, params).get()
@@ -221,7 +262,8 @@ pub fn workspace_plugins(core : settings::Core, here : () -> settings::Here) -> 
   let rows = fn() {
     let out : Array[codec::Json] = []
     let seen : Array[String] = []
-    for i in 0..<pages.get() {
+    let (of, n) = pages.get()
+    for i in 0..<(if of == station() { n } else { 1 }) {
       for r in settings::items(page(i).value, "plugins") {
         let id = settings::text(Some(r), "id")
         if !seen.contains(id) {
@@ -251,7 +293,7 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
       }
     }, fn(s) {
       s.show(fn() { told() && !settings::flag(first(), "headOk") }, fn(h) { plugin_head_card_node(h, core, ws, p.station, first) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
-      s.show(fn() { told() && !settings::flag(first(), "canWrite") }, fn(n) { sf::page_note_node(n, fn() { plugin_readonly_words(first()) }, loc="src/sfpages/plugin_workspace.pion@stillfail") }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      s.show(fn() { told() && !settings::flag(first(), "canWrite") }, fn(n) { sf::page_note_node(n, fn() { plugin_readonly_words(first(), settings::manages(core, here()) == Some(true)) }, loc="src/sfpages/plugin_workspace.pion@stillfail") }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       // (why there is no list: no station, the station's refusal, nothing installed, or still read)
       s.show(fn() { p.rows().is_empty() }, fn(n) {
         sf::page_note_node(n, fn() {
@@ -264,6 +306,9 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
               Option::None =>
               if f.value is Some(codec::Json::Object(_)) {
                 sf::t("web-pages.plugins.ws.none")
+              } else if !plugin_station_up(plugin_rows(core, here), p.station()).1 {
+                // (the core reads a station's plugins only while it is up: said, never waited on)
+                sf::t("web-pages.plugins.ws.offline", args=[("station", plugin_station_name(plugin_rows(core, here), p.station()))])
               } else {
                 sf::t("web-pages.plugins.ws.reading", args=[("station", plugin_station_name(plugin_rows(core, here), p.station()))])
               }
@@ -293,7 +338,11 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
           g.show(fn() { sfbase::count(p.first().value, "total") > p.rows().length() }, fn(m) {
             sf::link_row_node(m, fn() {
               sf::t("web-pages.plugins.ws.more", args=[("n", (sfbase::count(p.first().value, "total") - p.rows().length()).to_string())])
-            }, fn() { p.pages.set(p.pages.untracked() + 1) }, acts=true, loc="src/sfpages/plugin_workspace.pion@stillfail")
+            }, fn() {
+              let st = signals::untracked(p.station)
+              let (of, n) = p.pages.untracked()
+              p.pages.set((st, if of == st { n + 1 } else { 2 }))
+            }, acts=true, loc="src/sfpages/plugin_workspace.pion@stillfail")
           }, loc="src/sfpages/plugin_workspace.pion@stillfail")
         }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
@@ -341,7 +390,13 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
       }
       // (the station has it no more: the core's null)
       (Some(_), _) => out.push("gone")
-      _ => ()
+      // (nothing read yet: the station gone from the workspace or away is said, never waited on)
+      _ =>
+      match plugin_station_up(plugin_rows(core, here), station) {
+        (false, _) if settings::stations_of(core, here()).value is Some(_) => out.push("left")
+        (true, false) => out.push("offline")
+        _ => out.push("reading")
+      }
     }
     out
   }, loc="src/sfpages/plugin_workspace.pion@stillfail")
@@ -359,6 +414,11 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         }
       }, bad=fn() { true }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       "gone" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.ws.gone") }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      "left" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.ws.left") }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      "offline" =>
+      sf::page_note_node(b, fn() { sf::t("web-pages.plugins.ws.offline", args=[("station", plugin_station_name(plugin_rows(core, here), station))]) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      "reading" =>
+      sf::page_note_node(b, fn() { sf::t("web-pages.plugins.ws.reading", args=[("station", plugin_station_name(plugin_rows(core, here), station))]) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       "head" => plugin_head_card_node(b, core, ws, fn() { station }, pv)
       "state" =>
       sf::page_card_node(b, footed=true, fn(k) {
@@ -409,7 +469,7 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         let none = fn() { "" }
         fact(fn() { sf::t("web-pages.plugins.ws.fact.version") }, fn() { settings::text(pv(), "version") }, none)
         fact(fn() { sf::t("web-pages.plugins.ws.fact.tier") }, fn() { sf::t("web-pages.plugins.ws.tierLevel", args=[("n", plugin_tier_level(settings::text(pv(), "tier")).to_string())]) }, fn() { plugin_tier_words(settings::text(pv(), "tier")) })
-        fact(fn() { sf::t("web-pages.plugins.ws.fact.by") }, fn() { settings::text(pv(), "installedBy") }, none)
+        fact(fn() { sf::t("web-pages.plugins.ws.fact.by") }, fn() { plugin_member_name(core, here(), settings::text(pv(), "installedBy")) }, none)
         fact(fn() { sf::t("web-pages.plugins.ws.fact.station") }, fn() { plugin_station_name(plugin_rows(core, here), station) }, none)
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       "grants" => {
@@ -442,13 +502,14 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
           }, loc="src/sfpages/plugin_workspace.pion@stillfail")
         }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       }
-      "readonly" => sf::page_note_node(b, fn() { plugin_readonly_words(pv()) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      "readonly" => sf::page_note_node(b, fn() { plugin_readonly_words(pv(), manages()) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       "uninstall" =>
       sf::group_node(b, fn(g) {
         sf::link_row_node(g, fn() { sf::t("web-pages.plugins.ws.uninstall") }, fn() {
           let x = signals::untracked(pv)
           sf::confirm(sf::t("web-pages.plugins.ws.uninstall"), sf::t("web-pages.plugins.ws.uninstall.body"), sf::t("web-pages.plugins.ws.uninstall.confirm"), danger=true, facts=[(sf::t("web-pages.plugins.ws.uninstall.plugin"), plugin_name(x)), (sf::t("web-pages.plugins.ws.uninstall.id"), id)], fn() {
-            plugin_act(core, signals::untracked(ws), station, "uninstall", [("id", settings::str(id)), ("expectedEpoch", plugin_epoch(x))], sf::t("web-pages.plugins.ws.uninstallWhat"))
+            // (the registry's epoch as it is when it is said: one moved while the question was up is not refused as stale)
+            plugin_act(core, signals::untracked(ws), station, "uninstall", [("id", settings::str(id)), ("expectedEpoch", plugin_epoch(signals::untracked(pv)))], sf::t("web-pages.plugins.ws.uninstallWhat"))
           })
         }, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["plugin.uninstall"], doing_on()) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")

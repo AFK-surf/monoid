@@ -193,7 +193,7 @@ test "plugins: the workspace's plugins are listed under the built-in ones, each 
   let calls : Array[(String, codec::Json)] = []
   let t = ws_plugins_tester("settings-plugins", calls)
   let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
-  for w in ["内置插件", "Bitwarden", "工作区插件", "在 Willow 上的状态", "Linear 同步", "可用", "调度亲和", "待重新批准", "审计钩子", "已隔离", "计数器", "已停用", "每周摘要", "无法运行", "版本 0.3.1，可联网、可调用工具"] {
+  for w in ["内置插件", "Bitwarden", "工作区插件", "在 Willow 上的状态", "Linear 同步", "可用", "调度亲和", "待重新批准", "审计钩子", "已隔离", "计数器", "已停用", "每周摘要", "无法运行", "版本 0.3.1，可联网或对外操作"] {
     if t.find(w) is Option::None { panic("list shows " + w + ", got: " + said()) }
   }
   // (no key shown as it is, no button where this owner's device may change them and the registry is signed)
@@ -203,7 +203,7 @@ test "plugins: the workspace's plugins are listed under the built-in ones, each 
   if !(t.audit() == []) { panic("list audit: " + said()) }
   t.tap_text("审计钩子")
   t.run_for(ui::move_most_ms)
-  for w in ["已隔离", "出错 3 次：trap: out of bounds memory access", "解除本站隔离", "在工作区启用", "等级 2", "lin@example.com", "已授予的能力", "接收工作区事件", "session.started、session.ended", "私有存储", "workspace，上限 256 KB"] {
+  for w in ["已隔离", "出错 3 次：trap: out of bounds memory access", "解除本站隔离", "在工作区启用", "等级 2", "已授予的能力", "接收工作区事件", "session.started、session.ended", "私有存储", "工作区共用，上限 256 KB", "林"] {
     if t.find(w) is Option::None { panic("detail shows " + w + ", got: " + said()) }
   }
   if collections::arr_iter(calls).any(fn(c) { c.0.starts_with("plugin.") }) { panic("opening changes nothing") }
@@ -276,4 +276,36 @@ test "plugins: a plugin's route names its station, and the list reads the first 
   let (name, first) = sfbase::plugins_ask("ws1", "st1", 0)
   let (_, second) = sfbase::plugins_ask("ws1", "st1", 1)
   if !(name == "plugins" && collections::ordered_map_get_mapkey(first, "page") is Option::None && collections::ordered_map_get_mapkey(second, "page") == Some(codec::Json::Number(1.0, Option::None))) { panic("pages asked") }
+}
+
+///|
+test "plugins: a station away or gone from the workspace is said, never waited on" {
+  let calls : Array[(String, codec::Json)] = []
+  let away = "Willow 当前离线，上线后这里会显示它上面的插件。"
+  // (each tester read whole before the next is made)
+  let says = fn(mode : String, words : String) {
+    let t = ws_plugins_tester(mode, calls)
+    if t.find(words) is Option::None { panic(mode + " says " + words + ", got: " + collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")) }
+    if t.find("正在读取 Willow 上的插件…") is Some(_) { panic(mode + " waits on nothing") }
+    if !(t.audit() == []) { panic(mode + " audit") }
+  }
+  says("settings-plugins-offline", away)
+  says("settings-plugin-offline", away)
+  says("settings-plugin:st9#dev.example.audit-hook", "这台 station 已不在这个工作区，回到插件列表查看其它 station。")
+  says("settings-plugin:st1#dev.example.nope", "这个插件已不在这台 station 上。")
+}
+
+///|
+test "plugins: more than a page of plugins asks the next page once, each plugin listed once" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = ws_plugins_tester("settings-plugins-many", calls, h=6000.0)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  if t.find("再显示 6 个") is Option::None { panic("70 plugins, 64 shown, got: " + said()) }
+  if t.find("Tool 59") is Option::None || t.find("Tool 60") is Some(_) { panic("the first page is 64 of them") }
+  t.tap_text("再显示 6 个")
+  t.run_for(ui::move_most_ms)
+  if t.find("Tool 65") is Option::None { panic("the second page shown, got: " + said()) }
+  if t.find("再显示 6 个") is Some(_) { panic("no more to show") }
+  if collections::arr_filter(t.words(), fn(w) { w.0 == "Tool 01" }).length() != 1 { panic("each plugin once") }
+  if !(t.audit() == []) { panic("many audit: " + said()) }
 }
