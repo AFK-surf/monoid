@@ -308,7 +308,7 @@ fn ClientCore::lock_event_settled(self : ClientCore, ws : String, payload : base
 /// held is turned off and nothing says it moved on (`lock_off_settled`).
 fn ClientCore::workspace_lock_read_wanted(self : ClientCore, ws : String, station : String) -> Bool {
   if self.lock_was(ws).head.is_some() {
-    return !(self.lock_off_settled(ws) && self.hub_carried(ws, station))
+    return !(self.lock_off_settled(ws) && self.lock_hub_carried(ws, station))
   }
   match self.lock_view_cloud_says(ws) {
     Some(h) => if h.length() > 0 { return true }
