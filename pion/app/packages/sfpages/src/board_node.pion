@@ -935,7 +935,6 @@ fn board_filter_key(bar : view::View, own : BoardOwn) -> Unit {
       }
     }), loc="src/sfpages/board_node.pion@stillfail")
     |> ignore
-    filter_dot_bind(k, active, 22.0, 6.0)
     k.show(at_once=true, active, fn(t) {
       sf::words_node(t, summary, fn() { board_filter_words }, loc="src/sfpages/board_node.pion@stillfail")
       .max_width(.Is(Some(140.0)), loc="src/sfpages/board_node.pion@stillfail")

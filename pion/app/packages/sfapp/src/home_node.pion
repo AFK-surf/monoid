@@ -309,7 +309,6 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
           collections::opt_map(signals::untracked(workspace), fn(w) { !sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
         })
         |> ignore
-        sfpages::filter_dot_bind(f, narrowed, 23.0, home_bell_dot_at)
       }, loc="src/sfapp/home_node.pion@stillfail")
       // 列表 | 看板, its own key beside the filter: 看板 on the list, 列表 on the board; 看板 the second to leave where
       // the bar has not the room (catching up and transfers both beside it on a narrow phone, till they are done), 列表

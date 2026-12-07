@@ -13,7 +13,7 @@ import "utf16"
 // End-to-end app integration tests for Workstream 2:
 // - Wide desktop funnel -> tag search -> pick -> return -> project pick -> close/reopen lease zero
 // - Wide board filter key anchor stability while toggling filters
-// - Native control ("sidebar/filter") menu=[], dot sync, toggle open/close
+// - Native control ("sidebar/filter") menu=[], solid icon sync (never a dot), toggle open/close
 // - Archive mode hides fixed filter bar & restores height; scope click returns to chats
 // - 240px sidebar / 320px small screen / 1.3x font scale / 80-char project name audit clean
 
@@ -179,7 +179,7 @@ test "wide board filter key stays stable when toggling filters inside panel" {
 }
 
 ///|
-test "native sidebar/filter uses menu=[], tracks dot, and toggles chats_view_panel open/close" {
+test "native sidebar/filter uses menu=[], fills its icon when narrowed, and toggles chats_view_panel open/close" {
   new_run()
   let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let src = fp_app_source("chat", [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))], [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ios")), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
@@ -211,6 +211,7 @@ test "native sidebar/filter uses menu=[], tracks dot, and toggles chats_view_pan
   if !(f0 is Some(_)) { panic("assertion failed at filter_panel_app_wbtest.mbt:220: missing sidebar/filter in nav_said: \{said0}") }
   if !(settings::items(f0, "menu").length() == 0) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:221: sidebar/filter must send empty menu[] when projects enabled") }
   if settings::flag(f0, "dot") { panic("assertion failed at filter_panel_app_wbtest.mbt:222: sidebar/filter dot must be false when unfiltered") }
+  if settings::text(f0, "icon") != sf::icon_path("filter") { panic("assertion failed at filter_panel_app_wbtest.mbt:222: sidebar/filter icon must be the outlined funnel when unfiltered") }
   // Tap native sidebar/filter -> opens chats_view_panel
   t.post(hostapi::system_channel, "{\"nav\":\"sidebar/filter\"}")
   t.run_for(ui::move_most_ms)
@@ -221,11 +222,12 @@ test "native sidebar/filter uses menu=[], tracks dot, and toggles chats_view_pan
   t.run_for(ui::move_most_ms)
   if sfpages::filter_menu_open() { panic("assertion failed at filter_panel_app_wbtest.mbt:231: expected false") }
   if !(subs.length() == 0) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:232") }
-  // Applying a project filter turns dot on specifically for sidebar/filter
+  // Applying a project filter fills the funnel (no dot: the host's dot lands on the icon's strokes)
   sfbase::set_project_filter("ws1", .Named("monoid"))
   t.run_for(ui::move_most_ms)
   let f1 = filter_item(t.nav_said())
-  if !(settings::flag(f1, "dot")) { panic("assertion failed at filter_panel_app_wbtest.mbt:237: sidebar/filter dot must turn true when project filter active: " + t.nav_said()) }
+  if settings::flag(f1, "dot") { panic("assertion failed at filter_panel_app_wbtest.mbt:237: sidebar/filter must not send a dot when narrowed: " + t.nav_said()) }
+  if !(settings::text(f1, "icon").starts_with("2 0 ") && settings::text(f1, "icon").contains(sf::icon_path("filter"))) { panic("assertion failed at filter_panel_app_wbtest.mbt:237: sidebar/filter icon must be filled when project filter active: " + t.nav_said()) }
 }
 
 ///|

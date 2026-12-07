@@ -7,6 +7,7 @@ import "sfbase"
 import "sfpages"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // The sidebar made once over the block (pane_view's and tape_view's `sides`): where the block lays its sidebar out
@@ -482,7 +483,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             }
             Option::None => sf::t("web-main.filter.chats.named", args=[("named", filter_named(shown()))])
           }
-        }, "filter", fn() { if projects_on() { [] } else { filter_glass_rows(shown()) } }, dot=narrowed)
+        }, "filter", fn() { if projects_on() { [] } else { filter_glass_rows(shown()) } }, filled=narrowed)
       }, loc="src/sfdesk/side_node.pion@stillfail")
       // the filter: its menu (sfpages' filter_menu), a filter its list, 已归档 the archive's list; coming and going
       // along the row (a workspace switched to one with no stations: 新建对话 widening over its room, not at once)
@@ -563,7 +564,6 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             }
           }), loc="src/sfdesk/side_node.pion@stillfail")
           |> ignore
-          sfpages::filter_dot_bind(f, narrowed, 22.0, 4.0)
           sf::tip_node(tips, f, tip_text) |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
         |> ignore
@@ -653,9 +653,10 @@ fn workspace_glass_node(r : view::View, src : sfbase::Source, workspace : () -> 
 /// An icon-only control in the system's glass beside the workspace's button (sidebar_glass's) in `k`: a band's row
 /// square, read out a button named `title()`; its place, its icon and its menu's rows (`menu()`: each its id, its words,
 /// whether it is the one now, its icon, whether a dot is beside it) handed to the host as it is read out, by `key` (what rail_native.mbt does as it
-/// is chosen there), let go with it.
-fn sidebar_glass_node(k : view::View, key : String, title : () -> String, icon : String, menu : () -> Array[(String, String, Bool, String, Bool)], dot? : () -> Bool) -> Unit {
-  let dot = match dot { Some(x) => x, None => fn() { false } }
+/// is chosen there), let go with it. `filled()`: its icon drawn solid (the filter while it narrows the list): the host
+/// draws a bar item's icon in its own ink, and a dot over a 24 grid's icon lands on its strokes.
+fn sidebar_glass_node(k : view::View, key : String, title : () -> String, icon : String, menu : () -> Array[(String, String, Bool, String, Bool)], filled? : () -> Bool) -> Unit {
+  let filled = match filled { Some(x) => x, None => fn() { false } }
 
   sf::host_button_anchor_node(k, title, fn(b) {
     b
@@ -664,8 +665,9 @@ fn sidebar_glass_node(k : view::View, key : String, title : () -> String, icon :
     |> ignore
     let id = ui::tree_read_out_id(b)
     native_workspace_hooked()
-    b.reacts(fn() { (title(), menu(), dot()) }, fn(now) {
-      native_sidebar_items.set(id, hostapi::NavItem::{ id: key, title: now.0, icon: sf::icon_path(icon), dot: now.2, prominent: false, menu: now.1 })
+    b.reacts(fn() { (title(), menu(), filled()) }, fn(now) {
+      let path = sf::icon_path(icon)
+      native_sidebar_items.set(id, hostapi::NavItem::{ id: key, title: now.0, icon: if now.2 { icon_filled(path) } else { path }, dot: false, prominent: false, menu: now.1 })
       if key == "sidebar/filter" {
         native_filter_anchor.v = .Node(b)
       }
@@ -684,6 +686,17 @@ fn sidebar_glass_node(k : view::View, key : String, title : () -> String, icon :
     |> ignore
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// One outline's icon data (icon_path's: a single closed stroke group, `1 2 <n> <points>`, as the funnel's) filled
+/// as well: the same points as a fill group (`2 0 <n> <points>`) under it, so the shape keeps its rounded edge.
+/// Anything else as it is.
+fn icon_filled(path : String) -> String {
+  if !path.starts_with("1 2 ") {
+    return path
+  }
+  "2 0 " + utf16::slice(path, 4, utf16::len(path)) + " " + path
 }
 
 ///|

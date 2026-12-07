@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "motion"
-import "paint"
 import "sf"
 import "sfbase"
 import "signals"
@@ -140,19 +139,6 @@ pub fn filter_narrowed(src : sfbase::Source, ws : String, shown : String) -> Boo
     return false
   }
   sfbase::workspace_projects_on(src, ws)
-}
-
-///|
-/// Draw a 6×6 accent indicator dot on `v` at `(x, y)` using `View::rects` (zero extra layout nodes when inactive).
-pub fn filter_dot_bind(v : view::View, on : () -> Bool, x : Double, y : Double) -> Unit {
-  v.rects(.By(fn() {
-    if on() {
-      [paint::Rect::{ x: x, y: y, w: 6.0, h: 6.0, color: sf::theme().p.accent, corners: (3.0, 3.0, 3.0, 3.0) }]
-    } else {
-      []
-    }
-  }), loc="src/sfpages/sidebar.pion@stillfail")
-  |> ignore
 }
 
 ///|
