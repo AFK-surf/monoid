@@ -470,7 +470,7 @@ jobs:
 
   # Two stations moving chats between them (pion/station-host/tests/e2e) and black-box HTTP/member-door suites
   # (run-node-http-blackbox.mjs), apart from station-host's unit/CLI/live-peers suites and station-host-upkeep's
-  # integration contracts. Split in seven shards (faults-0/1, moves-0/1, copy handoffs, and blackbox-0/1), each
+  # integration contracts. Split in six shards (faults-0/1, moves-0/1, and blackbox-0/1), each
   # building the host on its own CAS slot (seeded from station-host-engines', which builds the same host, until main
   # has saved it). What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
@@ -491,7 +491,6 @@ jobs:
               pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
           - shard: faults-1
             pass: 19
-            rescue: "true"
             files: >-
               pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/group-worker.test.ts
@@ -558,15 +557,16 @@ jobs:
           SUITES: ${{ matrix.suites }}
           MODE: ${{ matrix.mode }}
           BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
-          RESCUE: ${{ matrix.rescue }}
         run: |
           set -euo pipefail
+          NEED_RESCUE=false
+          case " ${FILES:-} " in *" rescue.test.ts "*|*"/rescue.test.ts "*) NEED_RESCUE=true ;; esac
           p_pnpm=""
           trap 'kill ${p_pnpm:-} 2>/dev/null || true' EXIT
           env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
             pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          if [ "${RESCUE:-}" = "true" ]; then
+          if [ "$NEED_RESCUE" = "true" ]; then
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh rescue > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           else
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
@@ -588,7 +588,7 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          if [ "${RESCUE:-}" = "true" ]; then
+          if [ "$NEED_RESCUE" = "true" ]; then
             node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 rescue:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           else
             node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
@@ -614,7 +614,7 @@ jobs:
             fi
           elif [ -n "${FILES:-}" ]; then
             rescue_bin=""
-            if [ "${RESCUE:-}" = "true" ]; then
+            if [ "$NEED_RESCUE" = "true" ]; then
               rescue_bin="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue"
             fi
             # shellcheck disable=SC2086 # (the shard's files, one word each)
