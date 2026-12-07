@@ -2,7 +2,6 @@ import "base_codec"
 import "form"
 import "host_http"
 import "host_mesh"
-import "host_shim"
 import "sql_db"
 import "station_rules_bridge"
 
@@ -13,6 +12,8 @@ import "station_rules_bridge"
 // this station's accounts. With no policy kept or one that is `off`, answered at once and no station is asked;
 // otherwise the stations are listed through the plane and pion/sched decides on the wait pool, never on this actor
 // (503 where the pool is full or the stations cannot be listed). A policy that cannot be read is a 500, never none.
+// In shadow the member's core makes the chat where it was to be made (choose-place.ts): on the station it asked, this
+// one, which is kept beside where the policy would have put it (scheduling_observe.pion).
 
 let SCHED_PLACE_BODY_MOST : Int = 65536
 
@@ -100,7 +101,9 @@ fn Remoting::sched_place(self : Remoting, w : World, owner : TurnOwner, pool : W
         // (what the world is projected of, as /scheduling/explain's: the stations' rows and this station's accounts with
         // their sessions now, read on the actor that keeps them; projected and decided on the pool, as text)
         let input = sched_live_input(w,self.db,owner,ws,rs)
-        let job = SchedPlaceJob::{ask:ask,kept:kept,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:host_shim::wall_ms()}
+        let mut here = ""
+        for row in rs { if prop(row,"here") is Bool(true) { here = field(row,"id") } }
+        let job = SchedPlaceJob::{ask:ask,kept:kept,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:owner.wall_ms(w),shadow:self.sched.shadow,here:here}
         if !pool.submit(SchedPlace(job)) { ask.answer(503,"application/json",said(503,"the station is busy; try again shortly").body) }
       }
     }
@@ -116,11 +119,18 @@ struct SchedPlaceJob {
   input : String
   request : String
   now_ms : Int64
+  shadow : SchedShadow
+  // This station's id: where a chat asked of it in shadow is made.
+  here : String
 }
 
 fn SchedPlaceJob::run(self : SchedPlaceJob) -> Unit {
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   let request = j(self.request)
   let r = sched_place_answer(self.kept,sched_projected(j(self.input),runtime=field(request,"runtime")),request,self.now_ms)
+  if field(self.kept.policy(),"mode") == "shadow" {
+    let decision = prop(j(r.body),"decision")
+    self.shadow.record(self.ask.viewer.workspace,"chat",self.now_ms,self.here,field(prop(decision,"selected"),"targetId"),sched_shadow_reason(decision))
+  }
   self.ask.answer(r.status,"application/json",r.body)
 }

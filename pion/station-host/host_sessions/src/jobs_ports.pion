@@ -252,8 +252,11 @@ fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::J
       match said {
         Ok(v) => {
           let line : Map[String,Bool] = Map::new()
-          for row in (match v { Arr(rows) => rows; _ => match prop(v,"jobs") { Arr(rows) => rows; _ => [] } }) { line.set(field(row,"id"),true) }
+          let rows = match v { Arr(rows) => rows; _ => match prop(v,"jobs") { Arr(rows) => rows; _ => [] } }
+          for row in rows { line.set(field(row,"id"),true) }
           forget_job_asks(self.db,self.jobs.asks,line)
+          // (the slots it holds and the tasks waiting for them, said to the scheduler as the queue reads them)
+          match self.plane { Some(p) if slots >= 0 => { let (busy,queued) = task_slots_held(rows); let _ = p.set_host_task_slots(busy,queued) }; _ => () }
         }
         Err(_) => ()
       }

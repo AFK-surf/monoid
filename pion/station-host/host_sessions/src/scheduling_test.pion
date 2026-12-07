@@ -116,10 +116,10 @@ test "the policy API: members read, owners and admins write the next epoch, a st
   let ev = open_member_events(dir, db, None)
   let member = viewer_of("w1", true, "member")
   let admin = viewer_of("w1", true, "admin")
-  let none = sched_of(sched_policy_get(db, sched_ask(member, "GET", "")))
-  sched_must(base_codec::json_stringify(none) == "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null}", "none yet: " + base_codec::json_stringify(none))
-  sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, sub: "" }, "GET", "")).status == 403, "no person, none")
-  sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, workspace: "" }, "GET", "")).status == 403, "no workspace, none")
+  let none = sched_of(sched_policy_get(db, sched_ask(member, "GET", ""), SchedShadow::new()))
+  sched_must(base_codec::json_stringify(none) == "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}", "none yet: " + base_codec::json_stringify(none))
+  sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, sub: "" }, "GET", ""), SchedShadow::new()).status == 403, "no person, none")
+  sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, workspace: "" }, "GET", ""), SchedShadow::new()).status == 403, "no workspace, none")
   let (m, mc) = sched_policy_put(db, ev, sched_ask(member, "PUT", sched_put_body(SCHED_T_POLICY, "")))
   sched_must(m.status == 403 && !mc, "a member writes nothing")
   let huge = "{\"policy\":" + SCHED_T_POLICY + ",\"pad\":\"" + sched_pad(262144) + "\"}"
@@ -144,8 +144,8 @@ test "the policy API: members read, owners and admins write the next epoch, a st
   sched_must(stale.status == 409 && !stale_changed && sched_epoch(sched_of(stale)) == 1L && field(sched_of(stale), "policyHash") == a.hash, "a write over one it did not read: 409 with what stands")
   let (next, _) = sched_policy_put(db, ev, sched_ask(viewer_of("w1", true, "owner"), "PUT", sched_put_body(SCHED_T_SHADOW, "1")))
   sched_must(next.status == 200 && sched_epoch(sched_of(next)) == 2L && field(prop(sched_of(next), "policy"), "mode") == "shadow", "the next epoch")
-  sched_must(sched_epoch(sched_of(sched_policy_get(db, sched_ask(member, "GET", "")))) == 2L, "read back")
-  sched_must(sched_epoch(sched_of(sched_policy_get(db, sched_ask(viewer_of("w2", false, "member"), "GET", "")))) == 0L, "another workspace's is its own")
+  sched_must(sched_epoch(sched_of(sched_policy_get(db, sched_ask(member, "GET", ""), SchedShadow::new()))) == 2L, "read back")
+  sched_must(sched_epoch(sched_of(sched_policy_get(db, sched_ask(viewer_of("w2", false, "member"), "GET", ""), SchedShadow::new()))) == 0L, "another workspace's is its own")
   db.close()
 }
 

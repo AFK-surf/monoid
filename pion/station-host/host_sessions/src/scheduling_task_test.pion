@@ -43,7 +43,7 @@ fn task_placed_by(policy : base_codec::Json, source : String, rows : Array[base_
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
   let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
   let input = sched_world_input(sched_task_rows(rows), sched_j("{\"profiles\":[]}"), "node-linux-a", "w1", Some("w1"))
-  let job = SchedTaskJob::{ box: box, session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(policy), source: source, input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "lin@example.com")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)) }
+  let job = SchedTaskJob::{ box: box, session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(policy), source: source, input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "lin@example.com")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: "", shadow: SchedShadow::new(), ws: "w1" }
   job.run()
   match box.try_recv() { Ok(Some(TaskPlaced(p))) => p; _ => panic("the actor was handed no placement") }
 }
@@ -70,12 +70,12 @@ test "station_task auto: which calls are placed, and what of them pion/sched tak
   sched_must(request == "{\"kind\":\"compute_task\",\"key\":\"chat:c1/k1\",\"requester\":\"lin@example.com\",\"taskClass\":\"small\",\"require\":{\"os\":\"linux\",\"cpus\":2},\"prefer\":{\"stickyStation\":\"node-linux-a\"}}", "what pion/sched takes: " + request)
   let classed = base_codec::json_stringify(sched_task_request(task_call("\"small\":true,\"taskClass\":\"build\",\"require\":\"gpu\""), "chat:c1", ""))
   sched_must(classed == "{\"kind\":\"compute_task\",\"key\":\"chat:c1/k1\",\"taskClass\":\"build\"}", "its own class first, no requester unknown, no require not an object: " + classed)
-  // (what is not placed at all, and why: a task that takes the screen among them, by either way of saying it)
+  // (what is not placed at all, and why; a task that takes the screen is placed where a station says it has one)
   let unplaced = fn(more : String) -> String { sched_task_unplaced(task_call(more)) }
   sched_must(unplaced("") == "" && unplaced("\"require\":{\"os\":\"linux\",\"screen\":false},\"screen\":false,\"small\":true") == "", "placed")
-  sched_must(unplaced("\"screen\":true").contains("takes the screen") && unplaced("\"require\":{\"screen\":true}").contains("takes the screen") && unplaced("\"screen\":true").contains("nothing was started"), "the screen: named, never placed")
+  sched_must(unplaced("\"screen\":true") == "" && unplaced("\"require\":{\"screen\":true}") == "", "the screen: placed by what stations say")
   sched_must(unplaced("\"require\":\"gpu\"").starts_with("require: an object") && unplaced("\"prefer\":[]").starts_with("prefer: an object"), "require and prefer are objects")
-  sched_must(sched_task_unplaced(sched_j("{\"station\":\"auto\",\"action\":\"get\",\"key\":\"k1\"}")).contains("run and prepare alone") && sched_task_unplaced(sched_j("{\"station\":\"auto\",\"action\":\"run\",\"key\":\"k1\"}")) == "command is required for run" && sched_task_unplaced(sched_j("{\"action\":\"prepare\",\"key\":\"k1\",\"screen\":true}")).contains("takes the screen"), "the rest names its station, a run its command, a prepare's screen too")
+  sched_must(sched_task_unplaced(sched_j("{\"station\":\"auto\",\"action\":\"get\",\"key\":\"k1\"}")).contains("run and prepare alone") && sched_task_unplaced(sched_j("{\"station\":\"auto\",\"action\":\"run\",\"key\":\"k1\"}")) == "command is required for run" && sched_task_unplaced(sched_j("{\"action\":\"prepare\",\"key\":\"k1\",\"screen\":true}")) == "", "the rest names its station, a run its command")
   let named = base_codec::json_stringify(sched_task_named(task_call("\"require\":{\"gpu\":true}"), "node-gpu-b"))
   sched_must(named == "{\"action\":\"run\",\"key\":\"k1\",\"command\":\"true\",\"require\":{\"gpu\":true},\"station\":\"node-gpu-b\"}", "sent as one named: " + named)
 }
@@ -130,21 +130,22 @@ test "station_task auto under a policy in force: its pools, its spillover and it
 
 test "station_task auto: the workspace's policy in force, the built-in one for none, off or shadowed, nothing for one unread" {
   let db = sched_db()
-  let source = fn(ws : String) -> String { match sched_task_policy(db, ws) { Ok((_, s)) => s; Err(e) => panic(e) } }
+  let source = fn(ws : String) -> String { match sched_task_policy(db, ws) { Ok((_, s, _)) => s; Err(e) => panic(e) } }
   sched_must(source("task-w1") == "builtin", "none kept")
   sched_must(sched_policy_merge(db, "task-w1", sched_kept(SCHED_T_SHADOW)) is Ok(_), "shadow kept")
   sched_must(source("task-w1") == "builtin", "shadowed")
+  match sched_task_policy(db, "task-w1") { Ok((_, _, Some(p))) => sched_must(field(p, "mode") == "shadow", "judged beside"); _ => panic("the shadow policy is judged beside") }
   sched_must(sched_policy_merge(db, "task-w1", SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]}"), epoch: 2L }) is Ok(_), "off kept")
   sched_must(source("task-w1") == "builtin", "off")
   let kept = SchedPolicy::{ ..sched_kept(TASK_T_POLICY), epoch: 3L }
   sched_must(sched_policy_merge(db, "task-w1", kept) is Ok(_), "enforce kept")
-  match sched_task_policy(db, "task-w1") { Ok((p, s)) => sched_must(s == "workspace" && base_codec::json_stringify(p) == kept.text, "the workspace's own"); Err(e) => panic(e) }
+  match sched_task_policy(db, "task-w1") { Ok((p, s, shadow)) => sched_must(s == "workspace" && base_codec::json_stringify(p) == kept.text && shadow is None, "the workspace's own"); Err(e) => panic(e) }
   sched_must(source("task-w2") == "builtin", "in its workspace alone")
   db.close()
   // (no table to read: never taken as none; what was last read stands, a workspace never read is refused)
   let broken = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   sched_must(sched_task_policy(broken, "task-w3") is Err(_), "unreadable and never read: nothing placed")
-  match sched_task_policy(broken, "task-w1") { Ok((_, s)) => sched_must(s == "workspace", "what stood stands"); Err(e) => panic(e) }
+  match sched_task_policy(broken, "task-w1") { Ok((_, s, _)) => sched_must(s == "workspace", "what stood stands"); Err(e) => panic(e) }
   broken.close()
 }
 
@@ -154,7 +155,7 @@ test "station_task auto: a stopping station answers the call, and the tool's sch
   box.stop()
   let answers : Channel[host_http::Reply] = Channel::new(1)
   let call = task_call("")
-  let job = SchedTaskJob::{ box: box, session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: "{\"stations\":[]}", request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(answers) }
+  let job = SchedTaskJob::{ box: box, session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: "{\"stations\":[]}", request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(answers), shadow_policy: "", shadow: SchedShadow::new(), ws: "w1" }
   job.run()
   match answers.try_recv() { Ok(Some(r)) => sched_must(r.body.contains("station stopping") && r.body.contains("\"isError\":true"), "told: " + r.body); _ => panic("the call was left unanswered") }
   let decl = match find_tool_decl("station_task") { Some(d) => d; None => panic("station_task") }

@@ -70,8 +70,22 @@ pub fn PlaneInbox::set_host_account_summary(self : PlaneInbox, said : String) ->
   changed
 }
 
-// `scheduling` as `describe` says it in `workspace`: config.json's (labels, taints, the egress group, slots and caps)
-// with, once the sessions actor said them, that workspace's `accountSummary` alone (`[]` where it has no usable
+// The task CPU slots the station's queue holds (`busy`: the slots of the tasks it runs, a small one's none) and the
+// tasks waiting there for slots (`queued`: neither a small one nor one waiting for the screen), as the sessions actor
+// read its queue: a change is said to peers and the hub at once, the same again tells nobody (true: it changed).
+pub fn PlaneInbox::set_host_task_slots(self : PlaneInbox, busy : Int, queued : Int) -> Bool {
+  let was = self.task_slots.lock()
+  let changed = was.length() != 2 || was[0] != busy || was[1] != queued
+  if changed { self.task_slots.set([busy, queued]) }
+  self.task_slots.unlock()
+  if changed { let _ = self.description_generation.fetch_add(1) }
+  changed
+}
+
+// `scheduling` as `describe` says it in `workspace`: config.json's (labels, taints, the egress group, slots, caps and
+// screen) with, where it gives task CPU slots and the sessions actor read its queue, those held and free now
+// (`busyCpuSlots`, `freeCpuSlots`: none fewer than 0) and the tasks waiting for them (`queuedTasks`), and, once the
+// sessions actor said them, that workspace's `accountSummary` alone (`[]` where it has no usable
 // account there: never another workspace's) and the station's `activeSessions`. Null where neither is said: a station
 // that sets no scheduling and has not counted its accounts yet describes itself as one from before.
 pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> base_codec::Json {
@@ -79,6 +93,17 @@ pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> 
   let mut any = false
   match self.host_scheduling() {
     Obj(sched) => { any = true; for kv in sched { if kv.0 != "accountSummary" && kv.0 != "activeSessions" { fields.push(kv) } } }
+    _ => ()
+  }
+  let held = self.task_slots.lock()
+  self.task_slots.unlock()
+  match base_codec::json_obj_get(fields,"taskCpuSlots") {
+    Some(Num(n,_)) if held.length() == 2 => {
+      let free = n.to_int() - held[0]
+      fields.push(("busyCpuSlots",base_codec::json_int(held[0])))
+      fields.push(("freeCpuSlots",base_codec::json_int(if free > 0 { free } else { 0 })))
+      fields.push(("queuedTasks",base_codec::json_int(held[1])))
+    }
     _ => ()
   }
   let raw = self.account_summary.lock()

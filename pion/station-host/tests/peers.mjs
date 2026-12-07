@@ -69,7 +69,8 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
         await writeFile(join(dir, "agent/skills/peer-contract/SKILL.md"), "---\nname: peer-contract\ndescription: Peer test\n---\nSample peer skill\n");
         await writeFile(join(dir, "agent/skills/peer-contract/reference.md"), "Sample reference file\n");
       }
-      await writeFile(join(dir, "config.json"), JSON.stringify({ profiles, acceptAutoChats: name === "beta", language: "en", maxNudges: 0 }));
+      // (task CPU slots: one on alpha, three on beta, which its own queue's tests and the placements below count)
+      await writeFile(join(dir, "config.json"), JSON.stringify({ profiles, acceptAutoChats: name === "beta", language: "en", maxNudges: 0, scheduling: { taskCpuSlots: name === "beta" ? 3 : 1 } }));
       peers.push({ id, name, ips: [], dir });
     }
     const rows = () => peers.filter((p) => p.ips.length > 0).map(({ id, name, ips }) => ({ id, name, ips }));
@@ -556,13 +557,39 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.equal(explained.trace.scored.length, 2);
     assert.equal(explained.job, undefined);
     assert.deepEqual([jobsNamed("Refused task"), jobsNamed("Explained task")], [[0, 0], [0, 0]]);
-    // (a task that takes the screen is named: no station says whether it has one)
+    // (a task that takes the screen goes only where a station says it has one: neither does)
     for (const screen of [{ screen: true }, { require: { screen: true } }]) {
       const unplaced = await auto({ action: "run", key: "auto-screen", name: "Screen task", command: "true", ...screen });
       assert.equal(unplaced.isError, true);
-      assert.match(unplaced.content[0].text, /takes the screen/);
+      const noScreen = JSON.parse(unplaced.content[0].text);
+      assert.deepEqual([...new Set(noScreen.filteredOut.map((f) => `${f.targetId} ${f.code}`))].sort(), [alpha.id, beta.id].map((id) => `${id} REQUIRE_SCREEN`).sort());
     }
     assert.deepEqual(jobsNamed("Screen task"), [0, 0]);
+    // (what it asks of the machine is checked as the station that would run it checks it, before any is picked)
+    for (const require of [{ cpus: 0.5 }, { memoryMaxBytes: 1024 }]) {
+      const fraction = await auto({ action: "run", key: "auto-fraction", name: "Fraction task", command: "true", require });
+      assert.equal(fraction.isError, true);
+      assert.match(fraction.content[0].text, /^require: (cpus must be a whole number from 1 to 1024|memoryMaxBytes must be a whole number of bytes, 64 MiB at least): nothing was started/);
+    }
+    assert.deepEqual(jobsNamed("Fraction task"), [0, 0]);
+    // Two tasks placed one after the other on alpha's one slot: the first is held there until alpha's word counts
+    // it (host_sessions scheduling_observe.pion), so the second goes to beta, which has slots free, and runs at once.
+    const holds = [join(root, "held-1"), join(root, "held-2")];
+    for (const f of holds) execFileSync("mkfifo", [f]);
+    const held = [];
+    for (const [i, f] of holds.entries()) {
+      const got = await auto({ action: "run", key: `auto-held-${i}`, name: "Held task", command: `cat "${f}"`, prefer: { stickyStation: alpha.id } });
+      assert.ok(!got.isError, got.content[0].text);
+      held.push(JSON.parse(got.content[0].text));
+    }
+    assert.deepEqual(held.map((h) => [h.station, h.placement.action]), [[alpha.id, "admit_now"], [beta.id, "admit_now"]]);
+    // (and alpha says its slot taken as its queue counts it)
+    await until(async () => {
+      const said = JSON.parse(await call("station_list", { station: "alpha" })).scheduling;
+      assert.deepEqual([said.taskCpuSlots, said.busyCpuSlots, said.freeCpuSlots, said.queuedTasks], [1, 1, 0, 0]);
+    });
+    for (const f of holds) await writeFile(f, "");
+    await until(() => assert.deepEqual(jobsNamed("Held task"), [1, 1]));
     const follow = await auto({ action: "get", key: "auto-placed" });
     assert.equal(follow.isError, true);
     assert.match(follow.content[0].text, /places run and prepare alone/);
