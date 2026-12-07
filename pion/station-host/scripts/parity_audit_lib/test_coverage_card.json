@@ -186,20 +186,26 @@
     },
     {
       "ts_file": "station/test/card-outcomes-no-history.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_before_place_test.pion",
           "test": "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/store_v12_compat_parity_test.pion",
+          "test": "parity(card-outcomes-no-history): v12 compressed zstd archive restore preserves triggers, marks incomplete, and aggregates new card outcomes without turns"
+        },
+        {
+          "file": "pion/station-host/host_main/src/schema_v12_test.pion",
+          "test": "parity(card-outcomes-no-history): host_main::open_schema_db handles with-cards, without-cards, and existing-outcome v12 archives"
         }
       ],
       "bugs_fixed": [
         "pion/station-main/packages/station_store/src/card_outcomes.pion, host_main/src/schema.pion, host_sessions/src/actor.pion: implemented idempotent non-blocking v13 add_card_outcomes_nonblocking (0-column-read existence check + card_outcomes_incomplete + INDEXED BY entries_people_by_n trigger) wired into open_schema_db and actor_card_tick"
       ],
-      "missing_assertions": [
-        "station/test/card-outcomes-no-history.test.ts:71-148: compressed v12 archive restore (fileAway) with pre-card_outcomes entries remains Node-only because Pion station_store explicitly rejects legacy v12 databases"
-      ],
-      "notes": "Verifies existing v13 DB non-blocking install under write lock, zero entries column reads via Db::set_query_observer, card_outcomes_incomplete persistence across reopen, builders_requested::usage_chats_ready refusal, and Host answer_read_at(usage) cardsIncomplete reporting."
+      "missing_assertions": [],
+      "notes": "Verified through real host_main::open_schema_db + Store::open: old-DB add_card_outcomes without entries scan, archived thread with options card (marks incomplete, preserves triggers for new cards), archived thread without options card (leaves card_outcomes complete), and archived answer not mutating existing card_outcomes row."
     },
     {
       "ts_file": "station/test/card-pending-legacy-edit.test.ts",
