@@ -149,7 +149,7 @@ test "parity(packed-stream): restore_transcript and packed_read_segments enforce
   })
   debug_assert(stopped is Ok(true) && seen_frames == 1, "early stop stops after first frame")
 
-  // 5. Wrong-size frame in seek table rejected with exact error.
+  // 5. Wrong-size frame in seek table rejected with exact error (both over-declared and under-declared).
   let bad_multi = unarchive_concat([
     left,
     right,
@@ -161,8 +161,132 @@ test "parity(packed-stream): restore_transcript and packed_read_segments enforce
     Ok(_) => panic("wrong-size frame must fail")
   }
 
+  // 6. Under-declared seek table size (body="hello" 5 bytes, declared=2) rejects BEFORE delivering any bytes to take,
+  //    even when take would stop early on the first chunk.
+  let hello = "hello".to_bytes()
+  let hello_packed = unarchive_zstd_compress(client, hello)
+  let under_path = dir + "/under.zst"
+  let under_archive = unarchive_concat([hello_packed, unarchive_seek_table([(hello_packed.length().to_int64(), 2L)])])
+  debug_assert(station_sys::write_file_atomic(under_path, under_archive, 384), "write under.zst")
+  let mut delivered = 0
+  match transcript_io::packed_read_segments(client, under_path, 0L, None, true, fn(_ : Bytes) -> Result[Bool, String] {
+    delivered += 1
+    Ok(false)
+  }) {
+    Err(e) => {
+      debug_assert(e == "a put-away transcript frame has the wrong size", "expected wrong size error, got: " + e)
+      debug_assert(delivered == 0, "under-declared frame must not deliver bytes before rejecting, delivered=" + delivered.to_string())
+    }
+    Ok(_) => panic("under-declared frame must fail before early stop")
+  }
+  let _ = station_sys::unlink(under_path)
+
+  // 7. Truncated checksum frame using the verified Content_Checksum_Flag=1 (0x04) 16-byte frame above
+  //    (missing the last byte of its 4-byte xxHash64 trailer): MUST reject BEFORE delivering any bytes
+  //    to an early-stop callback (delivered == 0).
+  debug_assert((complete[4].to_int() & 4) == 4 && orig.length() == 16, "reused 16-byte checksummed frame has checksum flag=1")
+  let mut cut16_delivered = 0
+  match transcript_io::packed_read_segments(client, packed_path, 0L, None, true, fn(b : Bytes) -> Result[Bool, String] {
+    cut16_delivered += b.length()
+    Ok(false)
+  }) {
+    Err(e) => {
+      debug_assert(e == "a put-away transcript frame ended early", "expected ended early error, got: " + e)
+      debug_assert(cut16_delivered == 0, "truncated checksum frame must deliver 0 bytes before rejecting, got " + cut16_delivered.to_string())
+    }
+    Ok(_) => panic("truncated checksum frame must fail even when callback stops early")
+  }
+
+  // 8. Regression: production packed_read_segments closes its actual allocated zstd decoder handle
+  //    (probed via bracketing zstd.open marker IDs before and after the production read).
+  let open_marker = fn() -> Int64 {
+    let j = match client.shell_call_wait("zstd.open", base_codec::json_obj([]), None) {
+      Ok((Some(v), _)) => v
+      _ => panic("zstd.open marker failed")
+    }
+    let id_j = match builders_core::json_get_last(j, "id") {
+      Some(v) => v
+      None => panic("missing zstd.open id")
+    }
+    let _ = client.shell_call_wait("zstd.close", base_codec::json_obj([("id", id_j)]), None)
+    match id_j {
+      base_codec::Json::Num(d, _) => d.to_int64()
+      _ => panic("unexpected zstd.open id type")
+    }
+  }
+  let leak_path = dir + "/ok-leak-check.zst"
+  debug_assert(station_sys::write_file_atomic(leak_path, ok_zst, 384), "write ok-leak-check.zst")
+  let id_before = open_marker()
+  debug_assert(
+    transcript_io::packed_read_segments(client, leak_path, 0L, None, true, fn(_ : Bytes) -> Result[Bool, String] { Ok(true) }) is Ok(true),
+    "packed_read_segments full read ok",
+  )
+  let id_after = open_marker()
+  debug_assert(id_after > id_before + 1L, "packed_read_segments must have allocated at least one zstd decoder handle")
+  let mut hid = id_before + 1L
+  while hid < id_after {
+    match client.shell_call_wait("zstd.push", base_codec::json_obj([("id", base_codec::json_int64(hid))]), Some("x".to_bytes())) {
+      Err(e) => debug_assert(e.message.contains("no handle"), "production decoder handle " + hid.to_string() + " leaked: " + e.message)
+      Ok(_) => panic("production decoder handle " + hid.to_string() + " was not closed!")
+    }
+    hid += 1L
+  }
+  let _ = station_sys::unlink(leak_path)
+
   host_native::release_shell()
   let _ = station_sys::unlink(packed_path)
   let _ = station_sys::unlink(multi_path)
+  let _ = station_sys::rmdir(dir)
+}
+
+// Mirrors `station/test/packed-stream.test.ts:12-41` for incompressible 4 MiB frames:
+// stopping after the first decompressed piece returns a bounded (<= 1 MiB) prefix
+// matching the original byte-for-byte without unpacking the full 4 MiB frame.
+test "parity(packed-stream): 4 MiB single-frame early stop returns bounded prefix" {
+  let dir = station_sys::tmpdir() + "/packed-stream-4m-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+
+  let orig_len = 4194304
+  let original = Bytes::new(orig_len)
+  let mut state = 0x9E3779B97F4A7C15L
+  for i in 0..<orig_len {
+    state = state ^ (state << 13L)
+    state = state ^ ((state >> 7L) & 0x01FFFFFFFFFFFFFFL)
+    state = state ^ (state << 17L)
+    original[i] = (state & 0xFFL).to_int() as Byte
+  }
+  let packed = unarchive_zstd_compress(client, original)
+  debug_assert(packed.length() > 1048576, "4 MiB random data stays > 1 MiB compressed")
+  let path = dir + "/history-4m.zst"
+  let archive = unarchive_concat([packed, unarchive_seek_table([(packed.length().to_int64(), orig_len.to_int64())])])
+  debug_assert(station_sys::write_file_atomic(path, archive, 384), "write history-4m.zst")
+
+  let mut got_piece : Option[Bytes] = None
+  let mut pieces = 0
+  let res = transcript_io::packed_read_segments(
+    client,
+    path,
+    0L,
+    None,
+    true,
+    fn(chunk : Bytes) -> Result[Bool, String] {
+      pieces += 1
+      got_piece = Some(chunk)
+      Ok(false)
+    },
+  )
+  debug_assert(res is Ok(true), "packed_read_segments early stop must return Ok(true)")
+  debug_assert(pieces == 1, "must stop after first piece")
+  let first = match got_piece {
+    Some(b) => b
+    None => panic("archive must yield a first piece")
+  }
+  debug_assert(first.length() > 0 && first.length() <= 1048576, "first decompressed piece must be <= 1 MiB, got " + first.length().to_string())
+  debug_assert(first == original.slice(0, first.length()), "first piece must match original prefix byte-for-byte")
+
+  host_native::release_shell()
+  let _ = station_sys::unlink(path)
   let _ = station_sys::rmdir(dir)
 }
