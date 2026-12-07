@@ -806,10 +806,12 @@ fn suspend_holds_every_thread_and_resume_lets_them_go() {
     assert_eq!(status("--suspend", &[]), Some(2));
 }
 
+type CapturedRequests = Vec<(String, String, String, Vec<u8>)>;
+
 /// Minimal HTTP/1.1 test server that captures each request's method, path, headers and body, returning canned replies.
 fn mock_job_server(
     replies: Vec<(u16, &'static str)>,
-) -> (String, std::thread::JoinHandle<Vec<(String, String, String, Vec<u8>)>>) {
+) -> (String, std::thread::JoinHandle<CapturedRequests>) {
     use std::io::Read;
     use std::net::TcpListener;
 

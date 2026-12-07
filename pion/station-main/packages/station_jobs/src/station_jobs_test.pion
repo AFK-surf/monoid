@@ -3759,10 +3759,11 @@ test "parity(load): unknown or out-of-range memory is never reported as availabl
   }
 }
 
-test "install_win_job_command installs exe and dll, replaces locked exe via .old, and removes legacy wrappers" {
+test "install_win_job_command installs exe and dll (dll before exe), replaces locked exe via .old, and removes only .cmd" {
   let mfs = MemFs::new(5000L)
   let base_fs = mfs.to_port()
   let locked_dst : Array[Bool] = [false]
+  let installed_order : Array[String] = []
   let fs = FsPort::{
     ..base_fs,
     rename: fn(src : String, dst : String) -> Bool {
@@ -3770,7 +3771,11 @@ test "install_win_job_command installs exe and dll, replaces locked exe via .old
       if locked_dst[0] && dst == "/data/jobs/bin/stillfail-job.exe" && (base_fs.exists)(dst) {
         false
       } else {
-        (base_fs.rename)(src, dst)
+        let ok = (base_fs.rename)(src, dst)
+        if ok && (dst == "/data/jobs/bin/ghostty-vt.dll" || dst == "/data/jobs/bin/stillfail-job.exe") {
+          installed_order.push(dst)
+        }
+        ok
       }
     },
   }
@@ -3782,18 +3787,25 @@ test "install_win_job_command installs exe and dll, replaces locked exe via .old
 
   expect(install_win_job_command("/data/jobs", fs, "/rel/stillfail-runner.exe"), "initial install succeeds")
   expect((fs.read_file)("/data/jobs/bin/stillfail-job.exe") == Some("runner-v1"), "installed runner-v1")
-  expect(!(fs.exists)("/data/jobs/bin/stillfail-job"), "removed legacy POSIX script")
+  expect((fs.exists)("/data/jobs/bin/stillfail-job"), "kept POSIX script for Git Bash")
   expect(!(fs.exists)("/data/jobs/bin/stillfail-job.cmd"), "removed legacy .cmd wrapper")
   expect(!(fs.exists)("/data/jobs/bin/stillfail-job.exe.1.old"), "swept stale .old")
   expect(!(fs.exists)("/data/jobs/bin/stillfail-job.exe.1.tmp"), "swept stale .tmp")
 
-  // Locked-exe upgrade + ARM64 ghostty-vt.dll co-install.
+  // Locked-exe upgrade + ARM64 ghostty-vt.dll co-install (DLL staged before exe).
+  installed_order.clear()
   locked_dst[0] = true
   mfs.put_file("/rel/stillfail-runner.exe", "runner-v2")
   mfs.put_file("/rel/ghostty-vt.dll", "dll-v1")
   expect(install_win_job_command("/data/jobs", fs, "/rel/stillfail-runner.exe"), "locked upgrade succeeds")
   expect((fs.read_file)("/data/jobs/bin/stillfail-job.exe") == Some("runner-v2"), "upgraded to runner-v2")
   expect((fs.read_file)("/data/jobs/bin/ghostty-vt.dll") == Some("dll-v1"), "installed ghostty-vt.dll")
+  expect(
+    installed_order.length() == 2 &&
+    installed_order[0] == "/data/jobs/bin/ghostty-vt.dll" &&
+    installed_order[1] == "/data/jobs/bin/stillfail-job.exe",
+    "ghostty-vt.dll installed before stillfail-job.exe",
+  )
 
   // Removing ghostty-vt.dll beside runner removes it from jobs/bin on next install.
   let _ = (base_fs.remove_file)("/rel/ghostty-vt.dll")

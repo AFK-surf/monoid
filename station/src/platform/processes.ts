@@ -92,9 +92,10 @@ function installLockedFile(src: string, dst: string) {
 }
 
 /// Installs the native multi-call `stillfail-job.exe` (and `ghostty-vt.dll` beside it when present, e.g. Windows
-/// ARM64) into `binDir` from `stillfail-runner.exe`, removing stale `stillfail-job` / `stillfail-job.cmd` wrappers so
-/// every shell and non-shell runtime (`execFileSync`, Python, Go, Rust) invokes the native binary directly. Returns
-/// `false` if no runner binary is available so the caller can fall back to the script wrapper.
+/// ARM64) into `binDir` from `stillfail-runner.exe`, removing the legacy `stillfail-job.cmd` wrapper while keeping the
+/// extensionless POSIX `stillfail-job` script so Git Bash still avoids MSYS2 path rewriting and non-shell runtimes
+/// (`execFileSync`, Python, Go, Rust), `cmd`, and PowerShell invoke the native `.exe` directly. Returns `false` if no
+/// runner binary is available so the caller can fall back to the script wrapper.
 export function installWinJobCommand(binDir: string, source?: string): boolean {
   let runner = source;
   if (runner === undefined) {
@@ -115,22 +116,22 @@ export function installWinJobCommand(binDir: string, source?: string): boolean {
       }
     }
   } catch {}
-  installLockedFile(runner, join(binDir, "stillfail-job.exe"));
   const dll = join(dirname(runner), RUNNER_DLL);
   const dstDll = join(binDir, RUNNER_DLL);
-  if (existsSync(dll)) { // sync: once at Jobs startup, before the station serves
-    installLockedFile(dll, dstDll);
-  } else if (existsSync(dstDll)) { // sync: once at Jobs startup, before the station serves
+  const hasDll = existsSync(dll); // sync: once at Jobs startup, before the station serves
+  // Stage the companion DLL before replacing the exe so a concurrent spawn never sees a new exe without its DLL.
+  if (hasDll) installLockedFile(dll, dstDll);
+  installLockedFile(runner, join(binDir, "stillfail-job.exe"));
+  if (!hasDll && existsSync(dstDll)) { // sync: once at Jobs startup, before the station serves
     try {
       unlinkSync(dstDll); // sync: once at Jobs startup, before the station serves
     } catch {}
   }
-  // Remove legacy POSIX script and `.cmd` wrapper: Git Bash prefers extensionless `stillfail-job` over `.exe`.
-  for (const legacy of ["stillfail-job", "stillfail-job.cmd"]) {
-    try {
-      rmSync(join(binDir, legacy), { force: true }); // sync: once at Jobs startup, before the station serves
-    } catch {}
-  }
+  // Remove only `.cmd`: keep extensionless POSIX `stillfail-job` for Git Bash (avoids MSYS2 path rewriting on args);
+  // CreateProcess, cmd.exe, and PowerShell ignore extensionless files and resolve `stillfail-job.exe` directly.
+  try {
+    rmSync(join(binDir, "stillfail-job.cmd"), { force: true }); // sync: once at Jobs startup, before the station serves
+  } catch {}
   return true;
 }
 

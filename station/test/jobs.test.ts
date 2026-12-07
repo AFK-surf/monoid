@@ -256,15 +256,17 @@ describe("jobs", { concurrency: true }, () => {
     if (!WINDOWS) {
       assert.deepEqual(binEntries, ["stillfail-job"]);
     } else if (binEntries.includes("stillfail-job.exe")) {
-      // Native multi-call exe replaces legacy POSIX script and `.cmd` wrapper (optional ARM64 ghostty-vt.dll beside it).
-      assert.ok(!binEntries.includes("stillfail-job") && !binEntries.includes("stillfail-job.cmd"), `unexpected legacy wrappers: ${binEntries}`);
-      assert.ok(binEntries.every((n) => n === "stillfail-job.exe" || n === "ghostty-vt.dll"), `unexpected entries: ${binEntries}`);
+      // Native multi-call exe replaces `.cmd` while keeping extensionless POSIX `stillfail-job` for Git Bash
+      // (optional ARM64 ghostty-vt.dll beside it).
+      assert.ok(binEntries.includes("stillfail-job"), `expected POSIX stillfail-job script: ${binEntries}`);
+      assert.ok(!binEntries.includes("stillfail-job.cmd"), `unexpected legacy .cmd wrapper: ${binEntries}`);
+      assert.ok(binEntries.every((n) => n === "stillfail-job" || n === "stillfail-job.exe" || n === "ghostty-vt.dll"), `unexpected entries: ${binEntries}`);
     } else {
       assert.deepEqual(binEntries, ["stillfail-job", "stillfail-job.cmd"]);
     }
   });
 
-  test("installWinJobCommand installs native exe, copies ghostty-vt.dll, upgrades cleanly, and removes legacy wrappers", () => {
+  test("installWinJobCommand installs native exe, copies ghostty-vt.dll, upgrades cleanly, and removes only .cmd", () => {
     const dir = mkdtempSync(join(tmpdir(), "stillfail-win-job-cmd-"));
     dirs.push(dir);
     const srcDir = join(dir, "src");
@@ -279,7 +281,7 @@ describe("jobs", { concurrency: true }, () => {
     writeFileSync(join(binDir, "stillfail-job.exe.123.tmp"), "stale");
 
     assert.equal(installWinJobCommand(binDir, runner), true);
-    assert.deepEqual(readdirSync(binDir).sort(), ["stillfail-job.exe"]);
+    assert.deepEqual(readdirSync(binDir).sort(), ["stillfail-job", "stillfail-job.exe"]);
     assert.equal(readFileSync(join(binDir, "stillfail-job.exe"), "utf8"), "runner-v1");
 
     // Upgrade + ARM64 ghostty-vt.dll beside runner.
@@ -287,46 +289,51 @@ describe("jobs", { concurrency: true }, () => {
     const dll = join(srcDir, "ghostty-vt.dll");
     writeFileSync(dll, "dll-v1");
     assert.equal(installWinJobCommand(binDir, runner), true);
-    assert.deepEqual(readdirSync(binDir).sort(), ["ghostty-vt.dll", "stillfail-job.exe"]);
+    assert.deepEqual(readdirSync(binDir).sort(), ["ghostty-vt.dll", "stillfail-job", "stillfail-job.exe"]);
     assert.equal(readFileSync(join(binDir, "stillfail-job.exe"), "utf8"), "runner-v2");
     assert.equal(readFileSync(join(binDir, "ghostty-vt.dll"), "utf8"), "dll-v1");
 
     // Switching back to a static build cleans up ghostty-vt.dll.
     rmSync(dll);
     assert.equal(installWinJobCommand(binDir, runner), true);
-    assert.deepEqual(readdirSync(binDir).sort(), ["stillfail-job.exe"]);
+    assert.deepEqual(readdirSync(binDir).sort(), ["stillfail-job", "stillfail-job.exe"]);
 
     // Missing source returns false so caller can fall back.
     assert.equal(installWinJobCommand(binDir, join(srcDir, "missing.exe")), false);
   });
 
-  test("Windows jobs invoke stillfail-job.exe directly via execFileSync without shell: true", { skip: !WINDOWS && "Windows only" }, async () => {
-    const r = new Rig();
-    if (!existsSync(join(r.dir, "jobs", "bin", "stillfail-job.exe"))) return;
-    const door = await openAgentsDoor(
-      { port: 0 }, new McpEndpoint(() => undefined, []), (auth, body) => notifyEndpoint(r.jobs, auth, body), () => null, () => [],
-      (auth, body) => screenEndpoint(r.jobs, auth, body),
-    );
-    r.jobs.setNotifyUrl(door.url.replace(/\/mcp$/, "/jobs/notify"));
-    try {
-      const script = join(r.work, "direct-notify.mjs");
-      await writeFile(
-        script,
-        `import { execFileSync } from "node:child_process";\nexecFileSync("stillfail-job", ["notify", 'direct & 100% "ok" ^ <done>']);\n`,
+  if (WINDOWS) {
+    test("Windows jobs invoke stillfail-job.exe directly via execFileSync without shell: true", async (t) => {
+      const r = new Rig();
+      if (!existsSync(join(r.dir, "jobs", "bin", "stillfail-job.exe"))) {
+        t.skip("stillfail-job.exe not built");
+        return;
+      }
+      const door = await openAgentsDoor(
+        { port: 0 }, new McpEndpoint(() => undefined, []), (auth, body) => notifyEndpoint(r.jobs, auth, body), () => null, () => [],
+        (auth, body) => screenEndpoint(r.jobs, auth, body),
       );
-      const job = await r.jobs.start("s1", "direct", `"${process.execPath.replace(/\\/g, "/")}" direct-notify.mjs`, r.work, null, false);
-      await until("job ends", () => r.state(job.id) !== "running");
-      const ended = r.store.getJob(job.id)!;
-      assert.equal(ended.state, "exited", await tail(ended.log, 20));
-      assert.equal(ended.exitCode, 0, await tail(ended.log, 20));
-      assert.ok(
-        r.said().some((m) => m.includes('direct & 100% "ok" ^ <done>')),
-        `expected verbatim notify in ${JSON.stringify(r.said())}`,
-      );
-    } finally {
-      await door.close(0);
-    }
-  });
+      r.jobs.setNotifyUrl(door.url.replace(/\/mcp$/, "/jobs/notify"));
+      try {
+        const script = join(r.work, "direct-notify.mjs");
+        await writeFile(
+          script,
+          `import { execFileSync } from "node:child_process";\nexecFileSync("stillfail-job", ["notify", 'direct & 100% "ok" ^ <done>']);\n`,
+        );
+        const job = await r.jobs.start("s1", "direct", `"${process.execPath.replace(/\\/g, "/")}" direct-notify.mjs`, r.work, null, false);
+        await until("job ends", () => r.state(job.id) !== "running");
+        const ended = r.store.getJob(job.id)!;
+        assert.equal(ended.state, "exited", await tail(ended.log, 20));
+        assert.equal(ended.exitCode, 0, await tail(ended.log, 20));
+        assert.ok(
+          r.said().some((m) => m.includes('direct & 100% "ok" ^ <done>')),
+          `expected verbatim notify in ${JSON.stringify(r.said())}`,
+        );
+      } finally {
+        await door.close(0);
+      }
+    });
+  }
 
   test("stillfail-job screen: one job's command has the screen at a time; the next waits, and has it once it is given back", { skip: WINDOWS && "a fifo for the gate" }, async () => {
     const r = new Rig();

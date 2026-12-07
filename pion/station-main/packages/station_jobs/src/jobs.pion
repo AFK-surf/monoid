@@ -375,23 +375,11 @@ pub fn JobManager::new(
   }
 }
 
-fn bytes_equal(a : Bytes, b : Bytes) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  for i in 0..<a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-  }
-  true
-}
-
 /// Replaces `dst` with `src_bytes` when different, tolerating a running executable or DLL on Windows by renaming the
 /// live file aside (`*.old`) before moving the staged `.tmp` copy into place.
 fn install_locked_bytes(fs : FsPort, src_bytes : Bytes, dst : String, tag : String) -> Bool {
   match (fs.read_bytes)(dst) {
-    Some(cur) => if bytes_equal(cur, src_bytes) { return true }
+    Some(cur) => if cur == src_bytes { return true }
     None => ()
   }
   let tmp = dst + "." + tag + ".tmp"
@@ -414,9 +402,11 @@ fn install_locked_bytes(fs : FsPort, src_bytes : Bytes, dst : String, tag : Stri
   false
 }
 
+let win_install_seq : Array[Int] = [0]
+
 /// Installs the native multi-call `stillfail-job.exe` (and `ghostty-vt.dll` beside it when present, e.g. Windows
-/// ARM64) into `<jobs_dir>/bin` from `stillfail-runner.exe`, removing stale `stillfail-job` and `stillfail-job.cmd`
-/// wrappers so every shell and non-shell runtime invokes the native binary directly.
+/// ARM64) into `<jobs_dir>/bin` from `stillfail-runner.exe`, removing the legacy `stillfail-job.cmd` wrapper while
+/// keeping the extensionless POSIX `stillfail-job` script for Git Bash (avoiding MSYS2 path rewriting).
 pub fn install_win_job_command(jobs_dir : String, fs : FsPort, runner_path : String) -> Bool {
   let runner_bytes = match (fs.read_bytes)(runner_path) {
     Some(b) => b
@@ -435,26 +425,29 @@ pub fn install_win_job_command(jobs_dir : String, fs : FsPort, runner_path : Str
     }
     None => ()
   }
-  let tag = ((fs.now_ms)()).to_string()
+  let seq = win_install_seq[0] + 1
+  win_install_seq[0] = seq
+  let tag = ((fs.now_ms)()).to_string() + "." + seq.to_string()
+  let src_dll = nodepath::join(fs.sep, [nodepath::dirname(fs.sep, runner_path), WIN_RUNNER_DLL])
+  let dst_dll = nodepath::join(fs.sep, [bin_dir, WIN_RUNNER_DLL])
+  let dll_bytes = (fs.read_bytes)(src_dll)
+  // Stage the companion DLL before replacing the exe so a concurrent spawn never sees a new exe without its DLL.
+  match dll_bytes {
+    Some(bytes) => {
+      if !install_locked_bytes(fs, bytes, dst_dll, tag) {
+        return false
+      }
+    }
+    None => ()
+  }
   let dst_exe = nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".exe"])
   if !install_locked_bytes(fs, runner_bytes, dst_exe, tag) {
     return false
   }
-  let src_dll = nodepath::join(fs.sep, [nodepath::dirname(fs.sep, runner_path), WIN_RUNNER_DLL])
-  let dst_dll = nodepath::join(fs.sep, [bin_dir, WIN_RUNNER_DLL])
-  match (fs.read_bytes)(src_dll) {
-    Some(dll_bytes) => {
-      if !install_locked_bytes(fs, dll_bytes, dst_dll, tag) {
-        return false
-      }
-    }
-    None => {
-      if (fs.exists)(dst_dll) {
-        let _ = (fs.remove_file)(dst_dll)
-      }
-    }
+  if dll_bytes is None && (fs.exists)(dst_dll) {
+    let _ = (fs.remove_file)(dst_dll)
   }
-  let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME]))
+  // Remove only `.cmd`: keep extensionless POSIX `stillfail-job` for Git Bash (avoids MSYS2 path rewriting on args).
   let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".cmd"]))
   true
 }

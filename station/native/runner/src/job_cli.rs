@@ -244,11 +244,11 @@ impl Drop for ScreenGuard {
 }
 
 fn release_active_screen(timeout: Duration) {
-    if let Some(claim) = ACTIVE_SCREEN_CLAIM.get() {
-        if !claim.given.swap(true, Ordering::SeqCst) {
-            let body = format!("give {}", claim.pid);
-            let _ = http_post(&claim.url, &claim.token, body.as_bytes(), timeout);
-        }
+    if let Some(claim) = ACTIVE_SCREEN_CLAIM.get()
+        && !claim.given.swap(true, Ordering::SeqCst)
+    {
+        let body = format!("give {}", claim.pid);
+        let _ = http_post(&claim.url, &claim.token, body.as_bytes(), timeout);
     }
 }
 
@@ -282,18 +282,14 @@ fn spawn_and_wait(program: &OsStr, args: &[OsString]) -> i32 {
     };
     match child.wait() {
         Ok(status) => {
-            if let Some(code) = status.code() {
-                code
-            } else {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::ExitStatusExt;
-                    status.signal().map(|s| 128 + s).unwrap_or(1)
-                }
-                #[cfg(not(unix))]
-                {
-                    1
-                }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1)
+            }
+            #[cfg(not(unix))]
+            {
+                status.code().unwrap_or(1)
             }
         }
         Err(e) => {
@@ -319,8 +315,8 @@ impl HttpUrl {
 }
 
 fn parse_http_url(raw: &str) -> Result<HttpUrl, String> {
-    if raw.contains('\r') || raw.contains('\n') {
-        return Err("invalid URL: contains newline".into());
+    if raw.chars().any(|c| c.is_control() || c.is_ascii_whitespace()) {
+        return Err("invalid URL: contains whitespace or control characters".into());
     }
     let rest = raw
         .get(..7)
@@ -458,12 +454,11 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, String> {
 
     let mut chunked = false;
     for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().split(',').any(|v| v.trim() == "chunked")
-            {
-                chunked = true;
-            }
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("transfer-encoding")
+            && value.to_ascii_lowercase().split(',').any(|v| v.trim() == "chunked")
+        {
+            chunked = true;
         }
     }
 
@@ -521,6 +516,9 @@ mod tests {
         assert_eq!(parse_http_url("http://[::1]:8080/a").unwrap().host_header(), "[::1]:8080");
         assert!(parse_http_url("https://127.0.0.1/a").is_err());
         assert!(parse_http_url("http://127.0.0.1/a\r\nX-Bad: 1").is_err());
+        assert!(parse_http_url("http://127.0.0.1/a HTTP/1.1").is_err());
+        assert!(parse_http_url("http://127.0.0.1/a\tb").is_err());
+        assert!(parse_http_url("http://127.0.0.1/a\x00b").is_err());
     }
 
     #[test]
