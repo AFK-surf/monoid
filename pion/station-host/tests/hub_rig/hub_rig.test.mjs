@@ -114,3 +114,6 @@ test("hub-rig(accounts-console-live-wave5): live HTTP OpenCode Console renewal, 
 test("hub-rig(accounts-kimi-live-wave5): live HTTP Kimi OAuth token refresh, check_quota_full /usages, and revoked invalid_grant", () => runSuite("accounts-kimi-live-wave5"));
 test("hub-rig(slack-subscription-live-wave5): live slack_call_working not_authorized -> upgrade_slack_connect_manifest -> retry ok", () => runSuite("slack-subscription-live-wave5"));
 test("hub-rig(context-compaction): idle/busy/waiting cap lowering, failed compact frame, live codex compaction, and chat_post login card guard", () => runSuite("context-compaction"));
+test("hub-rig(legacy-store-live-retry): live ReadIndexBuilder concurrent cancel, SQLITE_BUSY retry, and startup decision_time auto-registration", () => runSuite("legacy-store-live-retry"));
+test("hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said", () => runSuite("messages-page-legacy-live"));
+test("hub-rig(notice-bounded-live): live concurrent turnNotices multi-chat batch and legacy-edits handover/cancel isolation", () => runSuite("notice-bounded-live"));

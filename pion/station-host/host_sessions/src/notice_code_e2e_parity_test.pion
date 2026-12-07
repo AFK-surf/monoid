@@ -110,3 +110,79 @@ test "parity(notice-code): station notice emission sites preserve valid noticeCo
   db.close()
   nce_rm(dir)
 }
+
+fn nce_msg(thread : Int64, ts : String, author_kind : String, author : String, text : String, at : Int64) -> station_store::NewMessage {
+  station_store::NewMessage::{
+    thread: thread,
+    ts: Some(ts),
+    author_kind: author_kind,
+    author: author,
+    agent_identity: None,
+    text: Some(text),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: at,
+  }
+}
+
+test "parity(notice-code): entries.notice column upgrade, invalid JSON drop, failed prefix sync, and >4000-unit guard" {
+  let dir = nce_dir("storage")
+  let path = dir + "/stillfail.db"
+  let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("open: " + e.message) }
+  debug_assert(st.db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','c','1',1)", []).is_ok(), "t1")
+  let c_tools = station_ops::notice_code("station.notice.toolsOutOfReach", [("runtime", base_codec::json_str("Claude Code")), ("profile", base_codec::json_str("Max"))])
+  let n_tools = station_store::EntryNotice::coded(c_tools)
+  let text_tools = "⚠️ " + station_ops::notice_words(station_ops::Lang::En, c_tools)
+  let ins1 = st.insert_message(nce_msg(1L, "1", "station", "station", text_tools, 10L), notice=Some(n_tools))
+  debug_assert(ins1.is_ok(), "insert coded notice")
+  let ins2 = st.insert_message(nce_msg(1L, "2", "person", "ada@example.com", "hi", 11L))
+  debug_assert(ins2.is_ok(), "insert person message")
+  // Verify entries.notice stores failed:true for ⚠️ text and NULL for person message.
+  let raw1 = match st.db.first("SELECT notice FROM entries WHERE thread=1 AND ts='1'", []) { Ok(Some(r)) => text_column(r, "notice"); _ => "" }
+  debug_assert(raw1.contains("\"station.notice.toolsOutOfReach\"") && raw1.contains("\"failed\":true"), "raw1: " + raw1)
+  let raw2 = match st.db.first("SELECT notice FROM entries WHERE thread=1 AND ts='2'", []) { Ok(Some(r)) => text_column(r, "notice"); _ => "bad" }
+  debug_assert(raw2 == "", "person entry notice must be NULL, got: " + raw2)
+
+  // Drop entries.notice column to simulate pre-notice DB; reopening adds it idempotently and reads none.
+  st.db.close()
+  let raw_db = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(raw_db.exec("ALTER TABLE entries DROP COLUMN notice").is_ok(), "drop notice col")
+  raw_db.close()
+  let st2 = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("reopen1: " + e.message) }
+  st2.db.close()
+  let st3 = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("reopen2: " + e.message) }
+  let col_cnt = match st3.db.first("SELECT COUNT(*) AS n FROM pragma_table_info('entries') WHERE name='notice'", []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => -1L
+  }
+  debug_assert(col_cnt == 1L, "notice column restored idempotently")
+  // Hand-edited invalid JSON in entries.notice is read as no noticeCode.
+  debug_assert(st3.db.run("UPDATE entries SET notice='{\"words\":1}' WHERE thread=1", []).is_ok(), "corrupt notice")
+  let tok = host_runtime::CancelToken::new()
+  let rep_bad = answer_read_at_with_cancel(st3.db, dir, Map::new(), "en", "entries", [("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))], 100L, tok)
+  debug_assert(rep_bad.status == 200 && !rep_bad.body.to_string().contains("\"noticeCode\""), "invalid entries.notice must not emit noticeCode: " + rep_bad.body.to_string())
+
+  // `failed` is kept iff text begins with "⚠️ ", and >4000-unit value is stored as NULL.
+  let c_stopped = station_ops::notice_code("station.notice.stopped")
+  let _ = st3.insert_message(nce_msg(1L, "3", "station", "station", "⚠️ " + station_ops::notice_words(station_ops::Lang::En, c_stopped), 12L), notice=Some(station_store::EntryNotice::coded(c_stopped)))
+  let _ = st3.insert_message(nce_msg(1L, "4", "station", "station", station_ops::notice_words(station_ops::Lang::En, c_stopped), 13L), notice=Some(station_store::EntryNotice::coded(c_stopped)))
+  let raw3 = match st3.db.first("SELECT notice FROM entries WHERE thread=1 AND ts='3'", []) { Ok(Some(r)) => text_column(r, "notice"); _ => "" }
+  let raw4 = match st3.db.first("SELECT notice FROM entries WHERE thread=1 AND ts='4'", []) { Ok(Some(r)) => text_column(r, "notice"); _ => "" }
+  debug_assert(raw3.contains("\"failed\":true"), "⚠️ text must set failed:true: " + raw3)
+  debug_assert(!raw4.contains("\"failed\""), "plain text must not set failed: " + raw4)
+
+  let mut over4000 = ""
+  for _ in 0..<4001 { over4000 += "x" }
+  let c_long = station_ops::notice_code("station.session.adoptedByAgent", [("from", base_codec::json_str(over4000))])
+  let _ = st3.insert_message(nce_msg(1L, "5", "station", "station", "long", 14L), notice=Some(station_store::EntryNotice::coded(c_long)))
+  let raw5 = match st3.db.first("SELECT notice FROM entries WHERE thread=1 AND ts='5'", []) { Ok(Some(r)) => text_column(r, "notice"); _ => "bad" }
+  debug_assert(raw5 == "", ">4000-unit notice code must be stored as NULL, got: " + raw5)
+
+  st3.db.close()
+  nce_rm(dir)
+}

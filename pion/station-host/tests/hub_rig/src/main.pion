@@ -258,6 +258,9 @@ pub fn main(w : World) -> Int {
     ("accounts-console-live-wave5", suite_accounts_console_live),
     ("accounts-kimi-live-wave5", suite_accounts_kimi_live),
     ("slack-subscription-live-wave5", suite_slack_subscription_live),
+    ("legacy-store-live-retry", suite_legacy_store_live_retry),
+    ("messages-page-legacy-live", suite_messages_page_legacy_live),
+    ("notice-bounded-live", suite_notice_bounded_live),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0
