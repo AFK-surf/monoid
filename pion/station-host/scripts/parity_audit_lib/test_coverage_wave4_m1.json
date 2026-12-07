@@ -158,13 +158,17 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
           "test": "blackbox HTTP: agent-env (PUT /agent-env RBAC, masking, null delete, validation)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/agent_env_parity_test.pion",
+          "test": "parity(agent-env): https_url_host_port and no_proxy_matches enforce loopback and NO_PROXY rules"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/agent-env.test.ts:132-186: HTTP CONNECT proxy routing for profile requests"
+        "station/test/agent-env.test.ts:132-186: end-to-end config.json -> profile_http_request TLS tunnel POST (201 + headers/body + 204 empty response; live loopback CONNECT with Basic auth, ExplicitDirect loopback bypass, and plain HTTP are covered in host_connects/tests profile_proxy_e2e.pion)"
       ],
-      "notes": "Live PUT /agent-env RBAC/validation, keep_local NO_PROXY loopback exclusion, and STILLFAIL_MESH_FRONT + runtime secret scrubbing verified; HTTP CONNECT proxy routing remains partial."
+      "notes": "Live PUT /agent-env RBAC/validation, keep_local NO_PROXY loopback exclusion, STILLFAIL_MESH_FRONT + runtime secret scrubbing, https_url_host_port/no_proxy_matches, and live loopback CONNECT proxy (host_connects/tests: PASS agent_env_connect_proxy_e2e) verified; full config.json -> profile_http_request TLS tunnel 201/204 remains partial."
     },
     {
       "ts_file": "station/test/agent-home-presets-main-thread.test.ts",
@@ -552,13 +556,19 @@
         {
           "file": "pion/station-host/host_sessions/src/claude_launch_test.pion",
           "test": "a terminal session gets fresh station instructions after its runtime context is cleared"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_live_parity_test.pion",
+          "test": "parity(claude): live subprocess stream_turn_with handles init, status, rate_limit, live redaction, compact, result, oauth refresh, and stderr rate_limit_error"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "35+ Claude driver lifecycle tests: background task frames, Portato model server routing, claudeArtifacts: false settings/env, text-only MCP disable, and runner warm/handover adoption"
+      "bugs_fixed": [
+        "host_sessions/src/runner.pion: extracted World-optional stream_turn_with from stream_turn for live subprocess testing."
       ],
-      "notes": "Core launch instructions, runtime ID fallback, and cleared terminal context covered in claude_launch_test.pion; parse_claude covers stream-json parsing."
+      "missing_assertions": [
+        "station/test/claude.test.ts:549-599,669-803,825+: real credential refresh success, two-step abort, mid-turn steer, warm runner reattach, Portato model server routing, and claudeArtifacts:false/text-only MCP disable"
+      ],
+      "notes": "Core launch instructions, UUID fallback, cleared terminal context, parse_claude, and live subprocess stream_turn_with (init, status, rate_limit_event hash, OAuth redaction, compact_boundary, refresh refusal, stderr rate_limit_error, is_error) covered; full multi-turn abort/steer/refresh-success/reattach remains partial."
     },
     {
       "ts_file": "station/test/cli-lock-code.test.ts",

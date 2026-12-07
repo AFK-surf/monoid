@@ -553,7 +553,7 @@ fn ClientCore::adb_heard(self : ClientCore, st : String, d : base_codec::Json, c
   // (a grant of a station the Hub carries asked for or given: a decision the person's own lock makes, whose stations
   // are not read for a stream opening any more, every one of them read now, `#readPersonalWhole`)
   let ws = st.split("/")[0]
-  if (!had_grant && self.adb_grant_live(st) || !was_granted && adb_str(d, "status") == Some("granted")) && self.hub_carried(ws, st) {
+  if (!had_grant && self.adb_grant_live(st) || !was_granted && adb_str(d, "status") == Some("granted")) && self.lock_hub_carried(ws, st) {
     self.adb_read_personal_whole()
   }
   self.adb_keep()

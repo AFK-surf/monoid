@@ -7,9 +7,8 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   its plugins' directory; the serving thread only reads it and hands a winning offer to the box, which keeps one copy
   a workspace and is bounded in workspaces and bytes. Off the mesh (`PlaneInbox::on_mesh`) nothing is asked and
   nothing waited for but the plane's word that the rosters changed: an error said then would be a false alarm, and a
-  deadline then would spin. A future
-  writer (an install a device approves, a trap the runtime records in `local-state.json`) goes through the box too,
-  never beside it.
+  deadline then would spin. Every other writer (a trap a tool call records in `local-state.json`, a future install a
+  device approves) goes through the box, never beside it; a plugin's KV lives outside the plugins' directory.
 - A copy is committed only once its modules were read back and checked, the safe-mode policy (a pending lock
   approves nothing) and the stations' places asked again right before the write; whatever fails after a
   module was written, the modules the registry on disk does not name are removed (and as the station starts).
@@ -24,3 +23,10 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   Methods answering with bytes stay off the hub (`station_mesh::HUB_STREAM_ONLY_METHODS`). Nothing of it goes to
   `cloud/`.
 - A failed exchange is tried again with a backoff and said once until it works; never a timer to look for changes.
+- A plugin's tool is listed and called from one reckoning (`load_plugin`, not quarantined, `tool:<name>` granted), and
+  every policy check of a call is given the effective manifest (`plugin_registry::effective_manifest`) alone, never
+  the manifest the plugin asked with. A call runs off the sessions actor in an instance of its own, let go of as it
+  ends whatever happened, holding its own plugin's module alone, within a whole-call deadline and the station's stop
+  (its token's wake given to every socket).
+- A plugin's request is made to an address checked after resolving, TLS verified for the name; nothing is exempt for
+  loopback or tests (they inject `Net`). Its secret is added by the host and nothing echoing one reaches the plugin.
