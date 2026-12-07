@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import glob
+import hashlib
 import json
 import os
 import re
@@ -397,6 +398,17 @@ def partition_tests(
     return buckets[k - 1]
 
 
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def testbin_meta_path(bin_path: str) -> str:
     return bin_path + ".testmeta.json"
 
@@ -407,6 +419,7 @@ def save_testbin(
     pkg_dir: str,
     all_tests: list[tuple[int, str, str]],
 ) -> None:
+    """Save a compiled testbin + companion metadata for same-job reuse across steps."""
     os.makedirs(os.path.dirname(os.path.abspath(dst_bin)), exist_ok=True)
     tmp_bin = f"{dst_bin}.tmp.{os.getpid()}"
     shutil.copy2(src_bin, tmp_bin)
@@ -414,6 +427,7 @@ def save_testbin(
     os.replace(tmp_bin, dst_bin)
     meta = {
         "pkg_dir": os.path.abspath(pkg_dir),
+        "binary_sha256": sha256_file(dst_bin),
         "tests": [name for _, _, name in all_tests],
     }
     tmp_meta = f"{testbin_meta_path(dst_bin)}.tmp.{os.getpid()}"
@@ -427,6 +441,7 @@ def verify_reused_testbin(
     pkg_dir: str,
     all_tests: list[tuple[int, str, str]],
 ) -> str:
+    """Verify a same-job saved testbin matches `pkg_dir`, `binary_sha256`, and discovered `tests`."""
     if not (os.path.isfile(bin_path) and os.access(bin_path, os.X_OK)):
         sys.stderr.write(f"FAIL: --reuse-testbin binary not found or not executable: {bin_path}\n")
         sys.exit(2)
@@ -438,6 +453,13 @@ def verify_reused_testbin(
     if meta.get("pkg_dir") != os.path.abspath(pkg_dir):
         sys.stderr.write(
             f"FAIL: --reuse-testbin pkg_dir mismatch: saved={meta.get('pkg_dir')!r} vs requested={os.path.abspath(pkg_dir)!r}\n"
+        )
+        sys.exit(2)
+    saved_sha = meta.get("binary_sha256")
+    actual_sha = sha256_file(bin_path)
+    if not isinstance(saved_sha, str) or saved_sha != actual_sha:
+        sys.stderr.write(
+            f"FAIL: --reuse-testbin binary_sha256 mismatch: saved={saved_sha!r} vs actual={actual_sha!r}\n"
         )
         sys.exit(2)
     discovered_names = [name for _, _, name in all_tests]
@@ -639,6 +661,10 @@ def main() -> int:
         results_by_pass: dict[int, list[tuple[int, list[tuple[str, bool, int, str]]]]] = {
             i: [] for i in range(len(fps_passes))
         }
+        pass_remaining: dict[int, int] = {
+            i: len(weighted_chunks) for i in range(len(fps_passes))
+        }
+        pass_elapsed: dict[int, float] = {}
         t_exec = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
             fut_meta = {
@@ -648,6 +674,9 @@ def main() -> int:
             for fut in concurrent.futures.as_completed(fut_meta):
                 pass_idx, chunk_idx = fut_meta[fut]
                 results_by_pass[pass_idx].append((chunk_idx, fut.result()))
+                pass_remaining[pass_idx] -= 1
+                if pass_remaining[pass_idx] == 0:
+                    pass_elapsed[pass_idx] = time.monotonic() - t_exec
         exec_elapsed = time.monotonic() - t_exec
 
         for pass_idx, fps in enumerate(fps_passes):
@@ -681,8 +710,10 @@ def main() -> int:
                     else:
                         unexpected_failed.append((name, f"exit={rc}\n{full_detail[-2000:]}"))
 
+            p_elapsed = pass_elapsed.get(pass_idx, exec_elapsed)
+            pool_note = f" (shared pool {exec_elapsed:.1f}s)" if len(fps_passes) > 1 else ""
             print(
-                f"Shard {k}/{n}{fps_tag} done in {exec_elapsed:.1f}s: "
+                f"Shard {k}/{n}{fps_tag} done in {p_elapsed:.1f}s{pool_note}: "
                 f"passed={passed}, expected_upstream_red={expected_failed}, unexpected_failed={len(unexpected_failed)}",
                 flush=True,
             )

@@ -384,6 +384,43 @@ def main() -> int:
         if r12_wrong_pkg.returncode != 2:
             sys.stderr.write(f"CASE 12-wrong-pkg FAILED: expected exit 2, got {r12_wrong_pkg.returncode}\n")
             return 1
+        # Missing companion metadata -> exit 2
+        no_meta_bin = os.path.join(tmp, "saved", "no_meta.testbin")
+        shutil.copy2(saved_bin, no_meta_bin)
+        os.chmod(no_meta_bin, 0o755)
+        r12_no_meta = run_runner([exact_pkg, "--shard", "1/1", "--reuse-testbin", no_meta_bin], env)
+        if r12_no_meta.returncode != 2:
+            sys.stderr.write(f"CASE 12-no-meta FAILED: expected exit 2, got {r12_no_meta.returncode}\n")
+            return 1
+        # Mismatched test list in companion metadata -> exit 2
+        bad_tests_bin = os.path.join(tmp, "saved", "bad_tests.testbin")
+        shutil.copy2(saved_bin, bad_tests_bin)
+        os.chmod(bad_tests_bin, 0o755)
+        orig_meta = json.load(open(runner_mod.testbin_meta_path(saved_bin), encoding="utf-8"))
+        bad_meta = dict(orig_meta, tests=["stale test"])
+        json.dump(bad_meta, open(runner_mod.testbin_meta_path(bad_tests_bin), "w", encoding="utf-8"))
+        r12_bad_tests = run_runner([exact_pkg, "--shard", "1/1", "--reuse-testbin", bad_tests_bin], env)
+        if r12_bad_tests.returncode != 2:
+            sys.stderr.write(f"CASE 12-bad-tests FAILED: expected exit 2, got {r12_bad_tests.returncode}\n")
+            return 1
+        # Tampered binary (binary_sha256 mismatch) -> exit 2
+        tampered_bin = os.path.join(tmp, "saved", "tampered.testbin")
+        open(tampered_bin, "wb").write(b"#!/bin/sh\nexit 0\n")
+        os.chmod(tampered_bin, 0o755)
+        json.dump(orig_meta, open(runner_mod.testbin_meta_path(tampered_bin), "w", encoding="utf-8"))
+        r12_tampered = run_runner([exact_pkg, "--shard", "1/1", "--reuse-testbin", tampered_bin], env)
+        if r12_tampered.returncode != 2:
+            sys.stderr.write(f"CASE 12-tampered FAILED: expected exit 2, got {r12_tampered.returncode}\n")
+            return 1
+        # Non-executable binary -> exit 2
+        no_exec_bin = os.path.join(tmp, "saved", "no_exec.testbin")
+        shutil.copy2(saved_bin, no_exec_bin)
+        os.chmod(no_exec_bin, 0o644)
+        json.dump(orig_meta, open(runner_mod.testbin_meta_path(no_exec_bin), "w", encoding="utf-8"))
+        r12_no_exec = run_runner([exact_pkg, "--shard", "1/1", "--reuse-testbin", no_exec_bin], env)
+        if r12_no_exec.returncode != 2:
+            sys.stderr.write(f"CASE 12-no-exec FAILED: expected exit 2, got {r12_no_exec.returncode}\n")
+            return 1
         print("PASS 12/12: --save-testbin / --reuse-testbin reuse and fail-closed metadata checks")
 
     print("OK: all 12 ci_run_sharded_tests.py self-tests passed")
