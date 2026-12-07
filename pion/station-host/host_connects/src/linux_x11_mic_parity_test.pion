@@ -275,6 +275,49 @@ test "parity(x11-desktop-lifecycle): DesktopFrames close/EOF idempotency suppres
   inp.release(cap)
   debug_assert(written.length() == 0, "double release after close writes nothing to closed pipe")
 
+  // Double-close idempotency on the production DesktopFrames view object owning capture cleanup.
+  let mut read_calls = 0
+  let mut close_calls = 0
+  let owned_view = desktop_pipe(
+    stop,
+    LinuxNative,
+    opts,
+    "jpeg",
+    fn(_wait : Int) -> Result[Option[Bytes], String] {
+      read_calls = read_calls + 1
+      Ok(None)
+    },
+    fn(text : String) -> Result[Unit, String] {
+      written.push(text)
+      Ok(())
+    },
+  )
+  owned_view.on_close = Some(fn() -> Unit { close_calls = close_calls + 1 })
+  owned_view.close()
+  debug_assert(owned_view.closed && close_calls == 1, "first close runs capture cleanup once")
+  // Calling close() a second time is strictly idempotent (no duplicate cleanup, no panic).
+  owned_view.close()
+  debug_assert(owned_view.closed && close_calls == 1, "second close is an idempotent no-op")
+  // Reads after close fail immediately without invoking underlying reader.
+  debug_assert(owned_view.record(clock_monotonic_us() + 100000L).is_err() && read_calls == 0, "record after close returns Err without reading")
+
+  // Regression: a prior read EOF sets `closed = true`, yet subsequent `close()` MUST still run `on_close` once (and a second `close()` stays a no-op).
+  let mut eof_close_calls = 0
+  let eof_view = desktop_pipe(
+    stop,
+    LinuxNative,
+    opts,
+    "jpeg",
+    fn(_wait : Int) -> Result[Option[Bytes], String] { Err("the desktop helper closed before sending a picture") },
+    fn(_text : String) -> Result[Unit, String] { Ok(()) },
+  )
+  eof_view.on_close = Some(fn() -> Unit { eof_close_calls = eof_close_calls + 1 })
+  debug_assert(eof_view.record(clock_monotonic_us() + 100000L).is_err() && eof_view.closed, "EOF marks view closed")
+  eof_view.close()
+  debug_assert(eof_close_calls == 1, "close() after EOF still runs capture cleanup once")
+  eof_view.close()
+  debug_assert(eof_close_calls == 1, "second close() after EOF is an idempotent no-op")
+
   // Double-close idempotency on the production ScreenViews view registry (leave & leave_with_curtain).
   let views = ScreenViews::new()
   let reader = ScreenReader::{ name: "Alice", device: "dev-1", client: "c-1", app: "web", self_id: "u-1" }

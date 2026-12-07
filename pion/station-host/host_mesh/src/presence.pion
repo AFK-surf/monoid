@@ -655,7 +655,7 @@ fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, r
 
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
-  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs) || self.gate_completed(d, now, secs) ||
+  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs) || self.storms_completed(d, now) || self.gate_completed(d, now, secs) ||
   self.forward_completed(d, now, secs)
 }
 
@@ -726,7 +726,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.mesh_tick(w,now)
     p.enroll_tick(now)
     p.tools_alpn_tick(now)
-    p.relay_look(now)
+    p.relay_look(now); p.storms_tick(now)
     p.roster_grace_tick(now)
     p.tick(w,now,secs)
     p.hub_tick(clock_monotonic_us()/1000L,secs)

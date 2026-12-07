@@ -377,10 +377,11 @@ struct PeerTransport {
   // Where requests of stations of other workspaces go, and its wake (outside.pion).
   mut outside : Option[(PeerQueue,Int64)]
   bus : PeerBus
+  storms : StormsState
 }
 
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new()}
+  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new(),storms:StormsState::new()}
 }
 
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.

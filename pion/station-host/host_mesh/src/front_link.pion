@@ -267,7 +267,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
       self.front_forget(id)
     }
     "conn.closed" => self.front_ask(serial,"conn.closed",[("conn",base_codec::json_int64(id))])
-    "conn.paths" => self.front_ask(serial,"conn.seen",[("conn",base_codec::json_int64(id))])
+    "conn.paths" | "conn.stats" => self.front_ask(serial,"conn.seen",[("conn",base_codec::json_int64(id))])
     "conn.acceptBi" => {
       if f.forgotten.contains(id) {
         self.deliver(serial,"the connection is closed",base_codec::json_obj([]),None)
@@ -338,7 +338,7 @@ fn Plane::front_watch_closed(self : Plane, conn : Int64) -> Unit {
 }
 
 fn Plane::front_forget(self : Plane, conn : Int64) -> Unit {
-  let f=match self.front { Some(f) => f; None => return }
+  self.storms_forget(conn, closed=true); let f=match self.front { Some(f) => f; None => return }
   if !f.forgotten.contains(conn) {
     if f.forgotten.length() < FRONT_KEPT_MOST {
       f.forgotten.push(conn)
