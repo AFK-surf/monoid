@@ -74,11 +74,12 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   writer's own `sched.policy`. The sessions actor says what stands under a lock the plane reads, never a message a
   workspace: it waits on the plane for nothing.
 - A policy in force (`mode` "enforce") only narrows and orders what the station would do without it: a connect's new
-  chat among the stations the connect may start on, a session's account among `select_profile`'s candidates. It never
-  widens them, and what it refuses is never done another way (no local fallback, no first account of the runtime). With
-  none in force, or one off or shadowed, nothing changes. Each such judgment is `sched_core::decide_json`'s over the
-  world `sched_core::project_world_json` makes: no reading of a pool, share scope, taint or egress group, and no world
-  of its own, is written in this host. A policy store that cannot be read is never read as no policy: what was last read
+  chat among the stations the connect may start on, a session's account among `select_profile`'s candidates, and the
+  one picked for a new chat (POST /sessions) among those its `chat_placement` tiers here take. It never widens them,
+  and what it refuses is never done another way (no local fallback, no first account of the runtime). With none in
+  force, or one off or shadowed, nothing changes. Each such judgment is `sched_core::decide_json`'s over the world
+  `sched_core::project_world_json` makes: no reading of a pool, share scope, taint or egress group, and no world of
+  its own, is written in this host. A policy store that cannot be read is never read as no policy: what was last read
   stands, and with nothing read the judgment is refused.
 - A connect's new chat runs on the account `select_profile` gives on the station it begins on, whichever station its
   message came through, among the accounts its connect binds and never outside them (kept in the session's

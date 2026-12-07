@@ -1,10 +1,12 @@
 import "base_codec"
 import "crypto"
 import "host_http"
+import "host_mesh"
 import "sql_db"
 
-// A chat opened (POST /sessions) by `creator` in workspace `ws` (None: the local admin, none named).
-fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "") -> host_http::Reply {
+// A chat opened (POST /sessions) by `creator` in workspace `ws` (None: the local admin, none named). `plane`: what
+// this station says of itself, for the workspace's policy to judge it by.
+fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None) -> host_http::Reply {
   let req = match SessionOpen::from_json(body) { Ok(v) => v; Err(e) => return reply(400,e) }
   let wanted = req.profiles.unwrap_or([])
   match req.profile { Some(id) if wanted.length()==0 => wanted.push(id); _ => () }
@@ -21,10 +23,8 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     _ => return bad_rt()
   }
-  let client_key = match base_codec::json_parse(body) {
-    Ok(j) => match base_codec::json_get(j, "clientKey") { Some(Str(s)) if s.trim() != "" => Some(s.trim()); _ => None }
-    Err(_) => None
-  }
+  let asked = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let client_key = match base_codec::json_get(asked, "clientKey") { Some(Str(s)) if s.trim() != "" => Some(s.trim()); _ => None }
   let fixed_id : Option[String] = match client_key {
     Some(ck) => {
       let ws_j = match ws { Some(v) if v != "" => base_codec::json_str(v); _ => base_codec::json_null() }
@@ -49,8 +49,12 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     None => None
   }
-  let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=false) {
+  // (one account asked for is run on as asked; any other pick is this station's, which the policy's placement narrows)
+  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked) { Ok(a) => a; Err(e) => return said(400,e) } }
+  let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=false,admit=admit) {
     Ok(p) => p
+    // (an account out of quota is none a placement counts on, and its first turn would move to another)
+    Err(e) if admit.is_some() => return said(400,e)
     Err(_) => match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) { Ok(p) => p; Err(e) => return reply(400,e) }
   }
   let model = match req.model { Some(m) => base_codec::json_str(m); None => match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }
