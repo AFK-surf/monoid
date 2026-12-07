@@ -167,6 +167,36 @@ test "parity(linux-mic): pactl load/unload ordering, rollback on source failure,
     Err("unexpected")
   }, "4242", "31")
   debug_assert(rec_gone is Err("the virtual microphone is gone"), "unloaded source reports gone error")
+
+  // 5. pulse_serve_mic_with: opening failure after sink load marks flow unavailable, skips on_ready, and rolls back loaded sink.
+  let flow = Mutex::new(empty_linux_mic())
+  let rollback_unloaded : Array[String] = []
+  let mut ready_called = false
+  let serve_stop = host_runtime::CancelToken::new()
+  pulse_serve_mic_with(
+    serve_stop,
+    flow,
+    fn(args : Array[String]) -> Result[String, String] {
+      let j = args.join(" ")
+      if j == "list short modules" { return Ok("") }
+      if args.length() >= 2 && args[0] == "load-module" && args[1] == "module-null-sink" { return Ok("55\n") }
+      if args.length() >= 2 && args[0] == "load-module" && args[1] == "module-remap-source" { return Err("source load failed") }
+      if args.length() >= 2 && args[0] == "unload-module" {
+        rollback_unloaded.push(args[1])
+        return Ok("")
+      }
+      Err("unexpected: " + j)
+    },
+    fn(_remap : String) -> Unit { ready_called = true },
+  )
+  let after_fail = flow.lock()
+  let avail = after_fail.available
+  let ep = after_fail.epoch
+  let chg = after_fail.changed
+  flow.unlock()
+  debug_assert(!ready_called, "on_ready must not run when source load fails")
+  debug_assert(!avail && ep == 0L && chg, "opening failure reports unavailable epoch 0")
+  debug_assert(rollback_unloaded.length() == 1 && rollback_unloaded[0] == "55", "pulse_serve_mic_with must roll back loaded sink 55 on source failure")
 }
 
 test "parity(linux-portal): resolve_linux_display_env strips stale XAUTHORITY on DISPLAY change and isolates Wayland vs X11" {

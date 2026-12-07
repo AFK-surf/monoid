@@ -649,7 +649,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane,sleep_host=sleep_host,app=app) })
       let _ = upkeep.start_forewarn_patrol(w, owners, data, fn() -> Bool { plane.has_relay_conflict() }, fn(warn : host_upkeep::ForewarnWarning) -> Unit {
         host_upkeep::station_log_warn(w, warn.at, warn.message, host_upkeep::forewarn_warning_fields(warn))
-      }, stop=Some(token))
+      }, stop=Some(token), end_live_orphan=Some(fn(runners_dir : String, id : String, started_at : Int64, now_ms : Int64) -> Bool { status_procs.end_live_orphan(runners_dir, id, started_at, now_ms) }))
       spawn(owners, fn() -> Unit { run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {

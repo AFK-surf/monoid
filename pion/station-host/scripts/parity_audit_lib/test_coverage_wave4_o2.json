@@ -238,16 +238,18 @@
         {"file": "pion/station-main/packages/station_ops/src/notice_code_test.pion", "test": "valid_code: at most 4 codes deep; notice_words says a code whole whatever its validity"},
         {"file": "pion/station-main/packages/station_ops/src/notice_bodies_test.pion", "test": "a notice's code and words match Node byte for byte (station/test/notice-bodies.json)"},
         {"file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion", "test": "parity(notice-code): station notice emission sites preserve valid noticeCode payloads across clear and failure"},
-        {"file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion", "test": "parity(notice-code): entries.notice column upgrade, invalid JSON drop, failed prefix sync, and >4000-unit guard"}
+        {"file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion", "test": "parity(notice-code): entries.notice column upgrade, invalid JSON drop, failed prefix sync, and >4000-unit guard"},
+        {"file": "pion/station-host/host_sessions/src/wave8_track1_parity_test.pion", "test": "parity(notice-code): overageCreditsCode and ccCoded produce valid codes matching rendered words across zh and en"}
       ],
       "bugs_fixed": [
         "host_sessions/src/turns.pion: verified coded station notices across turn failure and clear_context_in_tx through reader entries output",
-        "pion/station-main/packages/station_store/src/store.pion: notice_kept now validates built JSON against station_ops::valid_code so >4000-unit or invalid notice codes are stored as NULL"
+        "pion/station-main/packages/station_store/src/store.pion: notice_kept now validates built JSON against station_ops::valid_code so >4000-unit or invalid notice codes are stored as NULL",
+        "pion/station-host/host_sessions/src/failover_state.pion: factored overage_credits_notice in production overage path and verified valid_code + notice_words parity alongside cc_coded."
       ],
       "missing_assertions": [
-        "station/test/notice-code.test.ts:187-209,269-291 (cross-module overageCreditsCode, unreadableDirCode, ccCoded, sayCodeOf, and RenewRefused helper assertions)"
+        "station/test/notice-code.test.ts:195,201-209,269-291 (unreadableDirCode, sayCodeOf, reasonOf, and RenewRefused station.quota.signInExpiredSaying wire helper assertions)"
       ],
-      "notes": "Notice code schema validation, depth/length bounds, byte-for-byte notice-bodies.json parity, all 5 turn failure classifications, clear_context_in_tx, entries.notice column upgrade, invalid JSON drop, failed prefix sync, and >4000-unit NULL guard are verified; cross-module helper assertions remain partial."
+      "notes": "Notice code schema validation, depth/length bounds, byte-for-byte notice-bodies.json parity, all 5 turn failure classifications, clear_context_in_tx, entries.notice column upgrade, invalid JSON drop, failed prefix sync, >4000-unit NULL guard, overageCreditsCode, and ccCoded are verified; unreadableDirCode/sayCodeOf/reasonOf/RenewRefused wire helpers remain partial."
     },
     {
       "ts_file": "station/test/notice-last-bounded.test.ts",
@@ -343,7 +345,7 @@
     },
     {
       "ts_file": "station/test/old-turn-count-startup.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/outflow_overview_parity_test.pion",
@@ -360,15 +362,17 @@
         {
           "file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion",
           "test": "parity(old-turn-count-startup): EXPLAIN QUERY PLAN, 64-bit rowids, catch-up, mutation invalidation, recursive_triggers, and TurnCounts handover/abandon"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/wave8_track1_parity_test.pion",
+          "test": "parity(old-turn-count-startup): all 5 production TURN_* slice SQLs use turns_by_session without TEMP B-TREE and resume across 150 new turns"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: added TurnCounts(session) work item and wired TURN_COUNT_PENDING in bring_on to ReadIndexBuilder::prepare_turn_counts"
       ],
-      "missing_assertions": [
-        "EXPLAIN QUERY PLAN assertions for all 5 production slice SQL statements and resuming an in-flight scan across 150 newly inserted turns"
-      ],
-      "notes": "5000-turn add_session_turns zero-visit check, 64 vs 65 direct count boundary, workspace isolation, concurrent-connection stale-slice invalidation, turn_counts_step convergence, and recursive_triggers OFF/ON verified on real SQLite; Readers handover cancellation remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 5000-turn add_session_turns zero-visit check, 64 vs 65 direct count boundary, workspace isolation, concurrent-connection stale-slice invalidation, TurnCounts handover/abandon, recursive_triggers OFF/ON, EXPLAIN QUERY PLAN for all 5 production TURN_* slice SQLs (no TEMP B-TREE, rowid<? on TURN_AFTER), and resuming an in-flight scan across 150 newly inserted turns are all verified on real SQLite."
     },
     {
       "ts_file": "station/test/oldest.test.ts",
@@ -471,7 +475,7 @@
     },
     {
       "ts_file": "station/test/opened-chat-said.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
@@ -488,15 +492,17 @@
         {
           "file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion",
           "test": "parity(opened-chat-said): dual-connection single-snapshot isolation and ReadIndexBuilder PageLetters handover/cancel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/wave8_track1_parity_test.pion",
+          "test": "parity(opened-chat-said): PageLetters handover and concurrent cancel through ReadIndexBuilder and answer_read_at_with_cancel"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/member_reads.pion: verified openedChatSaid handover prep, cancel sharing, and dual-connection WAL snapshot isolation"
       ],
-      "missing_assertions": [
-        "PageLetters handover and concurrent cancel behavior through Readers"
-      ],
-      "notes": "200-message boundary, query-observer zero-merged verification, exact 503 pending error text, legacy_edit_meta.scanned==0, legacy_said_meta.scanned==0, and unprepared legacy_said/page_letter step preparation verified on real SQLite; snapshot writer and Readers handover cancellation remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 200-message boundary, query-observer zero-merged verification, exact 503 pending error text, legacy_edit_meta/legacy_said_meta scanned==0, dual-connection single-snapshot isolation, and PageLetters/LegacySaid handover + waiter cancel sharing (exercised via single-threaded ReadIndexBuilder waiter/cancel stepping and answer_read_at_with_cancel) verified on real SQLite."
     },
     {
       "ts_file": "station/test/ops-files-rename.test.ts",
@@ -567,7 +573,7 @@
     },
     {
       "ts_file": "station/test/orphan-runners.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -588,15 +594,18 @@
         {
           "file": "pion/station-host/host_upkeep/tests/integration.mjs",
           "test": "start_forewarn_patrol periodically emits relay conflict warnings and sweeps dead orphan runners"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/wave8_track1_parity_test.pion",
+          "test": "parity(orphan-runners): periodic sweep terminates timed-out live orphan runners only after take_up, before handover, and never held/new/terminal"
         }
       ],
       "bugs_fixed": [
-        "host_upkeep/src/actor.pion + host_main/src/main.pion: enabled periodic patrol_runner_sweep inside start_forewarn_patrol so orphan runners are swept periodically in production as well as at startup."
+        "host_upkeep/src/actor.pion + host_main/src/main.pion: enabled periodic patrol_runner_sweep inside start_forewarn_patrol so orphan runners are swept periodically in production as well as at startup.",
+        "host_sessions/src/{status_procs,actor}.pion + host_upkeep/src/{orphans,actor}.pion + host_main/src/main.pion: wired live orphan runner ownership snapshot (taken_up, handing_over, owned_runners) into patrol_runner_sweep via StatusProcesses::end_live_orphan -> end_left_runner_hard (runner socket process-group KILL + strict liveness + metadata cleanup, fail-closed on socket-less live runners) while preserving held, young (<RUNNER_LEFT_MS), terminal, pre-takeUp, and post-handover runners."
       ],
-      "missing_assertions": [
-        "orphan-runners.test.ts:50-83: Periodic sweep terminating timed-out live orphan agent runners (hub.ts:1538); patrol_runner_sweep currently reaps dead runner metadata while startup take_up_left_from handles live runners"
-      ],
-      "notes": "Startup take_up_left_from live/dead/archived/moved/terminal handling, live child fail-closed retention/reap, and periodic dead-runner patrol sweep verified; timed-out live orphan termination in periodic sweep remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: startup take_up_left_from live/dead/archived/moved/terminal handling, live child fail-closed retention/reap, periodic dead-runner patrol sweep, and periodic live orphan runner termination wired from host_main -> start_forewarn_patrol -> patrol_runner_sweep -> StatusProcesses::end_live_orphan -> end_left_runner_hard (verified against real stillfail-runner with SIGTERM-ignoring child + OS exit & metadata deletion + socket-less fail-closed) are all verified."
     },
     {
       "ts_file": "station/test/outflow-index-reader.test.ts",
@@ -668,13 +677,22 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-override-replace.test.ts",
           "test": "blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /updates/auto enable, clears restoreAuto, and supports /updates/wait"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/station_cli_test.pion",
+          "test": "P0: update --replace-prepare validates sources, stages bundle & overlay, cleans up on error"
+        },
+        {
+          "file": "pion/station-main/packages/station_cli/src/override_replace_parity_test.pion",
+          "test": "parity(override-replace): overrideBaseBuild floor blocks cloud downgrade, disables delta, and reconcile-revert respects forOverride"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/override-replace.test.ts:150-521 (overrideBaseBuild floor against cloud downgrade and stillfail replace CLI overlay/rollback/--revert/--wait/status)"
+        "station/test/override-replace.test.ts:128-271 (included manifest sha-cached auto-update trigger, station_version list core-8 field order, and removing OVERRIDE clearing autoUpdateWhen while restoring autoUpdate)",
+        "station/test/override-replace.test.ts:273-424 (bin/stillfail replace consecutive replacements preserving baseVersion, handoff failure rollbacks, --revert, --wait missing-arg exit 2, and --until-fix)"
       ],
-      "notes": "Wait spec parsing, OVERRIDE file metadata in GET /overview, POST /updates/auto enable refusal & restoreAuto clearing while overridden, and POST /updates/wait set/clear verified; replace CLI E2E and overrideBaseBuild floor remain partial."
+      "notes": "Wait spec parsing, OVERRIDE file metadata in GET /overview, POST /updates/auto enable refusal & restoreAuto clearing, POST /updates/wait set/clear, overrideBaseBuild downgrade floor & delta suppression in plan_update, and --replace-prepare / --replace-wait / --replace-status / --replace-reconcile-revert CLI flows are verified; included-manifest auto-update E2E and bin/stillfail replace shell wrapper rollback/--revert/--until-fix flows remain partial."
     },
     {
       "ts_file": "station/test/overview-count-maintained.test.ts",
