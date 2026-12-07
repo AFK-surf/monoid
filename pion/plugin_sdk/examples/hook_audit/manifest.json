@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "monoid.example.hook-audit",
+  "version": "0.1.0",
+  "name": "Event audit",
+  "summary": "Keeps the last of each workspace event in its own store and forwards it to an audit endpoint.",
+  "abi": "monoid-plugin-v1",
+  "wasm": { "file": "plugin.wasm", "sha256": "19926cc986e3d9f0d07630c7e1d4beff02c5212830878c07919c7cc9969d9141", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "hooks": { "events": ["turn.started", "turn.completed", "chat.state_changed", "job.ended", "card.answered"] }
+  },
+  "capabilities": {
+    "http": { "outbound": ["https://audit.example.com/v1/*"], "allowPrivateIp": false },
+    "kv": { "scope": "workspace", "maxBytes": 8192 },
+    "secrets": [
+      {
+        "key": "audit_token",
+        "label": "Audit endpoint token",
+        "mode": "inject",
+        "inject": { "hosts": ["audit.example.com"], "header": "Authorization", "prefix": "Bearer " }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+}

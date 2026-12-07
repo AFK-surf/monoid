@@ -314,7 +314,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
     }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace))
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     _ => match member_read(w,db,owner.data,owner.names,ask,path,query) {
       Some(r) => r

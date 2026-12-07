@@ -204,7 +204,7 @@ fn run_held(tools : PluginTools, name : String, args : String, env : CallEnv) ->
     Ok(f) => f
     Err(why) => panic(why)
   }
-  let run = Run::{ tools, ws: WS, n, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS }
+  let run = Run::{ tools, ws: WS, id: n.entry.id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS }
   let inst = match run.start(wasm) {
     Ok(i) => i
     Err(_) => panic("start")
@@ -213,7 +213,7 @@ fn run_held(tools : PluginTools, name : String, args : String, env : CallEnv) ->
     Ok(j) => j
     Err(e) => panic(e)
   }
-  let ran = run.drive(inst, a)
+  let ran = run.drive(inst, proto::obj([("tool", proto::js(n.tool.name)), ("args", a)]))
   let mem = match inst.read_mem(0L, inst.memory_size().to_int()) {
     Ok(b) => b
     Err(e) => panic(e)

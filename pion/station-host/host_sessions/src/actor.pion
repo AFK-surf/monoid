@@ -57,7 +57,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     Err(e) => { let _ = ready.send(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
-  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L}
+  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L,hooks:Some(engine.hooks)}
   let notices = InboxNotices::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,fence=probed_job_fence(w,stop))
   let comma_bridge = host_connects::CommaBridge::new()
@@ -145,6 +145,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let grants = WaitPool::new(8,8)
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
     let connect_pool = WaitPool::new(8,32)
+    // (the plugins' event hooks: their own pool, so a hook never waits behind a tool's call or a grant, nor they behind it)
+    let hooks_pool = WaitPool::new(host_plugins::HOOK_THREADS,host_plugins::HOOK_QUEUE_MOST)
     owner.tiers.pool = Some(waits)
     owner.cmft.pool = Some(connect_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) })
@@ -198,6 +200,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
+      match plugins {
+        Some(t) => {
+          hooks_pool.start(w,s,None)
+          let feed = engine.hooks
+          feed.arm(fn(key : String) -> Bool { hooks_pool.submit(Job::PluginHook(PluginHookJob::{feed:feed,tools:t,data:data,key:key})) }, home_workspace(w,data).unwrap_or(""))
+        }
+        None => ()
+      }
       connects_door.start_registrar(w,s)
       if traces.enabled {
         spawn(s, fn() -> Unit {
@@ -920,7 +930,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     record_owner_active(owner, "local", clock_now_ms(w))
                     entries(db,id)
                   }
-                  CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner))
+                  CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner),hooks=Some(engine.hooks))
                   SetTitle(id,body) => set_thread_title(db,remoting,id,body)
                   Settings(key,body) => match base_codec::json_parse(body) {
                     Ok(args) => match configure_settings(w,db,owner,key,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
@@ -1091,6 +1101,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)
       watch.at(STEP_STOPPING)
+      // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)
+      engine.hooks.close()
+      hooks_pool.stop()
       owner.cmft.stop_all()
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box)
       hand_over(w,data,db,owner,left_turns,told)
