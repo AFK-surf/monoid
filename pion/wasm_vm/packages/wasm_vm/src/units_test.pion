@@ -358,6 +358,39 @@ test "units: a reset whose start function traps keeps the instance refusing call
   }
 }
 
+test "units: reset_with_fuel runs the start function on the fuel it is given" {
+  let cfg = WasmConfig::default()
+  let switch = [false]
+  let l = HostLinker::new()
+  l.define_func("host", "fail", [], [T_I32], fn(_i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
+    Ok([if switch[0] { 1L } else { 0L }])
+  })
+  let i = inst_of(unit("start_switch", cfg), l, cfg)
+  match i.reset_with_fuel(1000L) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let left = i.fuel_remaining()
+  if left <= 0L || left >= 1000L {
+    panic("the start function did not run on the 1000 fuel given: " + left.to_string() + " left")
+  }
+  match i.reset_with_fuel(0L) {
+    Ok(_) => panic("a start function ran on no fuel")
+    Err(_) => if i.last_trap() != TRAP_OUT_OF_FUEL { panic("not out of fuel") }
+  }
+  match i.call("ok", []) {
+    Ok(_) => panic("called after a reset that ran out of fuel")
+    Err(_) => ()
+  }
+  match i.reset() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  if i.fuel_remaining() <= 1000L {
+    panic("reset runs on initial_fuel")
+  }
+}
+
 test "units: a call into another instance stays within the caller's depth" {
   let deep = WasmConfig::default()
   let callee = inst_of(unit("depth", deep), HostLinker::new(), deep)
@@ -588,4 +621,27 @@ fn bump_sizes(b : Bytes) -> Unit {
   }
   b[at + 1] = (b[at + 1].to_int() + 1).to_byte()
   b[at + 3] = (b[at + 3].to_int() + 1).to_byte()
+}
+
+test "units: arithmetic answers the canonical NaN; neg keeps the payload" {
+  both_fuel_modes(fn(cfg : WasmConfig) -> Unit {
+    let i = inst_of(unit("nan_bits", cfg), HostLinker::new(), cfg)
+    let neg_nan = SIGN64 | 0x7ff8000000000001L
+    let low = 0xffffffffL
+    let checks : Array[(String, Int64, Int64)] = [
+      ("f64 0/0", ret(i, "f64_div", [0L, 0L]), CANONICAL_NAN64),
+      ("f32 0/0", ret(i, "f32_div", [0L, 0L]) & low, CANONICAL_NAN32),
+      ("f64 sqrt(-1)", ret(i, "f64_sqrt", [(-1.0).to_bits()]), CANONICAL_NAN64),
+      ("f64 -nan + 1", ret(i, "f64_add", [neg_nan, (1.0).to_bits()]), CANONICAL_NAN64),
+      ("f64 promote -nan", ret(i, "f64_promote", [0xffc00001L]), CANONICAL_NAN64),
+      ("f32 demote -nan", ret(i, "f32_demote", [neg_nan]) & low, CANONICAL_NAN32),
+      ("f64 neg nan", ret(i, "f64_neg", [0x7ff8000000000001L]), neg_nan),
+      ("f64 6/3", ret(i, "f64_div", [(6.0).to_bits(), (3.0).to_bits()]), (2.0).to_bits()),
+    ]
+    for c in checks {
+      if c.1 != c.2 {
+        panic(c.0 + ": \{c.1} != \{c.2}")
+      }
+    }
+  })
 }

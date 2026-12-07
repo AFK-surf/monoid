@@ -421,10 +421,14 @@ fn viz_tables_let_go(tables : Array[wasm_vm::Table]) -> Unit {
 ///|
 // Ends a mini-program: its memory and stacks are dropped and it answers no call again. A
 // widget's store does this as it is cleared, or an instance whose module put functions in an
-// imported table would keep itself.
-pub fn viz_wasm_release_memory(inst : VizWasmInstance) -> Unit {
-  let _ = inst.vm.release_memory()
+// imported table would keep itself. False where it is in the middle of a call: nothing of it
+// is touched then, its tables either, and the call goes on.
+pub fn viz_wasm_release_memory(inst : VizWasmInstance) -> Bool {
+  if inst.vm.release_memory() is Err(_) {
+    return false
+  }
   viz_tables_let_go(inst.given_tables)
+  true
 }
 
 ///|

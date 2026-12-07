@@ -124,38 +124,42 @@ fn relay_among(relays : Array[String], r : String) -> Bool {
 /// The session's one mesh to its stations (`mesh-wire.ts` `meshWire`), made as it is first needed (and again after it
 /// was closed with the account it was made under).
 fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
-  match sess.station_mesh {
+  match sess.slots.station_mesh {
     Some(sm) => if !sm.is_closed() {
       return sm
     }
     None => ()
   }
+  // (one mesh for the device, whichever account's slot first needs it: made as the primary's, `account_slots.pion`)
+  let dev = slot_dev(sess)
   // (an app's takes a new device met face to face: `mesh-wire.ts` `takes`)
-  let app = sess.core.device_kind == "app"
-  sess.station_mesh_gen += 1
-  let gen = sess.station_mesh_gen
-  let sm = sync::StationMesh::new(sess.sh, runtime_mesh_store(sess), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder(), trace=sess.core.client_mesh_trace())
+  let app = dev.core.device_kind == "app"
+  dev.slots.station_mesh_gen += 1
+  let gen = dev.slots.station_mesh_gen
+  let sm = sync::StationMesh::new(dev.sh, runtime_mesh_store(dev), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder(), trace=dev.core.client_mesh_trace())
   sm.set_on_made(fn(m : mesh::Mesh) -> Unit {
+    let d = slot_dev(dev)
     // (its id is this device's base key: known now even before a station is linked)
-    publish_mesh_device_id(sess, m.device_id())
+    publish_mesh_device_id(d, m.device_id())
     if app {
       // (taken while this mesh is the session's still: never by the mesh itself, which would keep it for good)
-      sess.core.pair_take_loop(m, fn() -> Bool { !sess.stopped && sess.station_mesh_gen == gen && sess.station_mesh.is_some() }, fn() -> Unit {
-        let _ = drain_and_emit(sess)
+      d.core.pair_take_loop(m, fn() -> Bool { !d.stopped && d.slots.station_mesh_gen == gen && d.slots.station_mesh.is_some() }, fn() -> Unit {
+        let _ = drain_and_emit(d)
       })
     }
   })
-  // (an idle station: nothing the pages hold shows it, the router's subscriptions or this runtime's own)
-  sm.set_shown(fn(addr : String) -> Bool { sess.core.station_shown(addr) })
-  // (let go of as the mesh is closed, `close_station_mesh`: nothing of the session held by its core then)
-  sess.core.set_runtime_topics(Some(fn(addr : String) -> Bool { runtime_station_topics_in_use(sess, addr) }))
-  sess.core.set_on_station_shown(Some(fn(addr : Option[String]) -> Unit {
-    match sess.station_mesh {
-      Some(m) => m.refresh_idle(addr)
-      None => ()
+  // (an idle station: nothing the pages hold shows it, any account's router subscriptions or this runtime's own)
+  sm.set_shown(fn(addr : String) -> Bool {
+    for s in all_slots(dev) {
+      if !s.stopped && s.core.station_shown(addr) { return true }
     }
-  }))
-  sess.station_mesh = Some(sm)
+    false
+  })
+  dev.slots.station_mesh = Some(sm)
+  // (let go of as the mesh is closed, `close_station_mesh`: nothing of the session held by its core then)
+  for s in all_slots(dev) {
+    wire_slot_mesh(s)
+  }
   sm
 }
 
@@ -175,12 +179,14 @@ fn runtime_station_topics_in_use(sess : RuntimeSession, addr : String) -> Bool {
 
 /// Separate the old mesh from the account before closing it or handing it to a departing withdrawal.
 fn take_station_mesh(sess : RuntimeSession) -> Option[sync::StationMesh] {
-  sess.core.set_runtime_topics(None)
-  sess.core.set_on_station_shown(None)
-  let departing = sess.station_mesh
-  sess.station_mesh = None
+  for s in all_slots(sess) {
+    s.core.set_runtime_topics(None)
+    s.core.set_on_station_shown(None)
+  }
+  let departing = sess.slots.station_mesh
+  sess.slots.station_mesh = None
   if departing is Some(sm) {
-    sess.station_mesh_gen += 1
+    sess.slots.station_mesh_gen += 1
     sm.set_on_made(fn(_ : mesh::Mesh) -> Unit {})
     sm.set_shown(fn(_ : String) -> Bool { false })
   }
@@ -194,7 +200,7 @@ fn take_station_mesh(sess : RuntimeSession) -> Option[sync::StationMesh] {
 /// on an app, its followed workspaces' steady relays (`pair_relays` with no try's) so that it has a home to be dialled
 /// at for a new device's approval, retuned as they move; none of them, as it is.
 fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = []) -> Unit {
-  let (me_relays, entries) = sess.core.station_mesh_ways()
+  let (me_relays, entries) = relay_source_ways(sess)
   let sm = station_mesh_of(sess)
   if me_relays.length() > 0 {
     sm.retune(me_relays, entries)
@@ -212,6 +218,26 @@ fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = []) -> 
       sm.retune(home, [])
     }
   }
+}
+
+/// The relays and relay entries the device's one mesh homes on: the first account in sign-in order whose `/v1/me` names
+/// any, running in its slot (`cloud.ts` `#relaySource`); `sess`'s own where only it runs.
+fn relay_source_ways(sess : RuntimeSession) -> (Array[String], Array[mesh::RelayEntry]) {
+  let dev = slot_dev(sess)
+  if all_slots(dev).length() > 1 {
+    for a in dev.accounts {
+      match slot_of(dev, a.sub) {
+        Some(s) => {
+          let (relays, entries) = s.core.station_mesh_ways()
+          if relays.length() > 0 {
+            return (relays, entries)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  sess.core.station_mesh_ways()
 }
 
 /// The ways a station is dialled through beside the mesh's home, the one rule its attaching and every retune of its

@@ -1,4 +1,5 @@
 import "crypto"
+import "plugin_proto" as proto
 
 let VN : String = "monoid.example.sched-vn-affinity"
 
@@ -343,4 +344,55 @@ test "sync e2e: an owner's new signature over the same body reaches every statio
   let _ = ok_or_panic(b2.offer_to(c2), "B offers it on")
   ck(verify_registry(c2.reg, after) is Ok(_) && canonical_json(c2.reg) == canonical_json(a2.reg), "C renewed through B")
   ck(ok_or_panic(c2.sync_from(b2), "level") == 0 && c2.reg.epoch == epoch, "level")
+}
+
+/// What a schedule host makes of an entry's manifest: `None` when it would load it, else why not.
+fn sched_refusal_of(e : InstalledPlugin) -> Option[String] {
+  match proto::parse_manifest(e.manifest_json) {
+    Ok(m) =>
+    match proto::sched_protocol_refusal(m) {
+      Some(i) => Some(i.path + "#" + i.code)
+      None => None
+    }
+    Err(xs) => Some("unreadable: " + xs[0].message)
+  }
+}
+
+test "sync e2e: a registry still listing a schedule plugin of an old protocol syncs, and the plugins beside it update" {
+  let a = mem_station(WS, locked())
+  let b = mem_station(WS, locked())
+  // An entry installed before schedule manifests said their protocol, and one said as 1.
+  let old_ids = ["acme.old-sched", "acme.one-sched"]
+  let old_specs = ["", ", \"protocol\": 1"]
+  let mut k = 0
+  while k < old_ids.length() {
+    let w = plugin_module(old_ids[k], 2000 + k)
+    let text = vn_manifest(crypto::sha256_hex(w), "0.1.0")
+    .replace("monoid.example.sched-vn-affinity", old_ids[k])
+    .replace(", \"protocol\": 2", old_specs[k])
+    ck(text.index_of("\"protocol\": 2") < 0, "an old manifest: " + old_ids[k])
+    a.install(make_entry(WS, text, w, OWNER), w, OWNER)
+    k = k + 1
+  }
+  a.install(vn_entry(OWNER), vn_wasm(), OWNER)
+  let _ = ok_or_panic(b.sync_from(a), "B syncs a registry holding old entries")
+  same_station(a, b)
+  // The new plugin is updated beside them, and the update reaches B.
+  let w2 = plugin_module("vn-0.2", 3000)
+  a.install(make_entry(WS, vn_manifest(crypto::sha256_hex(w2), "0.2.0"), w2, OWNER2), w2, OWNER2)
+  ck(ok_or_panic(a.offer_to(b), "A offers the update") >= 1, "the new module pulled")
+  same_station(a, b)
+  ck(b.reg.entries.length() == 3, "every entry kept: " + b.reg.entries.length().to_string())
+  for e in b.reg.entries {
+    ck(entry_state(WS, e, b.policy) is EntryState::Ready, e.id + " is ready: " + entry_state_name(entry_state(WS, e, b.policy)))
+    if e.id == VN {
+      ck(e.version == "0.2.0", "the update is in force on B")
+      ck(sched_refusal_of(e) is None, "a schedule host loads the protocol 2 plugin")
+    } else {
+      match sched_refusal_of(e) {
+        Some(why) => ck(why == "contributes.sched.protocol#unsupported", e.id + ": " + why)
+        None => panic(e.id + ": a schedule host would load an old protocol's module")
+      }
+    }
+  }
 }

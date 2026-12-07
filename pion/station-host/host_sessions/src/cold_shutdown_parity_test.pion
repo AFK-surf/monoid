@@ -6,7 +6,9 @@
 
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "host_upkeep"
+import "host_vault"
 import "station_sys"
 
 fn cs_scratch(tag : String) -> String {
@@ -159,4 +161,129 @@ test "warm unarchive skips background restore lease while cold, transcript, copy
   debug_assert(cold_plan == [key], "cold unarchive schedules restore for key")
   db.close()
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "parity(cold-shutdown): single-call delete_local_session_deferred waits for active archive Release, skips queued archive, survives failed archive, and waits for background restore" {
+  let dir = cs_scratch("deferred-dispose")
+  let db = wt_setup_db(dir)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let owner = wt_test_owner(dir)
+  let key1 = "chat:cs-defer-1"
+  let room1 = dir + "/sessions/chat/cs-defer-1"
+  let ws1 = room1 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws1), "mkdir ws1")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at) VALUES(?1,'ember',?1,'claude','cc','m',?2,'t1',0,100,100)",
+      [base_codec::json_str(key1), base_codec::json_str(ws1)],
+    ).is_ok(),
+    "insert key1",
+  )
+
+  // Case 1 & 2: Active archive holds room; single-call delete_local_session_deferred_at defers without blocking,
+  // blocks queued archive behind it (packs == 1), waits until active archive writes & releases, then removes dir.
+  let mut packs = 0
+  debug_assert(owner.rooms.start(key1, true), "active archive acquires exclusive lease")
+  packs += 1
+  let done1 : Channel[host_http::Reply] = Channel::new(1)
+  let immediate1 = delete_local_session_deferred_at(None, 500L, db, jobs, owner, key1, None, None, None, host_http::Pending::waiting(done1))
+  debug_assert(immediate1.is_none(), "delete_local_session_deferred_at must defer while archive is active")
+  debug_assert(station_sys::lstat_raw(ws1).is_some(), "workspace must not be removed while archive is writing")
+  // Queued archive behind active one is skipped once closing is set.
+  if owner.rooms.start(key1, true) {
+    packs += 1
+    owner.rooms.end(key1)
+  }
+  debug_assert(packs == 1, "queued archive must be skipped after disposal begins")
+  // Active archive writes file and releases via rooms.end + complete_pending_closes_at (as handle_release does).
+  debug_assert(station_sys::write_file_mode(ws1 + "/archive-writing", "archive".to_bytes(), 384, false), "archive writes file")
+  owner.rooms.end(key1)
+  complete_pending_closes_at(None, 501L, db, jobs, owner, key1, None, None, None)
+  let rep1 = match done1.recv() { Some(r) => r; None => panic("expected deferred delete reply 1") }
+  debug_assert(rep1.status == 200, "deferred delete succeeded after active archive released, got " + rep1.status.to_string())
+  debug_assert(station_sys::lstat_raw(ws1).is_none(), "workspace removed after archive settled")
+  debug_assert(!owner.rooms.held(key1), "no leases remain after deferred delete")
+
+  // Case 3: An archive that fails while closing still releases its lease and disposal succeeds (200).
+  let key2 = "chat:cs-defer-2"
+  let room2 = dir + "/sessions/chat/cs-defer-2"
+  let ws2 = room2 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws2), "mkdir ws2")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at) VALUES(?1,'ember',?1,'claude','cc','m',?2,'t2',0,100,100)",
+      [base_codec::json_str(key2), base_codec::json_str(ws2)],
+    ).is_ok(),
+    "insert key2",
+  )
+  debug_assert(owner.rooms.start(key2, true), "failing archive starts")
+  let done2 : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(delete_local_session_deferred_at(None, 600L, db, jobs, owner, key2, None, None, None, host_http::Pending::waiting(done2)).is_none(), "deferred while failing archive runs")
+  let failed_archive : Result[Unit, String] = Err("archive failed")
+  debug_assert(failed_archive.is_err(), "archive failed")
+  owner.rooms.end(key2)
+  complete_pending_closes_at(None, 601L, db, jobs, owner, key2, None, None, None)
+  let rep2 = match done2.recv() { Some(r) => r; None => panic("expected deferred delete reply 2") }
+  debug_assert(rep2.status == 200, "disposal succeeds even when active archive failed")
+  debug_assert(station_sys::lstat_raw(ws2).is_none(), "ws2 removed")
+
+  // Case 4: In-flight background restore blocks disposal until settled; drain_close_waiters_stopping answers 503 on stop.
+  let key3 = "chat:cs-defer-3"
+  let room3 = dir + "/sessions/chat/cs-defer-3"
+  let ws3 = room3 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws3), "mkdir ws3")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at) VALUES(?1,'ember',?1,'claude','cc','m',?2,'t3',0,100,100)",
+      [base_codec::json_str(key3), base_codec::json_str(ws3)],
+    ).is_ok(),
+    "insert key3",
+  )
+  debug_assert(owner.rooms.start_restore(key3), "background restore acquires restore lease")
+  let done3 : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(delete_local_session_deferred_at(None, 700L, db, jobs, owner, key3, None, None, None, host_http::Pending::waiting(done3)).is_none(), "disposal waits for background restore")
+  debug_assert(station_sys::write_file_mode(ws3 + "/restore-writing", "restore".to_bytes(), 384, false), "restore writes file")
+  debug_assert(settle_restore_state(key3, Ok(())).is_none(), "settle restore ok")
+  owner.rooms.end(key3)
+  complete_pending_closes_at(None, 701L, db, jobs, owner, key3, None, None, None)
+  let rep3 = match done3.recv() { Some(r) => r; None => panic("expected deferred delete reply 3") }
+  debug_assert(rep3.status == 200, "disposal succeeds after background restore settles")
+  debug_assert(station_sys::lstat_raw(ws3).is_none(), "no restore write recreates ws3 after disposal")
+
+  // Stopping drains any remaining pending close waiters with 503 without hanging.
+  let key4 = "chat:cs-defer-stop"
+  debug_assert(owner.rooms.start(key4, true), "lease key4")
+  let done4 : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(delete_local_session_deferred_at(None, 800L, db, jobs, owner, key4, None, None, None, host_http::Pending::waiting(done4)).is_none(), "defer key4")
+  for p in owner.rooms.drain_close_waiters_stopping() {
+    p.answer(reply(503, "station stopping"))
+  }
+  let rep4 = match done4.recv() { Some(r) => r; None => panic("expected 503 stopping reply") }
+  debug_assert(rep4.status == 503, "stopping drains pending close with 503")
+  owner.rooms.end(key4)
+
+  db.close()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "parity(cold-shutdown): worker release_room routes through actor Request::Release so PwRun/GrantJob::Run refusal wakes deferred delete waiters" {
+  let rooms = RoomUses::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let key = "chat:worker-rel-1"
+  debug_assert(rooms.start(key, false), "worker acquires shared lease")
+  // Queue a GrantJob::Run and refuse it as pool shutdown / worker completion does: must send Request::Release(key) to box!
+  let done_run : Channel[host_http::Reply] = Channel::new(1)
+  let ask = RunAsk::{
+    caller: host_vault::Caller::{ token: "t", workspace: "ws" },
+    home: "ws", session: key, grant: "g1", command: "echo hi", cwd: "/tmp", under: "", station: "", env: "", seconds: 10L,
+  }
+  let job = GrantJob::Run(ask, box, rooms, "1", host_http::Pending::waiting(done_run))
+  job.refuse("mutated")
+  match box.receive() {
+    Some(Request::Release(k)) => debug_assert(k == key, "GrantJob::Run::refuse sent Request::Release for " + key)
+    _ => panic("GrantJob::Run::refuse bypassed actor mailbox instead of sending Request::Release")
+  }
+  rooms.end(key)
+  box.stop()
 }

@@ -45,3 +45,11 @@ fn refuse_stopping(req : Request) -> Unit {
     _ => ()
   }
 }
+
+fn drain_stopping_request(owner : TurnOwner, req : Request) -> Unit {
+  match req {
+    Release(k) => owner.rooms.end(k)
+    ReleaseStopped(k) => owner.rooms.end_stopped(k)
+    _ => refuse_stopping(req)
+  }
+}

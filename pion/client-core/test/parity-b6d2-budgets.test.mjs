@@ -561,6 +561,10 @@ test("load.cold_start_multi_account opens only the active database and serves it
         [id, i, id, title, JSON.stringify({ id, title, session: id, agents: [] })]);
     }
     const request = { id: 81, call: "chats.window", params: { stations: ["ws2/st"], limit: 50 } };
+    // (the workspace in view is the second signed in's, `perf-suite-core.ts`: a warm session keeps its owner, the cold one
+    // opens that account alone first, `core_runtime`'s `account_slots.pion`)
+    const storageKey = (key) => path.join(dir, "key-" + Buffer.from(JSON.stringify({ key })).toString("hex"));
+    fs.writeFileSync(storageKey("device/prefs"), JSON.stringify({ device: { workspace: "ws2" } }));
     await coldRuntime(dir, accounts, files, request);
     // The TS budget ends after data.chat(c0) and data.chat(c49). Count both native
     // keyed lookups on the file the runtime actually mounted. The wire page below

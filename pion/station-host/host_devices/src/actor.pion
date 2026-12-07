@@ -68,7 +68,9 @@ enum DeviceCommand {
   SetStationId(String)
   TouchPhoneGrant(String)
   ThreadChanged(Int64)
-  SessionArchived(String)
+  SessionArchived(String, Option[String])
+  ReleasePhoneGrants(String, Option[String], Int64, Channel[Result[Int, String]])
+  ReaskPhoneGrant(String, String, String, Int64, Channel[Result[String, String]])
   ReleaseDoorTunnel(String, host_runtime::CancelToken)
   ClearGrantAdbServer(String, Int)
   FinishDisplayOpen(String, String, Int, Int, Result[OpenedDisplayPayload, String], String, String, Channel[Result[String, String]])
@@ -235,10 +237,6 @@ pub fn DevicesService::revoke_phone_grant(self : DevicesService, id : String, em
 
 pub fn DevicesService::notify_thread_changed(self : DevicesService, thread_id : Int64) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::ThreadChanged(thread_id))
-}
-
-pub fn DevicesService::notify_session_archived(self : DevicesService, session : String) -> Unit {
-  let _ = self.mailbox.send(DeviceCommand::SessionArchived(session))
 }
 
 pub fn DevicesService::register_grant_server_pid(self : DevicesService, grant_id : String, pid : Int) -> Result[Unit, String] {
@@ -604,7 +602,9 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::SetStationId(_) => ()
     DeviceCommand::TouchPhoneGrant(_) => ()
     DeviceCommand::ThreadChanged(_) => ()
-    DeviceCommand::SessionArchived(_) => ()
+    DeviceCommand::SessionArchived(_, _) => ()
+    DeviceCommand::ReleasePhoneGrants(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReaskPhoneGrant(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ReleaseDoorTunnel(_, _) => ()
     DeviceCommand::ClearGrantAdbServer(_, _) => ()
     DeviceCommand::FinishDisplayOpen(_, _, _, _, res, _, _, reply) => {

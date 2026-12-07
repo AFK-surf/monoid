@@ -63,8 +63,12 @@ fn vault_verified_store(sh : shell::Shell, tables : DeviceWrites, read : Storage
   })
 }
 
-fn wire_vault_verification(core : sync::ClientCore, sh : shell::Shell, tables : DeviceWrites, read : StorageRead) -> Unit {
-  core.set_vault_verification(vault_verified_store(sh, tables, read), vault_core::HostCheck::{
+/// The one strict cache handed to `core`, and returned for every other account's core signed in here
+/// (`account_slots.pion`).
+fn wire_vault_verification(core : sync::ClientCore, sh : shell::Shell, tables : DeviceWrites, read : StorageRead) -> Option[vault_core::VerifiedKept] {
+  let store = vault_verified_store(sh, tables, read)
+  core.set_vault_verification(store, vault_core::HostCheck::{
     check: fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Option[Bool] { vault_host_verify(sh, alg, key, sig, msg) },
   })
+  store
 }
