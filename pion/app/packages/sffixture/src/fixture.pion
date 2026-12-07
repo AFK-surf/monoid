@@ -1261,8 +1261,10 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
   let value = match name {
     "stations" =>
     if settings::text(Some(codec::Json::Object(params)), "scope") == "ws-1" &&
-    (f.mode.starts_with("screen-center") || f.mode.starts_with("screen-stats") || f.mode.starts_with("screen-keys")) {
-      let row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws-1/st-1")), ("name", codec::Json::String("Windows")), ("online", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("os", codec::Json::String("Windows 11 Pro"))])))]))
+    (f.mode.starts_with("screen-center") || f.mode.starts_with("screen-stats") || f.mode.starts_with("screen-keys") || f.mode.starts_with("screen-deck")) {
+      // (全键盘's on a Mac names its keys as a Mac does)
+      let mac = f.mode.starts_with("screen-deck-mac")
+      let row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws-1/st-1")), ("name", codec::Json::String(if mac { "Mac" } else { "Windows" })), ("online", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("os", codec::Json::String(if mac { "macOS 26.1" } else { "Windows 11 Pro" }))])))]))
       Some(codec::Json::Array([row]))
     } else {
       match wholes() {

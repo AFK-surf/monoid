@@ -33,9 +33,16 @@ fn keys_tray_toggled(u : ScreenUi) -> Unit {
 }
 
 ///|
-/// How far up the stage's foot the tray reaches, with the room under it; none while it is not up (followed).
+/// How far up the stage's foot the tray or 全键盘 (one of them at a time) reaches, with the room under it; none while
+/// neither is up (followed).
 fn ScreenUi::tray_over(self : ScreenUi) -> Double {
-  self.tray_h.get()
+  self.tray_h.get() + self.deck_h.get()
+}
+
+///|
+/// ScreenUi::tray_over as it is now, not followed.
+fn ScreenUi::tray_over_now(self : ScreenUi) -> Double {
+  self.tray_h.untracked() + self.deck_h.untracked()
 }
 
 ///|
@@ -58,6 +65,18 @@ fn foot_keep(u : ScreenUi, p : (Double, Double), at : Double) -> Unit {
   if dy != 0.0 {
     u.zoom.pan(0.0, dy, at=at)
   }
+}
+
+///|
+/// 全键盘 come up over the picture's foot at `at`: the picture moved up by as little as clears it where it fits over it
+/// (where it does not, the pointer kept in sight over it is all: foot_keep). Its fit as it was: put away, the picture
+/// goes back as the room under it does (Zoom::pan_under_bars).
+fn foot_clear(u : ScreenUi, at : Double) -> Unit {
+  let foot = signals::untracked(fn() { u.foot_over() })
+  let r = u.shown_at(at)
+  let room = u.box_h.untracked() - foot
+  guard foot > 0.0 && r.h > 0.0 && r.h <= room && r.y + r.h > room else { return }
+  u.zoom.pan(0.0, room - (r.y + r.h), at=at)
 }
 
 ///|
@@ -109,7 +128,7 @@ fn keys_tray_node(st : view::View, pg : ScreenPage) -> Unit {
 
 ///|
 /// The tray's first row in `tray`: its groups, the one shown solid (more than its room at the system's larger words: they
-/// scroll across), and its × at the end.
+/// scroll across), 全键盘 and its × at the end.
 fn keys_tray_head(tray : view::View, pg : ScreenPage, hide : () -> Unit) -> Unit {
   let u = pg.u
   tray.box(fn(head) {
@@ -139,6 +158,17 @@ fn keys_tray_head(tray : view::View, pg : ScreenPage, hide : () -> Unit) -> Unit
         |> ignore
       })
       |> ignore
+    }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
+    |> ignore
+    // (全键盘 instead: the tray put down, the deck up)
+    sf::action_box_node(head, fn() { sf::t("web-pages.screen.deck") }, fn(_) { deck_toggled(u) }, fn(x) {
+      sf::style_node(x, fn() { keys_tray_reach() }, in_row=true, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
+      x.box(fn(c) {
+        sf::style_node(c, fn() { if x.press_shown() { keys_tray_close().then(tile_pressed()) } else { keys_tray_close() } }, in_row=true, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
+        sf::icon_node(c, "keyboard", keys_tray_icon, .By(fn() { ui::tree_theme().color(.Fg) }), loc="src/sfpages/screen_keys_tray_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
+      |> ignore
+      sf::tip_node(pg.tips, x, fn() { sf::t("web-pages.screen.deck") }) |> ignore
     }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
     |> ignore
     sf::action_box_node(head, fn() { sf::t("web-pages.screen.keysHide") }, fn(_) { hide() }, fn(x) {
