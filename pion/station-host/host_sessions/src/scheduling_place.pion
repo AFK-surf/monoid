@@ -138,25 +138,31 @@ fn SchedPlaceJob::run(self : SchedPlaceJob, w : World, cache : host_plugins::Com
   sched_plugins_done(w,plugins)
 }
 
-// The placement with the plugins loaded for it (none: pion/sched alone), answered: decided over the stations with the
-// chats placed just before that their word does not count yet, and, in force and given a station now or once woken,
-// held there itself (scheduling_observe.pion `ChatHolds`), under one lock so placements asked together each see the
-// one before; in shadow, kept beside where the chat is made (this station) once decided.
+// The placement with the plugins loaded for it (none: pion/sched alone), answered. In force, decided over the
+// stations with the chats placed just before that their word does not count yet, and a chat given a station now held
+// there itself (scheduling_observe.pion `ChatHolds`), under its workspace's lock so placements asked together each see
+// the one before; in shadow, kept beside where the chat is made (this station) once decided.
 fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plugins : Option[host_plugins::SchedPlugins]) -> Unit {
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   let mode = field(self.kept.policy(),"mode")
   let input = j(self.input)
-  let chats = self.shadow.chats.lock()
-  let world = sched_projected(chats.held_input(self.ws,field(request,"key"),input,self.now_ms),runtime=field(request,"runtime"))
-  let r = sched_place_answer(self.kept,world,request,self.now_ms,plugins~)
-  let decision = prop(j(r.body),"decision")
-  let selected = prop(decision,"selected")
-  if r.status == 200 && mode == "enforce" && ["admit_now","wakeup"].contains(field(decision,"action")) {
-    chats.hold(self.ws,field(request,"key"),field(selected,"targetId"),chat_runtime(world,field(selected,"accountId"),field(request,"runtime")),input,self.now_ms)
+  let key = field(request,"key")
+  let r = if mode == "enforce" {
+    let book = self.shadow.chats_of(self.ws)
+    let chats = book.lock()
+    let r = sched_place_answer(self.kept,sched_projected(chats.held_input(key,input,self.now_ms),runtime=field(request,"runtime")),request,self.now_ms,plugins~)
+    let decision = prop(j(r.body),"decision")
+    if r.status == 200 && field(decision,"action") == "admit_now" {
+      chats.hold(key,field(prop(decision,"selected"),"targetId"),field(prop(decision,"selected"),"accountId"),input,self.now_ms)
+    }
+    book.unlock()
+    r
+  } else {
+    sched_place_answer(self.kept,sched_projected(input,runtime=field(request,"runtime")),request,self.now_ms,plugins~)
   }
-  self.shadow.chats.unlock()
   if r.status == 200 && mode == "shadow" {
-    self.shadow.record(self.ask.viewer.workspace,self.kept.mark(),"chat",self.now_ms,self.here,field(selected,"targetId"),sched_shadow_reason(decision))
+    let decision = prop(j(r.body),"decision")
+    self.shadow.record(self.ask.viewer.workspace,self.kept.mark(),"chat",self.now_ms,self.here,field(prop(decision,"selected"),"targetId"),sched_shadow_reason(decision))
   }
   self.ask.answer(r.status,"application/json",r.body)
 }
