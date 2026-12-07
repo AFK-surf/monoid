@@ -44,13 +44,71 @@ fn serve(listener : Int64, cert_pem : String, key_pem : String, n : Int, seen : 
   }
 }
 
-fn net_to(port : Int, ca_pem : String, dialed : Array[String]) -> host_plugins::Net {
+// A tracker that takes the request and never answers, keeping what it heard, until the caller lets go.
+fn stall(listener : Int64, cert_pem : String, key_pem : String, heard : Mutex[Array[String]]) -> Unit {
+  let c = match host_native::sock_accept(listener, -1, 10000) {
+    Ok(raw) =>
+    match host_native::sock_tls_accept(raw, cert_pem, key_pem, Bytes::new(0), -1, 5000) {
+      Ok(c) => c
+      Err(_) => return
+    }
+    Err(_) => return
+  }
+  let sb = StringBuilder::new()
+  while sb.to_string().index_of("\r\n\r\n") < 0 {
+    match host_native::sock_read(c, -1, 5000) {
+      Ok(piece) if piece.length() > 0 => sb.write_string(piece.to_string())
+      _ => break
+    }
+  }
+  heard.lock().push(sb.to_string())
+  heard.unlock()
+  let _ = host_native::sock_read(c, -1, 20000)
+  host_native::sock_close(c)
+}
+
+// A network whose one read is entered with the station told to stop: the read itself must be ended by `wake` (a
+// plain TCP connection to a listener that never answers when `tls` is false, else TLS to `port`). Each read is counted.
+fn stopping_net(port : Int, ca_pem : String, tls : Bool, stop : host_runtime::CancelToken, wake : Int, reads : Array[Int]) -> host_plugins::Net {
+  host_plugins::Net::{
+    resolve: fn(_host, _ms) { Ok([PUBLIC_IP]) },
+    dial: fn(_ip, _port, sni, _ca, ms) {
+      let h = if tls { host_native::sock_tls_dial("127.0.0.1", port, sni, ca_pem, wake, ms)? } else { host_native::sock_dial("127.0.0.1", port, wake, ms)? }
+      Ok(host_plugins::Conn::{
+        write: fn(b, ms) { host_native::sock_write(h, b, wake, ms) },
+        read: fn(ms) {
+          reads.push(ms)
+          host_runtime::cancel(stop)
+          host_native::sock_read(h, wake, ms)
+        },
+        close: fn() { host_native::sock_close(h) },
+      })
+    },
+  }
+}
+
+// A call whose read is entered with the station stopping: (what it answered, reads, ms it took). Without the wake
+// the read would wait out its 15 s.
+fn stop_in_read(world : World, tools : host_plugins::PluginTools, get : String, secret : (String, String, String) -> Result[host_plugins::Secret, proto::PolicyError], port : Int, ca_pem : String, tls : Bool, now : Int64) -> (String, Int, Int64) {
+  let stop = host_runtime::CancelToken::new()
+  let wake = host_runtime::subscribe(stop)
+  let reads : Array[Int] = []
+  let t0 = clock_monotonic_us()
+  let a = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-9\"}", host_plugins::CallEnv::{ secret, net: stopping_net(port, ca_pem, tls, stop, wake, reads), stop, now_ms: now, clock: host_plugins::wall_clock })
+  let took = (clock_monotonic_us() - t0) / 1000L
+  if wake >= 0 {
+    host_runtime::unsubscribe(world, stop, wake)
+  }
+  ((if wake < 0 { "no wake: " } else { "" }) + a.text, reads.length(), took)
+}
+
+fn net_to(port : Int, ca_pem : String, dialed : Array[String], wake : Int = -1) -> host_plugins::Net {
   host_plugins::Net::{
     resolve: fn(_host, _ms) { Ok([PUBLIC_IP]) },
     dial: fn(ip, _port, sni, ca, ms) {
       dialed.push(ip + " " + sni + " " + ca)
-      let h = host_native::sock_tls_dial("127.0.0.1", port, sni, ca_pem, -1, ms)?
-      Ok(host_plugins::Conn::{ write: fn(b, ms) { host_native::sock_write(h, b, -1, ms) }, read: fn(ms) { host_native::sock_read(h, -1, ms) }, close: fn() { host_native::sock_close(h) } })
+      let h = host_native::sock_tls_dial("127.0.0.1", port, sni, ca_pem, wake, ms)?
+      Ok(host_plugins::Conn::{ write: fn(b, ms) { host_native::sock_write(h, b, wake, ms) }, read: fn(ms) { host_native::sock_read(h, wake, ms) }, close: fn() { host_native::sock_close(h) } })
     },
   }
 }
@@ -73,7 +131,7 @@ fn run(world : World) -> Result[String, String] {
     if plugin == "monoid.example.tool-linear" && key == "api_token" && host == "api.linear.app" { Ok(host_plugins::Secret::{ value: TOKEN, active: fn() { true } }) } else { Err(proto::policy_err("secret_unset", key)) }
   }
   let dialed : Array[String] = []
-  let env = fn(ca : String) { host_plugins::CallEnv::{ secret, net: net_to(port, ca, dialed), stop: host_runtime::CancelToken::new(), now_ms: now } }
+  let env = fn(ca : String) { host_plugins::CallEnv::{ secret, net: net_to(port, ca, dialed), stop: host_runtime::CancelToken::new(), now_ms: now, clock: host_plugins::wall_clock } }
   let mut ok = host_plugins::ToolAnswer::{ text: "", is_error: true }
   let mut untrusted = ok
   scope(world, fn(s : Scope) -> Unit {
@@ -82,8 +140,23 @@ fn run(world : World) -> Result[String, String] {
     ok = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-7\"}", env(ca.cert_pem()))
     // (a certificate no root here signed: refused before anything is sent)
     untrusted = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-8\"}", env(""))
-    host_native::sock_listen_close(listener)
   })
+  // (the station told to stop as the call reads the tracker's answer: the wake ends the read at once, over TLS to a
+  // tracker that heard the request, and over a plain connection to a listener that never answers)
+  let heard : Mutex[Array[String]] = Mutex::new([])
+  let mut over_tls = ("", 0, 0L)
+  scope(world, fn(s : Scope) -> Unit {
+    let (cert, key, hv) = (leaf.cert_pem(), leaf.key_pem(), heard)
+    spawn(s, fn() -> Unit { stall(listener, cert, key, hv) })
+    over_tls = stop_in_read(world, tools, get, secret, port, ca.cert_pem(), true, now)
+  })
+  let (quiet, quiet_port) = host_native::sock_listen_local()?
+  let plain = stop_in_read(world, tools, get, secret, quiet_port, "", false, now)
+  host_native::sock_listen_close(quiet)
+  let tracker = heard.lock()
+  let stalled = if tracker.length() == 1 { tracker[0] } else { "" }
+  heard.unlock()
+  host_native::sock_listen_close(listener)
   let heard = seen.lock()
   let req = if heard.length() == 1 { heard[0] } else { "" }
   seen.unlock()
@@ -93,6 +166,12 @@ fn run(world : World) -> Result[String, String] {
     Err("the tracker heard: " + req)
   } else if !untrusted.is_error || dialed != [PUBLIC_IP + " api.linear.app ", PUBLIC_IP + " api.linear.app "] {
     Err("an untrusted certificate or another address was taken: " + untrusted.text)
+  } else if !stalled.starts_with("GET /v1/issues/ENG-9 ") {
+    Err("the stalled tracker heard: " + stalled)
+  } else if over_tls.0 != "stopped: the station is stopping" || over_tls.1 != 1 || over_tls.2 >= 5000L {
+    Err("a TLS read as the station stops: " + over_tls.0 + ", " + over_tls.1.to_string() + " reads in " + over_tls.2.to_string() + " ms")
+  } else if plain.0 != "stopped: the station is stopping" || plain.1 != 1 || plain.2 >= 5000L {
+    Err("a plain read as the station stops: " + plain.0 + ", " + plain.1.to_string() + " reads in " + plain.2.to_string() + " ms")
   } else {
     Ok(ok.text)
   }

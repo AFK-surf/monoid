@@ -107,6 +107,23 @@ pub fn main(w : World) -> Int {
     ("wave3-worktree-cow", suite_wave3_worktree_cow),
     ("wave3-handover-recovery", suite_wave3_handover_recovery),
     ("wave3-handover-kept-sends", suite_wave3_handover_kept_sends),
+    ("fb39-warm-auth-concurrency", suite_fb39_warm_auth),
+    ("fb44-auth-failover", suite_fb44_auth_failover),
+    ("fb68-account-restricted", suite_fb68_restricted),
+    ("api-key-priority", suite_api_key_priority),
+    ("multi-account", suite_multi_account),
+    ("pool-repick", suite_pool_repick),
+    ("new-account-cap", suite_new_account_cap),
+    ("fb44-accounts-revoked", suite_fb44_accounts_revoked),
+    ("multi-workspace-agents", suite_multi_workspace_agents),
+    ("context", suite_context_compact),
+    ("runner-takeup-responsive", suite_runner_takeup_responsive),
+    ("agent-start-errors-restart", suite_agent_start_errors_restart),
+    ("waiting-handover", suite_waiting_handover),
+    ("agents-door", suite_agents_door),
+    ("upload-waits", suite_upload_waits),
+    ("store-wave2", suite_store_wave2),
+    ("fb98-borrowed-recovery", suite_fb98_borrowed_recovery),
   ]
   let mut ran = 0
   for item in suites {

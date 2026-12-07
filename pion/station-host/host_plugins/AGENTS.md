@@ -14,8 +14,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   module was written, the modules the registry on disk does not name are removed (and as the station starts).
 - A file read here is never trusted for having been written here: the registry is parsed strictly, a module served
   only while it hashes to its name (`BlobCache`, keyed by what `lstat` says), and handed to be loaded only by
-  `load_plugin` (`verify_install` on the bytes it just read). A registry that cannot be read is an error, never taken
-  for empty, so it is never written over. Nothing is written larger than it may be read back.
+  `load_entry` (`verify_install` on the bytes it just read; `load_plugin` is it from a reckoning of its own). A
+  registry that cannot be read is an error, never taken for empty, so it is never written over. Nothing is written
+  larger than it may be read back.
 - Safe mode's approving keys come from the lock in force here (`policy_of`), never from a request or the cloud; a
   workspace said to be locked whose lock this station cannot read approves nothing.
 - `plugin.*` is answered for the request's workspace's full stations alone: the plane keeps rigs and stations of other
@@ -23,10 +24,21 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   Methods answering with bytes stay off the hub (`station_mesh::HUB_STREAM_ONLY_METHODS`). Nothing of it goes to
   `cloud/`.
 - A failed exchange is tried again with a backoff and said once until it works; never a timer to look for changes.
-- A plugin's tool is listed and called from one reckoning (`load_plugin`, not quarantined, `tool:<name>` granted), and
-  every policy check of a call is given the effective manifest (`plugin_registry::effective_manifest`) alone, never
-  the manifest the plugin asked with. A call runs off the sessions actor in an instance of its own, let go of as it
-  ends whatever happened, holding its own plugin's module alone, within a whole-call deadline and the station's stop
-  (its token's wake given to every socket).
+- A plugin's tool is listed and called from one reckoning (`reckon`: the registry read and its head checked once;
+  `Reckoning::usable`, not quarantined, `tool:<name>` granted; a listing reads no module, a call its own through
+  `load_entry`), and every policy check of a call is given the effective manifest
+  (`plugin_registry::effective_manifest`) alone, never the manifest the plugin asked with. A call runs off the
+  sessions actor in an instance of its own, let go of as it ends whatever happened, holding its own plugin's module
+  alone, within a whole-call deadline and the station's stop (its token's wake given to every socket; with no wake,
+  no call).
 - A plugin's request is made to an address checked after resolving, TLS verified for the name; nothing is exempt for
   loopback or tests (they inject `Net`). Its secret is added by the host and nothing echoing one reaches the plugin.
+- Every deadline of a call (the whole call's 60 s, each request's 15 s, a name's resolving within `DNS_MS`, 3 s) is
+  read from `CallEnv.clock`, never the wall clock beside it: tests hold the clock and never sleep.
+- `echoes_secret` is an exact substring match of the secret's bytes: a result holding it anywhere (status, a header's
+  name or value, a body, an error's words) is withheld whole, but a secret split, re-encoded or cased otherwise is not
+  seen, so a secret is never handed to anything that could transform it before it reaches a plugin.
+- A call's instance runs its start function on the sandbox's `initial_fuel` (10M for 4 MiB, 50M for 16 MiB), then
+  each export it calls on a full tank of `min(fuelPerCall, HOST_FUEL_MOST)`: the ABI check, init, the call and each
+  continuation. A call may burn `initial_fuel + (3 + steps) × min(fuelPerCall, HOST_FUEL_MOST)` (19 tanks under the
+  host's 16 steps); that and its deadline bound its work, never `fuelPerCall` alone.
