@@ -1669,6 +1669,36 @@ test("a chain not moved: the phone's version not read here as the phone is taken
   r.core.close();
 });
 
+test("the vault's first station away, the other holding the phone's version not read here: its refusal of the keying anew read again of that station, not the one away, and keyed anew from it there", async () => {
+  const r = await rig(false, true);
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_x" } } });
+  const phoneCert = sign({ v: 1 as const, ws: "ws", device: r.phone.hex, box: boxPublic(fill(7)), at: 2000 }, TAG.box, r.phone);
+  for (const st of [r.st, r.st2]) st.boxes.set(r.phone.hex, phoneCert);
+  r.push("vault-box", phoneCert);
+  await r.host.time.pass(1000);
+  r.take();
+  const old = r.st.vaults.get(id)!;
+  assert.ok(old.keys.some((k) => k.cert.device === r.phone.hex), "the phone given the key");
+  assert.equal(r.st2.vaults.get(id)?.sig?.sig, old.sig?.sig, "copied to the other station");
+  // (the phone writes the vault's next version on the other station, told to no one here; the first goes away)
+  const { sig: _, ...rest } = old;
+  const phones = sign({ ...rest, seq: old.seq + 1, at: old.at + 1 }, TAG.vault, r.phone);
+  r.st2.vaults.set(id, phones);
+  r.st.down.on = true;
+  const AT = "x-test-station";
+  stationReplies(r.host, (req) => (req.url.includes("/v1/workspaces/ws/lock") ? r.lock : req.headers.some(([k, v]) => k === AT && v === "st2") ? r.st2.reply(req) : r.st.reply(req)));
+  grow(r, "device.remove", { id: r.phone.hex });
+  for (let n = 0; n < 2; n++) {
+    await r.core.inner.runner.run(readLock(r.core.inner, "ws"));
+    await r.host.time.pass(8000, 100);
+  }
+  const v = r.st2.vaults.get(id)!;
+  assert.deepEqual([v.seq, v.epoch, v.keys.map((k) => k.cert.device)], [phones.seq + 1, old.epoch + 1, ["ab".repeat(32)]], `keyed anew from the phone's version on the other station (seq ${v.seq}, epoch ${v.epoch})`);
+  r.core.close();
+});
+
 // The locks' end to end on real stations, round 7b, in the side run of 2026-11-13 (run 43364838565): a device of the
 // owner's taken out of the lock by another of theirs while the vault lived on a station that was frozen; this one,
 // started anew (no key unsealed), read the box key each time the lock came to key the vault anew, its writes waiting on
@@ -2193,7 +2223,7 @@ test("a device taken out while the vault's station takes no write: the devices l
 // hand on each, a third taken out while the station was frozen. Each keyed the vault anew here alone, under the same
 // next epoch with a key of its own, and wrote its items again under it; the station back, it took one device's version
 // and the other's items, so the item opened with its vault's key on neither (`vault_invalid`, then `vault_untrusted`).
-test("two devices of the person's, the vault's key in hand on each, a third taken out while the station is away: neither keys the vault anew alone; the station back, one keying anew is taken, the other's refused, and the item opens on both", async () => {
+async function splitBrain(resumes: boolean) {
   const d1 = await rig();
   d1.putLock();
   const { made: id } = await d1.ask("vault.setup", {});
@@ -2232,6 +2262,13 @@ test("two devices of the person's, the vault's key in hand on each, a third take
     assert.deepEqual([heldOf(d).seq, heldOf(d).epoch], [keyed.seq, 0], "nothing keyed anew here alone");
     assert.equal(itemsOf(d)[put.id]!.epoch, 0, "no item written under a key no station took");
   }
+  // A write meanwhile, the key in hand: refused as the vault waits, naming the station (`vault_waiting`), never the
+  // keying anew's own refusal.
+  await assert.rejects(d1.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "new", fields: { value: "n" } } }), (e: Error & { code?: string }) => {
+    assert.equal(e.code, "vault_waiting", e.message);
+    assert.equal(e.message, t("core-misc.vault.waiting", { name: t("core-misc.vault.personal"), station: "studio" }));
+    return true;
+  });
   // The station back, its streams opened again: each reads it as it was and keys the vault anew; one is taken, the
   // other refused (`vault_conflict`) and read again.
   const keyings: number[] = [];
@@ -2247,12 +2284,21 @@ test("two devices of the person's, the vault's key in hand on each, a third take
     });
   }
   d1.st.down.on = false;
+  // (the streams resumed where they were, `resumed`: an event of the station's log heard, where they go on from; or
+  // read afresh, `read`)
+  for (const d of [d1, d2]) {
+    if (!resumes) continue;
+    d.gate.resumes = true;
+    d.push("vault-box", thirdCert, "a1.41");
+    await d.host.time.pass(100, 10);
+  }
   d1.end();
   d2.end();
   for (let n = 0; n < 10 && held.length < 2; n++) {
     await d1.host.time.pass(500, 10);
     await d2.host.time.pass(500, 10);
   }
+  for (const d of [d1, d2]) assert.equal(d.streams.at(-1)?.path.includes("since="), resumes, `the stream ${resumes ? "resumed" : "read afresh"}: ${d.streams.at(-1)?.path}`);
   assert.equal(held.length, 2, "each keys it anew as its stream opens again");
   for (const go of held.splice(0)) {
     go();
@@ -2272,6 +2318,41 @@ test("two devices of the person's, the vault's key in hand on each, a third take
   }
   d1.core.close();
   d2.core.close();
+}
+
+test("two devices of the person's, the vault's key in hand on each, a third taken out while the station is away: neither keys the vault anew alone; the stations' streams read afresh, one keying anew is taken, the other's refused, and the item opens on both", async () => {
+  await splitBrain(false);
+});
+
+test("the same, the stations' streams resumed where they were (`resumed`): one keying anew taken, the other's refused, and the item opens on both", async () => {
+  await splitBrain(true);
+});
+
+test("a vault keyed anew with the workspace's stations not known here (its view not read, or not of its shape): no key kept here alone, the vault waits", async () => {
+  const r = await rig();
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_x" } } });
+  const phoneCert = sign({ v: 1 as const, ws: "ws", device: r.phone.hex, box: boxPublic(fill(7)), at: 2000 }, TAG.box, r.phone);
+  r.st.boxes.set(r.phone.hex, phoneCert);
+  r.push("vault-box", phoneCert);
+  await r.host.time.pass(500);
+  const keyed = r.st.vaults.get(id)!;
+  assert.ok(keyed.keys.some((k) => k.cert.device === r.phone.hex), "the phone given the key");
+  for (const broken of [{ stations: undefined }, { stations: "studio" }, { id: "another" , stations: [] }]) {
+    const was = r.core.inner.data.shared({ topic: "workspace", workspace: "ws" } as never) as Record<string, unknown>;
+    r.core.inner.data.set({ topic: "workspace", workspace: "ws" } as never, { ...was, ...broken });
+    // (the station away: a keying anew it could not take is never kept here alone)
+    r.st.down.on = true;
+    stationReplies(r.host, (req) => (req.url.includes("/v1/workspaces/ws/lock") ? r.lock : r.st.reply(req)));
+    if (r.lock.entries.every((e) => (e.body as { id?: string })?.id !== r.phone.hex || e.kind !== "device.remove")) grow(r, "device.remove", { id: r.phone.hex });
+    await r.core.inner.runner.run(readLock(r.core.inner, "ws"));
+    await r.host.time.pass(500, 10);
+    const held = (r.core.inner.data.record("vault", "ws") as { vaults: Record<string, Vault> }).vaults[id]!;
+    assert.deepEqual([held.seq, held.epoch], [keyed.seq, 0], `nothing keyed anew here alone (${JSON.stringify(broken)})`);
+    r.core.inner.data.set({ topic: "workspace", workspace: "ws" } as never, was);
+  }
+  r.core.close();
 });
 
 test("the device taken out reads nothing of a vault waiting to be keyed anew without it", async () => {

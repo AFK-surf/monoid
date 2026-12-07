@@ -788,11 +788,13 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
       Some(p) => p
       None => { done(Err(self.vault_stale())); return }
     }
-    // (only a station's receipt of this very version makes the new key where the workspace has a station, never kept
-    // here alone: two devices with the key in hand would each make one under the same epoch and write the items again
-    // under it, a station back taking one's version and the other's items; refused here, it is keyed anew as a
-    // station's stream opens again, `station_stream_opened`)
-    let alone = self.vault_station_ids(ws).length() == 0
+    // (only a station's receipt of this very version makes the new key, never kept here alone but where the workspace
+    // surely has no station, `vault_stationless`: two devices with the key in hand would each make one under the same
+    // epoch and write the items again under it, a station back taking one's version and the other's items; refused
+    // here, it is keyed anew as a station's stream opens again, `station_stream_opened`, a conflict read again of the
+    // station that refused it, `refused`)
+    let alone = self.vault_stationless(ws, id)
+    let refused_at = [host]
     self.vault_put_vault_k(ws, next, host, cap, alone, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match p {
         Err(e) => {
@@ -807,7 +809,7 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
           }
           // Another version there: read again; one that came meanwhile, or one the device just taken out wrote checked
           // by the state just before that removal (`takeBefore`), keyed anew from as the lock comes. Else it waits.
-          self.vault_read_station_k(ws + "/" + host, true, fn() -> Unit {
+          self.vault_read_station_k(ws + "/" + refused_at[0], true, fn() -> Unit {
             if !self.vault_cap_ok(cap, epoch) {
               done(Err(self.vault_stale()))
               return
@@ -869,9 +871,26 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
       }
     }, attempted=fn(s : String) -> Unit {
       if !pending.attempted.contains(s) { pending.attempted.push(s) }
-    }, fence=fn() -> Option[protocol::CoreError] {
+    }, refused=fn(s : String) -> Unit { refused_at[0] = s }, fence=fn() -> Option[protocol::CoreError] {
       if pending.active && pending.until > self.rt.now() && old_live() { None } else { Some(self.vault_stale()) }
     })
+  }
+}
+
+/// Whether a new key of vault `id` may be kept here alone, no station taking it (`stationless`): only where the
+/// workspace's view is read and lists no station (`try_list_workspace_stations`: None where it is not known, never
+/// taken as none) and the vault is held on none here; otherwise two devices would each make one under the same epoch.
+fn ClientCore::vault_stationless(self : ClientCore, ws : String, id : String) -> Bool {
+  match try_list_workspace_stations(self.db, ws) {
+    Some(xs) => if xs.length() > 0 { return false }
+    None => return false
+  }
+  match self.vault_held(ws) {
+    Ok(x) => {
+      let h = VaultHeldEdit::of(x)
+      vj_fields(h.get_in("on", id)).length() == 0 && (match vj_str(h.get_in("at", id)) { Some(at) => at.length() == 0; None => true })
+    }
+    Err(_) => false
   }
 }
 

@@ -92,8 +92,9 @@ fn ClientCore::vault_try_k(
 
 /// A vault's version taken by its station (`#putVault`), held here as it is; where no station can take it now (none
 /// holds it, or each `localFallback`), held here alone and brought to each as it can be. A refusal by the rules fails
-/// it; `cap` must stand as it is sent and as it answers, and so must what `fence` says (none: it stands), looked at
-/// before each station is tried, as each answers and before anything is held here.
+/// it, `refused` told which station refused it (`refusedBy`); `cap` must stand as it is sent and as it answers, and so
+/// must what `fence` says (none: it stands), looked at before each station is tried, as each answers and before
+/// anything is held here.
 fn ClientCore::vault_put_vault_k(
   self : ClientCore,
   ws : String,
@@ -104,6 +105,7 @@ fn ClientCore::vault_put_vault_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   query : Option[String] = None,
   attempted : (String) -> Unit = fn(_s : String) -> Unit {},
+  refused : (String) -> Unit = fn(_s : String) -> Unit {},
   fence~ : () -> Option[protocol::CoreError] = fn() -> Option[protocol::CoreError] { None },
 ) -> Unit {
   let id = vj_text(next, "id")
@@ -124,7 +126,7 @@ fn ClientCore::vault_put_vault_k(
       }
     }
   }
-  let put = VaultPut::{ ws, id, next, path, targets, cap, local_ok, fence, attempted, k }
+  let put = VaultPut::{ ws, id, next, path, targets, cap, local_ok, fence, attempted, refused, k }
   self.vault_put_step(put, 0)
 }
 
@@ -139,6 +141,7 @@ struct VaultPut {
   local_ok : Bool
   fence : () -> Option[protocol::CoreError]
   attempted : (String) -> Unit
+  refused : (String) -> Unit
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit
 }
 
@@ -213,6 +216,9 @@ fn ClientCore::vault_put_step(self : ClientCore, p : VaultPut, n : Int) -> Unit 
         if e.code == "auth_stale" || (st != 0 && !vault_local_fallback(st, e.code)) {
           if e.code == "vault_invalid" {
             self.vault.refused.set(p.ws + "/" + p.id, vj_num(p.next, "seq") - 1L)
+          }
+          if e.code != "auth_stale" {
+            (p.refused)(s)
           }
           (p.k)(Err(e))
           return
