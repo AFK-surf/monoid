@@ -27,6 +27,8 @@ export const COUNTS = [
   "back_samples", "back_survived", "back_reopened_resumed", "back_reopened_afresh", "back_unreached_30s", "back_again",
   "race_old", "race_new", "race_neither", "race_main_timeout",
   "direct_samples", "direct_bytes", "direct_ms", "relay_samples", "relay_bytes", "relay_ms",
+  "round_samples", "round_resumed", "round_cut", "round_cut_bytes", "round_requests", "round_unchanged", "round_bytes",
+  "round_sent_bytes", "round_resumed_bytes", "round_events_bytes",
 ] as const;
 type Counter = (typeof COUNTS)[number];
 type Maximum = (typeof MAXIMA)[number];
@@ -123,7 +125,7 @@ const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metr
 const KINDS = new Set([
   "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.hang_summary", "bar.switch", "chat.send.e2e",
   "client.error", "mesh.connect", "mesh.route", "mesh.race", "mesh.speed",
-  "station.connect", "station.reconnect", "station.back", "station.fresh",
+  "station.connect", "station.reconnect", "station.back", "station.fresh", "station.first_round",
 ]);
 
 /** The network label comes from the Worker's metadata. The sender's OTLP resource is untrusted. */
@@ -320,6 +322,28 @@ export function extractClientMetrics(
               if (get("resumed") === true) count("station_resumed");
               else if (get("resumed") === false) count("station_afresh");
             }
+            break;
+          }
+          case "station.first_round": {
+            // What a station's first round of sync cost (client/core-ts/src/station/first-round.ts); by kind it stays in the trace.
+            // A round cut short is counted apart, its bytes in round_cut_bytes alone: the sums are of whole rounds.
+            const bytes = n("round.bytes");
+            if (bytes === undefined) continue;
+            count("round_samples");
+            if (get("cut") === true) {
+              count("round_cut");
+              count("round_cut_bytes", bytes);
+              break;
+            }
+            if (get("resumed") === true) {
+              count("round_resumed");
+              count("round_resumed_bytes", bytes);
+            }
+            count("round_bytes", bytes);
+            count("round_sent_bytes", n("round.sent_bytes") ?? 0);
+            count("round_requests", n("round.requests") ?? 0);
+            count("round_unchanged", n("round.unchanged") ?? 0);
+            count("round_events_bytes", n("round.events_bytes") ?? 0);
             break;
           }
           case "station.back": {

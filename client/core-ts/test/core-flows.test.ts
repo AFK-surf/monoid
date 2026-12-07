@@ -462,6 +462,35 @@ test("a_chat_opening_is_one_trace_its_requests_carry_and_ember_cloud_gets", asyn
   core.close();
 });
 
+test("a_stations_first_round_is_said_once_over_with_what_each_kind_of_answer_cost", async () => {
+  const { host, core } = await started({ ...base(), "GET /memory": { global: "" } }, 1);
+  core.connect();
+  await host.settle();
+  await host.settle();
+  await host.time.pass(EXPORT_MS + 100);
+  const spans = exports(host).flatMap((r) => spansOf(r));
+  const rounds = spans.filter((s) => s.name === "station.first_round");
+  assert.equal(rounds.length, 1, JSON.stringify(spans.map((s) => s.name)));
+  const attrs = Object.fromEntries(rounds[0].attributes.map((a: J) => [a.key, Object.values(a.value)[0]]));
+  const n = (key: string) => Number(attrs[`stillfail.round.${key}`] ?? 0);
+  assert.equal(attrs["stillfail.resumed"], false);
+  assert.equal(attrs["stillfail.cut"], undefined);
+  // Read afresh: the station's lists, each once, and what each brought.
+  for (const kind of ["overview", "sessions", "threads", "marks", "jobs"]) {
+    assert.ok(n(`${kind}.requests`) >= 1, `${kind}: ${JSON.stringify(attrs)}`);
+    assert.ok(n(`${kind}.bytes`) > 0, `${kind}: ${JSON.stringify(attrs)}`);
+  }
+  assert.equal(n("unchanged"), 0);
+  const kinds = ["overview", "marks", "shared", "jobs", "sessions", "threads", "changed", "batch", "other"];
+  assert.equal(n("requests"), kinds.reduce((sum, k) => sum + n(`${k}.requests`), 0));
+  assert.equal(n("bytes"), kinds.reduce((sum, k) => sum + n(`${k}.bytes`), 0));
+  assert.equal(n("sent_bytes"), kinds.reduce((sum, k) => sum + n(`${k}.sent_bytes`), 0));
+  // The history's reads send what they ask for.
+  assert.ok(n("batch.requests") === 0 || n("batch.sent_bytes") > 0, JSON.stringify(attrs));
+  assert.ok(n("events_bytes") >= 0);
+  core.close();
+});
+
 test("calls_are_traces_and_nothing_goes_out_when_tracing_is_off", async () => {
   {
     const { host, core } = await started({ ...base(), "GET /memory": { global: "" } }, 1);
