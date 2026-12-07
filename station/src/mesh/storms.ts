@@ -11,8 +11,10 @@
 // it was asking on the old one goes with it.
 //
 // The same looks are summed into one line a minute (`mesh keepalive minute`, MINUTE_MS): how many packets of each
-// kind came and went on all the connections looked at, and how many of those connections carried no data that minute
-// (kept up by pings and ACKs alone). It only says what was counted; nothing is changed by it.
+// kind came and went on all the connections looked at, and, of those that lived to the minute's end, how many carried
+// no data packet that minute (`idle`) or no more than PING_ONLY_DATA (`pingOnly`: kept up by the app's own pings, which
+// are stream data), apart from those that closed in it (`closed`, however briefly they lived). It only says what was
+// counted; nothing is changed by it.
 import type { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { Connection, Traffic } from "./endpoint.ts";
@@ -34,13 +36,19 @@ const noCounts = (): Counts => Object.fromEntries(COUNTS.map((k) => [k, 0])) as 
 
 /// How often the looks are summed into a line (`KeepaliveMinute`).
 export const MINUTE_MS = 60_000;
+/// The most data packets a connection kept up by the app's own pings alone carries in a minute (a control stream's
+/// ping each 5 s, both ways, with room for a frame of each split in two).
+export const PING_ONLY_DATA = 30;
 
 /// A minute of looks summed (mirrored by Pion `mesh_accept` `KeepaliveMinute`): the packets of each kind on every
-/// connection looked at, the connections looked at, and those of them that carried no data in it.
+/// connection looked at, the connections looked at, those that closed in it, and of those that lived to its end, the
+/// ones that carried no data in it (`idle`) and the ones that carried no more than PING_ONLY_DATA (`pingOnly`).
 export class KeepaliveMinute {
   #counts = noCounts();
   #conns = 0;
   #idle = 0;
+  #pingOnly = 0;
+  #closed = 0;
   #from: number;
 
   constructor(now: number) {
@@ -52,10 +60,12 @@ export class KeepaliveMinute {
     for (const k of COUNTS) this.#counts[k] += grew[k];
   }
 
-  /// A connection that ended its minute (or closed in it), and how many data packets it carried in it.
-  ended(data: number): void {
+  /// A connection that ended its minute (`closed`: closed in it instead), and how many data packets it carried in it.
+  ended(data: number, closed = false): void {
     this.#conns++;
-    if (data === 0) this.#idle++;
+    if (closed) this.#closed++;
+    else if (data === 0) this.#idle++;
+    else if (data <= PING_ONLY_DATA) this.#pingOnly++;
   }
 
   /// Whether MINUTE_MS has passed since the minute began.
@@ -64,12 +74,14 @@ export class KeepaliveMinute {
   }
 
   /// The minute's line once MINUTE_MS has passed, and a new minute begun; null before then, or when nothing was looked at.
-  take(now: number): ({ secs: number; conns: number; idle: number } & Counts) | null {
+  take(now: number): ({ secs: number; conns: number; idle: number; pingOnly: number; closed: number } & Counts) | null {
     if (!this.due(now)) return null;
-    const line = this.#conns === 0 ? null : { secs: Math.round((now - this.#from) / 1000), conns: this.#conns, idle: this.#idle, ...this.#counts };
+    const line = this.#conns === 0 ? null : { secs: Math.round((now - this.#from) / 1000), conns: this.#conns, idle: this.#idle, pingOnly: this.#pingOnly, closed: this.#closed, ...this.#counts };
     this.#counts = noCounts();
     this.#conns = 0;
     this.#idle = 0;
+    this.#pingOnly = 0;
+    this.#closed = 0;
     this.#from = now;
     return line;
   }
@@ -103,7 +115,7 @@ export class Storms {
     const minuteOver = this.#minute.due(at);
     for (const w of this.#watched) {
       if (w.conn.isClosed()) {
-        this.#minute.ended(w.data);
+        this.#minute.ended(w.data, true);
         this.#watched.delete(w);
         continue;
       }
@@ -135,7 +147,7 @@ export class Storms {
       }
       if (w.seconds >= STORM_SECONDS) {
         log.warn("mesh", "a storming connection is closed", { device, seconds: Math.round(w.seconds) });
-        if (!minuteOver) this.#minute.ended(w.data);
+        if (!minuteOver) this.#minute.ended(w.data, true);
         this.#watched.delete(w);
         w.conn.close(STORM_CODE, "storm");
       }

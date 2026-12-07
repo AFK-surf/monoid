@@ -206,8 +206,24 @@ pub fn Ctx::chat_target_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Tol
   true
 }
 
-///| What keeps an account from any target, whatever its runtime: excluded by the request, its model not served (not
-///| in its `models` where it lists any, or among its `disabledModels`), an
+///| Whether an account does not serve `model`. Names compare exactly as given: the driver's `model_key` folding and
+///| its Antigravity and Devin variants are not repeated here. Turned off (`disabledModels`) by its name or, for a
+///| context variant (`claude-opus-5-5[1m]`), by its base before the first `[` (the driver's
+///| `profile_model_disabled_for`); else, where it lists `models`, not listed by its own name (a listed base never
+///| serves its variant). Turned off wins over listed.
+fn model_refused(a : Account, model : String) -> Bool {
+  if has_str(a.disabled_models, model) {
+    return true
+  }
+  let bracket = model.index_of("[")
+  if bracket >= 0 && has_str(a.disabled_models, model.slice(0, bracket)) {
+    return true
+  }
+  a.models.length() > 0 && !has_str(a.models, model)
+}
+
+///| What keeps an account from any target, whatever its runtime: excluded by the request, its model not served
+///| (`model_refused`), an
 ///| untolerated `NoSchedule` taint of its own, its circuit open, its quota spent, its global session cap reached
 ///| (`at_cap_blocks`: at the cap for a new session; otherwise only past it, for a session already counted), or
 ///| metered where the tier takes none.
@@ -215,7 +231,7 @@ pub fn Ctx::account_blocker(self : Ctx, a : Account, tier : Tier, tols : Array[T
   if has_str(self.req.excluded, a.profile_id) || has_str(self.req.excluded, a.id) {
     return ("EXCLUDED_PROFILE", a.profile_id + " is excluded by the request")
   }
-  if self.req.model != "" && ((a.models.length() > 0 && !has_str(a.models, self.req.model)) || has_str(a.disabled_models, self.req.model)) {
+  if self.req.model != "" && model_refused(a, self.req.model) {
     return ("MODEL_UNSUPPORTED", a.id + " does not serve " + self.req.model)
   }
   match untolerated(a.taints, tols, self.now) {

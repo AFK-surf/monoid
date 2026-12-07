@@ -185,10 +185,15 @@ pub fn StormTracker::sample(self : StormTracker, conn_id : Int64, now : TrafficS
 // ── A minute of connection looks summed (mirrors `station/src/mesh/storms.ts` `KeepaliveMinute`) ──
 //
 // Observation only: the packets of each kind on every connection looked at (in `KEEPALIVE_KINDS` order), the
-// connections looked at, and those of them that carried no data in the minute.
+// connections looked at, those that closed in the minute, and of those that lived to its end, the ones that carried no
+// data packet in it (`idle`) and the ones that carried no more than `KEEPALIVE_PING_ONLY_DATA` (`ping_only`: kept up by
+// the app's own pings, which are stream data).
 
 /// How often the looks are summed into a line.
 pub let KEEPALIVE_MINUTE_MS : Int64 = 60000L
+
+/// The most data packets a connection kept up by the app's own pings alone carries in a minute.
+pub let KEEPALIVE_PING_ONLY_DATA : Int64 = 30L
 
 /// How many kinds are counted, in the order `KeepaliveMinute::add` takes and `KeepaliveLine::counts` gives them:
 /// rxPackets, txPackets, rxPings, txPings, rxAckRequests, txAckRequests, rxAcks, txAcks, rxData, txData.
@@ -198,6 +203,8 @@ pub struct KeepaliveLine {
   pub secs : Int64
   pub conns : Int64
   pub idle : Int64
+  pub ping_only : Int64
+  pub closed : Int64
   pub counts : Array[Int64]
 }
 
@@ -205,6 +212,8 @@ pub struct KeepaliveMinute {
   mut counts : Array[Int64]
   mut conns : Int64
   mut idle : Int64
+  mut ping_only : Int64
+  mut closed : Int64
   mut from_ms : Int64
 }
 
@@ -217,7 +226,7 @@ fn keepalive_zero() -> Array[Int64] {
 }
 
 pub fn KeepaliveMinute::new(now_ms : Int64) -> KeepaliveMinute {
-  KeepaliveMinute::{ counts: keepalive_zero(), conns: 0L, idle: 0L, from_ms: now_ms }
+  KeepaliveMinute::{ counts: keepalive_zero(), conns: 0L, idle: 0L, ping_only: 0L, closed: 0L, from_ms: now_ms }
 }
 
 /// What one connection did since its last look, in `KEEPALIVE_KINDS` order.
@@ -229,11 +238,15 @@ pub fn KeepaliveMinute::add(self : KeepaliveMinute, grew : Array[Int64]) -> Unit
   }
 }
 
-/// A connection that ended its minute (or closed in it), and how many data packets it carried in it.
-pub fn KeepaliveMinute::ended(self : KeepaliveMinute, data : Int64) -> Unit {
+/// A connection that ended its minute (`closed`: closed in it instead), and how many data packets it carried in it.
+pub fn KeepaliveMinute::ended(self : KeepaliveMinute, data : Int64, closed~ : Bool = false) -> Unit {
   self.conns = self.conns + 1L
-  if data == 0L {
+  if closed {
+    self.closed = self.closed + 1L
+  } else if data == 0L {
     self.idle = self.idle + 1L
+  } else if data <= KEEPALIVE_PING_ONLY_DATA {
+    self.ping_only = self.ping_only + 1L
   }
 }
 
@@ -254,12 +267,16 @@ pub fn KeepaliveMinute::take(self : KeepaliveMinute, now_ms : Int64) -> Option[K
       secs: (now_ms - self.from_ms + 500L) / 1000L,
       conns: self.conns,
       idle: self.idle,
+      ping_only: self.ping_only,
+      closed: self.closed,
       counts: self.counts,
     })
   }
   self.counts = keepalive_zero()
   self.conns = 0L
   self.idle = 0L
+  self.ping_only = 0L
+  self.closed = 0L
   self.from_ms = now_ms
   line
 }

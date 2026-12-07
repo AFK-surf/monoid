@@ -24,7 +24,7 @@ import { current as currentLang, t } from "../i18n.ts";
 import { noRoute } from "../notice-code.ts";
 import { encode, type Effect as OpEffect, type Request } from "../ops.ts";
 import { topicKey, type Topic } from "../protocol.ts";
-import { Kind, type SpanContext } from "../trace.ts";
+import { Kind, type Span, type SpanContext } from "../trace.ts";
 import { deepFreeze, equal, get, isObject, parseJson } from "../util.ts";
 import { Priority } from "../sync/scheduler.ts";
 import * as present from "../present.ts";
@@ -42,6 +42,7 @@ import * as logins from "./machine-logins.ts";
 import { Relays } from "./machine-logins.ts";
 import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
+import { FirstRound, isEvents } from "./first-round.ts";
 import { dayOf, holdsWhole, sameDetailCoverage, usageHistoryRange, withPart } from "./usage-part.ts";
 import { threadAfter, threadAfterLetters } from "./thread-after.ts";
 import { reprojectChatRow, sidecarOf, type SharedSidecar } from "../chat-row.ts";
@@ -361,6 +362,7 @@ export class StationsSync {
       const any = this.#anyLinkChange;
       this.#anyLinkChange = null;
       if (any !== null) Deferred.doneUnsafe(any, Effect.void);
+      this.#roundOver(address);
     }
   }
 
@@ -572,6 +574,10 @@ export class StationsSync {
     // A job's card shown: what is held of it stays, and what its station tells of it is written though it is over.
     core.data.jobShown = (station, id) => core.store.inUse({ topic: "job", station, id });
     this.requests.onAnswered = (station, requests, bytes) => this.#links.answered(station.toString(), requests, bytes);
+    this.requests.onReplied = (station, path, status, bytes, sent) => this.#rounds.get(station.toString())?.round.replied(path, status, bytes, sent);
+    this.requests.onStreamed = (station, path, bytes) => {
+      if (isEvents(path)) this.#rounds.get(station.toString())?.round.streamed(bytes);
+    };
     this.relays = new Relays(core);
     this.relays.onChange = (station) => this.onChange(station, "logins");
     this.channels = new Channels(heldIn(core.data, (station, key) => this.#transcriptSpared(station, key), (station, key) => this.#transcriptWhole(station, key)), {
@@ -823,7 +829,7 @@ export class StationsSync {
   /// swept as a reading of everything would.
   #goesOn(address: string, how: { away: boolean; restored: boolean }): void {
     if (how.away || how.restored) this.checkRestores(address);
-    if (how.away || how.restored) this.#catchingFrom(address);
+    if (how.away || how.restored) this.#catchingFrom(address, true);
     if (how.away) this.#catchUpShown(address);
     // Its jobs' list: what the stream told since its cursor is told again (RETOLD), so a list held of before is as
     // current as a read of it once the stream goes on; read only where none was ever answered here.
@@ -878,7 +884,7 @@ export class StationsSync {
       link.marksPending = true;
       this.#core.data.forgetRecord("heard", address);
     }
-    this.#catchingFrom(address);
+    this.#catchingFrom(address, false);
     this.checkRestores(address);
     const epoch = link?.cursor.epoch ?? 0;
     const unread = (list: string) => () => link?.cursor.owe(list, epoch);
@@ -923,11 +929,41 @@ export class StationsSync {
 
   // ── catching up ──
 
+  /// Each station's first round under way (first-round.ts): what it cost so far, and its span.
+  readonly #rounds = new Map<string, { round: FirstRound; span: Span }>();
+
+  /// A first round begins as the station's stream opens after the device was away (`#catchingFrom`); one still under
+  /// way is said as cut.
+  #roundBegins(address: string, resumed: boolean): void {
+    this.#roundEnds(address, true);
+    const span = this.#core.tracer.root("station.first_round", Kind.Internal);
+    span.set("stillfail.station", address);
+    this.#rounds.set(address, { round: new FirstRound(resumed), span });
+  }
+
+  /// Its first round is over once nothing is caught up on there (`catching` none again): said as cut where the
+  /// station's link went.
+  #roundOver(address: string): void {
+    if (!this.#rounds.has(address)) return;
+    const link = this.#links.get(address);
+    if (link?.catching) return;
+    this.#roundEnds(address, link?.state.state !== "online");
+  }
+
+  #roundEnds(address: string, cut: boolean): void {
+    const open = this.#rounds.get(address);
+    if (!open) return;
+    this.#rounds.delete(address);
+    for (const [key, value] of open.round.attrs(cut)) open.span.set(key, value);
+    open.span.end();
+  }
+
   /// The station's stream opened after the device was away from it (read afresh, or going on from where it was): what
   /// changed meanwhile is being caught up on, not yet known (link.ts `catching`).
-  #catchingFrom(address: string): void {
+  #catchingFrom(address: string, resumed: boolean): void {
     const link = this.#links.get(address);
     if (!link) return;
+    this.#roundBegins(address, resumed);
     link.catchingEpoch++;
     link.catching = { epoch: link.catchingEpoch, tallied: false, behind: new Set(), boosted: new Set() };
     this.onChange(address, "link");

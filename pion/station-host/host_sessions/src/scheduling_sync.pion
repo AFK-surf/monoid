@@ -44,9 +44,13 @@ struct SchedSync {
   retry : Map[String,(Int64,Int64)]
   // Stations from before `sched.policy` (they said so): never asked again until one asks this station itself.
   unsupported : Map[String,Bool]
+  // Tasks this station placed that their stations' word does not count yet, and what a policy in shadow would have
+  // done (scheduling_observe.pion).
+  mut holds : Array[TaskHold]
+  shadow : SchedShadow
 }
 
-fn SchedSync::new() -> SchedSync { SchedSync::{shown:Map::new(),flying:Map::new(),retry:Map::new(),unsupported:Map::new()} }
+fn SchedSync::new() -> SchedSync { SchedSync::{shown:Map::new(),flying:Map::new(),retry:Map::new(),unsupported:Map::new(),holds:[],shadow:SchedShadow::new()} }
 
 // Whether a refusal says the station does not serve `sched.policy` at all (host_mesh peer_rpc_serve.pion and
 // hub_peer.pion's "unsupported peer request"; Node's, scope-sync.ts `OLD_PEER`): not a failure to try again.

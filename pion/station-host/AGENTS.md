@@ -78,8 +78,8 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   one picked for a new chat (POST /sessions) among those its `chat_placement` tiers here take. It never widens them,
   and what it refuses is never done another way (no local fallback, no first account of the runtime). With none in
   force, or one off or shadowed, nothing changes. Each such judgment is `sched_core::decide_json`'s over the world
-  `sched_core::project_world_json` makes: no reading of a pool, share scope, taint or egress group, and no world of
-  its own, is written in this host. A `station_task` naming no station is placed so too. A policy store that cannot
+  `sched_core::project_world_json` makes, a live one with plugins' signals as soft taints: no pool, share scope,
+  taint or egress group is read here. A `station_task` naming no station is placed so too. A policy store that cannot
   be read is never read as no policy: what was last read stands, and with nothing read the judgment is refused.
 - A connect's new chat runs on the account `select_profile` gives on the station it begins on, whichever station its
   message came through, among the accounts its connect binds and never outside them (kept in the session's
