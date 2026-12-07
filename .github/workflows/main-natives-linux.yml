@@ -95,6 +95,18 @@ jobs:
             exit 0
           fi
           echo "missing native parts: $(echo "$missing" | tr '\n' ' ')"
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            prior_fails="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-natives-linux.yml/runs?head_sha=$GITHUB_SHA&event=schedule&status=failure" \
+              --jq '.total_count // 0' 2>/dev/null || echo 0)"
+            case "$prior_fails" in
+              ''|*[!0-9]*) prior_fails=0 ;;
+            esac
+            if [ "$prior_fails" -ge 2 ]; then
+              echo "schedule already failed $prior_fails times on $GITHUB_SHA; stopping retries to avoid starving shared runners"
+              emit_empty
+              exit 0
+            fi
+          fi
           if [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
             # Check whether the same-SHA pipeline.yml run already acquired the
             # pipeline-refs/heads/main concurrency lock; skip duplicating its work if so.

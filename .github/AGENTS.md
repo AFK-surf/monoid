@@ -34,7 +34,7 @@
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. The pipeline plans only
   missing native parts. `natives-build` splits heavy independent Rust builds (`shell-station` and `mesh`) onto separate
   VMs with per-target Cargo target and Zig caches (kept warm on main by `workflows/native-cargo-cache.yml`), and defers Linux readers to `natives-linux-readers` when
-  `shell-station` is rebuilt so cold builds stay under 5 minutes. On main, `workflows/main-natives-linux.yml` publishes all missing `--linux` and `--mac` archives whenever native inputs merge behind a blocked `pipeline.yml` (skipping if its `plan` is active). Main publishes the archives by source key. A branch
+  `shell-station` is rebuilt so cold builds stay under 5 minutes. On main, `workflows/main-natives-linux.yml` publishes missing `--linux`/`--mac` archives behind a blocked `pipeline.yml` (push + 15m schedule capped at 2 fails/SHA; skips active `plan`). Main publishes by source key. A branch
   stages them in company R2 and uploads per-slot receipt artifacts for the rest of that run. `natives` combines the
   status for the pipeline and Windows preview. `natives-linux-readers`, `natives-win-reader`, and `natives-harness`
   take their static shell from that run when it changed. The reader jobs build the Pion reader (`pion-reader`), the

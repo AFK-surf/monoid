@@ -1148,9 +1148,19 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   const publishedWhenQueued = runPlan(
     "station-pion:linux-x64\n",
     "schedule",
-    'case "$*" in *pipeline.yml/runs*) echo "999 queued " ;; */jobs*) echo "queued " ;; esac',
+    'case "$*" in *main-natives-linux.yml/runs*) echo "1" ;; *pipeline.yml/runs*) echo "999 queued " ;; */jobs*) echo "queued " ;; esac',
   );
   assert.equal(JSON.parse(publishedWhenQueued.readers_matrix!).include.length, 1);
+
+  // Schedule stops retrying once the same SHA already has >= 2 failed schedule runs (protects shared Mac runner).
+  const cappedSchedule = runPlan(
+    "station-pion:darwin-arm64\n",
+    "schedule",
+    'case "$*" in *main-natives-linux.yml/runs*) echo "2" ;; *) exit 1 ;; esac',
+  );
+  assert.equal(cappedSchedule.matrix, '{"include":[]}');
+  assert.equal(cappedSchedule.readers_matrix, '{"include":[]}');
+  assert.equal(cappedSchedule.missing_mac_station_pion_list, "");
   assert.match(yml, /schedule:\n\s+- cron: "\*\/15 \* \* \* \*"/);
 });
 
