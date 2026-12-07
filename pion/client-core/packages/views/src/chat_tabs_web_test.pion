@@ -1,0 +1,36 @@
+// `web:` tabs (`chat-tabs.ts` `isWeb`): a page of the open web kept beside a chat by its id and its http(s) address.
+
+import "base_codec"
+
+fn ctw_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_tabs web: " + msg)
+  }
+}
+
+test "chat_tabs: a web tab is its id and an http(s) address, nothing else" {
+  ctw_must(ct_is_web("web:[\"web-3\",\"https://github.com/AFK-surf/monoid\"]"), "https")
+  ctw_must(ct_is_web("web:[\"web-1\",\"http://localhost:3000/x\"]"), "http")
+  let bad = [
+    "web:", "web:[]", "web:x", "web:[\"\",\"https://a.b\"]", "web:[\"w\",\"javascript:alert(1)\"]", "web:[\"w\",\"ftp://a.b\"]",
+    "web:[\"w\",\"HTTPS://a.b\"]", "web:[\"w\"]", "web:[\"w\",\"https://a.b\",\"x\"]", "web:[1,\"https://a.b\"]", "web:[\"w\",2]",
+    "screen:[\"w\",\"https://a.b\"]",
+  ]
+  for b in bad {
+    ctw_must(!ct_is_web(b), b)
+  }
+}
+
+test "chat_tabs: a web tab is kept, opened last and closed like any other" {
+  let web = "web:[\"web-3\",\"https://github.com/AFK-surf/monoid\"]"
+  let agents = [
+    base_codec::Json::Obj([("session", base_codec::Json::Obj([("key", base_codec::Json::Str("a1"))])), ("jobs", base_codec::Json::Arr([]))]),
+  ]
+  let kept = base_codec::json_parse("{\"tabs\":[\"a1\"," + base_codec::json_stringify(base_codec::Json::Str(web)) + ",\"web:[\\\"w\\\",\\\"file:///x\\\"]\"],\"active\":" + base_codec::json_stringify(base_codec::Json::Str(web)) + "}")
+  let k = match kept {
+    base_codec::JsonParseResult::Ok(j) => Some(j)
+    _ => None
+  }
+  let now = base_codec::json_stringify(tabs_of(k, agents, false, None))
+  ctw_must(now == "{\"open\":[\"a1\"," + base_codec::json_stringify(base_codec::Json::Str(web)) + "],\"shown\":" + base_codec::json_stringify(base_codec::Json::Str(web)) + "}", now)
+}

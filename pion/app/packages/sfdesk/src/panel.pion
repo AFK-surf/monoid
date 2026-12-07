@@ -36,6 +36,7 @@ fn side_shows(v : sfbase::ChatView, tab : String) -> Bool {
   tab_service(tab) is Some(_) ||
   tab_file(tab) is Some(_) ||
   station_tab(tab) is Some(_) ||
+  web_tab(tab) is Some(_) ||
   collections::arr_iter(v.agents).any(fn(a) { a.key == tab })
 }
 
@@ -461,12 +462,12 @@ fn side_tab_asks(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Arr
 // moved to 00_init_order.pion: panel_max
 
 ///|
-/// How wide the panel is (else 38% of the page and at least 360), the
-/// chat keeping 360 at least.
+/// How wide the panel is (else 38% of the page and at least 360; a page of the open web in front 48% and at least
+/// 460, a page's room to read beside the chat: side_front_web), the chat keeping 360 at least.
 pub fn side_width(pane : Double) -> Double {
   let wanted = match panel_own.width.get() {
     Some(w) => w
-    Option::None => sf::dmax(360.0, (pane * 0.38).floor())
+    Option::None => if side_front_web.get() { sf::dmax(460.0, (pane * 0.48).floor()) } else { sf::dmax(360.0, (pane * 0.38).floor()) }
   }
   sf::dmax(0.0, sf::dmin(wanted, pane - 360.0))
 }
@@ -606,6 +607,7 @@ pub fn side_slide_reset() -> Unit {
   panel_own.leaving.set(Option::None)
   panel_own.goes.clear()
   panel_own.from_side.clear()
+  side_front_web.set(false)
   side_tab_menu_reset()
 }
 
@@ -680,6 +682,11 @@ pub fn side_open_for(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Pa
 fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], tab : String, job_of? : (String) -> Option[codec::Json]) -> (String, String) {
   match station_tab_name(src, tab) {
     Some(label) => return (label, sf::t("web-pages.chat.close", args=[("name", label)]))
+    Option::None => ()
+  }
+  // a page of the open web: its title as its page says it, else its site
+  match web_tab_names(tab) {
+    Some((label, _)) => return (label, sf::t("web-pages.chat.close", args=[("name", label)]))
     Option::None => ()
   }
   // a file in the viewer: a `.mbui` / `.wasm` mini-program by its resolved app title, else by its file's name

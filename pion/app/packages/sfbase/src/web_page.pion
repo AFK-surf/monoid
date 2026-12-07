@@ -1,9 +1,11 @@
+import "codec"
 import "collections"
 import "settings"
 import "sf"
 import "signals"
 import "ui"
 import "utf16"
+import "view"
 
 // A page of the open web in the app's own browser (Page::WebPage: invar's NativeView::browser, kind 5), opened by a link
 // tapped in a message that is not one of still.fail's (open_link). Each page is one session (WebSession, by an id of
@@ -46,12 +48,43 @@ let web_session_count : signals::Ref[Int] = signals::ref_new(0)
 ///|
 /// A new page of the open web at `url` for account `owner`, its session's id one never given before in this run.
 pub fn web_page_new_at(url : String, owner : String, epoch? : Int) -> WebPageAt {
+  // (this run's own, by when its first page was opened: a side tab's id kept from a run before (web_tab_at) is never
+  // given again)
+  if web_run_mark.v == "" {
+    web_run_mark.v = "web-" + web_base36(ui::wall_ms().floor().to_int64()) + "-"
+  }
   web_session_count.v = web_session_count.v + 1
+  while web_sessions.contains(web_run_mark.v + web_session_count.v.to_string()) ||
+  web_tab_ats.contains(web_run_mark.v + web_session_count.v.to_string()) {
+    web_session_count.v = web_session_count.v + 1
+  }
   let epoch = match epoch {
     Some(e) => e
     None => web_owner_epoch(owner)
   }
-  WebPageAt::{ id: "web-" + web_session_count.v.to_string(), url: url, owner: owner, epoch: epoch }
+  WebPageAt::{ id: web_run_mark.v + web_session_count.v.to_string(), url: url, owner: owner, epoch: epoch }
+}
+
+///|
+/// What this run's pages' ids begin with (web_page_new_at's), "" till its first.
+// kept across runs: put back by web_pages_reset
+let web_run_mark : signals::Ref[String] = signals::ref_new("")
+
+///|
+/// `n` (not negative) in base 36.
+fn web_base36(n : Int64) -> String {
+  let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+  if n <= 0L {
+    return "0"
+  }
+  let mut out = ""
+  let mut k = n
+  while k > 0L {
+    let d = (k % 36L).to_int()
+    out = utf16::slice(digits, d, d + 1) + out
+    k = k / 36L
+  }
+  out
 }
 
 ///|
@@ -504,6 +537,8 @@ pub struct WebSession {
   pub view : ui::NativeView
   pub field : ui::Field
   leave_held : signals::Ref[Bool]
+  /// How large its page is drawn (web_zoom_steps'), 1 as it is.
+  pub zoom : signals::Signal[Double]
 }
 
 ///|
@@ -544,13 +579,21 @@ pub fn web_session(at : WebPageAt) -> Option[WebSession] {
       if origin != "" {
         zones.push(origin)
       }
-      let view = ui::NativeView::browser(at.url, leave_gesture=fn(url, gesture) { web_leave(at, url, gesture) }, partition=web_partition(at.owner), leave_zones=zones)
+      // (one let go of while nothing drew it, as more were held than web_held_most: back where it was then)
+      let start = match web_last_urls.get(at.id) {
+        Some(u) if web_link(u) is WebLink::Inside(_) => u
+        _ => at.url
+      }
+      let view = ui::NativeView::browser(start, leave_gesture=fn(url, gesture) { web_leave(at, url, gesture) }, partition=web_partition(at.owner), leave_zones=zones)
       if !view.here() {
         view.close()
         return Option::None
       }
-      let s = WebSession::{ at: at, view: view, field: ui::Field::new(), leave_held: signals::ref_new(false) }
+      web_last_urls.remove(at.id)
+      let s = WebSession::{ at: at, view: view, field: ui::Field::new(), leave_held: signals::ref_new(false), zoom: signals::signal(1.0) }
       web_sessions.set(at.id, s)
+      web_used(at.id)
+      web_sessions_trim()
       web_sessions_changed()
       Some(s)
     }
@@ -665,6 +708,13 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
   }
   for s in gone {
     web_sessions.remove(s.at.id)
+    web_last_urls.remove(s.at.id)
+    web_order_drop(s.at.id)
+    // (a side tab's window of its own: closed, its tab let go of as it goes)
+    match web_tab_windows.get(s.at.id) {
+      Some(wid) => ui::window_close_here(wid)
+      Option::None => ()
+    }
     match signals::untracked(fn() { window_showing(.WebPage(s.at)) }) {
       Some(wid) => {
         window_gives_back(wid)
@@ -776,7 +826,16 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int) -> Bool {
     Some(wid) => if ui::window_front_here(wid) { return true }
     Option::None => ()
   }
+  // (beside the chat in view, where the frame has the room: its side panel's tab, Shell's web_beside)
+  if web_page_depth(p) < 0 && (shell.v.web_beside)(at) {
+    return true
+  }
   guard web_session(at) is Some(_) else { return false }
+  // (the chat it was tapped in: where 引用到对话 puts it, web_quote)
+  match app.nav.top() {
+    .Chat(r) => web_chats.set(at.id, r)
+    _ => ()
+  }
   if web_page_depth(p) >= 0 {
     web_page_up(p)
   } else {
@@ -848,10 +907,11 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
 pub fn web_page_left(at : WebPageAt) -> Unit {
   guard web_sessions.get(at.id) is Some(s) else { return }
   let p : Page = .WebPage(at)
-  if signals::untracked(fn() { window_showing(p) }) is Some(_) || web_page_depth(p) >= 0 {
+  if signals::untracked(fn() { window_showing(p) }) is Some(_) || web_page_depth(p) >= 0 || web_tabs_holding.contains(at.id) {
     return
   }
   web_sessions.remove(at.id)
+  web_order_drop(at.id)
   s.view.close()
   web_sessions_changed()
 }
@@ -870,7 +930,381 @@ pub fn web_pages_reset() -> Unit {
   }
   web_sessions.clear()
   web_owner_epochs.clear()
+  web_tab_ats.clear()
+  web_tabs_holding.clear()
+  web_drawn.clear()
+  web_order.clear()
+  web_last_urls.clear()
+  web_chats.clear()
+  web_tab_windows.clear()
   web_session_count.v = 0
+  web_run_mark.v = ""
   web_sessions_told.set(0)
   web_browser_held_off.v = false
+}
+
+// A page of the open web beside a chat, a tab of its side panel (`web:["<id>","<url>"]`, the core's chat-tabs.ts
+// isWeb): the page by its session's id, the address it was opened at; the same session, whichever place draws it (the
+// panel, over the whole window, a window of its own), handed there whole. A tab kept from a run before opens its page
+// again at that address, for the account whose workspace its chat is in (web_session_for_tab). Pages nothing draws are
+// let go of past web_held_most, the oldest first, each opened again where it was as its tab or page comes back.
+
+///|
+/// The pages of the open web a side tab holds, by id: kept while the stack and every window let go (web_page_left).
+let web_tabs_holding : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+///|
+/// Each tab's page as it was first opened in this run (its id's, web_tab_at): its sign-in then, never made again once
+/// it ended.
+let web_tab_ats : collections::OrderedMap[String, WebPageAt] = collections::ordered_map_new()
+
+///|
+/// How many nodes draw each page now, by id (web_session_drawn).
+let web_drawn : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
+///|
+/// The pages held, by id, the one drawn or opened last at the end.
+let web_order : Array[String] = []
+
+///|
+/// Where each page let go of while nothing drew it was (web_sessions_trim), opened there again.
+let web_last_urls : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+///|
+/// The chat each page of the stack was opened from, by id: where 引用到对话 puts it (web_chat_of).
+let web_chats : collections::OrderedMap[String, ChatRef] = collections::ordered_map_new()
+
+///|
+/// The most pages kept while nothing draws them (each a browser's view, its process and memory): one past it, the
+/// oldest is let go of.
+pub let web_held_most : Int = 12
+
+///|
+/// The side tab of page `at` (chat-tabs.ts isWeb): its id and the address it was opened at.
+pub fn web_tab_key(at : WebPageAt) -> String {
+  "web:" + codec::Json::Array([codec::Json::String(at.id), codec::Json::String(at.url)]).stringify()
+}
+
+///|
+/// A side tab's page (`web:["<id>","<url>"]`): its id (not empty) and its http(s) address; None for any other tab.
+pub fn web_tab_parse(tab : String) -> Option[(String, String)] {
+  guard tab.starts_with("web:") else { return Option::None }
+  let v = match codec::parse_json(utf16::exact_view(tab, start=4)) {
+    Ok(j) => j
+    Err(_) => return Option::None
+  }
+  guard v is codec::Json::Array(xs) && xs.length() == 2 else { return Option::None }
+  guard xs[0] is codec::Json::String(id) && id != "" && xs[1] is codec::Json::String(url) else { return Option::None }
+  if url.starts_with("http://") || url.starts_with("https://") {
+    Some((id, url))
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// Page `at` taken as a side tab's (opened beside a chat: Shell's web_beside), as it was tapped.
+pub fn web_tab_adopt(at : WebPageAt) -> Unit {
+  web_tab_ats.set(at.id, at)
+  web_tabs_holding.set(at.id, true)
+}
+
+///|
+/// Side tab `id`'s page, at `url`, of account `owner` (its chat's workspace's): as it was first opened in this run, else
+/// now, of that account's sign-in now; None for an address the app's browser does not open, an account not known, or an
+/// id another page has.
+pub fn web_tab_at(id : String, url : String, owner : String) -> Option[WebPageAt] {
+  match web_tab_ats.get(id) {
+    Some(a) => if a.url == url && a.owner == owner { Some(a) } else { Option::None }
+    Option::None => {
+      guard owner != "" && web_link(url) is WebLink::Inside(_) else { return Option::None }
+      // (one a page of the stack has: not this tab's)
+      if web_sessions.get(id) is Some(s) && (s.at.url != url || s.at.owner != owner) {
+        return Option::None
+      }
+      let at = WebPageAt::{ id: id, url: url, owner: owner, epoch: web_owner_epoch(owner) }
+      web_tab_ats.set(id, at)
+      Some(at)
+    }
+  }
+}
+
+///|
+/// Side tab `id`'s page held, made where none is (web_session's: none on this host, none of a sign-in that ended), held
+/// by the tab till it closes (web_tab_left).
+pub fn web_session_for_tab(id : String, url : String, owner : String) -> Option[WebSession] {
+  guard web_browser_here() else { return Option::None }
+  guard web_tab_at(id, url, owner) is Some(at) else { return Option::None }
+  web_tabs_holding.set(id, true)
+  match web_sessions.get(id) {
+    Some(s) => {
+      web_used(id)
+      Some(s)
+    }
+    Option::None => web_session(at)
+  }
+}
+
+///|
+/// Side tab `id` closed: its page let go of, unless the stack or a window has it.
+pub fn web_tab_left(id : String) -> Unit {
+  web_tabs_holding.remove(id)
+  match web_sessions.get(id) {
+    Some(s) => web_page_left(s.at)
+    Option::None => {
+      web_last_urls.remove(id)
+      web_order_drop(id)
+    }
+  }
+}
+
+///|
+/// Page `id` drawn by node `n` while it lives: never let go of meanwhile (web_sessions_trim), the last used.
+pub fn web_session_drawn(n : view::View, id : String) -> Unit {
+  web_drawn.set(id, web_drawn.get(id).unwrap_or(0) + 1)
+  web_used(id)
+  n.owns(fn() {
+    match web_drawn.get(id) {
+      Some(c) if c > 1 => web_drawn.set(id, c - 1)
+      _ => {
+        web_drawn.remove(id)
+        // (one more nothing draws: past web_held_most, the oldest let go of)
+        web_sessions_trim()
+      }
+    }
+  })
+  |> ignore
+}
+
+///|
+/// How many nodes draw page `id` now.
+pub fn web_drawn_by(id : String) -> Int {
+  web_drawn.get(id).unwrap_or(0)
+}
+
+///|
+fn web_used(id : String) -> Unit {
+  web_order_drop(id)
+  web_order.push(id)
+}
+
+///|
+fn web_order_drop(id : String) -> Unit {
+  match collections::arr_search(web_order, id) {
+    Some(i) => collections::arr_remove(web_order, i) |> ignore
+    Option::None => ()
+  }
+}
+
+///|
+/// Past web_held_most pages nothing draws (and no window of this run shows), the oldest let go of, where each was kept
+/// (web_last_urls) to open there again; the one used last never.
+fn web_sessions_trim() -> Unit {
+  let newest = collections::arr_last(web_order).unwrap_or("")
+  let idle : Array[String] = []
+  for id in web_order {
+    match web_sessions.get(id) {
+      Some(s) if id != newest && web_drawn_by(id) == 0 && signals::untracked(fn() { window_showing(.WebPage(s.at)) }) is Option::None => idle.push(id)
+      _ => ()
+    }
+  }
+  let over = idle.length() - web_held_most
+  for i in 0..<over {
+    let id = idle[i]
+    match web_sessions.get(id) {
+      Some(s) => {
+        web_last_urls.set(id, signals::untracked(fn() { s.view.page_at().0 }))
+        web_sessions.remove(id)
+        web_order_drop(id)
+        s.view.close()
+      }
+      Option::None => ()
+    }
+  }
+}
+
+///|
+/// Whether page `id` is held now (its view open).
+pub fn web_session_held(id : String) -> Bool {
+  web_sessions.contains(id)
+}
+
+///|
+/// The chat page `at` was opened from (where 引用到对话 puts it), None where it was opened elsewhere.
+pub fn web_chat_of(at : WebPageAt) -> Option[ChatRef] {
+  web_chats.get(at.id)
+}
+
+///|
+/// How an address reads at a glance in the browser's bar while nobody types there: `https://` and a trailing `/` left
+/// off (`https://github.com/AFK-surf/monoid/` → `github.com/AFK-surf/monoid`); any other as it is.
+pub fn web_display_address(url : String) -> String {
+  let s = url.trim()
+  let rest = if utf16::to_lower(utf16::slice(s, 0, if utf16::len(s) < 8 { utf16::len(s) } else { 8 })) == "https://" { utf16::slice(s, 8, utf16::len(s)) } else { s }
+  if utf16::len(rest) > 1 && rest.ends_with("/") {
+    utf16::slice(rest, 0, utf16::len(rest) - 1)
+  } else {
+    rest
+  }
+}
+
+///|
+/// Where what is typed in the browser's address goes: an address as web_address has it (an http(s) one, a site
+/// without a scheme over https, `localhost:3000`); words that are no address (a space in them, no dot, or no address
+/// web_address takes) a search for them; None for a scheme other than http(s) (refused, said so), or nothing.
+pub fn web_address_or_search(typed : String) -> Option[String] {
+  let s = typed.trim()
+  if s == "" {
+    return Option::None
+  }
+  match web_scheme_of(s) {
+    Some("http") | Some("https") => return web_address(s)
+    Some(_) if !web_host_port(s) => return Option::None
+    _ => ()
+  }
+  let spaced = collections::arr_any(utf16::scalars(s), fn(c : Char) { c == ' ' || c == '\t' || c == '\n' })
+  let named = s.contains(".") || utf16::to_lower(s).starts_with("localhost") || s.starts_with("[")
+  if !spaced && named {
+    match web_address(s) {
+      Some(u) => return Some(u)
+      Option::None => ()
+    }
+  }
+  Some(web_search_base + web_query_encoded(s))
+}
+
+///|
+/// Where words typed in the browser's address are searched for.
+let web_search_base : String = "https://www.google.com/search?q="
+
+///|
+/// `s` as a query's value (application/x-www-form-urlencoded, as a browser sends a search): unreserved characters as
+/// they are, a space `+`, every other byte of its UTF-8 `%XX`.
+pub fn web_query_encoded(s : String) -> String {
+  let hex = "0123456789ABCDEF"
+  let out = StringBuilder()
+  let bytes = utf16::encode_utf8(s)
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    let plain = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x2D || b == 0x2E || b == 0x5F || b == 0x7E
+    if plain {
+      out.write_char(b.unsafe_to_char())
+    } else if b == 0x20 {
+      out.write_char('+')
+    } else {
+      out.write_char('%')
+      out.write_string(utf16::slice(hex, b / 16, b / 16 + 1))
+      out.write_string(utf16::slice(hex, b % 16, b % 16 + 1))
+    }
+  }
+  out.to_string()
+}
+
+///|
+/// The sizes a page of the open web is drawn at (⌘- / ⌘+ step through them, ⌘0 back to 1).
+pub let web_zoom_steps : Array[Double] = [0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0]
+
+///|
+/// Page `s` drawn a step larger (`way` 1), smaller (-1), or as it is (0).
+pub fn web_zoom_step(s : WebSession, way : Int) -> Unit {
+  let now = s.zoom.untracked()
+  let next = if way == 0 {
+    1.0
+  } else {
+    let mut at = 4
+    for i, z in web_zoom_steps {
+      if z <= now + 0.001 {
+        at = i
+      }
+    }
+    // (now between two steps: the nearer one its own)
+    let to = if at + way < 0 { 0 } else if at + way > web_zoom_steps.length() - 1 { web_zoom_steps.length() - 1 } else { at + way }
+    web_zoom_steps[to]
+  }
+  s.zoom.set(next)
+  s.view.set_scale(next)
+}
+
+///|
+/// The words 引用到对话 puts in a chat's draft for page `title` at `url`: a link to it by its title (`[`, `]` and `\`
+/// in it kept as they are written), its address alone where it has none.
+pub fn web_quote_words(title : String, url : String) -> String {
+  let t = title.trim()
+  if t == "" || t == url {
+    return url
+  }
+  let out = StringBuilder()
+  for c in utf16::scalars(t) {
+    if c == '[' || c == ']' || c == '\\' {
+      out.write_char('\\')
+    }
+    out.write_char(c)
+  }
+  "[" + out.to_string() + "](" + url + ")"
+}
+
+///|
+/// Page `s` put in chat `r`'s draft (引用到对话: web_quote_words, after what is written there, its field focused:
+/// draft_give's Followed), said so. Nothing of the page is read but its address and title, as the person sees them.
+pub fn web_quote(s : WebSession, r : ChatRef) -> Unit {
+  let (url, _, _, _, title) = signals::untracked(fn() { s.view.page_at() })
+  let at = if url == "" { s.at.url } else { url }
+  draft_give(r.station + ":" + r.session, .Followed(web_quote_words(title, at)))
+  toast_later(sf::t("web-pages.webPage.quoted"))
+}
+
+///|
+/// Where page `id` is now, where it is held.
+pub fn web_held_url(id : String) -> Option[String] {
+  match web_sessions.get(id) {
+    Some(s) => Some(signals::untracked(fn() { s.view.page_at().0 }))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Where page `id` is now, followed as it goes on (and as it is made or let go).
+pub fn web_held_url_followed(id : String) -> Option[String] {
+  web_sessions_told.get() |> ignore
+  match web_sessions.get(id) {
+    Some(s) => Some(s.view.page_at().0)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Page `id`'s title as its page says it ("" none, or not held), followed.
+pub fn web_held_title(id : String) -> String {
+  web_sessions_told.get() |> ignore
+  match web_sessions.get(id) {
+    Some(s) => s.view.page_at().4
+    Option::None => ""
+  }
+}
+
+///|
+/// The window of its own each side tab's page is in, by id (web_tab_window_is).
+let web_tab_windows : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
+///|
+/// Side tab page `id` in window `wid` (a window of its own) while node `n` lives: closed as its account leaves
+/// (web_sessions_owner_left).
+pub fn web_tab_window_is(n : view::View, id : String, wid : Int) -> Unit {
+  web_tab_windows.set(id, wid)
+  n.owns(fn() {
+    if web_tab_windows.get(id) == Some(wid) {
+      web_tab_windows.remove(id)
+    }
+  })
+  |> ignore
+}
+
+///|
+/// Where side tab `id`'s page (opened at `url`) is now: held, where it is; let go of while nothing drew it, where it
+/// was then; else where it was opened.
+pub fn web_tab_url_now(id : String, url : String) -> String {
+  match web_held_url(id) {
+    Some(u) => u
+    Option::None => web_last_urls.get(id).unwrap_or(url)
+  }
 }

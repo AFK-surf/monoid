@@ -91,6 +91,19 @@ function isView(key: string): boolean {
   }
 }
 
+/// A page of the open web beside the chat in the app's own browser (`web:["<id>","<url>"]`): its session's id (the
+/// app's, one per page) and the http(s) address it was opened at, all the app needs to open it again.
+export function isWeb(key: string): boolean {
+  if (!key.startsWith("web:")) return false;
+  try {
+    const v: unknown = JSON.parse(key.slice("web:".length));
+    return Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && v[0] !== "" && typeof v[1] === "string" &&
+      (v[1].startsWith("http://") || v[1].startsWith("https://"));
+  } catch {
+    return false;
+  }
+}
+
 /** Station pages opened beside a chat, keyed by the station rather than its current folder: its files, its page, this
  *  device's adb lent to its agents (`adb:`, the app's). */
 function isStationPage(key: string): boolean {
@@ -121,7 +134,7 @@ function chatHas(agents: readonly unknown[]): { histories: Set<string>; jobs: Se
 }
 
 /// The tabs a chat shows: those kept (`kept`, prefs `chatTabs`) that it has — an agent's history, a service of one of
-/// its agents' (`service:<job>`), 任务, 文件, 往来, a visualization, a file in the viewer, a station's screen — all of them while its agents are not known yet (the
+/// its agents' (`service:<job>`), 任务, 文件, 往来, a visualization, a file in the viewer, a station's screen, a page of the open web — all of them while its agents are not known yet (the
 /// panel holds its place); the one in front: the one kept so, else the first. None kept: none, but where its agent has
 /// no chat yet (`noChat`, by its `session`) its history, opened by itself (`auto`: a client where the panel would lie
 /// over the chat shows none).
@@ -130,7 +143,7 @@ export function tabsOf(kept: unknown, agents: readonly unknown[], noChat: boolea
   const auto = chosen === null && noChat && session !== null;
   const tabs = chosen ?? (auto && session !== null ? [session] : []);
   const has = chatHas(agents);
-  const known = (key: string) => key === JOBS || key === FILES || key === LETTERS || key === THINGS || key === SUBCHATS || isFile(key) || isView(key) || isScreen(key) || isTerminal(key) || isStationPage(key) || (key.startsWith("service:") && has.jobs.has(key.slice("service:".length))) || has.histories.has(key);
+  const known = (key: string) => key === JOBS || key === FILES || key === LETTERS || key === THINGS || key === SUBCHATS || isFile(key) || isView(key) || isScreen(key) || isTerminal(key) || isStationPage(key) || isWeb(key) || (key.startsWith("service:") && has.jobs.has(key.slice("service:".length))) || has.histories.has(key);
   const open = agents.length ? tabs.filter(known) : tabs;
   const active = isObject(kept) && typeof kept.active === "string" ? kept.active : null;
   const shown = active !== null && open.includes(active) ? active : open[0];
@@ -166,7 +179,7 @@ export function changed(kept: unknown, agents: readonly unknown[], noChat: boole
   const has = chatHas(agents);
   const { histories } = has;
   const isAgent = (key: string) => histories.has(key);
-  const known = (key: string) => key === JOBS || key === FILES || key === LETTERS || key === THINGS || key === SUBCHATS || isFile(key) || isView(key) || isScreen(key) || isTerminal(key) || isStationPage(key) || (key.startsWith("service:") && has.jobs.has(key.slice("service:".length))) || has.histories.has(key);
+  const known = (key: string) => key === JOBS || key === FILES || key === LETTERS || key === THINGS || key === SUBCHATS || isFile(key) || isView(key) || isScreen(key) || isTerminal(key) || isStationPage(key) || isWeb(key) || (key.startsWith("service:") && has.jobs.has(key.slice("service:".length))) || has.histories.has(key);
   const tab = change.tab ?? "";
   const keep = (tabs: string[], front: string | null, closed: ClosedTabBatch[] = prevClosed): Kept => {
     const trimmed = closed.length > CLOSED_MAX ? closed.slice(closed.length - CLOSED_MAX) : closed;

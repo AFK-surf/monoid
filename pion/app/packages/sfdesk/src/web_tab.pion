@@ -1,0 +1,117 @@
+import "sf"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "utf16"
+import "view"
+
+// A page of the open web beside a chat (`web:["<id>","<url>"]`, sfbase's web_page.pion): a link tapped in the chat in
+// view on the wide frame opens in its side panel's tab (web_page_beside, the shell's web_beside), the chat and the page
+// side by side; its one bar under the panel's tabs (sfpages' web_tab_node, `Side`): ← → ⟳ and its address, 引用到对话
+// into the chat's draft, 在系统浏览器中打开, its ⋯, 全屏; the panel's bar has 在新窗口打开 and the tab's ×. The same page
+// over the whole window (tab_full_node's, its one bar the window's top row: 移到侧边, 在新窗口打开, ×) and in a window of
+// its own (tab_window_node's: 移到侧边), handed there whole, never loaded again. The panel is wider for it (side_width).
+
+///|
+/// A tab's page of the open web: its id and the address it was opened at (sfbase's web_tab_parse).
+fn web_tab(tab : String) -> Option[(String, String)] {
+  sfbase::web_tab_parse(tab)
+}
+
+///|
+/// The account chat `r`'s pages of the open web are of: its workspace's confirmed owner ("" not known: none opens),
+/// followed.
+fn web_tab_owner(r : sfbase::ChatRef) -> String {
+  sfbase::workspace_owners_version.get() |> ignore
+  let ws = match utf16::find(r.station, "/") {
+    Some(i) => utf16::exact_view(r.station, end=i)
+    None => r.station
+  }
+  sfbase::workspace_explicit_owner_of(ws).unwrap_or("")
+}
+
+///|
+/// Whether the panel in view has a page of the open web in front (side_width's: wider for it), followed.
+// kept across runs: put back by side_slide_reset
+let side_front_web : signals::Signal[Bool] = signals::signal(false)
+
+///|
+/// Page `at` of the open web opened beside chat `r` (the shell's web_beside: a link tapped in the chat in view on the
+/// wide frame): a tab of it there already (the same session, or one now at the same address: sfbase's web_url_key),
+/// brought to the front; else a tab of its own opened in front, the page held by it. False where it goes nowhere
+/// beside (another account's than the chat's workspace's, no browser's view here): the page is opened as a page.
+pub fn web_page_beside(src : sfbase::Source, r : sfbase::ChatRef, at : sfbase::WebPageAt) -> Bool {
+  guard at.owner != "" && at.owner == web_tab_owner(r) else { return false }
+  let key = sfbase::web_url_key(at.url)
+  let tabs = side_now(src, r).0
+  for t in tabs {
+    match web_tab(t) {
+      Some((id, url)) if (id == at.id && sfbase::web_session_held(id)) || sfbase::web_url_key(sfbase::web_tab_url_now(id, url)) == key => {
+        side_front_web.set(true)
+        side_tab_open(src, r, t)
+        return true
+      }
+      _ => ()
+    }
+  }
+  sfbase::web_tab_adopt(at)
+  guard sfbase::web_session(at) is Some(_) else {
+    sfbase::web_tab_left(at.id)
+    return false
+  }
+  side_front_web.set(true)
+  side_tab_open(src, r, sfbase::web_tab_key(at))
+  true
+}
+
+///|
+/// What a web tab of chat `r` offers as `way` draws it (sfpages' WebKeys): 引用到对话 into the chat's draft everywhere;
+/// beside the chat 全屏; over the whole window 移到侧边, 在新窗口打开 and × (`back`); in a window of its own 移到侧边
+/// (`beside`).
+fn web_tab_keys(src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit) -> sfpages::WebKeys {
+  let quote : Option[(sfbase::WebSession) -> Unit] = Some(fn(s) { sfbase::web_quote(s, r) })
+  match way {
+    sfpages::WebPageIn::Side => sfpages::WebKeys::{ ..sfpages::web_keys(), full: full_of(r, tab), quote: quote }
+    sfpages::WebPageIn::Wide =>
+    sfpages::WebKeys::{
+      ..sfpages::web_keys(),
+      close: Some(back),
+      beside: Some(fn() { side_put_beside(r) }),
+      window: Some((fn() { tab_window_offered(r, tab) }, fn() { tab_window_open(src, r, tab) |> ignore })),
+      quote: quote,
+    }
+    _ => sfpages::WebKeys::{ ..sfpages::web_keys(), beside: Some(back), quote: quote }
+  }
+}
+
+///|
+/// Web tab `tab` of chat `r` in node `q` drawn as `way` has it (web_tab_keys's), `back` what closes its place (over the
+/// whole window back to the panel; a window of its own's 移到侧边), `on_back` what closes a window of its own once its
+/// page was let go of.
+fn web_tab_page_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit, on_back : () -> Unit) -> Unit {
+  guard web_tab(tab) is Some((id, url)) else { return }
+  sfpages::web_tab_node(q, id, url, fn() { web_tab_owner(r) }, way, web_tab_keys(src, r, tab, way, back), on_back, fn() { 0.0 })
+}
+
+///|
+/// Web tab `tab` of chat `r` in its panel, in node `q` (as large as the panel under its bar).
+fn side_web_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
+  tab_held_beside(q, r, tab)
+  q.box(fn(s) {
+    s.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_height(.Is(Some(0.0))) |> ignore
+    web_tab_page_node(s, src, r, tab, sfpages::WebPageIn::Side, fn() { }, fn() { })
+  })
+  |> ignore
+}
+
+///|
+/// A web tab's name (its page's title as it says it, else its site), and its tip (the title and the site).
+fn web_tab_names(tab : String) -> Option[(String, String)] {
+  guard web_tab(tab) is Some((id, url)) else { return Option::None }
+  let now = sfbase::web_held_url_followed(id).unwrap_or(url)
+  let site = sfbase::web_host(now)
+  let title = sfbase::web_held_title(id).trim()
+  let name = if title != "" { title } else if site != "" { site } else { url }
+  let tip = if title != "" && site != "" { title + "\n" + site } else { name }
+  Some((name, tip))
+}

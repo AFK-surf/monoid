@@ -27,6 +27,7 @@ fn side_history_tab(front : String) -> Bool {
   tab_service(front) is Option::None &&
   tab_file(front) is Option::None &&
   station_tab(front) is Option::None &&
+  web_tab(front) is Option::None &&
   sfbase::view_tab_file(front) is Option::None
 }
 
@@ -44,6 +45,7 @@ fn side_node_tab(front : String) -> Bool {
   side_files_tab(front) is Some(_) ||
   side_station_tab(front) is Some(_) ||
   side_terminal_tab(front) ||
+  web_tab(front) is Some(_) ||
   side_own_tab(front)
 }
 
@@ -333,6 +335,8 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
       }
     }, at_start=false)
     col.reacts(fn() { side_shown(src, r).0 }, fn(tabs) { tab_closing_prune(r, tabs) })
+    // (a page of the open web in front: the panel wider for it, side_width's)
+    col.reacts(fn() { web_tab(side_shown(src, r).1) is Some(_) }, fn(web) { side_front_web.set(web) })
     // (its page kept under another, shown no more: what a file's tab plays here paused, as when its tab is let go)
     col.reacts(fn() { sfbase::app.nav.shows(serial) }, fn(shows) {
       if !shows {
@@ -498,6 +502,8 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
           side_station_node(q, src, station, tips, fn() { side_whole(src, q) }, false)
         } else if side_terminal_tab(agent) {
           side_terminal_node(q, src, r, agent)
+        } else if web_tab(agent) is Some(_) {
+          side_web_node(q, src, r, agent)
         } else if side_own_tab(agent) {
           side_own_node(q, src, r, agent, tips, sf::pane_foot_card)
         } else {

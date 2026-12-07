@@ -146,3 +146,57 @@ test "system_link_url: beta and product builds rewrite shared cloud app routes a
     wp_check(system_link_url(svc) == svc, "self-hosted leaves app.still.fail untouched")
   })
 }
+
+///|
+test "web tab: its key is its id and the address it was opened at, read back; any other tab none" {
+  let at = WebPageAt::{ id: "web-3", url: "https://github.com/AFK-surf/monoid?q=\"x\"", owner: "acct-a", epoch: 0 }
+  let key = web_tab_key(at)
+  wp_check(key == "web:[\"web-3\",\"https://github.com/AFK-surf/monoid?q=\\\"x\\\"\"]", "key: " + key)
+  wp_check(web_tab_parse(key) == Some(("web-3", at.url)), "read back")
+  for bad in ["web:", "web:[]", "web:x", "web:[\"\",\"https://a.b\"]", "web:[\"w\",\"javascript:alert(1)\"]", "web:[\"w\",\"file:///etc/passwd\"]", "web:[\"w\"]", "web:[\"w\",\"https://a.b\",\"x\"]", "web:[1,\"https://a.b\"]", "screen:[\"w\",\"https://a.b\"]", "jobs"] {
+    wp_check(web_tab_parse(bad) is Option::None, "none: " + bad)
+  }
+}
+
+///|
+test "web tab: a tab's page is its id's at its address for its account alone, never another page's of the same id" {
+  web_pages_reset()
+  wp_check(web_tab_at("web-9", "https://example.com/a", "acct-a") is Some(a) && a.owner == "acct-a" && a.url == "https://example.com/a", "first seen")
+  wp_check(web_tab_at("web-9", "https://example.com/a", "acct-b") is Option::None, "another account's never")
+  wp_check(web_tab_at("web-9", "https://example.com/b", "acct-a") is Option::None, "another address's never")
+  wp_check(web_tab_at("web-8", "javascript:alert(1)", "acct-a") is Option::None, "a script never")
+  wp_check(web_tab_at("web-7", "https://app.still.fail/w/ws1", "acct-a") is Option::None, "the clouds' own sites never")
+  wp_check(web_tab_at("web-6", "https://example.com/a", "") is Option::None, "an account not known never")
+  // (a page opened since never takes a kept tab's id, this run's own or one from before)
+  let first = web_page_new_at("https://example.org", "acct-a").id
+  wp_check(first.starts_with("web-") && first != "web-9" && first.ends_with("-1"), "this run's own: " + first)
+  web_pages_reset()
+}
+
+///|
+test "web address: words that are no address searched for, addresses as web_address has them, other schemes refused" {
+  wp_check(web_address_or_search("github.com/AFK-surf/monoid") == Some("https://github.com/AFK-surf/monoid"), "a bare site")
+  wp_check(web_address_or_search("localhost:3000") == Some("https://localhost:3000"), "a host and its port")
+  wp_check(web_address_or_search("http://example.com") == Some("http://example.com"), "http as typed")
+  wp_check(web_address_or_search("webkit wkwebview") == Some("https://www.google.com/search?q=webkit+wkwebview"), "words: searched")
+  wp_check(web_address_or_search("monoid") == Some("https://www.google.com/search?q=monoid"), "a word with no dot: searched")
+  wp_check(web_address_or_search("如何 使用 a&b=c?") == Some("https://www.google.com/search?q=%E5%A6%82%E4%BD%95+%E4%BD%BF%E7%94%A8+a%26b%3Dc%3F"), "encoded as a form's value")
+  for typed in ["javascript:alert(1)", "JavaScript:alert(1)", "file:///etc/hosts", "data:text/html,x", "vbscript:x", "mailto:a@b.c", "ftp://example.com", "", "  "] {
+    wp_check(web_address_or_search(typed) is Option::None, "refused: " + typed)
+  }
+}
+
+///|
+test "web address: read at a glance without https:// and a trailing slash, any other as it is" {
+  wp_check(web_display_address("https://github.com/AFK-surf/monoid/") == "github.com/AFK-surf/monoid", "https and its slash")
+  wp_check(web_display_address("https://example.com/") == "example.com", "a site")
+  wp_check(web_display_address("HTTPS://Example.com/a?b=1") == "Example.com/a?b=1", "its query kept")
+  wp_check(web_display_address("http://localhost:3000/") == "http://localhost:3000", "plain http says so")
+  wp_check(web_display_address("") == "", "none")
+}
+
+///|
+test "web quote: a link to the page by its title, its brackets kept as written; its address alone with none" {
+  wp_check(web_quote_words("Monoid [beta] \\ docs", "https://example.com/a") == "[Monoid \\[beta\\] \\\\ docs](https://example.com/a)", "escaped")
+  wp_check(web_quote_words("  ", "https://example.com/a") == "https://example.com/a", "no title")
+}

@@ -2,7 +2,7 @@
 // opening, closing, bringing to the front and closing them all change what is kept (`chat.tabs.*`).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changed, tabsOf, type Change } from "../src/chat-tabs.ts";
+import { changed, isWeb, tabsOf, type Change } from "../src/chat-tabs.ts";
 import { parseCall } from "../src/core/calls.ts";
 import { apply, call, subscribe, v } from "./helpers.ts";
 import { started } from "./station-fixture.ts";
@@ -29,6 +29,21 @@ test("a_chat_shows_the_tabs_kept_it_has_and_the_one_in_front", () => {
   assert.deepEqual(tabsOf(undefined, AGENTS, false, "a1"), { open: [] });
   assert.deepEqual(tabsOf(undefined, AGENTS, true, "a1"), { open: ["a1"], shown: "a1", auto: true });
   assert.deepEqual(tabsOf({ tabs: [] }, AGENTS, true, "a1"), { open: [] }, "kept empty: closed on purpose");
+});
+
+test("a_page_of_the_open_web_is_kept_beside_the_chat_by_its_id_and_its_http_address", () => {
+  const WEB = `web:${JSON.stringify(["web-3", "https://github.com/AFK-surf/monoid"])}`;
+  assert.equal(isWeb(WEB), true);
+  assert.equal(isWeb(`web:${JSON.stringify(["web-1", "http://localhost:3000/x"])}`), true);
+  for (const bad of ["web:", "web:[]", "web:x", `web:${JSON.stringify(["", "https://a.b"])}`, `web:${JSON.stringify(["w", "javascript:alert(1)"])}`,
+    `web:${JSON.stringify(["w", "ftp://a.b"])}`, `web:${JSON.stringify(["w", "HTTPS://a.b"])}`, `web:${JSON.stringify(["w"])}`, `web:${JSON.stringify(["w", "https://a.b", "x"])}`,
+    `web:${JSON.stringify([1, "https://a.b"])}`, `web:${JSON.stringify(["w", 2])}`, `screen:${JSON.stringify(["w", "https://a.b"])}`]) {
+    assert.equal(isWeb(bad), false, bad);
+  }
+  const kept = { tabs: ["a1", WEB, 'web:["w","file:///etc/passwd"]'], active: WEB };
+  assert.deepEqual(tabsOf(kept, AGENTS, false, null), { open: ["a1", WEB], shown: WEB });
+  assert.deepEqual(changed({ tabs: ["a1"] }, AGENTS, false, null, open(WEB)), { tabs: ["a1", WEB], active: WEB });
+  assert.deepEqual(changed(kept, AGENTS, false, null, close(WEB)), { tabs: ["a1"], active: "a1", closed: [{ tabs: [WEB], at: 1, active: WEB }] });
 });
 
 test("an_agents_history_opens_after_the_histories_open_and_anything_else_last", () => {
