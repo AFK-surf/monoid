@@ -430,13 +430,16 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
       Some(q) => base_codec::json_str(self.vault_lasts_of(src, vj_text(q, "vault"), vj_text(q, "item")))
     }
   }
-  let unread = self.vault_lock_unread(ws)
+  // (one the cloud said is begun that no station was read for yet, `unverified`, answered as one not read: its press
+  // reads them, never 开启 asked of a lock that may be begun elsewhere, `askAnswers`' `known`)
+  let known = if self.vault_safe(ws) { "known" } else { self.personal_lock_known() }
+  let unread = self.vault_lock_unread(ws) || known == "unverified"
   let lock = self.vault_lock_of(ws, shown=true)
   let me = match lock {
     Ok(l) => self.vault_me_shown(ws, l)
     Err(_) => None
   }
-  let untrusted = lock is Err(_) || (me.is_none() && !(!self.vault_safe(ws) && self.personal_standing() == "none"))
+  let untrusted = lock is Err(_) || (me.is_none() && known == "known")
   let is_browse = browse || (match r { Some(q) => base_codec::json_get(q, "browse").is_some(); None => false })
   if is_browse {
     if !unread && untrusted {
