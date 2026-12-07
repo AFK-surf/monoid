@@ -27,25 +27,21 @@ fn resolve_vault_peer(plane : Option[host_mesh::PlaneInbox], ws : String, given 
   }
 }
 
-fn VaultRuns::with_resolved_station(self : VaultRuns, ws : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
+fn VaultRuns::resolve_station_in_place(self : VaultRuns, ws : String, args : base_codec::Json) -> Result[Unit, String] {
   let given = field(args, "station").trim()
-  if given == "" { return Ok(args) }
+  if given == "" { return Ok(()) }
   let fields = match args {
-    Obj(fs) => {
-      let copy : Array[(String, base_codec::Json)] = []
-      for kv in fs { copy.push(kv) }
-      copy
-    }
-    _ => return Ok(args)
+    Obj(fs) => fs
+    _ => return Ok(())
   }
   match resolve_vault_peer(self.plane, ws, given)? {
     None => {
       base_codec::json_obj_set(fields, "station", base_codec::json_str(""))
-      Ok(base_codec::json_obj(fields))
+      Ok(())
     }
     Some((id, name)) => {
       base_codec::json_obj_set(fields, "runOn", base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(name))]))
-      Ok(base_codec::json_obj(fields))
+      Ok(())
     }
   }
 }
