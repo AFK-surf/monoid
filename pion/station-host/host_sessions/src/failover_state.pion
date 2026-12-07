@@ -245,6 +245,29 @@ fn failover_home_ws(w : Option[World], data : String) -> Option[String] {
 // checked against persisted SQLite `entries` since `since_ms` (scoped by profile label in notice JSON)
 // so two sessions sharing an overage account each get 1 notice, switching accounts posts the new account's
 // notice, restarts dedupe via SQLite, and a new overage window after `reset_allowance` re-posts.
+fn overage_credits_notice(
+  lang : host_upkeep::Words,
+  profile_label : String,
+  unlimited : Bool,
+  balance : Option[String],
+) -> (base_codec::Json, String) {
+  if unlimited {
+    let text = lang.tr("station.notice.overageCreditsUnlimited", [("profile", profile_label)])
+    let c = station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_label))])
+    (c, text)
+  } else {
+    let bal = station_drivers::format_credits_decimal(balance.unwrap_or(""))
+    let bal_text = lang.tr("station.notice.creditsBalance", [("balance", bal)])
+    let bal_code = station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(bal))])
+    let text = lang.tr("station.notice.overageCredits", [("profile", profile_label), ("credits", bal_text)])
+    let c = station_ops::notice_code(
+      "station.notice.overageCredits",
+      args=[("profile", base_codec::json_str(profile_label)), ("credits", bal_code)],
+    )
+    (c, text)
+  }
+}
+
 fn maybe_post_overage_notice(
   w : Option[World],
   db : sql_db::Db,
@@ -266,21 +289,7 @@ fn maybe_post_overage_notice(
     return false
   }
   let lang = failover_words(w, owner.data)
-  let (code, said) = if credits.unlimited {
-    let text = lang.tr("station.notice.overageCreditsUnlimited", [("profile", profile_label)])
-    let c = station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_label))])
-    (c, text)
-  } else {
-    let bal = station_drivers::format_credits_decimal(credits.balance.unwrap_or(""))
-    let bal_text = lang.tr("station.notice.creditsBalance", [("balance", bal)])
-    let bal_code = station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(bal))])
-    let text = lang.tr("station.notice.overageCredits", [("profile", profile_label), ("credits", bal_text)])
-    let c = station_ops::notice_code(
-      "station.notice.overageCredits",
-      args=[("profile", base_codec::json_str(profile_label)), ("credits", bal_code)],
-    )
-    (c, text)
-  }
+  let (code, said) = overage_credits_notice(lang, profile_label, credits.unlimited, credits.balance)
   let posted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, session_key)? { Some(id) => id; None => return Ok(false) }
     match t.first(

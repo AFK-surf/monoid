@@ -105,7 +105,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     refresh_connect_bots(owner, data, connects)
     match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
     match take_up_left(w,db,owner,grace,handed.agents) {
-      Ok(_) => ()
+      Ok(_) => match status_procs { Some(sp) => { sp.sync_runners(owner.active, owner.warm, owner.left); sp.mark_taken_up() }; None => () }
       Err(e) => {
         io_eprintln(w, "take_up_left failed: " + e)
         startup_err = Some("take_up_left failed: " + e)
@@ -431,6 +431,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         profiles.kimi_renew_round(w,now_tick)
         awake.sync(w, data, jobs, owner)
         if let Some(sp) = status_procs {
+          sp.sync_runners(owner.active, owner.warm, owner.left)
           if sp.sync(owner.active, owner.warm) {
             remoting.events.notify_status()
           }
@@ -1153,6 +1154,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       engine.hooks.close()
       hooks_pool.stop()
       owner.cmft.stop_all()
+      match status_procs { Some(sp) => sp.mark_handing_over(); None => () }
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box)
       hand_over(w,data,db,owner,left_turns,told)
       profile_logins.close()

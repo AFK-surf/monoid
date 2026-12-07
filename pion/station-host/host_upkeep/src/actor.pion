@@ -214,6 +214,7 @@ pub fn UpkeepHandle::start_forewarn_patrol(
   interval_ms : Int = 60000,
   stop : Option[host_runtime::CancelToken] = None,
   wal_cap : Int64 = station_jobs::WAL_CAP,
+  end_live_orphan : Option[(String, String, Int64, Int64) -> Bool] = None,
 ) -> Result[Unit, String] {
   let ready : Channel[Result[Unit, String]] = Channel::new(1)
   let token = match stop { Some(t) => t; None => self.token }
@@ -221,6 +222,7 @@ pub fn UpkeepHandle::start_forewarn_patrol(
   spawn(s, fn() -> Unit {
     let relay_conflict = move relay_conflict
     let on_warn = move on_warn
+    let end_live_orphan = move end_live_orphan
     let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
     let poll = match opened {
       Ok(r) => r
@@ -236,7 +238,7 @@ pub fn UpkeepHandle::start_forewarn_patrol(
       let now = clock_now_ms(w)
       let _ = wal_checkpoint_patrol_step(database, data, wal_cap, on_warn)
       let _ = forewarn_patrol_tick(forewarn, data, relay_conflict, now, on_warn)
-      let _ = patrol_runner_sweep(data, now, token)
+      let _ = patrol_runner_sweep(data, now, token, end_live_orphan=end_live_orphan)
     }
     poll.close(w)
   })

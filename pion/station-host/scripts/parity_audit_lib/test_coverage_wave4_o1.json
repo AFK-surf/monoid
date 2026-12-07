@@ -23,12 +23,13 @@
           "test": "parity(linux-mic): pactl load/unload ordering, rollback on source failure, JSON/text fallback, and missing-source error"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "pion/station-host/host_connects/src/linux_mic.pion: factored pulse_serve_mic through pulse_serve_mic_with and verified opening-failure rollback unload of the loaded sink when source load fails."
+      ],
       "missing_assertions": [
-        "Opening-failure rollback unload in pulse_serve_mic (unloading loaded sink when source load fails)",
         "Live PulseAudio daemon STILLFAIL_MIC_LIVE=1 with real pactl/pacat/parecord (station/test/linux-mic.test.ts:242-264)"
       ],
-      "notes": "PulseAudio JSON/text recorder selection, pactl load/unload ordering, JSON-to-text fallback, missing-source error, demand epoch transitions, share toggle, 9600B backpressure cap, and 3840B chunk drain verified; pulse_serve_mic opening-failure rollback unload and live PulseAudio daemon STILLFAIL_MIC_LIVE=1 test remain partial."
+      "notes": "PulseAudio JSON/text recorder selection, pactl load/unload ordering, pulse_serve_mic_with opening-failure rollback unload, JSON-to-text fallback, missing-source error, demand epoch transitions, share toggle, 9600B backpressure cap, and 3840B chunk drain verified; only the opt-in live PulseAudio daemon STILLFAIL_MIC_LIVE=1 test remains partial."
     },
     {
       "ts_file": "station/test/linux-portal.test.ts",
@@ -132,9 +133,9 @@
         "pion/station-main/packages/station_jobs/src/load.pion: fixed parse_machine_stats so unknown/out-of-range memory (totalmem<=0, freemem>totalmem, or memoryKnown:false) never reports available_bytes."
       ],
       "missing_assertions": [
-        "station/test/load.test.ts:10-35,47-108,229-271 (1-minute CpuWindow rolling average and Gpus async 10s cache/nvidia-smi spawn failure recovery)"
+        "station/test/load.test.ts:10-35,47-108,229-271 (1-minute CpuWindow rolling average on host_load.pion 6-slot ring buffer and Gpus async 10s cache/nvidia-smi ENOENT permanent-absent & spawn-failure recovery)"
       ],
-      "notes": "NVIDIA/Apple/Intel-Mac/Linux-DRM/Windows-AMD GPU parsers and unknown memory floor in parse_machine_stats/measure/load_summary are verified; 1-minute CpuWindow and async Gpus 10s cache/spawn-failure harness remain."
+      "notes": "NVIDIA/Apple/Intel-Mac/Linux-DRM/Windows-AMD GPU parsers and unknown memory floor in parse_machine_stats/measure/load_summary are verified; 1-minute CpuWindow on host_load.pion and async Gpus 10s cache/ENOENT/spawn-failure harness remain."
     },
     {
       "ts_file": "station/test/local-status.test.ts",
