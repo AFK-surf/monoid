@@ -10,6 +10,7 @@ import type { Credential } from "../cloud.ts";
 import type { Inner } from "../core.ts";
 import { hooks } from "../core/execute.ts";
 import { CoreError } from "../error.ts";
+import { featureEnabled } from "../features.ts";
 import { t } from "../i18n.ts";
 import type { Iroh } from "../iroh.ts";
 import { claimBy } from "../lock.ts";
@@ -709,6 +710,8 @@ export function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: st
 export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) => boolean): MeshEnv {
   const leaves=new LeafLinks();
   const procEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  const hostTestChannel = (inner.host as { testChannel?(): boolean }).testChannel?.() ?? false;
+  const backupSlow = featureEnabled("backupSlowTiming", undefined, hostTestChannel) && procEnv?.STILLFAIL_NO_BACKUP_SLOW_TIMING !== "1";
   return {
     prepare: leaves.prepare,
     linked: leaves.linked,
@@ -718,7 +721,7 @@ export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) =>
     iroh,
     wakes: inner.wakes,
     ...STATION_MESH,
-    ...(procEnv?.STILLFAIL_NO_BACKUP_SLOW_TIMING === "1" ? { backupTiming: null } : {}),
+    ...(backupSlow ? {} : { backupTiming: null }),
     dht: () => prefs.dhtOn(inner.data),
     ...takes(inner),
     hotRelays: HOT_RELAYS,

@@ -7532,6 +7532,22 @@ sim("same_network_moderate_wake_gives_probe_head_start_before_dialling", async (
   }
 });
 
+sim("meshEnv_gates_slow_backup_timing_by_beta_channel_and_env_override", async (s) => {
+  const inner = { host: s.host, runner: s.runner, tracer: new Tracer(s.host, s.runner, 1, TRACES), wakes: s.wakes, data: { get: () => undefined } } as unknown as Inner;
+  s.host.onTestChannel = false;
+  assert.equal(meshEnv(inner, s.iroh).backupTiming, null, "stable channel disables slow backup timing");
+  s.host.onTestChannel = true;
+  assert.equal(meshEnv(inner, s.iroh).backupTiming, undefined, "beta channel enables slow backup timing by default");
+  const prev = process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING;
+  process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING = "1";
+  try {
+    assert.equal(meshEnv(inner, s.iroh).backupTiming, null, "env override disables slow backup timing on beta");
+  } finally {
+    if (prev === undefined) delete process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING;
+    else process.env.STILLFAIL_NO_BACKUP_SLOW_TIMING = prev;
+  }
+});
+
 suite("mesh", { concurrency: true }, () => {
   for (const [name, options, body] of tests) register(name, options, body);
 });

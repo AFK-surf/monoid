@@ -32,6 +32,11 @@ test "STILLFAIL_NO_BACKUP_SLOW_TIMING and network.backupSlowTiming disable slow 
   debug_assert(backup_slow_timing_of("{}"), "default backup_slow_timing_of true")
   debug_assert(backup_slow_timing_of("{\"network\":{\"backupSlowTiming\":true}}"), "explicit true")
   debug_assert(!backup_slow_timing_of("{\"network\":{\"backupSlowTiming\":false}}"), "explicit false")
+  debug_assert(station_channel_of("{}", "beta") == "beta", "CHANNEL=beta enables")
+  debug_assert(station_channel_of("{}", "stable") == "stable", "CHANNEL=stable stays stable")
+  debug_assert(station_channel_of("{}", "") == "stable", "missing CHANNEL stays stable")
+  debug_assert(station_channel_of("{\"updateChannel\":\"beta\"}", "stable") == "beta", "config updateChannel overrides CHANNEL")
+  debug_assert(station_channel_of("{\"updateChannel\":\"stable\"}", "beta") == "stable", "config updateChannel=stable disables beta")
 }
 
 test "what the environment says is bound as Node binds it" {

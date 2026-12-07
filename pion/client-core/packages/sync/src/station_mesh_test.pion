@@ -492,6 +492,15 @@ test "station mesh backup_timing=None omits backupKeepAliveMs and backupIdleMs" 
   }
   let bound_json = base_codec::json_stringify(net.binds()[0])
   sm_must(!bound_json.contains("backupKeepAliveMs") && !bound_json.contains("backupIdleMs"), "omitted when None: " + bound_json)
+  let was_beta = cloud_channel_is_beta()
+  set_cloud_channel_beta(false)
+  sm_must(channel_backup_timing() is None, "stable channel disables slow backup timing")
+  set_cloud_channel_beta(true)
+  match channel_backup_timing() {
+    Some(bt) => sm_must(bt.keep_alive_ms == mesh::backup_keep_alive_ms && bt.idle_ms == mesh::backup_idle_ms, "beta channel uses 5000/15000")
+    None => panic("beta channel should enable slow backup timing")
+  }
+  set_cloud_channel_beta(was_beta)
   sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
   net.settle()
 }

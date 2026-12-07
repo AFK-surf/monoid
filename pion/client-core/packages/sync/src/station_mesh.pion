@@ -9,6 +9,7 @@ import "base_codec"
 import "effect"
 import "mesh"
 import "shell"
+import "store"
 
 pub struct StationMesh {
   sh : shell::Shell
@@ -57,6 +58,15 @@ pub struct StationIdentity {
 pub fn StationIdentity::sign(self : StationIdentity, message : Bytes) -> (Bytes, Bytes) {
   let f = self.sign_fn
   f(message)
+}
+
+/// Whether slow Backup timing is enabled on the active channel (`backupSlowTiming`, beta channel only).
+pub fn channel_backup_timing() -> Option[mesh::BackupTiming] {
+  if store::feature_enabled("backupSlowTiming", base_codec::Json::Null, cloud_channel_is_beta()) {
+    Some(mesh::BackupTiming::default())
+  } else {
+    None
+  }
 }
 
 pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[String] = [], recorder : mesh::Recorder = mesh::Recorder::none(), trace : mesh::Trace = mesh::Trace::none(), backup_timing : Option[mesh::BackupTiming] = Some(mesh::BackupTiming::default())) -> StationMesh {

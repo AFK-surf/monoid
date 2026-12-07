@@ -20,8 +20,9 @@ pub fn unserved_alpn(alpn : String) -> Bool {
 }
 
 // What the station's environment says of how it binds, as Node reads it (mesh.ts, native.ts `bindStation`).
-pub let backup_keep_alive_ms : Int = 5000
-pub let backup_idle_ms : Int = 15000
+// Constants live once in `mesh_door::BACKUP_KEEP_ALIVE_MS` / `mesh_door::BACKUP_IDLE_MS`.
+pub let backup_keep_alive_ms : Int = mesh_door::BACKUP_KEEP_ALIVE_MS
+pub let backup_idle_ms : Int = mesh_door::BACKUP_IDLE_MS
 
 pub struct BindEnv {
   discovery : Bool
@@ -96,13 +97,28 @@ pub fn station_bind(seed : Bytes, relays : Array[String], env : BindEnv, congest
 }
 
 // Whether slow Backup path keep-alive/idle timing is enabled in config.json (`settings.ts` `backupSlowTimingOf`):
-// enabled by default unless `network.backupSlowTiming` is explicitly `false`.
+// enabled when allowed unless `network.backupSlowTiming` is explicitly `false`.
 pub fn backup_slow_timing_of(config : String) -> Bool {
   let raw = match base_codec::json_parse(config) { Ok(v) => v; Err(_) => return true }
   match base_codec::json_get(raw, "network") {
     Some(n) => match base_codec::json_get(n, "backupSlowTiming") { Some(Bool(false)) => false; _ => true }
     None => true
   }
+}
+
+// Station update channel (`versions.ts` `channelOf`, `station_features.pion` `effective_station_channel`):
+// `config.json`'s `updateChannel` (`"beta"` / `"stable"`), else `app/CHANNEL`, else `"stable"`.
+pub fn station_channel_of(config : String, app_channel : String) -> String {
+  let raw = match base_codec::json_parse(config) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  match base_codec::json_get(raw, "updateChannel") {
+    Some(Str(s)) => {
+      let t = s.trim()
+      if t == "beta" || t == "stable" { return t }
+    }
+    _ => ()
+  }
+  let ch = app_channel.trim()
+  if ch == "beta" || ch == "stable" { ch } else { "stable" }
 }
 
 // The congestion controller config.json's `network` names (settings.ts `congestionOf`): `cubic` where it says so, else
@@ -127,5 +143,9 @@ fn Plane::congestion(self : Plane) -> String {
 }
 
 fn Plane::backup_slow_timing(self : Plane) -> Bool {
-  match (self.client.store.fs.read_text)(self.cloud_entry.path) { Ok(Some(text)) => backup_slow_timing_of(text); _ => true }
+  let cfg = match (self.client.store.fs.read_text)(self.cloud_entry.path) { Ok(Some(text)) => text; _ => "" }
+  let ch = if self.cloud_entry.app != "" {
+    match (self.client.store.fs.read_text)(self.cloud_entry.app + "/CHANNEL") { Ok(Some(text)) => text; _ => "" }
+  } else { "" }
+  station_channel_of(cfg, ch) == "beta" && backup_slow_timing_of(cfg)
 }
