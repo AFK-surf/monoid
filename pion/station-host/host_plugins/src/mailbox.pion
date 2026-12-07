@@ -5,7 +5,9 @@
 // exchanges (and its first prune) stay in order,
 // and a slow workspace holds only the thread that has it. At most `MAX_PENDING_WORKSPACES` workspaces and
 // `MAX_PENDING_BYTES` of offered text wait; an offer past those is let go and the rosters flagged instead, so the
-// next look at every station brings the workspace level anyway.
+// next look at every station brings the workspace level anyway. What the plugins' runtime saw of a call (a trap, a
+// clean run after traps) waits here too, at most `MAX_PENDING_TRAPS`, until a syncing thread holding the workspace
+// writes it into `local-state.json` (`claim_traps`): never written beside the thread that holds it.
 
 import "host_mesh"
 import "plugin_registry" as reg
@@ -14,6 +16,7 @@ pub let MAX_PENDING_WORKSPACES : Int = 64
 pub let MAX_PENDING_BYTES : Int = 8388608
 /// Syncing threads.
 pub let WORKERS : Int = 3
+pub let MAX_PENDING_TRAPS : Int = 256
 let RETRY_FIRST_MS : Int64 = 5000L
 let RETRY_MOST_MS : Int64 = 600000L
 
@@ -40,11 +43,20 @@ pub struct Job {
   pub prune : Bool
 }
 
+/// A call of plugin `id` that trapped at `at_ms` (or, `ok`, ran cleanly after traps).
+pub struct TrapRec {
+  pub id : String
+  pub at_ms : Int64
+  pub reason : String
+  pub ok : Bool
+}
+
 /// One entry of the state, by key: `o:<ws>` an offer, `d:<ws>` dirty, `f:<ws>` in flight, `p:<ws>` pruned,
-/// `r:<ws>\n<peer>` a retry, `s:<ws>\n<peer>` a failure said, `rosters` the rosters' word not yet taken.
-enum Item {
+/// `r:<ws>\n<peer>` a retry, `s:<ws>\n<peer>` a failure said, `t:<ws>` the traps to keep, `rosters` the rosters' word not yet taken.
+pub enum Item {
   Offer(Pending)
   Due(Retry)
+  Traps(ImmArray[TrapRec])
   Mark
 }
 
@@ -155,6 +167,54 @@ pub fn SyncBox::offer(self : SyncBox, ws : String, p : Pending) -> Bool {
   self.state.unlock()
   self.wake.notify()
   kept
+}
+
+/// Keeps what a call of a plugin of `ws` saw, for the thread that holds `ws` to write; false when too many wait.
+pub fn SyncBox::trap(self : SyncBox, ws : String, t : TrapRec) -> Bool {
+  let st = self.state.lock()
+  let mut waiting = 0
+  for k in under(st, "t:") {
+    waiting = waiting + traps_of(st, k).length()
+  }
+  let recs = traps_of(st, ws).to_array()
+  // (a clean run waiting after the plugin's last one says nothing more)
+  let mut last_ok = false
+  for r in recs {
+    if r.id == t.id {
+      last_ok = r.ok
+    }
+  }
+  let kept = waiting < MAX_PENDING_TRAPS && !(t.ok && last_ok)
+  if kept {
+    recs.push(t)
+    st.set("t:" + ws, Item::Traps(recs.to_imm()))
+  }
+  self.state.unlock()
+  self.wake.notify()
+  kept
+}
+
+fn traps_of(st : Map[String, Item], ws : String) -> ImmArray[TrapRec] {
+  match st.get("t:" + ws) {
+    Some(Item::Traps(recs)) => recs
+    _ => ImmArray::new()
+  }
+}
+
+/// Claims a workspace no other thread has with traps waiting, and takes them in the order they came.
+pub fn SyncBox::claim_traps(self : SyncBox) -> Option[(String, Array[TrapRec])] {
+  let st = self.state.lock()
+  let mut found : Option[(String, Array[TrapRec])] = None
+  for ws in under(st, "t:") {
+    if !st.contains("f:" + ws) {
+      found = Some((ws, traps_of(st, ws).to_array()))
+      let _ = st.remove("t:" + ws)
+      st.set("f:" + ws, Item::Mark)
+      break
+    }
+  }
+  self.state.unlock()
+  found
 }
 
 /// The workspaces with an offered copy waiting, and its bytes.
@@ -282,6 +342,11 @@ pub fn SyncBox::next_wait(self : SyncBox, now_ms : Int64) -> Int64 {
   }
   for ws in under(st, "d:") {
     if !st.contains("f:" + ws) {
+      wait = 0L
+    }
+  }
+  for k in under(st, "t:") {
+    if !st.contains("f:" + k) {
       wait = 0L
     }
   }

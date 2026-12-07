@@ -15,6 +15,8 @@ on:
       - "pion/base/packages/base_codec/**"
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/packages/plugin_proto/**"
+      - "pion/plugin_sdk/examples/tool_linear_demo/manifest.json"
+      - "pion/wasm_vm/packages/wasm_vm/**"
       - "client/shell/**"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
@@ -158,6 +160,7 @@ jobs:
           ) & p_rss=$!
           pionc run pion/station-host/tests/streams & p_st=$!
           pionc run pion/station-host/tests/hub_rig & p_hr=$!
+          pionc run pion/station-host/host_plugins/tests & p_pl=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           bin_ok=1
@@ -168,7 +171,7 @@ jobs:
           # parallel in station-host-e2e's shards.)
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
-          p_ev="" p_cd="" p_up="" p_lc="" p_sc="" p_cli="" p_live="" p_rig="" p_peers=""
+          p_ev="" p_cd="" p_up="" p_lc="" p_sc="" p_pm="" p_cli="" p_live="" p_rig="" p_peers=""
           if [ "$bin_ok" -eq 1 ]; then
             exporter="$RUNNER_TEMP/replica-export-stub"
             {
@@ -198,6 +201,7 @@ jobs:
             node pion/station-host/tests/uploads.mjs "$binary" & p_up=$!
             timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_lc=$!
             timeout 30 node pion/station-host/tests/slack_cards.mjs "$binary" & p_sc=$!
+            timeout 60 node pion/station-host/tests/plugin_mcp.mjs "$binary" & p_pm=$!
             # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
             # (the combined lifecycle case needs additional MCP tools).
             # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
@@ -224,12 +228,14 @@ jobs:
           wait "$p_rss" || rc=1
           wait "$p_st" || rc=1
           wait "$p_hr" || rc=1
+          wait "$p_pl" || rc=1
           if [ "$bin_ok" -eq 1 ]; then
             wait "$p_ev" || rc=1
             wait "$p_cd" || rc=1
             wait "$p_up" || rc=1
             wait "$p_lc" || rc=1
             wait "$p_sc" || rc=1
+            wait "$p_pm" || rc=1
             wait "$p_cli" || rc=1
             cat "$RUNNER_TEMP/host.tap"
             if ! wait "$p_live"; then cat "$RUNNER_TEMP/live-peers.tap"; rc=1; fi
