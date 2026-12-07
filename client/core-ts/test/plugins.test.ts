@@ -11,11 +11,11 @@ import { CoreError } from "../src/error.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { parsePlugin } from "../src/plugin-parse.ts";
 import { type PluginRegistry, bodySha256, canonicalJson, headSignedBy, isField, isPluginId, isSemver, parseRegistry, registryHeadPayload, signedHead, withEnabled, without } from "../src/plugin-registry.ts";
-import { PAGE_SIZE, cut, pluginValue, pluginsValue, readOf } from "../src/plugins-view.ts";
+import { PAGE_SIZE, ROW_VIEWS, cut, pluginValue, pluginsValue, readOf } from "../src/plugins-view.ts";
 import type { StationAddr } from "../src/station/addr.ts";
 import { type PluginsEnv, runPlugin } from "../src/views/plugins.ts";
 import { hex } from "../src/util.ts";
-import { NO_MODULES, SUB, WS, answerOf, entryOf, registryOf } from "./plugins-fixture.ts";
+import { NO_MODULES, SUB, WS, answerOf, entryOf, manifestOf, registryOf } from "./plugins-fixture.ts";
 
 holdLanguage();
 
@@ -61,7 +61,7 @@ test("a station's plugins come a page at a time, a plugin whole on its own page"
   const first = pluginsValue("st1", read, VIEWER, 0);
   assert.equal(first.total, 128);
   assert.equal(first.plugins.length, PAGE_SIZE);
-  assert.deepEqual(first.plugins[0], { id: "dev.example.p000", name: "Plugin dev.example.p000", version: "0.1.0", tier: "Tier2Networked", enabled: false, state: "disabled" });
+  assert.deepEqual(first.plugins[0], { id: "dev.example.p000", name: "Plugin dev.example.p000", version: "0.1.0", tier: "Tier2Networked", enabled: false, state: "disabled", views: [] });
   assert.equal(pluginsValue("st1", read, VIEWER, 1).plugins.length, 64);
   assert.equal(pluginsValue("st1", read, VIEWER, 2).plugins.length, 0);
   const one = pluginValue("st1", read, VIEWER, "dev.example.p005")!;
@@ -329,4 +329,28 @@ test("what a station says beside its registry is kept bounded: its plugins alone
   // (a page asked past the last there can be is said as that last one)
   assert.equal(pluginsValue("st1", read, VIEWER, 4294967295).page, 2);
   assert.equal(pluginsValue("st1", read, VIEWER, 4294967295).plugins.length, 0);
+});
+
+test("a row names the sidebar applets it was granted alone, ROW_VIEWS at most, none of two that share a title", () => {
+  const applet = (id: string, title?: string) => ({ slot: "sidebar_applet", id, ...(title === undefined ? {} : { title }) });
+  const views = [{ slot: "message_card", id: "card", mime: "text/x", title: "Card" }, applet("counter", "Counter"), applet("Bad-Id", "Bad"), { slot: "settings_panel", id: "panel", title: "Panel" }, applet("second", "Second"), applet("third", "Third")];
+  const give = (...titles: string[]): [string, string[]][] => titles.map((t) => ["ui.view", ["sidebar_applet", t]]);
+  const rows: [unknown[], [string, string[]][], string[]][] = [
+    [views, give("Counter", "Bad", "Second", "Third"), ["counter", "second"]],
+    // (granted in part, or nothing at all: what was not granted is named nowhere)
+    [views, give("Third"), ["third"]],
+    [views, [], []],
+    // (another slot's grant of that title, and a grant of another shape, give no applet)
+    [views, [["ui.view", ["message_card", "Counter"]], ["ui.view", ["sidebar_applet"]], ["ui.view", ["sidebar_applet", "Counter", "x"]], ["tool", ["sidebar_applet", "Counter"]]], []],
+    // (two of one title cannot be told apart by a grant: neither)
+    [[applet("a", "Same"), applet("b", "Same"), applet("c", "Other")], give("Same", "Other"), ["c"]],
+    // (no title is the empty one)
+    [[applet("a")], give(""), ["a"]],
+  ];
+  const reg = registryOf(rows.map(([v, grants], i) => entryOf(i, { manifest: manifestOf(`dev.example.p00${i}`, { views: v }), grants })));
+  const read = readOf(answerOf(reg), WS)!;
+  assert.equal(ROW_VIEWS, 2);
+  assert.deepEqual(pluginsValue("st1", read, VIEWER, 0).plugins.map((p) => p.views), rows.map((r) => r[2]));
+  assert.deepEqual(pluginValue("st1", read, VIEWER, "dev.example.p000")!.views, ["counter", "second"]);
+  assert.deepEqual(pluginValue("st1", read, VIEWER, "dev.example.p002")!.views, []);
 });

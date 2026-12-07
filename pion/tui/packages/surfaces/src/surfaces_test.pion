@@ -375,7 +375,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 55 settings routes and 18 page bindings match the manifest at both sizes" {
+test "all 56 settings routes and 18 page bindings match the manifest at both sizes" {
   let cases = page_cases()
   let manifest = parity_manifest::entries()
   let dimensions = [(140, 42), (80, 24)]
@@ -427,7 +427,7 @@ test "all 55 settings routes and 18 page bindings match the manifest at both siz
       }
     }
   }
-  require(pages == 18 && route_count == 55, "manifest size changed: update the surfaces binding and route list")
+  require(pages == 18 && route_count == 56, "manifest size changed: update the surfaces binding and route list")
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {
