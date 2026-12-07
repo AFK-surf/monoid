@@ -617,6 +617,12 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--colab-closed-key" {
+    match test_colab_closed_key_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: colab_closed_key_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 && args[1] == "--jobs-actor" {
     match test_jobs_actor_e2e(w, base) {
       Ok(_) => { io_println(w, "PASS: jobs_actor_e2e"); return 0 }
@@ -782,6 +788,10 @@ pub fn main(w : World) -> Int {
   }
   match test_wave11_signin_slack_external_http_e2e(w, base) {
     Ok(_) => io_println(w, "PASS: wave11_signin_slack_external_http_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_colab_closed_key_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: colab_closed_key_e2e")
     Err(e) => return fail(w, e)
   }
   0

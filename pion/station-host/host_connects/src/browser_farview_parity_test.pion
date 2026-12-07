@@ -298,3 +298,49 @@ test "parity(browser-signin-revocation): BrowserGrantLedger CAS save conflict, w
   let _ = station_sys::rmdir(dir + "/browser")
   let _ = station_sys::rmdir(dir)
 }
+
+test "parity(colab-cdp): LoginPageLife::mark_closed and ChromeHost::take_closed_login_tab close only the settled login tab key" {
+  let dir = station_sys::tmpdir() + "/sf-colab-tab-close-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir)
+  let mgr = BrowserManager::new(dir, "", None)
+  let life_colab = LoginPageLife::new()
+  let _ = life_colab.shown.lock()
+  life_colab.shown.set("tab-colab")
+  life_colab.shown.unlock()
+  life_colab.arm_url_wake(1)
+  let stop_colab = host_runtime::CancelToken::new()
+  mgr.chrome.login_tabs.set("profile:p-colab", ChromeLoginTab::{
+    generation: 1L, workspace: "ws1", home: dir + "/homes/p-colab", context: "ctx-1",
+    target: "tab-colab", life: life_colab, stop: stop_colab, passkeys: Mutex::new(Map::new()),
+  })
+
+  let life_other = LoginPageLife::new()
+  let _ = life_other.shown.lock()
+  life_other.shown.set("tab-other")
+  life_other.shown.unlock()
+  let stop_other = host_runtime::CancelToken::new()
+  mgr.chrome.login_tabs.set("profile:p-other", ChromeLoginTab::{
+    generation: 2L, workspace: "ws1", home: dir + "/homes/p-other", context: "ctx-2",
+    target: "tab-other", life: life_other, stop: stop_other, passkeys: Mutex::new(Map::new()),
+  })
+
+  // Closing p-colab marks closed_home, disarms url_wake, cancels life.stop, and drops only p-colab.
+  life_colab.mark_closed(dir + "/homes/p-colab")
+  debug_assert(life_colab.closed_home() == Some(dir + "/homes/p-colab"), "closed_home recorded")
+  debug_assert(life_colab.url_wake.load() == 0, "url_wake disarmed on close")
+  debug_assert(!life_colab.visible("browser:tab-colab") && life_colab.screen() is None, "closed life no longer visible")
+  let closed_keys : Array[String] = []
+  for key in mgr.chrome.login_tabs.keys() {
+    let tab = mgr.chrome.login_tabs[key]
+    if tab.life.closed_home().is_some() {
+      if mgr.chrome.take_closed_login_tab(key).is_some() {
+        closed_keys.push(key)
+      }
+    }
+  }
+  debug_assert(closed_keys.length() == 1 && closed_keys[0] == "profile:p-colab", "only profile:p-colab closed")
+  debug_assert(!mgr.chrome.login_tabs.contains("profile:p-colab"), "closed tab removed from login_tabs")
+  debug_assert(host_runtime::cancelled(stop_colab), "closed tab stop token cancelled")
+  debug_assert(mgr.chrome.login_tabs.contains("profile:p-other") && life_other.visible("browser:tab-other") && !host_runtime::cancelled(stop_other), "unrelated tab untouched")
+  let _ = station_sys::rmdir(dir)
+}

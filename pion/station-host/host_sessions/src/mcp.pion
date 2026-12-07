@@ -504,7 +504,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       "computer" => match remoting.computer_tree(connect_pool,owner,connects,session,id,coerced,done) {
         Some(Some(result)) => result
         Some(None) => return None
-        None => match remoting.computer_pixels(connect_pool,owner,connects,screen_agent_name(db,session),id,coerced,done) {
+        None => match remoting.computer_pixels(connect_pool,owner,connects,session,screen_agent_name(db,session),id,coerced,done) {
           Some(result) => result
           None => return None
         }
