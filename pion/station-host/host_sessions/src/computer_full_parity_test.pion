@@ -75,3 +75,77 @@ test "parity(computer): screen_tool_list shapes screen views/links and ScreenVie
   views.leave(human.id)
   let _ = station_sys::rmdir(dir)
 }
+
+fn cv_names(views : host_connects::ScreenViews, screen : String, key : String) -> Array[String] {
+  let out : Array[String] = []
+  let snap = views.screen(screen, "desktop", "Station")
+  for v in values(prop(snap, key)) {
+    match v { Str(s) => out.push(s); _ => () }
+  }
+  out
+}
+
+test "parity(computer): per-session view reuse, idle timer close, session archive, shutdown, ended-source reopen, and human-leave unblocking" {
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let mut now_ms = 1_000_000L
+
+  // 1. Human driving first -> agent opens view for screenshot -> human blocks input -> human leaves -> reused agent view succeeds.
+  let pat = views.join("desktop", host_connects::ScreenReader::{ name: "Pat", device: "dev-pat", client: "web", app: "still.fail", self_id: "" }, true, false, now_ms)
+  debug_assert(computer_pixels_gate(views, cv, "s1", "desktop", "agent: Chat s1", false, now_ms) is Ok(()), "screenshot succeeds while human drives")
+  debug_assert(cv.opened_count.load() == 1, "opened 1 view")
+  match computer_pixels_gate(views, cv, "s1", "desktop", "agent: Chat s1", true, now_ms) {
+    Err(e) => debug_assert(e.contains("Pat is driving desktop right now"), "human blocks agent input: " + e)
+    Ok(_) => panic("agent input must be refused while Pat drives")
+  }
+  views.leave(pat.id)
+  // Reused view must NOT be permanently locked out after Pat leaves.
+  debug_assert(computer_pixels_gate(views, cv, "s1", "desktop", "agent: Chat s1", true, now_ms) is Ok(()), "agent input succeeds on reused view once human leaves")
+  debug_assert(cv.opened_count.load() == 1, "still reused view #1 after human left")
+
+  // 2. Advance IDLE_MS - 1 and call again: reuses v1 and resets idle deadline from last use.
+  now_ms += COMPUTER_VIEW_IDLE_MS - 1L
+  debug_assert(computer_pixels_gate(views, cv, "s1", "desktop", "agent: Chat s1", true, now_ms) is Ok(()), "reuse at IDLE_MS - 1")
+  debug_assert(cv.opened_count.load() == 1, "view reused with idle time from last use")
+
+  // 3. Advance 1000ms and s2 opens its own view on desktop; both agents are viewers & controllers, and s2 does not block s1.
+  now_ms += 1000L
+  debug_assert(computer_pixels_gate(views, cv, "s2", "desktop", "agent: Chat s2", true, now_ms) is Ok(()), "s2 acts without being blocked by s1")
+  debug_assert(cv.opened_count.load() == 2, "another session gets its own view")
+  let viewers = cv_names(views, "desktop", "viewers")
+  let controllers = cv_names(views, "desktop", "controlledBy")
+  debug_assert(viewers.length() == 2 && viewers.contains("agent: Chat s1") && viewers.contains("agent: Chat s2"), "both agents in viewers")
+  debug_assert(controllers.length() == 2 && controllers.contains("agent: Chat s1") && controllers.contains("agent: Chat s2"), "both agents in controlledBy")
+  let open1 = cv.open_keys(now_ms)
+  debug_assert(open1.length() == 2 && open1.contains("s1 desktop") && open1.contains("s2 desktop"), "both session views tracked open")
+
+  // 4. Advance IDLE_MS - 1001: neither s1 nor s2 is idle yet.
+  now_ms += COMPUTER_VIEW_IDLE_MS - 1001L
+  debug_assert(cv.sweep_idle(now_ms) == 0, "neither view expired at IDLE_MS - 1")
+  debug_assert(cv.open_keys(now_ms).length() == 2, "both still open before exact idle deadline")
+
+  // 5. Advance 1ms: s1 hits exact IDLE_MS and closes; s2 stays open and controlling.
+  now_ms += 1L
+  debug_assert(cv.sweep_idle(now_ms) == 1, "s1 view closed at exact IDLE_MS")
+  let ctrl_after_idle = cv_names(views, "desktop", "controlledBy")
+  debug_assert(ctrl_after_idle.length() == 1 && ctrl_after_idle[0] == "agent: Chat s2", "only s2 remains controlling")
+
+  // 6. s1 used again opens a fresh view (#3).
+  debug_assert(computer_pixels_gate(views, cv, "s1", "desktop", "agent: Chat s1", false, now_ms) is Ok(()), "s1 reopens view #3")
+  debug_assert(cv.opened_count.load() == 3, "reopened view #3 for s1")
+
+  // 7. Chat archived closes s1's views; station shutdown closes remaining views.
+  debug_assert(cv.close_session("s1") == 1, "close_session closed s1 view")
+  debug_assert(cv.open_keys(now_ms).length() == 1 && cv.open_keys(now_ms)[0] == "s2 desktop", "s2 unaffected by s1 archive")
+  debug_assert(cv.close_all() == 1, "close_all closed remaining s2 view")
+  debug_assert(cv_names(views, "desktop", "viewers").length() == 0 && cv_names(views, "desktop", "controlledBy").length() == 0, "all views removed from ScreenViews")
+
+  // 8. A view whose underlying source ended is pruned and reopened on the next call.
+  let v4 = match cv.acquire("s3", "desktop", "agent: Chat s3", now_ms) { Some(v) => v; None => panic("expected v4") }
+  debug_assert(cv.opened_count.load() == 4, "opened v4")
+  v4.ended.store(1)
+  debug_assert(cv.open_keys(now_ms).length() == 0, "ended view pruned from open_keys")
+  let v5 = match cv.acquire("s3", "desktop", "agent: Chat s3", now_ms) { Some(v) => v; None => panic("expected v5") }
+  debug_assert(v5.id != v4.id && cv.opened_count.load() == 5, "ended view reopened as v5")
+  let _ = cv.close_all()
+}

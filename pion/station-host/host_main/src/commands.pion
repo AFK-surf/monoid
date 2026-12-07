@@ -337,6 +337,7 @@ fn ask_file(w : World,poll : host_runtime::Reactor[Int],watch : Int,dir : String
 
 fn answer_requests(w : World,data : String,dir : String) -> Unit {
   heap_request(w,dir)
+  cpu_profile_request(w,dir)
   let path = dir + "/channel-ask"
   let claim = path + "." + getpid().to_string()
   if fs_rename(w,path,claim) {
