@@ -1980,11 +1980,11 @@ test("explicit restart leaves both the root a station told while the person was 
   // (as the key is made, the person asked: a station tells the lock begun by another device meanwhile)
   const set = z.host.secureSet!;
   let toldOnce = false;
-  z.host.secureSet = (key: string, value: Uint8Array, user: boolean) => {
-    if (toldOnce) return set(key, value, user);
+  z.host.secureSet = (key: string, value: Uint8Array, opts: { user: boolean }) => {
+    if (toldOnce) return set(key, value, opts);
     toldOnce = true;
     at.kept.set(JSON.stringify(told[0]), told);
-    return Effect.andThen(Effect.ignore(z.lock.refresh(SUB)), set(key, value, user));
+    return Effect.andThen(Effect.ignore(z.lock.refresh(SUB)), set(key, value, opts));
   };
   try {
     await z.runner.run(z.lock.restart(SUB, "why"));
