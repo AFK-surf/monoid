@@ -746,7 +746,7 @@ fn ClientCore::prereg_revoked_k(self : ClientCore, put : PreRegPut, s : String, 
         None => k(false)
       }
     })
-  }, on_drop=fn() -> Unit { k(false) }, may=stands)
+  }, on_drop=fn() -> Unit { k(false) }, may=stands, dial=true)
   if !sent {
     k(false)
   }
