@@ -121,6 +121,7 @@ enum Job {
   BrowserScreenAsked(BrowserScreenAsked)
   // What the scheduler would decide (scheduling_door.pion).
   SchedEvaluate(SchedEvalJob)
+  SchedPlace(SchedPlaceJob)
   MemberScreens(MemberScreens)
   ScreenSnapshot(ScreenSnapshot)
   ChangeScreenService(host_connects::ScreenService, host_mesh::MemberAsk, String)
@@ -426,6 +427,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(BrowserCall(job)) => job.run()
           Some(BrowserScreenAsked(job)) => job.run()
           Some(SchedEvaluate(job)) => job.run(w)
+          Some(SchedPlace(job)) => job.run()
           Some(ConnectsAsked(job)) => job.run(w)
           Some(ProjectRenameAsked(job)) => job.run(w)
           Some(PeerRename(job)) => job.run(w)
@@ -468,6 +470,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
     })
   }
 }
+
+// Whether a job would be taken now (`submit` still decides): what costs the actor something to make is not made for
+// a pool that is full or stopping.
+fn WaitPool::has_room(self : WaitPool) -> Bool { self.stopped.load() == 0 && self.held.load() < self.most }
 
 // Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping.
 fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
@@ -530,6 +536,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BrowserCall(j) => answer(j.rid,Err("station stopping"),j.done)
     BrowserScreenAsked(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     SchedEvaluate(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
+    SchedPlace(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     ConnectsAsked(j) => j.told(503,base_codec::json_obj([("error",base_codec::json_str("station is stopping"))]),"",false,"")
     ProjectRenameAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     PeerRename(j) => j.ask.answer(Err("station stopping"))
