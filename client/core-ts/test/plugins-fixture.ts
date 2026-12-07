@@ -11,7 +11,7 @@ export const SUB = "sub-lin";
 const hex64 = (n: number): string => (n.toString(16).padStart(8, "0") + "ab").repeat(7).slice(0, 64);
 
 /// A manifest's text: its name and summary as given (to weigh them), the rest fixed.
-export function manifestOf(id: string, o: { name?: string; summary?: string; pad?: number } = {}): string {
+export function manifestOf(id: string, o: { name?: string; summary?: string; pad?: number; views?: unknown[] } = {}): string {
   return JSON.stringify({
     schema: 1,
     id,
@@ -20,6 +20,7 @@ export function manifestOf(id: string, o: { name?: string; summary?: string; pad
     summary: o.summary ?? "Scores stations for a workspace's chats",
     abi: "monoid-plugin-v1",
     ...(o.pad ? { padding: "x".repeat(o.pad) } : {}),
+    ...(o.views ? { contributes: { views: o.views } } : {}),
   });
 }
 

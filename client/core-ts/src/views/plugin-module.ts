@@ -1,6 +1,6 @@
 // An installed workspace plugin's module on this device: the `plugin.module { workspace, station, id, sha256 }` call,
-// 1:1 with the Pion core's `cc_plugin_module.pion`, for the app to load it (pion/app's plugin view host reads the file
-// at `path` and hashes it again before it runs it; no module goes through a call's JSON).
+// 1:1 with the Pion core's `cc_plugin_module.pion`, for the app to load it (pion/app's plugin view host asks its bytes
+// beside the answer, `bytes: true`, and hashes them again before it runs it; no module goes through a call's JSON).
 //
 // Nothing is answered but the module the station's registry names for that plugin now, as this device holds it: the
 // registry as the `plugins` topics read it (`held`, else read afresh and held so), in safe mode only one whose head an
@@ -13,8 +13,9 @@
 // read again of the station (one whose bytes are still being written is not taken as kept: never let go). Not
 // kept, it is read a piece at a time (`moduleOf`: each piece as long as it is there, the station saying the size, 16
 // at most, all of it hashing to `sha256`), and only then kept: a module refused is never kept. Answered `{ path,
-// sha256, size, cached }`; a host that keeps no files (a web page, a database that would not open) has `path` null and
-// the bytes beside the answer, as `fonts.file` gives them.
+// sha256, size, cached, manifest, granted }` (the entry's manifest text and its grants' (`granted_caps`): the app audits
+// the module against the one cut to the other, `plugin_registry` `effective_manifest`); a host that keeps no files (a web page, a database that would not open) has `path` null and the bytes beside the
+// answer, as `fonts.file` gives them, and so does a call asking `bytes: true` (an app that reads no file by its path).
 //
 // What is kept goes with what it was kept for: an account signed out (`forgetAccount`), a workspace left
 // (`forgetWorkspace`), and a module no registry of the workspace held here names any longer, as a station's registry is
@@ -60,7 +61,7 @@ export function usableEntry(read: PluginsRead, c: ModuleCall, locked: boolean, o
   return e;
 }
 
-/// `plugin.module`: where the module is kept here (`{ path, sha256, size, cached }`), read of the station first where
+/// `plugin.module`: where the module is kept here (`{ path, sha256, size, cached, manifest, granted }`), read of the station first where
 /// it is not kept whole and as it should be.
 export function runModule(env: PluginsEnv, c: ModuleCall): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
@@ -90,8 +91,10 @@ export function runModule(env: PluginsEnv, c: ModuleCall): Effect.Effect<unknown
     if (entry instanceof CoreError) return yield* Effect.fail(entry);
     const size = entry.wasm_size;
     const id = pluginKeptId(sub!, ws, c.sha256);
+    // (the manifest and grants the registry holds for it: what the app audits the module against before it runs it)
+    const about = { manifest: entry.manifest_json, granted: entry.granted_caps };
     const said = (path: string | null, bytes: Uint8Array, cached: boolean) =>
-      path !== null ? { path, sha256: c.sha256, size, cached } : new Beside({ path: null, sha256: c.sha256, size, cached }, bytes);
+      path !== null && !c.bytes ? { path, sha256: c.sha256, size, cached, ...about } : new Beside({ path, sha256: c.sha256, size, cached, ...about }, bytes);
     const kept = yield* env.modules.get(id, size, c.sha256);
     yield* standing;
     if (kept !== null && kept !== "damaged" && (kept.verified || hex(sha256(kept.bytes)) === c.sha256)) {
