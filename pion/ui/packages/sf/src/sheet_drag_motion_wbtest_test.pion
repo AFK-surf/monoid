@@ -976,3 +976,56 @@ test "小屏浮岛↔全宽二级页 push/pop 期间离场页正文宽度全程�
   t.run_for(ui::move_most_ms)
   if !(t.audit() == []) { panic("unexpected audit faults after push/pop width invariance test") }
 }
+
+///|
+test "小屏同页 panel_reshaped_node 浮岛↔全宽形变期间临界换行正文仅在触发帧重排且无中途跳高" {
+  let tall_on = signals::signal(false)
+  let body_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = presenting_tester(phone, fn(_) {
+    panel_nodes("添加密钥", from=.Unanchored, grows=true, foot=fn(r, close) {
+      button_node(r, fn() { "取消" }, close, loc="src/controls/sheet_drag_motion_wbtest.pion:wrap_c@ui") |> ignore
+      button_node(r, fn() { "保存" }, close, loc="src/controls/sheet_drag_motion_wbtest.pion:wrap_s@ui") |> ignore
+    }, fn(v, _) {
+      v.reacts(at_start=false, fn() { tall_on.get() }, fn(_) { panel_reshaped_node(v) }) |> ignore
+      v.box(fn(col) {
+        body_ref.v = Some(col)
+        for n in 0..<10 {
+          let mut s = ""
+          for _ in 0..<21 {
+            s = s + "密"
+          }
+          for _ in 0..<n {
+            s = s + "a"
+          }
+          words_node(col, fn() { s }, fn() { card_body }, loc="src/controls/sheet_drag_motion_wbtest.pion:wrap_w@ui") |> ignore
+        }
+      }, loc="src/controls/sheet_drag_motion_wbtest.pion:wrap_col@ui") |> ignore
+      v.show(fn() { tall_on.get() }, fn(extra) {
+        extra.box(fn(b) { b.height(.Is(Some(200.0)), loc="src/controls/sheet_drag_motion_wbtest.pion:wrap_x@ui") |> ignore }, loc="src/controls/sheet_drag_motion_wbtest.pion:wrap_xb@ui") |> ignore
+      }, loc="src/controls/sheet_drag_motion_wbtest.pion:wrap_xs@ui")
+    })
+  })
+  open_it(t)
+  t.run_for(ui::move_most_ms)
+  let col_w = fn() { collections::opt_unwrap(body_ref.v).placed_window_now().2 }
+  let col_h = fn() { collections::opt_unwrap(body_ref.v).placed_window_now().3 }
+  let w0 = col_w()
+  tall_on.set(true)
+  t.run_for(16.0)
+  let f0_w = col_w()
+  let f0_h = col_h()
+  for _ in 1..<30 {
+    t.run_for(16.0)
+    if (col_w() - f0_w).abs() > 0.5 {
+      panic("wrapping prose body width changed mid-morph: \{dmath::format_double_shortest(f0_w)} -> \{dmath::format_double_shortest(col_w())}")
+    }
+    if (col_h() - f0_h).abs() > 0.5 {
+      panic("wrapping prose body height jumped mid-morph: \{dmath::format_double_shortest(f0_h)} -> \{dmath::format_double_shortest(col_h())}")
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if !((col_w() - w0 - 2.0 * sheet_float_inset).abs() < 0.5) {
+    panic("expected wrapping prose body width to grow by 2*sheet_float_inset")
+  }
+  if !(t.audit() == []) { panic("unexpected audit faults after wrapping prose same-page morph") }
+}

@@ -429,7 +429,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // foot drawn back stands over it, so none of it shows under the foot on that way (the host's sheet holds what it
     // holds in its height as it goes): a box drawn up as far as the foot is, cutting, what it holds drawn back down
     // as far)
-    let body_box = fn(page : view::View, grows : Bool, nodes : Bool, shows : () -> Bool, across : () -> Double, off : () -> (Double, Double), make : (view::View) -> Unit) {
+    let body_box = fn(page : view::View, grows : Bool, nodes : Bool, shows : () -> Bool, across : () -> Double, lays : () -> Double, off : () -> (Double, Double), make : (view::View) -> Unit) {
       page.box(fn(o) {
         // (one made of nodes that does not show, laid aside from the sheet's top as tall as it is, gives way in
         // nothing: the page's `from_top`)
@@ -439,6 +439,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           (inset, 0.0, inset, 0.0)
         }), loc="src/controls/sheet_node.pion:body_inset@ui")
         .offset(.By(off), loc="src/controls/sheet_node.pion:body_offset@ui")
+        // (laid out anew at its resting/target width in the trigger frame that declares the step,
+        // without masking per-frame drag/resize continuity where `lays` stays steady)
+        .lays_anew(.By(fn() { sheet_float_inset * lays() }), loc="src/controls/sheet_node.pion:body_lays_anew@ui")
         .grow(.Is(if grows { 1.0 } else { 0.0 }), loc="src/controls/sheet_node.mbt:434:11-435:51@ui")
         .shrink(.By(fn() { if !nodes || shows() { 1.0 } else { 0.0 } }), loc="src/controls/sheet_node.mbt:434:11-436:74@ui")
         .min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:434:11-437:37@ui")
@@ -1344,6 +1347,15 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     float_way.target()
                   }
                 }
+                let body_lays = fn() -> Double {
+                  if bare {
+                    0.0
+                  } else if !shows() {
+                    collections::ordered_map_get_mapkey(page_floats, k).unwrap_or(sheet_declared_float_t(pg))
+                  } else {
+                    float_way.target()
+                  }
+                }
                 let chrome_across = fn() -> Double {
                   if !bare && shows() && same_page_morph.get() {
                     sheet_float_t(page)
@@ -1544,7 +1556,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // what it holds, scrolling where the sheet is short of room for it; a share of the window tall, filling
                 // the room it leaves, laid out in it (sheet_capped_room: its words as far in as a sheet's, sheet_step's)
                 if capped {
-                  body_box(page, true, false, shows, page_across, body_offset, fn(b) {
+                  body_box(page, true, false, shows, page_across, body_lays, body_offset, fn(b) {
                     b.grow(.Is(1.0), loc="src/controls/sheet_node.mbt:1531:23-1531:38@ui").shrink(.Is(1.0), loc="src/controls/sheet_node.mbt:1531:23-1531:54@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1531:23-1531:80@ui") |> ignore
                     said(b)
                     b.box(fn(col) {
@@ -1562,7 +1574,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     |> ignore
                   })
                 } else {
-                  body_box(page, false, true, shows, page_across, body_offset, fn(b) {
+                  body_box(page, false, true, shows, page_across, body_lays, body_offset, fn(b) {
                     let scroll = view::Scroll::new()
                     b.shrink(.Is(1.0), loc="src/controls/sheet_node.mbt:1550:23-1550:40@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.mbt:1550:23-1550:66@ui") |> ignore
                     b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
