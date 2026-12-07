@@ -21,6 +21,7 @@ import { JOB_LOG_CAP, rotateInPlace } from "../ops/storage.ts";
 import { niced } from "../ops/nice.ts";
 import { startLasting } from "../ops/processes.ts";
 import { platform } from "../platform/index.ts";
+import { installWinJobCommand } from "../platform/processes.ts";
 import { type ColabAccount, type Sandbox, type SandboxPlace, isColab, sandboxCommand } from "../agents/sandbox.ts";
 import { outputAt, tail } from "../read/jobs.ts";
 import { ActorsProgram } from "../sessions/mb-actor.ts";
@@ -325,14 +326,27 @@ export class Jobs {
     this.homeWorkspace = options.homeWorkspace ?? (() => null);
     this.fence = options.fence ?? jobFence;
     for (const sub of ["logs", "bin", "exit"]) mkdirSync(join(dir, sub), { recursive: true }); // sync: once, as Jobs is made, before the station serves
-    // Runnable by name from any shell (on Windows from cmd or PowerShell, Codex's shell there, too).
-    const script = join(dir, "bin", JOB_COMMAND_NAME);
-    try {
-      platform.makeCommand(script, JOB_COMMAND);
-    } catch (error) {
-      // The script is there for a POSIX shell; only another shell's way to it (no Git's sh on Windows) is missing.
-      if (!existsSync(script)) throw error; // sync: once, as Jobs is made, before the station serves
-      log.warn("jobs", "no stillfail-job for cmd and PowerShell", { error: String(error) });
+    // Runnable by name from any shell or runtime. On Windows, install the native multi-call `stillfail-job.exe` so
+    // non-shell runtimes (`execFileSync`, Python, Go, Rust) and all shells invoke it directly without `.cmd` quoting
+    // issues; fall back to the script wrapper when the runner binary is absent (e.g. an unbuilt checkout).
+    const bin = join(dir, "bin");
+    const script = join(bin, JOB_COMMAND_NAME);
+    let installedNative = false;
+    if (process.platform === "win32") {
+      try {
+        installedNative = installWinJobCommand(bin);
+      } catch (error) {
+        log.warn("jobs", "failed to install native stillfail-job.exe, falling back to script wrapper", { error: String(error) });
+      }
+    }
+    if (!installedNative) {
+      try {
+        platform.makeCommand(script, JOB_COMMAND);
+      } catch (error) {
+        // The script is there for a POSIX shell; only another shell's way to it (no Git's sh on Windows) is missing.
+        if (!existsSync(script)) throw error; // sync: once, as Jobs is made, before the station serves
+        log.warn("jobs", "no stillfail-job for cmd and PowerShell", { error: String(error) });
+      }
     }
     this.scope = Effect.runSync(Scope.make());
     const runtime = Scope.provide(FiberSet.makeRuntimePromise<never, void, never>(), this.scope);

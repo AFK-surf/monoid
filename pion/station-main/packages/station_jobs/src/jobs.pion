@@ -14,6 +14,7 @@ pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
 pub let JOB_COMMAND_NAME : String = "stillfail-job"
+let WIN_RUNNER_DLL : String = "ghostty-vt.dll"
 let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
@@ -372,6 +373,94 @@ pub fn JobManager::new(
     next_seq: 1.to_int64(),
     next_event_id: 4294967296L,
   }
+}
+
+fn bytes_equal(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// Replaces `dst` with `src_bytes` when different, tolerating a running executable or DLL on Windows by renaming the
+/// live file aside (`*.old`) before moving the staged `.tmp` copy into place.
+fn install_locked_bytes(fs : FsPort, src_bytes : Bytes, dst : String, tag : String) -> Bool {
+  match (fs.read_bytes)(dst) {
+    Some(cur) => if bytes_equal(cur, src_bytes) { return true }
+    None => ()
+  }
+  let tmp = dst + "." + tag + ".tmp"
+  if !(fs.write_bytes)(tmp, src_bytes) {
+    let _ = (fs.remove_file)(tmp)
+    return false
+  }
+  if (fs.rename)(tmp, dst) {
+    return true
+  }
+  let old = dst + "." + tag + ".old"
+  if (fs.rename)(dst, old) {
+    if (fs.rename)(tmp, dst) {
+      let _ = (fs.remove_file)(old)
+      return true
+    }
+    let _ = (fs.rename)(old, dst)
+  }
+  let _ = (fs.remove_file)(tmp)
+  false
+}
+
+/// Installs the native multi-call `stillfail-job.exe` (and `ghostty-vt.dll` beside it when present, e.g. Windows
+/// ARM64) into `<jobs_dir>/bin` from `stillfail-runner.exe`, removing stale `stillfail-job` and `stillfail-job.cmd`
+/// wrappers so every shell and non-shell runtime invokes the native binary directly.
+pub fn install_win_job_command(jobs_dir : String, fs : FsPort, runner_path : String) -> Bool {
+  let runner_bytes = match (fs.read_bytes)(runner_path) {
+    Some(b) => b
+    None => return false
+  }
+  let bin_dir = nodepath::join(fs.sep, [jobs_dir, "bin"])
+  let _ = (fs.mkdir_p)(bin_dir)
+  match (fs.read_dir)(bin_dir) {
+    Some(names) => {
+      for i in 0..<names.length() {
+        let name = names[i]
+        if station_common::str_has_suffix(name, ".old") || station_common::str_has_suffix(name, ".tmp") {
+          let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, name]))
+        }
+      }
+    }
+    None => ()
+  }
+  let tag = ((fs.now_ms)()).to_string()
+  let dst_exe = nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".exe"])
+  if !install_locked_bytes(fs, runner_bytes, dst_exe, tag) {
+    return false
+  }
+  let src_dll = nodepath::join(fs.sep, [nodepath::dirname(fs.sep, runner_path), WIN_RUNNER_DLL])
+  let dst_dll = nodepath::join(fs.sep, [bin_dir, WIN_RUNNER_DLL])
+  match (fs.read_bytes)(src_dll) {
+    Some(dll_bytes) => {
+      if !install_locked_bytes(fs, dll_bytes, dst_dll, tag) {
+        return false
+      }
+    }
+    None => {
+      if (fs.exists)(dst_dll) {
+        let _ = (fs.remove_file)(dst_dll)
+      }
+    }
+  }
+  let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME]))
+  let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".cmd"]))
+  true
+}
+
+pub fn JobManager::install_win_command(self : JobManager, runner_path : String) -> Bool {
+  install_win_job_command(self.jobs_dir, self.fs, runner_path)
 }
 
 fn default_job_name(name : String, command : String) -> String {
