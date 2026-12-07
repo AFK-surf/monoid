@@ -96,7 +96,7 @@ pub fn PluginsHandle::start(w : World, s : Scope, data : String, plane : host_me
     }
   })
   for _ in 0..<WORKERS {
-    spawn(s, fn() -> Unit { run_sync(w, data, plane, h.box, h.stop) })
+    spawn(s, fn() -> Unit { run_sync(w, data, plane, h.box, h.tools.signals, h.stop) })
   }
   let _ = plane.serve(["plugin."], base_codec::json_obj([("plugins", base_codec::json_int(1))]), h.peers, 0L)
   let _ = plane.watch_rosters_latch(h.latch)
@@ -173,7 +173,7 @@ fn failed(w : World, box : SyncBox, ws : String, peer : String, why : String) ->
   }
 }
 
-fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBox, stop : host_runtime::CancelToken) -> Unit {
+fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBox, signals : SignalStore, stop : host_runtime::CancelToken) -> Unit {
   let cache = BlobCache::new()
   while !host_runtime::cancelled(stop) {
     // (off the mesh nothing but a `Local` is due: waited for until the plane tells the rosters changed, never spun)
@@ -185,6 +185,8 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
       match box.claim_traps() {
         Some((ws, recs)) => {
           keep_traps(data, ws, recs)
+          // (a plugin quarantined lets its schedule signals go at once)
+          settle_signals(w, data, signals, ws)
           box.release(ws)
         }
         None => break
@@ -206,6 +208,8 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
         Some(job) => {
           box.nudge()
           run_job(w, data, plane, box, cache, job)
+          // (a plugin removed, disabled or no longer approved lets its schedule signals go at once)
+          settle_signals(w, data, signals, job.ws)
           box.release(job.ws)
         }
       }

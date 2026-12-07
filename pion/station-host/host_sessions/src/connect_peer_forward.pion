@@ -497,6 +497,7 @@ fn maybe_forward_connect_inbound(
         runtime: if ev.explicit_runtime != "" { ev.explicit_runtime } else if entry.bind_runtime != "" { entry.bind_runtime } else { "claude" },
         model: if ev.explicit_model != "" { ev.explicit_model } else { field(entry.bind_json, "model") },
         here_refused: "",
+        plugins: remoting.plugins,
       }))
       if route is ForwardFailed {
         let _ = thread_route_finish(rkey)

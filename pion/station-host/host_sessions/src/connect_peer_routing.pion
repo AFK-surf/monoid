@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_mesh"
+import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 import "station_common"
@@ -533,6 +534,8 @@ struct PeerConnectRouteJob {
   // is run again for it (connect_peer_sched.pion), so the policy is asked with this station full or left out, and
   // the chat is not handed to it a second time.
   here_refused : String
+  // The station's plugins, whose schedule plugins and signals a placement by the policy reads (none: none here).
+  plugins : Option[host_plugins::PluginTools]
 }
 
 fn PeerConnectRouteJob::settle(
@@ -559,7 +562,7 @@ fn PeerConnectRouteJob::settle(
   }
 }
 
-fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World) -> Unit {
+fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
   if host_runtime::cancelled(self.stop) {
     match self.on_done { Some(cb) => cb(w, false); None => () }
     self.settle(None, None, None)
@@ -635,7 +638,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World) -> Unit {
   // Where the workspace's scheduling policy is in force it places the chat among these stations (connect_peer_sched.pion);
   // with none, or one that is off or only shadowed, everything below goes as before.
   match self.policy.enforced() {
-    Some(policy) => { self.place_by_policy(w, policy, raw_pool, pool, drop_old); return }
+    Some(policy) => { self.place_by_policy(w, policy, raw_pool, pool, drop_old, cache); return }
     None => ()
   }
   // 1. Single-station manual allowlist (`workspace.ts:1110-1127`).
