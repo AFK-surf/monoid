@@ -2743,7 +2743,7 @@ let picker_filter_hot : ui::Style = picker_filter_btn.then(ui::css("bg=Hover"))
 let picker_filter_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.AccentText, wrap=false)
 
 // origin: font_setting.mbt:1128:5:35:35
-pub let fp_sample_code : String = "form.onsubmit = (e) => e.preventDefault(); // 表单 0O 1lI !=="
+pub let fp_sample_code : String = "```ts\nform.onsubmit = run; // 表单 0O 1lI !==\n```"
 
 // origin: font_setting.mbt:1131:1:29:29
 let local_prefix : String = "local:"
@@ -2808,53 +2808,21 @@ let fp_v8_reset : ui::Style = ui::css("px=S2_5 py=S1 radius=Full align=ACenter j
 // origin: font_setting_v4.mbt:782:1:35:35
 let fp_v8_reset_hot : ui::Style = fp_v8_reset.then(ui::css("bg=Hover"))
 
-// origin: font_setting_v4.mbt:784:1:41:41
-let fp_v8_reset_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
-
 // origin: font_setting_v4.mbt:786:1:40:40
-let fp_v8_undo_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.AccentText, wrap=false)
-
-// origin: font_setting_v4.mbt:788:1:38:38
-let fp_v8_preview_card : ui::Style = ui::css("w=Full p=S2 gap=S1_5 radius=Xl2 bg=Card")
-
-// origin: font_setting_v4.mbt:790:1:33:33
-let fp_v8_top_row : ui::Style = ui::css("row w=Full justify=JEnd align=ACenter")
-
-// origin: font_setting_v4.mbt:792:1:32:32
-let fp_v8_bubble : ui::Style = ui::css("px=S2_5 py=S1 bg=Bg")
-
-// origin: font_setting_v4.mbt:794:1:40:40
-let fp_v8_mine_words : ui::TextStyle = ui::text_style(size=.Body, leading=.L5, color=.Fg)
-
-// origin: font_setting_v4.mbt:796:1:30:30
-let fp_v8_zone : ui::Style = ui::css("row w=Full gap=S2 align=AStretch")
-
-// origin: font_setting_v4.mbt:798:1:34:34
-let fp_v8_who_line : ui::Style = ui::css("row gap=S2 align=ACenter")
-
-// origin: font_setting_v4.mbt:800:1:39:39
-let fp_v8_who_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false)
-
-// origin: font_setting_v4.mbt:802:1:40:40
-let fp_v8_time_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false)
-
-// origin: font_setting_v4.mbt:804:1:34:34
-let fp_v8_code_box : ui::Style = ui::css("w=Full px=S2_5 py=S1_5 bg=Bg")
-
-// origin: font_setting_v4.mbt:806:1:40:40
-let fp_v8_code_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, w=ui::Len::Full)
-
-// origin: font_setting_v4.mbt:808:1:35:35
-let fp_v8_block_pad : ui::Style = ui::css("w=Full pb=S3")
+let fp_v8_reset_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.AccentText, wrap=false)
 
 // origin: font_setting_v4.mbt:810:1:33:33
 let fp_v8_section : ui::Style = ui::css("w=Full gap=S1_5 pb=S3")
+
+let fp_v8_section_narrow : ui::Style = ui::css("w=Full pb=S3")
 
 // origin: font_setting_v4.mbt:812:1:41:41
 let fp_v8_sec_heading : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Muted, wrap=false)
 
 // origin: font_setting_v4.mbt:814:1:36:36
 let fp_v8_preset_row : ui::Style = ui::css("row w=Full gap=S2 align=AStretch")
+
+let fp_v8_preset_pair : ui::Style = ui::css("row gap=S2 align=AStretch")
 
 // origin: font_setting_v4.mbt:816:1:32:32
 let fp_v8_preset : ui::Style = ui::css("w=Full px=S3 py=S2 gap=S0_5 radius=Xl2 bg=Card")
@@ -2881,13 +2849,17 @@ let fp_v8_preset_size : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle
 let fp_v8_preset_sub : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, w=ui::Len::Full, max_lines=1)
 
 // origin: font_setting_v4.mbt:832:1:30:30
-let fp_v8_card : ui::Style = ui::css("w=Full radius=Xl2 bg=Card")
+let fp_v8_card : ui::Style = ui::css("w=Full bg=Card")
 
 // origin: font_setting_v4.mbt:834:1:34:34
 let fp_v8_role_row : ui::Style = ui::css("row w=Full p=S2 gap=S3 justify=JBetween align=ACenter")
 
+let fp_v8_role_row_narrow : ui::Style = ui::css("w=Full px=S3_5 pt=S3 pb=S3_5 gap=S2")
+
 // origin: font_setting_v4.mbt:836:1:35:35
 let fp_v8_role_left : ui::Style = ui::css("pl=S1_5 gap=S0_5")
+
+let fp_v8_role_left_narrow : ui::Style = ui::css("row w=Full gap=S2 align=AStart")
 
 // origin: font_setting_v4.mbt:838:1:40:40
 let fp_v8_role_title : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, wrap=false)
@@ -2900,6 +2872,24 @@ let fp_v8_slot_pair : ui::Style = ui::css("row gap=S2 align=ACenter")
 
 // origin: font_setting_v4.mbt:844:1:30:30
 let fp_v8_slot : ui::Style = ui::css("row w=Full px=S2_5 py=S1_5 gap=S1_5 justify=JBetween align=AFirstLine bg=Bg")
+
+/// The least a window is tall for the fonts page's chat to be held at its top: in less, it would leave too little under it.
+let fp_pin_least : Double = 640.0
+
+/// The room over the held chat's heading, wide.
+let fp_pin_room : Double = 8.0
+
+/// How far what scrolls under the held chat fades into its ground.
+let fp_pin_fade : Double = 12.0
+
+/// How far past the page's column either side that ground goes: a narrow page's room there.
+let fp_pin_out : Double = 12.0
+
+/// How far apart the sample's two messages are: closer than a chat's, the sample held over what it is changed by.
+let fp_chat_gap : Double = 12.0
+
+/// How far in a narrow card's words and slots are: what makes a slot's corner there the ladder's (a small piece's).
+let fp_card_in_narrow : Double = sf::group_corner - sf::small_corner
 
 // origin: font_setting_v4.mbt:846:1:34:34
 let fp_v8_slot_hot : ui::Style = ui::css("row w=Full px=S2_5 py=S1_5 gap=S1_5 justify=JBetween align=AFirstLine bg=Hover")
@@ -2916,11 +2906,10 @@ let fp_v8_slot_val : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, co
 // origin: font_setting_v4.mbt:854:1:43:43
 let fp_v8_slot_val_busy : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.AccentText, w=ui::Len::Full, max_lines=1)
 
-// origin: font_setting_v4.mbt:856:1:33:33
-let fp_v8_divider : ui::Style = ui::css("w=Full")
-
 // origin: font_setting_v4.mbt:858:1:35:35
-let fp_v8_grid_card : ui::Style = ui::css("w=Full px=S4 py=S5 gap=S3_5 radius=Xl2 bg=Card")
+let fp_v8_grid_card : ui::Style = ui::css("w=Full px=S4 py=S5 gap=S3_5 bg=Card")
+
+let fp_v8_grid_card_narrow : ui::Style = ui::css("w=Full px=S3_5 py=S6 gap=S3_5 bg=Card")
 
 // origin: font_setting_v4.mbt:860:1:33:33
 let fp_v8_two_col : ui::Style = ui::css("row w=Full gap=S5 align=AStart")
@@ -2957,6 +2946,10 @@ let fp_v8_adv_sec : ui::Style = ui::css("w=Full gap=S1_5 pt=S0_5 pb=S2")
 
 // origin: font_setting_v4.mbt:882:1:33:33
 let fp_v8_adv_hdr : ui::Style = ui::css("row w=Full justify=JBetween align=ACenter gap=S2")
+
+let fp_v8_adv_hdr_narrow : ui::Style = ui::css("row w=Full px=S3 justify=JBetween align=ACenter gap=S2")
+
+let fp_v8_adv_title_narrow : ui::TextStyle = ui::text_style(size=.Body, weight=.Semibold, color=.Fg, wrap=false)
 
 // origin: font_setting_v4.mbt:884:1:36:36
 let fp_v8_adv_toggle : ui::Style = ui::css("row gap=S1_5 align=ACenter py=S0_5")

@@ -3644,6 +3644,13 @@ pub let share_face : Int = 8
 // origin: faces.mbt:144:5:31:31
 pub let own_code_face : Int = 9
 
+/// The host face the fonts page's 默认 for the interface is in where that is Inter (own_ui_preview): the last one before
+/// the system's own, past the previews'.
+pub let own_ui_face : Int = hostapi::face_sys_default - 1
+
+/// Whether the app's words with none chosen are the desktop app's face now (faces' `wide`).
+let own_ui_wide : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
 // origin: faces.mbt:148:5:36:36
 pub let preview_faces_from : Int = 10
 

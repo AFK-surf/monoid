@@ -53,6 +53,7 @@ impl collections::MapKey for WideItem {
 /// lane (lane_node) and made only while it shows (as desk_lanes' old list builds only the rows in view).
 
 fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, about : () -> String, tips : TipLayer, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], loc~ : String = "") -> Unit {
+  v.lends(page_top_lent, fn() { frame().top }) |> ignore
   // (its blocks as last read, and whether their last change put another set in their place: pg_blocks_read)
   let was : signals::Ref[collections::OrderedSet[String]] = signals::ref_new(collections::ordered_set_from_array([]))
   let other = signals::ref_new(false)

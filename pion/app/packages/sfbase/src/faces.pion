@@ -175,6 +175,7 @@ fn faces_reset() -> Unit {
   mono_face_ids.clear()
   preview_mono_slots.clear()
   code_ligatures_on.v = true
+  own_ui_wide.set(false)
   prose_scale_sig.set(1.0)
   code_scale_sig.set(1.0)
   prose_line_scale_sig.set(1.0)
@@ -335,10 +336,11 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
   }
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   guard prefs is Some(_) else { return }
+  own_ui_wide.set(wide)
   vector_cjk_had(src, prefs)
   let shown = settings::field(prefs, "faces")
   let chosen = settings::field(prefs, "fonts")
-  let typo = settings::field(prefs, "typography")
+  let typo = settings::typography(prefs)
   let list = settings::items(shown, "list")
   for entry in list {
     if settings::flag(Some(entry), "mono") {
@@ -675,7 +677,7 @@ fn face_failed(id : String) -> String {
 /// is here (asked for the first time).
 fn face_preview(src : Source, id : String, index : Int, variable : Bool) -> Int {
   let host_face = preview_faces_from + index
-  if host_face >= hostapi::face_sys_default {
+  if host_face >= own_ui_face {
     return 0
   }
   match previews.get(id) {
@@ -789,4 +791,21 @@ fn own_code_preview() -> Int {
     ui::face_set_ligatures(own_code_face, code_ligatures_on.v)
   }
   own_code_face
+}
+
+///|
+/// The host face the fonts page's 默认 for the interface is in, whatever is chosen for it: in the wide frame the desktop
+/// app's Inter, given to one of its own once; else (or until its file is here) the system's. Never 0, which is the face
+/// chosen now.
+fn own_ui_preview() -> Int {
+  if !own_ui_wide.get() {
+    return hostapi::face_sys_default
+  }
+  if !ui::face_given(own_ui_face) {
+    match inter_face() {
+      Some(b) if ui::face_add_bytes(own_ui_face, b) => ()
+      _ => return hostapi::face_sys_default
+    }
+  }
+  own_ui_face
 }

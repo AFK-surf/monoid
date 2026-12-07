@@ -2651,6 +2651,9 @@ let head_back_holds : view::Lent[() -> Bool] = view::Lent::new()
 // origin: page_node.mbt:879:1:51:51
 let pushed_narrow_lent : view::Lent[() -> Bool] = view::Lent::new()
 
+/// How tall what stands over a page's blocks is (page_top_node), lent by the page to all of it.
+let page_top_lent : view::Lent[() -> Double] = view::Lent::new()
+
 // origin: page_node.mbt:885:1:40:40
 let back_bar_lent : view::Lent[Bool] = view::Lent::new()
 
