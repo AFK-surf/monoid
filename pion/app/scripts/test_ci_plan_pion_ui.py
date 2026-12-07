@@ -86,8 +86,6 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/client-core/packages/sync/src/client.pion",
             "pion/base/packages/wire/src/lib.pion",
             "pion/rules/packages/lock/src/lib.pion",
-            "pion/plugin_sdk/packages/plugin_proto/src/hooks.pion",
-            "pion/plugin_registry/packages/plugin_registry/src/registry.pion",
         ):
             res = plan_paths([p])
             self.assertEqual(
@@ -103,6 +101,14 @@ class PlanPionUiTest(unittest.TestCase):
                 },
                 msg=p,
             )
+
+    def test_plugin_protocol_and_registry_run_the_app_suites_too(self) -> None:
+        # (settings links them for a plugin ask's card, whatever the core)
+        for p in (
+            "pion/plugin_sdk/packages/plugin_proto/src/hooks.pion",
+            "pion/plugin_registry/packages/plugin_registry/src/registry.pion",
+        ):
+            self.assertEqual(plan_paths([p]), {k: True for k in ALL_KEYS}, msg=p)
 
     def test_pure_ui_app_skips_client_core_jobs(self) -> None:
         for p in (

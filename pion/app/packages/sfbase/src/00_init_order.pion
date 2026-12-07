@@ -39,6 +39,9 @@ let selection_intent_told : signals::Ref[Bool] = signals::ref_new(false)
 // origin: app_frame.mbt:56:1:34:46
 let cmd_quote_told : signals::Ref[Bool] = signals::ref_new(false)
 
+// app_frame.pion: the `plugins` switch last told
+let plugins_told : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: app_frame.mbt:85:1:30:49
 let told_bars : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
 
@@ -4161,6 +4164,9 @@ pub let selection_intent_feature : signals::Signal[Bool] = signals::signal(false
 
 // origin: pages.mbt:186:5:53:53
 pub let cmd_quote_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+// 实验性功能 › 插件 (`plugins`): an agent's ask to install a plugin is drawn as its card only while it is on
+pub let plugins_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: pages.mbt:209:1:62:81
 let columns_laid : collections::OrderedMap[String, (view::View) -> ColumnLaid] = collections::ordered_map_new()

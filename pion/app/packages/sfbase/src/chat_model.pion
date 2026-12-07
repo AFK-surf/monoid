@@ -140,6 +140,7 @@ pub struct Card {
   pub signin : Option[SignInAsk]
   pub rig : Option[RigAsk]
   pub password : Option[PasswordAsk]
+  pub plugin : Option[PluginAsk]
 }
 
 ///|
@@ -168,6 +169,24 @@ pub struct PasswordAsk {
   pub matched_item_name : String
   pub matched_notice_fields : Array[String]
   pub matched_env_fields : Array[String]
+}
+
+///|
+/// An agent's ask to install a plugin in the workspace, or to have an installed one approved again, as its card says it
+/// (PluginAsk): its id, workspace, kind (install, reapprove), plugin, version, name and module's size; once it ended,
+/// how (`status`: approved, rejected, expired, withdrawn; "" while it waits). What it may do is never here: the card reads
+/// the manifest (`plugin.inspectAsk`).
+
+#derive(Eq)
+pub struct PluginAsk {
+  pub request : String
+  pub ws : String
+  pub kind : String
+  pub plugin_id : String
+  pub version : String
+  pub name : String
+  pub wasm_size : Int
+  pub status : String
 }
 
 ///|
@@ -713,6 +732,19 @@ pub fn message_of(m : codec::Json) -> Message {
             matched_item_name: settings::text(settings::field(a, "matchedItem"), "name"),
             matched_notice_fields: collections::arr_filter_map(settings::items(settings::field(a, "matchedItem"), "noticeFields"), fn(x) { match x { codec::Json::String(s) => Some(s); _ => Option::None } }),
             matched_env_fields: collections::arr_filter_map(settings::items(settings::field(a, "matchedItem"), "envFields"), fn(x) { match x { codec::Json::String(s) => Some(s); _ => Option::None } }),
+          })
+          _ => Option::None
+        },
+        plugin: match settings::field(c, "pluginAsk") {
+          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(PluginAsk::{
+            request: settings::text(a, "request"),
+            ws: settings::text(a, "ws"),
+            kind: settings::text(a, "kind"),
+            plugin_id: settings::text(a, "pluginId"),
+            version: settings::text(a, "version"),
+            name: settings::text(a, "name"),
+            wasm_size: count(a, "wasmSize"),
+            status: settings::text(a, "status"),
           })
           _ => Option::None
         },
