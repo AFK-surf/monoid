@@ -541,7 +541,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           opener.mark()
         }, expanded=fn() { opener.open() }, fn(f) {
           let hot = motion::hover_fade(f, fn() { sf::lit_node(f) || sfpages::filter_menu_open() }, duration_ms=sf::dur_ms, loc="src/sfdesk/side_node.pion@stillfail")
-          sf::style_node(f, fn() { filter_box }, loc="src/sfdesk/side_node.pion@stillfail")
+          sf::style_node(f, fn() { filter_box() }, loc="src/sfdesk/side_node.pion@stillfail")
           // (round as its ground is while it shows one, as an old view's is drawn: at rest nothing of it stands in the
           // panel's corner; in the closed bar's, its corner linked, below)
           f.radius(.By(fn() { if band_at().in_bar || hot() > 0.0 { 1.0e6 } else { 0.0 } }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
@@ -580,7 +580,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
     band.show(at_once=true, fn() { todo_on() || filter_bar_on() }, fn(extra) {
       extra.drawn_clear_of(band) |> ignore
       extra.show(at_once=true, todo_on, fn(t) {
-        sf::style_node(t, fn() { todo_box }, loc="src/sfdesk/side_node.pion@stillfail")
+        sf::style_node(t, fn() { todo_box() }, loc="src/sfdesk/side_node.pion@stillfail")
         // (what 待处理's panel opens under: attention_node.mbt)
         side_attention.v = Some(t)
         t.owns(fn() {
@@ -597,9 +597,9 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           sf::icon_node(r, "bell", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
           sf::nav_words_node(r, fn() { sf::t("web-main.attention.entry") }, loc="src/sfdesk/side_node.pion@stillfail")
           r.box(fn(slot) {
-            sf::style_node(slot, fn() { todo_slot }, loc="src/sfdesk/side_node.pion@stillfail")
+            sf::style_node(slot, fn() { todo_slot() }, loc="src/sfdesk/side_node.pion@stillfail")
             slot.show(at_once=true, fn() { n() > 0 }, fn(count) {
-              sf::style_node(count, fn() { todo_count }, loc="src/sfdesk/side_node.pion@stillfail")
+              sf::style_node(count, fn() { todo_count() }, loc="src/sfdesk/side_node.pion@stillfail")
               sf::words_node(count, fn() { n().to_string() }, fn() { todo_count_words }, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
             }, loc="src/sfdesk/side_node.pion@stillfail")
           }, loc="src/sfdesk/side_node.pion@stillfail")

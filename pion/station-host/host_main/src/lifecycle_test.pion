@@ -1,3 +1,4 @@
+import "base_codec"
 import "host_shim"
 import "station_sys"
 
@@ -82,4 +83,12 @@ test "P2-1: strip_passwords_field removes passwords plaintext while keeping othe
   ])
   let stripped = strip_passwords_field(c)
   debug_assert(json::stringify(stripped) == "{\"live.plans\":[],\"vault\":{}}", "passwords field stripped")
+}
+
+test "health.json says the plane's mesh as Node's main.ts does" {
+  let direct_off = base_codec::json_parse("{\"pid\":1" + health_mesh(false, false, false) + "}")
+  debug_assert(direct_off is Ok(_), "the fields make JSON")
+  debug_assert(health_mesh(false, false, false) == ",\"front\":\"direct\",\"frontAttached\":false,\"meshReachable\":false,\"relayConflict\":false", "bound here, not listening")
+  debug_assert(health_mesh(true, true, false) == ",\"front\":\"ok\",\"frontAttached\":true,\"meshReachable\":true,\"relayConflict\":false", "through the front, listening")
+  debug_assert(health_mesh(false, true, true) == ",\"front\":\"direct\",\"frontAttached\":true,\"meshReachable\":false,\"relayConflict\":true", "a relay held for another")
 }

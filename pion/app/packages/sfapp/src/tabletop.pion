@@ -63,7 +63,7 @@ fn chat_foot_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, sho
   sfpages::chat_composer_node(n, src, r, shows=shows, tips=tips, over_it=fn(o) { chat_composer_bar_node(o, src, r, shows, stint) }, over_tall=fn() { if ui::system_tabletop() is Some(_) { 0.0 } else { 34.0 } })
   n.show(at_once=true, fn() { ui::system_tabletop() is Some(_) }, fn(recent) {
     // (the room left under the composer, never more: what it holds past it cut, not pushing the foot past the window)
-    sf::style_node(recent, fn() { tabletop_recent }, loc="src/sfapp/tabletop.pion@stillfail")
+    sf::style_node(recent, fn() { tabletop_recent() }, loc="src/sfapp/tabletop.pion@stillfail")
     recent.basis(.Is(Some(0.0)), loc="src/sfapp/tabletop.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/tabletop.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/tabletop.pion@stillfail") |> ignore
     recent_list_node(recent, src, tips, r, stint)
   }, loc="src/sfapp/tabletop.pion@stillfail")
@@ -123,7 +123,7 @@ fn recent_list_node(parent : view::View, src : sfbase::Source, tips : sf::TipLay
       sf::words_node(p, fn() { sfbase::tr("android-misc.wide.empty") }, fn() { recent_empty }, loc="src/sfapp/tabletop.pion@stillfail") |> ignore
       _ =>
       p.box(fn(box) {
-        sf::style_node(box, fn() { recent_rows }, loc="src/sfapp/tabletop.pion@stillfail")
+        sf::style_node(box, fn() { recent_rows() }, loc="src/sfapp/tabletop.pion@stillfail")
         let items = fn() {
           let out : Array[sfbase::ChatItem] = []
           match read().0 {

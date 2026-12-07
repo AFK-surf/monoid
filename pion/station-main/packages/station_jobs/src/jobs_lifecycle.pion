@@ -586,6 +586,8 @@ fn exit_file_job_id(name : String) -> Option[String] {
   }
   if station_common::str_has_suffix(name, ".lost") {
     Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 5))
+  } else if station_common::str_has_suffix(name, ".scope") {
+    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 6))
   } else if station_common::str_has_suffix(name, ".tmp") {
     Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 4))
   } else {

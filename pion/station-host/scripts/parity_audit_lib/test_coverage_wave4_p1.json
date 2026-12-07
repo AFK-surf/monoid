@@ -21,13 +21,19 @@
         {
           "file": "pion/station-host/host_upkeep/src/unarchive_test.pion",
           "test": "parity(packed-stream): restore_transcript and packed_read_segments enforce checksum, offsets, and frame size"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/unarchive_test.pion",
+          "test": "parity(packed-stream): 4 MiB single-frame early stop returns bounded prefix"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/packed-stream.test.ts:12-41 (bounded mid-frame read-byte counter inside a 4 MiB single-frame zstd archive)"
+      "bugs_fixed": [
+        "pion/station/packages/transcript_io/src/transcript_io.pion: upgraded packed_read_segments to 64 KiB streaming zstd chunks via zstd.open/zstd.push(most)/shell_call_wait(zstd.close) with <= 1 MiB output slices, rejecting under-declared frame size and truncated checksum frames (pos >= f.packed && !last_whole) before callback delivery and fixing per-frame zstd handle leak"
       ],
-      "notes": "packed_test.pion covers seek table encoding/decoding and frame validation; host_upkeep/src/unarchive_test.pion verifies truncated checksum rejection in restore_transcript and transcript_io::packed_read_segments (preserving .zst), multi-frame offset slicing, early stop, and wrong-size frame rejection; mid-frame 4 MiB single-frame read-budget counter remains deferred."
+      "missing_assertions": [
+        "station/test/packed-stream.test.ts:12-41: stopping after the first decompressed slice of a highly compressible 4 MiB all-zero single frame (147 B compressed) without unpacking all 4 MiB in one call requires pause-and-drain output chunking in client/shell zstd.push; additionally, compressed bytes-read budget (< packed.length) is not asserted without a test-only I/O counter hook on packed_read_segments, and over-declared frame size on early stop delivers the first slice rather than failing upfront"
+      ],
+      "notes": "Streaming 64 KiB zstd chunks, async zstd.close handle cleanup, pre-delivery declared-size & truncated-checksum rejection (0 B delivered on cut 16 B checksum frame), multi-frame offset slicing, and incompressible 4 MiB early-stop prefix are verified; pause-and-drain for 4 MiB all-zero frames and compressed bytes-read budget assertion remain partial."
     },
     {
       "ts_file": "station/test/page-letter-index.test.ts",

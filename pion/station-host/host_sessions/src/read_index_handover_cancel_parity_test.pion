@@ -133,9 +133,18 @@ test "rihc parity(chat-history-reader): handover gate and shared page_letters pr
   let tok_live = host_runtime::CancelToken::new()
   let gated = answer_read_at_with_cancel(db, dir, Map::new(), "en", "chatHistoryMessages", [("thread", base_codec::json_int(1)), ("before", base_codec::json_null()), ("limit", base_codec::json_int(1))], 100L, tok_live, bring_cancel=Some(tok_live))
   debug_assert(gated.status == 503, "gated chatHistoryMessages returns 503 before handover")
-  // Short thread still answers immediately.
+  // Short thread and before="edit.1" still answer immediately with exact top-level JSON shapes.
   let short_rep = answer_read_at_with_cancel(db, dir, Map::new(), "en", "chatHistoryMessages", [("thread", base_codec::json_int(2)), ("before", base_codec::json_null()), ("limit", base_codec::json_int(1))], 100L, tok_live, bring_cancel=Some(tok_live))
-  debug_assert(short_rep.status == 200 && short_rep.body.to_string().contains("short"), "short thread answers immediately")
+  debug_assert(short_rep.status == 200, "short thread status 200")
+  match base_codec::json_parse(short_rep.body.to_string()) {
+    Ok(base_codec::Json::Arr(items)) => {
+      debug_assert(items.length() == 1, "short thread must return 1-element array")
+      debug_assert(field(items[0], "text") == "short", "short thread item[0].text must equal short")
+    }
+    _ => panic("short thread chatHistoryMessages must return top-level JSON array, got: " + short_rep.body.to_string())
+  }
+  let edit_rep = answer_read_at_with_cancel(db, dir, Map::new(), "en", "chatHistoryMessages", [("thread", base_codec::json_int(1)), ("before", base_codec::json_str("edit.1")), ("limit", base_codec::json_int(1))], 100L, tok_live, bring_cancel=Some(tok_live))
+  debug_assert(edit_rep.status == 200 && base_codec::json_parse(edit_rep.body.to_string()) is Ok(base_codec::Json::Null), "before=edit.1 must return JSON null, got: " + edit_rep.body.to_string())
   // Verify top-level answer_read_at_with_cancel -> bring_on routes PAGE_LETTER_PENDING to active
   // ReadIndexBuilder::prepare_page_letters AND forwards caller cancel token (not a fresh token).
   let parent = host_runtime::CancelToken::new()
@@ -149,8 +158,11 @@ test "rihc parity(chat-history-reader): handover gate and shared page_letters pr
   set_active_read_index_builder(None)
   debug_assert(routed_rep.status == 503 && routed_rep.body.to_string().contains("station stopping"), "bring_on must dispatch PAGE_LETTER_PENDING through active builder prepare_page_letters: " + routed_rep.body.to_string())
   debug_assert(cancel_fwd_rep.status == 503 && cancel_fwd_rep.body.to_string().contains("read cancelled"), "bring_on must forward caller cancel token to prepare_page_letters: " + cancel_fwd_rep.body.to_string())
-  // Shared ReadIndexBuilder handover + cancel sharing.
+  // Shared ReadIndexBuilder handover + cancel sharing + instance_id slot ownership guard.
   let b = ReadIndexBuilder::new(path, parent, handover_open=false)
+  set_active_read_index_builder(Some(b))
+  b_stop.clear_active_if_self()
+  debug_assert(active_read_index_builder() is Some(_), "late exit of stopped builder must not clear successor slot")
   let _ = b.try_register_waiter(page_letters_key(1L), tok_cancel)
   let ch_live = b.try_register_waiter(page_letters_key(1L), tok_live).unwrap_or(Channel::new(1))
   debug_assert(rihc_drain(b, db) == 0, "no page_letters work before handover")
@@ -161,7 +173,16 @@ test "rihc parity(chat-history-reader): handover gate and shared page_letters pr
   debug_assert(rihc_drain(b, db) >= 1, "page_letters prepares after handover")
   rihc_recv_ok(ch_live)
   let final_rep = answer_read_at_with_cancel(db, dir, Map::new(), "en", "chatHistoryMessages", [("thread", base_codec::json_int(1)), ("before", base_codec::json_null()), ("limit", base_codec::json_int(1))], 100L, tok_live, bring_cancel=Some(tok_live))
-  debug_assert(final_rep.status == 200 && final_rep.body.to_string().contains("kept"), "chatHistoryMessages returns kept after prep: " + final_rep.body.to_string())
+  debug_assert(final_rep.status == 200, "chatHistoryMessages final status 200")
+  match base_codec::json_parse(final_rep.body.to_string()) {
+    Ok(base_codec::Json::Arr(items)) => {
+      debug_assert(items.length() == 1, "chatHistoryMessages must return 1-element array, got " + items.length().to_string())
+      debug_assert(field(items[0], "text") == "kept", "chatHistoryMessages item[0].text must equal kept, got: " + field(items[0], "text"))
+    }
+    _ => panic("chatHistoryMessages must return top-level JSON array, got: " + final_rep.body.to_string())
+  }
+  b.clear_active_if_self()
+  debug_assert(active_read_index_builder() is None, "active builder clears own slot on exit")
   b.stop()
   db.close()
   rihc_rm(dir)

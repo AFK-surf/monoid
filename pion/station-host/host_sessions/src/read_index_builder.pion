@@ -38,6 +38,7 @@ struct IndexWaiter {
 }
 
 pub struct ReadIndexBuilder {
+  instance_id : Int
   db_path : String
   // Lock order: pending -> bg_keys -> waiters -> session_up_queue -> said_queue -> said_cancelled
   pending : Mutex[Map[String, Bool]]
@@ -48,6 +49,7 @@ pub struct ReadIndexBuilder {
   said_cancelled : Mutex[Array[Int64]]
   said_token_seq : AtomicInt
   search_scope_turn : AtomicInt
+  legacy_lookup_turn : AtomicInt
   handover_open : AtomicInt
   fg_writes : AtomicInt
   bg_busy : AtomicInt
@@ -58,6 +60,7 @@ pub struct ReadIndexBuilder {
 }
 
 let READ_INDEX_BUILDER_SLOT : Mutex[Array[ReadIndexBuilder]] = Mutex::new([])
+let NEXT_READ_INDEX_BUILDER_ID : AtomicInt = AtomicInt::new(1)
 let AUTOARCHIVE_BINDINGS_GEN : AtomicInt = AtomicInt::new(0)
 let AUTOARCHIVE_BINDINGS_FAIL_GEN : AtomicInt = AtomicInt::new(0)
 
@@ -75,6 +78,14 @@ fn set_active_read_index_builder(next : Option[ReadIndexBuilder]) -> Unit {
   match next {
     Some(b) => cur.push(b)
     None => ()
+  }
+  READ_INDEX_BUILDER_SLOT.unlock()
+}
+
+fn ReadIndexBuilder::clear_active_if_self(self : ReadIndexBuilder) -> Unit {
+  let cur = READ_INDEX_BUILDER_SLOT.lock()
+  if cur.length() > 0 && cur[0].instance_id == self.instance_id {
+    cur.clear()
   }
   READ_INDEX_BUILDER_SLOT.unlock()
 }
@@ -142,6 +153,7 @@ pub fn ReadIndexBuilder::new(
   init.set(KEY_JOB_ENDS, true)
   bg.set(KEY_JOB_ENDS, true)
   ReadIndexBuilder::{
+    instance_id: NEXT_READ_INDEX_BUILDER_ID.fetch_add(1),
     db_path: canonical_db_path(db_path),
     pending: Mutex::new(init),
     bg_keys: Mutex::new(bg),
@@ -151,6 +163,7 @@ pub fn ReadIndexBuilder::new(
     said_cancelled: Mutex::new([]),
     said_token_seq: AtomicInt::new(0),
     search_scope_turn: AtomicInt::new(0),
+    legacy_lookup_turn: AtomicInt::new(0),
     handover_open: AtomicInt::new(if handover_open { 1 } else { 0 }),
     fg_writes: AtomicInt::new(0),
     bg_busy: AtomicInt::new(0),
@@ -217,7 +230,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_LOGIN, KEY_DECISION_TIME, KEY_DECISION_SESSION]
+  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_DECISION_TIME, KEY_DECISION_SESSION]
 }
 
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
@@ -241,7 +254,7 @@ pub fn ReadIndexBuilder::start_with_gate(
 }
 
 pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
-  clear_active_read_index_builder(self.db_path)
+  self.clear_active_if_self()
   unregister_search_index_enqueuer_for(self.db_path)
   host_runtime::cancel(self.stop)
   let p = self.pending.lock()
@@ -433,7 +446,9 @@ enum ReadIndexWork {
   AwakeWaits
   ArchivePolicy
   LegacySaid
+  LegacyAgent
   LegacyLogin
+  LegacyEdits
   SearchScope
   SessionListAudit
   PageLetters(Int64)
@@ -465,7 +480,9 @@ fn work_key(work : ReadIndexWork) -> String {
     AwakeWaits => KEY_AWAKE_WAITS
     ArchivePolicy => KEY_ARCHIVE_POLICY
     LegacySaid => KEY_LEGACY_SAID
+    LegacyAgent => KEY_LEGACY_AGENT
     LegacyLogin => KEY_LEGACY_LOGIN
+    LegacyEdits => KEY_LEGACY_EDITS
     SearchScope => KEY_SEARCH_SCOPE
     SessionListAudit => KEY_SESSION_LIST_AUDIT
     PageLetters(tid) => page_letters_key(tid)
@@ -612,20 +629,17 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                               ReadIndexWork::AwakeWaits
                             } else if p.contains(KEY_ARCHIVE_POLICY) {
                               ReadIndexWork::ArchivePolicy
-                            } else if p.contains(KEY_LEGACY_SAID) {
-                              ReadIndexWork::LegacySaid
-                            } else if p.contains(KEY_LEGACY_LOGIN) {
-                              ReadIndexWork::LegacyLogin
-                            } else if p.contains(KEY_DECISION_TIME) {
-                              ReadIndexWork::DecisionTime
-                            } else if p.contains(KEY_DECISION_SESSION) {
-                              ReadIndexWork::DecisionSession
-                            } else if p.contains(KEY_SEARCH_SCOPE) {
-                              ReadIndexWork::SearchScope
-                            } else if p.contains(KEY_SESSION_LIST_AUDIT) {
-                              ReadIndexWork::SessionListAudit
                             } else {
-                              ReadIndexWork::NoneWork
+                              match pick_legacy_lookup_work(p, self.legacy_lookup_turn) {
+                                ReadIndexWork::NoneWork => if p.contains(KEY_SEARCH_SCOPE) {
+                                  ReadIndexWork::SearchScope
+                                } else if p.contains(KEY_SESSION_LIST_AUDIT) {
+                                  ReadIndexWork::SessionListAudit
+                                } else {
+                                  ReadIndexWork::NoneWork
+                                }
+                                lw => lw
+                              }
                             }
                           }
                         }
@@ -691,10 +705,11 @@ fn ReadIndexBuilder::step_one_with(
   db : sql_db::Db,
   cc : builders_requested::Cc,
   said_scans : Option[Map[Int64, builders_requested::SaidScan]] = None,
+  turn_scans : Option[Map[String, builders_requested::TurnScan]] = None,
   on_err : Option[(String, String) -> Unit] = None,
 ) -> Result[Bool, builders_core::StepError] {
   let work = self.next_work()
-  self.run_work_with(db, work, cc, said_scans=said_scans, on_err=on_err)
+  self.run_work_with(db, work, cc, said_scans=said_scans, turn_scans=turn_scans, on_err=on_err)
 }
 
 fn ReadIndexBuilder::run_work_with(
@@ -718,7 +733,7 @@ fn ReadIndexBuilder::run_work_with(
     _ => ()
   }
   let is_bg_lane = match work {
-    JobEnds | WorkspaceActivity | AwakeWaits | ArchivePolicy | LegacySaid | LegacyLogin | SearchScope | SessionListAudit => true
+    JobEnds | WorkspaceActivity | AwakeWaits | ArchivePolicy | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | DecisionTime | DecisionSession | SearchScope | SessionListAudit => true
     _ => false
   }
   if is_bg_lane {
@@ -783,7 +798,9 @@ fn ReadIndexBuilder::run_work_with(
       }
     }
     LegacySaid => step_legacy_said(db)
+    LegacyAgent => step_legacy_agent(db)
     LegacyLogin => step_legacy_login(db)
+    LegacyEdits => step_legacy_edits(db)
     SearchScope => self.step_search_scope(db)
     SessionListAudit => self.step_session_list_audit(db)
     PageLetters(tid) => builders_stateful::Letters::new(db).step(tid, limit=64)
@@ -889,5 +906,5 @@ fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {
     Some(d) => d.close()
     None => ()
   }
-  clear_active_read_index_builder(self.db_path)
+  self.clear_active_if_self()
 }

@@ -779,7 +779,7 @@ fn update_dialog_body(v : view::View) -> Unit {
         update_newer_node(b)
       } else {
         b.box(fn(col) {
-          sf::style_node(col, fn() { update_body.then(sf::panel_words_in_node(col)) }, loc="src/sfbase/updates.pion@stillfail")
+          sf::style_node(col, fn() { update_body().then(sf::panel_words_in_node(col)) }, loc="src/sfbase/updates.pion@stillfail")
           update_bar(col, fn() { Option::None })
         }, loc="src/sfbase/updates.pion@stillfail")
         |> ignore
@@ -806,7 +806,7 @@ fn update_newer_node(v : view::View) -> Unit {
     out
   }
   v.box(fn(col) {
-    sf::style_node(col, fn() { update_body.then(sf::panel_words_in_node(col)) }, loc="src/sfbase/updates.pion@stillfail")
+    sf::style_node(col, fn() { update_body().then(sf::panel_words_in_node(col)) }, loc="src/sfbase/updates.pion@stillfail")
     // (its first few, by where they stand)
     col.each(fn() {
       let all = news()
@@ -817,7 +817,7 @@ fn update_newer_node(v : view::View) -> Unit {
       |> ignore
     }, loc="src/sfbase/updates.pion@stillfail")
     col.box(fn(going) {
-      sf::style_node(going, fn() { update_going }, loc="src/sfbase/updates.pion@stillfail")
+      sf::style_node(going, fn() { update_going() }, loc="src/sfbase/updates.pion@stillfail")
       let part = fn() {
         let stands = update_stands()
         if stands.going {
@@ -829,7 +829,7 @@ fn update_newer_node(v : view::View) -> Unit {
         }
       }
       going.box(fn(room) {
-        sf::style_node(room, fn() { update_bar_room }, loc="src/sfbase/updates.pion@stillfail")
+        sf::style_node(room, fn() { update_bar_room() }, loc="src/sfbase/updates.pion@stillfail")
         update_bar(room, part)
       }, loc="src/sfbase/updates.pion@stillfail")
       |> ignore

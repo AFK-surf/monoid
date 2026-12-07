@@ -261,6 +261,7 @@ on:
       - "client/Cargo.lock"
       - "station/test/setup-env.mjs"
       - "station/test/pion-pinned.ts"
+      - "pion/station-host/tests/e2e/builders-readers-subprocess.test.ts"
       - ".github/workflows/pion-station.yml"
   workflow_dispatch:
 
@@ -1180,6 +1181,13 @@ jobs:
             exit 1
           fi
           check_tap_strict "reader-contract-stdio.test.ts" "$STDIO_OUT"
+
+          if ! SUBPROC_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
+            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-readers-subprocess.test.ts 2>&1)"; then
+            printf '%s\n' "$SUBPROC_OUT"
+            exit 1
+          fi
+          check_tap_strict "builders-readers-subprocess.test.ts" "$SUBPROC_OUT"
 
           if ! DATA1_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader.test.ts \

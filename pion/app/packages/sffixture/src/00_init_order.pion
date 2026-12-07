@@ -787,6 +787,8 @@ pub let fx_key_unlisted : Array[String] = ["chat.said.prev", "chat.said.next", "
 // origin-probes: mbt_val_set_probe=7:22,8:22,9:13
 let init_made : Unit = {
   sfbase::made_reset.v = fixture_reset
+  // (the parts a fixture mode opens the app over: sfapp's fixture_open.pion, never naming this package)
+  sfbase::made_kit.v = Some(made_kit())
   sfbase::made_frame.v = fn(c) {
     fix_ctx.v = Some(c)
     // (what was said for later before a frame was given: put on its clock as the first is)

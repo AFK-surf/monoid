@@ -263,7 +263,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
   |> ignore
   v.box(fn(f) {
     // (peek_frame's, its corners concentric with the card's said here: no node lays radius=Inner)
-    sf::style_node(f, fn() { peek_frame_node }, loc="src/sfbase/screen_links_node.pion@stillfail")
+    sf::style_node(f, fn() { peek_frame_node() }, loc="src/sfbase/screen_links_node.pion@stillfail")
     f.radius(.Is(sf::dmax(0.0, sf::message_file_corner - sf::peek_card_in_px)), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
     // (where among its pictures the newest decoded is, -1 none: followed as the host says a decode is ready)
     let newest = fn() {
