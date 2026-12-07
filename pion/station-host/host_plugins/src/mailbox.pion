@@ -117,10 +117,14 @@ pub fn SyncBox::offer(self : SyncBox, ws : String, p : Pending) -> Bool {
   let kept = match m.get(ws) {
     Some(old) => {
       let better = p.epoch > old.epoch || (p.epoch == old.epoch && reg::str_lt(old.body_sha256, p.body_sha256))
-      if better && bytes - old.text.length() + p.text.length() <= MAX_PENDING_BYTES {
+      if !better {
+        false
+      } else if bytes - old.text.length() + p.text.length() <= MAX_PENDING_BYTES {
         m.set(ws, p)
         true
       } else {
+        // (a better copy let go for the bytes: the rosters' look brings the workspace level)
+        self.rosters_flag.store(1)
         false
       }
     }
@@ -254,13 +258,42 @@ pub fn SyncBox::failed(self : SyncBox, ws : String, peer : String, now_ms : Int6
   say
 }
 
+/// Forgets every retry and said failure of workspace `ws` (no longer one of this station's).
+pub fn SyncBox::forget_workspace(self : SyncBox, ws : String) -> Unit {
+  let _ = self.offers.lock()
+  let r = self.retries.lock()
+  let gone : Array[String] = []
+  for k in r.keys() {
+    if k.starts_with(ws + "\n") {
+      gone.push(k)
+    }
+  }
+  for k in gone {
+    let _ = r.remove(k)
+  }
+  self.retries.unlock()
+  let sd = self.said.lock()
+  let gone2 : Array[String] = []
+  for k in sd.keys() {
+    if k.starts_with(ws + "\n") {
+      gone2.push(k)
+    }
+  }
+  for k in gone2 {
+    let _ = sd.remove(k)
+  }
+  self.said.unlock()
+  self.offers.unlock()
+}
+
 /// How long until something is due (0: now; -1: nothing is), what a workspace in flight has aside.
 pub fn SyncBox::next_wait(self : SyncBox, now_ms : Int64) -> Int64 {
   let m = self.offers.lock()
   let d = self.dirty.lock()
   let f = self.flight.lock()
   let r = self.retries.lock()
-  let mut wait = -1L
+  // (the rosters' word waiting is due now, whoever took the wake that told it)
+  let mut wait = if self.rosters_flag.load() != 0 { 0L } else { -1L }
   for ws in m.keys() {
     if !f.contains(ws) {
       wait = 0L

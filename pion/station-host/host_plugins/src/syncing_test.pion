@@ -334,3 +334,31 @@ test "syncing: a module damaged in place under a warm cache is found and brought
   remove_tree(a)
   remove_tree(b)
 }
+
+test "mailbox: a workspace left is never due again; a better copy let go for its bytes flags the rosters; the rosters' word is due" {
+  let box = SyncBox::new()
+  let _ = box.failed("ws_gone", "st1", 0L, false)
+  let _ = box.failed("ws_gone", "st2", 0L, false)
+  let _ = box.failed("ws_kept", "st1", 0L, false)
+  match box.claim(1000000L) {
+    Some(j) => {
+      box.forget_workspace(j.ws)
+      box.release(j.ws)
+      let other = if j.ws == "ws_gone" { "ws_kept" } else { "ws_gone" }
+      box.forget_workspace(other)
+    }
+    None => panic("nothing due")
+  }
+  ck(box.next_wait(2000000L) == -1L && box.claim(2000000L) is None, "nothing left due, nothing wakes")
+  ck(!box.worked("ws_gone", "st1"), "its said failure forgotten too")
+  // a better copy too big for what is left: let go, the rosters flagged
+  let _ = box.take_rosters()
+  ck(box.offer("ws_a", Pending::{ peer: "p", text: rep("x", 8000000), epoch: 1L, body_sha256: rep("a", 64) }), "kept")
+  ck(!box.offer("ws_b", Pending::{ peer: "p", text: rep("x", 400000), epoch: 1L, body_sha256: rep("a", 64) }), "no room")
+  let _ = box.take_rosters()
+  ck(!box.offer("ws_a", Pending::{ peer: "p", text: rep("y", 9000000), epoch: 2L, body_sha256: rep("a", 64) }), "a better one, too big")
+  ck(box.next_wait(0L) == 0L, "the rosters' word is due at once")
+  ck(box.take_rosters(), "flagged for the rosters' look")
+  ck(!box.offer("ws_a", Pending::{ peer: "p", text: "z", epoch: 0L, body_sha256: rep("a", 64) }), "an older one")
+  ck(!box.take_rosters(), "an older one flags nothing")
+}

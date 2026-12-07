@@ -207,6 +207,8 @@ fn run_job(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBo
   let store = store_of(w, data)
   let ws = job.ws
   if !is_full_here(store, ws) {
+    // (a workspace this station left: nothing of it is due again)
+    box.forget_workspace(ws)
     return
   }
   match job.offer {
