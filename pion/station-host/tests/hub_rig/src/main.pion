@@ -290,6 +290,8 @@ pub fn main(w : World) -> Int {
     ("wave8-handover-late-carried", suite_wave8_handover_late_carried),
     ("wave8-chat-handover-cards", suite_wave8_chat_handover_cards),
     ("wave8-vault-finish-handover", suite_wave8_vault_finish_handover),
+    ("wave8-reclaim-rebuildable-orphans", suite_wave8_reclaim_rebuildable_orphans),
+    ("wave8-repo-branch-cleanup", suite_wave8_repo_branch_cleanup),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0

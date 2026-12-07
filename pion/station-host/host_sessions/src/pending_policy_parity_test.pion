@@ -600,3 +600,76 @@ test "parity(policy-decisions-bounded): 100 vs 1000 unrelated checks stays O(1) 
     let _ = sdb.close()
   }
 }
+
+test "parity(pending-existence): has_any_pending_db uses pending indexes and skips remaining 1999 rows in O(1)" {
+  let sep = peer_path_sep()
+  let dir = nodepath::join(sep, [station_sys::tmpdir(), "pe-list-" + clock_monotonic_us().to_string()])
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let path = nodepath::join(sep, [dir, "store.db"])
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+
+  // 0) Empty DB and delivered-only rows return false.
+  debug_assert(match station_store::has_any_pending_db(db) { Ok(b) => !b; Err(e) => panic(e.message) }, "empty db has no pending")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','C','T',1)", [])?
+      let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'done',1)", [])?
+      let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,1,'done',1)", [])?
+      Ok(())
+    }).is_ok(),
+    "seed delivered rows",
+  )
+  debug_assert(match station_store::has_any_pending_db(db) { Ok(b) => !b; Err(e) => panic(e.message) }, "delivered-only db has no pending")
+
+  // 1) Pending letter delivery alone triggers has_any_pending_db = true.
+  debug_assert(db.exec("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,2,'a',NULL)").is_ok(), "seed pending letter")
+  debug_assert(match station_store::has_any_pending_db(db) { Ok(b) => b; Err(e) => panic(e.message) }, "pending letter returns true")
+  debug_assert(db.exec("UPDATE letter_deliveries SET delivered_at = 2 WHERE n = 2").is_ok(), "deliver letter")
+  debug_assert(match station_store::has_any_pending_db(db) { Ok(b) => !b; Err(e) => panic(e.message) }, "cleared letter returns false")
+
+  // 2) Seed 2,000 pending deliveries for 's': has_any_pending_db returns true via O(1) index seeks.
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for n in 2..=2001 {
+        let _ = t.run("INSERT INTO deliveries(thread,n,session) VALUES(1,?1,'s')", [base_codec::json_int(n)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 2000 deliveries",
+  )
+  debug_assert(match station_store::has_any_pending_db(db) { Ok(b) => b; Err(e) => panic(e.message) }, "2000 pending deliveries returns true")
+
+  // Verify EXPLAIN QUERY PLAN uses both partial pending indexes.
+  let plan_rows = match db.all("EXPLAIN QUERY PLAN " + station_store::PENDING_SESSIONS_SQL, [base_codec::json_str("")]) {
+    Ok(r) => r
+    Err(e) => panic(e.message)
+  }
+  let mut has_del_idx = false
+  let mut has_let_idx = false
+  for r in plan_rows {
+    if let Some(Str(d)) = r.get("detail") {
+      if d.contains("deliveries_pending") { has_del_idx = true }
+      if d.contains("letter_deliveries_pending") { has_let_idx = true }
+    }
+  }
+  debug_assert(has_del_idx && has_let_idx, "PENDING_SESSIONS_SQL must use deliveries_pending and letter_deliveries_pending indexes")
+
+  // Measure vm_steps on 2,000 rows: O(1) index seek skips the remaining 1,999 deliveries!
+  let (fs, vm) = d4_measure_steps(path, station_store::PENDING_SESSIONS_SQL, fn(s : Ptr) -> Unit {
+    let _ = sqlite3_bind_text(s, 1, "".as_cstr(), -1, ptr_null())
+  })
+  debug_assert(fs == 0 && vm < 300, "PENDING_SESSIONS_SQL must skip remaining deliveries in O(1) (fs=" + fs.to_string() + ", vm=" + vm.to_string() + ")")
+
+  // 3) pending_batches_read fast-path when no pending deliveries exist returns empty without error.
+  let empty_db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(empty_db, 1).is_ok(), "init empty")
+  let (batches, unprep) = match pending_batches_read(empty_db, InboxNotices::new()) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(batches.length() == 0 && !unprep, "pending_batches_read short-circuits cleanly on empty pending sessions")
+  let _ = empty_db.close()
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
