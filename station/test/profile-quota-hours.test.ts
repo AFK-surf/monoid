@@ -759,7 +759,7 @@ describe("an account's last hours", () => {
     store.close();
   });
 
-  test("background borrowed refresh wave coalesces DB commits, skips unchanged check writes, and flushes on pace/close/delete", async () => {
+  test("background borrowed refresh wave coalesces DB commits, skips unchanged check writes, and flushes on close", async () => {
     const data = temp("profile-status-batch");
     const ids = Array.from({ length: 8 }, (_, i) => `b${i}`);
     writeFileSync(join(data, "config.json"), JSON.stringify({
@@ -860,6 +860,158 @@ describe("an account's last hours", () => {
       assert.equal((store.profileStatus().get("b3")!.quota as any).windows[1].usedPercent, 23);
     } finally {
       await accounts.close();
+      store.close();
+    }
+  });
+
+  test("same-profile multi-reading batching preserves hour history across ok->blocked and hour rollover, and deleteProfile drops queued writes", async () => {
+    const data = temp("profile-status-multi");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [
+        { id: "b0", runtime: "claude", home: "homes/b0", access: { kind: "subscription" }, share: { borrowed: true, host: "host-a" } },
+        { id: "b1", runtime: "claude", home: "homes/b1", access: { kind: "subscription" }, share: { borrowed: true, host: "host-a" } },
+        { id: "b2", runtime: "claude", home: "homes/b2", access: { kind: "subscription" } },
+      ],
+      connects: [],
+    }));
+    const config = new ConfigFile(data);
+    config.check = checkConfig;
+    const H = 832_000;
+    const t0 = H * HOUR_MS + 59 * 60_000;
+    const tc = testClock();
+    const time = { now: t0 };
+    const clock = { ...tc.clock, currentTimeMillisUnsafe: () => time.now };
+    const store = Store.open(":memory:", null, clock);
+    const nextQuota: Record<string, any> = {
+      b0: quota(t0, 22),
+      b1: quota(t0, 33),
+      b2: quota(t0, 44),
+    };
+    const shared = {
+      status: async (profile: any) => ({
+        check: { state: "ok", detail: "ready", models: ["claude-sonnet-4-5"], checkedAt: t0 },
+        quota: nextQuota[profile.id],
+      }),
+    };
+    const accounts = new Accounts({
+      data, store, config, shared: shared as never,
+      loginCommands: { claude: "/bin/false", codex: "/bin/false" } as never,
+      machine: null, checkOnStart: false, clock,
+      quota: async () => quota(time.now, 1),
+    });
+    const home = { sub: "s", email: "o@example.com", name: "", role: "owner", workspace: "W1", device: "d" } as Request["viewer"];
+    try {
+      // First background reading at hour H for all 3 profiles (still buffered within 250ms window).
+      await Promise.all(["b0", "b1", "b2"].map((id) => accounts.refreshQuota(id)));
+      // Second reading within the same batch window:
+      // - b0 transitions ok -> blocked (no windows)
+      // - b1 rolls over into hour H+1 with a new ok reading
+      // - b2 is deleted while its write is still queued
+      time.now = (H + 1) * HOUR_MS + 1_000;
+      nextQuota.b0 = { state: "blocked", windows: [], detail: "restricted", checkedAt: time.now };
+      nextQuota.b1 = quota(time.now, 55);
+      await Promise.all(["b0", "b1"].map((id) => accounts.refreshQuota(id)));
+      await accounts.deleteProfile("b2", home);
+
+      await tc.adjust(250);
+      // b0 kept its hour-H history even though its latest status became blocked.
+      assert.equal((store.profileStatus().get("b0")!.quota as any).state, "blocked");
+      assert.deepEqual(
+        store.profileQuotaHoursFor("b0", H - 1).map((r) => [r.hour - H, r.windows[1]!.usedPercent]),
+        [[0, 22]],
+        "ok->blocked within one batch preserves earlier hour row",
+      );
+      // b1 persisted both hour H and hour H+1 rows in the same batch commit.
+      assert.deepEqual(
+        store.profileQuotaHoursFor("b1", H - 1).map((r) => [r.hour - H, r.windows[1]!.usedPercent]),
+        [[0, 33], [1, 55]],
+        "cross-hour ok readings within one batch persist both hours",
+      );
+      // b2's pending write was dropped on deleteProfile and never resurrected profile_quota_hours.
+      assert.deepEqual(store.profileQuotaHoursFor("b2", H - 1), []);
+    } finally {
+      await accounts.close();
+      store.close();
+    }
+  });
+
+  test("failed batch flush retries in background, propagates errors on explicit read/close, and explicit check flushes pending writes for independent SQLite readers", async () => {
+    const data = temp("profile-status-retry-explicit");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [
+        { id: "b0", runtime: "claude", home: "homes/b0", access: { kind: "subscription" }, share: { borrowed: true, host: "host-a" } },
+      ],
+      connects: [],
+    }));
+    const config = new ConfigFile(data);
+    config.check = checkConfig;
+    const H = 833_000;
+    const t0 = H * HOUR_MS + 5 * 60_000;
+    const tc = testClock();
+    const time = { now: t0 };
+    const clock = { ...tc.clock, currentTimeMillisUnsafe: () => time.now };
+    const dbPath = join(data, "stillfail.db");
+    const store = Store.open(dbPath, null, clock);
+    const readerDb = new DatabaseSync(dbPath, { open: true });
+
+    let qUsed = 25;
+    const shared = {
+      status: async () => ({
+        check: { state: "ok", detail: "ready", models: ["claude-sonnet-4-5"], checkedAt: t0 },
+        quota: quota(time.now, qUsed),
+      }),
+    };
+    const accounts = new Accounts({
+      data, store, config, shared: shared as never,
+      loginCommands: { claude: "/bin/false", codex: "/bin/false" } as never,
+      machine: null, checkOnStart: false, clock,
+      quota: async () => quota(time.now, 1),
+    });
+
+    const origBatch = store.setProfileStatuses.bind(store);
+    let failWrites = true;
+    store.setProfileStatuses = (writes) => {
+      if (failWrites) throw new Error("database is locked");
+      return origBatch(writes);
+    };
+
+    try {
+      // 1. Background flush fails transiently -> retry timer is re-armed and commits once unlocked.
+      await accounts.refreshQuota("b0");
+      await tc.adjust(250);
+      assert.equal(readerDb.prepare("SELECT profile FROM profile_status WHERE profile = 'b0'").get(), undefined, "failed flush left DB untouched");
+      // Direct store read while flush is still failing surfaces the error instead of returning stale rows.
+      assert.throws(() => store.profileStatus(), /database is locked/);
+      // Unlock DB and advance retry backoff (1000ms) -> background retry commits pending batch.
+      failWrites = false;
+      await tc.adjust(1_000);
+      const row1 = readerDb.prepare("SELECT quota_json FROM profile_status WHERE profile = 'b0'").get() as { quota_json: string } | undefined;
+      assert.ok(row1 && JSON.parse(row1.quota_json).windows[1].usedPercent === 25, "background retry committed buffered batch");
+
+      // 2. Background update followed within 250ms by explicit check (stands=false) returning identical check+quota:
+      // explicit check flushes buffered background write so an independent SQLite connection sees it before check() returns.
+      time.now += 60_000;
+      qUsed = 60;
+      await accounts.refreshQuota("b0");
+      const beforeExplicit = readerDb.prepare("SELECT quota_json FROM profile_status WHERE profile = 'b0'").get() as { quota_json: string };
+      assert.equal(JSON.parse(beforeExplicit.quota_json).windows[1].usedPercent, 25, "still buffered before explicit check");
+      await accounts.check("b0");
+      const afterExplicit = readerDb.prepare("SELECT quota_json FROM profile_status WHERE profile = 'b0'").get() as { quota_json: string };
+      assert.equal(JSON.parse(afterExplicit.quota_json).windows[1].usedPercent, 60, "explicit check flushed earlier pending write for independent SQLite readers");
+
+      // 3. Persistent SQLite error at close() rejects instead of silently dropping pending writes.
+      time.now += 60_000;
+      qUsed = 80;
+      await accounts.refreshQuota("b0");
+      failWrites = true;
+      await assert.rejects(() => accounts.close(), /database is locked/);
+      // Clean up after verifying rejection.
+      failWrites = false;
+      accounts.flushStatusWrites(true);
+    } finally {
+      failWrites = false;
+      await accounts.close().catch(() => {});
+      readerDb.close();
       store.close();
     }
   });

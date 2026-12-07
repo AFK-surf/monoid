@@ -385,22 +385,36 @@ test "keep_check_and_quota_at merges check+quota into one write and skips unchan
     ("windows", base_codec::json_arr([])),
   ])
   // First write stores both columns together.
-  debug_assert(keep_check_and_quota_at(db, "b1", Some(check_v1), Some(quota_v1), 1000L), "first write changes row")
+  match keep_check_and_quota_at(db, "b1", Some(check_v1), Some(quota_v1), 1000L) {
+    Ok(changed) => debug_assert(changed, "first write changes row")
+    Err(e) => panic("first write failed: " + e.message)
+  }
   match db.first("SELECT checked_at, quota_at FROM profile_status WHERE profile = 'b1'", []) {
     Ok(Some(r)) => debug_assert(sql_int64_col(r, "checked_at") == 1000L && sql_int64_col(r, "quota_at") == 1000L, "both timestamps written together")
     _ => panic("missing b1 row")
   }
-  // Same check (ignoring checkedAt) and same quota: returns false and does not touch timestamps.
-  debug_assert(!keep_check_and_quota_at(db, "b1", Some(check_v1_later_at), Some(quota_v1), 2000L), "unchanged check+quota returns false")
+  // Same check (ignoring checkedAt) and same quota: returns Ok(false) and does not touch timestamps.
+  match keep_check_and_quota_at(db, "b1", Some(check_v1_later_at), Some(quota_v1), 2000L) {
+    Ok(changed) => debug_assert(!changed, "unchanged check+quota returns Ok(false)")
+    Err(e) => panic("noop check failed: " + e.message)
+  }
   match db.first("SELECT checked_at, quota_at FROM profile_status WHERE profile = 'b1'", []) {
     Ok(Some(r)) => debug_assert(sql_int64_col(r, "checked_at") == 1000L && sql_int64_col(r, "quota_at") == 1000L, "timestamps preserved when unchanged")
     _ => panic("missing b1 row after noop")
   }
   // Quota changed while check stayed identical: updates quota_at alone, leaving checked_at untouched.
-  debug_assert(keep_check_and_quota_at(db, "b1", Some(check_v1_later_at), Some(quota_v2), 3000L), "quota update returns true")
+  match keep_check_and_quota_at(db, "b1", Some(check_v1_later_at), Some(quota_v2), 3000L) {
+    Ok(changed) => debug_assert(changed, "quota update returns Ok(true)")
+    Err(e) => panic("quota update failed: " + e.message)
+  }
   match db.first("SELECT checked_at, quota_at FROM profile_status WHERE profile = 'b1'", []) {
     Ok(Some(r)) => debug_assert(sql_int64_col(r, "checked_at") == 1000L && sql_int64_col(r, "quota_at") == 3000L, "only quota_at advanced")
     _ => panic("missing b1 row after quota update")
   }
+  // Write failure propagates Err rather than falsely reporting Ok(true).
   db.close()
+  match keep_check_and_quota_at(db, "b1", Some(check_v1), Some(quota_v2), 4000L) {
+    Ok(_) => panic("write to closed db must return Err")
+    Err(_) => ()
+  }
 }

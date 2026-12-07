@@ -144,6 +144,8 @@ const HANDED_MARGIN_MS = 3600_000;
 const CHECK_ON_START_MS = 3_000;
 /// How long background profile check/quota DB writes coalesce into one SQLite transaction (burst debouncing).
 const STATUS_WRITE_BATCH_MS = 250;
+/// Backoff before retrying a failed background profile_status/profile_quota_hours batch commit.
+const STATUS_WRITE_RETRY_MS = 1_000;
 /// Whether two profile checks carry identical content apart from their `checkedAt` stamp (and `before` was already
 /// stamped and kept), so unchanged background rechecks skip redundant SQLite commits and overview pushes.
 function sameProfileCheck(before: ProfileCheck | undefined, next: ProfileCheck): boolean {
@@ -456,7 +458,7 @@ export class Accounts {
   /// Closed: nothing read after is told.
   private closed = false;
   /// Coalesced profile_status / profile_quota_hours DB writes waiting for their single-transaction flush.
-  #pendingStatusWrites = new Map<string, { check?: ProfileCheck; quota?: Json }>();
+  #pendingStatusWrites = new Map<string, { check?: ProfileCheck; quota?: Json; quotaHours?: Map<number, QuotaHour> }>();
   #flushStatusStop: (() => void) | null = null;
   /// Per-profile counter bumped when a sign-in or check changes what that profile's home says, so a reading of that
   /// profile begun before is not kept without invalidating concurrent reads of other profiles.
@@ -524,7 +526,7 @@ export class Accounts {
       if (isObject(status.quota)) this.quotas.set(id, status.quota as ProfileQuota);
     }
     if (typeof deps.store.onBeforeProfileStatusRead === "function") {
-      this.stops.push(deps.store.onBeforeProfileStatusRead(() => this.flushStatusWrites()));
+      this.stops.push(deps.store.onBeforeProfileStatusRead(() => this.flushStatusWrites(true)));
     }
   }
 
@@ -609,13 +611,13 @@ export class Accounts {
   async close() {
     this.closed = true;
     this.#paceAbort.abort();
-    for (const stop of this.stops.splice(0)) stop();
     try {
       await this.logins.close();
       await this.background.close();
       await this.#unchecking;
+      this.flushStatusWrites(true);
     } finally {
-      this.flushStatusWrites();
+      for (const stop of this.stops.splice(0)) stop();
     }
   }
 
@@ -1131,12 +1133,19 @@ export class Accounts {
   }
 
   /// Flushes any coalesced profile check/quota writes in a single SQLite transaction.
-  flushStatusWrites(): void {
+  /// When `throwOnError` is true (explicit operations, direct store reads, close), rethrows SQLite failures;
+  /// background flushes log and arm a retry timer so queued writes are never stranded.
+  flushStatusWrites(throwOnError = false): void {
     const stop = this.#flushStatusStop;
     this.#flushStatusStop = null;
     stop?.();
     if (this.#pendingStatusWrites.size === 0) return;
-    const writes = [...this.#pendingStatusWrites.entries()].map(([profile, entry]) => ({ profile, ...entry }));
+    const writes = [...this.#pendingStatusWrites.entries()].map(([profile, entry]) => ({
+      profile,
+      ...(entry.check !== undefined ? { check: entry.check } : {}),
+      ...(entry.quota !== undefined ? { quota: entry.quota } : {}),
+      quotaHours: entry.quotaHours ? [...entry.quotaHours.values()].sort((a, b) => a.hour - b.hour) : [],
+    }));
     try {
       if (typeof this.deps.store.setProfileStatuses === "function") {
         this.deps.store.setProfileStatuses(writes);
@@ -1149,21 +1158,37 @@ export class Accounts {
       this.#pendingStatusWrites.clear();
     } catch (e) {
       log.warn("accounts", "persisting profile status batch failed", { count: writes.length, error: (e as Error).message });
+      if (!this.closed && this.#flushStatusStop === null) {
+        // timer: retry backoff after failed profile_status/profile_quota_hours SQLite batch commit
+        this.#flushStatusStop = this.background.after(STATUS_WRITE_RETRY_MS, () => {
+          this.#flushStatusStop = null;
+          this.flushStatusWrites(false);
+        });
+      }
+      if (throwOnError) throw e;
     }
   }
 
-  #queueStatusWrite(id: string, patch: { check?: ProfileCheck; quota?: Json }, immediate: boolean): void {
+  #queueStatusWrite(id: string, patch: { check?: ProfileCheck; quota?: Json; quotaHour?: QuotaHour | null }, immediate: boolean): void {
     const prev = this.#pendingStatusWrites.get(id);
-    this.#pendingStatusWrites.set(id, prev ? { ...prev, ...patch } : { ...patch });
+    const next: { check?: ProfileCheck; quota?: Json; quotaHours?: Map<number, QuotaHour> } = prev ? { ...prev } : {};
+    if (patch.check !== undefined) next.check = patch.check;
+    if (patch.quota !== undefined) next.quota = patch.quota;
+    if (patch.quotaHour !== undefined && patch.quotaHour !== null) {
+      const hours = next.quotaHours ?? new Map<number, QuotaHour>();
+      hours.set(patch.quotaHour.hour, patch.quotaHour);
+      next.quotaHours = hours;
+    }
+    this.#pendingStatusWrites.set(id, next);
     if (immediate || this.closed) {
-      this.flushStatusWrites();
+      this.flushStatusWrites(true);
       return;
     }
     if (this.#flushStatusStop === null) {
       // timer: burst debouncing of profile_status/profile_quota_hours SQLite commits
       this.#flushStatusStop = this.background.after(STATUS_WRITE_BATCH_MS, () => {
         this.#flushStatusStop = null;
-        this.flushStatusWrites();
+        this.flushStatusWrites(false);
       });
     }
   }
@@ -1172,7 +1197,7 @@ export class Accounts {
   #keepQuota(id: string, quota: Json, immediate = true): void {
     const written = profileQuotaHour(id, quota);
     if (written !== null) this.#applyQuotaMutation({ kind: "upsert", row: written });
-    this.#queueStatusWrite(id, { quota }, immediate);
+    this.#queueStatusWrite(id, { quota, quotaHour: written }, immediate);
     this.deps.hub?.quotaUpdated?.(id);
   }
 
@@ -1964,6 +1989,7 @@ export class Accounts {
     }
     if (sameProfileCheck(before, check)) {
       check.checkedAt = before!.checkedAt;
+      if (immediate && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
       return false;
     }
     check.checkedAt = this.background.now();
@@ -2465,8 +2491,10 @@ export class Accounts {
     }
     const checkChanged = this.keepCheck(profile.id, check, false, !stands);
     if (quotaUpdated && !checkChanged) {
-      if (!stands) this.flushStatusWrites();
+      if (!stands) this.flushStatusWrites(true);
       this.changed();
+    } else if (!stands && this.#pendingStatusWrites.has(profile.id)) {
+      this.flushStatusWrites(true);
     }
     return check;
   }
@@ -3449,7 +3477,7 @@ export class Accounts {
   #refreshPaceRead(): void {
     const now = this.deps.store.now();
     const plan = this.#pacePlan(now);
-    if (plan.initial || plan.readQuotas) this.flushStatusWrites();
+    if (plan.initial || plan.readQuotas) this.flushStatusWrites(true);
     if (plan.initial) {
       this.#paceCommit(now, plan, this.deps.store.profileHours(plan.nowHour), []);
       return;
@@ -3480,7 +3508,7 @@ export class Accounts {
         if (plan.trimQuotasToWindow) this.#paceCommit(now, plan, {}, []);
         return;
       }
-      if (plan.initial || plan.readQuotas) this.flushStatusWrites();
+      if (plan.initial || plan.readQuotas) this.flushStatusWrites(true);
       const req: ProfileHoursReadRequest = {
         ...(plan.readQuotas ? { quotaFromHour: plan.fromHour } : {}),
         ...(plan.readSpendFrom !== null ? { spendFromHour: plan.readSpendFrom } : {}),

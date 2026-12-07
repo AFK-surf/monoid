@@ -1008,7 +1008,7 @@ export class Store {
 
   /// Closes the database (and removes an in-memory store's archive): the Rust's drop.
   close(): void {
-    this.#flushProfileStatus();
+    this.#flushProfileStatus(true);
     this.db.close();
     if (this.#temp !== null) rmSync(this.#temp, { recursive: true, force: true }); // sync: a test's store in memory only
   }
@@ -1022,12 +1022,16 @@ export class Store {
     };
   }
 
-  #flushProfileStatus(): void {
+  #flushProfileStatus(ignoreError = false): void {
     if (this.#profileStatusFlushers.size === 0 || this.db.isTransaction) return;
     for (const flush of [...this.#profileStatusFlushers]) {
-      try {
+      if (ignoreError) {
+        try {
+          flush();
+        } catch {}
+      } else {
         flush();
-      } catch {}
+      }
     }
   }
 
@@ -5729,6 +5733,12 @@ export class Store {
   /// busy disk or WAL checkpoint does not amplify dozens of per-profile commits into multi-second main-thread stalls.
   setProfileStatuses(writes: readonly ProfileStatusWrite[]): void {
     if (writes.length === 0) return;
+    const hoursFor = (w: ProfileStatusWrite): readonly QuotaHour[] => {
+      if (w.quotaHours !== undefined) return w.quotaHours;
+      if (w.quota === undefined) return [];
+      const row = profileQuotaHour(w.profile, w.quota);
+      return row === null ? [] : [row];
+    };
     const writeOne = (w: ProfileStatusWrite) => {
       const hasCheck = w.check !== undefined;
       const hasQuota = w.quota !== undefined;
@@ -5753,18 +5763,11 @@ export class Store {
           w.profile, JSON.stringify(w.quota), checkedAt(w.quota),
         );
       }
-      if (hasQuota) {
-        const row = profileQuotaHour(w.profile, w.quota);
-        if (row !== null) this.#writeProfileQuotaHour(row);
-      }
+      for (const row of hoursFor(w)) this.#writeProfileQuotaHour(row);
     };
-    if (writes.length === 1) {
-      const only = writes[0]!;
-      const row = only.quota !== undefined ? profileQuotaHour(only.profile, only.quota) : null;
-      if (row === null) {
-        writeOne(only);
-        return;
-      }
+    if (writes.length === 1 && hoursFor(writes[0]!).length === 0) {
+      writeOne(writes[0]!);
+      return;
     }
     this.#tx(() => {
       for (const w of writes) writeOne(w);
@@ -7211,8 +7214,8 @@ function normalizeAcceptProposalFields(
   return { finalName, dbNote, outNote, dbRefs, outRefs };
 }
 
-/// A batched write to `profile_status` (and `profile_quota_hours` when `quota` carries hour windows).
-export type ProfileStatusWrite = { profile: string; check?: Json; quota?: Json };
+/// A batched write to `profile_status` (and `profile_quota_hours` when `quotaHours` or `quota` carries hour windows).
+export type ProfileStatusWrite = { profile: string; check?: Json; quota?: Json; quotaHours?: readonly QuotaHour[] };
 
 /// Computes the `profile_quota_hours` row that `setProfileQuota` / `setProfileStatuses` writes for `quota`, or null.
 export function profileQuotaHour(profile: string, quota: Json): QuotaHour | null {
