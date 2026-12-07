@@ -27,8 +27,8 @@ export const COUNTS = [
   "back_samples", "back_survived", "back_reopened_resumed", "back_reopened_afresh", "back_unreached_30s", "back_again",
   "race_old", "race_new", "race_neither", "race_main_timeout",
   "direct_samples", "direct_bytes", "direct_ms", "relay_samples", "relay_bytes", "relay_ms",
-  "round_samples", "round_resumed", "round_cut", "round_requests", "round_unchanged", "round_bytes", "round_resumed_bytes",
-  "round_events_bytes",
+  "round_samples", "round_resumed", "round_cut", "round_cut_bytes", "round_requests", "round_unchanged", "round_bytes",
+  "round_sent_bytes", "round_resumed_bytes", "round_events_bytes",
 ] as const;
 type Counter = (typeof COUNTS)[number];
 type Maximum = (typeof MAXIMA)[number];
@@ -326,18 +326,24 @@ export function extractClientMetrics(
           }
           case "station.first_round": {
             // What a station's first round of sync cost (client/core-ts/src/station/first-round.ts); by kind it stays in the trace.
+            // A round cut short is counted apart, its bytes in round_cut_bytes alone: the sums are of whole rounds.
             const bytes = n("round.bytes");
-            if (bytes === undefined || bytes < 0) continue;
+            if (bytes === undefined) continue;
             count("round_samples");
-            if (get("cut") === true) count("round_cut");
+            if (get("cut") === true) {
+              count("round_cut");
+              count("round_cut_bytes", bytes);
+              break;
+            }
             if (get("resumed") === true) {
               count("round_resumed");
               count("round_resumed_bytes", bytes);
             }
             count("round_bytes", bytes);
-            count("round_requests", Math.max(0, n("round.requests") ?? 0));
-            count("round_unchanged", Math.max(0, n("round.unchanged") ?? 0));
-            count("round_events_bytes", Math.max(0, n("round.events_bytes") ?? 0));
+            count("round_sent_bytes", n("round.sent_bytes") ?? 0);
+            count("round_requests", n("round.requests") ?? 0);
+            count("round_unchanged", n("round.unchanged") ?? 0);
+            count("round_events_bytes", n("round.events_bytes") ?? 0);
             break;
           }
           case "station.back": {

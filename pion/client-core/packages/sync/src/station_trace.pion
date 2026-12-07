@@ -167,7 +167,7 @@ fn StationTransport::with_client_trace(t : StationTransport, st : String, report
       (t.request_k)(method, path, station_trace_headers(headers, trace), body, fn(answer) {
         match answer {
           effect::Exit::Succeeded(r) => {
-            reports.first_round_replied(st, path, r.status, r.body.length().to_int64())
+            reports.first_round_replied(st, path, r.status, r.body.length().to_int64(), body.length().to_int64())
             reports.end_http_span(trace, r.status, r.body.length())
           }
           effect::Exit::Failed(e) => reports.end_http_span(trace, 0, -1, failed=station_failed(e))
@@ -266,7 +266,7 @@ fn StationStreams::with_client_trace(t : StationStreams, st : String, reports : 
         on_piece(bytes)
       }, fn(answer) {
         if answer is effect::Exit::Succeeded(_) {
-          reports.first_round_replied(st, path, counts[0], counts[1].to_int64())
+          reports.first_round_replied(st, path, counts[0], counts[1].to_int64(), body.length().to_int64())
         }
         reports.end_http_span(trace, counts[0], counts[1], failed=match answer { effect::Exit::Failed(e) => station_failed(e); _ => false }, cancelled=answer is effect::Exit::Interrupted)
         k(answer)

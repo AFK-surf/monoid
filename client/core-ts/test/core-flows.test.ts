@@ -484,6 +484,9 @@ test("a_stations_first_round_is_said_once_over_with_what_each_kind_of_answer_cos
   const kinds = ["overview", "marks", "shared", "jobs", "sessions", "threads", "changed", "batch", "other"];
   assert.equal(n("requests"), kinds.reduce((sum, k) => sum + n(`${k}.requests`), 0));
   assert.equal(n("bytes"), kinds.reduce((sum, k) => sum + n(`${k}.bytes`), 0));
+  assert.equal(n("sent_bytes"), kinds.reduce((sum, k) => sum + n(`${k}.sent_bytes`), 0));
+  // The history's reads send what they ask for.
+  assert.ok(n("batch.requests") === 0 || n("batch.sent_bytes") > 0, JSON.stringify(attrs));
   assert.ok(n("events_bytes") >= 0);
   core.close();
 });

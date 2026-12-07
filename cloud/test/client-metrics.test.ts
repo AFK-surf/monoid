@@ -78,17 +78,18 @@ test("extraction counts reported events and takes latency only from successful s
   assert.equal(extractClientMetrics(resources([span("bar.switch", { duration_ms: 40 })]), null), null);
 });
 
-test("a station's first round is summed: rounds, those resumed or cut, their answers, unchanged ones and bytes", () => {
+test("a station's first round is summed: whole rounds, those resumed, their answers, unchanged ones and bytes both ways; cut ones apart", () => {
   const delta = extractClientMetrics(resources([
-    span("station.first_round", { resumed: false, "round.requests": 9, "round.bytes": 48_000, "round.unchanged": 0, "round.events_bytes": 1200, "round.overview.bytes": 900 }),
-    span("station.first_round", { resumed: true, "round.requests": 4, "round.bytes": 300, "round.unchanged": 3, "round.events_bytes": 5000 }),
-    span("station.first_round", { resumed: true, cut: true, "round.requests": 1, "round.bytes": 0, "round.unchanged": 1, "round.events_bytes": 0 }),
+    span("station.first_round", { resumed: false, "round.requests": 9, "round.bytes": 48_000, "round.sent_bytes": 400, "round.unchanged": 0, "round.events_bytes": 1200, "round.overview.bytes": 900 }),
+    span("station.first_round", { resumed: true, "round.requests": 4, "round.bytes": 300, "round.sent_bytes": 2048, "round.unchanged": 3, "round.events_bytes": 5000 }),
+    // Cut short: counted apart, none of it in the whole rounds' sums.
+    span("station.first_round", { resumed: true, cut: true, "round.requests": 1, "round.bytes": 700, "round.sent_bytes": 90, "round.unchanged": 1, "round.events_bytes": 30 }),
     // Not a round's: no bytes said.
     span("station.first_round", { resumed: true }),
   ]), null)!;
   assert.deepEqual(delta.metrics.counts, {
-    round_samples: 3, round_resumed: 2, round_cut: 1, round_requests: 14, round_unchanged: 4,
-    round_bytes: 48_300, round_resumed_bytes: 300, round_events_bytes: 6200,
+    round_samples: 3, round_cut: 1, round_cut_bytes: 700, round_resumed: 1, round_requests: 13, round_unchanged: 3,
+    round_bytes: 48_300, round_sent_bytes: 2448, round_resumed_bytes: 300, round_events_bytes: 6200,
   });
 });
 

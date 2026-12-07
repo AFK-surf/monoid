@@ -1,8 +1,8 @@
 // What a station's first round of sync costs, said once as it is over (`station.first_round`, a span of its own): from
 // its stream opening after the device was away (`history_catching_from`: read afresh, or `resumed` from where the
 // device was) until nothing is left to catch up on there (`catching` none again), each answer that came meanwhile, by
-// what it was of (`first_round_kind`), with its body's bytes as `http.response.body.size` counts them and whether it
-// was unchanged (304), and the bytes its events stream brought. Only said: nothing is asked or held back for it.
+// what it was of (`first_round_kind`), with its body's bytes as `http.response.body.size` counts them, the bytes its
+// request sent (`http.request.body.size`) and whether it was unchanged (304), and the bytes its events stream brought. Only said: nothing is asked or held back for it.
 // 1:1 with `client/core-ts/src/station/first-round.ts` and `sync.ts` `#roundBegins` / `#roundOver` / `#roundEnds`.
 import "base_codec"
 
@@ -21,6 +21,12 @@ pub fn first_round_kind(path : String) -> String {
   }
   if route == "/changed/shared" {
     return "shared"
+  }
+  if route == "/changed/sessions" {
+    return "sessions"
+  }
+  if route == "/changed/threads" {
+    return "threads"
   }
   if route.starts_with("/changed/") {
     return "changed"
@@ -41,9 +47,10 @@ pub fn first_round_is_events(path : String) -> Bool {
 
 pub struct FirstRound {
   pub resumed : Bool
-  /// Per kind, in `first_round_kinds` order: answers, bytes, unchanged.
+  /// Per kind, in `first_round_kinds` order: answers, bytes, bytes sent, unchanged.
   requests : Array[Int64]
   bytes : Array[Int64]
+  sent : Array[Int64]
   unchanged : Array[Int64]
   mut events : Int64
 }
@@ -56,16 +63,17 @@ pub fn FirstRound::new(resumed : Bool) -> FirstRound {
     }
     out
   }
-  FirstRound::{ resumed, requests: zero(), bytes: zero(), unchanged: zero(), events: 0L }
+  FirstRound::{ resumed, requests: zero(), bytes: zero(), sent: zero(), unchanged: zero(), events: 0L }
 }
 
-/// An answer that came (any status), its body's bytes.
-pub fn FirstRound::replied(self : FirstRound, path : String, status : Int, bytes : Int64) -> Unit {
+/// An answer that came (any status), its body's bytes, and the bytes its request sent.
+pub fn FirstRound::replied(self : FirstRound, path : String, status : Int, bytes : Int64, sent : Int64) -> Unit {
   let kind = first_round_kind(path)
   for i in 0..<first_round_kinds.length() {
     if first_round_kinds[i] == kind {
       self.requests[i] = self.requests[i] + 1L
       self.bytes[i] = self.bytes[i] + (if bytes > 0L { bytes } else { 0L })
+      self.sent[i] = self.sent[i] + (if sent > 0L { sent } else { 0L })
       if status == 304 {
         self.unchanged[i] = self.unchanged[i] + 1L
       }
@@ -85,6 +93,7 @@ pub fn FirstRound::streamed(self : FirstRound, bytes : Int64) -> Unit {
 pub fn FirstRound::attrs(self : FirstRound, cut : Bool) -> Array[(String, base_codec::Json)] {
   let mut requests = 0L
   let mut bytes = 0L
+  let mut sent = 0L
   let mut unchanged = 0L
   let each : Array[(String, base_codec::Json)] = []
   for i in 0..<first_round_kinds.length() {
@@ -93,10 +102,12 @@ pub fn FirstRound::attrs(self : FirstRound, cut : Bool) -> Array[(String, base_c
     }
     requests = requests + self.requests[i]
     bytes = bytes + self.bytes[i]
+    sent = sent + self.sent[i]
     unchanged = unchanged + self.unchanged[i]
     let kind = first_round_kinds[i]
     each.push(("stillfail.round." + kind + ".requests", base_codec::json_int64(self.requests[i])))
     each.push(("stillfail.round." + kind + ".bytes", base_codec::json_int64(self.bytes[i])))
+    each.push(("stillfail.round." + kind + ".sent_bytes", base_codec::json_int64(self.sent[i])))
     each.push(("stillfail.round." + kind + ".unchanged", base_codec::json_int64(self.unchanged[i])))
   }
   let out : Array[(String, base_codec::Json)] = [("stillfail.resumed", base_codec::json_bool(self.resumed))]
@@ -105,6 +116,7 @@ pub fn FirstRound::attrs(self : FirstRound, cut : Bool) -> Array[(String, base_c
   }
   out.push(("stillfail.round.requests", base_codec::json_int64(requests)))
   out.push(("stillfail.round.bytes", base_codec::json_int64(bytes)))
+  out.push(("stillfail.round.sent_bytes", base_codec::json_int64(sent)))
   out.push(("stillfail.round.unchanged", base_codec::json_int64(unchanged)))
   out.push(("stillfail.round.events_bytes", base_codec::json_int64(self.events)))
   for a in each {
@@ -132,9 +144,11 @@ fn ClientReports::first_round_begins(r : ClientReports, st : String, resumed : B
 }
 
 /// An answer of the station's that came, for its first round under way.
-fn ClientReports::first_round_replied(r : ClientReports, st : String, path : String, status : Int, bytes : Int64) -> Unit {
+fn ClientReports::first_round_replied(
+  r : ClientReports, st : String, path : String, status : Int, bytes : Int64, sent : Int64,
+) -> Unit {
   match r.first_rounds.get(st) {
-    Some(open) => open.round.replied(path, status, bytes)
+    Some(open) => open.round.replied(path, status, bytes, sent)
     None => ()
   }
 }
