@@ -488,3 +488,72 @@ test "sched policy: an answer past its size is never parsed" {
   let _ = rt.run_ready()
   sq_must(sq_held(core).epoch == 1L, "within it: kept")
 }
+
+test "sched policy: a read let go of as the workspace's authorization moved is read anew where it was asked again, else asked again as shown" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  let _ = sq_shown(core, 1)
+  sq_must(st2.count("GET", SQ_POLICY_PATH) == 1, "one out")
+  // asked again while it is out (a stream come back, an event), then the workspace's authorization moves on
+  core.sched_policy_read(ch_st("st2"))
+  let _ = core.auth.bump_workspace(CH_WS)
+  st2.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, SQ_EDGE_OAK))
+  let _ = rt.run_ready()
+  sq_must(core.choose.sched.get(CH_WS).is_none(), "the answer under the old authorization dropped")
+  sq_must(st2.count("GET", SQ_POLICY_PATH) == 2, "read anew under the new one: " + st2.count("GET", SQ_POLICY_PATH).to_string())
+  st2.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, SQ_EDGE_OAK))
+  let _ = rt.run_ready()
+  sq_must(sq_held(core).epoch == 1L, "kept")
+  // let go of with nothing asked again: not marked asked, so asked again as the page shows
+  let _ = sq_shown(core, 2)
+  sq_must(st3.count("GET", SQ_POLICY_PATH) == 1, "Oak's still out")
+  let _ = core.auth.bump_workspace(CH_WS)
+  st3.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  let _ = rt.run_ready()
+  sq_must(!core.choose.sched_asked.contains(ch_st("st3")), "not marked asked")
+  // (the page made again, as what it reads changed: `sq_host`'s refresh)
+  core.router.invalidate_first_reads(fn(t) { t.name == "newChat" })
+  let _ = sq_shown(core, 3)
+  sq_must(st3.count("GET", SQ_POLICY_PATH) == 2, "asked again as shown")
+}
+
+test "sched policy: an answer growing past its size is let go of at once, before its end" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  // Elm's answers come as a stream the test feeds, never ending unless told
+  let heads : Array[(Int, Array[(String, String)]) -> Unit] = []
+  let pieces : Array[(Bytes) -> Unit] = []
+  let ends : Array[(effect::Exit[Unit]) -> Unit] = []
+  core.set_station_streams(ch_st("st2"), StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      heads.push(head)
+      pieces.push(piece)
+      ends.push(k)
+    },
+    duplex_k: None,
+    screen_k: None,
+  })
+  let _ = sq_shown(core, 1)
+  sq_must(pieces.length() == 1 && core.choose.sched_reading.get(ch_st("st2")).is_some(), "Elm's read out")
+  (heads[0])(200, [])
+  (pieces[0])(Bytes::new(200000))
+  let _ = rt.run_ready()
+  sq_must(core.choose.sched_reading.get(ch_st("st2")).is_some(), "within its size: still out")
+  (pieces[0])(Bytes::new(200000))
+  let _ = rt.run_ready()
+  sq_must(core.choose.sched_reading.get(ch_st("st2")).is_none(), "past it: let go of at once, though the stream never ended")
+  sq_must(core.choose.sched.get(CH_WS).is_none() && !core.choose.sched_asked.contains(ch_st("st2")), "nothing kept, asked again as shown")
+  // (the stream ending late answers nothing again)
+  (ends[0])(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  core.router.invalidate_first_reads(fn(t) { t.name == "newChat" })
+  let _ = sq_shown(core, 2)
+  sq_must(pieces.length() == 2, "asked again")
+}

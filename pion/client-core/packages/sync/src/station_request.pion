@@ -144,6 +144,7 @@ pub fn read_within_k(
   json : Bool = false,
   bounded : Bool = true,
   may : () -> Bool = fn() -> Bool { true },
+  cut : Option[effect::Deferred[Unit]] = None,
 ) -> Unit {
   // (one handed on as it comes, a preview's stream, waits as long as it is open: `requests.ts` `previewStream`)
   if !bounded {
@@ -184,10 +185,25 @@ pub fn read_within_k(
         done,
       )
     },
-    fn(done : (effect::Exit[Unit]) -> Unit) -> Unit { idle_watch_k(last, headed, head_ms, body_ms, done) },
+    fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      match cut {
+        // (cut short by its reader, as by its silence: the read let go of at once, `TOO_LARGE`)
+        Some(d) => effect::race_first_k(
+          fn(w : (effect::Exit[Unit]) -> Unit) -> Unit { idle_watch_k(last, headed, head_ms, body_ms, w) },
+          fn(w : (effect::Exit[Unit]) -> Unit) -> Unit {
+            d.wait_k(fn(_ex : effect::Exit[Unit]) -> Unit { w(effect::Exit::Failed(effect::EffectError::Custom(TOO_LARGE))) })
+          },
+          done,
+        )
+        None => idle_watch_k(last, headed, head_ms, body_ms, done)
+      }
+    },
     k,
   )
 }
+
+/// What a read cut short as it grew past its reader's bound fails with.
+let TOO_LARGE : String = "too_large"
 
 /// Collect a JSON response with the same idle deadline for its head and each piece of its body.
 fn read_json_reply_k(
@@ -196,15 +212,32 @@ fn read_json_reply_k(
 ) -> Unit {
   let head : Array[(Int, Array[(String, String)])] = [(0, [])]
   let pieces : Array[Bytes] = []
-  // (`most` > 0: what is kept of the body, in bytes; past it nothing more is kept and the read fails `too_large`)
+  // (`most` > 0: what is kept of the body, in bytes; past it nothing more is kept and the read is answered `TOO_LARGE`
+  // at once, never after the stream's end, and let go of as a silent one is; `k` is called once)
   let held : Array[Int] = [0]
+  let answered : Array[Bool] = [false]
+  let once = fn(ex : effect::Exit[HttpReply]) -> Unit {
+    if !answered[0] {
+      answered[0] = true
+      k(ex)
+    }
+  }
+  let cut : Option[effect::Deferred[Unit]] = if most > 0 { Some(effect::Deferred::new()) } else { None }
   read_within_k(
     streams, method_name, path, headers, body,
     fn(status : Int, hs : Array[(String, String)]) -> Unit { head[0] = (status, hs) },
     fn(piece : Bytes) -> Unit {
+      if held[0] > most && most > 0 {
+        return
+      }
       if most > 0 && held[0] + piece.length() > most {
         held[0] = most + 1
         pieces.clear()
+        once(effect::Exit::Failed(effect::EffectError::Custom(TOO_LARGE)))
+        match cut {
+          Some(d) => { let _ = d.succeed(()) }
+          None => ()
+        }
       } else {
         held[0] = held[0] + piece.length()
         pieces.push(piece)
@@ -212,16 +245,16 @@ fn read_json_reply_k(
     },
     fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
-        effect::Exit::Succeeded(_) if most > 0 && held[0] > most => k(effect::Exit::Failed(effect::EffectError::Custom("too_large")))
+        effect::Exit::Succeeded(_) if most > 0 && held[0] > most => once(effect::Exit::Failed(effect::EffectError::Custom(TOO_LARGE)))
         effect::Exit::Succeeded(_) => {
           let (status, hs) = head[0]
-          k(effect::Exit::Succeeded(HttpReply::{ status, headers: hs, body: join_pieces(pieces) }))
+          once(effect::Exit::Succeeded(HttpReply::{ status, headers: hs, body: join_pieces(pieces) }))
         }
-        effect::Exit::Failed(error) => k(effect::Exit::Failed(error))
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(error) => once(effect::Exit::Failed(error))
+        effect::Exit::Interrupted => once(effect::Exit::Interrupted)
       }
     },
-    json=true, may=may,
+    json=true, may=may, cut=cut,
   )
 }
 
