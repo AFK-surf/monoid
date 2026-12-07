@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "sf"
 import "signals"
+import "text"
 import "ui"
 import "utf16"
 import "view"
@@ -19,7 +20,7 @@ import "view"
 struct Adding {
   existing : signals::Signal[Bool]
   tasks : signals::Signal[Bool]
-  made : signals::Signal[Option[(String, String, String, String)]]
+  made : signals::Signal[Option[(String, String, String)]]
   run_tab : signals::Signal[String]
   error : signals::Signal[String]
   own_step : signals::Signal[Bool]
@@ -538,7 +539,7 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
     if tasks { obj([("workspace", str(here.workspace)), ("name", str(name))]) } else { obj([("workspace", str(here.workspace)), ("name", str(name)), ("account", str(here.sub))]) },
     fn(r) {
       match r {
-        Ok(v) => adding.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"), text(Some(v), "token"))))
+        Ok(v) => adding.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"))))
         Err(e) => {
           adding.error.set(error_text(e))
           adding.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
@@ -550,10 +551,9 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
 
 ///|
 /// The steps in node `v` (add_station_steps', its buttons the panel's foot): the name's line (`label`), its field
-/// (`placeholder` in it while it is empty) and why the
-/// command could not be made; joined, said in green; else the commands to run there (macOS's and Linux's, Windows'
-/// and still.fail's container's where the cloud gave them), each under its system's name and copied from here, and
-/// the wait.
+/// (`placeholder` in it while it is empty) and why the command could not be made; joined, said in green; else one
+/// copyable command behind a platform switcher (macOS/Linux, Windows, and Docker where the cloud gave them, defaulting
+/// to Windows on Windows and macOS/Linux elsewhere), and the wait.
 fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : String, placeholder? : String, close? : () -> Unit) -> Unit {
   let label = match label { Some(x) => x, None => tr("android-settings.station.name") }
   let placeholder = match placeholder { Some(x) => x, None => tr("android-settings.station.namePlaceholder") }
@@ -574,22 +574,19 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
       1 => joined_line_node(b, fn() { text(station_joined(core, here), "name") })
       _ => {
         sf::words_node(b, fn() { tr("android-settings.station.run") }, fn() { step_run_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-        let tabs = fn() -> Array[(String, String, String, String)] {
+        let tabs = fn() -> Array[(String, String, String, String, String)] {
           match adding.made.get() {
-            Some((install, win, docker, token)) => {
-              let out : Array[(String, String, String, String)] = [("unix", tr("android-settings.station.runUnix"), install, "")]
+            Some((install, win, docker)) => {
+              let out : Array[(String, String, String, String, String)] = [("unix", tr("android-settings.station.runUnix"), "$", install, "")]
               if win != "" {
-                out.push(("windows", "Windows", win, tr("android-settings.station.runWindowsNote")))
+                out.push(("windows", "Windows", "PS>", win, tr("android-settings.station.runWindowsNote")))
               }
               if docker != "" {
-                out.push(("docker", tr("android-settings.station.runDocker"), docker, ""))
-              }
-              if token != "" {
-                out.push(("token", tr("android-settings.station.runToken"), token, ""))
+                out.push(("docker", tr("android-settings.station.runDocker"), "$", docker, ""))
               }
               out
             }
-            Option::None => [("unix", tr("android-settings.station.runUnix"), "", "")]
+            Option::None => [("unix", tr("android-settings.station.runUnix"), "$", "", "")]
           }
         }
         let chosen = fn() -> Int {
@@ -609,27 +606,181 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
           }
           0
         }
-        b.show(fn() { tabs().length() > 1 }, fn(bar) {
-          add_choice_node(bar, fn() { collections::arr_map(tabs(), fn(x) { x.1 }) }, chosen, fn(i) {
-            let list = tabs()
-            if i >= 0 && i < list.length() {
-              adding.run_tab.set(list[i].0)
-            }
-          })
-        }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        command_node(b, fn() {
+        let current_prompt = fn() {
           let list = tabs()
           let i = chosen()
-          if i >= 0 && i < list.length() { list[i].2 } else { "" }
-        })
-        let tab_note = fn() {
+          if i >= 0 && i < list.length() { list[i].2 } else { "$" }
+        }
+        let current_cmd = fn() {
           let list = tabs()
           let i = chosen()
           if i >= 0 && i < list.length() { list[i].3 } else { "" }
         }
-        b.show(fn() { tab_note() != "" }, fn(n) {
-          sf::words_node(n, tab_note, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        let tab_note = fn() {
+          let list = tabs()
+          let i = chosen()
+          if i >= 0 && i < list.length() { list[i].4 } else { "" }
+        }
+        let copied = signals::signal(false)
+        let copied_off : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+        b.owns(fn() { (copied_off.v)() }) |> ignore
+        let clear_copied = fn() {
+          (copied_off.v)()
+          copied_off.v = fn() { }
+          copied.set(false)
+        }
+        // Sculpted unified terminal command card: integrated platform tabs + copy pill in header, full wrapped
+        // monospace command with subtle shell prompt in body, and conditional Windows note tucked into the card foot.
+        b.box(fn(card) {
+          card
+          .radius(.Is(14.0), loc="src/sfapp/settings/station_add.pion@stillfail")
+          .clips(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail")
+          .ground(.By(fn() { if sf::theme().dark { sf::theme().p.list } else { sf::theme().p.card } }), loc="src/sfapp/settings/station_add.pion@stillfail")
+          .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfapp/settings/station_add.pion@stillfail")
+          |> ignore
+          // Header bar: platform tabs on left, Copy pill on right.
+          card.box(fn(hdr) {
+            hdr
+            .row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail")
+            .padding(.Is((8.0, 8.0, 8.0, 8.0)), loc="src/sfapp/settings/station_add.pion@stillfail")
+            .gap(.Is(4.0), loc="src/sfapp/settings/station_add.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail")
+            .ground(.By(fn() { if sf::theme().dark { sf::theme().p.card } else { sf::theme().p.list } }), loc="src/sfapp/settings/station_add.pion@stillfail")
+            |> ignore
+            hdr.show(fn() { tabs().length() > 1 }, fn(bar) {
+              bar.row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail").gap(.Is(2.0), loc="src/sfapp/settings/station_add.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              bar.each(fn() { collections::arr_mapi(tabs(), fn(i, item) { (i, item.0, item.1) }) }, fn(x) { x.1 }, fn(slot, x) {
+                let idx = fn() { x.get().0 }
+                let id = fn() { x.get().1 }
+                let lbl = fn() { x.get().2 }
+                let on = fn() { chosen() == idx() }
+                sf::action_box_node(slot, lbl, selected=on, fn(_) {
+                  adding.run_tab.set(signals::untracked(id))
+                  clear_copied()
+                }, fn(pill) {
+                  pill
+                  .row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail")
+                  .height(.Is(Some(26.0)), loc="src/sfapp/settings/station_add.pion@stillfail")
+                  .padding(.Is((9.0, 0.0, 9.0, 0.0)), loc="src/sfapp/settings/station_add.pion@stillfail")
+                  .lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail")
+                  .radius(.Is(6.0), loc="src/sfapp/settings/station_add.pion@stillfail")
+                  .ground(.By(fn() { if on() { if sf::theme().dark { sf::theme().p.raised } else { sf::theme().p.card } } else { 0L } }), loc="src/sfapp/settings/station_add.pion@stillfail")
+                  .edge(.By(fn() { if on() { (0.5, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfapp/settings/station_add.pion@stillfail")
+                  .shadow(.By(fn() { if on() && !sf::theme().dark { (1.0, 0.0, sf::theme().p.shadow) } else { (0.0, 0.0, 0L) } }), loc="src/sfapp/settings/station_add.pion@stillfail")
+                  |> ignore
+                  sf::hover_ground_node(pill, on=fn() { !on() })
+                  sf::words_node(pill, lbl, fn() { ui::text_style(size=.Caption, weight=if on() { .Medium } else { .Normal }, color=if on() { .Fg } else { .Muted }, wrap=false) }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+                }, loc="src/sfapp/settings/station_add.pion@stillfail")
+                |> ignore
+              }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            hdr.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            sf::action_box_node(hdr, fn() { sf::t(if copied.get() { "common.copied" } else { "common.copy" }) }, fn(_) {
+              ui::clipboard_set(signals::untracked(current_cmd))
+              (copied_off.v)()
+              copied.set(true)
+              copied_off.v = hdr.at_moment(hdr.logic_at() + 2000.0, fn() { copied.set(false) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            }, fn(k) {
+              k
+              .row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .height(.Is(Some(26.0)), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .padding(.Is((9.0, 0.0, 9.0, 0.0)), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .gap(.Is(4.0), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .radius(.Is(6.0), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .ground(.By(fn() { if copied.get() { sf::theme().p.green_bg } else if sf::theme().dark { sf::theme().p.raised } else { sf::theme().p.card } }), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .edge(.By(fn() { if copied.get() { (0.5, sf::alpha(sf::theme().p.green, 0.35)) } else { (0.5, sf::theme().p.line) } }), loc="src/sfapp/settings/station_add.pion@stillfail")
+              |> ignore
+              sf::hover_ground_node(k, on=fn() { !copied.get() })
+              sf::icon_node(k, "copy", 12.0, .By(fn() { if copied.get() { sf::theme().p.green_ink } else { sf::theme().p.muted } }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              k.box(fn(cl) {
+                cl
+                .words(.By(fn() { sf::t(if copied.get() { "common.copied" } else { "common.copy" }) }), loc="src/sfapp/settings/station_add.pion@stillfail")
+                .words_look(.By(fn() { ui::style_words(ui::text_style(size=.Caption, weight=.Medium, wrap=false)) }), loc="src/sfapp/settings/station_add.pion@stillfail")
+                .ink(.By(fn() { if copied.get() { sf::theme().p.green_ink } else { sf::theme().p.text } }), loc="src/sfapp/settings/station_add.pion@stillfail")
+                |> ignore
+              }, loc="src/sfapp/settings/station_add.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            |> ignore
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          |> ignore
+          sf::panel_rule_node(card, loc="src/sfapp/settings/station_add.pion@stillfail")
+          // Monospace command body with subtle prompt prefix and full wrapped text.
+          card.box(fn(body) {
+            body
+            .row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail")
+            .padding(.Is((14.0, 12.0, 14.0, 14.0)), loc="src/sfapp/settings/station_add.pion@stillfail")
+            .gap(.Is(8.0), loc="src/sfapp/settings/station_add.pion@stillfail")
+            .lines_up(.Is(Some(.Start)), loc="src/sfapp/settings/station_add.pion@stillfail")
+            |> ignore
+            body.box(fn(pr) {
+              pr
+              .shrink(.Is(0.0), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .words_runs(.By(fn() { [text::span(current_prompt(), mono=true)] }), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .words_look(.By(fn() {
+                view::WordsLook::{
+                  size: sf::theme().t.caption,
+                  weight: 500,
+                  line: 19.0,
+                  wrap: false,
+                  tracking: view::letters_own,
+                  balance: false,
+                  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+                }
+              }), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .ink(.By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            |> ignore
+            body.box(fn(cw) {
+              cw
+              .grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .words_runs(.By(fn() { [text::span(current_cmd(), mono=true)] }), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .words_look(.By(fn() {
+                view::WordsLook::{
+                  size: sf::theme().t.caption,
+                  weight: 400,
+                  line: 19.0,
+                  wrap: true,
+                  tracking: view::letters_own,
+                  balance: false,
+                  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+                }
+              }), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .ink(.By(fn() { sf::theme().p.text }), loc="src/sfapp/settings/station_add.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            |> ignore
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          |> ignore
+          // Conditional Windows note strip tucked cleanly at the card foot.
+          card.show(fn() { tab_note() != "" }, fn(foot) {
+            sf::panel_rule_node(foot, loc="src/sfapp/settings/station_add.pion@stillfail")
+            foot.box(fn(n) {
+              n
+              .row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .padding(.Is((14.0, 8.0, 14.0, 9.0)), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .gap(.Is(6.0), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .lines_up(.Is(Some(.Start)), loc="src/sfapp/settings/station_add.pion@stillfail")
+              .ground(.By(fn() { if sf::theme().dark { sf::theme().p.card } else { sf::theme().p.list } }), loc="src/sfapp/settings/station_add.pion@stillfail")
+              |> ignore
+              sf::first_line_node(n, .Meta, fn(ic) {
+                sf::icon_node(ic, "info", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              }, leading=.L5, loc="src/sfapp/settings/station_add.pion@stillfail")
+              |> ignore
+              n.box(fn(nw) {
+                nw.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+                sf::words_node(nw, tab_note, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              }, loc="src/sfapp/settings/station_add.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            |> ignore
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        |> ignore
         sf::words_node(b, fn() { fill("android-settings.station.runNote", [("app", sf::product())]) }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
         sf::wait_line_node(b, fn() { tr("android-settings.station.waiting") }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
@@ -656,13 +807,6 @@ fn own_step_node(b : view::View, core : Core, close : () -> Unit) -> Unit {
 /// 去安全设置 at the start of its line, under why it was refused.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: own_step_line
-
-///|
-/// A command to run on the machine in `parent`, `words` as they are now: the library's block of a command to copy
-/// (`@sf.code_block_node`'s `command`), as every command of the app is.
-fn command_node(parent : view::View, words : () -> String) -> Unit {
-  parent.box(fn(b) { sf::code_block_node(b, words, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfapp/settings/station_add.pion@stillfail") }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-}
 
 ///|
 /// The steps one under another, 10 apart.

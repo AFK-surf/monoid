@@ -582,6 +582,7 @@ pub fn reset() -> Unit {
   machine_sessions_asked.clear()
   adding.existing.set(false)
   adding.made.set(Option::None)
+  adding.run_tab.set("")
   adding.error.set("")
   adding.known.set([])
   adding.took.clear(loc="src/sfapp/settings/core.pion@stillfail")
