@@ -625,11 +625,14 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let _ = owner.nudging.remove(key)
   cancel_waiting(owner, key)
   if cap_paused && has_pending {
+    owner.failover.cap_queue.force_jump(key)
     let _ = owner.failed_input.remove(key)
     match deliver_pending(w, s, e, db, owner) {
       Ok(_) => return Ok(())
       Err(err) => return Err((500, err))
     }
+  } else if cap_paused {
+    let _ = owner.failover.cap_queue.remove(key)
   }
   let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
   resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep)

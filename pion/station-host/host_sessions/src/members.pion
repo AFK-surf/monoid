@@ -343,7 +343,7 @@ fn post_member_message_with_cc(
   thread : String,
   author : String,
 ) -> host_http::Reply {
-  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events))
+  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events), owner=Some(owner))
   if resp.status == 200 {
     match sql_db::parse_int64_strict(thread) {
       Some(tid) if tid > 0L => {

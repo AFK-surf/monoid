@@ -174,8 +174,10 @@ test "P1-6 station_version wait reads real app OVERRIDE file and preserves resto
   debug_assert(base_codec::json_get(list_held, "overridden") is Some(Bool(true)), "overridden=true")
   debug_assert(field(list_held, "overrideBase") == "0.1.11120" && field(list_held, "overrideKind") == "overlay" && field(list_held, "overrideNote") == "testing fix", "override metadata fields")
   debug_assert(base_codec::json_get(list_held, "autoHeld") is Some(Bool(true)), "autoHeld=true when no autoWhen")
-  let list_wait = format_station_version_list("0.1.11120", base_codec::json_str("0.1.11125"), true, "beta", false, Some(base_codec::json_arr([base_codec::json_str("#9999")])), ov_doc)
+  let list_wait = format_station_version_list("0.1.11120", base_codec::json_str("0.1.11125"), true, "beta", false, format_auto_when_labels(match base_codec::json_parse("{\"wait\":[{\"kind\":\"pr\",\"value\":8270},{\"kind\":\"fix\",\"value\":123}]}") { Ok(j) => j; Err(_) => panic("parse") }), ov_doc)
   debug_assert(base_codec::json_get(list_wait, "autoHeld").is_none(), "autoHeld omitted when autoWhen is set")
+  debug_assert(base_codec::json_stringify(base_codec::json_get(list_wait, "autoWhen").unwrap_or(base_codec::json_null())) == "[\"#8270\",\"FB-123\"]", "autoWhen formatted as string array")
+  debug_assert(format_auto_when_labels(match base_codec::json_parse("{\"wait\":[]}") { Ok(j) => j; Err(_) => panic("parse") }).is_none(), "empty wait returns None so autoHeld applies")
   debug_assert(base_codec::json_get(list_wait, "overridden") is Some(Bool(true)), "overridden stays true with autoWhen")
 }
 
@@ -286,4 +288,9 @@ test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use
   lg.mark_relayed("lg1", Some(station_devices::LoginPerson::{ email: "alice@example.com", name: "Alice" }))
   let saved = match station_sys::read_file_strict(hdir + "/logins/history.json") { Ok(b) => b.to_string(); Err(_) => panic("missing history.json") }
   debug_assert(saved.contains("\"relayed\":true") && saved.contains("\"alice@example.com\""), "mark_relayed must persist doneBy/relayed to history.json: " + saved)
+
+  // P2-9: format_auto_when_labels aligns 1:1 with Node formatWaitCondition across all 5 condition kinds.
+  let aw_all = match base_codec::json_parse("{\"wait\":[{\"kind\":\"pr\",\"value\":42},{\"kind\":\"fix\",\"value\":\"99\"},{\"kind\":\"commit\",\"value\":\"0123456789abcdef9999\"},{\"kind\":\"version\",\"value\":\"0.2.0\"},{\"kind\":\"after\",\"value\":\"0.1.9\"}]}") { Ok(j) => j; Err(e) => panic(e) }
+  let fmt_aw = match format_auto_when_labels(aw_all) { Some(j) => base_codec::json_stringify(j); None => panic("expected formatted labels") }
+  debug_assert(fmt_aw == "[\"#42\",\"FB-99\",\"commit 0123456789ab\",\">= 0.2.0\",\"> 0.1.9\"]", "format_auto_when_labels mismatch: " + fmt_aw)
 }

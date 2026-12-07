@@ -38,16 +38,24 @@ fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app 
   Work::StationRead(StationSeen::{ version: station_version_in(w, app), note: station_note(w, data, app), channel: channel, feed: feed_text, included: included })
 }
 
-/// `readIncluded`: a release's included manifest, its size and SHA-256 the signed words', read whole.
-fn read_included(w : World, stop : host_runtime::CancelToken, src : host_upkeep::ReleaseSource, inc : station_cli::ReleaseIncludedRef) -> Option[Included] {
-  let dir = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/stillfail-included-" + random_hex8()
-  if !fs_mkdir_p(w, dir) { return None }
-  let path = dir + "/included.json"
-  let got = host_upkeep::fetch_file(w, stop, src.origin + "/releases/" + inc.file, "", path, inc.size, inc.sha256, 15000)
-  let text = if got.is_ok() { fs_read(w, path).unwrap_or("") } else { "" }
-  let _ = fs_remove(w, path)
-  let _ = fs_remove(w, dir)
-  if got.is_err() { io_eprintln(w, "updates: the station's included manifest not read"); return None }
+let INCLUDED_CACHE : Mutex[Map[String, Included]] = Mutex::new(Map::new())
+
+/// `readIncluded`: a release's included manifest, cached by its signed SHA-256 so repeated checks
+/// or wait-condition changes fetch it at most once (`station/src/updates/updates.ts`).
+fn read_included_with(inc : station_cli::ReleaseIncludedRef, fetch_text : () -> Result[String, String]) -> Option[Included] {
+  if inc.sha256 != "" {
+    let cache = INCLUDED_CACHE.lock()
+    let hit = cache.get(inc.sha256)
+    INCLUDED_CACHE.unlock()
+    match hit {
+      Some(v) => return Some(v)
+      None => ()
+    }
+  }
+  let text = match fetch_text() {
+    Ok(t) => t
+    Err(_) => return None
+  }
   let j = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return None }
   let nums = fn(key : String) -> ImmArray[Int64] {
     let out : Array[Int64] = []
@@ -56,7 +64,28 @@ fn read_included(w : World, stop : host_runtime::CancelToken, src : host_upkeep:
   }
   let commits : Array[String] = []
   match base_codec::json_get(j, "commits") { Some(Arr(xs)) => { for x in xs { match x { Str(c) => commits.push(c); _ => () } } }; _ => () }
-  Some(Included::{ prs: nums("prs"), fixes: nums("fixes"), commits: commits.to_imm() })
+  let parsed = Included::{ prs: nums("prs"), fixes: nums("fixes"), commits: commits.to_imm() }
+  if inc.sha256 != "" {
+    let cache = INCLUDED_CACHE.lock()
+    cache.set(inc.sha256, parsed)
+    INCLUDED_CACHE.unlock()
+  }
+  Some(parsed)
+}
+
+fn read_included(w : World, stop : host_runtime::CancelToken, src : host_upkeep::ReleaseSource, inc : station_cli::ReleaseIncludedRef) -> Option[Included] {
+  let out = read_included_with(inc, fn() -> Result[String, String] {
+    let dir = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/stillfail-included-" + random_hex8()
+    if !fs_mkdir_p(w, dir) { return Err("mkdir failed") }
+    let path = dir + "/included.json"
+    let got = host_upkeep::fetch_file(w, stop, src.origin + "/releases/" + inc.file, "", path, inc.size, inc.sha256, 15000)
+    let text = if got.is_ok() { fs_read(w, path).unwrap_or("") } else { "" }
+    let _ = fs_remove(w, path)
+    let _ = fs_remove(w, dir)
+    match got { Ok(_) => Ok(text); Err(e) => Err(e) }
+  })
+  if out is None { io_eprintln(w, "updates: the station's included manifest not read") }
+  out
 }
 
 /// `updateStation` (`to`: None) or `backStation`: the station taken as updating now; the plan made, the installer

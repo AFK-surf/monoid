@@ -556,8 +556,8 @@ fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64) -> Int64 { if self.
 // have no push): each local token login's allowance asked as it is due (probed hourly, a login kept from before this
 // run included), each copy's check and allowance asked of its host. Whether any was looked at.
 fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool) -> Bool {
-  if now < self.next_round { return false }
-  self.next_round = now + QUOTA_EVERY_MS
+  cloud_notify_tick(w, self.stop, self.pool, self.box, self.data, self.share, db, owner, now)
+  if now < self.next_round { return false }; self.next_round = now + QUOTA_EVERY_MS
   if !followed { return false }
   let ps = match disk_json(w,self.data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") { Arr(ps) => ps; _ => [] }; Err(_) => [] }
   let mut any = false
@@ -812,8 +812,7 @@ fn ProfileDoor::uncheck_outdated_for(self : ProfileDoor, w : World, id : String,
   })
 }
 
-// What a job came to, kept and answered: whether the overview changed.
-fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ProfileDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild) -> Bool {
+fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ProfileDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, deadline_fn~ : (String) -> Option[Int64] = fn(_ : String) -> Option[Int64] { None }) -> Bool {
   let overview = fn(ask : Option[host_mesh::MemberAsk]) -> OverviewBuild { overview_for(match ask { Some(a) => Some(a.viewer); None => None }) }
   match done {
     LoginPageOpened(token,id,generation,screen,nothing) => {
@@ -822,6 +821,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
     }
     Refused(token,status,words) => { self.release_borrowed_host_slot(token); answer_refused(self.asker(token),status,words); false }
     SessionCountsReady(_, err) => self.pending_overviews.finish_session_counts(overview_for, err)
+    CloudNoticesReady(raw, now_ms) => { cloud_notify_apply_ready(Some(w), db, self.data, owner, raw, now_ms, deadline_fn); false }
     Made(token,trial,login) => {
       let ask = self.asker(token)
       match self.made(w,trial) {

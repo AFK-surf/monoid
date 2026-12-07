@@ -117,7 +117,7 @@ test "parity(accounts-console): token renewal persists refresh token to home bef
   // Signed out on Console: renewal refused, existing key untouched.
   st.signed_out = true
   match renew_console_profile_core(dir, "opencode-go", base, now, http_fn, updater) {
-    Err(Refused(400, msg)) => debug_assert(msg == "invalid_grant", "refused invalid_grant: " + msg)
+    Err(Refused(400, msg, code)) => debug_assert(msg == "invalid_grant" && field(code, "key") == "station.quota.signInExpiredSaying", "refused invalid_grant: " + msg)
     _ => panic("expected Refused(400, invalid_grant)")
   }
   debug_assert(field(prop(ac_find_profile(dir, "opencode-go"), "access"), "key") == "st_3", "key stays st_3 after refused renewal")
@@ -166,7 +166,7 @@ test "parity(accounts-console): normal profile check recovers persisted token af
   let failing_updater = fn(_f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { Err("disk full") }
 
   // 1. First normal check hits renewal window: home persists st_2/rt_2 (fresh 30d expiresAt), but config write fails -> returns old key st_1.
-  let first_key = maybe_renew_console_before_check_core(dir, "go", home, "st_1", base, now, http_fn, failing_updater)
+  let first_key = match maybe_renew_console_before_check_core(dir, "go", home, "st_1", base, now, http_fn, failing_updater) { Ok(k) => k; Err(_) => panic("transient write fail should return Ok") }
   debug_assert(first_key == "st_1", "returns old key when config write fails")
   debug_assert(st.asked_grant_types.length() == 1, "one refresh HTTP call made")
   let persisted = match read_console(home) { Some(c) => c; None => panic("missing persisted home") }
@@ -175,7 +175,7 @@ test "parity(accounts-console): normal profile check recovers persisted token af
 
   // 2. Storage recovers: next normal profile check (outside renewal window) syncs st_2 into config.json with ZERO extra HTTP calls.
   let updater = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { ac_update_config_file(dir, f) }
-  let recovered_key = maybe_renew_console_before_check_core(dir, "go", home, "st_1", base, now + 5000L, http_fn, updater)
+  let recovered_key = match maybe_renew_console_before_check_core(dir, "go", home, "st_1", base, now + 5000L, http_fn, updater) { Ok(k) => k; Err(_) => panic("recovery should return Ok") }
   debug_assert(recovered_key == "st_2", "normal check recovers and returns st_2: " + recovered_key)
   debug_assert(st.asked_grant_types.length() == 1, "recovery sync makes zero extra refresh HTTP calls")
   let acc = prop(ac_find_profile(dir, "go"), "access")
@@ -184,7 +184,7 @@ test "parity(accounts-console): normal profile check recovers persisted token af
   // 3. Concurrent manual key edit: if user replaced access with a manual key while home still has a newer token, recovery MUST NOT overwrite it.
   let manual_cfg = "{\"profiles\":[{\"id\":\"go\",\"name\":\"Go\",\"access\":{\"kind\":\"opencode-go\",\"key\":\"sk-manual\"},\"home\":\"homes/go\",\"env\":{}}]}\n"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", manual_cfg.to_bytes()), "write manual key")
-  let after_manual = maybe_renew_console_before_check_core(dir, "go", home, "st_1", base, now + 10000L, http_fn, updater)
+  let after_manual = match maybe_renew_console_before_check_core(dir, "go", home, "st_1", base, now + 10000L, http_fn, updater) { Ok(k) => k; Err(_) => panic("manual key guard should return Ok") }
   debug_assert(after_manual == "st_1", "guarded recovery does not claim synced when config switched to manual key")
   let acc_manual = prop(ac_find_profile(dir, "go"), "access")
   debug_assert(field(acc_manual, "key") == "sk-manual" && (prop(acc_manual, "login") is Null), "manual key untouched by recovery path")

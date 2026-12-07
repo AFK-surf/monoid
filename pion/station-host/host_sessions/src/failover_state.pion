@@ -57,6 +57,10 @@ struct FailoverState {
   // What the workspace's plugins signalled to the scheduler (host_plugins signals.pion), read from memory by the pick
   // (`pick_among`) on the sessions actor, never a plugin run there. None: the station runs no plugins.
   mut sched_signals : Option[host_plugins::SignalStore]
+  // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
+  cap_queue : CapQueue
+  // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
+  cloud_notifier : CloudNotifier
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -73,6 +77,8 @@ fn FailoverState::new() -> FailoverState {
     auth_recheck_waiters: Map::new(),
     last_recheck_gen: Map::new(),
     sched_signals: None,
+    cap_queue: CapQueue::new(),
+    cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
   }
 }
 
