@@ -178,6 +178,28 @@ test("a_prompt_is_the_messages_it_carried_and_embers_words_around_them", () => {
   assert.equal(old[0].agent, true);
 });
 
+test("workspace_projects_is_stripped_only_as_the_station_writes_it", () => {
+  const note = (text: string) => parsePrompt(text)[1];
+  // Prose that names the tag, not at a line start or not closed, is kept whole.
+  assert.equal(note("Why does <workspace-projects> leak in history?"), "Why does <workspace-projects> leak in history?");
+  assert.equal(note("Look at <workspace-projects>\nIt leaks.\nFix it."), "Look at <workspace-projects>\nIt leaks.\nFix it.");
+  assert.equal(note("<workspace-projects>\nIt leaks.\nFix it."), "<workspace-projects>\nIt leaks.\nFix it.");
+  assert.equal(note('Keep going.\n<workspace-projects>Projects: "alpha"'), 'Keep going.\n<workspace-projects>Projects: "alpha"');
+  // An empty block is taken alone, the words after it kept.
+  assert.equal(note("<workspace-projects>\n</workspace-projects>\n\nKeep going."), "Keep going.");
+  // A block between lines leaves the lines around it apart.
+  assert.equal(note('Before.\n<workspace-projects>\nTags: "ops"\n</workspace-projects>\nAfter.'), "Before.\nAfter.");
+  // A block the station cut short runs to the end only when the text is clipped.
+  assert.equal(note('Heads up.\n<workspace-projects>\nProjects: "alpha", "long-name\n… (40 more characters)'), "Heads up.");
+  // A person's own message that mentions the tag keeps its words.
+  const body = "Why does <workspace-projects> show?\n<workspace-projects>\nTags: \"x\"\n</workspace-projects>";
+  const [messages, rest] = parsePrompt(
+    '<workspace-projects>\nTags: "ops"\n</workspace-projects>\n\n' + `<message via="web" connect="chat" thread="CHT/1.0" from="Ada (ada@x)" ts="1.0">\n${body}\n</message>`,
+  );
+  assert.equal(rest, "");
+  assert.deepEqual(messages.map((m) => m.text), [body]);
+});
+
 test("another_chats_letter_goes_by_that_chats_name_without_its_heading", () => {
   // station instructions.ts: a letter from a chat of another station is told `from="another agent"`; its heading names
   // the chat (Slack's form in a Slack thread, Markdown's in a chat), as the chat's page reads it (views.ts `sentFrom`).

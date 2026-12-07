@@ -1823,6 +1823,10 @@ function hPrompt(rng) {
     '<workspace-projects>\nTags: "ops", "backend"\n</workspace-projects>',
     '<workspace-projects>\nProjects: "alpha", "x</workspace-projects>y"\nTags: "ops"\n</workspace-projects>',
     '<workspace-projects>Projects: "alpha"</workspace-projects>',
+    "<workspace-projects>\n</workspace-projects>",
+    "Why does <workspace-projects> leak in history?",
+    "Look at <workspace-projects>\nIt leaks.",
+    '<workspace-projects>Projects: "alpha"',
   ]));
   if (rng.next() < 0.2) parts.push("<stillfail-instructions>\n<message from=\"x\" ts=\"1\">not a message</message>\n</stillfail-instructions>");
   const n = rng.int(0, 3);
