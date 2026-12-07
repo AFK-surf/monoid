@@ -195,7 +195,7 @@ fn SchedEvalJob::run(self : SchedEvalJob, w : World, cache : host_plugins::Compi
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   // (the plugins loaded for this evaluation alone, on this thread, and let go once it is answered)
   let plugins = sched_plugins_load(w,self.plugins,self.ws,cache)
-  let r = sched_answer_with(plugins,self.simulate,j(self.policy),j(self.world),j(self.body),j(self.now_ms),live=self.live)
+  let r = sched_answer_with(plugins,self.simulate,j(self.policy),j(self.world),j(self.body),j(self.now_ms),live=self.live,ws=self.ws)
   sched_plugins_done(w,plugins)
   self.ask.answer(r.status,"application/json",r.body)
 }
@@ -265,13 +265,14 @@ fn sched_plugins_done(w : World, plugins : Option[host_plugins::SchedPlugins]) -
 
 // (`live`: `world` is a projection's input, projected for each request's runtime: a station from before, which says
 // no account summary, is taken to have one account of the runtime asked for; a compute task's world is the one
-// station_task "auto" places it in)
+// station_task "auto" places it in; each with its requester's fair share in workspace `ws` where the policy holds
+// people to one, as a placement reads it: scheduling_fair_share.pion)
 fn sched_answer(simulate : Bool, policy : base_codec::Json, world : base_codec::Json, body : base_codec::Json, now_ms : base_codec::Json, live : Bool = false) -> host_http::Reply {
   sched_answer_with(None,simulate,policy,world,body,now_ms,live=live)
 }
 
 // `sched_answer`, each decision made with the workspace's schedule plugins where loaded (`sched_decide_with_plugins`).
-fn sched_answer_with(plugins : Option[host_plugins::SchedPlugins], simulate : Bool, policy : base_codec::Json, world : base_codec::Json, body : base_codec::Json, now_ms : base_codec::Json, live : Bool = false) -> host_http::Reply {
+fn sched_answer_with(plugins : Option[host_plugins::SchedPlugins], simulate : Bool, policy : base_codec::Json, world : base_codec::Json, body : base_codec::Json, now_ms : base_codec::Json, live : Bool = false, ws : String = "") -> host_http::Reply {
   match canonical_policy(policy) { Err(errors) => return sched_refused(400,errors); Ok(_) => () }
   let base : Array[(String,form::Json)] = [("policy",station_rules_bridge::base_to_form(policy)),("nowMs",station_rules_bridge::base_to_form(now_ms))]
   match prop(body,"seed") { Null => (); seed => base.push(("seed",station_rules_bridge::base_to_form(seed))) }
@@ -280,7 +281,7 @@ fn sched_answer_with(plugins : Option[host_plugins::SchedPlugins], simulate : Bo
     let given : Array[(String,form::Json)] = []
     for kv in base { given.push(kv) }
     let input = if live && field(request,"kind") == "compute_task" { sched_task_explained(world) } else { world }
-    given.push(("world",if live { station_rules_bridge::base_to_form(sched_projected(input,runtime=field(request,"runtime"))) } else { fixed }))
+    given.push(("world",if live { station_rules_bridge::base_to_form(sched_fair_world(sched_projected(input,runtime=field(request,"runtime")),policy,input,ws,request)) } else { fixed }))
     sched_decide_with_plugins(plugins,live,given,request)
   }
   if !simulate {
