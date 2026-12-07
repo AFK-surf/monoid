@@ -5,7 +5,9 @@
 
 import "codec"
 import "collections"
+import "signals"
 import "utf16"
+import "wasm_vm"
 
 fn viz_vm_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -197,4 +199,73 @@ test "the sandbox refuses what is not a module, what asks for more than its memo
   viz_vm_must(viz_vm_i32(linked, "sp", []) == 0, "the stack pointer given")
   viz_vm_must(viz_vm_i32(linked, "peek", []) == 0, "the memory given")
   viz_vm_must(viz_wasm_read_utf8(linked, 65535, 1) == Ok("\u{0}") && viz_wasm_read_utf8(linked, 65536, 1) is Err(_), "one page of it")
+}
+
+// (module
+//   (import "env" "__indirect_function_table" (table 2 funcref))
+//   (type $r (func (result i32)))
+//   (memory (export "memory") 1)
+//   (func $f (result i32) (i32.const 7))
+//   (elem (i32.const 0) $f)
+//   (func (export "via") (result i32) (call_indirect (type $r) (i32.const 0))))
+let viz_vm_table_hex : String = "0061736d010000000105016000017f02230103656e76195f5f696e6469726563745f66756e6374696f6e5f7461626c650170000203030200000503010001071002066d656d6f727902000376696100010907010041000b01000a0e02040041070b070041001100000b"
+
+// The same with no export, and `(func $boom (unreachable))` as its start function.
+let viz_vm_table_boom_hex : String = "0061736d010000000108026000017f60000002230103656e76195f5f696e6469726563745f66756e6374696f6e5f7461626c6501700002030302000105030100010801010907010041000b01000a0a02040041070b0300000b"
+
+fn viz_vm_holds(tables : Array[wasm_vm::Table]) -> Bool {
+  for t in tables {
+    for o in t.owners {
+      if o is Some(_) {
+        return true
+      }
+    }
+    for e in t.elems {
+      if e >= 0L {
+        return true
+      }
+    }
+  }
+  false
+}
+
+test "a mini-program that put its functions in an imported table is let go of as it ends, and when it never started" {
+  // ended: the table names the instance until then, and nothing after
+  let given : Array[wasm_vm::Table] = []
+  let inst = match viz_wasm_open(viz_vm_module(viz_vm_table_hex), collections::ordered_map_new(), 64, given) {
+    Ok(i) => i
+    Err(e) => panic(e)
+  }
+  viz_vm_must(given.length() == 1 && viz_vm_holds(given), "the imported table names the instance")
+  viz_vm_must(viz_vm_i32(inst, "via", []) == 7, "called through the table")
+  viz_vm_must(inst.vm.memory_size() == 65536L, "one page")
+  viz_wasm_release_memory(inst)
+  viz_vm_must(!viz_vm_holds(given), "nothing left in the table")
+  viz_vm_must(inst.vm.memory_size() == 0L, "the memory dropped")
+  viz_vm_must(viz_vm_trap(inst, "via", [], 1000) == "instance memory was released; call reset() first", "no call after")
+  viz_wasm_release_memory(inst)
+  // never started: its element segments ran before its start function trapped
+  let left : Array[wasm_vm::Table] = []
+  viz_vm_must(viz_wasm_open(viz_vm_module(viz_vm_table_boom_hex), collections::ordered_map_new(), 64, left) is Err(_), "the start function trapped")
+  viz_vm_must(left.length() == 1 && viz_vm_holds(left), "the failed instance is still in its table")
+  viz_vm_must(viz_vm_refusal(viz_vm_table_boom_hex, 64).contains("start function trapped"), "refused through viz_wasm_instantiate")
+  viz_tables_let_go(left)
+  viz_vm_must(!viz_vm_holds(left), "let go of")
+  // a widget's store ends its mini-program as the stores are cleared
+  let kept = viz_vm_open(viz_vm_table_hex)
+  viz_mbui_stores.push(VizMbuiStore::{
+    key: "test:viz-vm:kept",
+    signals: collections::ordered_map_new(),
+    synced_raw: codec::Json::Null,
+    wasm: Some(kept),
+    gas_limit: viz_wasm_default_gas,
+    root_sig: signals::signal(codec::Json::Null),
+    title_sig: signals::signal(""),
+    subtitle_sig: signals::signal(""),
+    icon_sig: signals::signal(""),
+    tree_ver: signals::signal(0),
+    wasm_error: signals::signal(""),
+  })
+  viz_mbui_states_clear()
+  viz_vm_must(kept.vm.memory_size() == 0L && !viz_vm_holds(kept.given_tables), "cleared with the stores")
 }

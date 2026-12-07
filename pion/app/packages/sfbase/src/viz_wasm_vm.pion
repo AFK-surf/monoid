@@ -6,7 +6,10 @@ import "wasm_vm"
 // The sandbox of mbui mini-programs (`.wasm` files and the Wasm inside `.mbui` widgets)
 // on `pion/wasm_vm`, the one Wasm interpreter (no JIT, so iOS runs it too). This file
 // decodes and runs nothing itself; it gives the VM:
-// - the host import allowlist (`mbui` / `env` state, tree, and follow-up primitives only; zero OS/network I/O)
+// - the host functions a module may import: the state, tree and follow-up primitives below, named in `mbui`,
+//   `env` or `spectest`, and nothing else (zero OS/network I/O). A table, memory or global a module imports
+//   (a linker's `env.memory`, its stack pointer, its function table) is no capability: it gets the sandbox's own,
+//   empty, under whatever name
 // - fuel per invocation (`viz_wasm_default_gas` unless the widget says its `gas_limit`)
 // - the linear memory cap (`viz_wasm_max_pages` = 64 pages = 4 MiB) and the call depth limit (`viz_wasm_max_call_depth`)
 
@@ -154,6 +157,9 @@ pub struct VizWasmHost {
 ///|
 pub struct VizWasmInstance {
   priv vm : wasm_vm::WasmInstance
+  // The tables made for the module's table imports. One the module put its own functions in
+  // holds the instance, which holds it: `viz_wasm_release_memory` lets go of both.
+  priv given_tables : Array[wasm_vm::Table]
   host : VizWasmHost
 }
 
@@ -385,6 +391,39 @@ fn viz_fit(vals : Array[Int64], n : Int) -> Array[Int64] {
 // most `max_pages` of memory, and `viz_wasm_default_gas` for the start function.
 pub fn viz_wasm_instantiate(bytes : Bytes, init_state : collections::OrderedMap[String, codec::Json], max_pages? : Int) -> Result[VizWasmInstance, String] {
   let max_pages = match max_pages { Some(x) => x, None => viz_wasm_max_pages }
+  let given : Array[wasm_vm::Table] = []
+  let made = viz_wasm_open(bytes, init_state, max_pages, given)
+  if made is Err(_) {
+    // (an instantiation that failed after its element segments ran left the instance in them)
+    viz_tables_let_go(given)
+  }
+  made
+}
+
+///|
+// Empties tables the sandbox made for a module's imports: the entries, and the instances they name.
+fn viz_tables_let_go(tables : Array[wasm_vm::Table]) -> Unit {
+  for t in tables {
+    for k in 0..<t.elems.length() {
+      t.elems[k] = -1L
+    }
+    t.owners.clear()
+    t.home = None
+  }
+}
+
+///|
+// Ends a mini-program: its memory and stacks are dropped and it answers no call again. A
+// widget's store does this as it is cleared, or an instance whose module put functions in an
+// imported table would keep itself.
+pub fn viz_wasm_release_memory(inst : VizWasmInstance) -> Unit {
+  let _ = inst.vm.release_memory()
+  viz_tables_let_go(inst.given_tables)
+}
+
+///|
+// `viz_wasm_instantiate`, pushing each table it makes for an import to `given`.
+fn viz_wasm_open(bytes : Bytes, init_state : collections::OrderedMap[String, codec::Json], max_pages : Int, given : Array[wasm_vm::Table]) -> Result[VizWasmInstance, String] {
 
   if !is_wasm_bytes(bytes) {
     return Err("invalid wasm magic or version header")
@@ -433,7 +472,9 @@ pub fn viz_wasm_instantiate(bytes : Bytes, init_state : collections::OrderedMap[
       if imp.limits.min > cfg.max_table_elems {
         return Err("wasm table (\{imp.limits.min} elements) exceeds sandbox limit (\{cfg.max_table_elems} elements)")
       }
-      linker.define(imp.module, imp.name, wasm_vm::Extern::Tbl(wasm_vm::Table::new(imp.limits.min, imp.limits.max)))
+      let table = wasm_vm::Table::new(imp.limits.min, imp.limits.max)
+      given.push(table)
+      linker.define(imp.module, imp.name, wasm_vm::Extern::Tbl(table))
     } else if imp.kind == wasm_vm::EXTERN_MEMORY {
       if imp.limits.min > max_pages.to_int64() {
         return Err("wasm initial memory (\{imp.limits.min} pages) exceeds sandbox limit (\{max_pages} pages)")
@@ -450,7 +491,7 @@ pub fn viz_wasm_instantiate(bytes : Bytes, init_state : collections::OrderedMap[
     }
   }
   match wasm_vm::instantiate(module, linker, cfg) {
-    Ok(vm) => Ok(VizWasmInstance::{ vm: vm, host: host })
+    Ok(vm) => Ok(VizWasmInstance::{ vm: vm, given_tables: given, host: host })
     Err(e) => Err(e)
   }
 }
@@ -467,6 +508,10 @@ pub fn viz_wasm_get_global_i64(inst : VizWasmInstance, name : String) -> Option[
 
 ///|
 pub fn viz_wasm_set_global_i64(inst : VizWasmInstance, name : String, val_ : Int64) -> Bool {
+  // (asked of a global alone: an exported table handed out would hold its instance)
+  if inst.vm.module.export_idx(name, wasm_vm::EXTERN_GLOBAL) < 0 {
+    return false
+  }
   match inst.vm.export_extern(name) {
     Some(wasm_vm::Extern::Glob(g)) if g.mutable => {
       g.set(val_)
@@ -604,23 +649,14 @@ pub fn viz_wasm_extract_string(inst : VizWasmInstance, ret_vals : Array[Int64]) 
   let v = ret_vals[0]
   let hi = ((v >> 32) & 0xffffffffL).to_int()
   let lo = (v & 0xffffffffL).to_int()
-  if hi >= 0 && lo > 0 && hi + lo <= inst.vm.memory_size().to_int() {
+  // (one `i64` packing `(ptr << 32) | len`: a function has one result at most, so no `(ptr, len)` pair)
+  if hi >= 0 && lo > 0 && hi.to_int64() + lo.to_int64() <= inst.vm.memory_size() {
     match viz_wasm_read_utf8(inst, hi, lo) {
       Ok(s) => return Ok(Some(s))
       Err(e) => return Err(e)
     }
   }
-  if ret_vals.length() >= 2 {
-    let ptr = ret_vals[0].to_int()
-    let len = ret_vals[1].to_int()
-    if ptr >= 0 && len > 0 && ptr + len <= inst.vm.memory_size().to_int() {
-      match viz_wasm_read_utf8(inst, ptr, len) {
-        Ok(s) => return Ok(Some(s))
-        Err(e) => return Err(e)
-      }
-    }
-  }
-  if hi == 0 && lo > 0 && lo < inst.vm.memory_size().to_int() {
+  if hi == 0 && lo > 0 && lo.to_int64() < inst.vm.memory_size() {
     if viz_wasm_has_export(inst, "mbui_tree_len") {
       match viz_wasm_call(inst, "mbui_tree_len", []) {
         Ok(l) if l.length() > 0 && l[0].to_int() > 0 =>

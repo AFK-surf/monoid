@@ -75,14 +75,14 @@ build_number() {
   fi
 }
 # What the app is made of: its code, what it is built with (the pure-Pion UI, pion/app and pion/ui, their invar pin and
-# the pionc they are built with; its platforms' files, the Android host's Java and resources among them:
+# the pionc they are built with; the Wasm VM its mini-programs run on, pion/wasm_vm's package; its platforms' files, the Android host's Java and resources among them:
 # pion/app/android/apk.json; the core and its Hermes host, client/, and what else of the checkout its bundle takes,
 # scripts/core.sh HBC_TREES; media's, vendor's crates), not their tests, docs, the scripts or CI (a push of those alone
 # is no new package: 2026-10-21). Not the four config files HBC_TREES ends with, on purpose (it says why): a change to one
 # alone is no new package, and goes out with the next, its core made anew.
 APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/app/windows pion/app/linux pion/app/macos
   pion/app/mbui.json pion/app/pion.toml pion/app/pion.lock pion/app/TOOLCHAIN pion/app/TOOLCHAIN_SEED
-  pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock client libs/mesh-transport media vendor
+  pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock pion/wasm_vm/packages/wasm_vm client libs/mesh-transport media vendor
   pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
   rules/js shared/release-keys.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/bitwarden-match.ts
   shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json

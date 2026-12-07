@@ -32,7 +32,7 @@ them), reports per-workload medians, the speedups (geometric means) and whether 
 checksum equals `wasmi`'s. Run it on an idle machine.
 
 The stack interpreter the app ran mini-programs on before this VM (`viz_wasm_vm`, once a
-third runner here) is deleted. To measure against it again, check out `2bb00c0fbc` (the last
-commit with `pion/wasm_vm/bench/viz_baseline` and the three-way `compare.py`) and follow this
-file as it is there; its source is
-`git show 2bb00c0fbc:pion/app/packages/sfbase/src/viz_wasm_vm.pion`.
+third runner here) is deleted. To measure against it again, check out `2b57f317ee` (the last
+commit with `pion/wasm_vm/bench/viz_baseline` and the three-way `compare.py`, which `2bb00c0fbc`
+brought in) and follow this file as it is there; its source is
+`git show 2b57f317ee:pion/app/packages/sfbase/src/viz_wasm_vm.pion`.
