@@ -231,7 +231,7 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
           }
         }
       }
-      StationGot::Answered(status, value) => self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes())))
+      StationGot::Answered(status, value) => self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
       StationGot::NotAnswered(reason) => self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
     }
   }, on_drop=fn() -> Unit { self.software_batch_stale(batch) }, may=fn() -> Bool { self.software_batch_stands(batch) })
@@ -260,7 +260,7 @@ fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : 
     let overview = match got {
       StationGot::Answered(status, value) if status >= 200 && status < 300 => value
       StationGot::Answered(status, value) => {
-        self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes())))
+        self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
         return
       }
       StationGot::NotAnswered(reason) => {

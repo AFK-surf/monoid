@@ -448,7 +448,7 @@ fn ClientCore::board_carry(self : ClientCore, address : String) -> Unit {
       StationGot::Answered(status, said) =>
       if status < 200 || status >= 300 {
         // (one from before keeps none: owed nothing)
-        let before = stars_from_before(self.station_refusal(status, said), status)
+        let before = stars_from_before(status, said)
         if before {
           self.board_mark(ws, false, id, true)
         }

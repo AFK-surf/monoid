@@ -380,6 +380,7 @@ test "mb-reader-session-place full: git worktrees, bare/stale origin/main repos,
       Ok(reader_data::ReadResult::PreSerialized(t)) => Ok(t)
       Ok(reader_data::ReadResult::JsonVal(j)) => Ok(sql_db::stringify_json(j))
       Err(readops_core::ReadError::Refused(code, m)) => Err((code, m))
+      Err(readops_core::ReadError::RefusedCoded(code, m, _)) => Err((code, m))
       Err(e) => Err((500, readops_core::read_error_message(e)))
     }
   }

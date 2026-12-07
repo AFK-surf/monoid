@@ -19,6 +19,7 @@ import { SERVED_ROUTES, Served } from "../src/mesh/served.ts";
 import { fileURLToPath } from "node:url";
 import { MbProcess, pionBinary, readerBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { READS_PENDING } from "../src/read/pool.ts";
+import { changed } from "../src/api/routes/changed.ts";
 import { Store, newMessage, LAST_KNOWN } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 
@@ -1079,4 +1080,38 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
     assert.equal(head.status, 200);
     assert.ok(Array.isArray(sessions) && sessions.length >= 5, "expected Pion --serve to return sessions list over mesh");
   }
+});
+
+test("a refusal the reader and the Node routes both give (POST /changed/<list>: too large, no held) has the same body on both paths", async (t) => {
+  const pionBin = resolvePion();
+  if (!pionBin) {
+    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    return;
+  }
+  const root = mkdtempSync(join(tmpdir(), "w7g-serve-same-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, "data");
+  buildFixture(dataDir);
+  const srv = new RawServeHarness(pionBin, dataDir, join(root, "serve.sock"));
+  t.after(() => {
+    if (srv.proc.exitCode === null) srv.proc.kill("SIGKILL");
+  });
+  await srv.waitListening();
+  srv.tell({ set: DEFAULT_SET, wall: 1750000000000 });
+  srv.tell({ viewer: { conn: 20, viewer: BASE_VIEWER, moved: false, floor: null }, wall: 1750000005000 });
+  // (the Node route refuses before it reads: a read that is called is a bug)
+  const read = (() => assert.fail("the route read before it refused")) as never;
+  const viaNode = async (body: Buffer) =>
+    String((await changed(read, { method: "POST", path: "/changed/sessions", query: [], headers: BASE_HEADERS, body, viewer: BASE_VIEWER as never, lang: "en" }, "sessions", {}, "key")).body);
+  for (const [status, body] of [
+    [413, " ".repeat(1_000_001)],
+    [400, "{}"],
+  ] as const) {
+    const viaReader = (await srv.request(20, { method: "POST", path: "/admin/api/changed/sessions", headers: BASE_HEADERS }, body))!;
+    assert.equal(viaReader.head.status, status);
+    const node = await viaNode(Buffer.from(body));
+    assert.equal(viaReader.text, node, `${status}: the reader answers as the Node route`);
+    assert.equal(JSON.parse(node).errorCode.key, status === 413 ? "station.refused.tooLarge" : "station.refused.badRequest");
+  }
+  await srv.close();
 });

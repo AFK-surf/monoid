@@ -147,7 +147,7 @@ fn show_again(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, events :
 fn member_show_session(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, events : MemberEvents, lang : String, key : String) -> host_http::Reply {
   match db.first("SELECT 1 AS x FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
     Ok(Some(_)) => ()
-    Ok(None) => return said(404,"unknown session " + key)
+    Ok(None) => return coded(404,"unknown session " + key,"station.refused.chat.gone")
     Err(e) => return said(500,e.message)
   }
   match show_again(w,s,db,owner,events,key) { Err(e) => return said(500,e); Ok(_) => () }
@@ -158,10 +158,10 @@ fn member_show_session(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner,
 // its own goes alone, its sessions staying as they are, but one shown again with none of them shown brings them back
 // first (lists show a chat through a session that is shown). Answered with the chat as `GET /threads/:id` has it.
 fn member_archive_thread(w : World, s : Scope, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, events : MemberEvents, viewer : host_mesh::Viewer, lang : String, raw : String, archived : Bool) -> host_http::Reply {
-  let id = match thread_number(raw) { Some(n) => n; None => return said(404,"unknown thread " + raw) }
+  let id = match thread_number(raw) { Some(n) => n; None => return coded(404,"unknown thread " + raw,"station.refused.chat.gone") }
   let row = match db.first("SELECT surface, home FROM threads WHERE id=?1",[sql_db::int64_to_json(id)]) {
     Ok(Some(r)) => r
-    Ok(None) => return said(404,"unknown thread " + raw)
+    Ok(None) => return coded(404,"unknown thread " + raw,"station.refused.chat.gone")
     Err(e) => return said(500,e.message)
   }
   if text_column(row,"surface") != "chat" { return said(400,"no still.fail chat " + id.to_string()) }
