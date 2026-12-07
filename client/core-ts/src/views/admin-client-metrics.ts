@@ -11,7 +11,9 @@ const missing = "–";
 const bound = (n: number | null, max: number, show: (n: number) => string) =>
   n === null ? missing : n > max ? `> ${show(max)}` : show(n);
 const latency = (n: number | null) => bound(n, 20_000, millis);
+const syncLatency = (n: number | null) => bound(n, 120_000, millis);
 const throughput = (n: number | null) => bound(n, 100_000_000, rate);
+const percent = (num: number, den: number) => den > 0 ? `${format.fixed1(num * 100 / den)}%` : missing;
 
 type Row = { label: string; cells: string[] };
 type Table = { id: string; title: string; columns: string[]; rows: Row[] };
@@ -21,9 +23,12 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
   const window = get(value, shown), series = get(window, "series"), counts = get(window, "counts");
   const histograms = get(window, "histograms"), dims = get(window, "dims");
   const total = (key: string) => number(get(counts, key)) ?? 0;
-  const percentile = (key: string, p: "p50" | "p95") => number(get(get(histograms, key), p));
+  const percentile = (key: string, p: "p50" | "p95" | "p99") => number(get(get(histograms, key), p));
   const attempts = total("connect_attempts"), failures = total("connect_failures");
-  const success = attempts > 0 ? `${format.fixed1((attempts - failures) * 100 / attempts)}%` : missing;
+  const success = percent(attempts - failures, attempts);
+  const backFinished = total("back_samples") - total("back_again");
+  const wakeSuccess = percent(Math.max(0, backFinished - total("back_unreached_30s")), backFinished);
+  const firstPageReadyP95 = percentile("first_page_ready", "p95");
   const selected = RANGES.map((id) => ({ id, label: t(`core-views.admin.relay.range.${id}`) }));
   const empty = get(window, "empty") !== false;
 
@@ -43,25 +48,48 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
       cells: [key === "max_ms" || key === "gpu_max_ms" ? millis(total(key)) : count(total(key))],
     })),
   });
-  const distribution = (id: string, keys: string[], show: (n: number | null) => string): Table => ({
-    id, title: word(id), columns: [word("metric"), word("samples"), "p50", "p95"],
+  const distribution = (id: string, keys: string[], show: (n: number | null) => string, withP99 = false): Table => ({
+    id, title: word(id), columns: [word("metric"), word("samples"), "p50", "p95", ...(withP99 ? ["p99"] : [])],
     rows: keys.map((key) => {
       const h = get(histograms, key);
       return {
         label: word(key),
-        cells: [count(number(get(h, "samples")) ?? 0), show(number(get(h, "p50"))), show(number(get(h, "p95")))],
+        cells: [
+          count(number(get(h, "samples")) ?? 0),
+          show(number(get(h, "p50"))),
+          show(number(get(h, "p95"))),
+          ...(withP99 ? [show(number(get(h, "p99")))] : []),
+        ],
       };
     }),
   });
   const breakdown = (kind: string): Table => {
     const speed = kind === "via" || kind === "network";
+    const rows = arr(get(dims, kind)) ?? [];
+    const hasSync = (kind === "platform" || kind === "version" || kind === "network")
+      && rows.some((row) => (number(get(row, "sync_n")) ?? 0) > 0);
     return {
-      id: kind, title: word(kind), columns: [word(kind), word("samples"), ...(speed ? ["p50"] : [])],
-      rows: (arr(get(dims, kind)) ?? []).map((row) => {
+      id: kind, title: word(kind),
+      columns: [
+        word(kind), word("samples"),
+        ...(speed ? ["p50"] : []),
+        ...(hasSync ? [word("wakeContactP95"), word("wakeUnreachedRate")] : []),
+      ],
+      rows: rows.map((row) => {
         const key = String(get(row, "name") ?? "unknown");
-        const label = kind === "platform" || kind === "error_source" || key === "other" || key === "unknown" || (kind === "via" && key === "direct")
+        const label = kind === "platform" || kind === "error_source" || key === "other" || key === "unknown"
+          || (kind === "via" && (key === "direct" || key === "custom"))
           ? word(key) : key;
-        return { label, cells: [count(number(get(row, "samples")) ?? 0), ...(speed ? [throughput(number(get(row, "p50")))] : [])] };
+        const syncN = number(get(row, "sync_n")) ?? 0;
+        const syncFail = number(get(row, "sync_fail")) ?? 0;
+        return {
+          label,
+          cells: [
+            count(number(get(row, "samples")) ?? 0),
+            ...(speed ? [throughput(number(get(row, "p50")))] : []),
+            ...(hasSync ? [syncLatency(number(get(row, "sync_p95"))), percent(syncFail, syncN)] : []),
+          ],
+        };
       }),
     };
   };
@@ -69,23 +97,36 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
   return {
     range: shown, ranges: selected, empty,
     numbers: [
-      { label: word("firstPageP95"), value: latency(percentile("first_page", "p95")) },
-      { label: word("hang_windows"), value: count(total("hang_windows")) },
-      { label: word("connectSuccess"), value: success },
+      {
+        label: word(firstPageReadyP95 !== null ? "firstPageReadyP95" : "firstPageP95"),
+        value: firstPageReadyP95 !== null ? syncLatency(firstPageReadyP95) : latency(percentile("first_page", "p95")),
+      },
+      { label: word("wakeContactP95"), value: syncLatency(percentile("back_contact", "p95")) },
+      { label: word("wakeSuccess"), value: wakeSuccess },
       { label: word("meshSpeedP50"), value: throughput(percentile("mesh_speed", "p50")) },
     ],
     ticks: ticks(number(get(window, "start")) ?? 0, number(get(window, "step")) ?? 0, values(series, "first_page").length, shown, offsetMin),
+    sync: {
+      charts: [
+        chart("syncP95", ["first_page_ready", "back_contact"], syncLatency),
+        chart("wakeUnreachedTrend", ["back_unreached_30s"], count),
+      ],
+      tables: [
+        distribution("syncDistribution", ["first_page_ready", "back_contact", "station_open"], syncLatency, true),
+        stats("wakeOutcomes", ["back_samples", "back_survived", "back_reopened_resumed", "back_reopened_afresh", "back_unreached_30s", "back_again"]),
+        stats("stationOpenOutcomes", ["station_open_ok", "station_open_failures", "station_resumed", "station_afresh", "race_old", "race_new", "race_neither", "race_main_timeout"]),
+      ],
+    },
     local: {
       charts: [
         chart("uiP95", ["first_page", "chat_open"], latency),
         chart("sendP95", ["chat_send"], latency),
         chart("hangTrend", ["hang_windows"], count),
-        chart("barTrend", ["bar_slow"], count),
       ],
       tables: [
         distribution("uiDistribution", ["first_page", "chat_open", "chat_send"], latency),
-        stats("hangDetails", ["hang_windows", "stalls", "hangs", "moved_over_8", "gpu_dropped", "max_ms", "gpu_max_ms"]),
-        stats("barDetails", ["bar_slow", "bar_failed", "bar_cut"]),
+        stats("hangDetails", ["hang_windows", "stalls", "hangs", "moved_over_8", "gpu_dropped", "max_ms", "gpu_max_ms", "hang_clock_outliers"]),
+        stats("barDetails", ["bar_slow", "bar_failed", "bar_cut", "first_page_expired", "chat_open_cancelled"]),
         stats("sendDetails", ["send_live", "send_failed", "send_timeout", "send_superseded"]),
         breakdown("platform"), breakdown("version"), breakdown("error_source"),
       ],
@@ -94,7 +135,6 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
       charts: [
         chart("connectP95", ["mesh_connect"], latency),
         chart("meshSpeedP50", ["mesh_speed"], throughput),
-        chart("connectSamples", ["connect_attempts"], count),
       ],
       tables: [
         distribution("connectDistribution", ["mesh_connect"], latency),

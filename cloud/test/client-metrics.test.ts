@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extractClientMetrics, type ClientMetricsDelta } from "../src/client-metrics.ts";
+import { extractClientMetrics, mergeMetrics, emptyMetrics, type ClientMetricsDelta } from "../src/client-metrics.ts";
 import { CLIENT_KEEP, CLIENT_SLOT, slotOf, type ClientMetricsView } from "../src/client-metrics-view.ts";
 import { HUB_METRICS, type HubLoad } from "../src/hub-load.ts";
 import { hubSlot } from "../src/hub-load-view.ts";
@@ -23,10 +23,12 @@ const resources = (spans: ReturnType<typeof span>[], fields: Record<string, stri
 test("extraction counts reported events and takes latency only from successful samples", () => {
   const delta = extractClientMetrics(resources([
     span("app.first_page", { duration_ms: 55 }),
+    span("app.first_page", { duration_ms: 1000, expired: true }),
     span("app.first_page_ready", { duration_ms: 800 }),
     span("ui.chat_open", {}, 1, 140),
+    span("ui.chat_open", { cancelled: true }, 1, 20),
     span("ui.hang_summary", { stalls: 2, hangs: 7, moved_over_8: 4, gpu_dropped: 3, max_ms: 58, gpu_max_ms: 90, frames: 200 }),
-    span("ui.hang_summary", { stalls: 1, hangs: 4, max_ms: 48, gpu_max_ms: 110 }),
+    span("ui.hang_summary", { stalls: 1, hangs: 4, max_ms: 127_946_610, gpu_max_ms: 541_485_289 }),
     span("bar.switch", { duration_ms: 249 }),
     span("bar.switch", { duration_ms: 250 }),
     span("bar.switch", { duration_ms: 4, failed: true }),
@@ -38,20 +40,39 @@ test("extraction counts reported events and takes latency only from successful s
     span("mesh.connect", { hedged: true }, 1, 90),
     span("mesh.connect", { rebound: true }, 2, 800),
     span("mesh.route"),
-    span("station.connect"),
-    span("station.reconnect"),
-    span("station.reconnect"),
-  ]), undefined)!;
+    span("mesh.race", { race: "old" }),
+    span("mesh.race", { race: "neither", main_timed_out: true }),
+    span("station.connect", { resumed: false }, 1, 180),
+    span("station.reconnect", { resumed: true }, 1, 90),
+    span("station.reconnect", {}, 2, 500),
+    span("station.back", { "back.heard_ms": 180, "back.end": "quiet", station: "example-station" }, 1, 0),
+    span("station.back", { "back.opened_ms": 420, "back.resumed": true, "back.end": "event" }, 1, 0),
+    span("station.back", { "back.end": "quiet" }, 1, 0),
+    span("station.back", { "back.end": "again" }, 1, 0),
+  ]), { country: "CN", asOrganization: "Example Mobile" })!;
   assert.deepEqual(delta.metrics.counts, {
-    hang_windows: 2, stalls: 3, hangs: 11, moved_over_8: 4, gpu_dropped: 3, max_ms: 58, gpu_max_ms: 110,
+    hang_windows: 2, stalls: 3, hangs: 11, moved_over_8: 4, gpu_dropped: 3, max_ms: 58, gpu_max_ms: 90, hang_clock_outliers: 2,
+    chat_open_cancelled: 1, first_page_expired: 1, first_page_ready_count: 2,
     bar_slow: 1, bar_failed: 1, bar_cut: 1, send_live: 1, send_failed: 1, send_timeout: 1, send_superseded: 1,
-    connect_attempts: 2, connect_failures: 1, hedged: 1, rebound: 1, route_samples: 1, station_samples: 1, station_reconnects: 2,
+    connect_attempts: 2, connect_failures: 1, hedged: 1, rebound: 1, route_samples: 1,
+    race_old: 1, race_neither: 1, race_main_timeout: 1,
+    station_samples: 1, station_reconnects: 2, station_open_ok: 2, station_open_failures: 1, station_resumed: 1, station_afresh: 1,
+    back_samples: 4, back_survived: 1, back_reopened_resumed: 1, back_unreached_30s: 1, back_again: 1,
   });
   assert.deepEqual(delta.metrics.histograms, {
-    first_page: [0, 0, 0, 1], chat_open: [0, 0, 0, 0, 1],
-    chat_send: [0, 0, 0, 0, 0, 0, 1], mesh_connect: [0, 0, 0, 1],
+    first_page: [0, 0, 0, 1, 0, 0, 0, 0, 1],
+    first_page_ready: [0, 0, 1, 0, 0, 0, 0, 1],
+    chat_open: [0, 0, 0, 0, 1],
+    chat_send: [0, 0, 0, 0, 0, 0, 1],
+    mesh_connect: [0, 0, 0, 1],
+    station_open: [0, 0, 1, 1],
+    back_contact: [0, 0, 0, 1, 0, 1],
   });
-  assert.equal(extractClientMetrics(resources([span("app.first_page_ready"), span("bar.switch", { duration_ms: 40 })]), null), null);
+  assert.equal(JSON.stringify(delta).includes("example-station"), false);
+  const netRow = delta.dims.find((d) => d.kind === "network" && d.dim === "CN · Example Mobile");
+  assert.equal(netRow?.sync_n, 4);
+  assert.equal(netRow?.sync_fail, 1);
+  assert.equal(extractClientMetrics(resources([span("bar.switch", { duration_ms: 40 })]), null), null);
 });
 
 test("extraction allowlists dimensions, takes only the Worker's carrier, and drops identifiers and text", () => {
@@ -126,14 +147,14 @@ test("SQLite merges histograms, caps dimensions on read, and prunes idle data af
   assert.equal(view.week.step, 3600);
   assert.equal(view.day.series.first_page?.length, 144);
   assert.equal(view.week.series.first_page?.length, 168);
-  assert.deepEqual(view.week.histograms.first_page, { samples: 20, p50: 33, p95: 33 });
+  assert.deepEqual(view.week.histograms.first_page, { samples: 20, p50: 25, p95: 33, p99: 20_001 });
   assert.equal(view.week.counts.max_ms, 420);
   assert.equal(view.week.counts.hangs, 12);
   assert.equal(view.day.series.first_page?.at(-1), 20_001);
-  assert.deepEqual(view.week.histograms.mesh_speed, { samples: 21, p50: 250_000, p95: 5_000_000 });
-  assert.equal(view.day.series.mesh_speed?.at(-1), 5_000_000);
-  assert.equal(view.week.series.mesh_speed?.at(-1), 250_000);
-  assert.deepEqual(view.week.dims.via?.[0], { name: "relay-14.example.com", samples: 7, bytes: 0, ms: 0, p50: 5_000_000 });
+  assert.deepEqual(view.week.histograms.mesh_speed, { samples: 21, p50: 205_000, p95: 4_550_000, p99: 4_910_000 });
+  assert.equal(view.day.series.mesh_speed?.at(-1), 3_500_000);
+  assert.equal(view.week.series.mesh_speed?.at(-1), 205_000);
+  assert.deepEqual(view.week.dims.via?.[0], { name: "relay-14.example.com", samples: 7, bytes: 0, ms: 0, p50: 3_250_000 });
   assert.equal(view.week.dims.via?.at(-1)?.samples, 3);
   await later(h, now + CLIENT_KEEP + CLIENT_SLOT - next);
   await db.runHubAlarm();
@@ -190,4 +211,24 @@ test("the shared alarm sends client and Hub updates only at their own deadlines"
   await db.runHubAlarm();
   await h.heard(ws);
   assert.deepEqual(notifications, [["hub/load"], ["client-metrics"], ["hub/load"]]);
+});
+
+test("private custom relays collapse to custom, wall-clock back jumps are dropped, and poisoned historical maxima are masked on read", () => {
+  const official = new Set(["relay-official.still.fail"]);
+  const delta = extractClientMetrics(resources([
+    span("mesh.speed", { via: "relay-official.still.fail", bps: 1_000_000 }),
+    span("mesh.speed", { via: "private.internal.corp", bps: 1_000_000 }),
+    span("mesh.speed", { via: "direct", bps: 2_000_000 }),
+    span("station.back", { "back.opened_ms": 99_999, "back.end": "event" }, 1, 0),
+  ]), null, official)!;
+  assert.equal(JSON.stringify(delta).includes("private.internal.corp"), false);
+  const viaDims = Object.fromEntries(delta.dims.filter((d) => d.kind === "via").map((d) => [d.dim, d.samples]));
+  assert.deepEqual(viaDims, { "relay-official.still.fail": 1, custom: 1, direct: 1 });
+  assert.equal(delta.metrics.histograms.back_contact, undefined);
+
+  const merged = emptyMetrics();
+  mergeMetrics(merged, { counts: { max_ms: 127_946_610, gpu_max_ms: 541_485_289 }, histograms: {} });
+  mergeMetrics(merged, { counts: { max_ms: 240, gpu_max_ms: 42 }, histograms: {} });
+  assert.equal(merged.counts.max_ms, 240);
+  assert.equal(merged.counts.gpu_max_ms, 42);
 });

@@ -72,10 +72,23 @@ export class RelayLoad extends DurableObject<Env> {
     const now = nowSeconds();
     const { sql } = this.ctx.storage;
     this.ctx.storage.transactionSync(() => {
-      putClientMetrics(sql, delta, now);
+      putClientMetrics(sql, delta, now, this.#officialRelayHosts(sql));
       this.#keepDue("client-metrics", slotOf(now, CLIENT_REFRESH) + CLIENT_REFRESH);
     });
     await this.#scheduleAlarm();
+  }
+
+  /** Known official relay hostnames (this cloud's own + relays that reported load/probes). */
+  #officialRelayHosts(sql: SqlStorage): Set<string> | undefined {
+    const rows = sql.exec<{ relay: string }>("SELECT DISTINCT relay FROM samples UNION SELECT relay FROM probes").toArray();
+    if (rows.length === 0) return undefined;
+    const hosts = new Set<string>();
+    const add = (url: string) => {
+      try { hosts.add(new URL(url).hostname.toLowerCase()); } catch { /* ignore */ }
+    };
+    add(ownRelay(this.env));
+    for (const { relay } of rows) add(relay);
+    return hosts;
   }
 
   clientMetricsView(): ClientMetricsView {
