@@ -143,11 +143,14 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
     let oom_sample = production_oom_sample_option(os_name, fn() -> Unit {
       oom_sample_once(w, data, token, lp.watch, on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() })
     })
+    let look = fn() -> Unit {
+      look_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), io_scope=Some(s), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() })
+    }
     drive_process_watch(
       h,
       lp,
       fn() -> Int64 { clock_now_ms(w) },
-      fn() -> Unit { look_once(w, data, token, lp.watch, on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }) },
+      look,
       chores=chores,
       on_start=on_start,
       oom_sample=oom_sample,
@@ -317,9 +320,9 @@ fn ProcessWatchHandle::notify_followers(self : ProcessWatchHandle, watch : Proce
 // The looks' timing (watch.ts `want`): `due` the next look (-1: none going); those waiting are answered after it.
 struct PendingKill { pid : Int; command : String; start_id : String; session : String; due : Int64 }
 
-struct WatchLoop { watch : ProcessWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64; mut oom_due : Int64; kills : Array[PendingKill] }
+struct WatchLoop { watch : ProcessWatch; app_bundles : AppBundles; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64; mut oom_due : Int64; kills : Array[PendingKill] }
 
-fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),waiting:[],wanted_at:-1L,due:-1L,oom_due:-1L,kills:[]} }
+fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),app_bundles:AppBundles::new(),waiting:[],wanted_at:-1L,due:-1L,oom_due:-1L,kills:[]} }
 
 // When the thread is next due by itself: the next look, periodic OOM sample, or an end's SIGKILL (-1: none).
 fn WatchLoop::next_due(self : WatchLoop) -> Int64 {
@@ -863,6 +866,8 @@ fn seen_now(
   w : World,
   data : String,
   token : host_runtime::CancelToken,
+  app_bundles : Option[AppBundles] = None,
+  io_scope : Option[Scope] = None,
   on_need_dir : () -> Unit = fn() -> Unit { () },
   on_need_process_jobs : () -> Unit = fn() -> Unit { () },
 ) -> Option[Seen] {
@@ -926,7 +931,20 @@ fn seen_now(
   let station = [getpid()]
   let ppid = station_sys::proc_ppid()
   for p in table { if p.pid == ppid && ppid > 1 && program_of(p.command).starts_with("stillfail") { station.push(ppid) } }
-  let whose = whose_of(table, jobs, runners, station, places, args, arg_owners=arg_owners)
+  let is_app = match (app_bundles, io_scope) {
+    (Some(bundles), Some(io_s)) if station_sys::os_name() == "darwin" => fn(cmd : String) -> Bool {
+      bundles.check_deferred(cmd, fn(path : String, on_ready : (String) -> Unit) -> Unit {
+        spawn(io_s, fn() -> Unit {
+          let cb = move on_ready
+          if let Ok(b) = station_sys::read_file_strict(path) {
+            cb(b.to_string())
+          }
+        })
+      })
+    }
+    _ => fn(_ : String) -> Bool { false }
+  }
+  let whose = whose_of(table, jobs, runners, station, places, args, arg_owners=arg_owners, is_app=is_app)
   let own : Map[Int, Bool] = Map::new()
   for r in runners { own.set(r.runner, true); own.set(r.pid, true) }
   Some(Seen::{ at: at, table: table, whose: whose, own: own, jobs_info: jobs_info })
@@ -939,8 +957,8 @@ fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, 
 }
 
 // One look: the machine's table, the store's running jobs and live chats, the runners, what each used.
-fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }) -> Unit {
-  let seen = match seen_now(w, data, token, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs) { Some(s) => s; None => return }
+fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, io_scope : Option[Scope] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }) -> Unit {
+  let seen = match seen_now(w, data, token, app_bundles=app_bundles, io_scope=io_scope, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs) { Some(s) => s; None => return }
   let mine : Array[WatchedProc] = []
   let pids : Array[Int] = []
   for p in seen.table { if seen.whose.contains(p.pid) { mine.push(p); pids.push(p.pid) } }
@@ -956,7 +974,18 @@ fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch 
     }
     out
   }
-  watch.look(seen.at, seen.table, seen.whose, seen.own, mine, used, net_bytes(), jobs_info=seen.jobs_info)
+  let is_darwin = station_sys::os_name() == "darwin"
+  let traffic = if is_darwin {
+    match command(w, token, ["nettop", "-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out", "-n"], 5000) {
+      Ok(out) => Some(parse_nettop(out))
+      Err(_) => None
+    }
+  } else {
+    None
+  }
+  // On macOS, per-PID nettop is authoritative; if nettop fails, do not fall back to machine-wide net_bytes().
+  let machine_net = if is_darwin { None } else { net_bytes() }
+  watch.look(seen.at, seen.table, seen.whose, seen.own, mine, used, machine_net, jobs_info=seen.jobs_info, traffic=traffic)
 }
 
 /// How long after SIGTERM one still there (the same) is sent SIGKILL.

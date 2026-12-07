@@ -324,8 +324,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Fetch Pion git dependencies & check formatting
@@ -345,14 +346,25 @@ jobs:
           test "$RC_FMT" -eq 0
           test "$RC_FETCH" -eq 0
 
-      - name: Save Pion git checkouts (main / workflow_dispatch)
+      - name: Prune Pion git checkouts to pinned lockfiles (main / workflow_dispatch)
+        id: git-prune
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
+        run: |
+          if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v7 cache save (see prune_pion_git_cache.py output)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Pion git checkouts (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: The Pion core's app calls on a real loopback listener (kept.read, listen.*, picked.*)
         run: |
@@ -398,6 +410,7 @@ jobs:
           python3 pion/app/scripts/test_ci_run_sharded_tests.py
           python3 pion/app/scripts/test_ci_plan_pion_ui.py
           python3 pion/app/scripts/test_check_android_java.py
+          python3 pion/app/scripts/test_prune_pion_git_cache.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
           "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" &
@@ -564,8 +577,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS
@@ -780,8 +794,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS
@@ -942,8 +957,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS
@@ -1090,8 +1106,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS
@@ -1266,8 +1283,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS
@@ -1410,8 +1428,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS
@@ -1433,6 +1452,7 @@ jobs:
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
             --shard "1/1" \
             --fps 60,120 \
+            --weights-file pion/app/scripts/pages-motion-weights.json \
             --include-file about_test.pion \
             --include-file-substr agent_tile_test \
             --include-file-substr desk_service_test \
@@ -1550,8 +1570,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS
@@ -1576,6 +1597,7 @@ jobs:
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
             --shard 1/1 \
             --fps 60,120 \
+            --weights-file pion/app/scripts/replay-motion-weights.json \
             --include-file bar_going_down_test.pion \
             --include-file drive_lend_test.pion \
             --include-file glass_test.pion \
@@ -1704,8 +1726,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS
@@ -1871,8 +1894,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS
@@ -1987,8 +2011,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
+            pion-ui-git-v7-
             pion-ui-git-v6-
 
       - name: Restore Pion CAS

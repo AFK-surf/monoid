@@ -146,3 +146,5 @@ test("hub-rig(wave8-system-cards-live): live 5-kind system cards expiry through 
 test("hub-rig(wave8-handover-late-carried): live Request::Serving preserves <24h saves while expecting carried then late carried + RecheckSystemCards settles LOST_SAVE", () => runSuite("wave8-handover-late-carried"));
 test("hub-rig(wave8-chat-handover-cards): live Request::Moved settles stranded cards before waking chat while preserving kept cards and other chats", () => runSuite("wave8-chat-handover-cards"));
 test("hub-rig(wave8-vault-finish-handover): live VaultDoor::carry_handover + finish_handover seals carried saves in bounded order", () => runSuite("wave8-vault-finish-handover"));
+test("hub-rig(wave8-reclaim-rebuildable-orphans): clean_idle cap/memo/cancel, sessions_live index, 24h orphan cadence, and relieve_low_disk_full 30m cooldown/isolation", () => runSuite("wave8-reclaim-rebuildable-orphans"));
+test("hub-rig(wave8-repo-branch-cleanup): bundle failure rollback, 31d/29d expiry, D120 partial clone gc, relieve_repos pre-reclaim bundling & nested namespace cleanup", () => runSuite("wave8-repo-branch-cleanup"));
