@@ -11,11 +11,6 @@ pub struct HandedToken {
 }
 
 pub fn open_handed(db : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-  match db.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_handed'", []) {
-    Ok(Some(_)) => return Ok(())
-    Ok(None) => ()
-    Err(e) => return Err(e)
-  }
   db.exec("CREATE TABLE IF NOT EXISTS pending_handed(session TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, apart INTEGER NOT NULL, attempt TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(session,thread,n,apart)) WITHOUT ROWID")
 }
 

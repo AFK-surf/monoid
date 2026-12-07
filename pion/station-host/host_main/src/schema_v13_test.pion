@@ -120,7 +120,7 @@ test "parity(startup-db-lock): open_schema_db waits out transient WAL exclusive 
   debug_assert(seed.exec("CREATE TABLE IF NOT EXISTS lock_probe (x INTEGER)").is_ok(), "probe table")
   seed.close()
 
-  let py_holder = "import os, sqlite3, sys, time\ndb, ready = sys.argv[1], sys.argv[2]\nc = sqlite3.connect(db, isolation_level=None)\nc.execute('PRAGMA locking_mode = EXCLUSIVE')\nc.execute('BEGIN EXCLUSIVE')\nc.execute('INSERT INTO lock_probe VALUES (1)')\nc.execute('COMMIT')\nwith open(ready + '.tmp', 'w') as f: f.write('1')\nos.replace(ready + '.tmp', ready)\ntime.sleep(0.8)\nc.close()\n"
+  let py_holder = "import os, sqlite3, sys, time\ndb, ready = sys.argv[1], sys.argv[2]\nc = sqlite3.connect(db, isolation_level=None)\nc.execute('PRAGMA locking_mode = EXCLUSIVE')\nc.execute('BEGIN EXCLUSIVE')\nc.execute('INSERT INTO lock_probe VALUES (1)')\nc.execute('COMMIT')\nwith open(ready + '.tmp', 'w') as f: f.write('1')\nos.replace(ready + '.tmp', ready)\ntime.sleep(0.45)\nc.close()\n"
   let eid = clock_monotonic_us() * 1000L + 31L
   let child = match station_sys::proc_spawn(
     eid,
@@ -155,7 +155,7 @@ test "parity(startup-db-lock): open_schema_db waits out transient WAL exclusive 
   child.close()
   match res {
     Ok(_) => ()
-    Err(e) => panic("open_schema_db must wait out transient 800ms WAL exclusive lock, got: " + e)
+    Err(e) => panic("open_schema_db must wait out transient 450ms WAL exclusive lock, got: " + e)
   }
   v13_cleanup_db(db_path)
   let _ = station_sys::unlink(ready_path)

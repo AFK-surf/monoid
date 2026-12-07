@@ -53,11 +53,20 @@ pub struct UpkeepHandle {
   pub archive_cursor : Mutex[(Int64, String, String, String)]
 }
 
+let UPKEEP_STARTUP_BUSY_TIMEOUT_MS : Int = 5000
+let UPKEEP_RUNTIME_BUSY_TIMEOUT_MS : Int = 250
+
 fn open_journal(path : String) -> Result[sql_db::Db,String] {
-  let db = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let db = match sql_db::Db::attach(path, wait_ms=UPKEEP_STARTUP_BUSY_TIMEOUT_MS) { Ok(d) => d; Err(e) => return Err("upkeep journal: " + e.message) }
   let result = open_handed(db)
-  match result { Err(e) => { db.close(); return Err(e.message) }; Ok(_) => () }
-  match recover_handed(db) { Err(e) => { db.close(); Err(e.message) }; Ok(_) => Ok(db) }
+  match result { Err(e) => { db.close(); return Err("upkeep journal: " + e.message) }; Ok(_) => () }
+  match recover_handed(db) {
+    Err(e) => { db.close(); Err("upkeep journal: " + e.message) }
+    Ok(_) => {
+      let _ = db.exec("PRAGMA busy_timeout = " + UPKEEP_RUNTIME_BUSY_TIMEOUT_MS.to_string())
+      Ok(db)
+    }
+  }
 }
 
 fn[T] sql_result(value : Result[T,sql_db::SqlError]) -> Result[T,String] {
@@ -115,7 +124,8 @@ fn UpkeepHandle::serve(self : UpkeepHandle,w : World,cfg : UpkeepConfig,ready : 
 }
 
 fn patrol(w : World,t : host_runtime::CancelToken,config : UpkeepConfig,p : Patrol,quota : WorkspaceWatch,ready : Channel[Result[Unit,String]]) -> Unit {
-  let db = match sql_db::Db::attach(config.database, wait_ms=5000) { Ok(db) => db; Err(e) => { let _ = ready.send(Err(e.message)); return } }
+  let db = match sql_db::Db::attach(config.database, wait_ms=UPKEEP_STARTUP_BUSY_TIMEOUT_MS) { Ok(db) => db; Err(e) => { let _ = ready.send(Err("upkeep patrol: " + e.message)); return } }
+  let _ = db.exec("PRAGMA busy_timeout = " + UPKEEP_RUNTIME_BUSY_TIMEOUT_MS.to_string())
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,t)
   let poll = match opened {
     Ok(r) => r; Err(e) => { db.close(); let _ = ready.send(Err(e)); return }
