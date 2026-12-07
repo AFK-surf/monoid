@@ -6,6 +6,8 @@ on:
     paths:
       - "pion/ui/**"
       - "pion/app/**"
+      # (the Wasm VM the app runs mini-programs on: sfbase's path dependency)
+      - "pion/wasm_vm/packages/wasm_vm/**"
       - "pion/client-core/**"
       # what `pion/client-core/test/live-contract-cloud-station.test.mjs` reads the cloud's and stations' contract of
       - "cloud/src/auth.ts"
@@ -143,6 +145,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -480,6 +483,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -648,6 +652,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -852,6 +857,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -997,6 +1003,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1170,6 +1177,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1310,6 +1318,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1447,6 +1456,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1598,6 +1608,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1760,6 +1771,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1912,6 +1924,7 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -2195,6 +2208,7 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -2218,7 +2232,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/wasm_vm/packages/wasm_vm HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:client/hermes-host | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
@@ -2597,6 +2611,7 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -2620,7 +2635,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/wasm_vm/packages/wasm_vm HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:client/hermes-host | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
@@ -2916,6 +2931,7 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -2939,7 +2955,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/wasm_vm/packages/wasm_vm HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:client/hermes-host | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"

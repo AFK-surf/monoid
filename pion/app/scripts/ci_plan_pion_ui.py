@@ -87,7 +87,9 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host"] = True
         elif p == "pion/app/scripts/test_check_android_java.py":
             out["ui_check"] = True
-        elif p.startswith(("pion/ui/", "pion/app/")):
+        elif p.startswith(("pion/ui/", "pion/app/", "pion/wasm_vm/packages/wasm_vm/")):
+            # (pion/wasm_vm's package is sfbase's path dependency: the app runs mini-programs on it; the rest of
+            # that workspace, its spec runner, benches and fixtures, is pion-wasm-vm.yml's alone)
             out["ui_check"] = True
             out["ui_suites"] = True
             out["host"] = True

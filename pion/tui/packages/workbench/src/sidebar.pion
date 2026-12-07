@@ -169,11 +169,12 @@ fn Workbench::draw_sidebar(self : Workbench, screen : cellbuf::ScreenBuf, area :
     screen.fill(hit, widgets::style(theme.text, bg, 0))
     let mark = chat_mark(row)
     let x = screen.draw(hit.x, hit.y, hit.right(), mark + " ", widgets::style(mark_ink(mark, theme), bg, 0))
-    let _ = screen.draw(x, hit.y, hit.right(), words(row, "title"), widgets::style(theme.text, bg, if chosen { 1 } else { 0 }))
+    let title = widgets::truncate(words(row, "title"), hit.right() - x)
+    let _ = screen.draw(x, hit.y, hit.right(), title, widgets::style(theme.text, bg, if chosen { 1 } else { 0 }))
     self.remember_hit(hit, HitTarget::Chat(row))
     y = y + 1
     if y < rows_area.h && rows_area.h >= 14 && words(row, "stateText") != "" {
-      widgets::label(screen, rows_area, y, "  " + words(row, "stateText"), widgets::style(theme.muted, theme.panel, 0))
+      widgets::label(screen, rows_area, y, widgets::truncate("  " + words(row, "stateText"), rows_area.w), widgets::style(theme.muted, theme.panel, 0))
       self.remember_hit(cellbuf::Rect::new(rows_area.x, rows_area.y + y, rows_area.w, 1), HitTarget::Chat(row))
       y = y + 1
     }
@@ -185,7 +186,7 @@ fn Workbench::draw_inspector(self : Workbench, screen : cellbuf::ScreenBuf, area
   if area.empty() { return }
   let theme = self.theme
   screen.fill(area, widgets::style(theme.text, theme.panel, 0))
-  let inner = area.inset(1, 0)
+  let inner = cellbuf::Rect::new(area.x + 2, area.y, widgets::clamp(area.w - 3, 0, area.w), area.h)
   widgets::label(screen, inner, 1, "会话详情", widgets::style(theme.accent, theme.panel, 1))
   let mut row = 3
   for agent in list(self.chat, "agents") {

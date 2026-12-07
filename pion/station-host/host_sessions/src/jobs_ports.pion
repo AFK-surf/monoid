@@ -162,11 +162,43 @@ fn jobs_store_dispatch_op(
   jobs : station_jobs::JobManager,
   job_sandboxes : Map[String, base_codec::Json],
   args : Array[base_codec::Json],
-) -> Option[base_codec::Json] {
+) -> Option[Result[base_codec::Json, String]] {
   match op {
     "getJob" => {
       let id = arg_str(args, 0)
-      Some(get_job_store_row(db, jobs.get(id), job_sandboxes, id))
+      Some(Ok(get_job_store_row(db, jobs.get(id), job_sandboxes, id)))
+    }
+    "jobEnded" => {
+      let id = arg_str(args, 0)
+      let _ = jobs.unfollow(id)
+      let next_state = match arg_str(args, 1) { "" => "exited"; s => s }
+      let exit_code = match arg(args, 2) { Num(n, _) => Some(n.to_int()); _ => None }
+      let ended_at = remote_now()
+      match jobs.get(id) {
+        Some(j) => {
+          j.state = state_of(next_state)
+          j.pgid = None
+          j.exit_code = exit_code
+          j.ended_at = Some(ended_at)
+          j.queued = false
+          (jobs.on_job_changed)(j)
+          Some(Ok(base_codec::json_null()))
+        }
+        None => {
+          match station_store::update_job_state(
+            db,
+            id,
+            next_state,
+            None,
+            match exit_code { Some(c) => Some(c.to_int64()); None => None },
+            Some(ended_at),
+            queued=Some(0L),
+          ) {
+            Ok(_) => Some(Ok(base_codec::json_null()))
+            Err(e) => Some(Err(e.message))
+          }
+        }
+      }
     }
     _ => None
   }
@@ -174,34 +206,29 @@ fn jobs_store_dispatch_op(
 
 fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   match jobs_store_dispatch_op(op, self.db, self.jobs, self.job_sandboxes, args) {
-    Some(v) => { reply(Ok(v)); return }
+    Some(Ok(v)) => {
+      if op == "jobEnded" {
+        let id = arg_str(args, 0)
+        match self.jobs.get(id) {
+          Some(j) if job_is_over(j) => match self.plane {
+            Some(p) => { let _ = p.forward_to(base_codec::json_obj([("job_ended",base_codec::json_str(id))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
+            None => ()
+          }
+          _ => ()
+        }
+      }
+      reply(Ok(v))
+      return
+    }
+    Some(Err(msg)) => {
+      reply(Err(rpc_err(msg)))
+      return
+    }
     None => ()
   }
   match op {
     "now" => reply(Ok(base_codec::json_int64(remote_now())))
     "jobsUp" => reply(Ok(self.jobs_up()))
-    "jobEnded" => {
-      let id = arg_str(args,0)
-      let _ = self.jobs.unfollow(id)
-      match self.jobs.get(id) {
-        Some(j) => {
-          j.state = state_of(match arg_str(args,1) { "" => "exited"; s => s })
-          j.pgid = None
-          j.exit_code = match arg(args,2) { Num(n,_) => Some(n.to_int()); _ => None }
-          j.ended_at = Some(remote_now())
-          j.queued = false
-          self.persist(j)
-          if job_is_over(j) {
-            match self.plane {
-              Some(p) => { let _ = p.forward_to(base_codec::json_obj([("job_ended",base_codec::json_str(id))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
-              None => ()
-            }
-          }
-        }
-        None => ()
-      }
-      reply(Ok(base_codec::json_null()))
-    }
     "remoteQueueJobs" => reply(remote_queue_jobs_json(self.db))
     "runningJobsAtLeast" => {
       let session = arg_str(args,0)

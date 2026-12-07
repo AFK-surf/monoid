@@ -106,7 +106,7 @@ fn attention_open_now(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
       _ => (.Unanchored, .Bottom, attention_off_side)
     }
   }
-  attention_present(src, w, from, "", railed, fn(_) { fn() { attention_set(false) } }, width=attention_w, foot_style=att_foot_beside, side=side, along=.Start, offset=offset, gone=fn() {
+  attention_present(src, w, from, "", railed, fn(_) { fn() { attention_set(false) } }, width=attention_w, foot_style=att_foot_beside(), side=side, along=.Start, offset=offset, gone=fn() {
     attention_shown.v = 0
     attention_set(false)
   })

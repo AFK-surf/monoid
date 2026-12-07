@@ -107,7 +107,7 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
     let diff : Double = sf::fact_row_h - sf::theme().t.ui_line
     sf::menu_row_over - diff / 2.0
   }
-  sf::facts_list_node(f, labels, least=info_label_w, style=fn() { info_facts.then(ui::style(pt=sf::room_of(over()))) }, fn(list) {
+  sf::facts_list_node(f, labels, least=info_label_w, style=fn() { info_facts().then(ui::style(pt=sf::room_of(over()))) }, fn(list) {
     // (a fact while `when` holds: its label, then its words)
     let fact = fn(when : () -> Bool, label : String, value : (view::View) -> Unit) {
       sf::fact_row_node(list, label, value, show=when, loc="src/sfdesk/chat_info_node.pion@stillfail")
@@ -115,7 +115,7 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
     // where it came from, only when that is not here (a still.fail chat's says nothing)
     fact(fn() { facts().through is Some(_) }, labels[0], fn(row) {
       row.box(fn(i) {
-        sf::style_node(i, fn() { info_inline }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
+        sf::style_node(i, fn() { info_inline() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
         i.pick(at_once=true, fn() { if comma() { 0 } else if facts().through is Some(sfpages::ChatThrough::Feishu) { 1 } else { 2 } }, fn(m, through) {
           match through {
             0 => sf::drawable_node(m, sf::origin_mark_name("comma"), 13.0, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
@@ -149,7 +149,7 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
               }
             }
             s.box(fn(b) {
-              sf::style_node(b, fn() { info_inline }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
+              sf::style_node(b, fn() { info_inline() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
               b.says(.By(fn() { Some(view::said(.Link, label=of(fn(o) { o.text }))) }), loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
               sf::presses_node(b, fn() {
                 done()
@@ -173,7 +173,7 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
           // their face before their name, as the people's are
           _ =>
           s.box(fn(i) {
-            sf::style_node(i, fn() { info_inline }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
+            sf::style_node(i, fn() { info_inline() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
             i.pick(at_once=true, fn() { settings::field(thread(), "creator") }, fn(face, p) {
               match p {
                 Some(p) if (match p { .Object(_) => true, _ => false }) => wide_people(face, src, [sfbase::person_of(p)], 1, tips, stint)
@@ -198,9 +198,9 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
         // people out of the chat's bar there, rail_native.mbt; the user 2026-10-27)
         if native {
           s.box(fn(list) {
-            sf::style_node(list, fn() { info_people_list }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
+            sf::style_node(list, fn() { info_people_list() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
             list.each(fn() { facts().people }, fn(p) { p.id }, fn(i, p) {
-              sf::style_node(i, fn() { info_inline }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+              sf::style_node(i, fn() { info_inline() }, loc="src/sfdesk/chat_info_node.pion@stillfail")
               i.pick(at_once=true, fn() { p.get() }, fn(face, p) { wide_people(face, src, [p], 1, tips, stint) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
               sf::words_node(i, fn() { p.get().display }, fn() { info_words }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
             }, loc="src/sfdesk/chat_info_node.pion@stillfail")
@@ -208,7 +208,7 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
           |> ignore
         } else {
           s.box(fn(i) {
-            sf::style_node(i, fn() { info_inline }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
+            sf::style_node(i, fn() { info_inline() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
             i.pick(at_once=true, fn() { facts().people }, fn(faces, people) { wide_people(faces, src, people, 8, tips, stint) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
             sf::words_node(i, fn() { sf::t("web-pages.workspace.people", args=[("n", facts().people.length().to_string())]) }, fn() {
               info_words
@@ -242,13 +242,13 @@ fn info_time_node(row : view::View, tips : sf::TipLayer, stamp : () -> Option[co
 /// says them now: each agent's mark (its badge on the panel's ground) and label over its line, a row by its session.
 fn info_agents_node(a : view::View, agents : () -> Array[codec::Json]) -> Unit {
   a.box(fn(list) {
-    sf::style_node(list, fn() { info_agents }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+    sf::style_node(list, fn() { info_agents() }, loc="src/sfdesk/chat_info_node.pion@stillfail")
     list.each(agents, fn(one) { settings::text(settings::field(Some(one), "session"), "key") }, fn(ag, one) {
       let av = fn() { Some(one.get()) }
       let s = fn() { settings::field(av(), "session") }
-      sf::style_node(ag, fn() { info_agent }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+      sf::style_node(ag, fn() { info_agent() }, loc="src/sfdesk/chat_info_node.pion@stillfail")
       ag.box(fn(head) {
-        sf::style_node(head, fn() { info_agent_head }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+        sf::style_node(head, fn() { info_agent_head() }, loc="src/sfdesk/chat_info_node.pion@stillfail")
         head.pick(at_once=true, fn() { settings::text(av(), "badge") }, fn(m, badge) {
           sfpages::agent_mark_node(m, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, info_mark_side, badge=badge, ground=sf::panel_ground)
         }, loc="src/sfdesk/chat_info_node.pion@stillfail")
@@ -256,7 +256,7 @@ fn info_agents_node(a : view::View, agents : () -> Array[codec::Json]) -> Unit {
       }, loc="src/sfdesk/chat_info_node.pion@stillfail")
       |> ignore
       ag.box(fn(line) {
-        sf::style_node(line, fn() { info_agent_line }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+        sf::style_node(line, fn() { info_agent_line() }, loc="src/sfdesk/chat_info_node.pion@stillfail")
         sf::words_node(line, fn() {
           let parts = []
           let connect = settings::field(av(), "connect")
@@ -354,7 +354,7 @@ fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, h
 /// Concentric corner radius for chat info rows: `panel_in` (18pt) in a small 24pt popover panel, `quiet_row_corner`
 /// (14pt) in a 38pt sheet/dialog.
 fn info_row_round_in(b : view::View) -> ui::Style {
-  if sf::in_small_panel_node(b) { info_row_round } else { info_row_round_sheet }
+  if sf::in_small_panel_node(b) { info_row_round() } else { info_row_round_sheet() }
 }
 
 ///|
@@ -367,12 +367,12 @@ fn info_row_node(parent : view::View, icon : String, label : () -> String, end :
     sf::style_node(b, fn() { info_tool().then(info_row_round_in(b)) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
     sf::focus_ring_node(b)
     b.box(fn(i) {
-      sf::style_node(i, fn() { info_tool_icon }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
+      sf::style_node(i, fn() { info_tool_icon() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
       sf::icon_node(i, icon, 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
     }, loc="src/sfdesk/chat_info_node.pion@stillfail")
     |> ignore
     b.box(fn(l) {
-      sf::style_node(l, fn() { info_label_flow }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
+      sf::style_node(l, fn() { info_label_flow() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
       l.wraps(.Is(Some(0.0)), loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
       sf::words_node(l, label, fn() { info_words }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
       l.show(at_once=true, fn() { end() != "" }, fn(e) { sf::words_node(e, end, fn() { info_end }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore }, loc="src/sfdesk/chat_info_node.pion@stillfail")
@@ -401,12 +401,12 @@ fn info_pull_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, pul
     })
   })
   b.box(fn(i) {
-    sf::style_node(i, fn() { info_tool_icon }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
+    sf::style_node(i, fn() { info_tool_icon() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
     sfpages::pull_mark_node(i, pull, 14.0, loc="src/sfdesk/chat_info_node.pion@stillfail")
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   |> ignore
   b.box(fn(w) {
-    sf::style_node(w, fn() { info_pull_words }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
+    sf::style_node(w, fn() { info_pull_words() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
     // (its words as wide as they are, cut short where the line has not the room: in a row of their own)
     w.row(.Is(true), loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
     sf::words_node(w, title, fn() { info_pull_title }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore

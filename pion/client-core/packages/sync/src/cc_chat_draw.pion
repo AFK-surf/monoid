@@ -203,8 +203,8 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
       let asked = key.slice(prefix.length(), key.length())
       let hit = entry.dep_targets.get(key).unwrap_or(None)
       if changed.contains(asked) || (match hit { Some(v) => changed.contains(v.id); None => false }) {
-        entry.dirty = true
-        break
+        entry.dirty_targets.set(key, true)
+        continue
       }
       match hit { Some(v) if !v.archived && v.id == asked => continue; _ => () }
       if sessions.is_none() {
@@ -221,10 +221,7 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
         }
       }
       match sessions {
-        Some(names) if names.contains(asked) => {
-          entry.dirty = true
-          break
-        }
+        Some(names) if names.contains(asked) => entry.dirty_targets.set(key, true)
         _ => ()
       }
     }

@@ -331,7 +331,7 @@
     },
     {
       "ts_file": "station/test/efforts-upgrade-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
@@ -348,14 +348,16 @@
         {
           "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
           "test": "parity(efforts-upgrade-bounded): fallback and installed effort index agree across interleaved changes and EXPLAIN QUERY PLAN uses sessions_models"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/store_bounded_guardrails_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): concurrent 65-row writer race before BEGIN IMMEDIATE and fault rollback/retry"
         }
       ],
       "bugs_fixed": [
         "pion/station-main/packages/station_store/src/schema.pion + store.pion + host_sessions/src/model_choice.pion + chats.pion + peer_chat_writes.pion: ported bounded small-store sessions_efforts installation (add_effort_index <=64 rows), EFFORTS_USED_BY / EFFORTS_USED_BY_BEFORE_INDEX fallback, Store::efforts_used_by, and wired usual_effort into chat_create/peer_create."
       ],
-      "missing_assertions": [
-        "station/test/efforts-upgrade-bounded.test.ts:66-106 JS Proxy mid-BEGIN IMMEDIATE 65-row race injection and mid-CREATE INDEX exception rollback injection"
-      ],
+      "missing_assertions": [],
       "notes": "Bounded sessions_efforts install (Db::set_query_observer vm_steps across 40/400/1000 proving 400==1000 skip invariance < 40-row create), multi-connection fallback parity, fallback Db::set_query_observer vm_steps invariance across 40 vs 400 unrelated sessions, randomized 160-step equivalence, EXPLAIN QUERY PLAN on sessions_models/sessions_efforts, and production usual_effort wiring verified on real SQLite; JS Proxy race/rollback injection (lines 66-106) remains partial."
     },
     {

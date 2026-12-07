@@ -740,21 +740,26 @@ test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error a
   actor2.carry_json(retry_carry, lock_fn, 1000L)
   actor2.mark_previous_gone()
 
-  // Inject transient SQL error via BEFORE UPDATE trigger on vault_requests
+  // Inject transient SQL error via BEFORE UPDATE trigger on vault_requests and verify production
+  // automatic retry (`reconcile_carried_saves_with_retry`) preserves queue and succeeds once cleared!
   let _ = f6_ok(db.exec("CREATE TRIGGER f6_transient_fail BEFORE UPDATE ON vault_requests BEGIN SELECT RAISE(ABORT, 'transient busy'); END;"), "add trigger")
-  let count_fail = actor2.reconcile_carried_saves_in_db(db, lock_fn)
-  debug_assert(count_fail == 0, "transient SQL failure reconciled 0")
-  let still_in_queue = actor2.handover.carried_saves.lock().contains("r_retry")
+  let mut retry_callbacks = 0
+  let count_auto = actor2.reconcile_carried_saves_with_retry(db, lock_fn, fn(attempt : Int) -> Unit {
+    retry_callbacks += 1
+    let still_in_queue = actor2.handover.carried_saves.lock().contains("r_retry")
+    actor2.handover.carried_saves.unlock()
+    debug_assert(still_in_queue, "r_retry retained in carried_saves retry queue after SQL error")
+    let still_box = actor2.held.lock().contains(held_key("w", "r_retry"))
+    actor2.held.unlock()
+    debug_assert(still_box, "Pending box retained after transient SQL error")
+    if attempt == 1 {
+      let _ = f6_ok(db.exec("DROP TRIGGER f6_transient_fail;"), "drop trigger before retry")
+    }
+  })
+  debug_assert(retry_callbacks == 1 && count_auto == 1, "automatic retry reconciled r_retry on retry 1")
+  let queue_after = actor2.handover.carried_saves.lock().length()
   actor2.handover.carried_saves.unlock()
-  debug_assert(still_in_queue, "r_retry retained in carried_saves retry queue after SQL error")
-  let still_box = actor2.held.lock().contains(held_key("w", "r_retry"))
-  actor2.held.unlock()
-  debug_assert(still_box, "Pending box retained after transient SQL error")
-
-  // Drop trigger and retry -> succeeds!
-  let _ = f6_ok(db.exec("DROP TRIGGER f6_transient_fail;"), "drop trigger")
-  let count_ok = actor2.reconcile_carried_saves_in_db(db, lock_fn)
-  debug_assert(count_ok == 1, "retry reconciled r_retry after transient error cleared")
+  debug_assert(queue_after == 0, "carried_saves queue drained after automatic retry")
   db.close()
 }
 

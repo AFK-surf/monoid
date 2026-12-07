@@ -60,12 +60,12 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   let chat_held = sfbase::chat_head_json_held(src, r)
   let a = fn() { sfbase::agent_json(chat_held.get(), key) }
   v.box(fn(top) {
-    sf::style_node(top, fn() { history_top_box }, loc="src/sfdesk/history.mbt:51:5-51:50@stillfail")
+    sf::style_node(top, fn() { history_top_box() }, loc="src/sfdesk/history.mbt:51:5-51:50@stillfail")
     top.shrink(.Is(0.0), loc="src/sfdesk/history.mbt:52:5-52:24@stillfail") |> ignore
     top.box(fn(h) {
-      sf::style_node(h, fn() { wh_head }, loc="src/sfdesk/history.mbt:54:7-54:42@stillfail")
+      sf::style_node(h, fn() { wh_head() }, loc="src/sfdesk/history.mbt:54:7-54:42@stillfail")
       h.box(fn(id) {
-        sf::style_node(id, fn() { wh_identity }, in_row=true, loc="src/sfdesk/history.mbt:56:9-56:62@stillfail")
+        sf::style_node(id, fn() { wh_identity() }, in_row=true, loc="src/sfdesk/history.mbt:56:9-56:62@stillfail")
         id.min_width(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:57:9-57:36@stillfail") |> ignore
         sfpages::model_triple_node(id, src, station, "session:" + key, saved=sf::t("web-pages.chat.pickSaved"))
         id.show(at_once=true, fn() { settings::items(a(), "attention").length() > 0 }, fn(s) { wh_summary_node(s, a, tips) }, loc="src/sfdesk/history.mbt:59:9-59:116@stillfail")
@@ -140,7 +140,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 /// row of its own. Placed directly on the `show` node `v` so `wh_identity` shrinks text warnings before squeezing
 /// `model_triple_node`, while keeping quota-only chips unshrunk.
 fn wh_summary_node(v : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
-  sf::style_node(v, fn() { wh_summary_row }, in_row=true, loc="src/sfdesk/history.mbt:164:3-164:58@stillfail")
+  sf::style_node(v, fn() { wh_summary_row() }, in_row=true, loc="src/sfdesk/history.mbt:164:3-164:58@stillfail")
   let shrinks = fn() {
     collections::arr_iter(settings::items(a(), "attention")).any(fn(n) { !(settings::field(Some(n), "quota") is Some(codec::Json::Object(_))) })
   }
@@ -187,7 +187,7 @@ fn wh_details_node(v : view::View, src : sfbase::Source, station : String, key :
   let failed = fn() { sfbase::core_failed(src, calls, on) }
   let manage = fn(from : sf::Beside) { sfpages::open_context_actions(src, station, key, signals::untracked(s), from) }
   v.box(fn(d) {
-    sf::style_node(d, fn() { wh_details_box }, loc="src/sfdesk/history.mbt:218:5-218:47@stillfail")
+    sf::style_node(d, fn() { wh_details_box() }, loc="src/sfdesk/history.mbt:218:5-218:47@stillfail")
     let tiles = fn() { settings::text(card(), "cost") != "" || settings::field(card(), "cache") is Some(_) || settings::field(card(), "context") is Some(_) }
     d.pick(at_once=true, fn() { compacts() || clears() }, fn(t, opens) {
       if opens {
@@ -206,7 +206,7 @@ fn wh_details_node(v : view::View, src : sfbase::Source, station : String, key :
     // (and after it what it has going in the background and its checklist, a mark that opens them: the first to
     // give way, the line's own words whole till then)
     d.show(at_once=true, fn() { quiet() != "" }, fn(q) {
-      sf::style_node(q, fn() { wh_quiet_line }, loc="src/sfdesk/history.mbt:237:7-237:48@stillfail")
+      sf::style_node(q, fn() { wh_quiet_line() }, loc="src/sfdesk/history.mbt:237:7-237:48@stillfail")
       q.fits(.Is(true), loc="src/sfdesk/history.mbt:238:7-238:23@stillfail") |> ignore
       sf::words_node(q, quiet, fn() { wh_quiet_one }, loc="src/sfdesk/history.mbt:239:7-239:54@stillfail").shrink(.Is(1.0), loc="src/sfdesk/history.mbt:239:7-239:70@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:239:7-239:95@stillfail").fit_whole(.Is(true), loc="src/sfdesk/history.mbt:239:7-239:115@stillfail") |> ignore
       sfpages::work_mark_node(q, src, station, key, wh_quiet_one, wh_quiet_link, link=wh_quiet_link, lead=" · ")
@@ -416,7 +416,7 @@ fn wh_transcript_node(v : view::View, src : sfbase::Source, station : String, ke
     }
     wh_line_node(o, fn(m) { sf::icon_node(m, "file", wh_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/history.mbt:484:15-484:87@stillfail") |> ignore }, fn(w) {
       let words = w.box(fn(b) {
-        sf::style_node(b, fn() { wh_line_words }, in_row=true, loc="src/sfdesk/history.mbt:487:11-487:65@stillfail")
+        sf::style_node(b, fn() { wh_line_words() }, in_row=true, loc="src/sfdesk/history.mbt:487:11-487:65@stillfail")
         sf::words_node(b, fn() { sf::t("web-pages.chat.transcript") + " · " }, fn() { wh_words }, loc="src/sfdesk/history.mbt:488:11-488:100@stillfail").shrink(.Is(0.0), loc="src/sfdesk/history.mbt:488:11-488:116@stillfail") |> ignore
         b.box(fn(f) {
           f.grow(.Is(1.0), loc="src/sfdesk/history.mbt:490:13-490:28@stillfail").shrink(.Is(1.0), loc="src/sfdesk/history.mbt:490:13-490:44@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:490:13-490:69@stillfail") |> ignore
@@ -443,15 +443,15 @@ fn wh_transcript_node(v : view::View, src : sfbase::Source, station : String, ke
 /// what can be done at its end (`end`).
 fn wh_line_node(v : view::View, mark : (view::View) -> Unit, words : (view::View) -> Unit, end : (view::View) -> Unit) -> Unit {
   v.box(fn(l) {
-    sf::style_node(l, fn() { wh_line_style }, loc="src/sfdesk/history.mbt:526:5-526:46@stillfail")
+    sf::style_node(l, fn() { wh_line_style() }, loc="src/sfdesk/history.mbt:526:5-526:46@stillfail")
     l.box(fn(m) {
-      sf::style_node(m, fn() { wh_mark }, in_row=true, loc="src/sfdesk/history.mbt:528:7-528:55@stillfail")
+      sf::style_node(m, fn() { wh_mark() }, in_row=true, loc="src/sfdesk/history.mbt:528:7-528:55@stillfail")
       m.shrink(.Is(0.0), loc="src/sfdesk/history.mbt:529:7-529:24@stillfail") |> ignore
       mark(m)
     }, loc="src/sfdesk/history.mbt:527:5-531:7@stillfail")
     |> ignore
     l.box(fn(w) {
-      sf::style_node(w, fn() { wh_line_words }, in_row=true, loc="src/sfdesk/history.mbt:534:7-534:61@stillfail")
+      sf::style_node(w, fn() { wh_line_words() }, in_row=true, loc="src/sfdesk/history.mbt:534:7-534:61@stillfail")
       w.min_width(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:535:7-535:33@stillfail") |> ignore
       words(w)
     }, loc="src/sfdesk/history.mbt:533:5-537:7@stillfail")

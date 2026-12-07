@@ -135,7 +135,7 @@ let danger : cellbuf::Style = cellbuf::Style::{ fg: 0xff9299, bg: -1, attrs: 0, 
 let light_theme : widgets::Theme = widgets::Theme::light()
 let dark_theme : widgets::Theme = widgets::Theme::dark()
 
-fn surface_style(style : cellbuf::Style, light : Bool) -> cellbuf::Style {
+fn surface_style(style : cellbuf::Style, light : Bool, embedded : Bool = false) -> cellbuf::Style {
   let fg = if light {
     match style.fg {
       -1 => light_theme.text
@@ -149,8 +149,13 @@ fn surface_style(style : cellbuf::Style, light : Bool) -> cellbuf::Style {
       color => color
     }
   } else if style.fg == -1 { dark_theme.text } else { style.fg }
-  let bg = if style.bg == -1 { if light { light_theme.background } else { dark_theme.background } }
-  else if light && style.bg == 0x263b50 { light_theme.selection_bg }
+  let base_bg = if light {
+    if embedded { light_theme.panel } else { light_theme.background }
+  } else {
+    if embedded { dark_theme.panel } else { dark_theme.background }
+  }
+  let bg = if style.bg == -1 { base_bg }
+  else if style.bg == 0x263b50 { if light { light_theme.selection_bg } else { dark_theme.selection_bg } }
   else { style.bg }
   cellbuf::Style::{fg, bg, attrs: style.attrs, link_id: style.link_id}
 }
@@ -161,16 +166,21 @@ fn clipped(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect) -> cellbuf::Rect {
   cellbuf::Rect::new(x, y, clamp(rect.right(), x, buf.cols) - x, clamp(rect.bottom(), y, buf.rows) - y)
 }
 
-fn row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, style : cellbuf::Style, light : Bool = false) -> Unit {
-  if y >= 0 && y < rect.h {
-    buf.draw(rect.x, rect.y + y, rect.right(), clean_display(value), surface_style(style, light)) |> ignore
+fn row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, style : cellbuf::Style, light : Bool = false, embedded : Bool = false, fill_row : Bool = false) -> Unit {
+  if y >= 0 && y < rect.h && rect.w > 0 {
+    let ink = surface_style(style, light, embedded=embedded)
+    if fill_row {
+      buf.fill(cellbuf::Rect::new(rect.x, rect.y + y, rect.w, 1), ink)
+    }
+    let shown = widgets::truncate(clean_display(value), rect.w)
+    buf.draw(rect.x, rect.y + y, rect.right(), shown, ink) |> ignore
   }
 }
 
-fn panel(buf : cellbuf::ScreenBuf, area : cellbuf::Rect, title : String, help : String, light : Bool = false) -> cellbuf::Rect {
+fn panel(buf : cellbuf::ScreenBuf, area : cellbuf::Rect, title : String, help : String, light : Bool = false, embedded : Bool = false) -> cellbuf::Rect {
   let rect = clipped(buf, area)
-  row(buf, rect, 0, title, heading, light=light)
-  row(buf, rect, rect.h - 1, help, muted, light=light)
+  row(buf, rect, 0, title, heading, light=light, embedded=embedded)
+  row(buf, rect, rect.h - 1, help, muted, light=light, embedded=embedded)
   cellbuf::Rect::new(rect.x, rect.y + 2, rect.w, max(0, rect.h - 3))
 }
 
@@ -300,15 +310,15 @@ fn find_at(value : String, term : String) -> Int {
   -1
 }
 
-fn highlight_row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, term : String, style : cellbuf::Style, light : Bool = false) -> Unit {
+fn highlight_row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, term : String, style : cellbuf::Style, light : Bool = false, embedded : Bool = false) -> Unit {
   if y < 0 || y >= rect.h { return }
   let at = find_at(value, term)
-  if at < 0 { row(buf, rect, y, value, style, light=light); return }
+  if at < 0 { row(buf, rect, y, value, style, light=light, embedded=embedded); return }
   let line = rect.y + y
-  let x = buf.draw(rect.x, line, rect.right(), clean_display(slice(value, 0, at)), surface_style(style, light))
+  let x = buf.draw(rect.x, line, rect.right(), clean_display(slice(value, 0, at)), surface_style(style, light, embedded=embedded))
   let end = at + term.length()
-  let x = buf.draw(x, line, rect.right(), clean_display(slice(value, at, end)), surface_style(selected, light))
-  buf.draw(x, line, rect.right(), clean_display(slice(value, end, value.length())), surface_style(style, light)) |> ignore
+  let x = buf.draw(x, line, rect.right(), clean_display(slice(value, at, end)), surface_style(selected, light, embedded=embedded))
+  buf.draw(x, line, rect.right(), clean_display(slice(value, end, value.length())), surface_style(style, light, embedded=embedded)) |> ignore
 }
 
 fn decimal(value : String) -> Option[Int] {

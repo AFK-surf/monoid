@@ -77,10 +77,10 @@ pub fn login_step_card_node(parent : view::View, title : () -> String, body : (v
     room.box(fn(card) {
       sf::style_node(card, fn() {
         match (in_sheet, use_glass, marked) {
-          (true, _, true) => login_card_body_marked.then(lc_card_across)
-          (true, _, false) => login_card_body.then(lc_card_across)
-          (false, true, true) => login_card_body_glass_marked
-          (false, true, false) => login_card_body_glass
+          (true, _, true) => login_card_body_marked.then(lc_card_across())
+          (true, _, false) => login_card_body.then(lc_card_across())
+          (false, true, true) => login_card_body_glass_marked()
+          (false, true, false) => login_card_body_glass()
           (false, false, true) => login_card_body_marked
           (false, false, false) => login_card_body
         }
@@ -135,8 +135,8 @@ fn login_cancel_node(h : view::View, busy : () -> Bool, press : () -> Unit) -> U
   sf::action_box_node(h, fn() { sf::t("web-main.logins.cancelWhat") }, fn(_) { press() }, disabled=fn() { busy() }, fn(b) {
     let in_sheet = b.lent(lc_in_sheet_lent).unwrap_or(false)
     sf::style_node(b, fn() {
-      let base = if sf::lit_node(b) && !busy() { lc_cancel_lit } else { login_cancel }
-      if in_sheet { base.then(lc_cancel_sheet) } else { base }
+      let base = if sf::lit_node(b) && !busy() { lc_cancel_lit() } else { login_cancel }
+      if in_sheet { base.then(lc_cancel_sheet()) } else { base }
     }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
     b.pick(busy, fn(m, spins) {
       if spins {
@@ -169,7 +169,7 @@ pub fn login_said_node(p : view::View, s : () -> LoginSaid, loc~ : String = "") 
 pub fn login_active_node(card : view::View, paste : () -> Bool, body : (view::View, Bool) -> Unit) -> Unit {
   card.pick(paste, fn(x, pasted) {
     // (its lines, its code and its step as far apart as the card's own: login_card_body's)
-    sf::style_node(x, fn() { lc_active }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+    sf::style_node(x, fn() { lc_active() }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     body(x, pasted)
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")
 }
@@ -212,7 +212,7 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
   let in_sheet = p.lent(lc_in_sheet_lent).unwrap_or(false)
   let foot = fn(style : ui::Style) {
     if s().last {
-      style.then(if in_sheet { lc_foot_reach_sheet } else { login_foot_reach })
+      style.then(if in_sheet { lc_foot_reach_sheet() } else { login_foot_reach })
     } else {
       style
     }
@@ -223,15 +223,15 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
         let now = s()
         let lit = sf::lit_node(b) && !now.busy
         let look = match (now.solid, lit) {
-          (true, true) => lc_step_solid_lit
+          (true, true) => lc_step_solid_lit()
           (true, false) => login_step_solid
-          (false, true) => lc_step_lit
+          (false, true) => lc_step_lit()
           (false, false) => login_step
         }
         let step = if in_row {
           look.then(login_in_row)
         } else {
-          foot(if in_sheet { look.then(lc_step_mx_sheet) } else { look })
+          foot(if in_sheet { look.then(lc_step_mx_sheet()) } else { look })
         }
         step.then(login_inner_round)
       }, in_row=in_row, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -250,12 +250,12 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
     // the other ways of doing the step, seldom used, in a ⋯ at the row's end (align.mbt: what is used least goes into
     // the row's ⋯)
     x.box(fn(r) {
-      sf::style_node(r, fn() { foot(if in_sheet { login_step_row.then(lc_step_mx_sheet) } else { login_step_row }) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      sf::style_node(r, fn() { foot(if in_sheet { login_step_row.then(lc_step_mx_sheet()) } else { login_step_row }) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       button(r, true)
       sf::action_box_node(r, fn() { sf::t("common.login.otherWays") }, fn(m) {
         sf::menu(collections::arr_map(s().more, fn(i) { Some(i) }), from=.Node(m), along=view::Along::End)
       }, fn(m) {
-        sf::style_node(m, fn() { (if sf::lit_node(m) { lc_more_lit } else { login_more }).then(login_inner_round) }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
+        sf::style_node(m, fn() { (if sf::lit_node(m) { lc_more_lit() } else { login_more }).then(login_inner_round) }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
         sf::icon_node(m, "more", login_icon, .By(fn() { sf::theme().p.text }), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       |> ignore
@@ -283,7 +283,7 @@ pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> Log
     let in_sheet = b.lent(lc_in_sheet_lent).unwrap_or(false)
     sf::style_node(b, fn() {
       let base = login_paste.then(login_inner_round)
-      if in_sheet { base.then(lc_paste_sheet) } else { base }
+      if in_sheet { base.then(lc_paste_sheet()) } else { base }
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     b.box(fn(w) {
       sf::style_node(w, fn() { login_paste_words }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -304,7 +304,7 @@ pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> Log
     |> ignore
     b.show(fn() { words() != "" || busy() }, fn(d) {
       sf::action_box_node(d, fn() { sf::t("web-main.logins.finish") }, fn(_) { sent(utf16::trim(field.commit_composing(), chars=" \n")) }, disabled=fn() { busy() }, fn(go) {
-        sf::style_node(go, fn() { (if sf::lit_node(go) && !busy() { lc_done_lit } else { login_done }).then(login_done_round) }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
+        sf::style_node(go, fn() { (if sf::lit_node(go) && !busy() { lc_done_lit() } else { login_done }).then(login_done_round) }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
         // busy: a spinner over its word, as wide as before
         sf::words_node(go, fn() { sf::t("web-main.logins.finish") }, fn() { login_done_words }, loc="src/sfbase/login_step_card_node.pion@stillfail").alpha(.By(fn() {
           if busy() {
@@ -342,7 +342,7 @@ pub fn step_card_node(v : view::View, title : () -> String, line : () -> String,
         Option::None => ()
       }
     }, across=.Start, fn(card, _) {
-      sf::style_node(card, fn() { if goes() && sf::lit_node(card) { lc_card_step_glass_lit } else { login_card_glass } }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      sf::style_node(card, fn() { if goes() && sf::lit_node(card) { lc_card_step_glass_lit() } else { login_card_glass() } }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       sf::ask_glass_surface_decorate(card) |> ignore
       card.box(fn(h) {
         sf::style_node(h, fn() { login_head }, loc="src/sfbase/login_step_card_node.pion@stillfail")

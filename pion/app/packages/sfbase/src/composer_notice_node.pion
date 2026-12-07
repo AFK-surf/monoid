@@ -70,7 +70,7 @@ pub fn composer_notice_node(parent : view::View, tips : sf::TipLayer, mark : () 
     v.height(.By(fn() { Some(head()) }), loc="src/sfbase/composer_notice_node.pion@stillfail").row(.Is(true), loc="src/sfbase/composer_notice_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/composer_notice_node.pion@stillfail") |> ignore
   }
   parent.box(made_for=loc, fn(b) {
-    sf::style_node(b, fn() { if with_x { notice_box_x } else { notice_box } }, loc="src/sfbase/composer_notice_node.pion@stillfail")
+    sf::style_node(b, fn() { if with_x { notice_box_x() } else { notice_box() } }, loc="src/sfbase/composer_notice_node.pion@stillfail")
     // (with a choice at its end: that choice's capsule as far in as makes it concentric with the notice's round end, as
     // the old one's inline_end)
     if with_choice {
@@ -136,7 +136,7 @@ pub fn composer_notice_node(parent : view::View, tips : sf::TipLayer, mark : () 
       match offer {
         Some(o) =>
         line.box(fn(at) {
-          sf::style_node(at, fn() { notice_offer_at }, in_row=true, loc="src/sfbase/composer_notice_node.pion@stillfail")
+          sf::style_node(at, fn() { notice_offer_at() }, in_row=true, loc="src/sfbase/composer_notice_node.pion@stillfail")
           on_head(at)
           // (its words a step heavier in the words' ink, quiet while out of reach: a press on them what it offers)
           sf::link_node(at, o.words, o.press, style=fn() { notice_offer_words }, ink=fn() { if (o.off)() { sf::theme().p.muted } else { sf::theme().p.text } }, on=fn() { !(o.off)() }, loc="src/sfbase/composer_notice_node.pion@stillfail")

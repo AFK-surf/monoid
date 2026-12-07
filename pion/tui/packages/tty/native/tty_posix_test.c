@@ -27,6 +27,7 @@ int tui_tty_wait(int64_t deadline);
 int tui_tty_core_wake_fd(void);
 int tui_tty_read(void);
 int tui_tty_write(const char *s, int n);
+int tui_tty_color_hint(void);
 extern int tui_tty_last_timeout, tui_tty_poll_calls;
 
 static const char reset[] =
@@ -187,6 +188,15 @@ static void scenario(int signo, const char *name) {
 int main(void) {
     struct rlimit no_core = {0, 0};
     assert(setrlimit(RLIMIT_CORE, &no_core) == 0);
+    assert(unsetenv("COLORTERM") == 0);
+    assert(setenv("TERM", "xterm-ghostty", 1) == 0);
+    assert(tui_tty_color_hint() == 3);
+    assert(setenv("TERM", "xterm-256color", 1) == 0);
+    assert(tui_tty_color_hint() == 2);
+    assert(setenv("TERM", "xterm", 1) == 0);
+    assert(tui_tty_color_hint() == 1);
+    assert(setenv("COLORTERM", "truecolor", 1) == 0);
+    assert(tui_tty_color_hint() == 3);
     scenario(0, "atexit");
     scenario(SIGINT, "SIGINT");
     scenario(SIGTERM, "SIGTERM");

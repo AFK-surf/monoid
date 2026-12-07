@@ -76,8 +76,9 @@ pub fn reachable_key_label(prefs : Option[codec::Json], action : String, target 
   let in_field = text(a, "typing") == "always"
   let keys = strings(a, "keys")
   let labels = strings(a, "labels")
+  let m = mod_key()
   for i, binding in keys {
-    match binding_key(binding) {
+    match binding_key_on(binding, m) {
       Some((code, mods)) if ui::key_reaches_node(target, code, mods, in_field=in_field) =>
       return match collections::arr_get(labels, i) {
         Some(l) if l != "" => l
@@ -98,7 +99,14 @@ pub fn keys_text(prefs : Option[codec::Json], action : String) -> String {
 ///|
 /// The modifier said `Mod`: ⌘ on a Mac, Ctrl elsewhere.
 fn mod_key() -> Int {
-  if ui::keys_system() == 0 {
+  mod_key_of(ui::keys_system())
+}
+
+///|
+/// The modifier said `Mod` where the person types with `keys`' system (@ui.keys_system: 0 a Mac's): ⌘ on a Mac, Ctrl
+/// elsewhere.
+fn mod_key_of(keys : Int) -> Int {
+  if keys == 0 {
     ui::mod_cmd
   } else {
     ui::mod_ctrl
@@ -111,8 +119,9 @@ fn mod_key() -> Int {
 // moved to 00_init_order.pion: key_names
 
 ///|
-/// A binding (Shift+Mod+H) as the key's code and the modifiers held, or None for one this app cannot have.
-fn binding_key(binding : String) -> Option[(Int, Int)] {
+/// A binding (Shift+Mod+H) as the key's code and the modifiers held, or None for one this app cannot have; `Mod` the
+/// modifier `m` (mod_key's, read once for all of a keymap's bindings).
+fn binding_key_on(binding : String, m : Int) -> Option[(Int, Int)] {
   let parts = (collections::arr_map(binding.split("+"), fn(p) { p }))
   // (a plus itself is no binding: the last part is always the key)
   let key = match collections::arr_last(parts) {
@@ -122,7 +131,7 @@ fn binding_key(binding : String) -> Option[(Int, Int)] {
   let mut mods = 0
   for i in 0..<(parts.length() - 1) {
     match parts[i] {
-      "Mod" => mods = mods | mod_key()
+      "Mod" => mods = mods | m
       "Shift" => mods = mods | ui::mod_shift_key
       "Alt" => mods = mods | ui::mod_alt
       "Ctrl" => mods = mods | ui::mod_ctrl
@@ -183,7 +192,8 @@ pub fn binding_of(code : Int, mods : Int) -> Option[String] {
       return Option::None
     }
   }
-  let mac = ui::keys_system() == 0
+  let keys = ui::keys_system()
+  let mac = keys == 0
   let parts : Array[String] = []
   if mac && (mods & ui::mod_ctrl) != 0 {
     parts.push("Ctrl")
@@ -194,7 +204,7 @@ pub fn binding_of(code : Int, mods : Int) -> Option[String] {
   if (mods & ui::mod_shift_key) != 0 {
     parts.push("Shift")
   }
-  if (mods & mod_key()) != 0 {
+  if (mods & mod_key_of(keys)) != 0 {
     parts.push("Mod")
   }
   parts.push(key)
@@ -257,11 +267,14 @@ pub fn keymap_of(prefs : Option[codec::Json], window_id? : Int) -> view::Keymap 
   if keys_recording.get() != "" && keys_recording_window.get() == wid {
     return view::Keymap::new([])
   }
+  // (the system the person types with, asked of the host once for all the keymap's bindings)
+  let keys = ui::keys_system()
+  let m = mod_key_of(keys)
   let bindings : Array[view::Binding] = []
   let stroke = fn(code : Int, mods : Int) -> view::Stroke { view::Stroke::{ code: code, mods: mods } }
   bindings.push(view::Binding::{ keys: [stroke(ui::key_escape, 0)], action: "frame.escape", when: .Always })
   bindings.push(view::Binding::{ keys: [stroke(ui::key_forward, 0)], action: "nav.forward", when: .Always })
-  let held = if ui::keys_system() == 0 { ui::mod_ctrl } else { ui::mod_alt }
+  let held = if keys == 0 { ui::mod_ctrl } else { ui::mod_alt }
   for k in 0..<9 {
     bindings.push(view::Binding::{
       keys: [stroke(ui::key_of_char((49 + k).unsafe_to_char()), held)],
@@ -276,10 +289,10 @@ pub fn keymap_of(prefs : Option[codec::Json], window_id? : Int) -> view::Keymap 
   bindings.extend(sf::reader_bindings())
 
   // (the files' own where they are: sfdesk's files.mbt)
-  bindings.extend(files_bindings())
+  bindings.extend(files_bindings(m))
 
   // (the Remote multi-tab workbench: sfpages' remote_node.mbt)
-  bindings.extend(remote_bindings())
+  bindings.extend(remote_bindings(m))
 
   // (↓ ↑ in a chat's outline, with the cursor in its field too: the row the keys are at, sfpages' outline.mbt)
   bindings.push(view::Binding::{ keys: [stroke(ui::key_code_down, 0)], action: "outline.down", when: .In("Outline") })
@@ -333,7 +346,7 @@ pub fn keymap_of(prefs : Option[codec::Json], window_id? : Int) -> view::Keymap 
       (g, w) => .All([g, w])
     }
     for b in keys_of(prefs, action) {
-      match binding_key(b) {
+      match binding_key_on(b, m) {
         Some((code, mods)) => bindings.push(view::Binding::{ keys: [stroke(code, mods)], action: action, when: when })
         Option::None => ()
       }
@@ -402,23 +415,23 @@ pub fn send_lines(prefs : Option[codec::Json]) -> (String, String) {
 /// The files' keys, the app's own, never changed (sfdesk's files.mbt and what is open in it): in the files (`Files`),
 /// not with the cursor in a field, ⌘T (Ctrl elsewhere) a new tab, ⌃Tab or ⌘⇧] the next tab and ⌃⇧Tab or ⌘⇧[ the one
 /// before, ⌘⌥D the other side, ⌘⇧G a folder by its path (Finder's 前往文件夹).
-fn files_bindings() -> Array[view::Binding] {
+fn files_bindings(m : Int) -> Array[view::Binding] {
   // (not with the cursor in a field, as before: those keys its)
   let files : view::KeyWhen = .All([.In("Files"), .Not(.In("Field"))])
   let shift = ui::mod_shift_key
   let b = fn(code : Int, mods : Int, action : String, when : view::KeyWhen) -> view::Binding {
     view::Binding::{ keys: [view::Stroke::{ code: code, mods: mods }], action: action, when: when }
   }
-  [b(ui::key_of_char('t'), mod_key(), "files.tab_new", files), b(ui::key_tab, ui::mod_ctrl, "files.tab_next", files), b(ui::key_of_char(']'), mod_key() | shift, "files.tab_next", files), b(ui::key_tab, ui::mod_ctrl | shift, "files.tab_back", files), b(ui::key_of_char('['), mod_key() | shift, "files.tab_back", files), b(ui::key_of_char('d'), ui::mod_cmd | ui::mod_alt, "files.split", files), b(ui::key_of_char('g'), ui::mod_cmd | shift, "files.go_to", files)]
+  [b(ui::key_of_char('t'), m, "files.tab_new", files), b(ui::key_tab, ui::mod_ctrl, "files.tab_next", files), b(ui::key_of_char(']'), m | shift, "files.tab_next", files), b(ui::key_tab, ui::mod_ctrl | shift, "files.tab_back", files), b(ui::key_of_char('['), m | shift, "files.tab_back", files), b(ui::key_of_char('d'), ui::mod_cmd | ui::mod_alt, "files.split", files), b(ui::key_of_char('g'), ui::mod_cmd | shift, "files.go_to", files)]
 }
 
 ///|
 /// The Remote multi-tab workbench (`Remote`), the app's own, never changed.
-fn remote_bindings() -> Array[view::Binding] {
+fn remote_bindings(m : Int) -> Array[view::Binding] {
   let remote : view::KeyWhen = .All([.In("Remote"), .Not(.In("Field"))])
   let shift = ui::mod_shift_key
   let b = fn(code : Int, mods : Int, action : String, when : view::KeyWhen) -> view::Binding {
     view::Binding::{ keys: [view::Stroke::{ code: code, mods: mods }], action: action, when: when }
   }
-  [b(ui::key_of_char('t'), mod_key(), "remote.tab_new", remote), b(ui::key_of_char('w'), mod_key(), "remote.tab_close", remote), b(ui::key_tab, ui::mod_ctrl, "remote.tab_next", remote), b(ui::key_of_char(']'), mod_key() | shift, "remote.tab_next", remote), b(ui::key_tab, ui::mod_ctrl | shift, "remote.tab_back", remote), b(ui::key_of_char('['), mod_key() | shift, "remote.tab_back", remote)]
+  [b(ui::key_of_char('t'), m, "remote.tab_new", remote), b(ui::key_of_char('w'), m, "remote.tab_close", remote), b(ui::key_tab, ui::mod_ctrl, "remote.tab_next", remote), b(ui::key_of_char(']'), m | shift, "remote.tab_next", remote), b(ui::key_tab, ui::mod_ctrl | shift, "remote.tab_back", remote), b(ui::key_of_char('['), m | shift, "remote.tab_back", remote)]
 }

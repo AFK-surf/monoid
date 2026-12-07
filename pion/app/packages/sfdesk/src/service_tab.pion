@@ -231,7 +231,7 @@ fn sv_said_node(parent : view::View, words : () -> String) -> Unit {
 /// What it waits on in the page's place in `parent`: in the middle.
 fn sv_wait_node(parent : view::View, words : () -> String) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { sv_wait }, loc="src/sfdesk/service_tab.pion@stillfail")
+    sf::style_node(b, fn() { sv_wait() }, loc="src/sfdesk/service_tab.pion@stillfail")
     sf::wait_line_node(b, words, loc="src/sfdesk/service_tab.pion@stillfail") |> ignore
   }, loc="src/sfdesk/service_tab.pion@stillfail")
   |> ignore

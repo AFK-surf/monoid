@@ -33,6 +33,8 @@ export type ChatKeys = RowColumns & {
   asking: boolean;
   /// Derived row tone (`"alert"` | `"done"` | null) matching SQLite `chat.tone`.
   tone: string | null;
+  /// The row's `title` column (`schema.ts` `CHAT_COLUMNS`: string or null).
+  title: string | null;
   /// The sessions among its agents (`chat_agent`).
   agents: readonly string[];
   /// The tags on this chat (`chat_tag`).
@@ -147,7 +149,7 @@ export function chatKeys(station: string, archived: boolean, id: string, record:
       if (typeof t === "string" && t !== "" && !tags.includes(t)) tags.push(t);
     }
   }
-  return { ...rowColumns(record), station, archived, id, marked, asking: derived.asking ?? false, tone: derived.tone ?? null, agents, tags, state: derived.state, watched: derived.watched, ord, record };
+  return { ...rowColumns(record), station, archived, id, marked, asking: derived.asking ?? false, tone: derived.tone ?? null, title: str(record?.title), agents, tags, state: derived.state, watched: derived.watched, ord, record };
 }
 
 /// What puts a row in the window and the counts but the station and `archived` (its keys): whose it is, hidden, led,
@@ -205,6 +207,8 @@ export const CHAT_READS = {
     params: (p: { station: string; id: string }) => [p.station, p.id, p.station, p.id, p.id],
     keys: (p: { station: string; id: string }): ReadKey[] => [[p.station, p.id]],
     of: (c: ChatKeys): ReadKey[] => [[c.station, c.id], ...(c.session !== null && c.session !== c.id ? [[c.station, c.session] as ReadKey] : [])],
+    // (columns returned by the statement plus match/order keys: runtime state/activity updates leave these unchanged)
+    by: (c: ChatKeys) => [c.archived, c.id, c.session, c.ord, c.title, c.mine, c.thread, c.archivedMark],
   } satisfies ChatRead<{ station: string; id: string }>,
   /// The chats many links name at once (each `pairs` entry a station and an id, as `named` is asked by), every candidate
   /// `named` chooses among: by its id, listed or archived, and by its session; with the id it was asked by and its place
@@ -225,6 +229,8 @@ export const CHAT_READS = {
     },
     keys: (p: NamedMany): ReadKey[] => p.pairs.map(([station, id]) => [station, id] as ReadKey),
     of: (c: ChatKeys): ReadKey[] => [[c.station, c.id], ...(c.session !== null && c.session !== c.id ? [[c.station, c.session] as ReadKey] : [])],
+    // (columns returned by the statement plus match/order keys: sub-chat runtime state updates skip SQL re-execution)
+    by: (c: ChatKeys) => [c.archived, c.id, c.session, c.ord, c.title, c.thread, c.archivedMark],
   } satisfies ChatRead<NamedMany>,
   /// The listed chat an agent's session is among the agents of, the first in the list's order (`chat_agent`), with its
   /// title and whether it is the viewer's own (`mine`).

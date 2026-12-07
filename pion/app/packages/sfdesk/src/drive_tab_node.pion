@@ -161,7 +161,7 @@ pub fn files_tab_node(v : view::View, src : sfbase::Source, ws : String, chat : 
   // 添加 (添加 n once something is picked) at its foot: pressed, what is picked goes into the chat's message (files_into:
   // the composer takes it, by its path or as a file as the chat says), the picks let go
   v.box(fn(f) {
-    sf::style_node(f, fn() { ftab_foot.then(foot()) }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
+    sf::style_node(f, fn() { ftab_foot().then(foot()) }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
     let n = fn() { ntab_picks(chat).length() }
     sf::button_node(f, fn() {
       if n() == 0 {
@@ -282,7 +282,7 @@ fn ftab_place_lines(src : sfbase::Source, ws : String, stations : Array[sfbase::
 fn ftab_places_node(v : view::View, src : sfbase::Source, ws : String, scope_ : String, stations : () -> Array[sfbase::DvStation]) -> Unit {
   v.pick(fn() { sfbase::dv_stations(src, ws).0 is Some(_) && stations().is_empty() }, fn(p, none) {
     p.grow(.Is(1.0), loc="src/sfdesk/drive_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore
-    sf::style_node(p, fn() { ftab_list }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
+    sf::style_node(p, fn() { ftab_list() }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
     p.min_height(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore
     if none {
       sf::page_note_node(p, fn() { sf::t("web-main.rail.filesNone") }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
@@ -395,10 +395,10 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
   let lit = fn(on : Bool) { if on { sf::theme().p.accent } else { sf::theme().p.muted } }
   // its trail and what is done to it
   v.box(fn(h) {
-    sf::style_node(h, fn() { ftab_head }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
+    sf::style_node(h, fn() { ftab_head() }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
     h.box(fn(t) {
       // (what is left of the head by what is done to the folder, as narrow as it must be)
-      sf::style_node(t, fn() { ftab_trail_box }, in_row=true, loc="src/sfdesk/drive_tab_node.pion@stillfail")
+      sf::style_node(t, fn() { ftab_trail_box() }, in_row=true, loc="src/sfdesk/drive_tab_node.pion@stillfail")
       t.min_width(.Is(Some(0.0)), loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore
       sf::way_line_node(t, fn() { collections::arr_concat([st().name], collections::arr_map(way(), fn(w) { w.0 })) }, ftab_way, fn(i) {
         if i == 0 {
@@ -415,7 +415,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
     }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
     |> ignore
     h.box(fn(a) {
-      sf::style_node(a, fn() { ftab_actions }, in_row=true, loc="src/sfdesk/drive_tab_node.pion@stillfail")
+      sf::style_node(a, fn() { ftab_actions() }, in_row=true, loc="src/sfdesk/drive_tab_node.pion@stillfail")
       sf::icon_button_node(a, "star", fn() {
         sf::t(if kept() { "web-pages.files.unfavorite" } else { "web-pages.files.favorite" }, args=[("name", sfpages::folder_name(st(), at))])
       }, fn() {
@@ -614,8 +614,8 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
 /// ink; its chevrons (12) muted.
 fn ftab_way() -> sf::WayLook {
   sf::WayLook::{
-    line: ftab_way_line,
-    step: ftab_step,
+    line: ftab_way_line(),
+    step: ftab_step(),
     words: ftab_step_words,
     here: ftab_step_last,
     chevron: ftab_chevron,
