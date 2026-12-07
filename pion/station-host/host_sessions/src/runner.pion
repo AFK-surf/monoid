@@ -191,7 +191,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => continue }
           let kind = field(frame,"type")
           if kind == "assistant" || kind == "stream_event" {
-            let _ = slide_mid_turn_wait_by_data(input.data, input.key, clock_monotonic_us() / 1000L)
+            let _ = slide_mid_turn_wait_by_data(input.data, input.key)
           }
           if kind == "rate_limit_event" {
             match (credential.usage_token(), RateLimitInfo::from_json_value(prop(frame,"rate_limit_info"))) {

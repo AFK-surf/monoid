@@ -40,7 +40,7 @@ test "host_passwords: a request let go as its day ends, with no read, queues its
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(password-card-deadline): startup quiet expiry vs post-start notification and status_at index plan" {
+test "parity(password-card-deadline): startup quiet expiry vs post-start notification" {
   let dir = "/tmp/sf-host-pw-quiet-" + station_sys::random_hex(6).unwrap_or("2")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -76,18 +76,6 @@ test "parity(password-card-deadline): startup quiet expiry vs post-start notific
   test_password_assert(svc.expire_due(id_new, t_live, quiet=false), "new expires after start")
   let ev_live = svc.events.drain()
   test_password_assert(ev_live.length() == 1 && ev_live[0].wake_session == session && ev_live[0].notice_text.contains(id_new) && ev_live[0].notice_text.contains("(Recent) expired"), "live expiry notifies agent")
-
-  // EXPLAIN QUERY PLAN for password_requests_by_status_at (no TEMP B-TREE).
-  let db = match sql_db::Db::attach(db_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
-  let rows1 = match db.all("EXPLAIN QUERY PLAN SELECT at FROM password_requests WHERE status = 'pending' ORDER BY at LIMIT 1", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  let rows2 = match db.all("EXPLAIN QUERY PLAN SELECT body FROM password_requests WHERE status = 'pending' AND at < 0 ORDER BY at LIMIT 64", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
-  let mut p1 = ""
-  for r in rows1 { p1 = p1 + match sql_db::row_val(r, "detail") { Str(s) => s; _ => "" } + "\n" }
-  let mut p2 = ""
-  for r in rows2 { p2 = p2 + match sql_db::row_val(r, "detail") { Str(s) => s; _ => "" } + "\n" }
-  test_password_assert(p1.contains("password_requests_by_status_at") && p2.contains("password_requests_by_status_at"), "password index plan: " + p1 + " / " + p2)
-  test_password_assert(!p1.contains("TEMP B-TREE") && !p2.contains("TEMP B-TREE"), "password no temp B-tree")
-  db.close()
   let _ = station_sys::unlink(db_path)
   let _ = station_sys::unlink(db_path + "-wal")
   let _ = station_sys::unlink(db_path + "-shm")

@@ -26,6 +26,7 @@ struct MidTurnWait {
   due_mono_ms : Int64
   seconds : Int64
   watch : Bool
+  clock : Option[ActorClock]
 }
 
 let MID_TURN_WAITS : Mutex[Map[String, MidTurnWait]] = Mutex::new(Map::new())
@@ -33,18 +34,24 @@ let MID_TURN_WAITS : Mutex[Map[String, MidTurnWait]] = Mutex::new(Map::new())
 fn arm_mid_turn_wait(owner : TurnOwner, key : String, turn : String, seconds : Int64, now_mono_ms : Int64, watch : Bool = false) -> Unit {
   if seconds <= 0L || turn == "" { return }
   let sk = carry_slot_key(owner.data, key)
+  let clk = match owner.hooks { Some(h) => h.clock; None => None }
   MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
-    m.set(sk, MidTurnWait::{ turn: turn, due_mono_ms: now_mono_ms + seconds * 1000L, seconds: seconds, watch: watch })
+    m.set(sk, MidTurnWait::{ turn: turn, due_mono_ms: now_mono_ms + seconds * 1000L, seconds: seconds, watch: watch, clock: clk })
   })
 }
 
-fn slide_mid_turn_wait_by_data(data : String, key : String, now_mono_ms : Int64) -> Bool {
+fn slide_mid_turn_wait_by_data(data : String, key : String, now_mono_ms : Int64 = -1L) -> Bool {
   let sk = carry_slot_key(data, key)
   let mut slid = false
   MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
     match m.get(sk) {
       Some(w) => {
-        m.set(sk, MidTurnWait::{ turn: w.turn, due_mono_ms: now_mono_ms + w.seconds * 1000L, seconds: w.seconds, watch: w.watch })
+        let eff_now = if now_mono_ms >= 0L {
+          now_mono_ms
+        } else {
+          match w.clock { Some(c) => c.now_mono(); None => clock_monotonic_us() / 1000L }
+        }
+        m.set(sk, MidTurnWait::{ turn: w.turn, due_mono_ms: eff_now + w.seconds * 1000L, seconds: w.seconds, watch: w.watch, clock: w.clock })
         slid = true
       }
       None => ()
@@ -88,7 +95,7 @@ fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) 
     let (sk, key, mw) = item
     if mw.watch && station_store::has_session_active_watch(db, key).unwrap_or(false) {
       // Watch job is still running: re-arm without steering so it wakes once the watch job ends.
-      rearm.push((sk, MidTurnWait::{ turn: mw.turn, due_mono_ms: now_mono_ms + mw.seconds * 1000L, seconds: mw.seconds, watch: true }))
+      rearm.push((sk, MidTurnWait::{ turn: mw.turn, due_mono_ms: now_mono_ms + mw.seconds * 1000L, seconds: mw.seconds, watch: true, clock: mw.clock }))
       continue
     }
     match owner.active.get(key) {

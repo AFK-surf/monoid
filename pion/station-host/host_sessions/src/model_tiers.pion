@@ -366,6 +366,7 @@ struct TierJob {
   // (the chat its message began, kept out of the lists where so decided; 0: none, one joined already there)
   thread : Int64
   due_mono_ms : Int64
+  clock : Option[ActorClock]
   stop : host_runtime::CancelToken
   box : host_runtime::Mailbox[Request]
 }
@@ -385,9 +386,14 @@ pub struct TierDecided {
   due_mono_ms : Int64
 }
 
+fn TierJob::remaining_ms(self : TierJob) -> Int64 {
+  let now = match self.clock { Some(c) => c.now_mono(); None => clock_monotonic_us() / 1000L }
+  self.due_mono_ms - now
+}
+
 fn TierJob::run(self : TierJob, w : World) -> Unit {
   // (what waited for a thread of the pool asks only for what is left of its deadline, none where none is)
-  let left = self.due_mono_ms - clock_monotonic_us() / 1000L
+  let left = self.remaining_ms()
   let (tier, decided, why, hidden) = if left <= 0L { ("medium", false, "deadline", false) } else {
     choose_new(w, self.stop, self.config, self.text, self.tier, self.listed, timeout_ms=(if left < TIER_DECISION_MS.to_int64() { left.to_int() } else { TIER_DECISION_MS }))
   }
@@ -421,7 +427,7 @@ fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : S
   let pool = match owner.tiers.pool { Some(p) => p; None => return }
   let now = owner.mono_ms()
   let held = auto.is_some()
-  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets), thread, due_mono_ms: now + TIER_DECISION_MS.to_int64(), stop: owner.stop, box: owner.box }
+  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets), thread, due_mono_ms: now + TIER_DECISION_MS.to_int64(), clock: match owner.hooks { Some(h) => h.clock; None => None }, stop: owner.stop, box: owner.box }
   if pool.submit(Job::Tier(job)) { if held { let _ = owner.tiers.hold(key, now) } } else {
     io_eprintln(w, "hub: new session decided session=" + key + " tier=medium fallback=busy")
   }

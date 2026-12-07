@@ -222,7 +222,6 @@ fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], Strin
     let _ = station_store::add_card_outcomes_nonblocking(db)
     let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
     let _ = db.exec("CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session,status)")
-    let _ = db.exec("CREATE INDEX IF NOT EXISTS signin_asks_pending_at ON signin_asks(json_extract(body, '$.at'), id) WHERE status = 'pending'")
     let _ = host_sessions::install_site_signin_save_index(db)
     if fresh_schema {
       // Fresh empty DB: initialize session_count_meta (complete=1 when sessions is empty) before any background writers start.

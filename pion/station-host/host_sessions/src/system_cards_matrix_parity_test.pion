@@ -12,7 +12,6 @@ fn scm_db() -> sql_db::Db {
     "CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
     "CREATE TABLE IF NOT EXISTS vault_requests (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL, thread INTEGER, card_ts TEXT, PRIMARY KEY(ws, id));" +
     "CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS signin_asks_pending_at ON signin_asks (json_extract(body, '$.at'), id) WHERE status = 'pending';" +
     "INSERT INTO sessions(key,connect,runtime,profile,workspace,token,scope,created_at,last_active_at,ws) VALUES" +
     "('a','app','claude','cc','/w/a','a','chat',1,1,'work')," +
     "('b','app','claude','cc','/w/b','b','chat',1,1,'work')," +
@@ -119,7 +118,7 @@ test "parity(system-cards-start): failing settlement pass does not block startup
   db.close()
 }
 
-test "parity(adb-rig-signin-vault-stranded): stranded cards, quiet start vs live expiry, and signin index plan" {
+test "parity(adb-rig-signin-vault-stranded): stranded cards and quiet start vs live expiry" {
   let db = scm_db()
   let day = 86400L * 1000L
   let now = 1800000000000L
@@ -127,19 +126,7 @@ test "parity(adb-rig-signin-vault-stranded): stranded cards, quiet start vs live
   let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
   let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
 
-  // 1. EXPLAIN QUERY PLAN for signin_asks_pending_at (no TEMP B-TREE).
-  let plan_rows = match db.all(
-    "EXPLAIN QUERY PLAN SELECT json_extract(body, '$.at') AS at FROM signin_asks INDEXED BY signin_asks_pending_at WHERE status = 'pending' ORDER BY json_extract(body, '$.at'), id LIMIT 1",
-    [],
-  ) {
-    Ok(rs) => rs
-    Err(e) => panic(e.message)
-  }
-  let mut plan = ""
-  for r in plan_rows { plan = plan + text_column(r, "detail") + "\n" }
-  dh_check(plan.contains("signin_asks_pending_at") && !plan.contains("TEMP B-TREE"), "signin index plan: " + plan)
-
-  // 2. Stranded adb + rig cards (old >= 24h quiet, fresh < 24h notified, later settle notified).
+  // 1. Stranded adb + rig cards (old >= 24h quiet, fresh < 24h notified, later settle notified).
   dh_check(db.run(
     "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,card) VALUES" +
     "(1,1,'a-old','message','agent','a','adb',?1,'{\"type\":\"options\",\"adb\":{\"request\":\"adb_old\"}}')," +
