@@ -7,6 +7,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "present"
 
 let CP_BUSY : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":5,\"running\":4,\"warm\":0},\"profiles\":[{\"id\":\"q1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
 let CP_IDLE : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
@@ -42,6 +43,24 @@ fn cp_place(rt : effect::Runtime, core : ClientCore, st : ChStation, id : Int, s
 /// `newChat.create` of a key never placed on `station`, answered as `status` `body` says.
 fn cp_create(rt : effect::Runtime, core : ClientCore, st : ChStation, id : Int, station : String, status : Int, body : String) -> base_codec::Json {
   cp_asked(rt, core, st, id, "newChat.create", "{\"station\":\"" + ch_st(station) + "\"}", status, body)
+}
+
+fn cp_j(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("not JSON: " + text)
+  }
+}
+
+/// The body of the last request `st` was asked as `method path`, answered or not.
+fn cp_last_body(st : ChStation, method : String, path : String) -> String {
+  let mut i = st.asked.length() - 1
+  while i >= 0 {
+    let (m, p, b, _) = st.asked[i]
+    if m == method && p == path { return b }
+    i -= 1
+  }
+  ""
 }
 
 fn cp_gen(core : ClientCore) -> Int {
@@ -220,4 +239,50 @@ test "none on the allowlist, the workspace's policy in force: a station up that 
   ch_must(ch_text(v, ["station", "id"]) == "st1" && ch_s(v, "blocked") != "auto_empty", "Maple shown: " + base_codec::json_stringify(v))
   let placed = cp_place(rt, core, st1, 4, "st1", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
   ch_must(cp_at(placed) == ch_st("st1"), "placed on Maple")
+}
+
+test "none on the allowlist, the policy in force: a station that runs the model is shown over one that runs none, and picks on the page are taken" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  // (Maple says the policy is in force and runs nothing; Oak runs Opus; none on the allowlist)
+  ch_overview(core, "st1", "{\"profiles\":[],\"schedulingEnforced\":true}")
+  ch_overview(core, "st3", "{\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  let oak = ChStation::new()
+  core.attach_station_transport(ch_st("st3"), oak.transport(), workspace=CH_WS)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let v = ch_new_chat(core, 2)
+  ch_must(ch_text(v, ["station", "id"]) == "st3" && ch_s(v, "blocked") != "auto_empty", "Oak shown: " + base_codec::json_stringify(v))
+  // (a pick on the page: taken, never the allowlist's refusal)
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-opus-5-5\"}")
+  // (asked of the station that says the policy is in force, what is picked read on the one shown)
+  let placed = cp_place(rt, core, st1, 4, "st3", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\"}}"))
+  ch_must(cp_at(placed) == ch_st("st3"), "placed on Oak")
+  ch_must(cp_last_body(st1, "POST", "/scheduling/place").contains("\"model\":\"claude-opus-5-5\"") && oak.count("POST", "/scheduling/place") == 0, "asked of Maple, Opus as picked on Oak")
+}
+
+test "the preset picked as it is asked is the chat's, and a speed it did not carry is never the station's own" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let alpha = base_codec::json_obj([("p", cp_j("{\"id\":\"alpha\",\"name\":\"Alpha\",\"home\":\"st1\",\"dirs\":[],\"instructions\":\"\"}")), ("station", base_codec::json_str(ch_st("st1"))), ("before", base_codec::Json::Null)])
+  let carry = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")), ("fast", base_codec::json_bool(true)), ("picked", alpha)])
+  match core.choose_create(ch_st("st1"), "new", Some(carry)) {
+    Ok(ask) => {
+      let preset = match present::cj_text(present::cj_at(ask, "presetCopy"), "id") { Some(x) => x; None => ch_s(ask, "preset") }
+      ch_must(preset == "alpha", "the preset carried: " + base_codec::json_stringify(ask))
+      ch_must(ch_s(ask, "speed") == "absent", "no speed carried, none: " + base_codec::json_stringify(ask))
+    }
+    Err(e) => ch_must(false, e.message)
+  }
+}
+
+test "newChat.create of a key never placed, the policy putting it here on its other account: made with that account" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]},{\"id\":\"q3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"profile\":\"q2\"}")
+  let made = cp_asked(rt, core, oak, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k5\"}", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q3\"}}"))
+  ch_must(cp_at(made) == ch_st("st3"), "made on Oak: " + base_codec::json_stringify(made))
+  let _ = rt.run_ready()
+  ch_must(oak.body_of("POST", "/sessions").contains("\"profile\":\"q3\""), "with the policy's account: " + oak.body_of("POST", "/sessions"))
 }

@@ -15,7 +15,8 @@ import "ui"
 ///|
 /// The made-up home, its new chats by automatic assignment, each call's name and the station it named, in order, in
 /// `seen`; a call `hook` answers (true) never reaching the made-up core.
-fn placing_core(seen : Array[String], hook : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool) -> ui::Tester {
+fn placing_core(seen : Array[String], hook : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool, wide? : Bool) -> ui::Tester {
+  let wide = wide.unwrap_or(false)
   new_run()
   let base = sffixture::fixture("home")
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
@@ -25,7 +26,11 @@ fn placing_core(seen : Array[String], hook : (String, codec::Json, (Result[codec
     if !hook(name, params, done) { (base.call)(name, params, done) }
   } }
   (src.call)("newChat.pick", codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("autoStation", codec::Json::True)])), fn(_) { })
-  ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_place_wbtest.mbt:28:3-28:97@stillfail")
+  if wide {
+    ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/newchat_place_wbtest.mbt:30:5-30:99@stillfail")
+  } else {
+    ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_place_wbtest.mbt:32:5-32:99@stillfail")
+  }
 }
 
 ///|
@@ -84,17 +89,11 @@ test "automatic assignment: the chat made on Maple, its words not taken the firs
   let seen : Array[String] = []
   let takes : Array[Int] = [0]
   let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  let t = placing_core(seen, fn(name, _, done) {
-    if placed_on_maple(name, done) { return true }
-    if name != "composer.take" { return false }
-    takes[0] += 1
-    // (the first taking answered only once the chat is made, and refused)
-    if takes[0] == 1 { held.push(done); return true }
-    false
-  })
+  // (the first taking answered only once the chat is made, and refused)
+  let t = placing_core(seen, placing_take_once_refused(takes, held))
   placing_sent(t, "把发布说明写一下")
   if !(seen.contains("newChat.create ws1/st2")) { panic("made on Maple: " + seen.join(" | ")) }
-  if held.length() == 1 { held[0](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("io")), ("message", codec::Json::String("the files could not be read"))])))) }
+  placing_take_refused(held)
   t.run_for(ui::move_most_ms)
   let before = seen.length()
   tap_send(t)
@@ -122,4 +121,73 @@ test "automatic assignment answered after the page was let go of: nothing taken,
   t.run_for(ui::move_most_ms)
   if !(seen == ["newChat.place ws1/st1"]) { panic("nothing after: " + seen.join(" | ")) }
   if sfbase::app.nav.top() is .Chat(_) { panic("the page not become a chat") }
+}
+
+///|
+/// The first taking of the draft held till the chat is made, then refused; every other answered by the made-up core.
+fn placing_take_once_refused(takes : Array[Int], held : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
+  fn(name, _, done) {
+    if placed_on_maple(name, done) { return true }
+    if name != "composer.take" { return false }
+    takes[0] += 1
+    if takes[0] == 1 { held.push(done); return true }
+    false
+  }
+}
+
+///|
+fn placing_take_refused(held : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> Unit {
+  if held.length() == 1 { held[0](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("io")), ("message", codec::Json::String("the files could not be read"))])))) }
+}
+
+///|
+test "automatic assignment, wide: the chat made on Maple, its words not taken the first time, sent again to Maple, not the station shown" {
+  let seen : Array[String] = []
+  let takes : Array[Int] = [0]
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = placing_core(seen, placing_take_once_refused(takes, held), wide=true)
+  t.drive("timeout 20000\nuntil 新建对话\ntap 新建对话\nuntil 做任何事\ntap 做任何事\ntype 把发布说明写一下\ntap icon:arrow-up\n") |> ignore
+  t.run_for(ui::move_most_ms)
+  if !(seen.contains("newChat.create ws1/st2")) { panic("made on Maple: " + seen.join(" | ")) }
+  placing_take_refused(held)
+  t.run_for(sfbase::flight_desk_ms)
+  let before = seen.length()
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+  if !(seen.length() > before) {
+    let top = match sfbase::app.nav.top() { .Chat(r) => "chat " + r.station; .NewChat => "new"; _ => "other" }
+    let (_, field, _, _) = t.ime()
+    panic("sent again: " + seen.join(" | ") + " / top=" + top + " made=" + sfbase::fresh.made.get() + " starting=" + sfbase::fresh.starting.get().to_string() + " field=" + field)
+  }
+  for i in before..<seen.length() {
+    if seen[i].starts_with("newChat.place") || seen[i].starts_with("newChat.create") { panic("not placed or made again: " + seen.join(" | ")) }
+  }
+  placing_all_to(seen, before, "ws1/st2")
+}
+
+///|
+test "automatic assignment answered after the page was left for another: nothing taken, made or sent; come back, it sends" {
+  let seen : Array[String] = []
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = placing_core(seen, fn(name, _, done) {
+    if name != "newChat.place" { return false }
+    if held.length() == 0 { held.push(done); return true }
+    placed_on_maple(name, done)
+  })
+  placing_sent(t, "把发布说明写一下")
+  if !(seen == ["newChat.place ws1/st1"] && held.length() == 1) { panic("asked, not answered yet: " + seen.join(" | ")) }
+  // (left for another page, as a person goes)
+  sfbase::app.nav.pop() |> ignore
+  t.run_for(ui::move_most_ms)
+  held[0](Ok(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple"))]))))
+  t.run_for(ui::move_most_ms)
+  if !(seen == ["newChat.place ws1/st1"]) { panic("nothing after: " + seen.join(" | ")) }
+  // (come back: the page's composer free, the words sent where they go)
+  let (_, y) = bar_places_at()
+  t.tap(bar_action_x, y)
+  t.run_for(ui::move_most_ms)
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+  if !(seen.length() >= 5 && seen[1] == "newChat.place ws1/st1") { panic("sent once come back: " + seen.join(" | ")) }
+  placing_all_to(seen, 2, "ws1/st2")
 }

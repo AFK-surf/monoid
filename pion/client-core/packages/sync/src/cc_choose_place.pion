@@ -34,15 +34,51 @@ fn ClientCore::choose_auto_mode(self : ClientCore, scope_ws : String) -> Bool {
   }
 }
 
-/// `upIn`: the station of `scope_ws` up that takes chats (never a task-only one) by its id, else the first such.
-fn ClientCore::choose_up_in(self : ClientCore, scope_ws : String, id : Option[String]) -> Option[base_codec::Json] {
+/// `enforcing`: whether station row `s` says its workspace's scheduling policy is in force (`schedulingEnforced`).
+fn ClientCore::choose_enforcing(self : ClientCore, s : base_codec::Json) -> Bool {
+  match cj_string(s, "station") {
+    Some(at) => present::cj_true(self.choose_model_overview_or_null(at), "schedulingEnforced")
+    None => false
+  }
+}
+
+/// `#autoPool`: the stations automatic assignment picks among: the allowlist; none on it but the workspace's scheduling
+/// policy in force (a station up says so), every station up that takes chats, those with a profile shown first; else
+/// none.
+fn ClientCore::choose_auto_pool(self : ClientCore, online : Array[base_codec::Json], allowlisted : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  if allowlisted.length() > 0 {
+    return allowlisted
+  }
+  let full : Array[base_codec::Json] = []
+  let mut said = false
+  for i in 0..<online.length() {
+    if cj_string(online[i], "mode") != Some("tasks") && cj_string(online[i], "station").is_some() {
+      full.push(online[i])
+      if self.choose_enforcing(online[i]) { said = true }
+    }
+  }
+  if !said {
+    return []
+  }
+  let runs : Array[base_codec::Json] = []
+  for i in 0..<full.length() {
+    let shown = match self.choose_profiles_shown(cj_string(full[i], "station").unwrap_or("")) { Some(ps) => ps.length() > 0; None => false }
+    if shown { runs.push(full[i]) }
+  }
+  if runs.length() > 0 { runs } else { full }
+}
+
+/// `upIn`: the station of `scope_ws` up that takes chats (never a task-only one) by its id, else the first such
+/// (`enforcing`: of those saying the policy is in force).
+fn ClientCore::choose_up_in(self : ClientCore, scope_ws : String, id : Option[String], enforcing? : Bool) -> Option[base_codec::Json] {
+  let enforcing = enforcing.unwrap_or(false)
   let online = match self.choose_online(scope_ws) {
     Ok((up, _)) => up
     Err(_) => return None
   }
   for i in 0..<online.length() {
     let s = online[i]
-    if cj_string(s, "mode") != Some("tasks") && cj_string(s, "station").is_some() {
+    if cj_string(s, "mode") != Some("tasks") && cj_string(s, "station").is_some() && (!enforcing || self.choose_enforcing(s)) {
       match id {
         Some(want) => if cj_string(s, "id") == Some(want) { return Some(s) }
         None => return Some(s)
@@ -78,19 +114,6 @@ fn ClientCore::choose_placed_taken(self : ClientCore, key : String, station : St
   if p.station == station && p.gen == gen { Some(p) } else { None }
 }
 
-/// `#enforcedIn`: the first station up in `online` (never a task-only one) that says its workspace's scheduling policy
-/// is in force (its overview's `schedulingEnforced`).
-fn ClientCore::choose_enforced_in(self : ClientCore, online : Array[base_codec::Json]) -> Option[base_codec::Json] {
-  for i in 0..<online.length() {
-    let s = online[i]
-    match cj_string(s, "station") {
-      Some(at) => if cj_string(s, "mode") != Some("tasks") && present::cj_true(self.choose_model_overview_or_null(at), "schedulingEnforced") { return Some(s) }
-      None => ()
-    }
-  }
-  None
-}
-
 fn ClientCore::choose_place_name(self : ClientCore, scope_ws : String, station : String) -> Option[String] {
   match self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) {
     Some(s) => match cj_string(s, "name") { Some(n) => if n.length() > 0 { Some(n) } else { None }; None => None }
@@ -120,17 +143,18 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
   })
 }
 
-/// `placeHere`: `newChat.create` of a key `newChat.place` did not place: asked once, made only where it was to be made.
-fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+/// `placeHere`: `newChat.create` of a key `newChat.place` did not place: asked once, made only where it was to be made,
+/// as placed there (None: not automatic assignment, nothing asked).
+fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
   let scope_ws = choose_scope_of(station)
   if of_name != "new" || !self.choose_auto_mode(scope_ws) {
-    k(Ok(()))
+    k(Ok(None))
     return
   }
   self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
     match got {
       Ok(p) => if p.station == station {
-        k(Ok(()))
+        k(Ok(Some(p)))
       } else {
         let name = match self.choose_place_name(scope_ws, p.station) { Some(n) => n; None => p.station }
         k(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_elsewhere", [("name", name)]))))
@@ -144,19 +168,28 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
 /// allowlist leaves the policy its say), and its answer read strictly.
 fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit) -> Unit {
   let lang = self.lang
+  // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
+  // shown, else of any up; what is picked read as on the station shown)
   let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
-  let asked = match shown {
+  let shown_enforcing = match shown { Some(s) => if self.choose_enforcing(s) { Some(s) } else { None }; None => None }
+  let candidate = match shown_enforcing {
+    Some(s) => Some(s)
+    None => match self.choose_up_in(scope_ws, None, enforcing=true) {
+      Some(s) => Some(s)
+      None => match shown { Some(s) => Some(s); None => self.choose_up_in(scope_ws, None) }
+    }
+  }
+  let asked = match candidate {
     Some(s) => s
-    None => match self.choose_up_in(scope_ws, None) {
-      Some(s) => s
-      None => {
-        k(Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty"))))
-        return
-      }
+    None => {
+      k(Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty"))))
+      return
     }
   }
   let at = match cj_string(asked, "station") { Some(x) => x; None => "" }
-  let preview = match self.choose_ask_on(at, of_name, None) { Ok(a) => a; Err(_) => base_codec::Json::Null }
+  let read_on = match shown { Some(s) => match cj_string(s, "station") { Some(x) => x; None => at }; None => at }
+  let preview = match self.choose_ask_on(read_on, of_name, None) { Ok(a) => a; Err(_) => base_codec::Json::Null }
+  let picked = self.choose_picked_json(scope_ws)
   let fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat")), ("workspace", base_codec::json_str(scope_ws))]
   if key.length() > 0 {
     fields.push(("key", base_codec::json_str(key)))
@@ -190,7 +223,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       } else if status < 200 || status >= 300 {
         k(Err(failed(match present::cj_text(said, "error") { Some(e) => e; None => status.to_string() })))
       } else {
-        k(self.choose_placed(scope_ws, station, said, preview, before, unread, gen))
+        k(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked))
       }
     }
   }, on_drop=fn() -> Unit {
@@ -211,6 +244,7 @@ fn ClientCore::choose_placed(
   before : () -> Result[ChoosePlacement, protocol::CoreError],
   unread : () -> protocol::CoreError,
   gen : Int,
+  picked : base_codec::Json,
 ) -> Result[ChoosePlacement, protocol::CoreError] {
   let mode = match present::cj_get(answer, "mode") { Some(base_codec::Json::Str(m)) => m; _ => "" }
   if !present::cj_is_obj(answer) || !present::cj_true(answer, "ok") || (mode != "off" && mode != "shadow" && mode != "enforce") {
@@ -235,7 +269,7 @@ fn ClientCore::choose_placed(
     None => return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_unavailable", [("name", target_id)])))
   }
   // (as picked when it was asked, wherever it goes: what is picked meanwhile changes nothing of this chat)
-  let carry : Array[(String, base_codec::Json)] = []
+  let carry : Array[(String, base_codec::Json)] = [("picked", picked)]
   for f in CHOOSE_CARRIED {
     match present::cj_get(preview, f) { Some(base_codec::Json::Null) | None => (); Some(v) => carry.push((f, v)) }
   }

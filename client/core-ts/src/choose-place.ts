@@ -43,14 +43,14 @@ export function placeNew(inner: Inner, choose: Choose, scope: string, station: s
 }
 
 /// `newChat.create` of a key `newChat.place` did not place (an older page, a direct call): asked once, made only where
-/// it was to be made.
-export function placeHere(inner: Inner, choose: Choose, station: string, key: string, oName: string): Effect.Effect<void, CoreError> {
+/// it was to be made, as placed there (undefined: not automatic assignment, nothing asked).
+export function placeHere(inner: Inner, choose: Choose, station: string, key: string, oName: string): Effect.Effect<Placement | undefined, CoreError> {
   return Effect.suspend(() => {
     const scope = ofAddress(station);
-    if (oName !== "new" || !choose.autoMode(scope)) return Effect.void;
-    return Effect.flatMap(decide(inner, choose, scope, station, key, oName), (p) =>
+    if (oName !== "new" || !choose.autoMode(scope)) return Effect.succeed(undefined);
+    return Effect.flatMap(decide(inner, choose, scope, station, key, oName), (p): Effect.Effect<Placement | undefined, CoreError> =>
       p.station === station
-        ? Effect.void
+        ? Effect.succeed(p)
         : Effect.fail(CoreError.invalid(t("core-logic.choose.error.place_elsewhere", { name: nameOf(choose, scope, p.station) ?? p.station }))));
   });
 }
@@ -62,12 +62,15 @@ function nameOf(choose: Choose, scope: string, station: string): string | null {
 
 function decide(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string): Effect.Effect<Placement, CoreError> {
   return Effect.suspend(() => {
-    // (asked of the station shown, else of any of the workspace's up: an empty allowlist leaves the policy its say)
+    // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
+    // shown, else of any up; what is picked read as on the station shown)
     const shownId = station === "" ? null : station.slice(station.lastIndexOf("/") + 1);
-    const asked = (shownId !== null ? choose.upIn(scope, shownId) : undefined) ?? choose.upIn(scope, null);
+    const shown = shownId !== null ? choose.upIn(scope, shownId) : undefined;
+    const asked = (shown !== undefined && choose.enforcing(shown) ? shown : undefined) ?? choose.upIn(scope, null, true) ?? shown ?? choose.upIn(scope, null);
     if (asked === undefined) return Effect.fail(CoreError.invalid(t("core-logic.choose.error.auto_empty")));
     const at: string = asked.station;
-    const preview = choose.preview(at, oName);
+    const preview = choose.preview(typeof shown?.station === "string" ? shown.station : at, oName);
+    const picked = choose.pickedNow(scope);
     const sticky = choose.autoRecent(scope);
     const preset = text(get(preview, "preset")) ?? text(get(get(preview, "presetCopy"), "id"));
     const request: J = { kind: "chat", workspace: scope, ...(key !== "" ? { key } : {}) };
@@ -107,7 +110,7 @@ function decide(inner: Inner, choose: Choose, scope: string, station: string, ke
         if (up === undefined) return Effect.fail(CoreError.invalid(t("core-logic.choose.error.place_unavailable", { name: target })));
         const there: string = up.station;
         // (as picked when it was asked, wherever it goes: what is picked meanwhile changes nothing of this chat)
-        const carry: J = {};
+        const carry: J = { picked };
         for (const f of CARRIED) if (get(preview, f) !== undefined && get(preview, f) !== null) carry[f] = preview[f];
         // (the account the policy chose, where it is the station's own; else the station picks by the same policy)
         const account = text(get(selected, "accountId"));

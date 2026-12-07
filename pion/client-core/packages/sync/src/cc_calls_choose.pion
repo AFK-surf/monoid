@@ -556,7 +556,7 @@ fn ClientCore::choose_assert_create_station(self : ClientCore, station : String,
     return Ok(())
   }
   let sid = present::choose_station_id(station)
-  let allowlisted = choose_allowlisted(online)
+  let allowlisted = self.choose_auto_pool(online, choose_allowlisted(online))
   for i in 0..<allowlisted.length() {
     if cj_string(allowlisted[i], "station") == Some(station) || cj_string(allowlisted[i], "id") == Some(sid) {
       return Ok(())
@@ -654,7 +654,8 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       effort = present::cj_text(c, "effort")
       fast = present::cj_bool(c, "fast")
       context = present::cj_num(c, "context")
-      match present::cj_get(c, "speed") { Some(_) => speed = present::model_speed_of(present::cj_get(c, "speed")); None => () }
+      // (its speed as carried alone, never this station's own beside a carried `fast`)
+      speed = present::model_speed_of(present::cj_get(c, "speed"))
       profile = present::cj_text(c, "profile")
       profiles = None
     }
@@ -700,7 +701,18 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   }
   // The preset picked: all of it as the device holds it (`presetCopy`), with what it binds; by its id only on a
   // station from before that lists it.
-  let bound = self.choose_bound(scope_ws)
+  // (the preset picked as the scheduler was asked, where it was: carried, never what is picked meanwhile)
+  let picked = match carry {
+    Some(c) => match present::cj_get(c, "picked") { Some(snap) => choose_picked_of(snap); None => self.choose_picked_one(scope_ws) }
+    None => self.choose_picked_one(scope_ws)
+  }
+  let bound = match picked {
+    Some((p, _, _)) => {
+      let (bm, bs) = present::preset_binds(p)
+      Some((match present::cj_text(p, "name") { Some(n) => n; None => "" }, bm, bs))
+    }
+    None => None
+  }
   match bound {
     Some((name, _, Some(ss))) => if !present::ch_has(ss, sid) {
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
@@ -715,7 +727,6 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     _ => ()
   }
   let listed = self.choose_listed(scope_ws)
-  let picked = self.choose_picked_one(scope_ws)
   match picked {
     Some((p, at, before_at)) => {
       let id = present::cj_text(p, "id")
@@ -984,4 +995,21 @@ fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_
   self.choose_put(key, Some(base_codec::json_arr(left)))
   self.choose_changed()
   Ok(())
+}
+
+/// The preset picked as a placement carries it (`choose_picked_json`), none for none.
+fn choose_picked_of(snap : base_codec::Json) -> Option[(base_codec::Json, String, Option[String])] {
+  match present::cj_get(snap, "p") {
+    Some(p) => Some((p, match present::cj_text(snap, "station") { Some(x) => x; None => "" }, present::cj_text(snap, "before")))
+    None => None
+  }
+}
+
+/// `pickedNow`: the preset picked for `scope_ws`'s new chats now, as `choose_ask_on` reads it, as JSON a placement
+/// carries (null: none).
+fn ClientCore::choose_picked_json(self : ClientCore, scope_ws : String) -> base_codec::Json {
+  match self.choose_picked_one(scope_ws) {
+    Some((p, at, before)) => base_codec::json_obj([("p", p), ("station", base_codec::json_str(at)), ("before", present::cj_opt_str(before))])
+    None => base_codec::Json::Null
+  }
 }

@@ -411,12 +411,8 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   let mut station : Option[base_codec::Json] = None
   let mut stations_shown : Array[base_codec::Json] = []
   if auto_mode {
-    // (none on the allowlist, but the workspace's scheduling policy in force: a station up that says so is where it is
-    // asked, the page sendable, the chat going where the policy puts it: cc_choose_place.pion)
-    station = match self.choose_pick_best(allowlisted, scope_ws, binds_model) {
-      Some(s) => Some(s)
-      None => if allowlisted.length() == 0 { self.choose_enforced_in(online) } else { None }
-    }
+    // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `choose_auto_pool`)
+    station = self.choose_pick_best(self.choose_auto_pool(online, allowlisted), scope_ws, binds_model)
     set("down", base_codec::json_bool(false))
     stations_shown = online
   } else {
@@ -778,7 +774,7 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
   let picked = self.choose_picked_one(scope_ws)
   let auto = self.choose_is_auto_mode(scope_ws, online, picked)
   let current = if auto {
-    self.choose_pick_auto(choose_allowlisted(online), scope_ws, match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None })
+    self.choose_pick_auto(self.choose_auto_pool(online, choose_allowlisted(online)), scope_ws, match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None })
   } else {
     match self.choose_held(scope_ws) {
       Some(h) => Some(h)

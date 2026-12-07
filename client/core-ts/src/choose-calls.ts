@@ -88,9 +88,9 @@ export function installChoose(inner: Inner): Choose {
             // (by the key the page named it by as its first words were sent: the topic's `next`)
             const key = field("key");
             // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: choose-place.ts)
-            const placed = of === "new" && key !== "" ? choose.placedTaken(key, station, inner.store.authGen.workspaceAuthGen(ofAddress(station))) : undefined;
+            let placed = of === "new" && key !== "" ? choose.placedTaken(key, station, inner.store.authGen.workspaceAuthGen(ofAddress(station))) : undefined;
             yield* attempt(() => choose.assertCreateStation(station, of, placed));
-            if (placed === undefined) yield* placeHere(inner, choose, station, key, of);
+            if (placed === undefined) placed = yield* placeHere(inner, choose, station, key, of);
             const ask = yield* attempt(() => choose.create(station, of, placed?.carry));
             const made = yield* handlers.chatCreate!(inner, { kind: "chatCreate", station, ask, ...(key !== "" ? { key } : {}) }, progress, at, ctx);
             choose.used(station, ask, of === "new" ? key : undefined);

@@ -193,7 +193,8 @@ test("a station picked by hand or a board draft's: placed where it is, nothing a
 
 test("newChat.place then newChat.create: one send made on the policy's station; create of a key never placed asks and makes it only where shown", async () => {
   const made: string[] = [];
-  const r = rig(ALL, (inner) => installChoose(inner));
+  const two = [{ id: "p1", runtimes: ["claude"], enabled: true, models: [OPUS] }, { id: "p2", runtimes: ["claude"], enabled: true, models: [OPUS] }];
+  const r = rig(ALL, (inner) => installChoose(inner), { profiles: { mm1: two } });
   const was = handlers.chatCreate;
   handlers.chatCreate = (_i, call) => Effect.sync(() => { const c = call as J; made.push(`${c.station} ${c.ask.model} ${c.ask.profile ?? "-"}`); return { key: c.key }; });
   try {
@@ -206,6 +207,10 @@ test("newChat.place then newChat.create: one send made on the policy's station; 
     assert.ok(Exit.isSuccess(await call("newChat.create", { station: "ws1/office", key: "new:k1" })));
     assert.deepEqual(made, [`ws1/office ${OPUS} -`], "made on the office, as picked on MM1");
     assert.equal(r.asked.length, 1, "asked once for the one send");
+    // (a station off the allowlist, never placed there: refused at once, nothing asked)
+    const before = r.asked.length;
+    assert.match(refused(await call("newChat.create", { station: "ws1/office", key: "new:k0" })).message, /allowlist|白名单/);
+    assert.equal(r.asked.length, before);
     // (a key never placed, the policy putting it elsewhere: nothing made, said where)
     assert.equal(refused(await call("newChat.create", { station: "ws1/mm1", key: "new:k2" })).message.includes("Office"), true);
     assert.equal(made.length, 1, "0 chatCreate");
@@ -213,6 +218,11 @@ test("newChat.place then newChat.create: one send made on the policy's station; 
     r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1" } }));
     assert.ok(Exit.isSuccess(await call("newChat.create", { station: "ws1/mm1", key: "new:k3" })));
     assert.equal(made.length, 2);
+    // (a key never placed, the policy putting it here on its other account: made with that account)
+    r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1", accountId: "p2" } }));
+    r.choose.pickNew("ws1", { profile: "p1" });
+    assert.ok(Exit.isSuccess(await call("newChat.create", { station: "ws1/mm1", key: "new:k5" })));
+    assert.equal(made.at(-1), `ws1/mm1 ${OPUS} p2`);
     // (picked by hand: nothing asked)
     const n = r.asked.length;
     r.choose.pickNew("ws1", { station: "mm2" });
@@ -263,4 +273,37 @@ test("none on the allowlist, the workspace's policy in force: a station up that 
   on.answers(enforce({ action: "admit_now", selected: { targetId: "office" } }));
   assert.equal(placed(on.place("ws1/office")), "ws1/office");
   assert.equal(on.asked[0].station, "ws1/office");
+});
+
+test("none on the allowlist, the policy in force: a station that runs the model is shown over one that runs none, and picks on the page are taken", () => {
+  const empty = { id: "aa-empty", station: "ws1/aa-empty", name: "Empty", online: true, acceptAutoChats: false, overview: { counts: { running: 0 } } };
+  const runs = { ...ALL[2], acceptAutoChats: false };
+  const r = rig([empty, runs, ALL[1]], undefined, { profiles: { "aa-empty": [] }, overview: { "aa-empty": { schedulingEnforced: true } } });
+  r.choose.pickNew("ws1", { autoStation: true });
+  const v = r.view();
+  assert.equal(v.station?.id, "mm1", JSON.stringify(v));
+  assert.notEqual(v.blocked, "auto_empty");
+  // (a pick on the page: taken, never the allowlist's refusal)
+  r.choose.pickNew("ws1", { model: OPUS });
+  // (asked of the station that says the policy is in force, what is picked read on the one shown)
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1" } }));
+  assert.equal(placed(r.place("ws1/mm1")), "ws1/mm1");
+  assert.equal(r.asked[0].station, "ws1/aa-empty");
+  assert.equal((r.asked[0].body as J).request.model, OPUS);
+});
+
+test("the preset picked as it is asked is the chat's, and a speed it did not carry is never the station's own", () => {
+  const r = rig();
+  const preset = (id: string) => ({ id, record: { id, home: "mm1", name: id === "alpha" ? "Alpha" : "Beta", dirs: [], instructions: "" } });
+  r.choose.pickNew("ws1", { autoStation: true });
+  (r.inner.data as Data).put("choice", "ws:ws1:preset", preset("alpha"), false);
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "office" } }));
+  assert.equal(placed(r.place("ws1/mm1")), "ws1/office");
+  (r.inner.data as Data).put("choice", "ws:ws1:preset", preset("beta"), false);
+  const ticket = r.choose.placedTaken("new:k1", "ws1/office", r.gen());
+  assert.ok(ticket !== undefined);
+  const ask = r.choose.create("ws1/office", "new", ticket.carry);
+  assert.equal(ask.presetCopy?.id ?? ask.preset, "alpha");
+  const slow = r.choose.create("ws1/office", "new", { runtime: "claude", model: OPUS, fast: true });
+  assert.equal(slow.speed, undefined);
 });

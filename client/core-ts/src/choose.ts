@@ -907,9 +907,8 @@ export class Choose implements Owner {
     view.autoStation = autoMode;
     let station: J;
     if (autoMode) {
-      // (none on the allowlist, but the workspace's scheduling policy in force: a station up that says so is where it is
-      // asked, the page sendable, the chat going where the policy puts it: choose-place.ts)
-      station = this.#pickBest(allowlisted, scope, binds?.model ?? null) ?? (allowlisted.length === 0 ? this.#enforcedIn(online) : undefined);
+      // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `#autoPool`)
+      station = this.#pickBest(this.#autoPool(online, allowlisted), scope, binds?.model ?? null);
       view.down = false;
       view.stations = online;
     } else {
@@ -1325,7 +1324,7 @@ export class Choose implements Owner {
     const online = found[0];
     const picked = this.#pickedOne(scope);
     const current = this.#isAutoMode(scope, online, picked)
-      ? this.#pickAuto(this.#allowlisted(online), scope, picked === undefined ? null : presetBinds(picked.p).model)
+      ? this.#pickAuto(this.#autoPool(online, this.#allowlisted(online)), scope, picked === undefined ? null : presetBinds(picked.p).model)
       : (this.#held(scope) ?? online[0]);
     if (current === undefined) throw CoreError.invalid(t(this.#isAutoMode(scope, online, picked) ? "core-logic.choose.error.auto_empty" : "core-logic.choose.error.none_online"));
     return typeof current.id === "string" ? current.id : "";
@@ -1465,16 +1464,27 @@ export class Choose implements Owner {
     const picked = this.#pickedOne(scope);
     if (!this.#isAutoMode(scope, online, picked)) return;
     const sid = stationId(station);
-    const ok = this.#allowlisted(online).some((s) => s.station === station || s.id === sid);
+    const ok = this.#autoPool(online, this.#allowlisted(online)).some((s) => s.station === station || s.id === sid);
     if (!ok) {
       throw CoreError.invalid(t("core-logic.choose.error.auto_empty"));
     }
   }
 
-  /// The first station up in `online` (never a task-only one) that says its workspace's scheduling policy is in force
-  /// (its overview's `schedulingEnforced`).
-  #enforcedIn(online: J[]): J | undefined {
-    return online.find((s) => s.mode !== "tasks" && typeof s.station === "string" && get(this.#modelOverview(s.station), "schedulingEnforced") === true);
+  /// Whether station `s` (a StationRow) says its workspace's scheduling policy is in force (its overview's
+  /// `schedulingEnforced`).
+  enforcing(s: J): boolean {
+    return typeof s?.station === "string" && get(this.#modelOverview(s.station), "schedulingEnforced") === true;
+  }
+
+  /// The stations automatic assignment picks among: the allowlist; none on it but the workspace's scheduling policy in
+  /// force (a station up says so), every station up that takes chats, those with a profile shown first, the policy
+  /// placing the chat where it will (choose-place.ts); else none.
+  #autoPool(online: J[], allowlisted: J[]): J[] {
+    if (allowlisted.length > 0) return allowlisted;
+    const full = online.filter((s) => s.mode !== "tasks" && typeof s.station === "string");
+    if (!full.some((s) => this.enforcing(s))) return [];
+    const runs = full.filter((s) => arr(this.#profilesShown(s.station)).length > 0);
+    return runs.length > 0 ? runs : full;
   }
 
   /// Whether `scope`'s new chats are placed by automatic assignment now (choose-place.ts asks its scheduler then).
@@ -1484,11 +1494,11 @@ export class Choose implements Owner {
   }
 
   /// The station of `scope` that is up and takes chats (never a task-only one) by its id, else the first such (`id`
-  /// null): where the scheduler is asked, or where it put a chat.
-  upIn(scope: string, id: string | null): J | undefined {
+  /// null; `enforcing`: of those saying the policy is in force): where the scheduler is asked, or where it put a chat.
+  upIn(scope: string, id: string | null, enforcing = false): J | undefined {
     const found = this.#online(scope);
     if (!Array.isArray(found)) return undefined;
-    return found[0].find((s) => s.mode !== "tasks" && typeof s.station === "string" && (id === null || s.id === id));
+    return found[0].find((s) => s.mode !== "tasks" && typeof s.station === "string" && (id === null || s.id === id) && (!enforcing || this.enforcing(s)));
   }
 
   /// The station the scope's last new chat by automatic assignment started on (`prefer.stickyStation`), if any.
@@ -1504,6 +1514,11 @@ export class Choose implements Owner {
     } catch {
       return null;
     }
+  }
+
+  /// The preset picked for `scope`'s new chats now, as `create` reads it (none: null): what a placement carries.
+  pickedNow(scope: string): J {
+    return this.#pickedOne(scope) ?? null;
   }
 
   /// Whether `station` lists profile `id` of its own (one the scheduler named may be asked for there).
@@ -1582,7 +1597,8 @@ export class Choose implements Owner {
       effort = text(get(carry, "effort"));
       fast = typeof get(carry, "fast") === "boolean" ? Boolean(carry.fast) : null;
       context = typeof get(carry, "context") === "number" ? Number(carry.context) : null;
-      if (get(carry, "speed") !== undefined) speed = modelSpeed(get(carry, "speed")) ?? undefined;
+      // (its speed as carried alone, never this station's own beside a carried `fast`)
+      speed = modelSpeed(get(carry, "speed")) ?? undefined;
       profile = text(get(carry, "profile"));
       profiles = null;
     }
@@ -1606,7 +1622,9 @@ export class Choose implements Owner {
     // station's said to be there by its name), with what it binds for the station to hold the chat to, so the chat is
     // opened with the newest whether or not this station was brought it yet; by its id only on a station from before
     // that lists it (as before: one from before `presetCopy` opens the chat with none).
-    const bound = this.#bound(scope);
+    // (the preset picked as the scheduler was asked, where it was: carried, never what is picked meanwhile)
+    const picked = carry !== undefined && "picked" in carry ? (carry.picked as { p: J; station: string; before: string | null } | null) ?? undefined : this.#pickedOne(scope);
+    const bound = picked === undefined ? undefined : { name: text(get(picked.p, "name")) ?? "", ...presetBinds(picked.p) };
     if (bound !== undefined && bound.stations !== null && !bound.stations.includes(sid)) {
       throw CoreError.invalid(t("core-logic.choose.error.preset_station", { name: bound.name }));
     }
@@ -1614,7 +1632,6 @@ export class Choose implements Owner {
       throw CoreError.invalid(t("core-logic.choose.error.preset_model_station", { name: bound.name, model: model.name(String(bound.model.model)) }));
     }
     const online = this.#listed(scope);
-    const picked = this.#pickedOne(scope);
     if (picked !== undefined) {
       const id = text(get(picked.p, "id"));
       const before = heldOf(this.#env.data, scope).before;

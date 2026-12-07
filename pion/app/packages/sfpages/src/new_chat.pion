@@ -213,6 +213,10 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
         composer_take_focus()
       }
       back()
+      // (the chat made kept as its page comes back, its words sent again there: sfdesk's page_switch_to)
+      if !clear_made {
+        sfbase::fresh_kept_back.v = signals::untracked(fn() { fresh.made.get() })
+      }
       sfbase::app.nav.become(sfbase::Page::NewChat)
     }
   }

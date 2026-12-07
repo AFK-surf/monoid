@@ -897,22 +897,22 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         Ok(_) => ()
         Err(e) => return err(e)
       }
-      let carry = match placed { Some(p) => p.carry; None => None }
-      let made = fn() -> protocol::CoreEvent {
+      let made = fn(at : Option[ChoosePlacement]) -> protocol::CoreEvent {
+        let carry = match at { Some(p) => p.carry; None => None }
         match self.choose_create(station, of_name, carry) {
           Ok(ask) => self.choose_create_made(id, station, of_name, key, ask)
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
       }
       if placed.is_some() {
-        return Some(made())
+        return Some(made(placed))
       }
       // (answered at once where the scheduler is not asked)
       let now : Array[protocol::CoreEvent] = []
       let later = [false]
-      self.choose_place_here(station, key, of_name, fn(here : Result[Unit, protocol::CoreError]) -> Unit {
+      self.choose_place_here(station, key, of_name, fn(here : Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit {
         let ev = match here {
-          Ok(_) => made()
+          Ok(at) => made(at)
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
         if later[0] { self.reply_later(ev) } else { now.push(ev) }
