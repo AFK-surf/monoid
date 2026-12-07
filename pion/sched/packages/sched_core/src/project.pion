@@ -7,16 +7,25 @@
 ///| `scheduling` as `describe` says them. The output `{targets, accounts}` is the same bytes
 ///| whoever projects, so a station, the Hub and an app explaining a placement decide over the same world:
 ///|
-///| - `os`, `arch` and the pressure word are the row's, else its load's.
+///| - `os`, `arch` and the pressure word are the row's, else its load's; `os` and `arch` in one word each, whichever
+///|   the station says (`canon_os`, `canon_arch`: `darwin`/`win32`/`linux`, `x64`/`arm64`).
 ///| - `wakeState`: "offline" when the row says `offline` or `unanswered`, `online: false` (or "sleeping" where it
 ///|   also says `wakeState: "sleeping"`: asleep and wakeable), or, for another station, no `load` and no `online:
 ///|   true`; else "hot".
 ///| - `usage.memPressure` from `pressure`, else `load.memoryPressure` ("normal"/"ok", "high"/"warn", "critical"),
-///|   else from `load.memory` (under 5% available "critical", under 15% "warn"), else left out.
+///|   else from `load.memory` (under 5% available "critical", under 15% "warn"), else left out. Available memory is
+///|   held within `0..totalBytes` (a balloon's guest may say more than it has); `reservedMemGiB`, memory the caller
+///|   has just given work there that the station's word does not count yet, is taken from it, and where it is any the
+///|   worse of the word and what is left holds.
 ///| - `usage.turns` is `load.running.turns` plus the `inflight` deliveries; left out when neither says any (an
 ///|   unknown count is never 0). `usage.activeSessions` is `scheduling.activeSessions` (else `load.running.sessions`)
 ///|   plus `inflightNewSessions` alone: a delivery in flight may be a thread's next message, never a session of its
 ///|   own. `capacity.maxSessions` and `capacity.cpuSlots` from `scheduling`.
+///| - Tasks: `usage.freeCpuSlots` from `scheduling.freeCpuSlots`, else its slots (`taskCpuSlots`, else `load.cpus`)
+///|   less `scheduling.busyCpuSlots`, less the row's `reservedCpuSlots` (slots the caller has just given tasks there,
+///|   which the station's count does not say yet), held within `0..slots`; left out when nothing says any.
+///|   `usage.queuedTasks` from `scheduling.queuedTasks` (a whole number, never below 0). `screen` only as
+///|   `scheduling.hasScreen` says it: a station that says nothing has none for a task that needs one.
 ///| - `usage.cpu` from `load.cpuBusy` (a share, or `{share}`), `gpu` where `load.gpus` lists one; taints as given,
 ///|   but an `expiresAtMs` of 0 (in force for good) said as none.
 ///| - Accounts: those given (`accounts`: a station's own profiles and copies lent to it) are kept as they are, and the
@@ -50,26 +59,51 @@ fn pressure_word(v : form::Json) -> Option[String] {
   }
 }
 
+fn pressure_rank(p : String) -> Int {
+  if p == "critical" {
+    2
+  } else if p == "warn" {
+    1
+  } else {
+    0
+  }
+}
+
 fn mem_pressure_of(row : form::Json, load : form::Json) -> Option[String] {
   let words = [jfield(row, "pressure"), jfield(load, "pressure"), jfield(load, "memoryPressure")]
+  let mut word : Option[String] = None
   let mut i = 0
-  while i < words.length() {
-    match pressure_word(words[i]) {
-      Some(p) => return Some(p)
-      None => ()
-    }
+  while i < words.length() && word is None {
+    word = pressure_word(words[i])
     i = i + 1
   }
+  let held = nonneg_of(jfield(row, "reservedMemGiB")) * gib
   let memory = jfield(load, "memory")
-  match (num_of(jfield(memory, "availableBytes")), num_of(jfield(memory, "totalBytes"))) {
+  let left = match (num_of(jfield(memory, "availableBytes")), num_of(jfield(memory, "totalBytes"))) {
     (Some(free), Some(total)) =>
     if total > 0.0 {
-      let share = free / total
+      let share = (clamp_within(free, total) - held) / total
       Some(if share < 0.05 { "critical" } else if share < 0.15 { "warn" } else { "ok" })
     } else {
       None
     }
     _ => None
+  }
+  match (word, left) {
+    (Some(w), Some(l)) => if held > 0.0 && pressure_rank(l) > pressure_rank(w) { Some(l) } else { Some(w) }
+    (Some(w), None) => Some(w)
+    (None, l) => l
+  }
+}
+
+///| `n` held within `0..most`.
+fn clamp_within(n : Double, most : Double) -> Double {
+  if n < 0.0 {
+    0.0
+  } else if n > most {
+    most
+  } else {
+    n
   }
 }
 
@@ -125,6 +159,26 @@ fn wake_of(row : form::Json, load : form::Json) -> String {
   "hot"
 }
 
+///| The task slots free on a station now (the head comment's Tasks), or none where nothing says any.
+fn free_slots_of(row : form::Json, load : form::Json, sched : form::Json) -> Option[Double] {
+  let slots = match num_of(jfield(sched, "taskCpuSlots")) {
+    Some(n) => Some(n)
+    None => num_of(jfield(load, "cpus"))
+  }
+  let held = nonneg_of(jfield(row, "reservedCpuSlots"))
+  let live = match (num_of(jfield(sched, "freeCpuSlots")), num_of(jfield(sched, "busyCpuSlots")), slots) {
+    (Some(free), _, _) => Some(free)
+    (None, Some(busy), Some(most)) => Some(most - busy)
+    (None, _, Some(most)) => if held > 0.0 { Some(most) } else { None }
+    _ => None
+  }
+  match (live, slots) {
+    (Some(n), Some(most)) => Some(clamp_within(n - held, if most > 0.0 { most } else { 0.0 }))
+    (Some(n), None) => Some(if n - held > 0.0 { n - held } else { 0.0 })
+    _ => None
+  }
+}
+
 ///| One station row as a target.
 pub fn project_target(row : form::Json) -> form::Json {
   let load = jfield(row, "load")
@@ -145,12 +199,16 @@ pub fn project_target(row : form::Json) -> form::Json {
   let mut k = 0
   while k < 2 {
     let key = if k == 0 { "os" } else { "arch" }
-    match jget(row, key) {
-      Some(form::Json::Str(s)) => fields.push((key, form::Json::Str(s)))
+    let said = match jget(row, key) {
+      Some(form::Json::Str(s)) => Some(s)
       _ => match jget(load, key) {
-        Some(form::Json::Str(s)) => fields.push((key, form::Json::Str(s)))
-        _ => ()
+        Some(form::Json::Str(s)) => Some(s)
+        _ => None
       }
+    }
+    match said {
+      Some(s) => fields.push((key, form::Json::Str(if k == 0 { canon_os(s) } else { canon_arch(s) })))
+      None => ()
     }
     k = k + 1
   }
@@ -172,6 +230,10 @@ pub fn project_target(row : form::Json) -> form::Json {
   }
   if jarr(load, "gpus").length() > 0 {
     fields.push(("gpu", form::Json::Bool(true)))
+  }
+  match jget(sched, "hasScreen") {
+    Some(form::Json::Bool(b)) => fields.push(("screen", form::Json::Bool(b)))
+    _ => ()
   }
   let busy = match jfield(load, "cpuBusy") {
     form::Json::Obj(_) => num_of(jfield(jfield(load, "cpuBusy"), "share"))
@@ -203,6 +265,14 @@ pub fn project_target(row : form::Json) -> form::Json {
   }
   match mem_pressure_of(row, load) {
     Some(p) => usage.push(("memPressure", form::Json::Str(p)))
+    None => ()
+  }
+  match free_slots_of(row, load, sched) {
+    Some(n) => usage.push(("freeCpuSlots", form::Json::Num(n)))
+    None => ()
+  }
+  match num_of(jfield(sched, "queuedTasks")) {
+    Some(n) => usage.push(("queuedTasks", form::Json::Num(if n > 0.0 { n.floor() } else { 0.0 })))
     None => ()
   }
   match jget(sched, "labels") {

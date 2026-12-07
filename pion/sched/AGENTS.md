@@ -61,7 +61,11 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   is a turn and only `inflightNewSessions` a session, and an account is never made up wider than its own station: a
   missing `accountSummary` gets a host-only `legacy:` account only where the caller allows it, `[]` gets none. Which
   stations' accounts are all given is said (`fullAccountStations`), never guessed from a lent copy's host. A lent copy
-  says `borrowedCopy: true` on itself and never runs on its host, whose own word says what it has.
+  says `borrowedCopy: true` on itself and never runs on its host, whose own word says what it has. An OS or
+  architecture is one word whichever a station says (`canon_os`, `canon_arch`: Node's `macos`/`aarch64` are the
+  Pion station's `darwin`/`arm64`), in the projection and in `require` alike. A row's `reservedCpuSlots` and
+  `reservedMemGiB` are the caller's own holds the station's word does not count yet, taken from what it says is free;
+  never `usage.reservedCpuSlots`, the slots a station promised its own queue (`QUEUE_HEAD`).
 - An `accountSummary` carries no profile id, so `accountPolicies` cannot reach its buckets here: the station folds
   the workspace's policy into each account (`apply_account_policy`) before it sums them, and the projection marks its
   buckets and `legacy:` accounts `summary: true`, which a decision never matches against `accountPolicies`.

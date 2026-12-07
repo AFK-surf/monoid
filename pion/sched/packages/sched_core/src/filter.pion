@@ -363,8 +363,8 @@ pub fn Ctx::constraints_blocker(self : Ctx, t : Target, a : Option[Account], cs 
 }
 
 ///| Hardware and placement filters of a compute task: a station or rig, awake (or sleeping where the tier wakes),
-///| taints tolerated, and what `require` asks of its OS, architecture, GPU, memory, disk, cores (its CPUs and its
-///| slots both), screen and labels.
+///| taints tolerated, and what `require` asks of its OS and architecture (by `canon_os` and `canon_arch`, whichever
+///| word each side says), GPU, memory, disk, cores (its CPUs and its slots both), screen and labels.
 pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Toleration], cs : Array[(String, Program)]) -> Bool {
   let (code, detail) = self.task_hardware_blocker(t, tier, tols, cs)
   if code != "" {
@@ -390,11 +390,11 @@ fn Ctx::task_hardware_blocker(self : Ctx, t : Target, tier : Tier, tols : Array[
   }
   let r = self.req.require
   let os = jstr(r, "os", "")
-  if os != "" && t.os != os {
+  if os != "" && canon_os(t.os) != canon_os(os) {
     return ("REQUIRE_OS", "needs " + os + ", " + t.id + " runs " + t.os)
   }
   let arch = jstr(r, "arch", "")
-  if arch != "" && t.arch != arch {
+  if arch != "" && canon_arch(t.arch) != canon_arch(arch) {
     return ("REQUIRE_ARCH", "needs " + arch + ", " + t.id + " is " + t.arch)
   }
   if jbool(r, "gpu", false) && !t.gpu {
