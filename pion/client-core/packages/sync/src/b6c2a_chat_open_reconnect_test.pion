@@ -712,7 +712,8 @@ test "b6c2a chat-reconnect [4]: failed initial read without /batch after stream 
 }
 
 test "b6c2a chat-reconnect [5]: unread position wait recovers automatically when stream resumes" {
-  let rt = effect::Runtime::new()
+  // (the clock after its entries were said: an unread line goes over a message said before the chat opened, `attend.ts`)
+  let rt = effect::Runtime::new_at(None, 1700000100000L)
   let st = "ws/s1"
   let stream_open : Array[Bool] = [true]
   let fail_range : Array[Bool] = [true]
@@ -1035,7 +1036,8 @@ test "b6c2a visited-chat-open [3] & [4]: already offline and goes-offline mid-wa
 }
 
 test "b6c2a f2a-catching-priority [1]: opening cached thread during catching prioritizes summary + bounded continuation once per epoch and preserves unreadLine" {
-  let rt = effect::Runtime::new()
+  // (the clock after its entries were said: an unread line goes over a message said before the chat opened, `attend.ts`)
+  let rt = effect::Runtime::new_at(None, 1700000100000L)
   let st = "ws/s1"
   let thread7_gets : Array[Int] = [0]
   let after90_gets : Array[Int] = [0]

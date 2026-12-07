@@ -20,10 +20,10 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
-  f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" ||
+  f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
-  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "resume" || f == "invite" || f == "badge" ||
+  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspaceWindows" || f == "resume" || f == "invite" || f == "badge" ||
   f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "monoidHintDismissed" || f == "rail" ||
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
@@ -914,6 +914,18 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:workspaceOrder")
     None => ()
   }
+  match prefs.get("workspaceWindows") {
+    Some(base_codec::Json::Arr(ids)) => {
+      for i in 0..<ids.length() {
+        match ids[i] {
+          base_codec::Json::Str(_) => ()
+          _ => return Err("invalid:workspaceWindows")
+        }
+      }
+    }
+    Some(_) => return Err("invalid:workspaceWindows")
+    None => ()
+  }
   match prefs.get("cpuDial") {
     Some(base_codec::Json::Str("busy")) => ()
     Some(_) => return Err("invalid:cpuDial")
@@ -957,6 +969,16 @@ pub fn apply_prefs_patch(
   match prefs.get("screenGamepadMouse") {
     Some(base_codec::Json::Str("on")) => ()
     Some(_) => return Err("invalid:screenGamepadMouse")
+    None => ()
+  }
+  match prefs.get("screenHoldMenu") {
+    Some(base_codec::Json::Str("on")) => ()
+    Some(_) => return Err("invalid:screenHoldMenu")
+    None => ()
+  }
+  match prefs.get("screenAutoFit") {
+    Some(base_codec::Json::Str("on")) => ()
+    Some(_) => return Err("invalid:screenAutoFit")
     None => ()
   }
   match prefs.get("screenFps") {
@@ -1035,6 +1057,21 @@ pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
       base_codec::JsonParseResult::Ok(j) => sql::SqlResult::Ok(j)
       base_codec::JsonParseResult::Err(_) => sql::SqlResult::Ok(base_codec::json_obj([]))
     }
+  }
+}
+
+/// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior.
+pub fn archive_hint_of(prefs : base_codec::Json) -> String {
+  match base_codec::json_get(prefs, "archiveHint") {
+    Some(base_codec::Json::Str(hint)) if hint == "off" || hint == "reviewed" => hint
+    _ => "done"
+  }
+}
+
+pub fn device_archive_hint(db : sql::Sql) -> String {
+  match get_device_prefs(db) {
+    sql::SqlResult::Ok(prefs) => archive_hint_of(prefs)
+    sql::SqlResult::Err(_) => "done"
   }
 }
 

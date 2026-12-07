@@ -54,7 +54,8 @@ import { SendTrace } from "./station/send-trace.ts";
 import { StationTopics } from "./station/topics.ts";
 import type { StationWire } from "./station/wire.ts";
 import { HubConnectors } from "./station/hub-connectors.ts";
-import type { Mesh } from "./mesh.ts";
+import { HubShown } from "./station/hub-shown.ts";
+import { type Mesh, readDeviceId } from "./mesh.ts";
 import { credentialsFor, meshWire } from "./station/mesh-wire.ts";
 import type { Iroh } from "./iroh.ts";
 import { ViewCalls } from "./views/calls.ts";
@@ -191,6 +192,7 @@ export class Inner {
   cloudSync!: CloudSync;
   stations!: StationsSync;
   hubConnectors!: HubConnectors;
+  hubShown!: HubShown;
   stationTopics!: StationTopics;
   views!: Views;
   /// The iroh this host has, and the mesh over it once up (mesh.ts).
@@ -198,6 +200,9 @@ export class Inner {
   /// None until a wire over the mesh is made (a core whose stations answer otherwise has none).
   mesh: () => Effect.Effect<Mesh, CoreError> = () => Effect.fail(new CoreError("unsupported", t("station.core.oneWay")));
   meshNow: () => Mesh | null = () => null;
+  // A supplied wire can provide its own device identity through its mesh.
+  deviceId: () => Effect.Effect<string, CoreError> = () =>
+    Effect.catch(Effect.map(this.mesh(), (mesh) => mesh.deviceId()), () => readDeviceId(this.host));
   attention!: Attention;
   choose!: Choose;
   /// A person's presets and starred models as their devices carry them (views/presets.ts).
@@ -506,6 +511,8 @@ export class Core {
       inner.hubConnectors = new HubConnectors(inner);
       inner.stationTopics = new StationTopics(inner, inner.stations);
       inner.router.owners.push(inner.stationTopics);
+      inner.hubShown = new HubShown(inner);
+      inner.router.owners.push(inner.hubShown);
       installStationCalls();
       installScreens();
       installTerminals();
@@ -573,6 +580,7 @@ export class Core {
         runner: inner.runner,
         store: inner.store,
         mesh: () => inner.mesh(),
+        hubRouted: (at) => inner.stations.wire.hubRouted?.(at) === true,
         credentials: credentialsFor(inner, () => inner.meshNow()),
         relays: (workspace) => inner.cloudSync.workspaceRelays(workspace),
         off: (workspace) => inner.cloudSync.workspaceOff(workspace),
@@ -583,7 +591,7 @@ export class Core {
           runner: inner.runner,
           early,
           cloud: (sub, method, path, body) => inner.provider.request(sub, method, path, body),
-          device: () => Effect.map(inner.mesh(), (m) => m.deviceId()),
+          device: () => inner.deviceId(),
           signBase: (bytes) => Effect.flatMap(inner.mesh(), (m) => (typeof m.sign === "function" ? Effect.succeed(hex(m.sign(bytes).signature)) : Effect.fail(new CoreError("personal_no_key", "mesh signer unavailable")))),
           label: () => prefs.deviceName(inner.data) ?? "",
           signKey: () => signerOf(inner),
@@ -699,8 +707,27 @@ export class Core {
       };
       inner.router.owners.push({ owns: (topic) => topic.topic === "rigs" || topic.topic === "devices", start: shown, resume: shown });
       // This person's chats' grants of their phone, as each station says them.
+      const readAdbShown = (topic: Topic) => {
+        if (topic.topic === "adbCard" && typeof topic.station === "string") {
+          if (inner.stations.reachable(topic.station)) inner.runner.fork(Effect.ignore(inner.adb.readGrants(topic.station, false)));
+          return;
+        }
+        for (const [ws] of inner.workspaces.owned()) {
+          const view = inner.data.shared({ topic: "workspace", workspace: ws });
+          for (const s of isObject(view) && Array.isArray(view.stations) ? view.stations : []) {
+            if (!isObject(s) || typeof s.id !== "string") continue;
+            const address = `${ws}/${s.id}`;
+            if (inner.stations.reachable(address)) inner.runner.fork(Effect.ignore(inner.adb.readGrants(address, false)));
+          }
+        }
+      };
+      const adbShownFor = (address: string): boolean =>
+        inner.store.liveTopics().some((topic) =>
+          inner.store.inUse(topic) && (topic.topic === "adbShare" || (topic.topic === "adbCard" && topic.station === address)),
+        );
+      inner.router.owners.push({ owns: (topic) => topic.topic === "adbShare" || topic.topic === "adbCard", start: readAdbShown, resume: readAdbShown });
       inner.stations.also.push({
-        read: (address) => inner.adb.readGrants(address),
+        read: (address) => inner.adb.readGrants(address, !adbShownFor(address)),
         event: (address, name, data, readGen) =>
           name === "adb-grant"
             ? inner.adb.heard(address, data, readGen)

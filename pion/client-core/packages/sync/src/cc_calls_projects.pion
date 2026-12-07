@@ -72,6 +72,7 @@ fn ClientCore::projects_ask_k(
     }
     self.write_refused(st)
   }
+  let headers = self.trace_call_headers(headers)
   let _ = self.rt.fork_quiet_named("projects:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     match fence() {
       Some(e) => {
@@ -101,7 +102,7 @@ fn ClientCore::projects_ask_k(
           if reply.status >= 200 && reply.status < 300 {
             k(Ok(said))
           } else {
-            k(Err((station_http_error(lang, reply.status, reply.body), reply.status, said)))
+            k(Err((station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin), reply.status, said)))
           }
         }
       }

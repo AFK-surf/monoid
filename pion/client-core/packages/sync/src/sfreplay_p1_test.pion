@@ -883,6 +883,10 @@ test "sfreplay_p1: settings progressPrefs nested sub check & profiles canBatchSh
     "{\"id\":\"st-off\",\"name\":\"Offline\",\"online\":false,\"sharing\":true,\"profiles\":[]}",
     confirmed=Some(1730000000000L),
   )
+  // (a station is up as its link is, `views.ts` `stationOnline`: st-1 and st-2 linked, st-off down)
+  core.note_station_link("ws-1/st-1", ConnectionState::Connected)
+  core.note_station_link("ws-1/st-2", ConnectionState::Connected)
+  core.note_station_link("ws-1/st-off", ConnectionState::Disconnected("offline"))
   let pv = sf_sub_val(core, 503L, "profiles", [("scope", base_codec::json_str("ws-1"))])
   match base_codec::json_get(pv, "items") {
     Some(base_codec::Json::Arr(items)) => {

@@ -203,3 +203,331 @@ test "parity(rig-requests): timeout validation (idle/fixed whole minutes 60s..30
     None => panic("missing r1")
   }
 }
+
+test "parity(rig-requests): decide/revoke refusals, ended_there, agent release, chat archive, and full add_refusal matrix" {
+  let ws = "work"
+  let rig_target = RigTarget::{ id: hex_repeat("aa", 32), name: "build-box", owner: "pat", owner_email: "Pat@Example.com" }
+  let self_st = hex_repeat("bb", 32)
+  let now_box : Array[Int64] = [1800000000L * 1000L]
+  let archived : Map[String, Bool] = Map::new()
+  let notified : Array[String] = []
+  let released : Array[(String, Bool)] = []
+  let id_seq : Array[Int] = [0]
+  let reqs = RigRequests::new(RequestsDeps::{
+    self_station: fn() -> String { self_st },
+    now_ms: fn() -> Int64 { now_box[0] },
+    session_archived: fn(s : String) -> Bool { archived.contains(s) },
+    session_chat: fn(s : String) -> Option[String] { Some("CHAT/" + s) },
+    session_starter: fn(_s : String) -> Option[String] { Some("lee@example.com") },
+    chat_title: fn(s : String, _c : String) -> Option[String] { Some("chat " + s) },
+    next_id: fn() -> String {
+      id_seq[0] = id_seq[0] + 1
+      "r" + id_seq[0].to_string()
+    },
+    bring: fn(_r : RigRequest) -> Result[Int64, BringError] { Ok(now_box[0] / 1000L + 7200L) },
+    unreached: fn(_r : RigRequest) -> Unit { () },
+    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {
+      released.push((r.id, rev.is_some()))
+    },
+    notify: fn(_s : String, text : String) -> Unit { notified.push(text) },
+    told: fn(_r : RigRequest) -> Unit { () },
+  })
+
+  let owner_key = make_key(71)
+  let now_s = now_box[0] / 1000L
+  let t_idle = Timeout::{ kind: TimeoutKind::Idle, seconds: 3600L }
+  let r1 = match reqs.ask("s1", rig_target, ws, "run GPU bench", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let g1 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", r1.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
+  let g_wrong_sess = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s2", r1.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
+  let g_over_30d = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", r1.id, t_idle, now_s, now_s + 40L * 86400L, None), owner_key)
+
+  // Decide validation refusals (TS lines 107-112).
+  assert_true(opt_eq(reqs.decide("lee", r1.id, ws, Some(g1), None), "only the rig's owner decides who uses it"), "only owner decides")
+  assert_true(opt_eq(reqs.decide("pat", r1.id, "elsewhere", Some(g1), None), "no such request"), "wrong workspace")
+  assert_true(opt_eq(reqs.decide("pat", r1.id, ws, Some(g_wrong_sess), None), "signed for something else than this request"), "wrong session")
+  assert_true(opt_eq(reqs.decide("pat", r1.id, ws, Some(g_over_30d), None), "not a rig's grant"), "exp > 30d")
+  assert_true(opt_eq(reqs.decide("pat", r1.id, ws, Some(form::Json::Obj([("body", form::Json::Obj([])), ("sig", form::Json::Obj([]))])), None), "not a rig's grant"), "malformed grant")
+  match reqs.get(r1.id) {
+    Some(r) => assert_true(r.status is RequestStatus::Pending, "still pending after refusals")
+    None => panic("missing r1")
+  }
+
+  // Approve -> already granted refusal -> ended_there does not call release_remote (TS lines 115-129).
+  let t_fixed = Timeout::{ kind: TimeoutKind::Fixed, seconds: 7200L }
+  let g1_fixed = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", r1.id, t_fixed, now_s, latest(now_s, t_fixed), None), owner_key)
+  assert_true(is_none(reqs.decide("pat", r1.id, ws, Some(g1_fixed), None)), "approve fixed 2h")
+  assert_true(opt_eq(reqs.decide("pat", r1.id, ws, None, None), "the request is granted already"), "cannot decide again")
+  reqs.ended_there(r1.id, "expired")
+  match reqs.get(r1.id) {
+    Some(r1_end) => assert_true(r1_end.status is RequestStatus::Ended && opt_eq(r1_end.why, "授权已到期") && r1_end.signed.is_none(), "ended_there clears signed")
+    None => panic("missing r1_end")
+  }
+  assert_int_eq(released.length(), 0, "ended_there does not call release_remote")
+
+  // Refused with no signature (TS lines 164-167).
+  let ra = match reqs.ask("s1", rig_target, ws, "one", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  assert_true(is_none(reqs.decide("pat", ra.id, ws, None, None)), "owner refuses without sig")
+  match reqs.get(ra.id) {
+    Some(r) => assert_true(r.status is RequestStatus::Denied, "refused -> Denied")
+    None => panic("missing ra")
+  }
+
+  // Revoke refusals (non-owner, wrong request, null) then valid revoke (TS lines 170-178).
+  let rb = match reqs.ask("s1", rig_target, ws, "two", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let gb = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", rb.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
+  assert_true(is_none(reqs.decide("pat", rb.id, ws, Some(gb), None)), "approve rb")
+  let rev_b = sign_rig_stmt(Kind::Revoke, make_revoke_body("pat", ws, rig_target.id, rb.id, now_s), owner_key)
+  let rev_other = sign_rig_stmt(Kind::Revoke, make_revoke_body("pat", ws, rig_target.id, "other", now_s), owner_key)
+  assert_true(opt_eq(reqs.revoke("lee", rb.id, ws, Some(rev_b), None), "only the rig's owner takes a grant of it back"), "non-owner revoke")
+  assert_true(opt_eq(reqs.revoke("pat", rb.id, ws, Some(rev_other), None), "signed for something else than this grant"), "wrong request revoke")
+  assert_true(opt_eq(reqs.revoke("pat", rb.id, ws, None, None), "not a rig's revoke"), "null revoke")
+  assert_true(is_none(reqs.revoke("pat", rb.id, ws, Some(rev_b), None)), "valid revoke")
+  match reqs.get(rb.id) {
+    Some(r) => assert_true(opt_eq(r.why, "所有者已收回") && released.length() == 1 && released[0].1, "revoked=true")
+    None => panic("missing rb")
+  }
+
+  // Handed back by agent: release_remote with revoked=false, no agent notify (TS lines 180-187).
+  let rc_req = match reqs.ask("s1", rig_target, ws, "three", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let gc = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", rc_req.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
+  assert_true(is_none(reqs.decide("pat", rc_req.id, ws, Some(gc), None)), "approve rc")
+  let told_before = notified.length()
+  let handed = reqs.release("s1", None, DeviceFilter::Any)
+  assert_int_eq(handed.length(), 1, "agent released 1 grant")
+  assert_int_eq(notified.length(), told_before, "agent release sends no extra notify")
+  assert_true(released.length() == 2 && !released[1].1, "agent release has revoked=false")
+
+  // Its chat archived: a grant is given back (ended + release_remote revoked=false), a pending request is denied (TS lines 189-199).
+  let rd = match reqs.ask("s1", rig_target, ws, "four", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let gd = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", rd.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
+  assert_true(is_none(reqs.decide("pat", rd.id, ws, Some(gd), None)), "approve rd")
+  let re = match reqs.ask("s2", rig_target, ws, "five", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let rel_before_arch = released.length()
+  let told_before_arch = notified.length()
+  archived.set("s1", true)
+  let ended_s1 = reqs.on_session_archived("s1")
+  assert_int_eq(ended_s1.length(), 1, "on_session_archived ends 1 granted request for s1")
+  match reqs.get(rd.id) {
+    Some(r) => {
+      assert_true(r.status is RequestStatus::Ended, "archived granted request becomes Ended")
+      assert_true(opt_eq(r.why, "对话已归档"), "archived granted request why is 对话已归档")
+    }
+    None => panic("missing rd")
+  }
+  assert_int_eq(released.length(), rel_before_arch + 1, "archived granted request releases remote")
+  assert_true(released[released.length() - 1].0 == rd.id && !released[released.length() - 1].1, "archived remote release has revoked=false")
+  archived.set("s2", true)
+  let ge = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s2", re.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
+  assert_true(opt_eq(reqs.decide("pat", re.id, ws, Some(ge), None), "the chat is archived"), "archived chat cannot be approved")
+  let ended_s2 = reqs.on_session_archived("s2")
+  assert_int_eq(ended_s2.length(), 1, "on_session_archived drops 1 pending request for s2")
+  match reqs.get(re.id) {
+    Some(r) => {
+      assert_true(r.status is RequestStatus::Denied, "archived pending request becomes Denied")
+      assert_true(opt_eq(r.why, "对话已归档"), "archived pending request why is 对话已归档")
+    }
+    None => panic("missing re")
+  }
+  assert_int_eq(released.length(), rel_before_arch + 1, "archived pending request does not release remote")
+  assert_int_eq(notified.length(), told_before_arch, "on_session_archived sends no agent notification")
+  match reqs.ask("s2", rig_target, ws, "six", None, None) {
+    Err(e) => assert_true(e.contains("archived or gone"), "archived chat cannot ask: " + e)
+    Ok(_) => panic("archived chat must not ask")
+  }
+
+  // Expired-but-unsettled Granted request (now > until, so !live(r)) MUST still be ended + released on on_session_archived.
+  let rf = match reqs.ask("s3", rig_target, ws, "expiring grant", Some(Timeout::{ kind: TimeoutKind::Fixed, seconds: 60L }), None) {
+    Ok(r) => r
+    Err(e) => panic("ask s3 failed: " + e)
+  }
+  let gf = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s3", rf.id, Timeout::{ kind: TimeoutKind::Fixed, seconds: 60L }, now_s, now_s + 60L, None), owner_key)
+  assert_true(reqs.decide("pat", rf.id, ws, Some(gf), None) is None, "grant s3")
+  // Advance clock past expiry without running expiry sweep.
+  now_box[0] = (now_s + 120L) * 1000L
+  let rel_before_exp = released.length()
+  let ended_s3 = reqs.on_session_archived("s3")
+  assert_int_eq(ended_s3.length(), 1, "expired-but-unsettled Granted request still ended by on_session_archived")
+  match reqs.get(rf.id) {
+    Some(r) => {
+      assert_true(r.status is RequestStatus::Ended, "expired-but-unsettled Granted becomes Ended on archive")
+      assert_true(opt_eq(r.why, "对话已归档"), "archived expired Granted why is 对话已归档")
+    }
+    None => panic("missing rf")
+  }
+  assert_int_eq(released.length(), rel_before_exp + 1, "expired-but-unsettled Granted still triggers release_remote")
+  assert_true(released[released.length() - 1].0 == rf.id && !released[released.length() - 1].1, "release_remote carries rf.id with revoked=false")
+
+  // Full add_refusal negative matrix (TS lines 234-245): stranger, wrong rig/ws/sub, bad sig, unbound personal key.
+  let rc = default_rig_crypto()
+  let lc = rc.lock_crypto
+  let alice_k = make_key(72)
+  let pat_k = make_key(73)
+  let stranger_k = make_key(74)
+  let personal_k = make_key(75)
+  let gen_no_sig = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(1000.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("alice")),
+      ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+      ("rp_id", form::Json::Str("app.still.fail")),
+      ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+      ("members", form::Json::Arr([
+        form::Json::Obj([("sub", form::Json::Str("alice")), ("email", form::Json::Str("a@x")), ("role", form::Json::Str("owner"))]),
+        form::Json::Obj([("sub", form::Json::Str("pat")), ("email", form::Json::Str("p@x")), ("role", form::Json::Str("member"))]),
+      ])),
+      ("devices", form::Json::Arr([
+        form::Json::Obj([("id", form::Json::Str(make_key(172).pub_hex)), ("sub", form::Json::Str("alice")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("alice")), ("sign_key", form::Json::Str(alice_k.id))]),
+        form::Json::Obj([("id", form::Json::Str(make_key(173).pub_hex)), ("sub", form::Json::Str("pat")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("pat")), ("sign_key", form::Json::Str(pat_k.id))]),
+      ])),
+      ("passkeys", form::Json::Arr([])), ("stations", form::Json::Arr([])), ("gateways", form::Json::Arr([])),
+    ])),
+  ])
+  let lock0 = match lock::genesis(sign_lock_entry(gen_no_sig, alice_k, lc), lc) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
+  let no_person = fn(_g : String, _s : String, _k : String) -> Bool { false }
+  let add_pat = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_target.id, 2000L, None), pat_k)
+  let add_stranger = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_target.id, 2000L, None), stranger_k)
+  let add_wrong_rig = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, hex_repeat("cc", 32), 2000L, None), pat_k)
+  let add_wrong_sub = sign_rig_stmt(Kind::Add, make_add_body("alice", ws, rig_target.id, 2000L, None), alice_k)
+  let add_bad_sig = form::Json::Obj([
+    ("body", make_add_body("pat", ws, rig_target.id, 2000L, None)),
+    ("sig", form::Json::Obj([("key", form::Json::Str(pat_k.id)), ("sig", form::Json::Str(hex_repeat("00", 64)))])),
+  ])
+  let add_unbound_personal = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_target.id, 2000L, None), personal_k)
+
+  assert_true(add_refusal(add_pat, ws, rig_target.id, "pat", lock0, no_person, 3000L, rc) is None, "pat ok")
+  assert_true(add_refusal(add_stranger, ws, rig_target.id, "pat", lock0, no_person, 3000L, rc).unwrap_or("").contains("does not know as that member's own"), "stranger refused")
+  assert_true(add_refusal(add_wrong_rig, ws, rig_target.id, "pat", lock0, no_person, 3000L, rc).unwrap_or("").contains("another rig or workspace"), "wrong rig refused")
+  assert_true(add_refusal(add_pat, "other", rig_target.id, "pat", lock0, no_person, 3000L, rc).unwrap_or("").contains("another rig or workspace"), "wrong ws refused")
+  assert_true(add_refusal(add_wrong_sub, ws, rig_target.id, "pat", lock0, no_person, 3000L, rc).unwrap_or("").contains("not signed by the person this rig is said to be of"), "wrong sub refused")
+  assert_true(add_refusal(add_bad_sig, ws, rig_target.id, "pat", lock0, no_person, 3000L, rc).unwrap_or("").contains("signature does not hold"), "bad sig refused")
+  assert_true(
+    add_refusal(add_unbound_personal, ws, rig_target.id, "pat", lock0, fn(_g : String, _s : String, k : String) -> Bool { k == personal_k.id }, 3000L, rc).unwrap_or("").contains("does not know as that member's own"),
+    "unbound personal lock key refused",
+  )
+}
+
+test "parity(rig-transport): station->rig guard_request, grant/log/release, ungated read/stop methods, and mixed-mode ws-full vs ws-rig + rig.join" {
+  let rc = default_rig_crypto()
+  let ws_rig = "ws-rig"
+  let ws_full = "ws-full"
+  let rig_id = hex_repeat("aa", 32)
+  let station = hex_repeat("bb", 32)
+  let owner = make_person("pat", 81, rc.lock_crypto)
+  let now_box : Array[Int64] = [1800000000L * 1000L]
+  let stored : Array[Option[String]] = [None]
+  let writes : Array[Int] = [0]
+  let join_seen : Array[(String, String, String)] = []
+
+  let grants = mk_handover_grants(rc, ws_rig, rig_id, owner, now_box, stored, writes, false)
+  let log_fs = MemLogFs::new()
+  let cmds = CommandLog::new("mem://rig-transport-cmd.log", log_fs.backend())
+  let rig = Rig::new(grants, cmds, RigModuleDeps::{
+    boot: "boot-rt",
+    now_ms: fn() -> Int64 { now_box[0] },
+    is_rig_workspace: fn(w : String) -> Bool { w == ws_rig },
+    owner_meta: fn(_w : String) -> Option[RigOwnerMeta] {
+      Some(RigOwnerMeta::{ owner_email: "pat@example.com", owner_name: "Pat" })
+    },
+    on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+    on_full_pending: fn(_w : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
+    on_join: fn(tok : String, person : String, _lk : Option[String], expected_ws : String) -> Result[JoinResult, String] {
+      join_seen.push((expected_ws, tok, person))
+      Ok(JoinResult::{ workspace: expected_ws, workspace_name: "New", name: "box" })
+    },
+    reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("unused") },
+    stop_session: fn(_w : String, _s : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[RunningChat] { [] },
+  })
+
+  // 1. Described in ws-rig has sessions=false, chats=false, rig.owner=pat, rig.open=false, rig.grants=[].
+  let desc_rig = form::json_stringify(rig.described(ws_rig))
+  assert_true(desc_rig.contains("\"sessions\":false") && desc_rig.contains("\"chats\":false") && desc_rig.contains("\"owner\":\"pat\""), "described in ws-rig")
+  // Mixed-mode ws-full allows session.create without grant.
+  let sess_create = form::Json::Obj([("method", form::Json::Str("session.create"))])
+  assert_true(rig.guard_request(ws_full, station, sess_create) is Ok(()), "ws-full allows session.create without grant")
+
+  // 2. Without grant in ws-rig: task.prepare/file.put/vault.run refused; session.create refused; missing session refused.
+  let prep_s1 = form::Json::Obj([
+    ("method", form::Json::Str("task.prepare")),
+    ("session", form::Json::Str("s1")),
+    ("key", form::Json::Str("k")),
+    ("spec", form::Json::Obj([("name", form::Json::Str("build")), ("command", form::Json::Str("make -j8"))])),
+  ])
+  match rig.guard_request(ws_rig, station, prep_s1) {
+    Err(r) => assert_true(r.message.contains("no grant of this station"), "no grant refusal: " + r.message)
+    Ok(()) => panic("task.prepare must be refused without grant")
+  }
+  assert_true(rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str("file.put")), ("session", form::Json::Str("s1"))])) is Err(_), "file.put refused")
+  assert_true(rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str("vault.run")), ("session", form::Json::Str("s1"))])) is Err(_), "vault.run refused")
+  match rig.guard_request(ws_rig, station, sess_create) {
+    Err(r) => assert_true(r.message == "a rig does not answer session.create", "rig refuses session.create")
+    Ok(()) => panic("rig must refuse session.create")
+  }
+  match rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str("task.prepare"))])) {
+    Err(r) => assert_true(r.message.contains("no session named"), "missing session refused: " + r.message)
+    Ok(()) => panic("task.prepare without session must fail")
+  }
+
+  // 3. Grant via rig.heard("rig.grant") -> task.prepare allowed for s1, refused for s2, logged in rig.log.
+  let t0 = now_box[0] / 1000L
+  let t_fixed = Timeout::{ kind: TimeoutKind::Fixed, seconds: 3600L }
+  let g1 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws_rig, rig_id, station, "s1", "r1", t_fixed, t0, latest(t0, t_fixed), None), owner.first)
+  let grant_req = form::Json::Obj([
+    ("method", form::Json::Str("rig.grant")),
+    ("signed", g1),
+    ("chain", form::Json::Arr(owner.chain)),
+  ])
+  match rig.heard(station, grant_req, ws_rig) {
+    Ok(ans) => {
+      let s = form::json_stringify(ans)
+      assert_true(s.contains("\"boot\":\"boot-rt\"") && s.contains("\"until\":"), "rig.grant reply has boot and until")
+    }
+    _ => panic("rig.grant failed")
+  }
+  assert_true(rig.guard_request(ws_rig, station, prep_s1) is Ok(()), "task.prepare allowed for s1")
+  let prep_s2 = form::Json::Obj([("method", form::Json::Str("task.prepare")), ("session", form::Json::Str("s2")), ("key", form::Json::Str("k"))])
+  assert_true(rig.guard_request(ws_rig, station, prep_s2) is Err(_), "task.prepare refused for s2")
+  match rig.heard(station, form::Json::Obj([("method", form::Json::Str("rig.log")), ("limit", form::Json::Num(10.0))]), ws_rig) {
+    Ok(ans) => {
+      let s = form::json_stringify(ans)
+      assert_true(s.contains("\"command\":\"make -j8\"") && s.contains("\"name\":\"build\"") && s.contains("\"session\":\"s1\""), "rig.log recorded task.prepare")
+    }
+    _ => panic("rig.log failed")
+  }
+
+  // 4. rig.release -> task.start refused while ungated read/stop methods still pass.
+  match rig.heard(station, form::Json::Obj([("method", form::Json::Str("rig.release")), ("request", form::Json::Str("r1"))]), ws_rig) {
+    Ok(ans) => assert_true(form::json_stringify(ans).contains("\"released\":true"), "rig.release returned released:true")
+    _ => panic("rig.release failed")
+  }
+  assert_true(rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str("task.start")), ("session", form::Json::Str("s1"))])) is Err(_), "task.start refused after release")
+  for m in ["task.get", "task.log", "task.stop", "task.files", "file.get", "sync.changes", "session.close"] {
+    assert_true(rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str(m)), ("session", form::Json::Str("s1"))])) is Ok(()), "ungated after release: " + m)
+  }
+
+  // 5. rig.join: same workspace refused, new workspace accepted.
+  let same_join = sign_rig_stmt(
+    Kind::Join,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("sub", form::Json::Str("pat")), ("ws", form::Json::Str(ws_rig)),
+      ("rig", form::Json::Str(rig_id)), ("token", form::Json::Str("join-same")), ("at", form::Json::Num(t0.to_double())),
+    ]),
+    owner.first,
+  )
+  match rig.heard(station, form::Json::Obj([("method", form::Json::Str("rig.join")), ("signed", same_join), ("chain", form::Json::Arr(owner.chain))]), ws_rig) {
+    Err(r) => assert_true(r.message.contains("already a rig in that workspace"), "same-ws join refused: " + r.message)
+    _ => panic("same-ws rig.join must be refused")
+  }
+  let new_join = sign_rig_stmt(
+    Kind::Join,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("sub", form::Json::Str("pat")), ("ws", form::Json::Str("ws-new")),
+      ("rig", form::Json::Str(rig_id)), ("token", form::Json::Str("join-tok-1")), ("at", form::Json::Num(t0.to_double())),
+    ]),
+    owner.first,
+  )
+  match rig.heard(station, form::Json::Obj([("method", form::Json::Str("rig.join")), ("signed", new_join), ("chain", form::Json::Arr(owner.chain))]), ws_rig) {
+    Ok(ans) => assert_true(form::json_stringify(ans).contains("\"workspace\":\"ws-new\"") && join_seen.length() == 1 && join_seen[0].1 == "join-tok-1", "new-ws join succeeded")
+    _ => panic("new-ws rig.join failed")
+  }
+}

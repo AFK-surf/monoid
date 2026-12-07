@@ -13,6 +13,11 @@ import "sql"
 import "store"
 import "views"
 
+/// The active phone offer reads through the same shared station parts as other file consumers.
+pub fn ClientCore::adb_file_part_k(self : ClientCore, st : String, key : String, name : String, at : Int64, size : Int64, held : FileHeld, k : (Result[(PartHead, Bytes), FileFail]) -> Unit) -> Unit {
+  self.chat_part_k(st, key, name, at, size, None, true, k, held=Some(held))
+}
+
 /// A chat's file's part (`chatPart`): what it is (`total`: its whole size) and its bytes. `keep`: its size as the
 /// message says (0 not said), what is kept of it read first and what comes kept; `quiet`: the core's own read.
 fn ClientCore::chat_part_k(

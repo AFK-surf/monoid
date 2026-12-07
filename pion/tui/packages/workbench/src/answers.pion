@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "richtext"
 import "widgets"
 
@@ -40,7 +40,7 @@ pub fn Workbench::completions(self : Workbench, query : String, suggestions : Ar
   self.update_completions()
 }
 
-fn Workbench::completion_chats(self : Workbench, params : mbt_compat::MbtJson, value : mbt_compat::MbtJson) -> Unit {
+fn Workbench::completion_chats(self : Workbench, params : codec::Json, value : codec::Json) -> Unit {
   if self.completion_token != "@" + words(params, "query") { return }
   let choices = []
   for row in list(value, "items") {
@@ -115,7 +115,7 @@ fn Workbench::go_hit(self : Workbench, delta : Int) -> Array[Action] {
 
 /// Accept the result for a previously emitted call. Keep asynchronous replies
 /// tied to the overlay or chat for which they were requested.
-pub fn Workbench::answer(self : Workbench, op : String, params : mbt_compat::MbtJson, result : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Array[Action] {
+pub fn Workbench::answer(self : Workbench, op : String, params : codec::Json, result : Result[codec::Json, codec::Json]) -> Array[Action] {
   match result {
     Err(error) => {
       if op == "chat.send" {
@@ -150,11 +150,11 @@ pub fn Workbench::answer(self : Workbench, op : String, params : mbt_compat::Mbt
       }
       "chat.skills" => {
         if self.overlay is Overlay::NewChat && self.create.station == words(params, "station") {
-          self.skills = if value is mbt_compat::MbtJson::Array(_) { value } else { field(value, "skills") }
+          self.skills = if value is codec::Json::Array(_) { value } else { field(value, "skills") }
         } else if self.completion_token != "" {
           if let Some(target) = self.target {
             if target.station == words(params, "station") && self.live_session == words(params, "session") {
-              self.completion_skills = if value is mbt_compat::MbtJson::Array(_) { richtext::items(value) } else { list(value, "skills") }
+              self.completion_skills = if value is codec::Json::Array(_) { richtext::items(value) } else { list(value, "skills") }
               self.update_completions()
             }
           }

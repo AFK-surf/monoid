@@ -300,7 +300,7 @@ fn ClientCore::preview_part_k(
         return
       }
     }
-    if reply.status == 404 && is_no_route(reply.body) {
+    if station_no_route(reply.status, reply.body) {
       k(Err(file_fail(protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "station.core.fileOldStation", []) }, 404)))
       return
     }
@@ -308,7 +308,7 @@ fn ClientCore::preview_part_k(
       if reply.status == 404 {
         k(Err(file_fail(protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }, 404)))
       } else {
-        k(Err(file_fail(station_http_error(self.lang, reply.status, reply.body), reply.status)))
+        k(Err(file_fail(station_http_error(self.lang, reply.status, reply.body, origin=self.cloud_origin), reply.status)))
       }
       return
     }

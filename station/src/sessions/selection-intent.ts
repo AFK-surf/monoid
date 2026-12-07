@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
+import { CodedRefusal, code } from "../ops/notice-code.ts";
 import { billedPerUse } from "../agents/profiles.ts";
 import type { AgentSession, FailureReason, RuntimeEvent } from "../agents/runtime.ts";
 import type { SessionRow } from "../store/rows.ts";
@@ -15,10 +16,11 @@ import { completeTitle, titleCompletion, type TitleCompletion } from "./title-co
 
 export type IntentProblem = "noAgent" | "unsupported" | "empty" | "failed" | "timeout";
 
-export class IntentError extends Error {
+/// (its code is `station.intent.<problem>`; the words are said in the asker's language where it is answered, routes/hub.ts)
+export class IntentError extends CodedRefusal {
   readonly problem: IntentProblem;
   constructor(problem: IntentProblem) {
-    super(problem);
+    super(problem, { errorCode: code(`station.intent.${problem}`) });
     this.problem = problem;
   }
 }

@@ -132,8 +132,9 @@ fn call_refresh_followers(tname : String) -> Array[String] {
 }
 
 /// Hand one parsed request the runtime does not answer itself to `sess.core`, then refresh the
-/// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`).
-fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit {
+/// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`). `quiet`: a device call
+/// told to another account's slot beside the primary (`tell_other_slots`), its answer said by the primary's alone.
+fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool = false) -> Unit {
   // Which account's database is mounted is the runtime's to change (account_switch.pion): another account switched
   // to, or one signed out, before the core answers anything of it.
   match req {
@@ -182,7 +183,13 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
   }
   let previous_lang = sess.core.lang
   match sess.core.handle_request(req) {
+    Some(_) if quiet => ()
     Some(ev) => {
+      match (req, ev) {
+        (protocol::CoreRequest::Call(_, "client.device", _, _), protocol::CoreEvent::Ok(_, _, _)) =>
+        sess.core.set_utc_offset(pion_core_utc_offset_min(pion_core_wall_now_ms()))
+        _ => ()
+      }
       let (out_j, out_b) = match sub_topic_opt {
         Some(topic) => sess.core.encode_sub_event(topic, ev)
         None =>
@@ -213,6 +220,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
       flush_unseen_runtime_topics(sess)
       // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`)
       autodial_focus_moved(sess)
+      // (no page in view: an idle on-demand P2P link let go of sooner, `mesh.ts` `setBackground`)
+      station_mesh_of(sess).set_background(!sess.core.attend_shown())
     }
     _ => ()
   }

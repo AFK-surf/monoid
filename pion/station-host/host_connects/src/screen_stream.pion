@@ -140,6 +140,15 @@ fn screen_reply(link : SocketStream, w : World, datagrams : Int64) -> Result[Uni
   link.write(w,"{\"status\":200,\"headers\":{\"content-type\":\"application/x-stillfail-screen\""+media+"}}\n")
 }
 
+/// A curtain it holds while it only watches, and drove not before (one handed on to it, taken up as it opened or since:
+/// a view that stops driving takes its own away below): taken away, the screen locked first, and said gone.
+fn SocketStream::curtain_watching(self : SocketStream, w : World, c : ScreenCurtain, view : Option[ScreenView], driving : Bool) -> Result[Unit,String] {
+  c.adopt()
+  if driving || c.mine == 0 || screen_control(view) { return Ok(()) }
+  c.down()
+  self.write(w,screen_curtain_state(None))
+}
+
 fn screen_clock_ms() -> Double { clock_monotonic_us().to_double()/1000.0 }
 
 fn ScreenPacer::note_video(self : ScreenPacer, video : ScreenVideo) -> Unit {
@@ -149,13 +158,46 @@ fn ScreenPacer::note_video(self : ScreenPacer, video : ScreenVideo) -> Unit {
   self.sent_frame(ScreenFlight::{stamp,at:screen_clock_ms(),bytes:data.length()-9,key:(data[0].to_int()&1) == 1})
 }
 
-pub fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, ms : Int, words : host_upkeep::Words) -> Result[Unit,String] {
-  run_screen_stream(w,link,views,view,pipe,first,desktop_video_options(base_codec::json_obj([])),ms,words,ScreenLinkStats::new(None))
+/// A view's stream as a desktop's runs it (tests/src/screen_stream_e2e.pion), its helper's curtain and resolution
+/// answered by `curtain` and `resolution` where given.
+pub fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, ms : Int, words : host_upkeep::Words, curtain : Option[(Option[Bool],Bool,Int) -> Option[(Bool,String,Bool)]] = None, resolution : Option[(Array[(String,base_codec::Json)]) -> Option[base_codec::Json]] = None) -> Result[Unit,String] {
+  let curtain = match curtain {
+    Some(ask) => Some(screen_curtain_over(views,fn() -> Int { match view { Some(v) => views.take_handed(v.id); None => 0 } },ask))
+    None => None
+  }
+  if let (Some(v),Some(_)) = (view,curtain) { v.curtain_ready.store(1) }
+  let resolution = match resolution {
+    Some(ask) => Some(ScreenResolution::{ask,views,screen:pipe.screen})
+    None => None
+  }
+  let run = run_screen_stream(w,link,views,view,pipe,first,desktop_video_options(base_codec::json_obj([])),ms,words,ScreenLinkStats::new(None),curtain=curtain,resolution=resolution)
+  if curtain is Some(_) { screen_view_left(views,view,curtain) }
+  run
+}
+
+/// Its stream ended, however: the curtain it holds handed on, in the same lock as it leaves, to its person's next view
+/// that drives it, else taken away, the screen locked first.
+fn screen_view_left(views : ScreenViews, view : Option[ScreenView], curtain : Option[ScreenCurtain]) -> Unit {
+  match (view,curtain) {
+    (Some(v),Some(c)) => {
+      c.adopt()
+      let left = views.leave_with_curtain(v.id,c.mine)
+      c.mine = left
+      if left != 0 { c.down() }
+    }
+    (Some(v),None) => views.leave(v.id)
+    (None,Some(c)) => c.down()
+    (None,None) => ()
+  }
 }
 
 fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, stats : ScreenLinkStats, curtain : Option[ScreenCurtain] = None, resolution : Option[ScreenResolution] = None) -> Result[Unit,String] {
   let input = ScreenInput::new()
+  // (what it is as the view begins, taken before the curtain is first read: a change after it, even before the loop,
+  // is told in its first round)
   let version = views.version()
+  let downs = views.curtain_downs.load()
+  let gone = views.curtain_told().0
   let driving = screen_control(view)
   stats.request(screen_clock_ms())
   let pace = stats.pacer(options)
@@ -170,7 +212,7 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
       if screen_control(view) { link.send_volume(w,value)? }
     }
     if let Some(c) = curtain {
-      if let Some((now,_)) = (c.ask)(None,false,0) {
+      if let Some((now,_,_)) = (c.ask)(None,false,0) {
         if screen_control(view) { link.write(w,screen_curtain_state(Some(now)))? }
       }
     }
@@ -179,19 +221,26 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
       if said != "" && screen_control(view) { link.write(w,said)? }
     }
   }
-  let result = screen_frames_loop(w,link,views,view,pipe,input,version,driving,first.config,options,pace,stats,ms,words,curtain,resolution)
-  if let Some(c) = curtain { c.down() }
+  let result = screen_frames_loop(w,link,views,view,pipe,input,(version,downs,gone),driving,first.config,options,pace,stats,ms,words,curtain,resolution)
   pipe.desktop_control(false)
-  if pipe.screen == "desktop" && (pipe.desktop is None || (pipe.desktop is Some(backend) && backend.wire is Helper)) {
-    input.release_helper(pipe)
-  } else { input.release(pipe) }
+  screen_exit_release(pipe, input)
   result
 }
 
-fn screen_frames_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, input : ScreenInput, first_version : Int, first_driving : Bool, first_config : String, options : DesktopVideoOptions, pace : ScreenPacer, stats : ScreenLinkStats, ms : Int, words : host_upkeep::Words, curtain : Option[ScreenCurtain], resolution : Option[ScreenResolution]) -> Result[Unit,String] {
+fn screen_exit_release(pipe : ScreenCapture, input : ScreenInput) -> Unit {
+  if pipe.screen == "desktop" && (pipe.desktop is None || (pipe.desktop is Some(backend) && (backend.wire is Helper || backend.wire is WinNative(_)))) {
+    input.release_helper(pipe)
+  } else { input.release(pipe) }
+}
+
+fn screen_frames_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, input : ScreenInput, first : (Int,Int,Int), first_driving : Bool, first_config : String, options : DesktopVideoOptions, pace : ScreenPacer, stats : ScreenLinkStats, ms : Int, words : host_upkeep::Words, curtain : Option[ScreenCurtain], resolution : Option[ScreenResolution]) -> Result[Unit,String] {
+  let (first_version,first_downs,first_gone) = first
   let mut version = first_version
-  let mut curtain_seen = views.curtain_told().0
+  let mut curtain_seen = first_gone
+  let mut downs_seen = first_downs
   let mut driving = first_driving
+  // (one handed on to it as it opened, while it only watches already: taken away, the screen locked, at once)
+  if let Some(c) = curtain { link.curtain_watching(w,c,view,driving)? }
   let mut config = first_config
   let mut pointer_reported = false
   let latency = ScreenLatency::new()
@@ -214,6 +263,17 @@ fn screen_frames_loop(w : World, link : SocketStream, views : ScreenViews, view 
     if current != version {
       // The curtain went by itself (the Mac's Esc twice, its last view): said to the view that drove, before it only
       // watches (after the Esc it does).
+      // (handed on to this view: taken up, driving or not, its to take away; taken down by a view: said again as it is)
+      if let Some(c) = curtain {
+        link.curtain_watching(w,c,view,driving)?
+        let downs = views.curtain_downs.load()
+        if downs != downs_seen {
+          downs_seen = downs
+          if screen_control(view) {
+            if let Some((now,_,_)) = (c.ask)(None,false,0) { link.write(w,screen_curtain_state(Some(now)))? }
+          }
+        }
+      }
       let (gone,escaped) = views.curtain_told()
       if gone != curtain_seen {
         curtain_seen = gone
@@ -364,7 +424,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
   let allowed = if asked {
     if device.is_some() { true } else { match helper {
       Some(helper) => desktop_grant_state(helper.status(w,link.stop).unwrap_or(base_codec::json_null()),"control") == "granted"
-      None => station_sys::os_name() == "linux"
+      None => station_sys::os_name() == "linux" || station_sys::os_name() == "win32"
     } }
   } else { false }
   let title = match device { Some(sim) => sim.title; None => station_sys::hostname() }
@@ -374,8 +434,8 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
     let desktop_pipe = desktop_screen_capture(desktop,title)
     let pipe = if simulator == "" { desktop_pipe } else { ScreenCapture::{..desktop_pipe,screen:simulator} }
     let first = pipe.first_picture()?
-    screen_reply(link,w,datagrams)?
-    started = true
+    // (joined, and its curtain had, before its client is answered: one it replaces, closed as soon as this one is
+    // answered, finds it to hand its curtain on to)
     let view = if preview { None } else { Some(views.join(pipe.screen,reader,allowed,taken,hc_wall_ms())) }
     let ms = if preview { 500 } else if options.fps > 0 { 1000/options.fps } else { 67 }
     // (the Mac's curtain where its helper has one, and its resolution, to a view that may drive it)
@@ -384,7 +444,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
       _ => None
     }
     let curtain = match mac {
-      Some(h) => helper_screen_curtain(w,link.stop,h,words,views)
+      Some(h) => helper_screen_curtain(w,link.stop,h,words,views,fn() -> Int { match view { Some(v) => views.take_handed(v.id); None => 0 } })
       None => None
     }
     // (put back as the last view of it ends, whichever: one that only watched too)
@@ -393,8 +453,15 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
       _ => None
     }
     let resolution = if mac is Some(_) { sizing } else { None }
-    let run = run_screen_stream(w,link,views,view,pipe,first,options,if pipe.audio().is_some() && ms > 20 { 20 } else { ms },words,ScreenLinkStats::new(paths),curtain=curtain,resolution=resolution)
-    if let Some(v) = view { views.leave(v.id) }
+    if let (Some(v),Some(_)) = (view,curtain) { v.curtain_ready.store(1) }
+    let run = match screen_reply(link,w,datagrams) {
+      Ok(_) => {
+        started = true
+        run_screen_stream(w,link,views,view,pipe,first,options,if pipe.audio().is_some() && ms > 20 { 20 } else { ms },words,ScreenLinkStats::new(paths),curtain=curtain,resolution=resolution)
+      }
+      Err(e) => Err(e)
+    }
+    screen_view_left(views,view,curtain)
     // (the last view of it gone: the mode it was in before a view changed it)
     if let Some(r) = sizing { r.put_back() }
     run

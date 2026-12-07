@@ -222,8 +222,8 @@ fn build_overview_fields(
       ("running", base_codec::json_int(scoped_sessions(db, sight, owner.active.keys()))),
       ("warm", base_codec::json_int(scoped_sessions(db, sight, owner.warm.keys()))),
     ])),
-    // (graduated capabilities advertised on every channel, matching station/src/features.ts `GRADUATED_SAID`)
-    ("features", base_codec::json_arr([base_codec::json_str("terminal"), base_codec::json_str("projects"), base_codec::json_str("stationMove")])),
+    // (graduated capabilities and beta station features, matching station/src/features.ts `stationFeatures`)
+    ("features", station_features_json(cfg, if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) })),
     // (its managed third-party MCP servers, masked, as they are now: overview.ts `mcpServers`)
     ("mcpServers", base_codec::json_arr(match owner.mcp { Some(m) => m.managed.view(w); None => host_upkeep::managed_mcp_view(cfg) })),
     ("archiving", base_codec::json_obj(arch_fields)),
@@ -301,10 +301,16 @@ fn build_overview_fields(
     ("drive", host_connects::drive_overview_json(w, data, match viewer {
       Some(v) => host_connects::DriveViewer::member(v.workspace, v.home, !v.read_only(), v.manages(), v.email, "")
       None => host_connects::DriveViewer::local_home()
-    })),
+    }, drive_state=match connects { Some(c) => Some(c.drive); None => None })),
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ]
+  // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
+  // workspace's managers change it: PUT /scheduling/station)
+  match station_scheduling_of(cfg) {
+    Obj(sched) => overview.push(("scheduling", base_codec::json_obj([("station", base_codec::json_obj(sched)), ("canEdit", base_codec::json_bool(match viewer { Some(v) => sched_station_editor(v); None => true }))])))
+    _ => ()
+  }
   let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
   OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission))
 }
@@ -323,6 +329,7 @@ fn publish_overview(
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> Unit {
   if is_rig_station(w, data) { return }
+  refresh_connect_bots(owner, data, connects)
   let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
     Ready(j) => j
     NotReady | Err(_) => return
@@ -333,6 +340,13 @@ fn publish_overview(
   let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
   match member_events {
     Some(me) => {
+      match station_sys::read_file_strict(data + "/config.json") {
+        Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+          Ok(cfg) => { let _ = me.config_changed(cfg) }
+          Err(_) => ()
+        }
+        Err(_) => ()
+      }
       me.tell_overview(payload)
       me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
         match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation) {

@@ -33,19 +33,19 @@ let HEADROOM : Double = 1073741824.0
 let WENT : String = "a file went as it was sent: gathered again"
 let CHANGED : String = "a file changed as it was sent: gathered again"
 
-pub fn send_files(w : World, data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String]) -> Result[String,String] {
+pub fn send_files(w : World, data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], history : Bool = true) -> Result[String,String] {
   let _ = w
-  send_files_inner(data, id, ws, keys, begun, lang, to_name, held, ask, ask_file)
+  send_files_inner(data, id, ws, keys, begun, lang, to_name, held, ask, ask_file, history=history)
 }
 
-fn send_files_inner(data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String]) -> Result[String,String] {
+fn send_files_inner(data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], history : Bool = true) -> Result[String,String] {
   let scratch = scratch_of(data,id)
   // (the second pass gathers over the first's lists: a file of the same path, size and time is not read again,
   // carry.pion `read_before`, so the chat's pause does not grow with its room)
   if !held { let _ = upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),scratch.as_cstr(),-1,30000) }
   if !station_sys::mkdir_p(scratch) { return Err("cannot write " + scratch) }
   with_files(data,fn(files : builders_replica::Files) -> Result[String,String] {
-    let g = jv(builders_replica::carry_gather(files,data,data + "/stillfail.db",ws,false,scratch,None,Some(keys),[])?)
+    let g = jv(builders_replica::carry_gather(files,data,data + "/stillfail.db",ws,false,scratch,None,Some(keys),[],history=history)?)
     match base_codec::json_get(g,"unreadableCount") {
       Some(Num(n,_)) if n > 0.0 => return Err(why_in(lang,"cannotRead",[("path",base_codec::json_stringify(jget(g,"unreadable"))),("count",n.to_int().to_string())]))
       _ => ()

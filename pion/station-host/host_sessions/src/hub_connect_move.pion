@@ -202,7 +202,10 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
   let plane = match job.plane { Some(p) => p; None => return Err(refusal(503,"The workspace Hub is unavailable")) }
   let entry = match hub_move_entry(entries,id) {
     Some(c) if asker.sees(c) => c
-    None if stage == "finish" && remote_hub_alias(job.data,ws,hub_id) == Some(id) => return Ok(hub_move_answer(hub_id,local_id=id))
+    None if stage == "finish" && remote_hub_alias(job.data,ws,hub_id) == Some(id) => {
+      hub_move_tell_peers(plane,ws,here_of(plane).0,id,station_mesh::HUB_PEER,hub_connect_id=hub_id)
+      return Ok(hub_move_answer(hub_id,local_id=id))
+    }
     _ => return Err(refusal(404,"Connector not found in this workspace"))
   }
   let kind = optional(field(entry,"kind")).unwrap_or("slack")
@@ -232,14 +235,17 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
     if reply.recv_timeout(30000L) != Ok(Some(true)) { return Err(refusal(503,"Wait for the local connector to stop and retry the move")) }
     match remote_connect_learn(job.data,id,station_mesh::HUB_PEER,prop(transfer,"described"),wire_id=hub_id) { Ok(_) => (); Err(e) => return Err(refusal(503,e)) }
     let routes = hub_move_routes(job.data,id,here,mode)?
+    hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id,routes=routes)
     let fields = [("id",base_codec::json_str(hub_id)), ("localId",base_codec::json_str(id)), ("token",prop(transfer,"token")), ("config",hub_move_export(entry,here,kind)), ("threads",routes)]
     if kind == "feishu" {
       match host_upkeep::feishu_threads_snapshot(job.data,id) { Ok(Some(snap)) => fields.push(("feishuThreads",snap)); Ok(None) => (); Err(e) => return Err(refusal(503,e)) }
     }
     return Ok(route_answer(base_codec::json_obj(fields),"",true))
   }
+  let here = here_of(plane).0
   if stage == "abort" && token == "" && field(input,"token") != "" && field(entry,"hubAbortToken") == field(input,"token") {
     if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
+    hub_move_tell_peers(plane,ws,here,id,here)
     return Ok(hub_move_answer(hub_id,local_id=id))
   }
   if token == "" || (token != field(input,"token") && !(prop(input,"resume") is Bool(true))) { return Err(refusal(409,"Prepare this connector move again")) }
@@ -253,6 +259,8 @@ fn hub_move_inner(w : World, job : MemberConnects, asker : Asker, ws : String, i
     hub_move_update(w,job.data,id,Some(entry),Some(restored))?
   } else { return Err(refusal(404,"Unknown connector move operation")) }
   if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
+  if stage == "finish" { hub_move_tell_peers(plane,ws,here,id,station_mesh::HUB_PEER,hub_connect_id=hub_id) }
+  else { hub_move_tell_peers(plane,ws,here,id,here) }
   Ok(hub_move_answer(hub_id,local_id=id))
 }
 
@@ -446,5 +454,154 @@ fn hub_move_import(w : World, job : MemberConnects, asker : Asker, id : String, 
       hub_move_update(w,job.data,local,None,Some(base_codec::json_obj(entry_fields)))?
     }
   }
-  match remote_hub_forget(job.data,local) { Ok(_) => Ok(hub_move_answer(local)); Err(e) => Err(refusal(503,e)) }
+  match remote_hub_forget(job.data,local) {
+    Ok(_) => {
+      match job.plane {
+        Some(plane) => {
+          let here = here_of(plane).0
+          hub_move_tell_peers(plane,ws,here,local,here)
+        }
+        None => ()
+      }
+      Ok(hub_move_answer(local))
+    }
+    Err(e) => Err(refusal(503,e))
+  }
+}
+
+fn hub_move_tell_peers(
+  plane : host_mesh::PlaneInbox,
+  ws : String,
+  here : String,
+  local_id : String,
+  station : String,
+  hub_connect_id : String = "",
+  routes : base_codec::Json = base_codec::json_null(),
+) -> Unit {
+  if ws == "" || here == "" || local_id == "" { return }
+  let (cid, origin) = connect_known_of(local_id, here)
+  let known = base_codec::json_obj([("id", base_codec::json_str(cid)), ("origin", base_codec::json_str(origin))])
+  let fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("connect.moved")),
+    ("workspace", base_codec::json_str(ws)),
+    ("connect", known),
+    ("station", base_codec::json_str(station)),
+  ]
+  if hub_connect_id != "" { fields.push(("hubConnectId", base_codec::json_str(hub_connect_id))) }
+  let req = base_codec::json_obj(fields)
+  let peers : Array[String] = []
+  for p in stations_in(plane, ws) {
+    if p != "" && p != here && !peers.contains(p) { peers.push(p) }
+  }
+  match routes {
+    Arr(items) => {
+      for item in items {
+        let st = hub_bare_station_id(field(item, "station"))
+        if st != "" && st != here && !peers.contains(st) { peers.push(st) }
+      }
+    }
+    _ => ()
+  }
+  let tell = tell_of(plane)
+  for p in peers { tell(p, req) }
+}
+
+fn hub_described_team(d : base_codec::Json) -> String {
+  let top = field(d, "team").trim()
+  if top != "" { return top }
+  field(prop(d, "identity"), "teamId").trim()
+}
+
+fn hub_described_bot_user(d : base_codec::Json) -> String {
+  let top = field(d, "botUserId").trim()
+  if top != "" { return top }
+  field(prop(d, "identity"), "botUserId").trim()
+}
+
+fn hub_described_compatible(had : base_codec::Json, next : base_codec::Json) -> Bool {
+  let had_team = hub_described_team(had)
+  let next_team = hub_described_team(next)
+  if had_team != "" && next_team != "" && had_team != next_team { return false }
+  let had_bot = hub_described_bot_user(had)
+  let next_bot = hub_described_bot_user(next)
+  if had_bot != "" && next_bot != "" && had_bot != next_bot { return false }
+  true
+}
+
+fn hub_described_same_bot(had : base_codec::Json, next : base_codec::Json) -> Bool {
+  let had_bot = hub_described_bot_user(had)
+  let next_bot = hub_described_bot_user(next)
+  if had_bot == "" || next_bot == "" || had_bot != next_bot { return false }
+  let had_team = hub_described_team(had)
+  let next_team = hub_described_team(next)
+  if field(next, "kind") == "slack" {
+    return had_team != "" && next_team != "" && had_team == next_team
+  }
+  had_team == "" || next_team == "" || had_team == next_team
+}
+
+fn hub_db_has_connect_thread(db : sql_db::Db, local_id : String, ws : String, home_ws : String, channel : String, thread_ts : String) -> Bool {
+  if channel == "" || thread_ts == "" { return false }
+  match db.first(
+    "SELECT 1 FROM threads t INDEXED BY threads_at JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 AND (?4='' OR COALESCE(s.ws,?5)=?4) LIMIT 1",
+    [
+      base_codec::json_str(channel),
+      base_codec::json_str(thread_ts),
+      base_codec::json_str(local_id),
+      base_codec::json_str(ws),
+      base_codec::json_str(home_ws),
+    ],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+/// Resolves a Hub connector's local ID on this station: returns an existing Hub alias if present,
+/// otherwise adopts a unique matching legacy remote entry in the same workspace (including
+/// mixed-version `{ station: "hub" }` entries missing `connectId` and bare origin-home keys).
+fn remote_hub_resolve_alias(
+  db : sql_db::Db,
+  data : String,
+  here : String,
+  home_ws : String,
+  ws : String,
+  connect : String,
+  desc : base_codec::Json,
+  channel : String,
+  thread_ts : String,
+) -> Option[String] {
+  match remote_hub_alias(data, ws, connect) {
+    Some(existing) => return Some(existing)
+    None => ()
+  }
+  let kind = field(desc, "kind")
+  if ws == "" || kind == "" { return None }
+  let tier1 : Array[String] = []
+  let tier2 : Array[String] = []
+  match remote_connects_kept(data) {
+    Obj(records) => {
+      for row in records {
+        let local_id = row.0
+        let rec = row.1
+        if field(rec, "station") == station_mesh::HUB_PEER && is_hub_connect_id(field(rec, "connectId")) { continue }
+        let had_desc = prop(rec, "described")
+        if field(had_desc, "workspace") != ws || field(had_desc, "kind") != kind { continue }
+        if local_connect_entry(data, local_id).is_some() { continue }
+        if !hub_described_compatible(had_desc, desc) { continue }
+        let (known_id, known_origin) = connect_known_of(local_id, here)
+        let origin_qualified = if known_origin != "" && !known_origin.starts_with("hub.") { known_id + "@" + known_origin } else { "" }
+        if origin_qualified != "" && hub_connect_id_for(origin_qualified) == connect {
+          tier1.push(local_id)
+        } else if known_id == connect && (hub_described_same_bot(had_desc, desc) || hub_db_has_connect_thread(db, local_id, ws, home_ws, channel, thread_ts)) {
+          tier2.push(local_id)
+        }
+      }
+    }
+    _ => ()
+  }
+  if tier1.length() == 1 { return Some(tier1[0]) }
+  if tier1.length() > 1 { return None }
+  if tier2.length() == 1 { return Some(tier2[0]) }
+  None
 }

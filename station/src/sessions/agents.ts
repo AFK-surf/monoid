@@ -58,7 +58,7 @@ import { Computer, computerTools } from "../tools/computer.ts";
 import { archiveTools } from "../tools/archive.ts";
 import { chatTools } from "../tools/chat.ts";
 import { projectTools } from "../tools/projects.ts";
-import { type AgentsDoor, type PeerRoute, openAgentsDoor } from "../tools/http.ts";
+import { type AgentsDoor, type PeerRoute, mcpSocket, openAgentsDoor } from "../tools/http.ts";
 import { jobTools } from "../tools/jobs.ts";
 import { forwardTools } from "../tools/forward.ts";
 import { Forwards } from "../mesh/peer-forward.ts";
@@ -102,7 +102,7 @@ import { buildWorkspaceActivity } from "./workspace-activity-builder.ts";
 import { buildConversationBackfill } from "./conversation-backfill.ts";
 import { buildSessionCounts } from "./session-count-builder.ts";
 import { PostBlockBuilder } from "./post-block-builder.ts";
-import { roomOfSoon } from "./footprint.ts";
+import { closeFootprintProgram, peekFootprintProgram, roomOfSoon } from "./footprint.ts";
 import { InternalChat } from "./internal.ts";
 import { ARCHIVE_UPKEEP_STARTUP_GRACE_MS, expireArchived, nextArchiveUpkeepAt, relieveLowDiskFull, runArchiveUpkeepIfDue, startAutoArchiveTimer } from "./lifecycle.ts";
 import { fromPeer, sharedTitle, sender } from "./messages.ts";
@@ -319,7 +319,7 @@ export const AgentsLive = (control: Control) =>
       const borrowed = (p: unknown) => sharing?.borrowedSubscription(p) === true;
       const copilot = new CopilotDriver({ data, lend: (p, rejected) => sharing!.lendCopilot(p, rejected) });
       const hermes = new HermesDriver({ data });
-      const agy = new AgyDriver({ data, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p) } });
+      const agy = new AgyDriver({ data, upstreamProxy: true, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p) } });
       const kiro = new KiroDriver({ data, restoreSignIn: (home) => accounts.logins.restoreKiro(home) });
       // What the station before this one left, taken up (`start`): until then the codex app-servers its runners keep are
       // the sessions' that ran on them (agents/codex.ts `takenUp`).
@@ -480,7 +480,7 @@ export const AgentsLive = (control: Control) =>
         data,
         store,
         jobs,
-        jobsEnds: (ids) => readers.jobsEnds(ids),
+        jobsEnds: (ids, interactive) => readers.jobsEnds(ids, undefined, { background: interactive !== true }),
         notify: (session, text) => hub.notify(session, text),
         places: hub.places,
         bus: meshBus,
@@ -961,8 +961,13 @@ export const AgentsLive = (control: Control) =>
       // The program that puts transcripts and workspaces away (sessions/packed-mb.ts), when one was made: let go under the
       // machine's pressure while nothing is asked of it, and ended with the agents (an ask under way failed, as at a
       // handover: the next process does it again).
-      readers.onTrim(() => packed.trimIdle() + (peekPackedProgram()?.trimIdle() ?? 0));
-      yield* Effect.addFinalizer(() => Effect.promise(() => peekPackedProgram()?.close() ?? Promise.resolve()));
+      readers.onTrim(() => packed.trimIdle() + (peekPackedProgram()?.trimIdle() ?? 0) + (peekFootprintProgram()?.trimIdle() ?? 0));
+      yield* Effect.addFinalizer(() => Effect.promise(async () => {
+        await Promise.all([
+          peekPackedProgram()?.close() ?? Promise.resolve(),
+          closeFootprintProgram(),
+        ]);
+      }));
       // Not asked of them before the process before has handed over: what it carries says where each reading stands.
       hub.live.handover = previous;
       // Where each checklist was read to, for the next process to read on from (not back, at each update), and where each
@@ -1222,15 +1227,16 @@ export const AgentsLive = (control: Control) =>
         const named = config.raw()?.http?.port;
         const notified = (authorization: string | undefined, body: Buffer) => notifyEndpoint(jobs, authorization, body);
         const screened = (authorization: string | undefined, body: Buffer) => screenEndpoint(jobs, authorization, body);
-        if (control.mcpFd !== undefined) door = await openAgentsDoor({ fd: control.mcpFd }, mcp, notified, peerRoute, partRoutes, screened);
+        const unixMcp = platform.hasUnixSockets ? mcpSocket(data) : undefined;
+        if (control.mcpFd !== undefined) door = await openAgentsDoor({ fd: control.mcpFd }, mcp, notified, peerRoute, partRoutes, screened, unixMcp);
         // Behind the launcher's entrance (launcher.ts `ports`): any port here, its port the one agents are told.
-        else if (control.ports) door = await openAgentsDoor({ port: 0, shown: control.ports.mcp }, mcp, notified, peerRoute, partRoutes, screened);
+        else if (control.ports) door = await openAgentsDoor({ port: 0, shown: control.ports.mcp }, mcp, notified, peerRoute, partRoutes, screened, unixMcp);
         else {
           const remembered = rememberedMcpPort(data);
           const tries = portsToTry(named === undefined ? undefined : Number(named), remembered, 4750, ownData(data));
           for (const [i, port] of tries.entries()) {
             try {
-              door = await openAgentsDoor({ port }, mcp, notified, peerRoute, partRoutes, screened);
+              door = await openAgentsDoor({ port }, mcp, notified, peerRoute, partRoutes, screened, unixMcp);
               break;
             } catch (error) {
               // The one remembered is passed over whatever keeps it; the usual one only when it is taken.

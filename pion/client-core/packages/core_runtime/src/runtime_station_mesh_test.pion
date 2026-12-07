@@ -74,6 +74,25 @@ fn rsm_three(h : Harness, sess : RuntimeSession) -> Unit {
   pr_answer_store_and_binds(h)
 }
 
+test "runtime station mesh: its events use the transport's admission retry deadline" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  let addr = IT_WS1 + "/" + IT_ST1
+  let ctrl = match sess.mesh_transports.get(addr) {
+    Some(transport) => transport
+    None => panic("missing mesh transport")
+  }
+  let ev = match sess.core.station_events(addr) {
+    Some(events) => events
+    None => panic("missing station events")
+  }
+  match ev.woke.mesh_lock_retry_at {
+    Some(retry_at) => rsm_must(retry_at() == ctrl.ordinary_lock_retry_at(), "the idle transport has no retry deadline")
+    None => panic("runtime mesh attachment must install the admission retry deadline callback")
+  }
+}
+
 test "runtime station mesh: three stations and the pairing share one endpoint, bound once with lookup, /v1/me's relay entries and pair_alpn" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -85,7 +104,7 @@ test "runtime station mesh: three stations and the pairing share one endpoint, b
   // (an app's one endpoint takes a new device met face to face: the pairing endpoint is the same, `mesh-wire.ts` `takes`)
   rsm_must(binds[0].contains("\"alpns\":[\"" + base_codec::hex_encode(sync::pair_alpn_text().to_bytes()) + "\"]"), "taking pair_alpn: " + binds[0])
   rsm_must(binds[0].contains("\"relayEntries\":[{\"entry\":\"https://e1.example:8443\",\"relay\":\"https://r2.example\"}]"), "its entries: " + binds[0])
-  match sess.station_mesh {
+  match sess.slots.station_mesh {
     Some(sm) => rsm_must(sm.made() == 1 && sm.now().is_some(), "made once")
     None => panic("runtime station mesh: none held")
   }
@@ -109,7 +128,7 @@ test "runtime station mesh: /v1/me's relays and entries retune the one mesh, few
   let h = Harness::new()
   let sess = signed_in_session(h)
   rsm_three(h, sess)
-  let sm = match sess.station_mesh {
+  let sm = match sess.slots.station_mesh {
     Some(sm) => sm
     None => panic("runtime station mesh: none held")
   }
@@ -150,7 +169,7 @@ test "runtime station mesh: a station let go of leaves the one mesh up; a wake a
   let h = Harness::new()
   let sess = signed_in_session(h)
   rsm_three(h, sess)
-  let sm = match sess.station_mesh {
+  let sm = match sess.slots.station_mesh {
     Some(sm) => sm
     None => panic("runtime station mesh: none held")
   }
@@ -184,7 +203,7 @@ test "runtime station mesh: a station let go of leaves the one mesh up; a wake a
   // the session stopping closes it
   clear_runtime_ephemeral_caches(sess)
   let _ = h.rt.run_ready()
-  rsm_must(sm.is_closed() && sess.station_mesh.is_none(), "closed with the session's caches")
+  rsm_must(sm.is_closed() && sess.slots.station_mesh.is_none(), "closed with the session's caches")
 }
 
 test "runtime station mesh: station.measure reaches the station's mesh through the RuntimeSession" {
@@ -211,6 +230,8 @@ test "runtime station mesh: an app's one endpoint homed on its workspaces' relay
   answer_workspace(h, IT_WS1, [])
   // the workspace's view naming a relay of its own, no station yet
   h.workspaces.set(IT_WS1, "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"stations\":[],\"relays\":[\"https://team.example.org\"]}")
+  // (an app that approves others: its workspace's lock names it)
+  pr_approver(sess)
   keep_pair_mesh(sess)
   let _ = h.rt.run_ready()
   pr_answer_store_and_binds(h)
@@ -247,7 +268,7 @@ test "runtime station mesh: a pairing dial through another workspace's relay lea
   rsm_must(dialled.contains("https://r9.example") && dialled.contains("https://r1.example"), "the dial through B's relay: " + dialled)
   // never bound anew, never retuned to it: the two stations' links left up as they were, never dialled again
   rsm_must(rsm_station_binds(h).length() == 1, "bound once: " + rsm_station_binds(h).length().to_string())
-  match sess.station_mesh {
+  match sess.slots.station_mesh {
     Some(sm) => rsm_must(sm.relays() == ["https://r1.example"] && sm.made() == 1, "its relays as /v1/me names them")
     None => panic("runtime station mesh: none held")
   }
@@ -266,7 +287,7 @@ test "runtime station mesh: a desktop's one mesh retuned as the stations are rec
   // (not an app: `keep_pair_mesh` never runs, so the stations' reconcile alone tells the mesh `/v1/me`'s relays)
   sess.core.device_kind = "desktop"
   rsm_three(h, sess)
-  let sm = match sess.station_mesh {
+  let sm = match sess.slots.station_mesh {
     Some(sm) => sm
     None => panic("runtime station mesh: none held")
   }
@@ -295,7 +316,7 @@ test "runtime station mesh: with /v1/me naming no relay, a second station.connec
   }
   connect(61, IT_ST1, "https://r1.example")
   rsm_must(emitted("\"id\":61,\"ok\"") == 1 && linked(sess, IT_WS1, IT_ST1), "the first connected: " + emitted_text())
-  let sm = match sess.station_mesh {
+  let sm = match sess.slots.station_mesh {
     Some(sm) => sm
     None => panic("runtime station mesh: none held")
   }
@@ -356,7 +377,7 @@ test "runtime station mesh: client.focus said outside any task wakes the station
   let h = Harness::new()
   let sess = signed_in_session(h)
   rsm_three(h, sess)
-  let sm = match sess.station_mesh {
+  let sm = match sess.slots.station_mesh {
     Some(sm) => sm
     None => panic("runtime station mesh: none held")
   }

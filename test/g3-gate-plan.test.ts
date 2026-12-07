@@ -98,7 +98,9 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const base = job("check-base");
   assert.match(base, /STILLFAIL_CHECK_PART: station core/);
   assert.match(base, /uses: \.\/\.github\/actions\/natives\n/);
-  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives\.result\) \}\}/);
+  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) \}\}/);
+  const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
+  assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
   // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
   const want = /if grep -qE '\^station=true\$' "\$RUNNER_TEMP\/plan"; then\n\s+want="\$want ([^"]+)"/.exec(pipeline);
   assert.ok(want, "plan's natives step wants the station's parts when station=true");
@@ -136,8 +138,8 @@ test("every job that restores pionc's CAS saves its own slot after, bounded, and
     }
     assert.ok(restores.size > 0, `${file} keeps pionc's CAS`);
     assert.deepEqual([...saves.keys()].sort(), [...restores.keys()].sort(), `${file}: a save for every restore`);
-    // (the hosted readers' steps are one YAML anchor for four jobs, natives-<target> theirs and natives-build's: plan
-    // builds a target's Pion parts in one of those jobs a run, never two)
+    // (hosted build/reader steps are YAML anchors shared across natives-build-linux/natives-build and the 5 reader/harness
+    // jobs: plan builds a target's Pion parts in one of those jobs a run, never two)
     for (const [slot, n] of [...restores, ...saves]) assert.equal(n, 1, `${file}: slot ${slot} once`);
   }
   // (main alone saves: a branch's entries pushed others out of a full cache and were evicted in minutes themselves)
@@ -364,4 +366,152 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   } finally {
     rmSync(fakeStationHome, { recursive: true, force: true });
   }
+});
+
+test("station-host-sessions and macOS station-host shards trigger on host_sessions/host_unit paths and block gate on fail/cancel/unexpected skip", () => {
+  const runPlan = (path: string, extraEnv: Record<string, string> = {}) => {
+    const r = spawnSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      encoding: "utf8",
+      input: `${path}\n`,
+      env: { ...process.env, ...extraEnv },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+
+  // Every host_unit path (including i18n, codecgen, and mb-harness counterexamples) must enable station_host_sessions.
+  for (const p of [
+    "pion/station-host/host_sessions/src/waiting_timers_test.pion",
+    "client/i18n/catalog/zh/station.json",
+    "pion/tools/codecgen/pion.toml",
+    "station/test/mb-harness.ts",
+  ]) {
+    assert.match(runPlan(p), /^station_host_sessions=true$/m, `${p} must enable station_host_sessions`);
+  }
+  // Push to refs/heads/main must always enable station_host_sessions (matching pion-station-main.yml --main host_unit=true).
+  for (const p of ["station/native/launcher/src/main.rs", "scripts/check.sh"]) {
+    assert.match(
+      runPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }),
+      /^station_host_sessions=true$/m,
+      `main push touching ${p} must enable station_host_sessions`,
+    );
+  }
+  assert.match(
+    runPlan("pion/station-host/host_sessions/src/waiting_timers_test.pion"),
+    /^station_host_macos=true$/m,
+    "host_sessions unit test change must enable station_host_macos",
+  );
+
+  const jobBlock = (name: string) => {
+    const start = pipeline.indexOf(`\n  ${name}:\n`);
+    assert.ok(start >= 0, `pipeline.yml has ${name}`);
+    const end = pipeline.slice(start + 1).search(/\n  [a-z0-9-]+:\n/);
+    return pipeline.slice(start, end < 0 ? undefined : start + 1 + end);
+  };
+
+  const macosJobs = [
+    "station-host-macos",
+    "station-host-macos-sessions",
+    "station-host-macos-build",
+  ];
+  const allJobs = ["station-host-sessions", ...macosJobs];
+  const gateBlock = jobBlock("gate");
+  const gateNeeds = /needs: \[([^\]]+)\]/.exec(gateBlock)![1]!.split(",").map((s) => s.trim());
+  for (const name of allJobs) {
+    assert.ok(gateNeeds.includes(name), `gate.needs must include ${name}`);
+  }
+  assert.match(jobBlock("station-host-sessions"), /needs\.plan\.outputs\.station_host_sessions == 'true'/);
+  assert.match(jobBlock("station-host-sessions"), /pionc test --json --package host_sessions pion\/station-host/);
+  for (const name of macosJobs) {
+    assert.match(jobBlock(name), /needs\.plan\.outputs\.station_host_macos == 'true'/, `${name} must trigger on station_host_macos`);
+  }
+  assert.match(jobBlock("station-host-macos"), /pionc test --json --exclude host_sessions pion\/station-host/);
+  assert.match(jobBlock("station-host-macos-sessions"), /pionc test --json --package host_sessions pion\/station-host/);
+
+  // Execute gate's actual result-check script against synthetic results to verify fail, cancel, and unexpected skip all exit non-zero.
+  const runMatch = /STATION_HOST_SESSIONS_REQUIRED: \$\{\{ needs\.plan\.outputs\.station_host_sessions \}\}\n {8}run: \|\n([\s\S]*?)\n {6}- /.exec(gateBlock);
+  assert.ok(runMatch, "gate has STATION_HOST_SESSIONS_REQUIRED check step");
+  const gateScript = runMatch[1]!
+    .split("\n")
+    .map((l) => (l.startsWith("          ") ? l.slice(10) : l))
+    .join("\n");
+
+  const runGate = (results: Record<string, { result: string }>, macReq: string, sessReq: string) =>
+    spawnSync("bash", ["-euo", "pipefail", "-c", gateScript], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        RESULTS: JSON.stringify(results),
+        STATION_HOST_REQUIRED: macReq,
+        STATION_HOST_SESSIONS_REQUIRED: sessReq,
+      },
+    });
+
+  const allOk = Object.fromEntries(allJobs.map((k) => [k, { result: "success" }]));
+  assert.equal(runGate(allOk, "true", "true").status, 0, "all planned station-host shards succeeding must pass gate");
+  for (const badResult of ["failure", "cancelled", "skipped"]) {
+    const mutated = { ...allOk, "station-host-sessions": { result: badResult } };
+    assert.notEqual(
+      runGate(mutated, "false", "true").status,
+      0,
+      `planned station-host-sessions with result=${badResult} must fail gate even when macOS shards are unplanned`,
+    );
+  }
+  const allSkipped = Object.fromEntries(allJobs.map((k) => [k, { result: "skipped" }]));
+  assert.equal(runGate(allSkipped, "false", "false").status, 0, "unplanned station-host shards skipped must pass gate");
+});
+
+test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml skips cached desktop-updater-win", () => {
+  const runPlan = (paths: string[], extraEnv: Record<string, string> = {}) => {
+    const r = spawnSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      encoding: "utf8",
+      input: `${paths.join("\n")}\n`,
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "push", ...extraEnv },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return Object.fromEntries(
+      r.stdout
+        .trim()
+        .split("\n")
+        .map((l) => {
+          const i = l.indexOf("=");
+          return [l.slice(0, i), l.slice(i + 1)] as [string, string];
+        }),
+    );
+  };
+  const cratesOf = (paths: string[], extraEnv: Record<string, string> = {}) => {
+    const out = runPlan(paths, extraEnv);
+    const parsed = JSON.parse(out.check_rust_matrix!) as { include: { crate: string; dir: string }[] };
+    assert.equal(out.check_rust, String(parsed.include.length > 0), `check_rust agrees with matrix for ${paths.join(",")}`);
+    return parsed.include.map((e) => e.crate);
+  };
+
+  assert.deepEqual(cratesOf(["docs/development.md"]), []);
+  assert.deepEqual(cratesOf(["station/native/launcher/AGENTS.md"]), []);
+  assert.deepEqual(cratesOf(["station/native/launcher/src/run.rs"]), ["launcher"]);
+  assert.deepEqual(cratesOf(["station/native/runner/src/main.rs"]), ["runner"]);
+  assert.deepEqual(cratesOf(["station/native/rescue/src/main.rs"]), ["rescue"]);
+  assert.deepEqual(cratesOf(["station/native/screen/src/lib.rs"]), ["screen"]);
+  assert.deepEqual(cratesOf(["station/native/screen-linux/src/lib.rs"]), ["screen-linux"]);
+  assert.deepEqual(cratesOf(["client/pdf-wasm/src/lib.rs"]), ["pdf-wasm"]);
+  assert.deepEqual(cratesOf(["client/shell/src/lib.rs"]), ["client"]);
+  assert.deepEqual(cratesOf(["client/shell/src/mesh.rs"]), ["mesh", "client"]);
+  assert.deepEqual(cratesOf(["client/shell/src/screen_dgram.rs"]), ["mesh", "client"]);
+  assert.deepEqual(cratesOf(["libs/mesh-transport/src/lib.rs"]), ["mesh", "mesh-transport", "client"]);
+  assert.deepEqual(cratesOf(["vendor/noq-udp/src/lib.rs"]), ["mesh", "client"]);
+  const allNine = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client", "pdf-wasm"];
+  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allNine);
+  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allNine);
+
+  // pipeline.yml wires check_rust_matrix into check-rust and skips desktop-updater-win when plan cached & uploaded it.
+  assert.match(pipeline, /check_rust_matrix: \$\{\{ steps\.plan\.outputs\.check_rust_matrix \}\}/);
+  assert.match(pipeline, /matrix: \$\{\{ fromJSON\(needs\.plan\.outputs\.check_rust_matrix\) \}\}/);
+  assert.match(pipeline, /win_updater_cached: \$\{\{ steps\.win-updater-ready\.outputs\.ready \}\}/);
+  assert.match(pipeline, /needs\.plan\.outputs\.win_updater_cached != 'true'/);
+  // Best-effort restore/upload in plan must never fail plan on transient cache/artifact errors.
+  assert.match(pipeline, /- id: win-updater-cache\n[^\n]+\n        continue-on-error: true/);
+  assert.match(pipeline, /- id: win-updater-upload\n[^\n]+\n        continue-on-error: true/);
 });

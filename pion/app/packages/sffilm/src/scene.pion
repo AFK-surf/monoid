@@ -2,7 +2,6 @@
 // Builds the exact same application fixture `sfbase::Source` for Metal/Linux offscreen stills and 60fps films.
 
 import "film"
-import "mbt_compat"
 import "sf"
 import "sfapp"
 import "sfbase"
@@ -17,7 +16,7 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
   let mode = arg("MBUI_FIXTURE")
   let dark = arg("MBUI_DARK") == "1"
   let late = whole_ms(arg("MBUI_CORE_MS"))
-  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(None)
+  let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
   fn() -> sfbase::Source {
     match src.v {
       Some(s) => s
@@ -59,7 +58,7 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
           })
           _ => ()
         }
-        let base_mode = if mbt_compat::str_has_prefix(mode, "nodes:") {
+        let base_mode = if mode.starts_with("nodes:") {
           mode.slice(6, mode.length())
         } else {
           mode

@@ -33,6 +33,7 @@ pub fn VaultDoor::renew_browser_use(self : VaultDoor, w : World, use : BrowserUs
 
 fn VaultActor::renew_browser_locked(self : VaultActor, use : BrowserUse, now : Int64) -> Result[Option[Int64],GrantError] {
   with_held(self,fn(db : sql_db::Db,entries : Map[String,Held]) -> Result[Option[Int64],GrantError] {
+    self.handover_frozen_err()?
     let session = authenticate(db,use.caller,use.home)?
     let key = held_key(use.caller.workspace,use.use.id)
     match entries.get(key) {
@@ -40,7 +41,7 @@ fn VaultActor::renew_browser_locked(self : VaultActor, use : BrowserUse, now : I
       until > now && g.secret == use.use.secret && g.device == use.use.device => {
         let _ = current_listing(db,use.caller.workspace,g)?
         let next = if until >= now+g.idle_sec { until } else { now+g.idle_sec }
-        entries.set(key,Held::Granted(g,next,uses))
+        self.store_held_grant(entries, key, g, next, uses)
         Ok(Some(next))
       }
       _ => Ok(None)

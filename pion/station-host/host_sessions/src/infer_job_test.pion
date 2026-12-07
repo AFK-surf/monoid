@@ -1,3 +1,8 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+
 test "a generated title is one line of at most 30 characters, its quotes and closing full stops gone (titles.ts cleanTitle)" {
   debug_assert(clean_title(unquoted("\"Cats  and\tdogs.\"")) == "Cats and dogs", "spaces collapsed, quotes and stop gone")
   debug_assert(clean_title(unquoted("「猫和狗。」")) == "猫和狗", "CJK quotes and full stop")
@@ -12,4 +17,243 @@ test "a selection's intent read as Node reads it (selection-intent.ts parseInten
   debug_assert(parse_intent_answer("{\"intent\":\"i\"}") == Some(("","{\"intent\":\"i\"}")), "no reply: the words are the reply")
   debug_assert(parse_intent_answer("  plain answer ") == Some(("","plain answer")), "plain words")
   debug_assert(parse_intent_answer("   ") == None, "nothing")
+}
+
+fn ij_session_row(key : String, runtime : String, profile : String, model : String, archived : Bool = false) -> Map[String, base_codec::Json] {
+  let m : Map[String, base_codec::Json] = Map::new()
+  m.set("key", base_codec::json_str(key))
+  m.set("runtime", base_codec::json_str(runtime))
+  m.set("profile", base_codec::json_str(profile))
+  m.set("model", if model == "" { base_codec::json_null() } else { base_codec::json_str(model) })
+  m.set("ws", base_codec::json_str("w1"))
+  m.set("archived_at", if archived { base_codec::json_int(100) } else { base_codec::json_null() })
+  m
+}
+
+test "parity(regenerate-title): title_revision, retitled race, and title_candidate cross-runtime/completion fallback" {
+  // 1. title_revision increments on manual rename (retitled) even when writing the same name.
+  let tid = 990101L
+  let r0 = title_revision(tid)
+  retitled(tid)
+  debug_assert(title_revision(tid) == r0 + 1, "retitled increments revision")
+  retitled(tid)
+  debug_assert(title_revision(tid) == r0 + 2, "second rename increments revision")
+
+  // 2. title_candidate_in skips archived sessions, picks own runtime, api-provider completion, or cross-runtime fallback.
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("regen-title")
+  let cfg_str =
+  "{\"profiles\":[" +
+  "{\"id\":\"p-codex\",\"name\":\"Codex\",\"home\":\"homes/p-codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6.2\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-api\",\"name\":\"Ollama\",\"home\":\"homes/p-api\",\"runtimes\":[\"dsh\"],\"model\":\"sample\",\"models\":[\"sample\"],\"access\":{\"kind\":\"api-provider\",\"provider\":\"ollama\",\"endpoint\":\"http://127.0.0.1:11434/v1\"}}," +
+  "{\"id\":\"p-agy\",\"name\":\"AGY\",\"home\":\"homes/p-agy\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-pro\",\"gemini-4-hydrogen\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-disabled\",\"name\":\"Off\",\"home\":\"homes/p-disabled\",\"runtimes\":[\"claude\"],\"disabledModels\":[\"*\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  let cfg = match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(_) => panic("cfg") }
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+
+  let c1 = title_candidate_in(db, data, cfg, [ij_session_row("s-arch", "codex", "p-codex", "gpt-6.2", true), ij_session_row("s-live", "codex", "p-codex", "gpt-6.2", false)], Some("w1"), allow_all)
+  match c1 {
+    Some(cand) => debug_assert(cand.runtime == "codex" && cand.ip.p.id == "p-codex" && cand.model == Some("gpt-6.2"), "own codex runtime picked")
+    None => debug_assert(false, "expected codex candidate")
+  }
+
+  let c2 = title_candidate_in(db, data, cfg, [ij_session_row("s-dsh", "dsh", "p-api", "", false)], Some("w1"), allow_all)
+  match c2 {
+    Some(cand) => {
+      debug_assert(cand.runtime == "api" && cand.model == Some("sample"), "api completion picked")
+      match cand.completion {
+        Some(comp) => debug_assert(comp.endpoint == "http://127.0.0.1:11434/v1/chat/completions" && comp.model == "sample", "completion endpoint")
+        None => debug_assert(false, "expected Completion")
+      }
+    }
+    None => debug_assert(false, "expected api candidate")
+  }
+
+  let c3 = title_candidate_in(db, data, cfg, [ij_session_row("s-pi", "pi", "p-agy", "", false)], Some("w1"), allow_all)
+  match c3 {
+    Some(cand) => debug_assert(cand.runtime == "agy" && cand.model == Some("gemini-4-hydrogen"), "AGY cross-runtime picks hydrogen")
+    None => debug_assert(false, "expected agy candidate")
+  }
+
+  debug_assert(title_candidate_in(db, data, cfg, [ij_session_row("s-off", "claude", "p-disabled", "", false)], Some("w1"), allow_all) is None, "all-models-disabled skipped")
+
+  db.close()
+  lrm_rm_dir(data)
+}
+
+test "parity(selection-intent): pick_candidates_at filters disabled/exhausted/borrowed profiles and orders tiers with fallbacks" {
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("sel-intent")
+  let cfg_str =
+  "{\"profiles\":[" +
+  "{\"id\":\"p-off\",\"name\":\"Off\",\"home\":\"homes/p-off\",\"enabled\":false,\"runtimes\":[\"claude\"],\"models\":[\"claude-haiku-4-5\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-borrowed-other\",\"name\":\"BorrowedOther\",\"home\":\"homes/p-borrowed\",\"runtimes\":[\"claude\"],\"models\":[\"claude-haiku-4-5\"],\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"workspaces\":[\"w-other\"]},\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-billed\",\"name\":\"Billed\",\"home\":\"homes/p-billed\",\"runtimes\":[\"claude\"],\"models\":[\"claude-haiku-4-5\"],\"access\":{\"kind\":\"api-key\",\"key\":\"sk-ant-test\"}}," +
+  "{\"id\":\"p-sub-claude\",\"name\":\"SubClaude\",\"home\":\"homes/p-sub-claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-haiku-4-5\",\"claude-sonnet-4-6\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-codex\",\"name\":\"SubCodex\",\"home\":\"homes/p-codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-5.3-codex-mini\",\"gpt-6.2\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-agy\",\"name\":\"SubAgy\",\"home\":\"homes/p-agy\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-hydrogen\",\"gemini-4-pro\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  let cfg = match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(_) => panic("cfg") }
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+  let now = 1800000000000L
+
+  // 1. Tier ordering: subscription claude-haiku before billed claude-haiku, then codex-mini, then agy-hydrogen; disabled & wrong-ws borrowed excluded.
+  let cands = pick_candidates_at(db, data, cfg, [ij_session_row("s1", "codex", "p-codex", "gpt-6.2")], Some("w1"), now, allow_all)
+  let ids : Array[String] = []
+  for c in cands { ids.push(c.ip.p.id + ":" + c.runtime + ":" + c.model.unwrap_or("")) }
+  debug_assert(cands.length() >= 4, "at least 4 candidates across tiers")
+  debug_assert(cands[0].ip.p.id == "p-sub-claude" && cands[0].runtime == "claude", "subscription claude-haiku first")
+  debug_assert(cands[1].ip.p.id == "p-billed" && cands[1].runtime == "claude", "billed claude-haiku second")
+  debug_assert(cands[2].ip.p.id == "p-codex" && cands[2].runtime == "codex", "codex-mini third")
+  debug_assert(cands[3].ip.p.id == "p-agy" && cands[3].runtime == "agy", "agy-hydrogen fourth")
+  for id in ids {
+    debug_assert(!id.starts_with("p-off:"), "disabled profile excluded")
+    debug_assert(!id.starts_with("p-borrowed-other:"), "wrong-workspace borrowed profile excluded")
+  }
+
+  // 2. Exhausted/rate-limited profile (`p-sub-claude`) is skipped when quota window is 100% used.
+  let future_ms = now + 3600000L
+  debug_assert(
+    db.run(
+      "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('p-sub-claude', NULL, ?2, ?1, ?2)",
+      [
+        base_codec::json_str("{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + future_ms.to_string() + "}],\"checkedAt\":" + now.to_string() + "}"),
+        sql_db::int64_to_json(now),
+      ],
+    ).is_ok(),
+    "insert profile_status exhausted",
+  )
+  let cands2 = pick_candidates_at(db, data, cfg, [ij_session_row("s1", "codex", "p-codex", "gpt-6.2")], Some("w1"), now, allow_all)
+  debug_assert(cands2.length() >= 1 && cands2[0].ip.p.id != "p-sub-claude", "exhausted claude profile skipped for fallback")
+
+  // 3. AGY scoped quota: exhausting hydrogen skips agy-hydrogen but keeps non-exhausted models.
+  debug_assert(
+    db.run(
+      "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('p-agy', NULL, ?2, ?1, ?2)",
+      [
+        base_codec::json_str("{\"state\":\"ok\",\"windows\":[],\"scoped\":[{\"label\":\"hydrogen\",\"scope\":\"gemini-4-hydrogen\",\"usedPercent\":100,\"resetsAt\":" + future_ms.to_string() + "}],\"checkedAt\":" + now.to_string() + "}"),
+        sql_db::int64_to_json(now),
+      ],
+    ).is_ok(),
+    "insert profile_status agy scoped",
+  )
+  let cands3 = pick_candidates_at(db, data, cfg, [ij_session_row("s1", "agy", "p-agy", "gemini-4-pro")], Some("w1"), now, allow_all)
+  for c in cands3 {
+    debug_assert(!(c.ip.p.id == "p-agy" && c.model == Some("gemini-4-hydrogen")), "exhausted AGY scoped model excluded")
+  }
+
+  db.close()
+  lrm_rm_dir(data)
+}
+
+test "parity(regenerate-title): late rename/generation arbitration, failure preserving old title, and tool-call immediate abort" {
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("sf-regen-arb")
+  debug_assert(db.run("INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES(77, 'chat', 'CHAT', '77.1', 'manual', 1000)", []).is_ok(), "insert thread")
+
+  // 1. Later rename (even to same name via retitled) beats earlier pending generation (regenerate-title.test.ts:35-49).
+  let rev1 = title_revision(77L)
+  let _ = register_title_ask(77L, "req-1")
+  retitled(77L)
+  debug_assert(match apply_generated_title(db, 77L, "stale", rev1, "req-1") { Ok(false) => true; _ => false }, "retitled rejects earlier pending generation")
+  let t1 = match db.first("SELECT title, auto_title FROM threads WHERE id = 77", []) { Ok(Some(r)) => r; _ => panic("thread missing") }
+  debug_assert(text_column(t1, "title") == "manual" && text_column(t1, "auto_title") == "", "manual title preserved after stale reject")
+
+  // 2. Two overlapping generations: newer wins, older is rejected as changed (regenerate-title.test.ts:50-61).
+  let rev2 = title_revision(77L)
+  let _ = register_title_ask(77L, "req-old")
+  let _ = register_title_ask(77L, "req-new")
+  debug_assert(match apply_generated_title(db, 77L, "new", rev2, "req-new") { Ok(true) => true; _ => false }, "newer generation wins")
+  debug_assert(match apply_generated_title(db, 77L, "old", rev2, "req-old") { Ok(false) => true; _ => false }, "older generation rejected")
+  let t2 = match db.first("SELECT title, auto_title FROM threads WHERE id = 77", []) { Ok(Some(r)) => r; _ => panic("thread missing") }
+  debug_assert(text_column(t2, "title") == "" && text_column(t2, "auto_title") == "new", "auto_title is new and manual title cleared")
+
+  // 3. Failed generation releases its ask and leaves existing title untouched (regenerate-title.test.ts:64-78).
+  debug_assert(db.run("UPDATE threads SET title = 'manual', auto_title = NULL WHERE id = 77", []).is_ok(), "reset manual")
+  let _ = register_title_ask(77L, "req-fail")
+  release_title_ask(77L, "req-fail")
+  let t3 = match db.first("SELECT title FROM threads WHERE id = 77", []) { Ok(Some(r)) => r; _ => panic("thread missing") }
+  debug_assert(text_column(t3, "title") == "manual", "failed generation keeps manual title")
+
+  // 4. Tool call during title generation immediately cancels helper and fails with used_tool (regenerate-title.test.ts:162-183).
+  let heard = Heard::{ said: "", text_id: "", used_tool: false, most: 4096, stop_at_tool: true }
+  let stop = host_runtime::CancelToken::new()
+  let tool_ev = base_codec::json_obj([
+    ("kind", base_codec::json_str("start")),
+    ("id", base_codec::json_str("t1")),
+    ("step", base_codec::json_str("tool")),
+    ("tool", base_codec::json_str("run_command")),
+  ])
+  heard.step(tool_ev, stop)
+  debug_assert(heard.used_tool, "used_tool flagged")
+  debug_assert(host_runtime::cancelled(stop), "tool call immediately cancels title helper")
+  match ended(heard, Err("aborted"), false) {
+    Err(a) => debug_assert(a.reason == "used_tool", "ended reports used_tool")
+    Ok(_) => panic("expected Err(used_tool)")
+  }
+  db.close()
+  lrm_rm_dir(data)
+}
+
+test "parity(selection-intent): rate_limit failover to next healthy profile skipping unreachable borrowed profile" {
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("sf-intent-failover")
+  let cfg_str =
+  "{\"profiles\":[" +
+  "{\"id\":\"c-down\",\"runtime\":\"claude\",\"home\":\"homes/cd\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-haiku-5-5\"],\"share\":{\"borrowed\":true,\"host\":\"st-down\",\"id\":\"sh-1\"}}," +
+  "{\"id\":\"c1\",\"runtime\":\"claude\",\"home\":\"homes/c1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-haiku-5-5\"]}," +
+  "{\"id\":\"c2\",\"runtime\":\"claude\",\"home\":\"homes/c2\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-haiku-5-5\"]}" +
+  "]}"
+  let cfg = match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(_) => panic("cfg") }
+  let now = 1760000000000L
+  let future_ms = now + 3600000L
+  for item in [
+    ("c-down", 10),
+    ("c1", 80),
+    ("c2", 20),
+  ] {
+    let (pid, used) = item
+    let check = "{\"state\":\"ok\",\"models\":[\"claude-haiku-5-5\"]}"
+    let quota = "{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + future_ms.to_string() + "}],\"checkedAt\":" + now.to_string() + "}"
+    debug_assert(
+      db.run(
+        "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES(?1, ?2, ?4, ?3, ?4)",
+        [base_codec::json_str(pid), base_codec::json_str(check), base_codec::json_str(quota), sql_db::int64_to_json(now)],
+      ).is_ok(),
+      "insert status " + pid,
+    )
+  }
+  let row = ij_session_row("s1", "claude", "c1", "claude-haiku-5-5")
+  let borrowed_ok = fn(pid : String, _ws : Option[String], _h : Option[String]) -> Bool { pid != "c-down" }
+  let cands = pick_candidates_at(db, data, cfg, [row], Some("w1"), now, borrowed_ok)
+  debug_assert(cands.length() >= 2, "at least 2 healthy candidates")
+  debug_assert(cands[0].ip.p.id == "c1" && cands[1].ip.p.id == "c2", "c1 tried first then c2, c-down skipped")
+
+  let tried : Array[String] = []
+  let stop = host_runtime::CancelToken::new()
+  let res = run_intent_candidates(
+    cands,
+    stop,
+    fn() -> Int64 { 1000L },
+    50000000L,
+    fn(c : Candidate) -> Result[String, Attempt] {
+      tried.push(c.ip.p.id)
+      if c.ip.p.id == "c1" {
+        Err(attempt_failed("rate_limit", "hit limit"))
+      } else {
+        Ok("自动切到第二个可用账号完成回复。")
+      }
+    },
+    fn(_c : Candidate, _a : Attempt) -> Unit { () },
+  )
+  match res {
+    Ok(ans) => {
+      debug_assert(tried.length() == 2 && tried[0] == "c1" && tried[1] == "c2", "failed over from c1 to c2")
+      debug_assert(field(ans, "reply") == "自动切到第二个可用账号完成回复。", "exact failover reply")
+    }
+    Err(e) => panic("expected failover success, got: " + e)
+  }
+  db.close()
+  lrm_rm_dir(data)
 }

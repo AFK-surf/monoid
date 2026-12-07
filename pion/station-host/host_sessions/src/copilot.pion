@@ -39,6 +39,7 @@ fn run_copilot_turn(
   prompt : String,
   stop : host_runtime::CancelToken,
   input : RunnerInput,
+  fail_kind : Array[TurnFailKind] = [],
 ) -> Result[Unit, String] {
-  run_cursor_bridge_turn(w, spec, prompt, stop, input, "Copilot")
+  run_cursor_bridge_turn(w, spec, prompt, stop, input, "Copilot", fail_kind=fail_kind)
 }

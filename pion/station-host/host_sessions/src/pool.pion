@@ -30,7 +30,7 @@ struct StationTool {
   done : host_http::Pending
 }
 
-fn format_search_groups(raw : String) -> String {
+fn format_search_groups(raw : String, station_id : String = "") -> String {
   let sb = StringBuilder()
   match base_codec::json_parse(raw) {
     Ok(j) => match base_codec::json_get(j, "groups") {
@@ -62,7 +62,15 @@ fn format_search_groups(raw : String) -> String {
                     let mut line = "- " + sname
                     if sdesc != "" { line = line + " — " + sdesc }
                     else if ssnip != "" { line = line + " — " + ssnip }
-                    line = line + " (read with skill_read)"
+                    if station_id != "" && sname != "" {
+                      let hint = base_codec::json_stringify(base_codec::json_obj([
+                        ("station", base_codec::json_str(station_id)),
+                        ("name", base_codec::json_str(sname)),
+                      ]))
+                      line = line + " — read with skill_read " + hint
+                    } else {
+                      line = line + " (read with skill_read)"
+                    }
                     sb.write_string(line + "\n")
                   } else if kind == "chat" || kind == "message" {
                     let title = field(h, "title")
@@ -101,7 +109,9 @@ enum Job {
   PeerRead(PeerRead)
   PeerConnectCall(PeerConnectCall)
   PeerConnectForward(PeerConnectForward)
+  PeerConnectRoute(PeerConnectRouteJob)
   PeerConnectBots(PeerConnectBotsBroadcast)
+  RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
   Grant(GrantJob)
   BrowserCall(BrowserCall)
@@ -109,6 +119,8 @@ enum Job {
   SiteSigninFill(SiteSigninFill)
   SiteSigninKeep(SiteSigninKeep)
   BrowserScreenAsked(BrowserScreenAsked)
+  // What the scheduler would decide (scheduling_door.pion).
+  SchedEvaluate(SchedEvalJob)
   MemberScreens(MemberScreens)
   ScreenSnapshot(ScreenSnapshot)
   ChangeScreenService(host_connects::ScreenService, host_mesh::MemberAsk, String)
@@ -153,6 +165,9 @@ enum Job {
   OpsSweep(OpsSweepJob)
   MemberSearch(MemberSearchJob)
   MemberSaidRead(MemberSaidReadJob)
+  PeerOutflowRead(PeerOutflowReadJob)
+  CommaRouterTitle(CommaRouterTitleJob)
+  CommaCapabilities(CommaCapabilitiesJob)
   MemberPace(MemberPaceJob)
   MemberHost(MemberHostJob)
   ProfileCreate(ProfileCreateJob)
@@ -165,6 +180,11 @@ enum Job {
   NoticeReport(NoticeReportJob)
   TellFixed(host_runtime::CancelToken,String,Option[host_runtime::Mailbox[Request]])
   Tier(TierJob)
+  JobUpkeepAsked(JobUpkeepJob)
+  RemoteJobsEnds(RemoteJobsEndsJob)
+  CcSend(CcSendJob)
+  FeishuQuotedFetch(FeishuQuotedFetchJob)
+  LocalFeishuWorking(LocalFeishuWorkingJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -178,7 +198,7 @@ struct MemberDrive {
   watches : Option[host_connects::DriveWatches]
 }
 
-fn MemberDrive::run(self : MemberDrive, w : World) -> Unit {
+fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelToken) -> Unit {
   let who = self.ask.viewer
   let lang = match base_codec::json_parse(self.ask.headers) { Ok(h) => match base_codec::json_get(h,"stillfail-lang") { Some(Str(l)) => l; _ => "" }; Err(_) => "" }
   let member = host_connects::DriveViewer::member(who.workspace,who.home,!who.read_only(),who.manages(),if who.email != "" { who.email } else { who.sub },lang)
@@ -194,7 +214,7 @@ fn MemberDrive::run(self : MemberDrive, w : World) -> Unit {
   // (a folder followed as events, or asked again and again by a device from before: drive.ts `GET /drive/watch`)
   if self.action == "watch" {
     let watches = match self.watches { Some(x) => x; None => { self.ask.answer(503,"application/json","{\"error\":\"the folder cannot be watched now\"}"); return } }
-    match host_connects::resolve_drive_watch_dir(w,self.data,viewer,params.get("root").unwrap_or(""),params.get("path").unwrap_or("")) {
+    match host_connects::resolve_drive_watch_dir(w,self.data,viewer,params.get("root").unwrap_or(""),params.get("path").unwrap_or(""),drive_state=Some(self.drive)) {
       Err(r) => self.ask.answer(r.status,"application/json",r.body)
       Ok(dir) => {
         let accept = match base_codec::json_parse(self.ask.headers) { Ok(h) => match base_codec::json_get(h,"accept") { Some(Str(a)) => a; _ => "" }; Err(_) => "" }
@@ -205,7 +225,7 @@ fn MemberDrive::run(self : MemberDrive, w : World) -> Unit {
   }
   let ch : Channel[host_http::Headed] = Channel::new(1)
   let data = self.data
-  host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }))
+  host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop)
   match ch.try_recv() {
     Ok(Some(h)) => {
       let headers = h.headers.to_array()
@@ -274,6 +294,7 @@ struct ConnectPostJob {
   stop : host_runtime::CancelToken
   // The mesh, for a post in a thread of a connect another station runs (remote_connects.pion).
   plane : Option[host_mesh::PlaneInbox]
+  stands : Option[Mutex[Map[String, String]]]
   data : String
   box : host_runtime::Mailbox[Request]
   comma_bridge : host_connects::CommaBridge
@@ -289,7 +310,9 @@ struct ConnectPostJob {
   session_workspace : String
   channel : String
   reply_ts_opt : Option[String]
+  explicit_reply_to : Option[String]
   edit_ts_opt : Option[String]
+  opening_fold : Option[PendingOpening]
   existing_tid : Int64
   to : String
   text : String
@@ -325,6 +348,7 @@ struct WaitPool {
   queue : Channel[Job]
   held : AtomicInt
   stopped : AtomicInt
+  stop_tok : host_runtime::CancelToken
   threads : Int
   most : Int
   upload_parts : UploadPartsBook
@@ -332,13 +356,14 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),threads:threads,most:most,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new()} }
+fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new()} }
 
 fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for _ in 0..<self.threads {
     let queue = self.queue
     let held = self.held
     let stopped = self.stopped
+    let stop_tok = self.stop_tok
     let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
     spawn(s,fn() -> Unit {
       let dev_worker = move dev_clone
@@ -354,7 +379,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerRead(job)) => job.run(w)
           Some(PeerConnectCall(job)) => job.run(w)
           Some(PeerConnectForward(job)) => job.run(w)
+          Some(PeerConnectRoute(job)) => job.run(w)
           Some(PeerConnectBots(job)) => job.run(w)
+          Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
           Some(ConnectApi(job)) => run_connect_api_job(w, job)
@@ -363,7 +390,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(MoveAsked(job)) => job.run()
           Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page); ask.answer(status, "application/json", body) }
           Some(RigAsked(job)) => job.run(dev_worker)
-          Some(DriveAsked(job)) => job.run(w)
+          Some(DriveAsked(job)) => job.run(w, stop_tok)
           Some(SessionFileAsked(job)) => job.run()
           Some(ArchiveReadAsked(job)) => job.run()
           Some(UploadAsked(job)) => job.run()
@@ -391,6 +418,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(SiteSigninLookup(job)) => job.run(w)
           Some(BrowserCall(job)) => job.run()
           Some(BrowserScreenAsked(job)) => job.run()
+          Some(SchedEvaluate(job)) => job.run()
           Some(ConnectsAsked(job)) => job.run(w)
           Some(ProjectRenameAsked(job)) => job.run(w)
           Some(PeerRename(job)) => job.run(w)
@@ -400,11 +428,14 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(OpsSweep(job)) => job.run(w)
           Some(MemberSearch(job)) => job.run(w)
           Some(MemberSaidRead(job)) => job.run(w)
+          Some(PeerOutflowRead(job)) => job.run(w)
+          Some(CommaRouterTitle(job)) => job.run()
+          Some(CommaCapabilities(job)) => job.run(w)
           Some(MemberPace(job)) => job.run(w)
           Some(MemberHost(job)) => job.run(w)
           Some(ProfileCreate(job)) => job.run(w)
           Some(MemberMachineProfile(job)) => job.run(w)
-          Some(CmftMcp(job)) => job.run(w)
+          Some(CmftMcp(job)) => job.run(w, s)
           Some(CopiesAsked(job)) => job.run(w)
           Some(MachineAsked(job)) => job.run(w)
           Some(MemberScreens(job)) => job.run(w)
@@ -418,6 +449,11 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
             Err(e) => io_eprintln(w,"feedback: fixed bug reports not read: " + e)
           }
           Some(Tier(job)) => job.run(w)
+          Some(JobUpkeepAsked(job)) => job.run()
+          Some(RemoteJobsEnds(job)) => job.run()
+          Some(CcSend(job)) => job.run(w)
+          Some(FeishuQuotedFetch(job)) => job.run(w)
+          Some(LocalFeishuWorking(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -436,6 +472,7 @@ fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
 
 fn WaitPool::stop(self : WaitPool) -> Unit {
   self.stopped.store(1)
+  host_runtime::cancel(self.stop_tok)
   self.queue.close()
 }
 
@@ -444,6 +481,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerRead(j) => j.ask.answer(Err("station stopping"))
     PeerConnectCall(j) => { j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
     PeerConnectForward(_) | PeerConnectBots(_) => ()
+    RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
+    PeerConnectRoute(j) => { let _ = thread_route_finish(j.route_key) }
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
@@ -480,6 +519,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     SiteSigninLookup(j) => answer(j.rid,Err("station stopping"),j.done)
     BrowserCall(j) => answer(j.rid,Err("station stopping"),j.done)
     BrowserScreenAsked(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
+    SchedEvaluate(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     ConnectsAsked(j) => j.told(503,base_codec::json_obj([("error",base_codec::json_str("station is stopping"))]),"",false,"")
     ProjectRenameAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     PeerRename(j) => j.ask.answer(Err("station stopping"))
@@ -492,6 +532,9 @@ fn refuse_wait_job(job : Job) -> Unit {
     OpsSweep(j) => { let _ = j.sweep.finish() }
     MemberSearch(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     MemberSaidRead(j) => j.ask.answer(503, "application/json", "{\"error\":\"station stopping\"}")
+    PeerOutflowRead(j) => j.req.answer(Err("station stopping"))
+    CommaRouterTitle(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
+    CommaCapabilities(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     MemberPace(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     MemberHost(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     ProfileCreate(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
@@ -512,6 +555,11 @@ fn refuse_wait_job(job : Job) -> Unit {
     TellFixed(_, _, _) => ()
     // (refused: its session goes on `medium`, let go as the station stops)
     Tier(j) => { let _ = j.box.send(Request::TierDecided(TierDecided::{ key: j.key, kind: j.kind, tier: "medium", decided: false, why: "station stopping", targets: j.targets, hidden: false, held: j.held, thread: j.thread, due_mono_ms: j.due_mono_ms })) }
+    JobUpkeepAsked(j) => j.refuse()
+    RemoteJobsEnds(j) => j.refuse()
+    CcSend(_) => ()
+    FeishuQuotedFetch(_) => ()
+    LocalFeishuWorking(_) => ()
   }
 }
 
@@ -535,18 +583,26 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   if self.name == "relays" { return relays_tool(w,self,home,params) }
   if self.name == "station_rescue" { return rescue_tool(w,self,home,params) }
   if self.name == "skill_read" {
-    if raw_station == "" { return local_skill(w,self.data,self.assets,home,self.workspace,params) }
-    return match workspace_station(self.plane,self.workspace,raw_station) {
-      Ok("") => local_skill(w,self.data,self.assets,home,self.workspace,params)
-      Ok(peer) => {
+    let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
+    let ws = self.workspace.unwrap_or(home.unwrap_or(""))
+    let stations = collect_workspace_stations(self.plane, ws, cloud)
+    return skill_read_with(
+      stations,
+      raw_station,
+      params,
+      fn() -> Result[String, String] { local_skill(w, self.data, self.assets, home, self.workspace, params) },
+      fn(peer : String, p_args : base_codec::Json) -> Result[base_codec::Json, String] {
         let p = match self.plane { Some(value) => value; None => return Err("station directory unavailable") }
-        let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("skill.read")),("name",prop(params,"name")),("session",base_codec::json_str(self.session))]
-        match base_codec::json_get(params,"file") { Some(v) => fields.push(("file",v)); None => () }
-        let answer = p.ask(self.workspace,peer,base_codec::json_obj(fields),None)?
-        match prop(answer.json(),"text") { Str(t) => Ok(t); _ => Err("the station did not return a skill") }
-      }
-      Err(_) => Err("No such station in this workspace")
-    }
+        let fields : Array[(String, base_codec::Json)] = [
+          ("method", base_codec::json_str("skill.read")),
+          ("name", prop(p_args, "name")),
+          ("session", base_codec::json_str(self.session)),
+        ]
+        match base_codec::json_get(p_args, "file") { Some(v) => fields.push(("file", v)); None => () }
+        let answer = p.ask(self.workspace, peer, base_codec::json_obj(fields), None)?
+        Ok(answer.json())
+      },
+    )
   }
   let station = if raw_station == "" {
     ""

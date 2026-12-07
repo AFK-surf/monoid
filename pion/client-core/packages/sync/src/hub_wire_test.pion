@@ -80,19 +80,26 @@ struct FakeHub {
   credentials : Array[Bool]
   signed : Array[String]
   fallback : Array[String]
+  fallback_parents : Array[String]
+  // why the Hub handed each to the P2P link (`HUB_FALLBACK_HEADER`, "" none)
+  fallback_codes : Array[String]
   allowed : Array[Bool]
   mut scanned : Int
   mut receive : Int64
   mut opened : Int
   mut closed : Int
+  mut refuse_open : Bool
   mut unpack_most : Int
   mut held_unpack : Int64
 }
 
-fn FakeHub::new(workspace : String = "a") -> FakeHub {
+fn FakeHub::new(
+  workspace : String = "a",
+  trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
+  rt : effect::Runtime = effect::Runtime::new(),
+) -> FakeHub {
   let calls : Array[FakeHubCall] = []
   let signed : Array[String] = []
-  let rt = effect::Runtime::new()
   let sh = shell::Shell::stood_in(rt, fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
     calls.push(FakeHubCall::{ id: id, op: op, args: args, bytes: bytes })
   }, fn(op : String, args : base_codec::Json) -> shell::AskResult {
@@ -120,22 +127,30 @@ fn FakeHub::new(workspace : String = "a") -> FakeHub {
   routes.set(workspace, "wss://hub.example.com/v1/hub/ws")
   pool.configure(routes)
   let fallback : Array[String] = []
+  let fallback_parents : Array[String] = []
+  let fallback_codes : Array[String] = []
   let credentials : Array[Bool] = []
   let allowed = [true]
   let tr = StationTransport::{
-    request_k: fn(_method : String, path : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    request_k: fn(_method : String, path : String, headers : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       fallback.push(path)
+      fallback_parents.push(header_said(headers, "traceparent").unwrap_or(""))
+      fallback_codes.push(header_said(headers, HUB_FALLBACK_HEADER).unwrap_or(""))
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "mesh".to_bytes() }))
     },
-    stream_k: fn(path : String, _h : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    stream_k: fn(path : String, headers : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       fallback.push(path)
+      fallback_parents.push(header_said(headers, "traceparent").unwrap_or(""))
+      fallback_codes.push(header_said(headers, HUB_FALLBACK_HEADER).unwrap_or(""))
       k(effect::Exit::Succeeded(()))
     },
   }
   let events = StationEventStream::{
     open_live_k: None,
-    open_k: fn(path : String, _h : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    open_k: fn(path : String, headers : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       fallback.push(path)
+      fallback_parents.push(header_said(headers, "traceparent").unwrap_or(""))
+      fallback_codes.push(header_said(headers, HUB_FALLBACK_HEADER).unwrap_or(""))
       k(effect::Exit::Succeeded(()))
     },
   }
@@ -143,11 +158,12 @@ fn FakeHub::new(workspace : String = "a") -> FakeHub {
     fn(fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
       credentials.push(fresh)
       k(effect::Exit::Succeeded(if fresh { "fresh-credential" } else { "credential" }))
-    }, tr, streams_over(tr), events)
+    }, tr, streams_over(tr), events, trace_fence=trace_fence)
   FakeHub::{
     rt: rt, sh: sh, pool: pool, station: station, calls: calls, sent: [], text: [],
-    credentials: credentials, signed: signed, fallback: fallback, allowed: allowed,
-    scanned: 0, receive: 0L, opened: 0, closed: 0, unpack_most: 0, held_unpack: 0L,
+    credentials: credentials, signed: signed, fallback: fallback, fallback_parents: fallback_parents,
+    fallback_codes: fallback_codes, allowed: allowed,
+    scanned: 0, receive: 0L, opened: 0, closed: 0, refuse_open: false, unpack_most: 0, held_unpack: 0L,
   }
 }
 
@@ -160,9 +176,13 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
       self.scanned += 1
       match call.op {
         "ws.open" => {
-          self.opened += 1
-          hub_must(j_bool(call.args, "binary") && j_bool(call.args, "duplex"), "mixed frames and duplex transport enabled")
-          self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+          if self.refuse_open {
+            self.sh.refuse(call.id, "dial failed")
+          } else {
+            self.opened += 1
+            hub_must(j_bool(call.args, "binary") && j_bool(call.args, "duplex"), "mixed frames and duplex transport enabled")
+            self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+          }
         }
         "ws.next" => {
           hub_must(self.receive == 0L, "single reader")
@@ -341,6 +361,61 @@ test "hub wire retries 401 once and respects RST fallback and revocation" {
   h.stop()
 }
 
+fn hub_reporting_fixture() -> (ClientCore, FakeHub) {
+  let net = lf_net()
+  let core = dp_core(net.rt, HeldStation::new())
+  let cfg = MeshStationConfig::new(LF_WS, LF_B, [], fn(_, _, _, k) { k(effect::Exit::Succeeded("unused")) })
+  let ctrl = MeshStationTransport::new(net.sh, cfg)
+  core.bind_mesh_reporting(ctrl)
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let h = FakeHub::new(trace_fence=fn(headers) { ctrl.trace_fence(headers) })
+  (core, h)
+}
+
+test "hub wire downgrades a queued OPEN and its retry after report opt-out" {
+  let (core, h) = hub_reporting_fixture()
+  let parent = "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01"
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("GET", "/overview", out, headers=[("traceparent", parent)])
+  h.handshake()
+  let link = match h.pool.link("a") { Some(link) => link; None => panic("missing Hub link") }
+  hub_must(link.outgoing.try_acquire(), "hold the Hub writer")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  hub_must(h.credentials == [false] && h.sent.length() == 0, "the credentialed OPEN is waiting for the writer")
+  let _ = dl_call(core, 2, "client.reports", "{\"on\":false}")
+  let _ = dl_call(core, 3, "client.reports", "{\"on\":true}")
+  link.outgoing.release()
+  h.drain()
+  let check = fn(i : Int) -> Unit {
+    hub_must(h.sent[i].kind == HUB_OPEN && base_codec::json_stringify(h.meta(i)).contains(parent.slice(0, 53) + "00"),
+      "the physical OPEN preserves the IDs and clears sampling")
+  }
+  check(0)
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":401,\"headers\":[]}", Bytes::new(0)))
+  check(1)
+  h.frame(hub_test_res(h.sent[1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+  hub_must(hub_test_status(out, 0) == 200 && h.fallback.length() == 0, "the request completes through the Hub")
+  h.stop()
+  core.stop()
+}
+
+test "hub wire preserves opt-out when a queued request falls back to Mesh" {
+  let (core, h) = hub_reporting_fixture()
+  let parent = "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01"
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("GET", "/overview", out, headers=[("traceparent", parent)])
+  h.handshake()
+  hub_must(h.sent.length() == 0 && h.fallback.length() == 0, "the request waits for the roster")
+  let _ = dl_call(core, 2, "client.reports", "{\"on\":false}")
+  let _ = dl_call(core, 3, "client.reports", "{\"on\":true}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[]}")
+  hub_must(h.fallback == ["/overview"] && hub_test_status(out, 0) == 200, "Mesh answers the fallback")
+  hub_must(h.fallback_parents == [parent.slice(0, 53) + "00"], "Mesh receives the original IDs with sampling cleared")
+  h.stop()
+  core.stop()
+}
+
 test "hub wire compressed response and decompression limit" {
   let h = FakeHub::new()
   let out : Array[effect::Exit[HttpReply]] = []
@@ -513,7 +588,7 @@ test "hub wire closes silent and reconfigured sockets" {
   h.rt.advance(HUB_PING_MS)
   h.drain()
   hub_must(j_str(h.text[h.text.length() - 1], "type") == "ping", "one socket heartbeat")
-  h.rt.advance(HUB_SILENT_MS.to_int())
+  h.rt.advance(HUB_PING_MS + HUB_PROBE_GRACE_MS)
   h.drain()
   hub_must(h.closed == 1 && h.fallback == ["/overview"], "silent socket closes and a pending read falls back")
   h.get("/overview", out)
@@ -634,12 +709,15 @@ test "hub wire accepts plaintext only on a parsed loopback host" {
   }
 }
 
-test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_p2p" {
+test "hub wire reports Hub way/net with inner P2P reading, drives on demand and holds a warmed P2P link while shown" {
   let h = FakeHub::new()
   let mut p2p_reading : Option[base_codec::Json] = None
   let mut warm_calls = 0
   let mut measure_calls = 0
   let warm_done : Array[(effect::Exit[Unit]) -> Unit] = []
+  let on_demand : Array[Bool] = []
+  let mut standby = false
+  let mut holds = 0
   let wrapped = HubWrappedStation::new(
     h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
@@ -654,7 +732,21 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
       measure_calls += 1
       k(effect::Exit::Succeeded(()))
     }),
+    mesh_on_demand=Some(fn(on : Bool) -> Unit {
+      if on_demand.length() == 0 || on_demand[on_demand.length() - 1] != on {
+        on_demand.push(on)
+      }
+    }),
+    mesh_standby=Some(fn() -> Bool { standby }),
+    mesh_hold_k=Some(fn(_reason : String, body : ((effect::Exit[Unit]) -> Unit) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      holds += 1
+      body(fn(ex : effect::Exit[Unit]) -> Unit {
+        holds -= 1
+        k(ex)
+      })
+    }),
   )
+  hub_must(on_demand == [false], "no Hub yet: the P2P link is not on demand")
   // Before Hub connects, way/net delegate to mesh.
   hub_must(wrapped.way() == Some((Some("direct"), None)), "pre-hub way delegates")
   hub_must(wrapped.net().is_none(), "pre-hub net is none")
@@ -674,11 +766,28 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
   }
   hub_must(hub_only.contains("\"path\":\"hub\"") && hub_only.contains("\"relay\":\"hub.example.com\"") && !hub_only.contains("\"p2p\""),
     "hub net before p2p: " + hub_only)
-  // warm_p2p deduplicates concurrent calls.
-  wrapped.warm_p2p()
-  wrapped.warm_p2p()
+  hub_must(on_demand == [false, true], "the Hub carrying it puts its P2P link on demand: " + on_demand.length().to_string())
+  // A link let go of idle while the Hub carries it stands by, measured as nothing.
+  standby = true
+  let stood = match wrapped.net() {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("expected hub net")
+  }
+  hub_must(stood.contains("\"p2p\":{\"path\":\"standby\"") && stood.contains("\"standby\":true") && stood.contains("\"rttMs\":null"),
+    "standby p2p beside the Hub: " + stood)
+  let idle = hub_test_json(stood)
+  hub_must(base_codec::json_get(idle, "rttMs") is Some(base_codec::Json::Num(_, _)) && wrapped.hub_serves, "the Hub stays up and measured")
+  h.allowed[0] = false
+  wrapped.sync_on_demand()
+  hub_must(!wrapped.hub_serves && !on_demand[on_demand.length() - 1], "safe mode turns off the Hub route and on-demand P2P")
+  h.allowed[0] = true
+  wrapped.sync_on_demand()
+  hub_must(wrapped.hub_serves && on_demand[on_demand.length() - 1], "an eligible online Hub restores on-demand P2P")
+  standby = false
+  // The detail page's warm-up holds the link until it is let go of (its task interrupted, the hold given back).
+  let release = wrapped.warm_p2p()
   h.drain()
-  hub_must(warm_calls == 1 && warm_done.length() == 1, "warm_p2p runs once while in flight")
+  hub_must(warm_calls == 1 && warm_done.length() == 1 && holds == 1, "warmed and held while shown")
   p2p_reading = Some(hub_test_json("{\"path\":\"direct\",\"relay\":null,\"rttMs\":21.0,\"rxBytes\":100,\"txBytes\":50,\"packets\":null,\"today\":[4096,2048]}"))
   (warm_done[0])(effect::Exit::Succeeded(()))
   h.drain()
@@ -694,9 +803,10 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
     Some(base_codec::Json::Null) => ()
     _ => panic("Hub net must keep its own today=null instead of swapping to P2P today: " + with_p2p)
   }
-  wrapped.warm_p2p()
+  hub_must(holds == 1, "still held after the warm-up landed")
+  release()
   h.drain()
-  hub_must(warm_calls == 1, "warm_p2p skips when p2p already present")
+  hub_must(holds == 0 && warm_calls == 1, "the page closed: the hold given back")
   // measure_k warms P2P first when Hub is active and P2P is absent.
   p2p_reading = None
   let mut measured = false
@@ -730,7 +840,9 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
   hub_must(warm_calls == 4 && measure_calls == 1, "measure_k started warm before interrupt")
   (warm_done[3])(effect::Exit::Interrupted)
   hub_must(interrupted && measure_calls == 1, "measure_k propagates warm interrupt")
+  // The Hub gone: the P2P link carries everything again and is never let go of meanwhile.
   h.stop()
+  hub_must(on_demand[on_demand.length() - 1] == false, "Hub down: off demand")
 }
 
 test "Hub connector negotiation gates control calls and filters status by workspace" {
@@ -980,4 +1092,303 @@ test "Hub connector verify and reconnect answer null through ClientCore" {
   let reconnected = core.drain_pending_wire_events()
   hub_must(reconnected.length() == 1 && reconnected[0].0 == "{\"id\":2,\"ok\":null}", "reconnect answers null")
   h.stop()
+}
+
+test "hub wire: an /events stream fallen back to the P2P link while the Hub lost the station ends once the Hub serves it again" {
+  let h = FakeHub::new()
+  let on_demand : Array[Bool] = []
+  let mesh_ended : Array[String] = []
+  let wrapped = HubWrappedStation::new(
+    h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
+    h.station.mesh_transport, h.station.mesh_streams,
+    StationEventStream::{
+      open_live_k: None,
+      // (the P2P link's stream: open until cut short)
+      open_k: fn(_path : String, _h : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        effect::never_k(fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => mesh_ended.push("interrupted")
+            _ => mesh_ended.push("other")
+          }
+          k(ex)
+        })
+      },
+    },
+    mesh_on_demand=Some(fn(on : Bool) -> Unit {
+      if on_demand.length() == 0 || on_demand[on_demand.length() - 1] != on {
+        on_demand.push(on)
+      }
+    }),
+  )
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.rt.advance(40)
+  h.welcome()
+  hub_must(on_demand[on_demand.length() - 1], "the Hub serves it: on demand")
+  // the Hub loses the station: its stream opens on the P2P link, off demand
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\"}")
+  hub_must(!on_demand[on_demand.length() - 1], "the Hub lost it: off demand")
+  let ended : Array[String] = []
+  let open_events = fn(path : String) -> Unit {
+    let _ = h.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (wrapped.event_stream().open_k)(path, [], fn(_ : Array[(String, String)]) -> Unit {}, fn(_ : Bytes) -> Unit {}, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => ended.push(path)
+          _ => ended.push("other")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+  }
+  open_events("/events?since=7")
+  h.drain()
+  hub_must(ended.length() == 0 && mesh_ended.length() == 0, "the stream runs on the P2P link")
+  // the Hub serves it again: the P2P stream cut short (its stream given back), the events' stream ended to open anew
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\"}")
+  h.drain()
+  hub_must(mesh_ended == ["interrupted"], "the P2P stream cut short")
+  hub_must(ended == ["/events?since=7"], "the events' stream ended, to be opened anew over the Hub")
+  hub_must(on_demand[on_demand.length() - 1], "on demand again")
+  // A failed WebSocket dial also falls back, then hands the cursor over when the shared retry reconnects.
+  let gone = h.receive
+  h.receive = 0L
+  h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  h.drain()
+  hub_must(!on_demand[on_demand.length() - 1], "remote EOF disables on-demand P2P")
+  h.refuse_open = true
+  open_events("/events?since=8")
+  h.drain()
+  hub_must(ended.length() == 1 && wrapped.fallen_back.length() == 1, "a failed dial leaves events running on P2P")
+  h.refuse_open = false
+  h.rt.advance(2000)
+  h.drain()
+  h.welcome()
+  hub_must(mesh_ended == ["interrupted", "interrupted"] && ended == ["/events?since=7", "/events?since=8"], "the shared retry returns the fallback stream to the Hub")
+  hub_must(on_demand[on_demand.length() - 1], "the reconnected Hub restores on-demand P2P")
+  h.stop()
+}
+
+test "hub wire sleeping lifecycle, single flight wake, and viewer refusal" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.drain()
+  h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  h.control("{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"client-wake\"]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"sleeping\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  hub_must(!h.station.hub_serves, "a sleeping station has no online Hub route")
+  h.get("/events", out)
+  h.get("/preview/80/page", out)
+  h.request("PUT", "/threads/1/read", out)
+  hub_must(h.sent.length() == 0 && h.fallback.length() == 0 && out.length() == 4, "passive traffic opens neither transport")
+  for got in out {
+    match got {
+      effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")) => ()
+      _ => panic("expected station_sleeping")
+    }
+  }
+  let direct : Array[effect::Exit[HttpReply]] = []
+  h.allowed[0] = false
+  h.request("GET", "/overview", direct, headers=[("Stillfail-Wake", "1")])
+  hub_must(hub_test_status(direct, 0) == 200 && h.fallback == ["/overview"] && h.text.length() == 3 && h.sent.length() == 0,
+    "safe mode uses only mesh, even with foreground wake intent")
+  h.allowed[0] = true
+  h.fallback.clear()
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"wake_failed\"}")
+  let wake_failed : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", wake_failed)
+  hub_must(wake_failed.length() == 1 && wake_failed[0] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")),
+    "a passive read leaves a failed wake asleep")
+  h.request("POST", "/threads/1/messages", out)
+  h.request("POST", "/threads/1/messages", out)
+  let stream : Array[effect::Exit[Unit]] = []
+  let _ = h.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (h.station.streams().read_k)("GET", "/preview/80/page", [(WAKE_HEADER, "1")], Bytes::new(0),
+      fn(_, _) { panic("wake refusal cannot expose response headers") },
+      fn(_) { panic("wake refusal cannot expose a response body") },
+      fn(ex) { stream.push(ex); done(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  hub_must(h.text.length() == 4 && h.sent.length() == 0, "one wake and no OPEN yet")
+  let first = h.text[3]
+  hub_must(j_str(first, "type") == "client.wake" && j_str(first, "workspace") == "a" && j_str(first, "station") == "station", "valid wake request")
+  let id = j_str(first, "id")
+  h.control("{\"type\":\"client.wake.err\",\"id\":\"" + id + "\",\"code\":\"forbidden\",\"error\":\"viewer\"}")
+  hub_must(out.length() == 6 && stream.length() == 1 && h.fallback.length() == 0 && h.sent.length() == 0,
+    "both transports finish without opening a route")
+  for got in [out[4], out[5]] {
+    match got {
+      effect::Exit::Failed(e) => hub_must(mesh::code_of(e) == "forbidden" && mesh::said(e).contains("member with write access"),
+        "HTTP wake fails with an actionable forbidden error")
+      _ => panic("HTTP wake must fail with forbidden")
+    }
+  }
+  match stream[0] {
+    effect::Exit::Failed(e) => hub_must(mesh::code_of(e) == "forbidden" && mesh::said(e).contains("member with write access"),
+      "stream wake fails with an actionable forbidden error")
+    _ => panic("stream wake must fail with forbidden")
+  }
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\",\"mode\":\"serverless\"}")
+  let passive : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", passive)
+  hub_must(h.sent.length() == 0 && h.fallback.length() == 0 && h.text.length() == 4, "passive reads never dial an offline serverless station")
+  match passive[0] {
+    effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")) => ()
+    _ => panic("an offline serverless station should report station_sleeping")
+  }
+  let failed : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/threads/1/messages", failed, headers=[(WAKE_HEADER, "1"), ("idempotency-key", "wake-test")])
+  let rejected = j_str(h.text[4], "id")
+  h.control("{\"type\":\"client.wake.err\",\"id\":\"" + rejected + "\",\"code\":\"error\"}")
+  hub_must(failed.length() == 1 && failed[0] is effect::Exit::Failed(effect::EffectError::Custom("station_wake_failed")) &&
+    h.sent.length() == 0 && h.fallback.length() == 0, "a failed wake opens neither route")
+  direct.clear()
+  h.request("GET", "/chats?shared=1", out, headers=[(WAKE_HEADER, "1")])
+  h.request("POST", "/threads/1/messages", out)
+  h.request("GET", "/preview/80/page", direct, headers=[(WAKE_HEADER, "1")])
+  hub_must(h.text.length() == 6 && h.sent.length() == 0 && h.fallback.length() == 0 && direct.length() == 0,
+    "both Hub opens and the mesh preview wait on one wake")
+  let next = j_str(h.text[5], "id")
+  h.control("{\"type\":\"client.wake.ok\",\"id\":\"" + next + "\",\"status\":\"online\"}")
+  hub_must(h.station.hub_serves, "a successful wake restores the online Hub route")
+  hub_must(h.sent.length() == 2 && h.fallback == ["/preview/80/page"] && hub_test_status(direct, 0) == 200, "the two Hub streams and the mesh preview start after wake")
+  for n in 0..<2 {
+    hub_must(!base_codec::json_stringify(h.meta(n)).contains(WAKE_HEADER), "wake intent was stripped")
+    h.frame(hub_test_res(h.sent[n].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  }
+  hub_must(hub_test_status(out, 6) == 200 && hub_test_status(out, 7) == 200, "both writes finish")
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\",\"mode\":\"resident\"}")
+  hub_must(!h.station.hub_serves, "an offline event drops the online Hub route")
+  h.get("/overview", passive)
+  hub_must(h.fallback == ["/preview/80/page", "/overview"] && h.text.length() == 6, "an offline resident station keeps existing mesh routing")
+  h.stop()
+}
+
+test "hub wire refreshes a sleeping roster after reconnect without waking the station" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.handshake()
+  h.control(#|{"type":"client.stations.ok","id":"s:a","workspace":"a","stations":[{"station":"station","status":"sleeping"}]}
+  )
+  h.control(#|{"type":"client.stations.ok","id":"s:b","workspace":"b","stations":[]}
+  )
+  h.request("GET", "/preview/80/page", out, headers=[(WAKE_HEADER, "1")])
+  hub_must(out.length() == 2 && out[0] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")) &&
+    out[1] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")), "the Hub without client-wake keeps the station asleep")
+  hub_must(h.sent.length() == 0 && h.fallback.length() == 0 && h.text.length() == 3, "no wake or station request")
+
+  let gone = h.receive
+  h.receive = 0L
+  h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  h.drain()
+  h.get("/overview", out)
+  hub_must(out.length() == 2 && h.sent.length() == 0 && h.fallback.length() == 0, "the passive request waits for the new roster")
+  h.welcome()
+  hub_must(h.opened == 2 && h.text.length() == 6 && j_str(h.text[4], "type") == "client.stations", "the second socket requests a fresh roster")
+  hub_must(h.sent.length() == 1 && h.fallback.length() == 0, "the online roster opens only a Hub stream")
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, #|{"status":200,"headers":[]}
+    , Bytes::new(0)))
+  hub_must(hub_test_status(out, 2) == 200, "the passive request succeeds after a wake elsewhere")
+  h.stop()
+}
+
+test "hub wire says the workspace's Hub for its own row: reconnecting, then up with its stations and figures" {
+  let h = FakeHub::new()
+  hub_must(h.pool.hub_status("z").is_none(), "a workspace routed to no Hub has no Hub row")
+  let before = match h.pool.hub_status("a") {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("a routed workspace has a Hub row")
+  }
+  hub_must(before.contains("\"host\":\"hub.example.com\"") && before.contains("\"online\":false") &&
+    before.contains("\"reconnecting\":true") && before.contains("\"net\":null"), "no link yet: on its way: " + before)
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.rt.advance(40)
+  h.welcome()
+  let up = match h.pool.hub_status("a") {
+    Some(j) => j
+    None => panic("still routed")
+  }
+  let text = base_codec::json_stringify(up)
+  hub_must(text.contains("\"online\":true") && text.contains("\"reconnecting\":false") && text.contains("\"routedStations\":1"),
+    "up, reaching the one station online: " + text)
+  hub_must(text.contains("\"routedStationIds\":[\"a/station\"]"), "by its address: " + text)
+  let net = match base_codec::json_get(up, "net") {
+    Some(n) => base_codec::json_stringify(n)
+    None => panic("its figures")
+  }
+  hub_must(net.contains("\"path\":\"hub\"") && net.contains("\"relay\":\"hub.example.com\"") && !net.contains("\"p2p\""),
+    "its own figures, no station's P2P: " + net)
+  let other = match h.pool.hub_status("b") {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("b is routed too")
+  }
+  hub_must(other.contains("\"routedStations\":0"), "another workspace's stations are its own: " + other)
+  // Station goes offline in roster: Hub stays online, offline station is not counted.
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\",\"mode\":\"resident\"}")
+  let after_offline = match h.pool.hub_status("a") {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("still routed while station offline")
+  }
+  hub_must(after_offline.contains("\"online\":true") && after_offline.contains("\"routedStations\":0") &&
+    after_offline.contains("\"routedStationIds\":[]"), "offline station in roster is not counted: " + after_offline)
+  // Hub WebSocket drops while a reconnect probe is armed: offline, reconnecting, net null, 0 routed.
+  let gone = h.receive
+  h.receive = 0L
+  h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  h.drain()
+  let down = match h.pool.hub_status("a") {
+    Some(j) => base_codec::json_stringify(j)
+    None => panic("routed workspace keeps reconnecting status on EOF")
+  }
+  hub_must(down.contains("\"online\":false") && down.contains("\"reconnecting\":true") &&
+    down.contains("\"net\":null") && down.contains("\"routedStations\":0") &&
+    down.contains("\"routedStationIds\":[]"), "EOF drops Hub link to reconnecting: " + down)
+  // Safe mode (or workspace leaving Hub routes): no Hub row.
+  let only_b : Map[String, String] = Map::new()
+  only_b.set("b", "wss://hub.example.com/v1/hub/ws")
+  h.pool.configure(only_b)
+  hub_must(h.pool.hub_status("a").is_none(), "removing workspace from Hub routes (safe mode) clears Hub row")
+  h.stop()
+}
+
+test "hub wire: a request the Hub could not carry goes on the P2P link saying why; one the Hub is not asked says nothing" {
+  // the Hub's socket refused: hub_down
+  let h = FakeHub::new()
+  h.refuse_open = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.drain()
+  hub_must(h.fallback == ["/overview"] && h.fallback_codes == ["hub_down"], "hub_down: " + h.fallback_codes.join(","))
+  h.stop()
+  // the station not on the Hub's roster: station_offline
+  let o = FakeHub::new()
+  let out2 : Array[effect::Exit[HttpReply]] = []
+  o.request("GET", "/overview", out2)
+  o.handshake()
+  o.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[]}")
+  o.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  hub_must(o.fallback_codes == ["station_offline"], "station_offline: " + o.fallback_codes.join(","))
+  o.stop()
+  // a workspace the Hub does not carry for this device: on the P2P link with nothing said of a fallback
+  let n = FakeHub::new()
+  n.allowed[0] = false
+  let out3 : Array[effect::Exit[HttpReply]] = []
+  n.get("/overview", out3)
+  hub_must(n.fallback == ["/overview"] && n.fallback_codes == [""], "not a fallback: " + n.fallback_codes.join(","))
+  n.stop()
+}
+
+test "hub wire: why the Hub fell back is said to the dial alone, never sent" {
+  let headers = hub_fell_back([("traceparent", "00-a-b-01"), (HUB_FALLBACK_HEADER, "old")], "workspace_locked")
+  hub_must(header_said(headers, HUB_FALLBACK_HEADER) == Some("workspace_locked"), "said once, the latest")
+  hub_must(hub_fallback_said(headers) == [("hub_fallback_code", "workspace_locked")], "owned on the dial's span")
+  hub_must(hub_fallback_said([]) == [], "nothing said without a fallback")
+  hub_must(wire_only_stripped(headers) == [("traceparent", "00-a-b-01")], "stripped before it is sent")
+  hub_must(hub_fallback_code(effect::Exit::Failed(hub_error("hub_rst:1"))) == "station_offline", "RST 1")
+  hub_must(hub_fallback_code(effect::Exit::Failed(hub_error("hub_rst:6"))) == "unsupported", "RST 6")
+  hub_must(hub_fallback_code(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE))) == "hub_down", "socket gone")
 }

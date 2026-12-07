@@ -5,6 +5,7 @@ fn test_weixin_cfg(id : String, user_id : String, binding_id : String) -> LiveCo
   LiveConnectConfig::{
     id,
     name: "MyBot",
+    bot_name: "MyBot",
     kind: "weixin",
     workspace: "ws-1",
     enabled: true,
@@ -442,4 +443,50 @@ test "weixin_resolve_outbound_path preserves Windows drive and UNC absolute path
     == Ok("/room/uploads/snapshot.png"),
     "POSIX absolute path kept as-is",
   )
+}
+
+test "parity(weixin): errcode=-14 session-expired pause, rebind stop, persistence error, and transient 5xx/timeout backoff matrix" {
+  // 1. errcode=-14 triggers WEIXIN_SESSION_PAUSE_MS pause even on attempt 1.
+  match weixin_poll_error_action("weixin getupdates failed (code -14): session expired", true, 1) {
+    PauseExpired(ms) => debug_assert(ms == WEIXIN_SESSION_PAUSE_MS, "errcode=-14 pauses for WEIXIN_SESSION_PAUSE_MS")
+    _ => panic("expected PauseExpired for code -14")
+  }
+  // 2. Replaced binding or non-current binding stops loop immediately (no sleep).
+  debug_assert(weixin_poll_error_action("weixin binding was replaced during poll", true, 1) is StopLoop, "replaced binding stops loop")
+  debug_assert(weixin_poll_error_action("weixin getupdates failed (code -14)", false, 1) is StopLoop, "stale binding stops loop even on -14")
+  // 3. Transient errors escalate backoff and report transient error starting at attempt 3 (or immediately on persistence error).
+  match weixin_poll_error_action("weixin getupdates failed (HTTP 502)", true, 1) {
+    Backoff(report, d1) => {
+      debug_assert(!report && d1 > 0L, "attempt 1 backs off without noisy transient notice")
+      match weixin_poll_error_action("weixin getupdates failed (HTTP 502)", true, 2) {
+        Backoff(r2, d2) => {
+          debug_assert(!r2 && d2 >= d1, "attempt 2 backs off monotonically")
+          match weixin_poll_error_action("weixin getupdates failed (HTTP 503)", true, 3) {
+            Backoff(r3, d3) => debug_assert(r3 && d3 >= d2, "attempt 3 reports transient error and backs off")
+            _ => panic("expected Backoff on attempt 3")
+          }
+        }
+        _ => panic("expected Backoff on attempt 2")
+      }
+    }
+    _ => panic("expected Backoff on attempt 1")
+  }
+  match weixin_poll_error_action("weixin cursor persistence failed", true, 1) {
+    Backoff(report, d) => debug_assert(report && d > 0L, "persistence failure reports immediately on attempt 1")
+    _ => panic("expected Backoff(true) on persistence error")
+  }
+  // 4. weixin_process_poll_batch propagates errcode=-14 from getupdates JSON body as "code -14".
+  let dir = make_temp_dir("wx_err14")
+  let cfg = test_weixin_cfg("wx-err14", "alice@im.wechat", "bind-1")
+  let res = weixin_process_poll_batch(
+    dir,
+    cfg,
+    empty_weixin_state(),
+    "{\"ret\":0,\"errcode\":-14,\"errmsg\":\"session expired\"}",
+    fn(_ : ConnectInboundEvent) -> Bool { true },
+  )
+  match res {
+    Err(e) => debug_assert(e.contains("code -14"), "poll batch surfaces code -14: " + e)
+    Ok(_) => panic("expected Err on errcode=-14")
+  }
 }

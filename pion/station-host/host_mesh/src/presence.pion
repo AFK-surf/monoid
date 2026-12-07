@@ -88,6 +88,10 @@ pub enum PlaneMessage {
   // station_rescue's asks (rescue_dial.pion): a workspace's station's rescue; a frame sent to one (addr, frame, ms).
   RescueTarget(String,String,Reply)
   RescueDial(String,String,Int64,Reply)
+  // Off-actor presence-socket device tool result, off-actor `process.start` completion, and internal admin-API session ask.
+  ToolResult(String,Int64,String)
+  ToolProcessStarted(String,Int64,Int64,String)
+  ToolMemberAsk(Viewer,String,String,String,Channel[(Int,String)])
 }
 
 pub struct PlaneInbox {
@@ -100,11 +104,15 @@ pub struct PlaneInbox {
   reservations : Mutex[ReservedPorts]
   host_description : Mutex[String]
   description_generation : AtomicInt
+  // Raised each time the station's scheduling is said apart from a sample (`set_host_scheduling`).
+  scheduling_generation : AtomicInt
   hub_connectors_available : AtomicInt
   relay_load : Mutex[String]
   // Whether the endpoint is bound and listening now (1): what asks other stations by itself waits for it, never asking
   // into a mesh not there yet (a station just started or taking over).
   listening : AtomicInt
+  // Whether the presence socket / relay currently reports another endpoint with this station key (1).
+  relay_conflict : AtomicInt
   // The stations of other workspaces this one reaches (outside.pion), as the part keeping the shares says.
   reach : Reaches
   // What keeps a serverless station awake (hub_fanout.pion), said by the parts that run it.
@@ -114,6 +122,8 @@ pub struct PlaneInbox {
 }
 
 pub fn PlaneInbox::on_mesh(self : PlaneInbox) -> Bool { self.listening.load() == 1 }
+
+pub fn PlaneInbox::has_relay_conflict(self : PlaneInbox) -> Bool { self.relay_conflict.load() != 0 }
 
 // The station's own loopback ports: other stations' programs never reach them through this one.
 pub fn PlaneInbox::own_ports(self : PlaneInbox, ports : Array[Int]) -> Bool {
@@ -158,7 +168,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None)} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None)} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -429,6 +439,7 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.reading=0L
   self.sending=0L
   self.queued=[]
+  self.tools.ws_gen = self.tools.ws_gen + 1L
   self.synced_person_roots=Map::new()
   self.person_lock_retries.clear()
   self.client.store.reached=false
@@ -495,7 +506,7 @@ fn Plane::tick(self : Plane,w : World,now : Int64,secs : Int64) -> Unit {
   }
 }
 
-fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Unit {
+fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now : Int64,secs : Int64) -> Unit {
   if d.id==self.opening && self.stale_open {
     match station_http::decode_ws_open_done(d) { Ok(handle) => { let _=self.call("ws.close",socket_arg(handle)) }; Err(_) => () }
     self.stale_open=false
@@ -507,13 +518,11 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
     match station_http::decode_ws_open_done(d) {
       Err(e) => self.disconnect(None,e.message,now,secs)
       Ok(id) => {
-        self.opening=0L
+        self.opening=0L; self.tools.ws_gen = self.tools.ws_gen + 1L
         self.client.on_open(id,secs)
         // (each workspace's record told anew on each socket, presence.ts `waysTeller`)
-        self.ways_sync.told=Map::new()
-        self.tell_ways_cloud(secs)
-        self.synced_person_roots=Map::new()
-        self.person_lock_retries.clear()
+        self.ways_sync.told=Map::new(); self.tell_ways_cloud(secs)
+        self.synced_person_roots=Map::new(); self.person_lock_retries.clear()
         if station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) {
           for kv in self.client.store.person_chains { self.synced_person_roots.set(kv.0, true) }
           let asks = station_cloud::person_lock_asks_all(self.client.store, secs.to_double())
@@ -568,22 +577,25 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
         // (a revocation, a role or a membership the frame changed: members' doors as they are now)
         if frame!="pong" {
           self.members_changed(secs)
-          self.hub_on_change(now,secs)
+          // Sample fresh monotonic time after cloud.json save_state/lock checks so reconfigure_by does not start expired.
+          self.hub_on_change(clock_monotonic_us()/1000L,secs)
           self.rosters_changed()
           self.mark_lock_sync_dirty()
           self.sync_locks_look(now, secs)
           self.ways_cloud_changed(now, secs)
         }
-        match applied.tool_call {
-          Some((call_id, req_j)) => {
-            let resp = self.tools.handle(w, self.client.store, req_j)
-            self.queued.push(base_codec::json_stringify(base_codec::json_obj([
-              ("type", base_codec::json_str("tool_result")),
-              ("id", base_codec::json_str(call_id)),
-              ("response", resp),
-            ])))
+        match (w, applied.tool_call) {
+          (Some(world), Some((call_id, req_j))) => {
+            match self.tools.handle_async(world, self.client.store, req_j, call_id, self.tools.ws_gen, self.inbox, self.members.sink.is_some(), self.client.key.id) {
+              Some(resp) => self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+                ("type", base_codec::json_str("tool_result")),
+                ("id", base_codec::json_str(call_id)),
+                ("response", resp),
+              ])))
+              None => ()
+            }
           }
-          None => ()
+          _ => ()
         }
         for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
         if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
@@ -595,6 +607,28 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
   }
 }
 
+fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, resp_json : String, now : Int64, secs : Int64) -> Bool {
+  if req_ws_gen != self.tools.ws_gen {
+    return false
+  }
+  match self.client.ws_handle {
+    Some(ws_id) => {
+      self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+        ("type", base_codec::json_str("tool_result")),
+        ("id", base_codec::json_str(call_id)),
+        ("response", decoded(resp_json)),
+      ])))
+      if self.queued.length() > 256 {
+        self.disconnect(None, "presence send queue full", now, secs)
+      } else {
+        self.send_next(ws_id)
+      }
+      true
+    }
+    None => false
+  }
+}
+
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
   self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs) || self.gate_completed(d, now, secs) ||
@@ -603,20 +637,29 @@ fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : I
 
 fn Plane::dispatch_shell_done(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Unit {
   if !self.dispatch_endpoint_done(d, now, secs) && !self.member_completed(w, d, now, secs) {
-    self.completed(w, d, now, secs)
+    self.completed(Some(w), d, now, secs)
   }
 }
 
-pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
+pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None) -> Unit {
   scope(w, fn(proc_scope : Scope) -> Unit {
-    run_presence_in(w,proc_scope,data,version,fs,move key,inbox)
+    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host)
   })
 }
 
-fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
+fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost]) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
   let ways=load_ways_store(data,key.id,store,clock_now_ms(w)/1000L,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data)),hub:HubRuntime::new(data,config_path(w,data),env_get(w,"STILLFAIL_HUB_URL").unwrap_or(""),fs,clock_now_ms(w),dscp_env=env_get(w,"STILLFAIL_MESH_DSCP"),idle_ms=hub_idle_ms(env_get(w,"STILLFAIL_TEST_HUB_IDLE_MS"))),mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new()}
+  let hub = HubRuntime::new(data,config_path(w,data),env_get(w,"STILLFAIL_HUB_URL").unwrap_or(""),fs,clock_now_ms(w),
+    dscp_env=env_get(w,"STILLFAIL_MESH_DSCP"),idle_ms=hub_idle_ms(env_get(w,"STILLFAIL_TEST_HUB_IDLE_MS")),
+    env_mode=env_get(w,"STILLFAIL_HUB_MODE").unwrap_or(""),
+    wake_handle_file=env_get(w,"STILLFAIL_HUB_WAKE_HANDLE_FILE").unwrap_or(""),
+    wake_handle_env=env_get(w,"STILLFAIL_HUB_WAKE_HANDLE").unwrap_or(""),
+    sbx_workspace=env_get(w,"SBX_WORKSPACE_ID").unwrap_or(""),
+    sbx_sandbox=env_get(w,"SBX_SANDBOX_ID").unwrap_or(""),
+    on_sleep=match sleep_host { Some(host) => Some(fn() -> Bool { host.sleep(w) }); None => None },
+    clock_ms=Some(fn() -> Int64 { clock_monotonic_us() / 1000L }))
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data)),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new()}
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }
   p.net.data=spool_root(data)
   p.ways_sync.relay.load(data,clock_now_ms(w))
@@ -637,7 +680,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let secs=clock_now_ms(w)/1000L
     if store.reload_state_if_changed() {
       p.members_changed(secs)
-      p.hub_on_change(now,secs)
+      p.hub_on_change(clock_monotonic_us()/1000L,secs)
       p.rosters_changed()
       p.mark_lock_sync_dirty()
       p.ways_cloud_changed(now,secs)
@@ -648,7 +691,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       p.next=now
     }
     let relocked=store.reload_lock_if_changed(secs.to_double())
-    if relocked { p.lock_reloaded(now,secs) }
+    if relocked { p.lock_reloaded(clock_monotonic_us()/1000L,secs) }
     p.drain_lock_sync_replies(now,secs)
     p.sync_locks_tick(now,secs)
     p.sync_moved_pin_tick(now,secs)
@@ -659,7 +702,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.enroll_tick(now)
     p.relay_look(now)
     p.tick(w,now,secs)
-    p.hub_tick(now,secs)
+    p.hub_tick(clock_monotonic_us()/1000L,secs)
     p.rescue_tick(now,secs)
     let status=p.client.last_presence_json
     if status!="" && status!=p.last {
@@ -754,9 +797,58 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         let res = p.handle_switch_origin(origin, now, secs)
         let _ = reply.send(res)
       }
+      Ok(Some(ToolResult(call_id, req_ws_gen, resp_json))) => {
+        let _ = p.take_tool_result(call_id, req_ws_gen, resp_json, now, secs)
+      }
+      Ok(Some(ToolProcessStarted(call_id, req_ws_gen, tok, err_json))) => {
+        let kept_opt = p.tools.take_pending_proc(tok)
+        if req_ws_gen != p.tools.ws_gen || p.client.ws_handle.is_none() {
+          match kept_opt {
+            Some(kept) => stop_kept_proc(kept)
+            None => ()
+          }
+        } else {
+          let resp_json = match kept_opt {
+            Some(kept) => base_codec::json_stringify(p.tools.register_started_proc(kept))
+            None => if err_json.length() > 0 { err_json } else { base_codec::json_stringify(station_devices::dt_err("failed", "process failed to start")) }
+          }
+          let _ = p.take_tool_result(call_id, req_ws_gen, resp_json, now, secs)
+        }
+      }
+      Ok(Some(ToolMemberAsk(viewer, method, path, body, reply))) => {
+        match p.members.sink {
+          None => { let _ = reply.send((0, "")) }
+          Some((queue, wake)) => {
+            if queue.full() {
+              let _ = reply.send((503, "{\"error\":\"the station is busy; try again shortly\"}"))
+            } else {
+              p.serial -= 1L
+              let token = p.serial
+              p.members.tool_asks.set(token, reply)
+              let ask = MemberAsk::{
+                viewer: viewer,
+                method: method,
+                path: path,
+                headers: "{\"content-type\":\"application/json\"}",
+                body: body,
+                token: token,
+                inbox: p.inbox,
+                once: None,
+                cancel: host_runtime::CancelToken::new(),
+              }
+              if queue.put(MemberNote::Asked(ask)) {
+                if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+              } else {
+                let _ = p.members.tool_asks.remove(token)
+                let _ = reply.send((503, "{\"error\":\"the station is stopping\"}"))
+              }
+            }
+          }
+        }
+      }
       Ok(Some(ReloadCloud(reply))) => {
         if store.reload_state_if_changed() {
-          p.members_changed(secs); p.hub_on_change(now,secs); p.rosters_changed(); p.mark_lock_sync_dirty(); p.ways_cloud_changed(now, secs)
+          p.members_changed(secs); p.hub_on_change(clock_monotonic_us()/1000L,secs); p.rosters_changed(); p.mark_lock_sync_dirty(); p.ways_cloud_changed(now, secs)
           if p.opening != 0L { p.stale_open = true }
           if p.client.ws_handle.is_some() { p.disconnect(None, "membership changed", now, secs) }
           store.reached = false; p.next = now
@@ -766,6 +858,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
   }
   p.hub_disconnect(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,"station stopping")
+  p.members.builds.flush_on_stop(store,clock_now_ms(w)/1000L)
   for id in p.net.active.keys() {
     match p.net.active.get(id) {
       Some(q) => {
@@ -794,8 +887,17 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       None => ()
     }
   }
-  p.rescue_stop_all()
+  p.rescue_stop_all(clock_now_ms(w)/1000L)
+  for line in p.said { io_eprintln(w,line) }
+  p.said.clear()
   p.tools.stop_all(w)
+  for token in p.members.tool_asks.keys() {
+    match p.members.tool_asks.get(token) {
+      Some(ch) => { let _ = ch.send((503, "{\"error\":\"station stopping\"}")) }
+      None => ()
+    }
+  }
+  p.members.tool_asks.clear()
   for local in p.forwards.by_local.keys() { p.shut(local) }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }

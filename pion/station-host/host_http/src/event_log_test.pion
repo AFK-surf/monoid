@@ -178,3 +178,27 @@ test "parity(event-log): custom keeps, handover validation, array compaction, an
   debug_assert(comp.seq_of("1f2e3d4c.43") == Some(43L) && comp.seq_of("0a0a0a0a.2").is_none(), "seq_of")
   debug_assert(comp.bytes == b_before && comp.kept.length() - comp.head == k_before, "next_seq does not pin bytes")
 }
+
+test "parity(event-log): clear invalidates prior ids, keeps numbering, and survives handover" {
+  let log = EventLog::new("1f2e3d4c")
+  let _ = log.append("thread", "{\"id\":1}", base_codec::json_str("all"), 0L, None)
+  let _ = log.append("overview", "{}", base_codec::json_str("a"), 0L, Some("overview\u{00}a"))
+  log.clear()
+  debug_assert(log.seq_of("1f2e3d4c.2").is_none(), "before clear cannot be resumed")
+  let next = log.append("overview", "{}", base_codec::json_str("a"), 0L, Some("overview\u{00}a"))
+  debug_assert(next.n == 4L, "append after clear gets n=4")
+  debug_assert(el_eq_ids(el_ids(log, "1f2e3d4c.3"), [4L]), "after .3 returns [4]")
+  debug_assert(log.bytes == next.text.length(), "bytes matches single new entry")
+
+  // Handover after clear preserves forgotten boundary and numbering.
+  let log2 = EventLog::new("1f2e3d4c")
+  let _ = log2.append("thread", "{\"id\":1}", base_codec::json_str("all"), 0L, None)
+  let _ = log2.append("thread", "{\"id\":2}", base_codec::json_str("all"), 0L, None)
+  log2.clear()
+  let cleared = match EventLog::from_kept(log2.kept_json(), 0L) {
+    Ok(l) => l
+    Err(e) => panic("from_kept after clear failed: " + e)
+  }
+  debug_assert(cleared.seq_of("1f2e3d4c.2").is_none(), "cleared handover rejects .2")
+  debug_assert(cleared.append("thread", "{}", base_codec::json_str("all"), 0L, None).n == 4L, "cleared handover continues at n=4")
+}

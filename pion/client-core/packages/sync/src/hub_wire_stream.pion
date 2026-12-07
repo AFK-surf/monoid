@@ -48,6 +48,15 @@ fn SharedHubLink::send_binary_k(
   may_send : () -> Bool,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  self.send_binary_made_k(fn() -> Result[HubFrame, effect::EffectError] { Ok(frame) }, may_send, k)
+}
+
+fn SharedHubLink::send_binary_made_k(
+  self : SharedHubLink,
+  make : () -> Result[HubFrame, effect::EffectError],
+  may_send : () -> Bool,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
   self.outgoing.with_permit_k(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     if self.closed || self.handle == 0L {
       done(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
@@ -56,6 +65,10 @@ fn SharedHubLink::send_binary_k(
     if effect::is_interrupted() || !may_send() {
       done(effect::Exit::Interrupted)
       return
+    }
+    let frame = match make() {
+      Ok(frame) => frame
+      Err(e) => { done(effect::Exit::Failed(e)); return }
     }
     match hub_encode(frame) {
       Some(data) => {
@@ -437,33 +450,9 @@ fn SharedHubLink::exchange_k(
     k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
     return
   }
-  if self.online.get(req.workspace + "/" + req.station) != Some(true) {
+  if !self.is_online(req.workspace + "/" + req.station) {
     k(effect::Exit::Failed(hub_reset_error(HUB_STATION_OFFLINE)))
     return
-  }
-  let headers : Array[base_codec::Json] = []
-  for pair in req.headers {
-    headers.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
-  }
-  let fields = base_codec::json_obj([
-    ("method", base_codec::json_str(req.method_name)),
-    ("path", base_codec::json_str(req.path)),
-    ("headers", base_codec::json_arr(headers)),
-    ("credential", base_codec::json_str(credential)),
-    ("sse", base_codec::json_bool(req.sse)),
-  ])
-  let meta = base_codec::json_stringify(fields)
-  let whole = hub_make_open(req.workspace, req.station, meta, req.body)
-  let all_sent = whole.is_some()
-  let initial = match whole {
-    Some(payload) => payload
-    None => match hub_make_open(req.workspace, req.station, meta, Bytes::new(0)) {
-      Some(payload) => payload
-      None => {
-        k(effect::Exit::Failed(hub_reset_error(HUB_UNSUPPORTED)))
-        return
-      }
-    }
   }
   self.next_sid += 1L
   let st = HubStream::{
@@ -473,31 +462,47 @@ fn SharedHubLink::exchange_k(
     remote_ended: false,
     error: None,
     queued_bytes: 0,
-    send_credit: HUB_WINDOW - (if all_sent { req.body.length() } else { 0 }),
+    send_credit: HUB_WINDOW,
     read_granted_total: HUB_WINDOW.to_int64(),
     read_decoded_total: 0L,
     read_wire_credit: HUB_WINDOW,
     send_wakeup: effect::Deferred::new(),
     sent_open: false,
-    sent_fin: all_sent,
+    sent_fin: false,
     received_fin: false,
   }
   self.streams.set(st.sid, st)
-  let open = HubFrame::{
-    kind: HUB_OPEN, flags: st.lane | (if all_sent { HUB_FIN } else { 0 }), sid: st.sid, payload: initial,
-  }
-  self.send_binary_k(open, fn() -> Bool {
-    if may_send() {
-      started[0] = true
-      st.sent_open = true
-      true
-    } else {
-      false
+  self.send_binary_made_k(fn() -> Result[HubFrame, effect::EffectError] {
+    let headers : Array[base_codec::Json] = []
+    for pair in req.headers_now() {
+      headers.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
     }
-  }, fn(ex : effect::Exit[Unit]) -> Unit {
+    let fields = base_codec::json_obj([
+      ("method", base_codec::json_str(req.method_name)),
+      ("path", base_codec::json_str(req.path)),
+      ("headers", base_codec::json_arr(headers)),
+      ("credential", base_codec::json_str(credential)),
+      ("sse", base_codec::json_bool(req.sse)),
+    ])
+    let meta = base_codec::json_stringify(fields)
+    let whole = hub_make_open(req.workspace, req.station, meta, req.body)
+    let all_sent = whole.is_some()
+    let initial = match whole {
+      Some(payload) => payload
+      None => match hub_make_open(req.workspace, req.station, meta, Bytes::new(0)) {
+        Some(payload) => payload
+        None => return Err(hub_reset_error(HUB_UNSUPPORTED))
+      }
+    }
+    if all_sent { st.send_credit -= req.body.length() }
+    st.sent_fin = all_sent
+    started[0] = true
+    st.sent_open = true
+    Ok(HubFrame::{ kind: HUB_OPEN, flags: st.lane | (if all_sent { HUB_FIN } else { 0 }), sid: st.sid, payload: initial })
+  }, may_send, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => {
-        let upload = if all_sent { None } else {
+        let upload = if st.sent_fin { None } else {
           let run = HubUpload::{ link: self, stream: st, body: req.body, may_send: may_send }
           Some(self.sh.rt.fork_quiet_named("hub-upload", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             run.step_k(0, fn(sent : effect::Exit[Unit]) -> Unit {

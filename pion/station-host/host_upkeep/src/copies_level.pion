@@ -273,15 +273,14 @@ fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data 
     let path = match found.get(hash) { Some(p) => p; None => { missing += 1; return Ok(()) } }
     // (a file changed since the export named it, or one that cannot be read, is not sent: missing; a transcript's chunk
     // gone meanwhile was folded into a newer head, which is gone on with, places.ts `isSkippableSendFileError`)
-    let bytes = match read_own(path, PLACE_MOST) {
+    let bytes = match read_verified_own(path, hash, PLACE_MOST) {
       Ok(Some(b)) => b
       Ok(None) if transcript => return Err(fail("ENOENT: " + path))
       Ok(None) => { missing += 1; return Ok(()) }
-      // (a link or not a file in its place is not sent, as one gone; any other failure to read it fails the level)
-      Err(e) if e.starts_with("a link") || e.starts_with("not a file") => { missing += 1; return Ok(()) }
+      // (a link, non-file, or hash mismatch since export is not sent, as one gone; other read errors fail the level)
+      Err(e) if e.starts_with("a link") || e.starts_with("not a file") || e.starts_with("hash mismatch") => { missing += 1; return Ok(()) }
       Err(e) => return Err(fail(e))
     }
-    if crypto::sha256_hex(bytes) != hash { missing += 1; return Ok(()) }
     let _ = ask_place(plane, stop, ws, peer, req("replica.put", ws, origin, [("kind",base_codec::json_str("file")),("name",base_codec::json_str(hash))]), Some(bytes))?
     k.files.set(hash,true)
     uploaded += 1

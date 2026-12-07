@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 
@@ -29,7 +29,7 @@ pub struct Search {
   area : SearchScope
   stations : Array[String]
   list : ListDetail
-  by_station : Array[(String, base_codec::Json)]
+  by_station : Array[(String, codec::Json)]
   mut query : String
   mut filter : Int
   mut editing : Bool
@@ -72,7 +72,7 @@ pub fn Search::subscriptions(self : Search) -> Array[SurfaceEffect] {
   }
 }
 
-fn search_chat(item : base_codec::Json, station : String) -> DetailRow {
+fn search_chat(item : codec::Json, station : String) -> DetailRow {
   let key = first(item, ["session", "chat", "id"])
   let title = first(item, ["title", "chatTitle"])
   let summary = first(item, ["foundText", "text", "stateText", "line"])
@@ -83,7 +83,7 @@ fn search_chat(item : base_codec::Json, station : String) -> DetailRow {
   }
 }
 
-fn search_result(item : base_codec::Json, kind : String, station : String) -> DetailRow {
+fn search_result(item : codec::Json, kind : String, station : String) -> DetailRow {
   let station = if station == "" { field(item, "station") } else { station }
   if kind == "chat" { return search_chat(item, station) }
   let content = field(item, "text")
@@ -110,7 +110,7 @@ fn search_result(item : base_codec::Json, kind : String, station : String) -> De
   }
 }
 
-fn station_search_target(kind : String, station : String, item : base_codec::Json) -> Option[SurfaceEffect] {
+fn station_search_target(kind : String, station : String, item : codec::Json) -> Option[SurfaceEffect] {
   let session = field(item, "chat")
   match kind {
     "history" if session != "" => Some(SurfaceEffect::Navigate("History", obj([
@@ -144,7 +144,7 @@ fn station_search_target(kind : String, station : String, item : base_codec::Jso
 }
 
 /// The host delivers only values of the active subscription specs.
-pub fn Search::receive(self : Search, station : String, answer : base_codec::Json) -> Unit {
+pub fn Search::receive(self : Search, station : String, answer : codec::Json) -> Unit {
   let mut found = false
   for i in 0..<self.by_station.length() {
     if self.by_station[i].0 == station { self.by_station[i] = (station, answer); found = true; break }

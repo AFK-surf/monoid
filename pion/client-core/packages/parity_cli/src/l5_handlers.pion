@@ -18,7 +18,8 @@ import "sync"
 import "views"
 import "wire"
 
-fn make_real_sqlite_shell(rt : effect::Runtime, world : World) -> shell::Shell {
+fn make_real_sqlite_shell(rt : effect::Runtime, world : World, random_seed : Option[Int] = None) -> shell::Shell {
+  let rng = match random_seed { Some(seed) => Some(effect::Rng::new(seed)); None => None }
   shell::Shell::stood_in(
     rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -49,7 +50,16 @@ fn make_real_sqlite_shell(rt : effect::Runtime, world : World) -> shell::Shell {
         }
       }
     },
-    fn(n : Int) -> Bytes { Bytes::new(n) },
+    fn(n : Int) -> Bytes {
+      let bytes = Bytes::new(n)
+      match rng {
+        Some(r) => {
+          for i in 0..<n { bytes[i] = r.below(256).to_byte() }
+        }
+        None => ()
+      }
+      bytes
+    },
   )
 }
 

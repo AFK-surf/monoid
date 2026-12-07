@@ -138,7 +138,15 @@ fn create_chat_in_db(
         if chosen.runtime != caller_runtime {
           use_effort = base_codec::json_null()
         }
-        match base_codec::json_get(args,"effort") { Some(v) => use_effort=v; _ => () }
+        match base_codec::json_get(args,"effort") {
+          Some(v) => use_effort=v
+          None => if use_effort is Null {
+            match usual_effort(t,opener_str,chosen.runtime,chosen.model,now)? {
+              Some(e) => use_effort = base_codec::json_str(e)
+              None => ()
+            }
+          }
+        }
         let profile = pick_profile(ws,field(cloud,"workspace"),chosen.runtime,chosen.model)?
         use_rt = base_codec::json_str(chosen.runtime)
         use_prof = base_codec::json_str(profile.id)
@@ -322,7 +330,7 @@ fn format_card_labels(card_raw : String, options_raw : String) -> String {
   labels.join(", ")
 }
 
-fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
   let lines = StringBuilder()
   let from = thread_before(db,th,before,reference)?
   let address = match db.first("SELECT channel, thread_ts FROM threads WHERE id=?1", [th])? {
@@ -362,6 +370,105 @@ fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, referen
   Ok(lines.to_string())
 }
 
+fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  if db.autocommit() {
+    db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[String, sql_db::SqlError] {
+      thread_lines_in_tx(db, th, before, reference, count)
+    })
+  } else {
+    thread_lines_in_tx(db, th, before, reference, count)
+  }
+}
+
+fn default_prepare_session_up_jobs(key : String) -> Result[Unit, String] {
+  // Never block the sessions actor thread waiting on ReadIndexBuilder: during startup
+  // the builder's handover gate stays closed until the same sessions actor processes
+  // `Serving`, so synchronous wait here would self-deadlock. Enqueue non-blockingly
+  // and let the caller fall back to `station_store::up_job_ids` immediately.
+  match active_read_index_builder() {
+    Some(b) => {
+      b.enqueue_keys([KEY_SESSION_PREFIX + key])
+      Err("session_up_jobs unready; enqueued async backfill")
+    }
+    None => Err("no active read index builder")
+  }
+}
+
+/// Stops all running/restarting jobs and DB-recorded up jobs (including exited services) for a
+/// manually archived session, preparing `session_up_job_rows` first when unready and falling back
+/// to `station_store::up_job_ids` even if preparation fails (matching Node `actor.putAway()`).
+fn stop_archived_session_jobs(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  archived : String,
+  now : Int64,
+  prepare_up_jobs : (String) -> Result[Unit, String] = default_prepare_session_up_jobs,
+  stop_db_job : Option[(String) -> Result[Unit, String]] = None,
+) -> Result[Unit, sql_db::SqlError] {
+  let stopped_ids : Map[String, Bool] = Map::new()
+  for j in jobs.list(Some(archived)) {
+    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+      match jobs.stop(j.id, now, true) {
+        Ok(_) => {
+          stopped_ids.set(j.id, true)
+          let _ = station_sys::write_file_mode(j.log_path, "\n[still.fail] stopped: its chat ended\n".to_bytes(), 384, true)
+        }
+        Err(e) => return Err(reject(e))
+      }
+    }
+  }
+  let mut use_up_index = false
+  if db.has_schema("table", "session_up_job_meta").unwrap_or(false) {
+    match readops_chats::session_up_jobs_ready(db, base_codec::json_str(archived)) {
+      Ok(true) => use_up_index = true
+      Ok(false) => {
+        let _ = prepare_up_jobs(archived)
+        use_up_index = readops_chats::session_up_jobs_ready(db, base_codec::json_str(archived)).unwrap_or(false)
+      }
+      Err(_) => ()
+    }
+  }
+  let db_ids : Array[String] = if use_up_index {
+    match db.all(
+      "SELECT j.id FROM session_up_job_rows i JOIN jobs j ON j.rowid = i.job_rowid WHERE i.session = ?1",
+      [base_codec::json_str(archived)],
+    ) {
+      Ok(rows) => {
+        let xs : Array[String] = []
+        for r in rows {
+          let id = text_column(r, "id")
+          if id != "" { xs.push(id) }
+        }
+        xs
+      }
+      Err(_) => station_store::up_job_ids(db, archived).unwrap_or([])
+    }
+  } else {
+    station_store::up_job_ids(db, archived).unwrap_or([])
+  }
+  for id in db_ids {
+    if stopped_ids.contains(id) { continue }
+    match stop_db_job {
+      Some(stop_fn) => {
+        match stop_fn(id) {
+          Ok(_) => stopped_ids.set(id, true)
+          Err(e) => return Err(reject(e))
+        }
+      }
+      None => {
+        match jobs.stop(id, now, true) {
+          Ok(_) => stopped_ids.set(id, true)
+          Err(_) => {
+            let _ = db.run("UPDATE jobs SET state = 'stopped', ended_at = COALESCE(ended_at, ?1) WHERE id = ?2", [sql_db::int64_to_json(now), base_codec::json_str(id)])
+            stopped_ids.set(id, true)
+          }
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
 fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String) -> Result[String,sql_db::SqlError] {
   archive_chat_at(db,jobs,owner,caller,key,clock_now_ms(w))
 }
@@ -374,22 +481,20 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
   let row = match db.first("SELECT archived_by FROM sessions s WHERE key=?1 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM sessions c WHERE c.key=?2 AND COALESCE(c.ws,?3)=COALESCE(s.ws,?3)))",[target,src,base_codec::json_str(home_ws)])? { Some(r) => r; None => return Err(reject("unknown chat")) }
   if text_column(row,"archived_by") == "manual" { return Ok("Already archived "+key) }
   let outcome = station_store::archive_session(db,key,now)?
+  let change_rows = archive_change_rows(outcome.threads, outcome.sessions, outcome.leaders)
+  if change_rows.length() > 0 {
+    match owner.told { Some(tell) => tell(change_rows); None => () }
+  }
+  for leader in outcome.leaders {
+    told_session(owner,leader)
+  }
   for archived in outcome.sessions {
     told_session(owner,archived)
     owner.archived.push(archived)
     match owner.warm.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     match owner.active.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     end_left_of(owner,archived)
-    for j in jobs.list(Some(archived)) {
-      if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
-        match jobs.stop(j.id,now,true) {
-          Ok(_) => {
-            let _ = station_sys::write_file_mode(j.log_path, "\n[still.fail] stopped: its chat ended\n".to_bytes(), 384, true)
-          }
-          Err(e) => return Err(reject(e))
-        }
-      }
-    }
+    stop_archived_session_jobs(db, jobs, archived, now)?
   }
   Ok("Archived "+key)
 }
@@ -508,7 +613,7 @@ fn new_chat_with_mkdir(t : sql_db::Db, data : String, title_text : String, creat
   let ts = base_codec::json_str(station_store::format_message_ts(now,seq))
   let row = match t.first("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT',?1,?2,?3,?4,?5) RETURNING id",[ts,title,creator,at,keyarg])? { Some(r) => r; None => return Err(reject("could not open thread")) }
   let thread = row_id(row,"id")?
-  let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,'ember',?)",[sql_db::row_val(row,"id"),keyarg,at])?
+  let _ = station_store::join_thread(t,thread,key,"ember",now)?
   if !mkdir_fn(wd) { return Err(reject("could not create chat workspace")) }
   Ok((key,thread))
 }

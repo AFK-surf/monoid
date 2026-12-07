@@ -1,7 +1,10 @@
 {
   "track": "Test-Matrix-P",
   "part": "wave4_p1",
-  "range": ["packed-stream.test.ts", "policy-decisions-bounded.test.ts"],
+  "range": [
+    "packed-stream.test.ts",
+    "policy-decisions-bounded.test.ts"
+  ],
   "files": [
     {
       "ts_file": "station/test/packed-stream.test.ts",
@@ -14,15 +17,23 @@
         {
           "file": "pion/station/packages/packed/src/packed_test.pion",
           "test": "answer_table validates frames and encodes exact hex"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/unarchive_test.pion",
+          "test": "parity(packed-stream): restore_transcript and packed_read_segments enforce checksum, offsets, and frame size"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/unarchive_test.pion",
+          "test": "parity(packed-stream): 4 MiB single-frame early stop returns bounded prefix"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "bounded read-byte counter proving early stop inside a 4 MiB single-frame zstd archive",
-        "truncated checksum rejection in restoreFile preserving packed .zst",
-        "multi-frame offset slicing and wrong-size frame rejection"
+      "bugs_fixed": [
+        "pion/station/packages/transcript_io/src/transcript_io.pion: upgraded packed_read_segments to 64 KiB streaming zstd chunks via zstd.open/zstd.push(most)/shell_call_wait(zstd.close) with <= 1 MiB output slices, rejecting under-declared frame size and truncated checksum frames (pos >= f.packed && !last_whole) before callback delivery and fixing per-frame zstd handle leak"
       ],
-      "notes": "packed_test.pion covers seek table encoding/decoding and frame validation; streaming read-budget and restoreFile assertions remain deferred."
+      "missing_assertions": [
+        "station/test/packed-stream.test.ts:12-41: stopping after the first decompressed slice of a highly compressible 4 MiB all-zero single frame (147 B compressed) without unpacking all 4 MiB in one call requires pause-and-drain output chunking in client/shell zstd.push; additionally, compressed bytes-read budget (< packed.length) is not asserted without a test-only I/O counter hook on packed_read_segments, and over-declared frame size on early stop delivers the first slice rather than failing upfront"
+      ],
+      "notes": "Streaming 64 KiB zstd chunks, async zstd.close handle cleanup, pre-delivery declared-size & truncated-checksum rejection (0 B delivered on cut 16 B checksum frame), multi-frame offset slicing, and incompressible 4 MiB early-stop prefix are verified; pause-and-drain for 4 MiB all-zero frames and compressed bytes-read budget assertion remain partial."
     },
     {
       "ts_file": "station/test/page-letter-index.test.ts",
@@ -39,18 +50,72 @@
     },
     {
       "ts_file": "station/test/parts.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "dynamic StationParts route/overview/tool registration, viewerMay gating, and in-memory carry/takeUp across handover"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
+          "test": "parity(parts): read-only viewer writes only what own_mark and posted reads allow; member writes allowed"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
+          "test": "parity(parts): subsystem tools appear as subsystems are enabled and hidden tools stay excluded"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
+          "test": "parity(parts): overview fields each appear once without duplicate keys"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
+          "test": "parity(parts): in-memory state carries over to next process via handover file and settles cleanly"
+        },
+        {
+          "file": "pion/station-host/host_http/src/http_test.pion",
+          "test": "parity(parts): Routes dispatches dynamically added routes, 503 before ready, 404/405, and 200 after mount"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-parts.test.ts",
+          "test": "blackbox HTTP: POST /batch dispatches sub-requests, enforces RBAC, validation & cross-workspace isolation"
+        }
       ],
-      "notes": "Pion host wires business subsystems statically in process rather than via a dynamic StationParts registry."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/mcp.pion: gated feedback_send/feedback_reply inside mcp_indirect_decl by remoting.feedback so disabled conditional tools cannot leak schemas via station_tool"
+      ],
+      "missing_assertions": [],
+      "notes": "Covered by parts_parity_test.pion + http_test.pion (503 before ready -> 200 after mount) + real-binary blackbox HTTP tests: raw JSON GET /overview top-level key uniqueness (verifying both profiles and connects present with zero duplicates), POST /batch dispatch, viewer RBAC, and /mcp agents' door tools/list & unknown-tool refusal."
     },
     {
       "ts_file": "station/test/passwords.test.ts",
       "status": "ported_new",
-      "pion_tests": [{"file": "pion/station-host/host_passwords/src/passwords_test.pion", "test": "host_passwords: full ask -> event -> HTTP routes -> grant/deny/cancel/expire/archive -> spend + history"}, {"file": "pion/station-host/host_passwords/src/passwords_test.pion", "test": "host_passwords R2 adversarial: P1-2 fail-closed lock, P1-3 atomic commit, P1-4 lease+idle, P1-5 carry, P2-1 wrong-session+sweep, P2-3 slack starter"}, {"file": "pion/station-host/host_sessions/src/passwords_mcp_test.pion", "test": "password_run cwd helpers enforce strict POSIX semantics and Windows drive/UNC semantics"}, {"file": "pion/station-host/host_passwords/src/domain_passwords_parity_test.pion", "test": "domain(passwords): card_outbox failure rolls back deny and cancel atomically and retries cleanly"}, {"file": "pion/station-host/host_passwords/src/domain_passwords_parity_test.pion", "test": "domain(passwords): carry_json rejects revokedAt/deleted rows, scrubber redacts env+custom secrets, and NUL fails closed"}, {"file": "pion/station-host/tests/e2e/passwords.test.ts", "test": "host_passwords E2E: password_use -> SSE event -> /passwords/requests -> grant/deny/cancel/archive -> password_run"}, {"file": "pion/station-host/tests/e2e/passwords.test.ts", "test": "host_passwords E2E (#2/#3/#4/#5/#6/#7): real once-grant SSE approval, Ed25519+OpenSSH RSA SSH_AUTH_SOCK, session-only notice (no entries leak), proxy omits hidden, NUL & <4B checks"}],
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_passwords/src/passwords_test.pion",
+          "test": "host_passwords: full ask -> event -> HTTP routes -> grant/deny/cancel/expire/archive -> spend + history"
+        },
+        {
+          "file": "pion/station-host/host_passwords/src/passwords_test.pion",
+          "test": "host_passwords R2 adversarial: P1-2 fail-closed lock, P1-3 atomic commit, P1-4 lease+idle, P1-5 carry, P2-1 wrong-session+sweep, P2-3 slack starter"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/passwords_mcp_test.pion",
+          "test": "password_run cwd helpers enforce strict POSIX semantics and Windows drive/UNC semantics"
+        },
+        {
+          "file": "pion/station-host/host_passwords/src/domain_passwords_parity_test.pion",
+          "test": "domain(passwords): card_outbox failure rolls back deny and cancel atomically and retries cleanly"
+        },
+        {
+          "file": "pion/station-host/host_passwords/src/domain_passwords_parity_test.pion",
+          "test": "domain(passwords): carry_json rejects revokedAt/deleted rows, scrubber redacts env+custom secrets, and NUL fails closed"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/passwords.test.ts",
+          "test": "host_passwords E2E: password_use -> SSE event -> /passwords/requests -> grant/deny/cancel/archive -> password_run"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/passwords.test.ts",
+          "test": "host_passwords E2E (#2/#3/#4/#5/#6/#7): real once-grant SSE approval, Ed25519+OpenSSH RSA SSH_AUTH_SOCK, session-only notice (no entries leak), proxy omits hidden, NUL & <4B checks"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "Full password lifecycle, card_outbox rollback on grant/deny/cancel, carry_json fail-closed on revokedAt/deleted rows, custom field env/proxy gating & scrubber redaction, handover notice redaction, and live E2E password_run subprocess execution covered."
@@ -107,57 +172,75 @@
         {
           "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
           "test": "a session told a notice it has not taken has input pending: its wait is not given over it"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(pending-existence): 2000 pending messages stops after 1 row, never reads body columns, and merges multi-session pending order"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite authorizer proving message/letter body columns are not read",
-        "multi-session pending enumeration merge order and workspace-rejoin index-setup resumption"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/workspace_tools.pion + turns.pion: added station_store::has_pending_db, passed it directly into returning_sessions_in_with SAVEPOINT snapshot so back_in_workspace_plan excludes orphan deliveries without snapshot tear, and replaced unindexed UNION ALL in turns.pion"
       ],
-      "notes": "Verified production HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN and join semantics (orphan/edit exclusion, letter inclusion)."
+      "missing_assertions": [
+        "station/test/pending-existence.test.ts:64-88,104-107 (Store.sessionsWithPending production API & bounded single-session visit count)",
+        "station/test/pending-existence.test.ts:178-253 (Hub leftWorkspace/takeUp/goOn orchestration)"
+      ],
+      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows via sqlite3_stmt_status, zero body-column reads, join semantics, single-snapshot WAL back_in_workspace_with rejoin filtering (running/message/letter only, excluding orphans/offline/other-ws), and sorted unique multi-session pending enumeration."
     },
     {
       "ts_file": "station/test/pending-handed-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(pending-handed-bounded): production SQL uses partial pending indexes without SCAN or TEMP B-TREE and obeys ordering"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(pending-handed-bounded): 40 vs 4000 backlog vm_steps invariance and combined message+letter timestamp merge ordering"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "40 vs 4000 row SQLite UDF visit-count invariance",
-        "combined message+letter timestamp merge ordering in Store.pendingHanded"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/session_actions.pion: added station_store::pending_handed_db and mark_handed_delivered_db (bounded 1000-token capture + per-token markDelivered) and wired into production drop_pending so 1006 pending leaves 6 and orphan-only deliveries return false"
       ],
-      "notes": "Verified production PENDING_HANDED_MESSAGES_SQL and PENDING_HANDED_LETTERS_SQL EXPLAIN QUERY PLAN (deliveries_pending/letter_deliveries_pending seek, no SCAN, no TEMP B-TREE), orphan/delivered exclusion, and limit."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: verified production PENDING_HANDED_MESSAGES_SQL and PENDING_HANDED_LETTERS_SQL EXPLAIN QUERY PLAN (no SCAN, no TEMP B-TREE), 40 vs 4000 row sqlite3_stmt_status vm_steps invariance with 0 fullscan steps, production station_store::pending_handed_db full merged list + limit=3 + limit=0 + orphan/delivered exclusion, and bounded 1000-token drop_pending (1006 -> 6 -> 0)."
     },
     {
       "ts_file": "station/test/people-at-unused.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(people-at-unused): fresh store omits unused station-wide indexes while reopen preserves existing ones"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(people-at-unused): reopening older store never rebuilds unused indexes while existing stores preserve them"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "DatabaseSync.prototype.exec UDF visit-count instrumentation proving 0 rows scanned on reopen"
-      ],
-      "notes": "Verified fresh station_store::init_schema omits entries_people_at and closed_cards_at while reopening an existing DB preserves both indexes."
+      "missing_assertions": [],
+      "notes": "Verified fresh store omits entries_people_at and closed_cards_at, reopening 40 vs 400 row stores emits 0 CREATE INDEX queries for either index via Db::set_query_observer, and existing stores keep both usable by concurrent connections via INDEXED BY."
     },
     {
       "ts_file": "station/test/permissions.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/helper_permission_watch_test.pion", "test": "the Helper overview reports ordered macOS permissions and includes Local Network only when known"}],
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/helper_permission_watch_test.pion",
+          "test": "the Helper overview reports ordered macOS permissions and includes Local Network only when known"
+        }
+      ],
       "bugs_fixed": [],
-      "missing_assertions": ["HelperFiles event and TTL matrix, local-network settings and prompts for removable and network disks"],
+      "missing_assertions": [
+        "station/test/permissions.test.ts:137-501 (HelperFiles event and TTL matrix, local-network settings and prompts for removable and network disks)"
+      ],
       "notes": "mac_screen_audio.mjs reaches the permissions route and overview event over real member QUIC, checking write permission and grant ordering. simulator_screen.mjs checks native Helper screen recording status through MCP."
     },
     {
       "ts_file": "station/test/person-carry.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
@@ -166,17 +249,19 @@
         {
           "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
           "test": "P1-6: personal chain quota enforces 8 chains per person and person-resets grants +1 room"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
+          "test": "parity(person-carry): restart persistence preserves chains and workspaces heard in and catches up across stations"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "full multi-station restart persistence and live-mesh person-chain carry catch-up"
-      ],
-      "notes": "Core person-lock sync and 8-chain cap are verified in host_mesh; full multi-station restart carry E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Person-lock sync, 8-chain quota, workspace scoping, restart persistence, and two-station catch-up routed through real Plane::request_head are all covered in host_mesh."
     },
     {
       "ts_file": "station/test/person-forks.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
@@ -185,25 +270,52 @@
         {
           "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
           "test": "P1-1: moved pin rejects brought log beaten by longer local person-chain fork before any disk write"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
+          "test": "parity(person-forks): two stations exchanging diverging personal-lock forks converge to removal branch and persist across restart"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "two-station live exchange of diverging personal-lock forks over mesh"
-      ],
-      "notes": "Fork choice and longer local person-chain defense verified in host_mesh; multi-station live fork exchange remains partial."
+      "missing_assertions": [],
+      "notes": "Fork choice, longer local person-chain defense, and two-station diverging personal-lock fork convergence + restart persistence routed through real Plane::request_head are all covered in host_mesh."
     },
     {
       "ts_file": "station/test/person-lock.test.ts",
       "status": "ported_new",
-      "pion_tests": [{"file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion", "test": "lock-bind parity: carried unbound member self-binds with real Ed25519 proof; invalid proofs refused; rival bindings resolved"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion", "test": "parity(person-lock): only a member's own device binds them to a lock"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion", "test": "parity(person-lock): chain holds only as signed by a device on it"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion", "test": "parity(person-lock): device admitted on bound personal lock alone, longest-heard wins, and fork rejected"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion", "test": "parity(person-lock): sign_key delegation, web device expiry/remove, and ws commitments"}, {"file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion", "test": "person_sync: malicious cloud refused on unpinned genesis, forgery, rollback, fork/aside, and vault takeover"}],
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+          "test": "lock-bind parity: carried unbound member self-binds with real Ed25519 proof; invalid proofs refused; rival bindings resolved"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion",
+          "test": "parity(person-lock): only a member's own device binds them to a lock"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion",
+          "test": "parity(person-lock): chain holds only as signed by a device on it"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion",
+          "test": "parity(person-lock): device admitted on bound personal lock alone, longest-heard wins, and fork rejected"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_person_lock_test.pion",
+          "test": "parity(person-lock): sign_key delegation, web device expiry/remove, and ws commitments"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion",
+          "test": "person_sync: malicious cloud refused on unpinned genesis, forgery, rollback, fork/aside, and vault takeover"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "All 5 Node person-lock test groups (binding rules, chain signers/tampering, admit vs admit_person, production person_sync rollback/fork rejection via apply_text_frame, sign_key delegation, web/web.remove/ws bounds) verified in station_cloud."
     },
     {
       "ts_file": "station/test/person-presence-sync.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
@@ -212,14 +324,27 @@
         {
           "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
           "test": "a peer that does not answer is asked again after a backoff that doubles"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
+          "test": "parity(person-presence-sync): Plane presence open batches person_lock.get on stillfail and suppresses on comma"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion",
+          "test": "person_sync: wakeup -> person_lock.get, delta & full apply, reconnect catch-up, and lone surrogate WTF-8 preservation"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion",
+          "test": "person_sync: leaving wsA while staying in unlocked wsB still refreshes kept root; vault ranking uses non_removal_at and deterministic genesis tie-break"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion",
+          "test": "person_sync: Comma ignores inbound wakeups and replies; multi-ask reconnect packs batched frame"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Comma provider open catch-up and inbound person_lock wakeup suppression",
-        "leaving workspace A while staying in unlocked workspace B refresh matrix"
-      ],
-      "notes": "Peer person-lock sync and backoff retry verified in host_mesh; cloud presence wakeup and multi-workspace leave orchestration remain partial."
+      "missing_assertions": [],
+      "notes": "Peer person-lock sync, backoff retry, real Plane::completed WS-open batching on stillfail vs suppression on comma, inbound person_lock wakeup gating, and multi-workspace leave refresh are all covered."
     },
     {
       "ts_file": "station/test/phone-outcome-outbox.test.ts",
@@ -271,7 +396,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "PiDriver subprocess launch and account-pool integration"
+        "station/test/pi.test.ts:91-351 (PiDriver subprocess launch and account-pool integration)"
       ],
       "notes": "parse_pi/src/pi_test.pion covers all 10 Pi wire/framing/error/retry/compaction/handover/crash-recovery cases; driver spawn integration remains partial."
     },
@@ -327,7 +452,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node main-thread syncCalls instrumentation and macOS HelperGrants /Volumes mount enumeration"
+        "station/test/places-drive-main-thread.test.ts:55-174 (Node main-thread syncCalls instrumentation and macOS HelperGrants /Volumes mount enumeration)"
       ],
       "notes": "Verified observable host_connects drive_root_view and drive_roots_view states (ok/missing/not_a_directory) against config.json; Node main-thread sync-call guard and macOS Helper grant prompts remain deferred."
     },
@@ -346,7 +471,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "macOS Helper / volume mount enumeration and symlink escape cases in drive/places.ts"
+        "station/test/places.test.ts:110-298 (macOS Helper / volume mount enumeration and symlink escape cases in drive/places.ts)"
       ],
       "notes": "Protected folders and places_from_jvals verified in readops_core_test.pion."
     },
@@ -394,7 +519,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node main-thread syncCalls guard and macOS platform.mountsSoon/cwds caching"
+        "station/test/platform-cloud-disk-main-thread.test.ts:34-99 (Node main-thread syncCalls guard and macOS platform.mountsSoon/cwds caching)"
       ],
       "notes": "Verified station_ops::disk_free/is_disk_low missing-path handling and station_cloud::parse_cloud_state/serialize_cloud_state idempotency; Node sync-call instrumentation remains deferred."
     },
@@ -428,13 +553,13 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "OS platform helpers beyond POSIX/Windows path join: process tree, mounts, env, and shell quoting parity"
+        "station/test/platform.test.ts:24-490 (OS platform helpers beyond POSIX/Windows path join: process tree, mounts, env, and shell quoting parity)"
       ],
       "notes": "POSIX join, trailing slash, and Windows drive-letter join_path semantics verified in footprint_test.pion and readops_core_test.pion; remaining OS helpers deferred."
     },
     {
       "ts_file": "station/test/policy-checks-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
@@ -443,28 +568,40 @@
         {
           "file": "pion/station-host/host_sessions/src/decisions_test.pion",
           "test": "dec_query_recent_and_summary filters workspace inside SQL before LIMIT 30"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(policy-checks-bounded): 100 vs 1000 chats caps each option at 20 chats and keeps payload size bounded (< 400B delta)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
+          "test": "parity(policy-checks-bounded): readops_core::policy_checks_json_str matches main-thread dec_query_recent_and_summary exactly"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "100 vs 1000 chat payload-size invariance and 20-chat-per-option cap over automatic_decisions_view"
-      ],
-      "notes": "Verified workspace-scoped latest decision summary and EXPLAIN QUERY PLAN; 100-vs-1000 serialized size bound remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: exact deepEqual parity verified between readops_core::policy_checks_json_str and main-thread dec_query_recent_and_summary across 100 and 1000 chats (home=false & home=true), 20-chat-per-option cap, and < 400B payload growth."
     },
     {
       "ts_file": "station/test/policy-decisions-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/decisions_test.pion",
           "test": "dec_gather_undecided_page paginates past 200 sessions and propagates SQL errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(policy-decisions-bounded): 100 vs 1000 unrelated checks stays O(1) via decision_checks_session, mode before global scan, and 64-bit id isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
+          "test": "parity(policy-decisions-bounded): fallback branch selection, workspace moves/deletes, and dropped-index handling"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "decision_checks bounded backfill/index scan visit-count invariants"
-      ],
-      "notes": "Cursor pagination past 200 sessions verified in decisions_test.pion; SQLite UDF visit-count bounds remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 100 vs 1000 unrelated-check vm_steps & fullscan invariance, EXPLAIN QUERY PLAN (SCAN mode before global scan, sessions_by_connect, decision_checks_session), 64-bit ID isolation, exact use_global branch selection across all 7 scenarios, workspace moves/deletes vs whole-station view, and dropped-index fail-closed + main-thread fallback verified."
     }
   ]
 }

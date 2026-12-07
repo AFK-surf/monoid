@@ -83,6 +83,9 @@ if [ ! -f "$SHELL_LIB" ]; then
   echo "build-e2e-stdio.sh: missing shell library at $SHELL_LIB" >&2
   exit 1
 fi
+if [ "$UNAME_S" = "Darwin" ]; then
+  EXTRA_LIBS="$EXTRA_LIBS -Wl,-U,_mb_perf_on -Wl,-U,_mb_perf_note"
+fi
 
 BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pion-core-e2e-stdio.XXXXXX")"
 trap 'rm -rf "$BUILD_DIR"' EXIT

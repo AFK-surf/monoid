@@ -128,7 +128,7 @@ test "move-reads-bounded parity: chat_page limit<=2 across seeded tables and str
     }),
   )
   let target_key = "chat:c-0050"
-  let key_tables = ["sessions", "turns", "runtime_sessions", "pins", "opened_chats", "deliveries"]
+  let key_tables = ["sessions", "turns", "runtime_sessions", "pins", "opened_chats", "deliveries", "usage", "usage_files", "session_usage"]
   for t in key_tables {
     let rows = match station_store::chat_page(db, t, base_codec::json_str(target_key), limit=2, keys=[target_key]) {
       Ok(rs) => rs
@@ -144,7 +144,10 @@ test "move-reads-bounded parity: chat_page limit<=2 across seeded tables and str
     }
     debug_assert(rows.length() == 2, "chat_page(" + t + ") returned exact page of 2 rows")
   }
-  let extra_thread_tables = ["threads", "thread_sessions", "letters", "closed_cards"]
+  let extra_thread_tables = [
+    "threads", "thread_sessions", "letters", "closed_cards",
+    "reads", "hidden_chats", "shown_chats", "muted_chats", "kept_chats", "dismissed",
+  ]
   for t in extra_thread_tables {
     let rows = match station_store::chat_page(db, t, sql_db::int64_to_json(target_thread), limit=2, keys=[target_key]) {
       Ok(rs) => rs
@@ -152,8 +155,19 @@ test "move-reads-bounded parity: chat_page limit<=2 across seeded tables and str
     }
     debug_assert(rows.length() <= 2, "chat_page limit on " + t)
   }
+  // sessions_of_connect bounded indexed read (page size 2, cursor pagination)
+  let conn_page1 = match station_store::sessions_of_connect(db, "chat", 2) {
+    Ok(ks) => ks
+    Err(e) => panic("sessions_of_connect page 1 failed: " + e.message)
+  }
+  debug_assert(conn_page1.length() == 2, "sessions_of_connect page 1 returns 2 keys")
+  let conn_page2 = match station_store::sessions_of_connect(db, "chat", 2, after=conn_page1[1]) {
+    Ok(ks) => ks
+    Err(e) => panic("sessions_of_connect page 2 failed: " + e.message)
+  }
+  debug_assert(conn_page2.length() == 2 && conn_page2[0] > conn_page1[1], "sessions_of_connect page 2 advances strictly past cursor")
   db.set_query_observer(None)
-  debug_assert(observed_sql.length() >= 14, "query observer captured every chat_page SQL statement: " + observed_sql.length().to_string())
+  debug_assert(observed_sql.length() >= 23, "query observer captured every CHAT_TABLES chat_page SQL statement: " + observed_sql.length().to_string())
   let store_tables = [
     "letter_deliveries", "threads", "sessions", "thread_sessions", "entries", "letters",
     "turns", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes",

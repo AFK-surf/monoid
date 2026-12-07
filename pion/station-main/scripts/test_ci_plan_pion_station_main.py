@@ -87,6 +87,20 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertTrue(res[k], k)
         self.assertEqual(planner.portable_targets_of(res), ["linux-x64", "linux-arm64"])
 
+    def test_plugin_packages_the_host_links_run_the_host_jobs(self) -> None:
+        for path in [
+            "pion/plugin_registry/packages/plugin_registry/src/sync.pion",
+            "pion/plugin_sdk/packages/plugin_proto/src/manifest.pion",
+        ]:
+            res = planner.plan_paths([path])
+            self.assertFalse(res["main_unit"], path)
+            self.assertFalse(res["test_harness"], path)
+            for k in planner.HOST_RUNTIME_KEYS:
+                self.assertTrue(res[k], path + " " + k)
+        res = planner.plan_paths(["pion/plugin_registry/packages/plugin_registry/src/sync_test.pion"])
+        for k in planner.HOST_RUNTIME_KEYS:
+            self.assertFalse(res[k], k)
+
     def test_host_e2e_shard_isolation(self) -> None:
         r_eng = planner.plan_paths(["pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"])
         self.assertTrue(r_eng["host_engines"])
@@ -99,7 +113,20 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(r_tok["host_engines"])
         self.assertFalse(r_tok["host_e2e"])
 
-        r_e2e = planner.plan_paths(["pion/station-host/tests/peers.mjs"])
+        for path in (
+            "pion/station-host/tests/peers.mjs",
+            "pion/station-host/tests/rig_tunnel.mjs",
+            "pion/station-host/tests/r2-regressions.test.ts",
+            "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
+            "pion/station-host/tests/e2e/live-p5-3.test.ts",
+        ):
+            r_live = planner.plan_paths([path])
+            self.assertTrue(r_live["host_unit"], path)
+            self.assertFalse(r_live["host_e2e"], path)
+            self.assertFalse(r_live["host_token"], path)
+            self.assertFalse(r_live["host_engines"], path)
+
+        r_e2e = planner.plan_paths(["station/test/mb-fault-lock-and-mesh.test.ts"])
         self.assertTrue(r_e2e["host_e2e"])
         self.assertFalse(r_e2e["host_token"])
         self.assertFalse(r_e2e["host_engines"])
@@ -123,7 +150,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(r_pion["host_unit"])
         self.assertFalse(r_pion["host_e2e"])
 
-    def test_host_contract_suites_map_to_e2e_contracts_shard(self) -> None:
+    def test_host_contract_suites_map_to_host_upkeep(self) -> None:
         for path in (
             "pion/station-host/host_connects/tests/src/main.pion",
             "pion/station-host/host_devices/tests/integration/src/main.pion",
@@ -131,12 +158,16 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/host_vault/tests/src/main.pion",
         ):
             res = planner.plan_paths([path])
-            self.assertTrue(res["host_e2e"], path)
+            self.assertTrue(res["host_upkeep"], path)
             self.assertTrue(res["host_unit"], path)
-            self.assertFalse(res["host_upkeep"], path)
+            self.assertFalse(res["host_e2e"], path)
             self.assertFalse(res["host_token"], path)
             self.assertFalse(res["host_engines"], path)
             self.assertFalse(res["host_portable_x64"], path)
+
+        r_nat = planner.plan_paths(["scripts/acquire-pipeline-natives.sh"])
+        self.assertTrue(r_nat["host_upkeep"])
+        self.assertTrue(r_nat["host_unit"])
 
     def test_launcher_only_runs_x64_real_e2e_token_engines(self) -> None:
         res = planner.plan_paths(["station/native/launcher/src/run.rs"])
@@ -301,6 +332,77 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 res["host_portable_x64"],
                 f"pion-station-e2e-gate.mjs SUITES runs {gf!r}, but planner did not enable host_portable_x64: {res}",
             )
+
+    def test_host_sessions_unit_test_triggers_host_unit_and_pipeline_gate_shard(self) -> None:
+        import subprocess
+
+        # Editing only a host_sessions unit test must enable host_unit (not host_engines).
+        res = planner.plan_paths(["pion/station-host/host_sessions/src/waiting_timers_test.pion"])
+        self.assertTrue(res["host_unit"])
+        self.assertFalse(res["host_engines"])
+
+        # Every host_unit-triggering path (including i18n, codecgen, and mb-harness) must enable
+        # station_host_sessions=true in scripts/plan.sh so pipeline.yml never skips host_sessions.
+        for path in (
+            "pion/station-host/host_sessions/src/waiting_timers_test.pion",
+            "client/i18n/catalog/zh/station.json",
+            "pion/tools/codecgen/pion.toml",
+            "station/test/mb-harness.ts",
+        ):
+            self.assertTrue(planner.plan_paths([path])["host_unit"], f"expected host_unit for {path}")
+            out = subprocess.check_output(
+                ["bash", "scripts/plan.sh"],
+                cwd=REPO_ROOT,
+                input=f"{path}\n",
+                text=True,
+            )
+            self.assertIn("station_host_sessions=true", out.splitlines(), f"plan.sh missed {path}")
+
+        # On push to refs/heads/main, --main enables host_unit=true for any path; plan.sh must match.
+        import os
+
+        main_env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push"}
+        for path in ("station/native/launcher/src/main.rs", "scripts/check.sh"):
+            self.assertTrue(planner.plan_paths([path], main_mode=True)["host_unit"], f"expected main host_unit for {path}")
+            out = subprocess.check_output(
+                ["bash", "scripts/plan.sh"],
+                cwd=REPO_ROOT,
+                input=f"{path}\n",
+                text=True,
+                env=main_env,
+            )
+            self.assertIn("station_host_sessions=true", out.splitlines(), f"main push plan.sh missed {path}")
+
+        # pion-station-main.yml's station-host must gate on host_unit (never host_engines) and exclude host_sessions,
+        # and pion-station-main.yml's station-host-sessions must cover schedule/workflow_dispatch runs.
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        m = re.search(r"^  station-host:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
+        self.assertIsNotNone(m, "pion-station-main.yml must define station-host")
+        sh_block = m.group(1)
+        self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_block)
+        self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_block)
+        self.assertIn("pionc test --json --exclude host_sessions pion/station-host", sh_block)
+
+        m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
+        self.assertIsNotNone(m_sched, "pion-station-main.yml must define schedule/workflow_dispatch station-host-sessions")
+        sched_block = m_sched.group(1)
+        self.assertIn("github.event_name == 'schedule'", sched_block)
+        self.assertIn("github.event_name == 'workflow_dispatch'", sched_block)
+        self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sched_block)
+        self.assertIn("pionc test --json --package host_sessions pion/station-host", sched_block)
+
+        pipe_text = (REPO_ROOT / ".github/workflows/pipeline.yml").read_text(encoding="utf-8")
+        m_sess = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", pipe_text, re.M)
+        self.assertIsNotNone(m_sess, "pipeline.yml must define gate-blocking station-host-sessions")
+        sess_block = m_sess.group(1)
+        self.assertIn("needs.plan.outputs.station_host_sessions == 'true'", sess_block)
+        self.assertIn("pionc test --json --package host_sessions pion/station-host", sess_block)
+
+        m_gate = re.search(r"^  gate:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", pipe_text, re.M)
+        self.assertIsNotNone(m_gate, "pipeline.yml must define gate")
+        gate_block = m_gate.group(1)
+        self.assertIn("station-host-sessions", gate_block)
+        self.assertIn("STATION_HOST_SESSIONS_REQUIRED", gate_block)
 
 
 if __name__ == "__main__":

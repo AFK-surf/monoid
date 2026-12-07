@@ -385,6 +385,9 @@ test "ProfileLoginCooldown and plan_profile_login_notices parity with station/te
     pending_overviews: PendingOverviews::new(),
     next: 0L,
     next_round: 0L,
+    next_kimi_renew: 0L,
+    kimi_scan_in_flight: false,
+    kimi_backoff: Map::new(),
   }
   let fired1 = door.on_checked_transition("sh-1", "ok", false, "login", Some(prof), Some(cloud), words_zh, t0)
   debug_assert(fired1 == Ok(true), "ok->login must enqueue PushLoginNotices")

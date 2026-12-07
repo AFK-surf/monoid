@@ -8,6 +8,21 @@ import "protocol"
 /// One function per topic, routed by name and grouped by domain in the `cc_topics_*.pion` files.
 fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   match topic.name {
+    "newChat" | "pick" | "preset" | "shareIn" | "joinable" | "decisionForm" | "policyForm" | "agentEnvForm" | "profileFlow" | "connectFlow" => {
+      let outer = self.choose.record_reads
+      let reads : Map[String, Bool] = Map::new()
+      self.choose.record_reads = Some(reads)
+      let value = self.evaluate_view_topic_value(id, topic)
+      self.choose.record_reads = outer
+      self.choose.records_by_topic.set(protocol::topic_key(topic), reads)
+      value
+    }
+    _ => self.evaluate_view_topic_value(id, topic)
+  }
+}
+
+fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  match topic.name {
     "chats" => self.evaluate_chats_topic(id, topic)
     "chat" => self.evaluate_chat_topic(id, topic)
     "chatOutline" => self.evaluate_chat_outline_topic(id, topic)
@@ -20,6 +35,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "terminalCard" => self.evaluate_terminal_card_topic(id, topic)
     "jobLog" => self.evaluate_job_log_topic(id, topic)
     "stationNet" | "net" => self.evaluate_station_net_topic(id, topic)
+    "hub" => self.evaluate_hub_topic(id, topic)
     "previewLoad" => self.evaluate_preview_load_topic(id, topic)
     "workspaces" => self.evaluate_workspaces_topic(id, topic)
     "workspace" => self.evaluate_workspace_topic(id, topic)

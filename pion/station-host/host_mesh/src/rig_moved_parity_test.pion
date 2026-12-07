@@ -317,3 +317,191 @@ test "parity(rig-moved): rig brought level by station syncs logs and bodies, cle
   }
   rm_cleanup_dir(t.s0_dir)
 }
+
+test "parity(rig-requests): on a moved lock a rig's add is revoked when bodies demote its owner to viewer without changing root head" {
+  let ws = "ws-rig-req-moved-demote"
+  let (store, _plane, _alice_s, bob_s, carol_s, _a_gen, b_gen, ab3, _st0, _st1, _st2) = lrp_setup_moved_world(ws, [], [])
+  let rig_id = lp_pub_hex(lp_seed(291))
+  let (head_before, c_root) = match store.locked(RM_SECS.to_double()) {
+    Some(eff) => match eff.state {
+      Some(st) => match st.persons.get("carol") { Some(g) => (st.head, g); None => panic("missing carol person") }
+      None => panic("missing moved state")
+    }
+    None => panic("missing moved lock")
+  }
+
+  // Carol (member) vouches her rig -> accepted and holds.
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("carol")),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("at", form::Json::Num((RM_SECS - 10L).to_double())),
+  ])
+  let signed_add = rvp_sign_add(add_body, carol_s)
+  let adds = make_mesh_rig_adds(store, RM_SECS)
+  debug_assert(adds.take(ws, rig_id, "carol", signed_add) is None, "carol vouches rig")
+  debug_assert(adds.holds(ws, rig_id, "carol"), "carol's rig holds as member")
+
+  // Bob (admin) cancels carol's member admit and re-admits her as viewer:
+  // root head and carol's person binding stay unchanged, while effective role becomes viewer -> holds flips false.
+  let ab3_h = station_rules_bridge::body_hash(ab3).unwrap_or("")
+  let (be1, bb1) = lp_person_say("bob", bob_s, b_gen, b_gen, 1L, ws, "member.remove", [
+    ("sub", form::Json::Str("carol")),
+    ("cancels", form::Json::Arr([form::Json::Str(ab3_h)])),
+  ], None, "11111111111111111111111111111111")
+  let bb1_h = station_rules_bridge::body_hash(bb1).unwrap_or("")
+  let (be2, bb2) = lp_person_say("bob", bob_s, b_gen, be1, 2L, ws, "member", [
+    ("sub", form::Json::Str("carol")),
+    ("email", form::Json::Str("carol@x")),
+    ("lock", form::Json::Str(c_root)),
+    ("role", form::Json::Str("viewer")),
+  ], Some(bb1_h), "12121212121212121212121212121212")
+  match take_person_chain(store, "bob", ws, [b_gen, be1, be2], true, RM_SECS.to_double()) {
+    Ok(_) => ()
+    Err((_, why)) => panic("take bob demotion chain: " + why)
+  }
+  match take_peer_bodies(store, ws, [station_rules_bridge::form_to_base(bb1), station_rules_bridge::form_to_base(bb2)], RM_SECS) {
+    Ok(_) => ()
+    Err(why) => panic("take bob demotion bodies: " + why)
+  }
+
+  match store.locked(RM_SECS.to_double()) {
+    Some(eff) => match eff.state {
+      Some(st_after) => {
+        debug_assert(st_after.head == head_before, "root head unchanged")
+        debug_assert(st_after.persons.get("carol") == Some(c_root), "carol person binding unchanged")
+        match st_after.members.get("carol") {
+          Some(m) => debug_assert(m.role == "viewer", "carol demoted to viewer")
+          None => panic("missing carol after demotion")
+        }
+      }
+      None => panic("missing state after demotion")
+    }
+    None => panic("missing lock after demotion")
+  }
+  debug_assert(!adds.holds(ws, rig_id, "carol"), "a viewer's rig is not held")
+}
+
+test "parity(safe-mode-rig-fanout): sync_locks_look and sync_persons_look cap concurrent rigs at 8 while keeping full peers unthrottled and draining all rigs" {
+  let t = rm_setup("fanout")
+  let st = match t.s0_store.state { Some(s) => s; None => panic("missing state") }
+  // Pick the second station admitted by the workspace lock as `full_peer`, plus 12 vouched rigs (> RIG_SYNC_CONCURRENCY = 8).
+  let mut full_peer = ""
+  match t.s0_store.locked(RM_SECS.to_double()) {
+    Some(eff) => match eff.state {
+      Some(ls) => {
+        for sk in ls.stations.keys() {
+          if sk != t.st0 { full_peer = sk; break }
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
+  debug_assert(full_peer != "", "workspace lock admits a second full station")
+  let rig_ids : Array[String] = [t.rig_id]
+  rm_vouch_rig(t)
+  for i in 1..<12 {
+    let rid = lp_pub_hex(lp_seed(310 + i))
+    rig_ids.push(rid)
+    let body = form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("sub", form::Json::Str("alice")),
+      ("ws", form::Json::Str(t.ws)),
+      ("rig", form::Json::Str(rid)),
+      ("at", form::Json::Num(RM_SECS.to_double())),
+      ("lock", form::Json::Str(t.first_hash)),
+    ])
+    let signed = rvp_sign_add(body, t.alice_s)
+    match take_rig_add_in_store(t.s0_store, t.ws, rid, "alice", form::json_stringify(signed), None, RM_SECS) {
+      Ok(_) => ()
+      Err((_, why)) => panic("vouch rig " + i.to_string() + ": " + why)
+    }
+  }
+  // Register full_peer in state.peers, and all 12 rigs in state.rigs.
+  let base_rig = st.rigs[0]
+  let new_rigs : Array[station_cloud::Rig] = []
+  for i in 0..<rig_ids.length() {
+    new_rigs.push(station_cloud::Rig::{ ..base_rig, id: rig_ids[i], name: "rig-" + i.to_string() })
+  }
+  let new_peers : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str(t.st0)), ("name", base_codec::json_str("s0"))]),
+    base_codec::json_obj([("id", base_codec::json_str(full_peer)), ("name", base_codec::json_str("full-1"))]),
+  ]
+  t.s0_store.state = Some(station_cloud::CloudState::{ ..st, peers: new_peers, rigs: new_rigs })
+  t.s0_store.home_plane = None
+
+  // 1. Lock sync: sync_locks_look caps concurrent rigs at 8 (hardcoded to catch cap drift), keeps full_peer unthrottled in first batch, and drains all 12 rigs + full_peer.
+  t.s0_plane.sync_locks_look(1000L, RM_SECS)
+  debug_assert(t.s0_plane.lock_sync.inflight.contains(t.ws + "|" + full_peer), "full peer starts immediately in first lock-sync batch unthrottled")
+  let mut max_lock_rigs = t.s0_plane.lock_sync.rig_inflight.length()
+  debug_assert(max_lock_rigs == 8, "initial lock rig concurrency == 8, got " + max_lock_rigs.to_string())
+  let mut lock_rounds = 0
+  while t.s0_plane.net.active.length() > 0 && lock_rounds < 32 {
+    lock_rounds += 1
+    let ids : Array[Int64] = []
+    for id in t.s0_plane.net.active.keys() { ids.push(id) }
+    for id in ids {
+      let q = match t.s0_plane.net.active.get(id) { Some(x) => x; None => continue }
+      let _ = t.s0_plane.net.active.remove(id)
+      let ans = base_codec::json_obj([
+        ("seq", base_codec::json_int(1)),
+        ("genesis", base_codec::json_str(t.first_hash)),
+        ("hashes", base_codec::json_arr([base_codec::json_str(t.first_hash), base_codec::json_str(t.moved_hash)])),
+      ])
+      match q.answer { Some(r) => { q.answer = None; deliver(r, Ok(PeerAnswer::of(ans, None))) }; None => () }
+    }
+    t.s0_plane.drain_lock_sync_replies(1000L + lock_rounds.to_int64() * 10L, RM_SECS)
+    let cur = t.s0_plane.lock_sync.rig_inflight.length()
+    if cur > max_lock_rigs { max_lock_rigs = cur }
+    debug_assert(cur <= 8, "lock rig concurrency never exceeds 8")
+  }
+  debug_assert(max_lock_rigs == 8, "peak lock rig concurrency == 8")
+  debug_assert(t.s0_plane.lock_sync.level.contains(t.ws + "|" + full_peer), "lock synced full peer")
+  for rid in rig_ids {
+    debug_assert(t.s0_plane.lock_sync.level.contains(t.ws + "|" + rid), "lock synced rig " + rid)
+  }
+
+  // 2. Person sync: sync_persons_look caps concurrent rigs at 8 (hardcoded to catch cap drift), keeps full_peer unthrottled, and drains all 12 rigs + full_peer.
+  t.s0_plane.sync_persons_look(2000L, RM_SECS)
+  debug_assert(t.s0_plane.lock_sync.persons.jobs.contains(t.ws + "|" + full_peer), "full peer starts immediately unthrottled; jobs=" + t.s0_plane.lock_sync.persons.jobs.keys().join(",") + " retries=" + t.s0_plane.lock_sync.persons.retries.keys().join(",") + " full=" + full_peer)
+  let mut max_person_rigs = t.s0_plane.lock_sync.persons.rig_jobs.length()
+  debug_assert(max_person_rigs == 8, "initial person rig concurrency == 8, got " + max_person_rigs.to_string())
+  let mut person_rounds = 0
+  while t.s0_plane.net.active.length() > 0 && person_rounds < 64 {
+    person_rounds += 1
+    let ids : Array[Int64] = []
+    for id in t.s0_plane.net.active.keys() { ids.push(id) }
+    for id in ids {
+      let q = match t.s0_plane.net.active.get(id) { Some(x) => x; None => continue }
+      let _ = t.s0_plane.net.active.remove(id)
+      let line = q.head.to_string()
+      let req_method = match base_codec::json_parse(line.slice(0, line.length() - 1)) {
+        Ok(j) => match base_codec::json_get(j, "request") {
+          Some(r) => station_common::json_str_field(r, "method").unwrap_or("")
+          None => ""
+        }
+        Err(_) => ""
+      }
+      let ans = if req_method == "lock.person.kept" {
+        base_codec::json_obj([("logs", base_codec::json_obj([]))])
+      } else if req_method == "lock.bodies.kept" {
+        base_codec::json_obj([("hashes", base_codec::json_arr([]))])
+      } else {
+        base_codec::json_obj([("ok", base_codec::json_bool(true))])
+      }
+      match q.answer { Some(r) => { q.answer = None; deliver(r, Ok(PeerAnswer::of(ans, None))) }; None => () }
+    }
+    t.s0_plane.drain_persons_replies(2000L + person_rounds.to_int64() * 10L, RM_SECS)
+    let cur = t.s0_plane.lock_sync.persons.rig_jobs.length()
+    if cur > max_person_rigs { max_person_rigs = cur }
+    debug_assert(cur <= 8, "person rig concurrency never exceeds 8")
+  }
+  debug_assert(max_person_rigs == 8, "peak person rig concurrency == 8")
+  debug_assert(t.s0_plane.lock_sync.persons.level.contains(t.ws + "|" + full_peer), "person synced full peer")
+  for rid in rig_ids {
+    debug_assert(t.s0_plane.lock_sync.persons.level.contains(t.ws + "|" + rid), "person synced rig " + rid)
+  }
+  rm_cleanup_dir(t.s0_dir)
+}

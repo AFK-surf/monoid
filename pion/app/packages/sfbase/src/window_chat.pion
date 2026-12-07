@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -27,11 +27,11 @@ fn chat_window_title(r : ChatRef) -> String {
 
 ///|
 /// The chat a window of its own was started to show, as window_text says it (window_page's): None where it names none.
-fn chat_window_page(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Page] {
-  guard mbt_compat::ordered_map_get_mapkey(m, "chat") is Some(.Object(at)) else { return Option::None }
-  guard mbt_compat::ordered_map_get_mapkey(at, "station") is Some(.String(station)) && station != "" else { return Option::None }
-  guard mbt_compat::ordered_map_get_mapkey(at, "session") is Some(.String(session)) && session != "" else { return Option::None }
-  let title = match mbt_compat::ordered_map_get_mapkey(at, "title") { Some(.String(t)) => t; _ => "" }
+fn chat_window_page(m : collections::OrderedMap[String, codec::Json]) -> Option[Page] {
+  guard collections::ordered_map_get_mapkey(m, "chat") is Some(.Object(at)) else { return Option::None }
+  guard collections::ordered_map_get_mapkey(at, "station") is Some(.String(station)) && station != "" else { return Option::None }
+  guard collections::ordered_map_get_mapkey(at, "session") is Some(.String(session)) && session != "" else { return Option::None }
+  let title = match collections::ordered_map_get_mapkey(at, "title") { Some(.String(t)) => t; _ => "" }
   Some(.Chat(ChatRef::{ station: station, session: session, title: title, station_name: "" }))
 }
 
@@ -41,7 +41,7 @@ fn chat_window_page(m : collections::OrderedMap[String, mbt_compat::MbtJson]) ->
 pub fn chat_window_of(station : String, session : String) -> Option[Int] {
   windows_here_version.get() |> ignore
   let mut found : Option[Int] = Option::None
-  { let it = mbt_compat::ordered_map_iter_lazy(windows_here_show); while true { match (it.next)() { Some((wid, p)) => {
+  { let it = collections::ordered_map_iter_lazy(windows_here_show); while true { match (it.next)() { Some((wid, p)) => {
     if p is .Chat(r) && r.station == station && r.session == session {
       found = Some(wid)
       break
@@ -83,7 +83,7 @@ pub fn chat_window_open(src : Source, r : ChatRef) -> Bool {
   let first_showed = if src.read_only { Option::None } else { signals_untracked_view(src, r) }
   guard open_window(.Chat(r)) else { return false }
   match first_showed {
-    Some(v) => focus_said_of(src, 0, mbt_compat::ordered_map_from_array([("left", focus_chat(r, v, Option::None))]))
+    Some(v) => focus_said_of(src, 0, collections::ordered_map_from_array([("left", focus_chat(r, v, Option::None))]))
     None => ()
   }
   true

@@ -4,6 +4,8 @@ import "effect"
 import "form"
 import "i18n"
 import "lock"
+import "sql"
+import "store"
 import "views"
 
 struct LockStationRefusal {
@@ -351,6 +353,21 @@ fn ClientCore::lock_out_text(self : ClientCore, ws : String) -> Option[String] {
   Some(i18n::tr(self.lang, "core-misc.lock.out", [("name", name), ("time", time)]))
 }
 
+fn ClientCore::station_outdated_for_lock(self : ClientCore, ws : String, id : String, version : Option[String], moved : Bool) -> Bool {
+  match self.station_link_told(ws + "/" + id) {
+    Some(link) if link.old == Some("station") => return true
+    _ => ()
+  }
+  if self.lock_probe_old(ws, id) {
+    return true
+  }
+  let floor = if moved { MOVED_FROM_BUILD } else { OLDEST_STATION }
+  match build_of(version) {
+    Some(build) => build >= BUILD_COUNTED_FROM && build < floor
+    None => false
+  }
+}
+
 fn ClientCore::project_lock_with_refusals(
   self : ClientCore,
   ws : String,
@@ -364,35 +381,19 @@ fn ClientCore::project_lock_with_refusals(
     None => false
   }
   let versions : Map[String, String] = Map::new()
-  let mut floor = OLDEST_STATION
-  match effective {
+  let moved = match effective {
     Some(e) if e.safe_mode => {
-      if e.moved {
-        floor = MOVED_FROM_BUILD
-      }
       for station in list_workspace_stations(self.db, ws) {
         match station.version {
           Some(v) => versions.set(station.id, v)
           None => ()
         }
       }
+      e.moved
     }
-    _ => ()
+    _ => false
   }
-  let too_old = fn(id : String) -> Bool {
-    match self.station_link_told(ws + "/" + id) {
-      Some(link) if link.old == Some("station") => return true
-      _ => ()
-    }
-    match self.lock_writes.drafts.get(ws) {
-      Some(draft) if draft.probes.get(id) == Some("old") => return true
-      _ => ()
-    }
-    match build_of(versions.get(id)) {
-      Some(build) => build >= BUILD_COUNTED_FROM && build < floor
-      None => false
-    }
-  }
+  let too_old = fn(id : String) -> Bool { self.station_outdated_for_lock(ws, id, versions.get(id), moved) }
   let metadata = if self.can_read_workspace(ws) {
     match self.lock_was(ws).seen {
       Some(base_codec::Json::Arr(devices)) => Some(devices)
@@ -413,7 +414,8 @@ fn ClientCore::project_lock_with_refusals(
   }
   let view = views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin,
     station_waiting=self.lock_station_waiting(ws) && !left, station_left=left, station_needs_app=left && self.lock_left_needs_app(ws),
-    removed_out_text=self.lock_out_text(ws), now_secs=self.pair_now_secs(), metadata=metadata, station_too_old=too_old, station_keeps=station_keeps)
+    removed_out_text=self.lock_out_text(ws), now_secs=self.pair_now_secs(), metadata=metadata, station_too_old=too_old, station_keeps=station_keeps,
+    people=self.lock_people(ws))
   if !corrupt && view.locked && view.me.confirmed && !view.signs && inp.device_kind == "app" {
     self.recover_held_lock_signer(ws, effective)
   }
@@ -510,6 +512,36 @@ fn ClientCore::lock_outside_own(self : ClientCore, ws : String) -> Bool {
   }
 }
 
+/// The station's refusal names an approval by the person's devices, even before the local read.
+fn ClientCore::lock_refusal_uses_personal_approval(self : ClientCore, ws : String, station : String) -> Bool {
+  if self.device_kind != "app" {
+    return false
+  }
+  match self.personal_standing() {
+    "outside" => self.lock_outside_own(ws)
+    "replaced" => self.lock_left_approvers(ws).is_some() || self.pair_workspace_binding(ws).is_some()
+    "none" => {
+      let chains = self.lock_writes.personal.read.words.get(ws + "/" + station).unwrap_or([])
+      let sub = self.membership.effective_sub()
+      let key = self.personal_key()
+      let mut verified = false
+      for chain in chains {
+        match personal_check(chain, sub) {
+          Some(devices) => {
+            if key is Some(id) && devices.contains(id) {
+              return false
+            }
+            verified = true
+          }
+          None => ()
+        }
+      }
+      verified
+    }
+    _ => false
+  }
+}
+
 /// The new personal lock cannot approve a device into a workspace bound to the person's former lock.
 fn ClientCore::lock_rebound(self : ClientCore, ws : String, effective : Option[views::EffectiveLockState]) -> Bool {
   if self.device_kind != "app" || self.personal_standing() != "member" {
@@ -577,4 +609,28 @@ fn ClientCore::lock_left_has_app(self : ClientCore, ws : String) -> Bool {
     }
   }
   false
+}
+
+/// The workspace's members as its view says them, by `sub` (`views/lock.ts` `lockView`'s `people`): their names and
+/// pictures beside the lock's.
+fn ClientCore::lock_people(self : ClientCore, ws : String) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let view = match store::get_workspace(self.db, ws) {
+    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return out
+    }
+    _ => return out
+  }
+  let ms = match base_codec::json_get(view, "members") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  for m in ms {
+    match base_codec::json_get(m, "sub") {
+      Some(base_codec::Json::Str(sub)) => out.set(sub, m)
+      _ => ()
+    }
+  }
+  out
 }

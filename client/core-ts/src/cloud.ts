@@ -98,7 +98,9 @@ export class Cloud {
       ];
       const channel = channelHeader(this.#host);
       if (channel) headers.push(channel);
-      const response = yield* Effect.mapError(this.#host.fetch({ method: "POST", url: `${this.#host.cloudOrigin()}/v1/telemetry/traces`, headers, body }), asCoreError);
+      const rawOrigin = this.#host.cloudOrigin().replace(/\/+$/, "");
+      const targetOrigin = rawOrigin === "https://app.still.fail" || rawOrigin === "https://app.youdid.wtf" || rawOrigin === "https://ember.3720.org" ? "https://app.monoid.build" : rawOrigin;
+      const response = yield* Effect.mapError(this.#host.fetch({ method: "POST", url: `${targetOrigin}/v1/telemetry/traces`, headers, body }), asCoreError);
       if (response.status < 200 || response.status >= 300) return yield* Effect.fail(cloudError(`http_${response.status}`, response.status));
     });
   }
@@ -176,6 +178,10 @@ function message(code: string): string | null {
     invalid_name: "core-misc.cloud.invalid_name",
     invalid_emoji: "core-misc.cloud.invalid_emoji",
     invalid_icon: "core-misc.cloud.invalid_icon",
+    l4es_invalid_url: "core-misc.cloud.l4es_invalid_url",
+    l4es_token_required: "core-misc.cloud.l4es_token_required",
+    l4es_token_rejected: "core-misc.cloud.l4es_token_rejected",
+    l4es_unavailable: "core-misc.cloud.l4es_unavailable",
     invalid_relay: "core-misc.cloud.invalid_relay",
     invalid_relays: "core-misc.cloud.invalid_relays",
     already_member: "core-misc.cloud.already_member",

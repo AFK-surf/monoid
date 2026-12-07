@@ -1,7 +1,7 @@
 [
   {
     "ts_file": "station/test/active-jobs.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
@@ -10,28 +10,40 @@
       {
         "file": "pion/station-host/host_sessions/src/phase3_active_jobs_parity_test.pion",
         "test": "parity(active-jobs): RUNNING_JOBS_AT_LEAST_SQL EXPLAIN QUERY PLAN and running_jobs_at_least 20-job cap across sessions"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/active_jobs_full_parity_test.pion",
+        "test": "parity(active-jobs): RUNNING_JOBS_AT_LEAST O(1) vm_steps, RUNNING_WAIT_JOBS, UP_JOBS_OF_SESSION, and stop_waiting_jobs"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "RUNNING_LIMIT UDF <= 20 visited-row instrumentation, RUNNING_WAIT_JOBS, and UP_JOBS_OF_SESSION SQLite query helpers"
+    "bugs_fixed": [
+      "station_store/src/workspace_sweep.pion: added RUNNING_WAIT_JOBS_SQL/running_wait_job_ids and UP_JOBS_OF_SESSION_SQL/up_job_ids with pre-upgrade fallbacks; wired running_wait_job_ids into host_sessions/src/session_actions.pion (stop_session / stop_waiting_jobs, required JobManager across members.pion, remote_connects.pion, and group_live.pion) and up_job_ids into host_sessions/src/autoarchive.pion (session_has_up_job_for_archive)."
     ],
-    "notes": "install_active_watches, install_other_active_jobs, triggers under recursive_triggers OFF/ON, REPLACE/IGNORE/UPSERT, exact EXCEPT set equality, RUNNING_JOBS_AT_LEAST_SQL EXPLAIN QUERY PLAN, and running_jobs_at_least 20-job cap ported and passing; RUNNING_WAIT_JOBS and UP_JOBS_OF_SESSION helpers are absent from station_store."
+    "missing_assertions": [],
+    "notes": "install_active_watches, install_other_active_jobs, triggers under recursive_triggers OFF/ON, REPLACE/IGNORE/UPSERT, exact EXCEPT set equality, RUNNING_JOBS_AT_LEAST_SQL/RUNNING_WAIT_JOBS_SQL/UP_JOBS_OF_SESSION_SQL O(1) vm_steps invariance across 50 vs 500 jobs, EXPLAIN plans, and stop_waiting_jobs wiring across member/remote/group stop all ported and passing."
   },
   {
     "ts_file": "station/test/active-jobs-upgrade-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
         "test": "active-jobs-upgrade parity: >64 running jobs and NULL id defer install; prepared remote queue uses active_remote_job_rows with SEARCH plan"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/active_jobs_full_parity_test.pion",
+        "test": "parity(active-jobs-upgrade-bounded): per-step vm_steps stay O(1) bounded across 40 vs 400 running jobs"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/active_jobs_quota_parity_test.pion",
+        "test": "parity(active-jobs-upgrade-bounded): install_active_watches and install_other_active_jobs report real bounded write-tx vm_steps"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "per-transaction <= 64 / <= 129 visited row count instrumentation across 40 vs 400 running jobs during activeJobUpgradeStep"
+    "bugs_fixed": [
+      "station_store/src/jobs_store.pion: split the final INSERT ... SELECT out of multi-statement Db::exec into Db::run inside install_active_watches and install_other_active_jobs so sql_db::Db::set_query_observer reports real non-zero SQLITE_STMTSTATUS_VM_STEP counts."
     ],
-    "notes": "Verified >64 running jobs defers immediate install at open; instrumented per-transaction row-visit count during builders_legacy active_job_upgrade_step remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: install_active_watches and install_other_active_jobs now report real non-zero INSERT ... SELECT vm_steps through sql_db::Db::set_query_observer, and builders_legacy::active_step per-step write-tx vm_steps stay O(1) bounded across 40, 200, and 400 running jobs."
   },
   {
     "ts_file": "station/test/active-jobs-upgrade-prepare.test.ts",
@@ -54,20 +66,22 @@
   },
   {
     "ts_file": "station/test/active-jobs-upgrade-integration.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
         "test": "active-jobs-upgrade parity: >64 running jobs and NULL id defer install; prepared remote queue uses active_remote_job_rows with SEARCH plan"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/active_jobs_full_parity_test.pion",
+        "test": "parity(active-jobs-upgrade-integration): concurrent old-connection writes, tie-breaking across publication, reopen resume, and handover wait"
       }
     ],
     "bugs_fixed": [
       "station_store/src/jobs_store.pion & host_sessions/src/jobs_ports.pion: wired production remoteQueueJobs to station_store::list_remote_queue_jobs, added job-prefix range WHERE to REMOTE_QUEUE_PREPARED_SQL (SEARCH a USING PRIMARY KEY), and verified old/preparing/published 3-state transitions"
     ],
-    "missing_assertions": [
-      "concurrent old-connection writes during multi-step upgrade, tie-breaking across publication, and buildWorkspaceActivity handover wait"
-    ],
-    "notes": "Fixed real production bug where list_remote_queue_jobs ignored prepared active_remote_job_rows; concurrent old-connection upgrade integration remains partial."
+    "missing_assertions": [],
+    "notes": "Verified two-connection file-backed concurrent old-connection writes throughout multi-step builders_legacy::active_step, tie-breaking preservation across publication (running_wait_job_ids & up_job_ids), interrupted reopen resume without premature active_watch_jobs exposure, and list_remote_queue_jobs."
   },
   {
     "ts_file": "station/test/agy.test.ts",
@@ -96,7 +110,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full 138-case ACP driver integration suite in agy.test.ts (retune model switching, quota/auth error failover, warm process snapshot handover edge cases)"
+      "station/test/agy.test.ts:100-2858,2938-3482 (full 138-case ACP driver integration suite: retune model switching, quota/auth error failover, warm process snapshot handover edge cases)"
     ],
     "notes": "ACP parsing, load-replay ghost guard, Verification Required auth failure, state-dir scoping, and model catalog validation are covered; full 138-test driver suite remains partial."
   },
@@ -179,7 +193,7 @@
   },
   {
     "ts_file": "station/test/cc.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
@@ -188,17 +202,26 @@
       {
         "file": "pion/station-host/tests/e2e/blackbox-http-cc.test.ts",
         "test": "blackbox HTTP: GET /threads/:id and GET /threads project linked Slack cc destinations sorted by latest activity"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/cc_async_parity_test.pion",
+        "test": "parity(cc): cc_coded restAt, cc_who_display mention/fallback, and cc_failed_notice"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/cc_async_parity_test.pion",
+        "test": "parity(cc): cc_prepare_and_pick re-prepares newly joined sessions and propagates preparation error"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/cc.test.ts:60-154,185-191 (POST /threads/:id/messages async cc copy via connect_pool with real email->user mention lookup, Slack file upload, and station.cc.failed notice)"
+    "bugs_fixed": [
+      "host_connects/src/net_api_surface.pion: added slack_user_of (POST users.lookupByEmail) for email->mention resolution.",
+      "host_sessions/src/cc.pion, members.pion, pool.pion, routes.pion, actor.pion: wired POST /threads/:id/messages async cc forwarding (both normal route and archived-attachment early-return 200 path via post_member_message_with_cc) off-actor via connect_pool (Job::CcSend -> Request::CcDone, attaching DB via sql_db::Db::attach without Store::open migrations), unified destination selection with readops_core::CC_SESSION_KEYS_SQL + CC_INDEXED_THREADS_SQL (matching threadviews.pion:344 NULL-preserving ordering), email->mention lookup, Slack upload-before-post ordering, station.cc.said notice codes with UTF-16 restAt, and station.cc.failed notices."
     ],
-    "notes": "CC thread index installation, Cc::step execution, and real-binary HTTP GET /threads/:id & GET /threads cc destination projection verified; async connect_pool cc forwarding with mention lookup and file upload remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: cc_coded/restAt, cc_prepare_and_pick newly-joined session re-preparation, NULL-preserving ordering over 1 spoken + 20 newer empty destinations, failure propagation, and full live host_sessions::run POST /threads/:id/messages + FakeSlack HTTP E2E (host_connects/tests --wave7b: users.lookupByEmail -> files.getUploadURLExternal -> upload -> chat.postMessage -> files.completeUploadExternal, station-authored entry with 0 deliveries, and station.cc.failed on not_in_channel; archived-attachment early-return 200 path wired via shared post_member_message_with_cc in members.pion:201) all verified and passing."
   },
   {
     "ts_file": "station/test/cc-index-builder.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
@@ -211,13 +234,17 @@
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
         "test": "parity(cc-index-builder): round-robin short finishes before 257-thread long, lane cancel isolation, and deleted session cleanup"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/cc_feishu_quoted_parity_test.pion",
+        "test": "parity(cc-index-builder): ReadIndexBuilder handover gate, per-waiter cancel, short-before-long SessionChat, and deleted-session cleanup"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/cc-index-builder.test.ts:65-77,115-127 (stopped child worker respawn & handover previousGone barrier over Node stdio CcIndexBuilder)"
+    "bugs_fixed": [
+      "host_sessions/src/read_index_builder.pion: fixed SessionChat starvation by adding FIFO round-robin scheduling (pick_rr_key) so short sessions always finish ahead of 257-thread long sessions."
     ],
-    "notes": "Cc::step/names_step/cc_latest_step round-robin (short ahead of 257-thread long), cancel state, and deleted-session cleanup verified on real SQLite; Node child-process worker respawn remains partial."
+    "missing_assertions": [],
+    "notes": "Cc::step/names_step/cc_latest_step round-robin, ReadIndexBuilder in-process handover barrier, per-waiter cancellation, short-before-257-long fairness, and deleted-session cleanup verified on real SQLite (Pion Host runs ReadIndexBuilder in-process without a separate Node stdio child worker)."
   },
   {
     "ts_file": "station/test/cc-thread-index.test.ts",
@@ -264,13 +291,19 @@
       {
         "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
         "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/active_jobs_quota_parity_test.pion",
+        "test": "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 30m unanswered-only TTL, real tickets, and logical login generation"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "live Accounts actor recheck loop, profile state transition to login on revoked OAuth, and manager notice trigger"
+    "bugs_fixed": [
+      "host_sessions/src/profile_jobs.pion & profile_logins.pion & profiles_member.pion & profiles_crud.pion & actor.pion: stamped QuotaAny/AskHost/QuotaChecked with monotonic ticket (> 0) and actor-maintained logical per-profile login_generation (bumped on existing/new profile login completion, PUT /profiles/:id access replacement, forget, and delete; preserved across routine OAuth refresh), enforced strict 30m QUOTA_STANDS_MS unanswered-only retention, stripped internal unanswered marker before persisting quota_json, and transitioned check to login + manager push on current signedOut: true."
     ],
-    "notes": "401/403 status detection, quota_blocked classification, and account failover selection are covered; live Accounts recheck loop remains partial."
+    "missing_assertions": [
+      "station/test/fb44-accounts-revoked.test.ts:47-233,295-328 (full Accounts/Hub live OAuth provider recheck loop, borrowed old-host stale ok suppression, and live markBorrowUnavailable/revoked integration)"
+    ],
+    "notes": "401/403 status detection, quota_blocked classification, selection/failover, and real ProfileDoor::apply_quota_checked 30m unanswered TTL/ticket/login_generation/signedOut guards are covered; full live Accounts/Hub recheck & revocation loop remains partial."
   },
   {
     "ts_file": "station/test/fb44-auth-failover.test.ts",
@@ -291,9 +324,9 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "hub-level automatic failover to another account after auth failure and recheck trigger on revoked account"
+      "station/test/fb44-auth-failover.test.ts: full Hub live turn failover loop switching to another account after auth failure (including borrow.waits suspension, force-recheck, and runner restart)"
     ],
-    "notes": "Account selection failover, host_unreachable preference/fallback, and runtime outcome mapping are covered; full hub-level auth-failure auto-reassignment remains partial."
+    "notes": "Account selection failover, host_unreachable preference/fallback, and runtime outcome mapping are covered; full live Hub failover + borrow suspension integration remains partial."
   },
   {
     "ts_file": "station/test/fb44-claude-revoked.test.ts",
@@ -417,7 +450,7 @@
   },
   {
     "ts_file": "station/test/feishu.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
@@ -432,11 +465,12 @@
         "test": "feishu registration keeps polled credentials across consecutive write failures and saves on recovery"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/feishu.test.ts:442-929,1145-1240 (full FakeFeishu WebSocket protobuf frame E2E for status-card 1s streaming updates, chat_post to new oc_/ou_ targets, and contact batch_get_id email cache)"
+    "bugs_fixed": [
+      "host_sessions/src/remote_connects.pion: added 1000ms throttling with automatic trailing-edge flush (FEISHU_WORK_PENDING) to feishu_working_dispatch so status-card CardKit streaming updates occur at most once per second without dropping updates arriving within the 1s window.",
+      "host_connects/src/net_api_surface.pion: added FEISHU_EMAIL_CACHE in feishu_resolve_open_id and feishu_user_of so positive contact batch_get_id lookups stay cached across subsequent permission errors."
     ],
-    "notes": "Status card gating (#9052), FeishuThreadsState persistence, inbound thread routing, and registration persistence are covered; full FakeFeishu WS E2E remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: status-card gating (#9052), FeishuThreadsState persistence, inbound routing, registration persistence, and pure-Pion tcp_listen FakeFeishu HTTP + RFC 6455 WS protobuf frame E2E (host_connects/tests --wave7b: live run_feishu_worker im.message.receive_v1 + ACK, live host_sessions connect.call status-card 1s trailing-edge auto-flush & silent DELETE recall, live Hub MCP chat_post to new oc_/oc_t/ou_bob targets with session join verification, and contact batch_get_id email cache) all verified and passing."
   },
   {
     "ts_file": "station/test/feishu-api-files.test.ts",
@@ -485,24 +519,31 @@
   },
   {
     "ts_file": "station/test/feishu-quoted.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/connects_routes_test.pion",
         "test": "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThreads, /new fresh, bot open_id mentions, code==0 cache, and corrupt feishu-threads.json"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/cc_feishu_quoted_parity_test.pion",
+        "test": "parity(feishu-quoted): handle_connect_inbound_in_db quoted blockquote, deferred file, already-present skip, and once-per-conversation dedupe"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/feishu_quoted_http_parity_test.pion",
+        "test": "parity(feishu-quoted): handle_connect_inbound persists ev.quoted from parent_id and cross-station forward preserves quoted"
       }
     ],
     "bugs_fixed": [
-      "group_live.pion apply_quoted_context_in_tx deduplicates quoted parent messages per conversation via entries.quotes"
+      "group_live.pion apply_quoted_context_in_tx deduplicates quoted parent messages per conversation via entries.quotes",
+      "host_connects/src/net_api_feishu_ops.pion & live_connects.pion & host_sessions/src/connect_peer_forward.pion, connects_live.pion, routes.pion, actor.pion: wired Feishu inbound parent_id propagation (preserved before peer forwarding), workspace+connect-scoped feishu_should_fetch_quoted, in-flight (ws, connect, channel, thread_ts, parent_id) deduplication (FEISHU_QUOTED_INFLIGHT), and off-actor FeishuQuotedFetchJob -> Request::FeishuQuotedDone routed through handle_connect_inbound."
     ],
-    "missing_assertions": [
-      "station/test/feishu-quoted.test.ts:76-174 (quoted parent message fetch wired through ConnectInboundEvent -> handle_connect_inbound_in_db without blocking the Feishu WS worker)"
-    ],
-    "notes": "Feishu inbound thread_ts routing and SQLite entries.quotes once-per-conversation dedupe in group_live.pion are covered; async quoted parent fetch through handle_connect_inbound_in_db remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: Feishu inbound thread_ts routing, handle_connect_inbound_in_db quoted blockquote/deferred file/dedupe, and pure-Pion tcp_listen FakeFeishu HTTP GET call-count assertions through live host_sessions::run Request::ConnectInbound (host_connects/tests --wave7b: 0 GETs for already-present om_a, exact 1 GET for two concurrent replies om_q+om_r quoting om_t during an in-flight 150ms GET window, bot app message skip, recalled code 230011 resilience, and quoted image deferred file) all verified and passing."
   },
   {
     "ts_file": "station/test/weixin.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_connects/src/station_connects_test.pion",
@@ -517,6 +558,10 @@
         "test": "weixin_process_poll_batch enforces bound-user admission and fail-closed empty userId"
       },
       {
+        "file": "pion/station-host/host_connects/src/weixin_live_test.pion",
+        "test": "parity(weixin): errcode=-14 session-expired pause, rebind stop, persistence error, and transient 5xx/timeout backoff matrix"
+      },
+      {
         "file": "pion/station-host/host_sessions/src/weixin_routes_test.pion",
         "test": "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refresh, bind scrub, cancel"
       },
@@ -526,9 +571,7 @@
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/weixin.test.ts:420-690 (WeixinClient errcode=-14 session-expired pause/rebind retry matrix and transient 5xx/timeout backoff on virtual clock)"
-    ],
-    "notes": "Core Weixin protocol, AES-128-ECB crypto, bound-user admission, media URL pinning, QR+PIN registration, and compiled Pion host_main E2E (inbound/outbound AES media, rebind, restart recovery) are verified; session-expired/transient retry matrix remains partial."
+    "missing_assertions": [],
+    "notes": "Core Weixin protocol, AES-128-ECB crypto, bound-user admission, media URL pinning, QR+PIN registration, errcode=-14 session-expired pause/rebind/persistence/transient 5xx backoff matrix (weixin_poll_error_action + weixin_process_poll_batch), and compiled Pion host_main E2E verified."
   }
 ]

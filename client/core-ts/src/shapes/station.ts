@@ -1,5 +1,5 @@
 // Station overviews, rows, host telemetry, updates, networking, move/retire, permissions, archiving, and automatic decisions.
-import { map, opt, struct, vec, type Shape } from "./dsl.ts";
+import { map, opt, struct, vec, words, type Shape } from "./dsl.ts";
 
 export const STATION_SHAPES: Record<string, Shape> = {
   Overview: struct([
@@ -642,9 +642,21 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["hub", opt("bool"), { doc: "True when the primary station link goes via a Hub rather than directly over P2P (iroh)." }],
     ["p2p", opt("StationNetP2p"), { doc: "Live P2P (iroh) link reading when primary traffic goes via a Hub (remote desktop, terminals, previews, and bulk transfers still use P2P). Absent otherwise or before P2P connects." }],
   ], { doc: "This device's connection to a station, in words (its card's network line): how it goes, its round trip now and\nover the last minute, and what goes over it (the `stationNet` view: sampled while shown; none before a connection\nof its own is open)." }),
+  HubView: struct([
+    ["host", "String", { doc: "Where the Hub is (hub.monoid.build)." }],
+    ["online", "bool", { doc: "This device's link to the Hub is up." }],
+    ["reconnecting", "bool", { default: true, doc: "Not up now but on its way back (a handshake under way or a retry waiting)." }],
+    ["net", opt("StationNet"), { doc: "The Hub link's own figures (its round trip, what goes over it); none while it is not up." }],
+    ["routedStations", "u32", { doc: "How many of the workspace's stations the Hub reaches now." }],
+    ["routedStationIds", vec("String"), { default: true, doc: "Their addresses (`<workspace>/<station>`, as the stations list names them), in order." }],
+    ["connectorsAvailable", "bool", { default: true, doc: "The Hub runs connects for this workspace." }],
+    ["connectsCount", "u32", { default: true, doc: "How many connects the Hub runs for this workspace." }],
+  ], { doc: "The workspace's Monoid Hub as a row of its own on the stations list and its own page (the `hub` view): one\nlink carries every station of the workspace, so its round trip is told here once, not on each station's row." }),
+  NetP2pVia: words(["direct", "relay", "choosing", "standby"]),
   StationNetP2p: struct([
+    ["standby", opt("bool")],
     ["path", "String", { doc: "How the P2P (iroh) link reaches this station (direct, Tailscale, relay, or choosing route)." }],
-    ["via", opt("NetVia"), { doc: "The same as a word to tell apart (`direct`, `relay`, `choosing`)." }],
+    ["via", opt("NetP2pVia"), { doc: "How the P2P route goes, or standby after idle release." }],
     ["rtt", opt("NetFigure"), { doc: "Round trip on the P2P link, when known." }],
     ["loss", opt("NetFigure"), { doc: "Packets lost on the P2P link over the last minute, when some were." }],
   ], { doc: "P2P (iroh) link metrics beside a Hub connection, used by remote desktop and station detail latency display." }),

@@ -396,6 +396,15 @@ test "router: what is kept of profiles, station and stationPart(profiles) holds 
       _ => panic("first: no delta")
     }
     ft_must(json_equal(apply_keyed(kept, ops), full), topic.name + ": the delta puts back manages, machineLogins, logins and login")
+    let offline = ft_token_of(ft_wire(r, "{\"id\":2,\"unsubscribe\":true,\"keep\":true}"))
+    vals[0] = kept
+    let cold = ft_wire(r, "{\"id\":3,\"subscribe\":" + topic_text + ",\"keyed\":true,\"have\":\"" + offline + "\"}")
+    ft_must(cold.contains("\"same\":true") && !cold.contains("\"delta\""),
+      topic.name + ": an offline answer without credentials matches the retained value: " + cold)
+    let cached = base_codec::json_stringify(kept)
+    for field in ["machineLogins", "logins", "manages", "login"] {
+      ft_must(!cached.contains("\"" + field + "\""), topic.name + ": a retained value has no " + field)
+    }
   }
 }
 
@@ -721,4 +730,28 @@ test "router: an old token no longer matches after a value changes and comes bac
     Some(CoreEvent::Value(_, value, _)) => ft_must(json_equal(value, a), "the new A goes whole")
     _ => panic("the old token must not match the new A")
   }
+}
+
+test "router: a hidden subscription whose last frame was a refusal waits for a page in view, as one that sent a value does" {
+  let vals : Map[Int, base_codec::Json] = Map::new()
+  let gens : Array[(Int64, Int64)] = [(0L, 0L)]
+  let r = ft_router(vals, gens)
+  let st = Topic::{ name: "settings", params: [] }
+  let refused = [true]
+  r.set_topic_evaluator(fn(id : Int64, _ : Topic) -> Option[CoreEvent] {
+    if refused[0] {
+      Some(CoreEvent::Err(id, CoreError::{ code: "sql_error", message: "busy" }))
+    } else {
+      Some(CoreEvent::Value(id, base_codec::json_obj([("a", base_codec::json_int(1))]), None))
+    }
+  })
+  match r.handle(CoreRequest::Subscribe(1L, st, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Err(_, _)) => ()
+    _ => ft_must(false, "its first frame a refusal")
+  }
+  let _ = r.set_in_view(false)
+  refused[0] = false
+  ft_must(!r.stage_refresh(1L), "hidden, what changed after a refusal is held back")
+  let shown = r.set_in_view(true)
+  ft_must(shown.length() == 1, "it goes out as a page is in view: " + shown.length().to_string())
 }

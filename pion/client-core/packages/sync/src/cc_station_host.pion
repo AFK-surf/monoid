@@ -182,7 +182,9 @@ pub fn host_moving_topic(name : String) -> Bool {
   name == "stationsWhole" ||
   name == "fleet" ||
   name == "stationNet" ||
-  name == "stationDiag"
+  name == "stationDiag" ||
+  // (the Hub's own row, sampled with the ways: `cc_topics_hub.pion`)
+  name == "hub"
 }
 
 /// A topic shown or let go of (here or by the runtime's own subscriptions): the streams and the ways' reads follow it.
@@ -190,6 +192,16 @@ pub fn ClientCore::host_topics_moved(self : ClientCore, topic : protocol::Topic)
   if host_moving_topic(topic.name) {
     self.host_wants_again_all()
   }
+}
+
+/// The topics told again as a reading, a way or a silence changed since last asked (none where none did): what shows a
+/// station's machine (`host`, `way`, its page, the stations' list) and a new chat's page, whose stations say theirs
+/// (`choose.ts` `newChat`'s `stations`, of `views.ts` `#stationsOf`).
+pub fn ClientCore::host_touched_refresh(self : ClientCore) -> Array[String] {
+  if !self.take_host_touched() {
+    return []
+  }
+  ["host", "way", "station", "stations", "newChat"]
 }
 
 /// Whether a reading, a way or a silence changed since last asked (the `host`, `station` and `way` topics said again).
@@ -332,6 +344,8 @@ fn ClientCore::way_sample(self : ClientCore, st : String) -> Unit {
 /// Each station's way read while what shows it is shown: begun with a read at once, every `NET_EVERY_MS` after; stopped
 /// once nothing shows it (`#sampleNet`, `#unsampleNet`).
 fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
+  // (the workspace's Hub on its own row, sampled as the stations' ways are: `cc_topics_hub.pion`)
+  self.hub_samplers_again()
   let sts = self.host_stations()
   for i in 0..<sts.length() {
     let st = sts[i]
@@ -362,7 +376,7 @@ fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
       }
       self.maybe_warm_p2p(st, is_hub)
     } else {
-      self.station_cards.p2p_warm_tried.remove(st)
+      self.station_cards.let_p2p_go(st)
     }
     if self.net_wanted(st) {
       self.station_cards.net_shown.set(st, true)
@@ -396,11 +410,15 @@ pub fn ClientCore::host_page_parts(self : ClientCore, st : String) -> (base_code
     }
     None => (base_codec::Json::Null, false)
   }
-  let way = match self.station_host.ways.get(st) {
-    Some(w) => present::present_way(w, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang)
-    None => base_codec::Json::Null
+  (host, unreadable, self.station_way_shown(st).unwrap_or(base_codec::Json::Null))
+}
+
+/// The held path in words, with a null reading distinguished from a path not yet sampled.
+fn ClientCore::station_way_shown(self : ClientCore, st : String) -> Option[base_codec::Json] {
+  match self.station_host.ways.get(st) {
+    Some(w) => Some(present::present_way(w, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang))
+    None => None
   }
-  (host, unreadable, way)
 }
 
 /// `#stationsOf`'s silence: a station up with no reading for `SILENT_MS` (the cloud says it is up, nothing answers);
@@ -497,6 +515,14 @@ fn ClientCore::evaluate_way_topic(self : ClientCore, id : Int64, topic : protoco
   match self.station_host.ways.get(st) {
     Some(w) => Some(protocol::CoreEvent::Value(id, w, None))
     None => Some(protocol::CoreEvent::Waiting(id))
+  }
+}
+
+/// The list reads only the host fields it displays, under the same station gate as the row.
+fn ClientCore::station_row_host(self : ClientCore, st : String) -> base_codec::Json {
+  match self.host_value(st) {
+    Some(raw) => present::host_row(present::host_shaped(raw, self.lang, self.host_brand()))
+    None => base_codec::Json::Null
   }
 }
 

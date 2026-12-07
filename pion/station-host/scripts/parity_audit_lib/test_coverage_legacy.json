@@ -57,13 +57,27 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
         "test": "legacy-closed-index parity: small native, large bounded slices, i64 keys, recursive triggers, drop cleanup"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_lookups_store_parity_test.pion",
+        "test": "parity(legacy-closed-index-store): empty scope 0-query, WAL snapshot, chatMarks retry, short/sparse bypass, text time, 64-bit keys"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+        "test": "rihc parity(legacy-closed-index-store & legacy-people-since-store): handover + cancel sharing via ReadIndexBuilder"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_store_coordinators_parity_test.pion",
+        "test": "parity(legacy-closed-index-store): deleted chat guard, handover/cancel/restart resume, and mid-read DROP INDEX snapshot"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "handover/cancellation worker resume, sparse-window short-chat bypass without preparing, and reader retry loop (legacy-closed-index-store.test.ts:110)"
+    "bugs_fixed": [
+      "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: added ClosedCards(tid) work item and wired CLOSED_CARDS_PENDING in bring_on to ReadIndexBuilder::prepare_closed_cards"
     ],
-    "notes": "Thread deletion cleanup via legacy_closed_drop_thread trigger and bounded per-thread isolation verified on real SQLite."
+    "missing_assertions": [
+      "Live kept request surviving a mid-flight worker exception in Readers without stopping and recreating the builder"
+    ],
+    "notes": "Empty-scope 0-query, thread-deletion trigger cleanup, CLOSED_CARDS_PENDING + WAL snapshot isolation, chatMarks reader retry via bring_on, short-chat & sparse-window closed_cards_at bypass, text time 'later', and unrelated/out-of-window 64-bit keys verified on real SQLite; Node ClosedCardsBuilder worker orchestration remains partial."
   },
   {
     "ts_file": "station/test/legacy-decision-session-build.test.ts",
@@ -89,13 +103,23 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
         "test": "legacy-decision-time and legacy-decision-session parity: bounded copy, i64 keys, and dropped repair"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_entries_decisions_store_parity_test.pion",
+        "test": "parity(legacy-decision-session-dropped): reopen after dropped separate index and WAL snapshot isolation during repair"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+        "test": "rihc parity(legacy-decision-session-dropped, legacy-decision-session-store & legacy-decision-time-store): startup pre-enqueue completes pending decision backfills after handover"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "handover rebuild across station restart and concurrent reader snapshot isolation during repair (legacy-decision-session-dropped.test.ts:90)"
+    "bugs_fixed": [
+      "host_sessions/src/{read_index_builder,read_index_extended}.pion: added DecisionSession work item running decision_session_repair_step + decision_session_step under handover gate and startup pre-enqueue"
     ],
-    "notes": "builders_legacy::decision_session_repair_step stale-row drain (complete=2), index+trigger installation, bounded copy, live insert/update/delete trigger parity, and EXPLAIN QUERY PLAN verified."
+    "missing_assertions": [
+      "live ReadIndexBuilder::start_with_gate -> activate() background Scope worker invocation in pionc test (startup_preenqueue_keys() and DecisionSession handover drain are verified directly)"
+    ],
+    "notes": "builders_legacy::decision_session_repair_step stale-row drain (complete=2), index+trigger installation, bounded copy, WAL snapshot isolation, and startup_preenqueue_keys() handover drain are verified; live ReadIndexBuilder::start_with_gate/activate() Scope worker remains partial."
   },
   {
     "ts_file": "station/test/legacy-decision-session-store.test.ts",
@@ -104,13 +128,19 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
         "test": "legacy-decision-time and legacy-decision-session parity: bounded copy, i64 keys, and dropped repair"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+        "test": "rihc parity(legacy-decision-session-dropped, legacy-decision-session-store & legacy-decision-time-store): startup pre-enqueue completes pending decision backfills after handover"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "recent-window time-index short-circuit, handover waiter wakeup, and late native session index adoption (legacy-decision-session-store.test.ts:150)"
+    "bugs_fixed": [
+      "host_sessions/src/{read_index_builder,read_index_extended}.pion: wired DecisionSession handover gating and startup pre-enqueue on ReadIndexBuilder"
     ],
-    "notes": "Core decision_session_step bounded preparation and repair verified on real SQLite; full store worker/handover orchestration remains partial."
+    "missing_assertions": [
+      "live ReadIndexBuilder::start_with_gate -> activate() background Scope worker invocation in pionc test (startup_preenqueue_keys() and DecisionSession handover drain are verified directly)"
+    ],
+    "notes": "Core decision_session_step bounded preparation, repair, and startup_preenqueue_keys() handover drain verified on real SQLite; live ReadIndexBuilder::start_with_gate/activate() Scope worker remains partial."
   },
   {
     "ts_file": "station/test/legacy-decision-time-build.test.ts",
@@ -178,13 +208,23 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
         "test": "legacy-decision-time and legacy-decision-session parity: bounded copy, i64 keys, and dropped repair"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+        "test": "rihc parity(legacy-decision-session-dropped, legacy-decision-session-store & legacy-decision-time-store): startup pre-enqueue completes pending decision backfills after handover"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_store_coordinators_parity_test.pion",
+        "test": "parity(legacy-decision-time-store): handover/restart resume and missing auxiliary time index fallback"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "decision-time worker handover wait/resume and missing auxiliary time index fallback (legacy-decision-time-store.test.ts:55)"
+    "bugs_fixed": [
+      "host_sessions/src/{read_index_builder,read_index_extended}.pion: added DecisionTime work item running decision_time_step under handover gate and startup pre-enqueue"
     ],
-    "notes": "Core decision_time_step and has_legacy_decision_time verified; multi-connection worker handover remains partial."
+    "missing_assertions": [
+      "Production startup auto-registration path without manual decision_time_step and non-null fallback result parity after dropping auxiliary time index"
+    ],
+    "notes": "Core decision_time_step, has_legacy_decision_time, and startup_preenqueue_keys() handover drain verified; live ReadIndexBuilder::start_with_gate/activate() Scope worker remains partial."
   },
   {
     "ts_file": "station/test/legacy-edits-build.test.ts",
@@ -271,13 +311,28 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-edits parity: bounded scan, bounded_edit_key largest n, merged_read_ready, dirty drain, i64 keys"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_entries_decisions_store_parity_test.pion",
+        "test": "parity(legacy-edits-store): LegacyEditsCoordinator handover wait/resume, external writer merged parity, and stop() settlement"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+        "test": "rihc parity(legacy-said-store & legacy-edits-store & legacy-login-store): recursive_triggers ON/OFF 180-step said-state trigger parity + handover"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_store_coordinators_parity_test.pion",
+        "test": "parity(legacy-edits-store): Store::restate_queued_card during edits_step/drain and 4-lookup shared ReadIndexBuilder"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "edit worker handover wait/resume, card restatement during preparation, and four-lookup shared handover (legacy-edits-store.test.ts:30)"
+    "bugs_fixed": [
+      "host_sessions/src/member_reads.pion: verified LegacyEditsCoordinator handover gating and cancel sharing",
+      "pion/station-host/host_sessions/src/read_index_legacy.pion & read_index_builder.pion: wired round-robin 4-lookup shared preparation (LegacySaid/LegacyAgent/LegacyLogin/LegacyEdits) into ReadIndexBuilder."
     ],
-    "notes": "Core edits_maintenance bounded scan and bounded_edit_key fallback verified; worker handover orchestration remains partial."
+    "missing_assertions": [
+      "endsOnce mid-recovery worker exit injection where the same ready request completes after automatic restart"
+    ],
+    "notes": "Core edits_maintenance, bounded_edit_key, and LegacyEditsCoordinator handover gate/external-writer merged parity/stop() settlement verified on real SQLite; Node flaky-worker crash restart and 4-lookup shared worker remain partial."
   },
   {
     "ts_file": "station/test/legacy-edits-upgrade.test.ts",
@@ -400,13 +455,28 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-login parity: bounded scan, multi-key card staging, i64 keys, token extraction, and EXPLAIN QUERY PLAN"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_entries_decisions_store_parity_test.pion",
+        "test": "parity(legacy-login-store): close_login_cards before/after preparation with external writer and workspace isolation"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+        "test": "rihc parity(legacy-said-store & legacy-edits-store & legacy-login-store): recursive_triggers ON/OFF 180-step said-state trigger parity + handover"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_store_coordinators_parity_test.pion",
+        "test": "parity(legacy-login-store): active-branch vm_steps 80 vs 800, v12 pre-card 100-entry upgrade, and completed non-recheck"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "login-card worker handover wait/resume, closing cards before/after preparation, and v12 pre-card store upgrade (legacy-login-store.test.ts:30)"
+    "bugs_fixed": [
+      "host_sessions/src/read_index_builder.pion: verified LegacyLogin handover convergence on ReadIndexBuilder",
+      "pion/station-main/packages/station_store/src/schema_v12.pion & schema.pion: extended v12->v13 upgrade to support optional zstd archive restoration."
     ],
-    "notes": "Bounded login_cards_maintenance and EXPLAIN QUERY PLAN verified; full store worker handover remains partial."
+    "missing_assertions": [
+      "Pre- vs post-preparation visit counts measured through the same production login-card query across 80 vs 800 rows"
+    ],
+    "notes": "Bounded login_cards_maintenance, EXPLAIN QUERY PLAN, and close_login_cards workspace isolation with external writer verified on real SQLite; Node buildLegacyEntryLookups worker and v12 pre-card upgrade remain partial."
   },
   {
     "ts_file": "station/test/legacy-login-tokens.test.ts",
@@ -483,13 +553,27 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_lookups_test.pion",
         "test": "legacy-people-since parity: small native, large bounded slices, i64 keys, recursive triggers, drop cleanup"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_lookups_store_parity_test.pion",
+        "test": "parity(legacy-people-since-store): 64 vs 65 card threshold, short-card bounded vm_steps (200 vs 2000), WAL snapshot, chatMarks retry"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+        "test": "rihc parity(legacy-closed-index-store & legacy-people-since-store): handover + cancel sharing via ReadIndexBuilder"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_store_coordinators_parity_test.pion",
+        "test": "parity(legacy-people-since-store): handover/cancel/restart resume and mid-read DROP INDEX snapshot"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "64 vs 65 card short-chat bypass threshold, handover cancellation, and reader retry loop (legacy-people-since-store.test.ts:80)"
+    "bugs_fixed": [
+      "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: added PeopleSince(tid) work item and wired PEOPLE_TIME_PENDING in bring_on to ReadIndexBuilder::prepare_people_since"
     ],
-    "notes": "Bounded people_since_step preparation and thread isolation verified; short-card bypass and worker handover remain partial."
+    "missing_assertions": [
+      "Live kept wait surviving a mid-flight worker exception while cancelled sibling caller receives read cancelled"
+    ],
+    "notes": "64 vs 65 card bypass threshold, short-card bounded vm_steps (200 vs 2000 + full-scan counterexample), text time 'later' & out-of-window 64-bit key, WAL snapshot isolation, and chatMarks reader retry via bring_on verified on real SQLite; Node PeopleSinceBuilder worker orchestration remains partial."
   },
   {
     "ts_file": "station/test/legacy-said-build.test.ts",
@@ -510,18 +594,28 @@
   },
   {
     "ts_file": "station/test/legacy-said-read-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-said parity: bounded scan, dirty drain, legacy_said_head, and said_state triggers"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_said_read_bounded_parity_test.pion",
+        "test": "parity(legacy-said-read-bounded): changed-away & ignored bounded vm_steps (80 vs 800 + full-scan counterexample) and 0/63/64/65 threshold"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_said_read_bounded_parity_test.pion",
+        "test": "parity(legacy-said-read-bounded): dirty drain rollback, bounded vm_steps (80 vs 800), 64-bit key order, and unrelated 64-bit edits"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_said_read_bounded_parity_test.pion",
+        "test": "parity(legacy-said-read-bounded): concurrent writer boundary change, WAL snapshot isolation, and ReadIndexBuilder handover resume"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "sidebar read step-counter bounds under >64 dirty keys and handover wait/resume (legacy-said-read-bounded.test.ts:60)"
-    ],
-    "notes": "builders_requested::legacy_said_head and EXPLAIN QUERY PLAN on legacy_said_build verified on real SQLite."
+    "missing_assertions": [],
+    "notes": "All 8 legacy-said-read-bounded tests ported on real SQLite: bounded vm_steps (80 vs 800 + full-scan counterexample) for changed-away/ignored/global drain, 0/63/64/65 dirty threshold, per-chat rollback & isolation, 64-bit numeric key order & unrelated 64-bit edits, concurrent writer boundary change, WAL snapshot isolation, and ReadIndexBuilder handover gate + sharedChats resume."
   },
   {
     "ts_file": "station/test/legacy-said-startup.test.ts",
@@ -547,13 +641,23 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
         "test": "legacy-said parity: bounded scan, dirty drain, legacy_said_head, and said_state triggers"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
+        "test": "rihc parity(legacy-said-store & legacy-edits-store & legacy-login-store): recursive_triggers ON/OFF 180-step said-state trigger parity + handover"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_store_coordinators_parity_test.pion",
+        "test": "parity(legacy-said-store): 180-step randomized recursive_triggers OFF/ON fuzz and ReadIndexBuilder handover/restart/drain"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "old message worker handover wait/resume, closing worker while previous station is up, and failed worker retry (legacy-said-store.test.ts:70)"
+    "bugs_fixed": [
+      "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired LEGACY_SAID_PENDING to ReadIndexBuilder::prepare_legacy_said and verified recursive_triggers ON/OFF three-trigger invalidation + 180-step fuzz"
     ],
-    "notes": "Prepared legacy_said_build serving legacy_said_head and said_state triggers verified on real SQLite."
+    "missing_assertions": [
+      "endsOnce mid-recovery worker crash/restart while an in-flight ready request completes"
+    ],
+    "notes": "Three said_state_before_* trigger invalidations, recursive_triggers ON/OFF 180-step fuzz, and LEGACY_SAID_PENDING handover drain verified; full dual-DB candidate-vs-reference sidebar equivalence remains partial."
   },
   {
     "ts_file": "station/test/legacy-said-write-bounded.test.ts",

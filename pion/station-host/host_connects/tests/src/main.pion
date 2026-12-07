@@ -187,139 +187,7 @@ fn test_terminal_duplex_async_and_cancel(w : World, base : String) -> Result[Uni
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }
 
-// ── 2. Farview FV_STATE_DIR Env Var + URL Pass-through + Real host.json Port ──
-
-fn test_farview_env_fv_state_dir(w : World, base : String) -> Result[Unit, String] {
-  let script_path = base + "/fake_farview.sh"
-  let url_record = base + "/captured_url.txt"
-  // Reads $FV_STATE_DIR directly from environment (matching Farview release 29078d90)!
-  let script = "#!/bin/sh\n" +
-  "URL=\"$3\"\n" +
-  "if [ \"$URL\" != 'about:blank' ]; then printf '%s' \"$URL\" > \"" + url_record + "\"; fi\n" +
-  "if [ -z \"$FV_STATE_DIR\" ]; then exit 2; fi\n" +
-  "printf '{\"pid\":%d,\"port\":24566,\"agent\":24567,\"frame\":24568}' \"$$\" > \"$FV_STATE_DIR/host.json\"\n" +
-  "exec sleep 60\n"
-  if fs_write(w, script_path, script).is_err() { return Err("write fake_farview.sh failed") }
-  if fs_write(w, base + "/agent.exe", "fixture").is_err() { return Err("write Farview agent fixture failed") }
-  let _ = chmod(script_path.as_cstr(), 493)
-  let mgr = host_connects::BrowserManager::new(base + "/fv", script_path, None)
-  let mut err_msg : Option[String] = None
-  scope(w, fn(s : Scope) -> Unit {
-    match mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
-      session: "chat:c-alpha",
-      action: "open",
-      tab: None,
-      url: Some("https://example.org/login"),
-      engine: Some(browser_proto::BrowserEngine::Farview),
-    }) {
-      Ok(opened) => {
-        if !opened.ok || !opened.running || opened.tabs.length() != 2 || opened.tabs[1].agent_port != 24567 {
-          err_msg = Some("expected published agent_port 24567")
-        }
-      }
-      Err(e) => { err_msg = Some("farview start failed: " + e) }
-    }
-    let _ = mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
-      session: "chat:c-alpha", action: "stop", tab: None, url: None, engine: None,
-    })
-  })
-  match err_msg { Some(e) => return Err(e); None => () }
-  let captured = fs_read(w, url_record).unwrap_or("")
-  if captured != "https://example.org/login" {
-    return Err("farview did not receive requested URL, got: " + captured)
-  }
-  Ok(())
-}
-
-// ── 3. Injected SignInCardSink + Full DriveCaller Grant Pass-through via ConnectsActor ──
-
-fn test_signin_sink_and_drive_grant(w : World, base : String) -> Result[Unit, String] {
-  let posted_cnt = AtomicInt::new(0)
-  let withdrawn_cnt = AtomicInt::new(0)
-  let grant_root = base + "/grant_root"
-  if !fs_mkdir_p(w, grant_root + "/allowed") || !fs_mkdir_p(w, grant_root + "/denied") {
-    return Err("mkdir grant dirs failed")
-  }
-  let _ = fs_write(w, grant_root + "/allowed/ok.txt", "OK")
-  let _ = fs_write(w, grant_root + "/denied/no.txt", "NO")
-  let mut err_msg : Option[String] = None
-  let _ = host_connects::with_connects_with_sink(
-    w,
-    base + "/sink_actor",
-    "",
-    fn() -> Option[host_connects::SignInCardSink] {
-      Some(host_connects::SignInCardSink::{
-        post_card: fn(c : signin_proto::SignInCardState) -> Result[String, String] {
-          let _ = posted_cnt.fetch_add(1)
-          Ok("real-ts-" + c.id)
-        },
-        withdraw_card: fn(_ts : String, _c : signin_proto::SignInCardState) -> Result[Unit, String] {
-          let _ = withdrawn_cnt.fetch_add(1)
-          Ok(())
-        },
-      })
-    },
-    fn(h : host_connects::ConnectsHandle) -> Unit {
-      // sign_in create + cancel must hit real injected callbacks
-      let c1 = h.handle_sign_in(signin_proto::SignInRequest::{
-        session: "chat:c-1", site: "github.com", reason: Some("ci"), tab: None,
-        again: None, reask: None, done: None, stuck: None, cancel: None, name: None, about: None,
-      })
-      let c2 = h.handle_sign_in(signin_proto::SignInRequest::{
-        session: "chat:c-1", site: "github.com", reason: None, tab: None,
-        again: None, reask: None, done: None, stuck: None, cancel: Some(true), name: None, about: None,
-      })
-      if c1.is_err() || c2.is_err() || posted_cnt.load() != 1 || withdrawn_cnt.load() != 1 {
-        err_msg = Some("injected sign_in sink not invoked")
-        return
-      }
-      // Drive full grant pass-through via ConnectsHandle
-      if h.register_drive_root("r1", grant_root, true).is_err() {
-        err_msg = Some("register_drive_root failed")
-        return
-      }
-      let grant = host_connects::DriveCaller::grant("r1", "allowed", false)
-      let ok_read = h.drive_part(drive_io_proto::DrivePartRequest::{
-        root: "r1", path: "allowed/ok.txt", offset: 0L, length: Some(16), data_base64: None, create: None, truncate: None,
-      }, grant)
-      let bad_prefix = h.drive_part(drive_io_proto::DrivePartRequest::{
-        root: "r1", path: "denied/no.txt", offset: 0L, length: Some(16), data_base64: None, create: None, truncate: None,
-      }, grant)
-      let bad_release = h.drive_release(drive_io_proto::DriveReleaseRequest::{
-        root: "r1", path: "allowed", names: ["ok.txt"],
-      }, grant)
-      if ok_read.is_err() || bad_prefix.is_ok() || bad_release.is_ok() {
-        err_msg = Some("actor DriveCaller grant enforcement failed")
-      }
-    },
-  )
-  match err_msg { Some(e) => Err(e); None => Ok(()) }
-}
-
-// ── 4. Drive Real inotify Watch ──
-
-fn test_drive_inotify_watch(w : World, base : String) -> Result[Unit, String] {
-  let watch_dir = base + "/watch"
-  if !fs_mkdir_p(w, watch_dir) { return Err("mkdir watch_dir failed") }
-  let tok = host_runtime::CancelToken::new()
-  let ev_ch : Channel[drive_io_proto::DriveWatchEvent] = Channel::new(8)
-  let ready : Channel[Bool] = Channel::new(1)
-  let mut got_event = false
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      let _ = host_connects::watch_drive_dir(w, watch_dir, tok, ev_ch, ready, 2000)
-    })
-    if ready.recv() == Some(true) {
-      let _ = fs_write(w, watch_dir + "/created.txt", "ping")
-      match ev_ch.recv() {
-        Some(ev) => { if ev.changed && ev.seq >= 1L { got_event = true } }
-        None => ()
-      }
-    }
-    host_runtime::cancel(tok)
-  })
-  if got_event { Ok(()) } else { Err("inotify did not fire") }
-}
+// Farview, SignInCardSink, and Drive inotify E2E tests live in `farview_signin_drive_e2e.pion`.
 
 // ── 4b. Terminal Dual-Workspace Isolation + 512 KiB Slow-Reader Backpressure Zero-Drop ──
 
@@ -695,12 +563,76 @@ pub fn main(w : World) -> Int {
   }
   if args.length() >= 2 && args[1] == "--screen-stream" {
     match test_screen_stream_release_parity(w) {
-      Ok(_) => { io_println(w, "PASS: screen_stream_release_parity"); return 0 }
+      Ok(_) => io_println(w, "PASS: screen_stream_release_parity")
+      Err(e) => return fail(w, e)
+    }
+    match test_screen_curtain_handed_while_watching(w) {
+      Ok(_) => io_println(w, "PASS: screen_curtain_handed_while_watching")
+      Err(e) => return fail(w, e)
+    }
+    match test_screen_curtain_down_before_first_round(w) {
+      Ok(_) => { io_println(w, "PASS: screen_curtain_down_before_first_round"); return 0 }
       Err(e) => return fail(w, e)
     }
   }
-  let base = "/tmp/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
+  if args.length() >= 2 && args[1] == "--agy-version-probe" {
+    match test_agy_version_probe_deadline(w, base) {
+      Ok(_) => { io_println(w, "PASS: agy_version_probe_deadline"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--agy-proxy" {
+    match test_agy_proxy_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: agy_proxy_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--comma-ws" {
+    match test_comma_ws_inflight_and_surface_scope(w, base) {
+      Ok(_) => { io_println(w, "PASS: comma_ws_inflight_and_surface_scope"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--search-job-bg" {
+    match test_search_job_bg_start_with_gate(w, base) {
+      Ok(_) => { io_println(w, "PASS: search_job_bg_start_with_gate"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--jobs-actor" {
+    match test_jobs_actor_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: jobs_actor_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--win-cancel" {
+    match test_win_frames_cancel_blocked_write(w) {
+      Ok(_) => { io_println(w, "PASS: win_frames_cancel_blocked_write"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--wave7" {
+    match test_wave7_slack_subscription_apps_and_routes(w, base) {
+      Ok(_) => { io_println(w, "PASS: wave7_slack_subscription_apps_and_routes"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--wave7b" {
+    let base = "/tmp/host-connects-w7b-" + getpid().to_string()
+    let _ = fs_mkdir_p(w, base)
+    match test_wave7b_cc_feishu_failover_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: wave7b_cc_feishu_failover_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--r2-parity" {
+    match test_r2_parity_e2e_all(w, base) {
+      Ok(_) => { io_println(w, "PASS: r2_parity_e2e_all"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only {
@@ -768,12 +700,56 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: machine_sessions_concurrency")
     Err(e) => return fail(w, e)
   }
+  match test_agy_version_probe_deadline(w, base) {
+    Ok(_) => io_println(w, "PASS: agy_version_probe_deadline")
+    Err(e) => return fail(w, e)
+  }
+  match test_agy_proxy_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: agy_proxy_e2e")
+    Err(e) => return fail(w, e)
+  }
   match test_screen_stream_release_parity(w) {
     Ok(_) => io_println(w, "PASS: screen_stream_release_parity")
     Err(e) => return fail(w, e)
   }
+  match test_screen_curtain_handed_while_watching(w) {
+    Ok(_) => io_println(w, "PASS: screen_curtain_handed_while_watching")
+    Err(e) => return fail(w, e)
+  }
+  match test_screen_curtain_down_before_first_round(w) {
+    Ok(_) => io_println(w, "PASS: screen_curtain_down_before_first_round")
+    Err(e) => return fail(w, e)
+  }
+  match test_win_frames_cancel_blocked_write(w) {
+    Ok(_) => io_println(w, "PASS: win_frames_cancel_blocked_write")
+    Err(e) => return fail(w, e)
+  }
   match test_feishu_api_files_e2e(w, base) {
     Ok(_) => io_println(w, "PASS: feishu_api_files_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_comma_ws_inflight_and_surface_scope(w, base) {
+    Ok(_) => io_println(w, "PASS: comma_ws_inflight_and_surface_scope")
+    Err(e) => return fail(w, e)
+  }
+  match test_search_job_bg_start_with_gate(w, base) {
+    Ok(_) => io_println(w, "PASS: search_job_bg_start_with_gate")
+    Err(e) => return fail(w, e)
+  }
+  match test_jobs_actor_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: jobs_actor_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_wave7_slack_subscription_apps_and_routes(w, base) {
+    Ok(_) => io_println(w, "PASS: wave7_slack_subscription_apps_and_routes")
+    Err(e) => return fail(w, e)
+  }
+  match test_wave7b_cc_feishu_failover_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_r2_parity_e2e_all(w, base) {
+    Ok(_) => io_println(w, "PASS: r2_parity_e2e_all")
     Err(e) => return fail(w, e)
   }
   0

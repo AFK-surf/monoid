@@ -37,7 +37,7 @@ fn ask(id : String, mode : String) -> host_vault::UseRequest {
       "key"
     } else {
       "api"
-    }, mode: mode, reason: "contract", hosts: [], command: "use"
+    }, mode: mode, reason: "contract", hosts: [], command: "use", timeout: ("idle", 3600)
   }
 }
 
@@ -124,6 +124,11 @@ pub fn main(w : World) -> Int {
   }
   if args.length() > 2 && args[2] == "rebox" {
     rebox_startup_contract(w, path)
+    wave7_vault_contracts(w)
+    return 0
+  }
+  if args.length() > 2 && args[2] == "feature6" {
+    feature6_contract(w, path)
     return 0
   }
   if args.length() > 2 {

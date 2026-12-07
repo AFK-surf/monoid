@@ -137,16 +137,18 @@ test "runtime: what a chat's agent said in Slack and heard there, read of its tr
   let station = IT_WS1 + "/" + IT_ST1
   sess.station_online.set(station, true)
   // the viewer's message at 2 s; the chat's agent started in Slack (its connect a Slack connect's)
+  // (the chat begins at its viewer's message, entry 1: what was said in Slack before it shows above it, as `views.ts`
+  // `#sentElsewhere` keeps it only where no earlier page of the chat is to come, `more`: `page.first > 1`)
   h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", [
     base_codec::json_arr([
-      base_codec::json_int(2),
+      base_codec::json_int(1),
       base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t2\",\"text\":\"go\",\"at\":2000}"),
     ]),
   ])
   h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
     base_codec::json_arr([
-      base_codec::json_int(42), base_codec::json_int(2), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_int(1),
-      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\",\"channel\":\"CHAT\",\"threadTs\":\"42.1\"}"),
+      base_codec::json_int(42), base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\",\"channel\":\"CHAT\",\"threadTs\":\"42.1\",\"sessions\":[{\"session\":\"k-sl\"},{\"session\":\"k-own\"}]}"),
     ]),
   ])
   h.canned.set(store::sql_chat_by_thread(), [
@@ -193,8 +195,9 @@ test "runtime: what a chat's agent said in Slack and heard there, read of its tr
   re_must(emitted("\"id\":60,") >= 1, "the chat said again as what was said in Slack came: " + shown)
   re_must(shown.contains("\"text\":\"hello **there**\"") && shown.contains("\"received\":true") && shown.contains("\"name\":\"Bob\""), "the person's words as Markdown, by them: " + shown)
   re_must(shown.contains("\"path\":\"/ws/k/uploads/F-a.png\"") && shown.contains("\"owner\":\"k-sl\""), "their file drawn as a file, kept by the agent that heard it: " + shown)
-  re_must(shown.contains("\"text\":\"on **it**\"") && shown.contains("\"failed\":true") && shown.contains("\"here\":true"), "the agent's post, failed, by one of the chat's agents: " + shown)
-  re_must(shown.contains("\"after\":2"), "the post under the viewer's message it followed: " + shown)
+  // (`by.here` is the core's own mark, `views.ts` `drawn`: `MessageBy` has none, so it goes out as the agent's key)
+  re_must(shown.contains("\"text\":\"on **it**\"") && shown.contains("\"failed\":true") && shown.contains("\"agent\":\"k-sl\""), "the agent's post, failed, by one of the chat's agents: " + shown)
+  re_must(shown.contains("\"after\":1"), "the post under the viewer's message it followed: " + shown)
   re_must(!shown.contains("\"joinsUntil\""), "what is sent next does not join a message something was sent to Slack after: " + shown)
   re_must(sess.core.slack_names_of(station) == [("U0BOB22", "Bob")], "the Slack people named")
   // let go of: its transcript no longer read for it
@@ -221,7 +224,7 @@ test "runtime: an agent of the chat not known to have been in Slack as it opened
   h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
     base_codec::json_arr([
       base_codec::json_int(42), base_codec::json_int(2), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_int(1),
-      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\",\"channel\":\"CHAT\",\"threadTs\":\"42.1\"}"),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\",\"channel\":\"CHAT\",\"threadTs\":\"42.1\",\"sessions\":[{\"session\":\"k-web\"}]}"),
     ]),
   ])
   h.canned.set(store::sql_chat_by_thread(), [
@@ -260,14 +263,14 @@ test "runtime: an agent of the chat not known to have been in Slack as it opened
 fn re_slack_chat(h : Harness, station : String) -> Unit {
   h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", [
     base_codec::json_arr([
-      base_codec::json_int(2),
+      base_codec::json_int(1),
       base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t2\",\"text\":\"go\",\"at\":2000}"),
     ]),
   ])
   h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
     base_codec::json_arr([
-      base_codec::json_int(42), base_codec::json_int(2), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_int(1),
-      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\",\"channel\":\"CHAT\",\"threadTs\":\"42.1\"}"),
+      base_codec::json_int(42), base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\",\"channel\":\"CHAT\",\"threadTs\":\"42.1\",\"sessions\":[{\"session\":\"k-sl\"}]}"),
     ]),
   ])
   h.canned.set(store::sql_chat_by_thread(), [
@@ -322,7 +325,7 @@ test "runtime: a chat's Slack agent's transcript read of its station whole, what
   re_must(said.keys.length() == 2, "what it said in Slack kept as its transcript was read: " + said.keys.join(","))
   let _ = drain_and_emit(sess)
   let shown = emitted_text()
-  re_must(shown.contains("\"text\":\"hello **there**\"") && shown.contains("\"text\":\"on it\"") && shown.contains("\"after\":2"), "shown in the chat as it came: " + shown)
+  re_must(shown.contains("\"text\":\"hello **there**\"") && shown.contains("\"text\":\"on it\"") && shown.contains("\"after\":1"), "shown in the chat as it came: " + shown)
   re_must(sess.core.slack_names_of(station) == [("U0BOB22", "Bob")], "the Slack people named")
 }
 

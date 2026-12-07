@@ -32,6 +32,7 @@ fn ClientCore::prefs_view(self : ClientCore) -> sql::SqlResult[base_codec::Json]
     product=product.name,
     now_ms=self.rt.now(),
     own_built_at=self.own_built_at,
+    traced=self.client_reports.enabled,
   )
 }
 
@@ -53,12 +54,16 @@ pub fn ClientCore::brand_name_now(self : ClientCore) -> String {
 
 /// `prefs.ts` `deviceName`: the device's name as `client.device` said it (the device prefs' `device.name`), none empty.
 pub fn ClientCore::prefs_device_name(self : ClientCore) -> Option[String] {
+  self.prefs_device_word("name")
+}
+
+fn ClientCore::prefs_device_word(self : ClientCore, key : String) -> Option[String] {
   let prefs = match store::get_device_prefs(self.db) {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(_) => return None
   }
   match base_codec::json_get(prefs, "device") {
-    Some(d) => match base_codec::json_get(d, "name") {
+    Some(d) => match base_codec::json_get(d, key) {
       Some(base_codec::Json::Str(n)) => if n.length() > 0 { Some(n) } else { None }
       _ => None
     }

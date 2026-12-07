@@ -1109,6 +1109,10 @@ pub fn ActorsGen::refused_thread_k(
   a : Actor,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  if a.runtime != "codex" {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
   self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
     match ex_lt {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)

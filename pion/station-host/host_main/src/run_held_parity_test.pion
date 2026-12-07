@@ -53,3 +53,52 @@ test "parity(run-held): standalone lock refusal exit code 3 for live station.jso
   let _ = station_sys::unlink(run_dir + "/hub.json")
   host_native::release_shell()
 }
+
+test "parity(sandbox): colab_reap_patrol resolves config.json profiles and produces sorted reap args including disabled and withheld" {
+  let base = station_sys::tmpdir() + "/sf-wave7-colab-patrol-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let assets = base + "/assets"
+  debug_assert(station_sys::mkdir_p(assets), "mkdir assets")
+  for id in ["c-ok", "c-disabled", "c-withheld", "c-no-auth"] {
+    debug_assert(station_sys::mkdir_p(base + "/homes/" + id), "mkdir home " + id)
+    if id != "c-no-auth" {
+      debug_assert(station_sys::write_file_atomic(base + "/homes/" + id + "/colab-auth.json", "{}".to_bytes()), "write auth " + id)
+    }
+  }
+  let cfg =
+  "{\"profiles\":[" +
+  "{\"id\":\"c-ok\",\"home\":\"homes/c-ok\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}," +
+  "{\"id\":\"c-disabled\",\"enabled\":false,\"home\":\"homes/c-disabled\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}," +
+  "{\"id\":\"c-withheld\",\"withheld\":[\"ws-joined\"],\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}," +
+  "{\"id\":\"c-no-auth\",\"home\":\"homes/c-no-auth\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(base + "/config.json", cfg.to_bytes()), "write config.json")
+  let prod = colab_reap_patrol(base, assets, fn(_ : String) -> Unit { () })
+  debug_assert(prod.colab_script == assets + "/colab-sandbox.mjs", "prod patrol script path")
+  debug_assert(prod.interval_ms == 300000L, "prod patrol interval 5 min")
+  let profiles = match (prod.colab_profiles)() {
+    Ok(p) => p
+    Err(e) => panic("expected Ok profiles: " + e)
+  }
+  match host_upkeep::plan_reap_colab(base, profiles, prod.node, prod.colab_script) {
+    Some(argv) => {
+      debug_assert(argv.length() == 4 && argv[1] == assets + "/colab-sandbox.mjs" && argv[2] == "reap", "reap argv shape")
+      let spec = match base_codec::json_parse(argv[3]) { Ok(j) => j; Err(e) => panic("parse spec: " + e) }
+      let ids : Array[String] = []
+      match base_codec::json_get(spec, "accounts") {
+        Some(Arr(accts)) => {
+          for a in accts {
+            match base_codec::json_get(a, "id") { Some(Str(id)) => ids.push(id); _ => () }
+          }
+        }
+        _ => panic("expected accounts array")
+      }
+      debug_assert(ids.length() == 3 && ids[0] == "c-disabled" && ids[1] == "c-ok" && ids[2] == "c-withheld", "sorted reap accounts: " + ids.join(","))
+    }
+    None => panic("expected Some reap args from colab_reap_patrol")
+  }
+  // Corrupt or missing config.json must return Err so start_colab_patrol skips the round instead of reaping with [].
+  debug_assert(station_sys::write_file_atomic(base + "/config.json", "{ broken".to_bytes()), "write broken config.json")
+  debug_assert((prod.colab_profiles)().is_err(), "corrupt config.json returns Err to skip reap round")
+  let _ = station_sys::unlink(base + "/config.json")
+  debug_assert((prod.colab_profiles)().is_err(), "missing config.json returns Err to skip reap round")
+}

@@ -3,7 +3,6 @@ name = "sfbase"
 version = "0.1.0"
 
 [dependencies]
-mbt_compat = { workspace = true }
 collections = { workspace = true }
 codec = { workspace = true }
 dmath = { workspace = true }
@@ -19,5 +18,11 @@ settings = { path = "../settings" }
 sf = { workspace = true }
 signals = { workspace = true }
 ui = { workspace = true }
+utf16 = { workspace = true }
 view = { workspace = true }
+wasm_vm = { workspace = true }
 zip = { workspace = true }
+
+[targets]
+"src/adb_texts_android.pion" = ["android"]
+"src/adb_texts_other.pion" = ["macos", "linux", "windows", "ios", "wasm"]

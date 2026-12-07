@@ -6,6 +6,8 @@ on:
     paths:
       - "pion/ui/**"
       - "pion/app/**"
+      # (the Wasm VM the app runs mini-programs on: sfbase's path dependency)
+      - "pion/wasm_vm/packages/wasm_vm/**"
       - "pion/client-core/**"
       # what `pion/client-core/test/live-contract-cloud-station.test.mjs` reads the cloud's and stations' contract of
       - "cloud/src/auth.ts"
@@ -17,8 +19,17 @@ on:
       - "cloud/src/push.ts"
       - "cloud/src/directory/types.ts"
       - "station/src/api/oldest.ts"
+      - "station/src/api/runtime-compat.ts"
+      - "station/src/api/routes/events.ts"
+      - "station/src/read/runtime-view.ts"
+      - "station/src/agents/runtime.ts"
+      - "pion/station-host/host_sessions/src/runtime_compat.pion"
       - "pion/base/**"
       - "pion/rules/**"
+      - "pion/sched/**"
+      # what pion/sched's sched_plugin links and loads beside the Wasm VM above: the plugin protocol and the example it runs
+      - "pion/plugin_sdk/packages/plugin_proto/**"
+      - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
       - "client/hermes-host/**"
       - "bin/stillfail.ps1"
       - "client/core-ts/src/**"
@@ -133,6 +144,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -211,6 +223,14 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
             "$RUNNER_TEMP/stillfail_host_android_test"
+            # the same over Android's dual-core build (STILLFAIL_CORE=dual), and the choice of core it keeps
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_CORE_DUAL -Ipion/app/native \
+              -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+              pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_dual_test"
+            "$RUNNER_TEMP/stillfail_host_android_dual_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native \
+              pion/app/native/core_mode_switch_test.c -lpthread -o "$RUNNER_TEMP/core_mode_switch_test"
+            "$RUNNER_TEMP/core_mode_switch_test"
             # the Pion core's place on Windows, win_core.c's for every variant (pure logic)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
             "$RUNNER_TEMP/stillfail_host_win_dir_test"
@@ -399,6 +419,7 @@ jobs:
             --include-file-substr menu_node_beside \
             --include-file-substr panel_live_motion \
             --include-file-substr panel_steps_motion \
+            --include-file key_pad_bar_node_wbtest_test.pion \
             --include-file progress_node_wbtest_test.pion \
             --include-file-substr switch_node_wbtest \
             --chunk-size 4 --jobs 4
@@ -461,6 +482,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -562,8 +584,17 @@ jobs:
             --shard 1/1 \
             --fps 60,120 \
             --include-file chat_body_keyed_wbtest_test.pion \
+            --include-file chat_body_node_wbtest_test.pion \
+            --include-file chat_row_parts_wbtest_test.pion \
+            --include-file message_decision_node_wbtest_test.pion \
+            --include-file message_working_glyphs_wbtest_test.pion \
+            --include-file accounts_wbtest_test.pion \
+            --include-file screen_panel_wbtest_test.pion \
             --include-file screen_keys_hold_wbtest_test.pion \
+            --include-file screen_wbtest_test.pion \
             --include-file screen_keyboard_fit_wbtest_test.pion \
+            --include-file screen_gestures_wbtest_test.pion \
+            --include-file screen_autofit_curtain_wbtest_test.pion \
             --chunk-size 4 --jobs 4
           echo "Phase sfpages motion (60+120fps): $(( $(date +%s) - T0 ))s"
 
@@ -620,6 +651,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -754,10 +786,10 @@ jobs:
           T0="$(date +%s)"
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
           if [ -x /usr/bin/time ]; then
-            /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
+            STILLFAIL_NO_PDF_WASM=1 /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
             grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/web-time.log"
           else
-            sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
+            STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
           fi
           T1="$(date +%s)"
           node pion/app/scripts/test-stillfail-web.mjs "$RUNNER_TEMP/web"
@@ -824,6 +856,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -969,6 +1002,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1081,6 +1115,10 @@ jobs:
             --include-file-substr image_corners_chat \
             --include-file-substr preview_close_corners \
             --include-file newchat_send_wbtest_test.pion \
+            --include-file agent_work_wbtest_test.pion \
+            --include-file viz_wbtest_test.pion \
+            --include-file style_ref_wbtest_test.pion \
+            --include-file reader_layout_wbtest_test.pion \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-craft (1/1): $(( $(date +%s) - T0 ))s"
 
@@ -1123,7 +1161,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/5", "2/5", "3/5", "4/5", "5/5"]
+        shard: ["1/3", "2/3", "3/3"]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -1138,6 +1176,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1246,6 +1285,7 @@ jobs:
             --include-file preview_tree_wbtest_test.pion \
             --include-file panel_node_wbtest_test.pion \
             --include-file row_swipe_refused_wbtest_test.pion \
+            --include-file reader_layout_wbtest_test.pion \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-motion (60+120fps, ${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
 
@@ -1263,10 +1303,6 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/2", "2/2"]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -1281,6 +1317,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1362,14 +1399,14 @@ jobs:
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, shard ${{ matrix.shard }})
+      - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, 1/1)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
-            --shard "${{ matrix.shard }}" \
+            --shard "1/1" \
             --fps 60,120 \
             --include-file about_test.pion \
             --include-file-substr agent_tile_test \
@@ -1388,7 +1425,7 @@ jobs:
             --include-file-substr viewer_fade_words_test \
             --include-file-substr viewer_outer_test \
             --chunk-size 4 --jobs 4
-          echo "Phase sfapp_pages_test motion (60+120fps, ${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
+          echo "Phase sfapp_pages_test motion (60+120fps, 1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1396,7 +1433,7 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::pion-app-pages-motion (${{ matrix.shard }}) took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::pion-app-pages-motion took ${ELAPSED}s (> 60s budget)"
           fi
 
   pion-app-replay-motion:
@@ -1418,6 +1455,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1519,6 +1557,8 @@ jobs:
             --include-file paste_long_test.pion \
             --include-file places_test.pion \
             --include-file quote_test.pion \
+            --include-file wide_switcher_test.pion \
+            --include-file settings_vault_item_test.pion \
             --include-file send_card_paced_test.pion \
             --include-file send_text_test.pion \
             --include-file service_page_test.pion \
@@ -1567,6 +1607,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1712,10 +1753,6 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/2", "2/2"]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -1733,6 +1770,7 @@ jobs:
             .github
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1816,7 +1854,7 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run full sfreplay_flows suite (shard ${{ matrix.shard }})
+      - name: Run full sfreplay_flows suite (1/1)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1825,14 +1863,14 @@ jobs:
           # All 93/93 sfreplay_flows tests run on every push (92/93 must pass; 87-device-pages is pinned
           # to its exact panic signature for #10247 while settings-device-pages.trace is re-recorded for #10240).
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "${{ matrix.shard }}" \
+            --shard "1/1" \
             --known-fail-file pion/app/scripts/sfreplay_flows_known_upstream_red.json \
             --chunk-size 4 --jobs 4
-          echo "Phase sfreplay_flows (${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
+          echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Check CAS save budget
         id: save-budget
-        if: matrix.shard == '1/2' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before CAS save: ${rem}s"
@@ -1845,7 +1883,7 @@ jobs:
           fi
 
       - name: Save replay-flows CAS (main / workflow_dispatch)
-        if: matrix.shard == '1/2' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -1859,7 +1897,7 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::pion-app-replay-flows (${{ matrix.shard }}) took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::pion-app-replay-flows took ${ELAPSED}s (> 60s budget)"
           fi
 
   pion-app-host-build:
@@ -1885,6 +1923,7 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -1992,7 +2031,7 @@ jobs:
           # The two independent Android gates run in parallel in the background beside the Linux builds:
           # (1) Native arm64 staticlib + JNI link gate (`scripts/check-native-host.sh android`), and
           # (2) Android Java + manifest + resource + apk.lock compile gate (`scripts/check-android-java.py`,
-          #     staging via `ANDROID_PION_STAGE_ONLY=1 android-pion.sh` for both ts and pion on variant=beta).
+          #     staging via `ANDROID_PION_STAGE_ONLY=1 android-pion.sh` for ts, pion and dual on variant=beta).
           # Check out pion.lock's git dependencies before launching either gate so neither writes
           # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
           T_A0="$(date +%s)"
@@ -2168,6 +2207,7 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -2191,7 +2231,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/wasm_vm/packages/wasm_vm HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:client/hermes-host | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
@@ -2570,6 +2610,7 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -2593,7 +2634,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/wasm_vm/packages/wasm_vm HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:client/hermes-host | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
@@ -2889,6 +2930,7 @@ jobs:
             client/hermes-host
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
@@ -2912,7 +2954,7 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/wasm_vm/packages/wasm_vm HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:client/hermes-host | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
@@ -3173,7 +3215,7 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-app-ui-windows-arm64 took ${ELAPSED}s (> 60s budget)"
           fi
 
-  # `pion/client-core`'s and `pion/rules`' own checks: format, the workspace's tests and `core_runtime`'s as
+  # `pion/client-core`'s and `pion/rules`' own checks: format, the workspace's tests, including `core_runtime`, as
   # `--release` builds (what ships; no package of `pion/client-core` calls `debug_assert`, which `check-structure.mjs`
   # refuses, so a debug build would test nothing more there, and a test build type-checks every package of the
   # workspace, `parity_cli` and the `#verify` kernels among them, so no `pionc check` runs beside it), the rules'
@@ -3188,6 +3230,7 @@ jobs:
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
+      PION_CAS_TRACE: "1"
     steps:
       - name: Record job start time
         run: |
@@ -3205,6 +3248,10 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            pion/sched
+            pion/wasm_vm/packages/wasm_vm
+            pion/plugin_sdk/packages/plugin_proto
+            pion/plugin_sdk/examples/sched_vn_affinity
             pion/app/scripts
             client/core-ts/src
             client/i18n
@@ -3264,7 +3311,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock', 'pion/sched/pion.lock') }}
           restore-keys: |
             pion-client-core-git-v1-
 
@@ -3273,14 +3320,37 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**') }}
           restore-keys: |
+            pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+
+      # (zig cross-links the scheduler CLI for arm64, whose decisions run under qemu-user against amd64's: the cache
+      # pion-updater.yml and the station's workflows restore, else the pinned download)
+      - name: Restore shared Zig 0.16.0 toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
 
       - name: Check and test pion/client-core and pion/rules
         run: |
           set -euo pipefail
           T0="$(date +%s)"
+          echo "Available CPUs: $(nproc)"
+          # Give the unit suites one dependency graph. The checkout keeps core_runtime
+          # standalone for its C bridge, which calls the standalone initializer symbol.
+          # Keep native test sources at the same paths across hosted runners for the CAS.
+          test_root="$RUNNER_TEMP/client-core-tests"
+          mkdir -p "$test_root/pion"
+          trap 'rm -rf "$test_root"' EXIT
+          cp -a pion/{base,client-core,rules} "$test_root/pion/"
+          awk '
+            { print }
+            /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
+            END { if (members != 1) exit 1 }
+          ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
           (
             set -euo pipefail
             node pion/client-core/scripts/check-structure.mjs --self-test
@@ -3295,9 +3365,36 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"
             "$RUNNER_TEMP/core_secure_android_test"
-            node --test pion/client-core/test/schema-chat-tag.test.mjs
-            # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall)
-            node --test pion/client-core/test/core-perf-gate.test.mjs pion/client-core/test/parity-b6d2-budgets.test.mjs pion/client-core/test/parity-b6e3-views.test.mjs
+            # Native parity and the unit suites share the same release dependency objects.
+            export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
+            (
+              cd "$test_root"
+              TIMEFORMAT="parity_cli release build: %3R s"
+              time "$PIONC" build --release -o "$PION_PARITY_BIN" pion/client-core/packages/parity_cli
+            )
+            # Older suite helpers ask pionc to build parity_cli into their own temp directories.
+            # Give each helper a copy of the release binary. Forward the runtime fixture build as usual.
+            export PION_CI_COMPILER="$PIONC"
+            export PION_RT_LIB="${PION_RT_LIB:-$(dirname "$PIONC")/../lib/libpionrt.a}"
+            cat > "$RUNNER_TEMP/pionc-parity" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "$#" == 4 && "$1" == build && "$2" == -o && "$4" == pion/client-core/packages/parity_cli ]]; then
+            cp "$PION_PARITY_BIN" "$3"
+          else
+            exec "$PION_CI_COMPILER" "$@"
+          fi
+          SH
+            chmod +x "$RUNNER_TEMP/pionc-parity"
+            # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
+            # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel)
+            PIONC="$RUNNER_TEMP/pionc-parity" node --test --test-concurrency=3 \
+              pion/client-core/test/core-perf-gate.test.mjs \
+              pion/client-core/test/parity-b6d2-budgets.test.mjs \
+              pion/client-core/test/parity-b6e3-views.test.mjs \
+              pion/client-core/test/parity-real-size.test.mjs \
+              pion/client-core/test/parity-view-work-3scale.test.mjs \
+              pion/client-core/test/schema-chat-tag.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,
@@ -3308,14 +3405,92 @@ jobs:
             # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
             # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
             "$PIONC" test --release pion/rules
+            # (the scheduler core on the rules' `form`: format, type check, release tests with the golden vectors
+            # embedded, then its CLI run over the vectors file itself and the embedded copy held to it)
+            # (`pionc test --release` leaves `debug_assert` out whole: the scheduler's tests check with a panic)
+            python3 - <<'PY'
+          import pathlib, sys
+          # A small lexer: comments, `#|` raw lines and string text may name it, a longer identifier may end in it, and code
+          # inside a string's `\{...}` interpolation is code again.
+          def calls(src):
+              hits, i, n, stack = [], 0, len(src), [["code", 0]]
+              while i < n:
+                  top = stack[-1]
+                  if top[0] == "str":
+                      if src.startswith("\\{", i):
+                          stack.append(["code", 0]); i += 2
+                      elif src[i] == "\\":
+                          i += 2
+                      else:
+                          if src[i] == '"':
+                              stack.pop()
+                          i += 1
+                      continue
+                  if src.startswith("//", i) or src.startswith("#|", i):
+                      j = src.find("\n", i); i = n if j < 0 else j; continue
+                  if src.startswith("/*", i):
+                      j = src.find("*/", i + 2); i = n if j < 0 else j + 2; continue
+                  c = src[i]
+                  if c == '"':
+                      stack.append(["str", 0])
+                  elif c == "{":
+                      top[1] += 1
+                  elif c == "}" and top[1] == 0 and len(stack) > 1:
+                      stack.pop()
+                  elif c == "}":
+                      top[1] -= 1
+                  elif src.startswith("debug_assert", i) and not (i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")):
+                      k = i + len("debug_assert")
+                      while k < n and src[k] in " \t\n":
+                          k += 1
+                      if k < n and src[k] == "(":
+                          hits.append(src.count("\n", 0, i) + 1)
+                  i += 1
+              return hits
+          found = [f"{p}:{line}" for p in sorted(pathlib.Path("pion/sched").rglob("*.pion"))
+                   for line in calls(p.read_text(encoding="utf-8"))]
+          if found:
+              sys.exit("pion/sched calls debug_assert, which release tests leave out: " + ", ".join(found))
+          PY
+            "$PIONC" fmt --check pion/sched
+            "$PIONC" check --json pion/sched
+            "$PIONC" test --release pion/sched
+            "$PIONC" build --release -p sched_cli -o "$RUNNER_TEMP/stillfail-sched" pion/sched
+            "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
+            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
+              --check pion/sched/packages/sched_core/conformance_vectors_test.pion
+            # (schedule plugins on pion/wasm_vm: each vector twice on the same plugins, the CLI as its own
+            # process held to sched_plugin in process byte for byte, the hand-assembled test plugins to their generator)
+            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json
+            python3 pion/sched/scripts/plugin_cli_parity.py "$RUNNER_TEMP/stillfail-sched"
+            python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check
           ) > "$RUNNER_TEMP/rules.log" 2>&1 &
           PID_RULES=$!
+          # (the scheduler on arm64: the CLI cross-built with zig, both vector files run under qemu-user, and its
+          # plugin-conformance emit compared with amd64's below, byte for byte)
           (
             set -euo pipefail
-            "$PIONC" fmt --check pion/client-core
-            # (core_runtime after the workspace: it takes the workspace's release objects from the CAS)
-            "$PIONC" test --release pion/client-core
-            "$PIONC" test --release pion/client-core/packages/core_runtime
+            zdir="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0"
+            if [ ! -x "$zdir/zig" ]; then
+              mkdir -p "$RUNNER_TEMP/zig"
+              curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/zig/zig.tar.xz" \
+                https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+              echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $RUNNER_TEMP/zig/zig.tar.xz" | sha256sum -c --quiet
+              tar -xf "$RUNNER_TEMP/zig/zig.tar.xz" -C "$RUNNER_TEMP/zig"
+              zdir="$RUNNER_TEMP/zig/zig-x86_64-linux-0.16.0"
+            fi
+            sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null \
+              || { sudo -n apt-get update -qq && sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null; }
+            ZIG="$zdir/zig" bash pion/sched/scripts/arm64-parity.sh "$RUNNER_TEMP/sched-arm64"
+          ) > "$RUNNER_TEMP/arm64.log" 2>&1 &
+          PID_ARM64=$!
+          (
+            set -euo pipefail
+            TIMEFORMAT="client-core format: %3R s"
+            time "$PIONC" fmt --check pion/client-core
+            cd "$test_root"
+            TIMEFORMAT="client-core release tests: %3R s"
+            time "$PIONC" test --release pion/client-core
           ) &
           PID_CORE=$!
           RC=0
@@ -3327,13 +3502,22 @@ jobs:
           RC_NATIVE=0
           wait "$PID_NATIVE" || RC_NATIVE=$?
           T3="$(date +%s)"
-          echo "::group::pion/rules (fmt, release tests)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
+          RC_ARM64=0
+          wait "$PID_ARM64" || RC_ARM64=$?
+          if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
+            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
+            cmp "$RUNNER_TEMP/sched-arm64/amd64.jsonl" "$RUNNER_TEMP/sched-arm64/arm64.jsonl" >> "$RUNNER_TEMP/arm64.log" 2>&1 || RC_ARM64=$?
+            echo "plugin-conformance on amd64 and arm64: $(sha256sum < "$RUNNER_TEMP/sched-arm64/amd64.jsonl" | cut -d' ' -f1) / $(sha256sum < "$RUNNER_TEMP/sched-arm64/arm64.jsonl" | cut -d' ' -f1)" >> "$RUNNER_TEMP/arm64.log"
+          fi
+          echo "::group::pion/rules and pion/sched (fmt, check, release tests, conformance)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
           echo "::group::structure gate, secure natives, chat_tag"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
+          echo "::group::pion/sched on arm64 (zig cross-build, qemu-user, the same plugin decisions as amd64)"; cat "$RUNNER_TEMP/arm64.log"; echo "::endgroup::"
           echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, rules tail: $((T2 - T1))s, native C + chat_tag tail: $((T3 - T2))s"
-          [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules fmt or tests failed ($RC_RULES)"
+          [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules or pion/sched fmt, check, tests or conformance failed ($RC_RULES)"
           [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, secure natives or chat_tag failed ($RC_NATIVE)"
+          [ "$RC_ARM64" -eq 0 ] || echo "::error::pion/sched on arm64 failed or decided differently from amd64 ($RC_ARM64)"
           [ "$RC" -eq 0 ] || echo "::error::pion/client-core fmt or release tests failed ($RC)"
-          [ "$RC" -eq 0 ] && [ "$RC_RULES" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
+          [ "$RC" -eq 0 ] && [ "$RC_RULES" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ] && [ "$RC_ARM64" -eq 0 ]
 
       - name: Check client-core cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -3341,7 +3525,8 @@ jobs:
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
-            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+            # Keep test binaries and their metadata so the next job can run the suites from the CAS.
+            rm -rf ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
@@ -3355,7 +3540,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**') }}
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
@@ -3364,7 +3549,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock', 'pion/sched/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -3401,12 +3586,23 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            # (only for the CAS key, which hashes these as pion-client-core-test's does, and pion/sched's
+            # pion.lock for the git checkouts' key)
+            pion/sched
+            pion/wasm_vm/packages/wasm_vm
+            pion/plugin_sdk/packages/plugin_proto
             pion/app/scripts
             client/hermes-host
             cloud/src
             station/src/api
+            station/src/agents/runtime.ts
+            station/src/read/runtime-view.ts
+            station/src/ops
             station/src/mesh/serve.ts
+            pion/station-host/host_sessions/src/runtime_compat.pion
             client/core-ts/src/station
+            client/core-ts/src/shapes
+            client/i18n
             scripts
 
       - uses: ./.github/actions/node
@@ -3462,7 +3658,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-client-core-git-v1-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock', 'pion/sched/pion.lock') }}
           restore-keys: |
             pion-client-core-git-v1-
 
@@ -3470,8 +3666,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/pion.toml', 'pion/client-core/packages/core_runtime/pion.lock', 'pion/rules/pion.lock') }}
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/wasm_vm/packages/wasm_vm/**', 'pion/plugin_sdk/packages/plugin_proto/**') }}
           restore-keys: |
+            pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Live contract against the cloud's and the station's sources

@@ -1,4 +1,5 @@
-import "base_codec"
+import "codec"
+import "collections"
 import "cellbuf"
 import "input"
 import "widgets"
@@ -7,20 +8,20 @@ import "unicode_segment"
 /// A host applies effects in order. It owns subscriptions, streams, clipboard,
 /// the local editor and all Core calls. It delivers their results to the source view.
 pub enum SurfaceEffect {
-  Subscribe(String, base_codec::Json)
-  Call(String, base_codec::Json)
-  Request(String, String, base_codec::Json)
-  CallBytes(String, base_codec::Json, Bytes)
-  Stream(String, String, base_codec::Json)
+  Subscribe(String, codec::Json)
+  Call(String, codec::Json)
+  Request(String, String, codec::Json)
+  CallBytes(String, codec::Json, Bytes)
+  Stream(String, String, codec::Json)
   CancelStream(String)
   OpenLink(String)
   Copy(String)
   Edit(String, String)
-  ChooseUploads(base_codec::Json)
+  ChooseUploads(codec::Json)
   SaveDownload(String)
-  SaveTerminalPreferences(base_codec::Json)
+  SaveTerminalPreferences(codec::Json)
   Upload(String, String, String, Bytes, Bool)
-  Navigate(String, base_codec::Json)
+  Navigate(String, codec::Json)
   Back
   EnterTerminalPassthrough
   LeaveTerminalPassthrough
@@ -28,53 +29,92 @@ pub enum SurfaceEffect {
   WriteTerminal(Bytes)
 }
 
-fn get(value : base_codec::Json, key : String) -> base_codec::Json {
-  match base_codec::json_get(value, key) {
-    Some(field) => field
-    None => base_codec::Json::Null
+fn lookup(value : codec::Json, key : String) -> Option[codec::Json] {
+  match value {
+    codec::Json::Object(fields) => collections::ordered_map_get_mapkey(fields, key)
+    _ => None
   }
 }
 
-fn text(value : base_codec::Json) -> String {
+fn get(value : codec::Json, key : String) -> codec::Json { lookup(value, key).unwrap_or(codec::Json::Null) }
+
+fn text(value : codec::Json) -> String {
   match value {
-    base_codec::Json::Str(s) => s
+    codec::Json::String(s) => s
     _ => ""
   }
 }
 
-fn field(value : base_codec::Json, key : String) -> String { text(get(value, key)) }
+fn field(value : codec::Json, key : String) -> String { text(get(value, key)) }
 
-fn integer(value : base_codec::Json, fallback : Int) -> Int {
+fn integer(value : codec::Json, fallback : Int) -> Int {
   match value {
-    base_codec::Json::Num(n, _) if n >= -2147483648.0 && n <= 2147483647.0 => n.to_int()
+    codec::Json::Number(n, _) if n >= -2147483648.0 && n <= 2147483647.0 => n.to_int()
     _ => fallback
   }
 }
 
-fn flag(value : base_codec::Json, key : String) -> Bool {
-  get(value, key) is base_codec::Json::Bool(true)
+fn flag(value : codec::Json, key : String) -> Bool {
+  get(value, key) is codec::Json::True
 }
 
-fn array(value : base_codec::Json) -> Array[base_codec::Json] {
+fn array(value : codec::Json) -> Array[codec::Json] {
   match value {
-    base_codec::Json::Arr(values) => values
+    codec::Json::Array(values) => values
     _ => []
   }
 }
 
-fn fields(value : base_codec::Json) -> Array[(String, base_codec::Json)] {
+fn fields(value : codec::Json) -> Array[(String, codec::Json)] {
   match value {
-    base_codec::Json::Obj(values) => values
+    codec::Json::Object(values) => values.to_array()
     _ => []
   }
 }
 
-fn obj(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fields) }
-fn str(s : String) -> base_codec::Json { base_codec::json_str(s) }
-fn num(n : Int) -> base_codec::Json { base_codec::json_int(n) }
-fn yes(value : Bool) -> base_codec::Json { base_codec::json_bool(value) }
+fn obj(fields : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(fields)) }
+fn str(s : String) -> codec::Json { codec::Json::String(s) }
+fn num(n : Int) -> codec::Json { codec::Json::Number(n.to_double(), Some(n.to_string())) }
 
-fn first(value : base_codec::Json, keys : Array[String]) -> String {
+/// An Int64 keeps its decimal text, so ids past 2^53 reach Core exactly.
+pub fn num64(n : Int64) -> codec::Json { codec::Json::Number(n.to_double(), Some(n.to_string())) }
+
+/// Sets `key` in place or appends it, keeping the first-seen order of `fields`.
+fn put(fields : Array[(String, codec::Json)], key : String, value : codec::Json) -> Unit {
+  for i in 0..<fields.length() {
+    if fields[i].0 == key { fields[i] = (key, value); return }
+  }
+  fields.push((key, value))
+}
+
+/// The exact integer a JSON number holds: its decimal text when it carries one (past 2^53), else its value when
+/// that is a whole number within 2^53.
+pub fn exact_int64(value : codec::Json) -> Option[Int64] {
+  match value {
+    codec::Json::Number(_, Some(raw)) => decimal_int64(raw)
+    codec::Json::Number(n, None) if n >= -9007199254740991.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn decimal_int64(text : String) -> Option[Int64] {
+  let n = text.length()
+  let start = if n > 0 && text.code_unit_at(0) == 45 { 1 } else { 0 }
+  if start >= n { return None }
+  // Accumulates negatively so -9223372036854775808 fits; refuses anything past the Int64 range.
+  let mut acc = 0L
+  for i in start..<n {
+    let c = text.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+    let d = (c - 48).to_int64()
+    if acc < (-9223372036854775807L - 1L + d) / 10L { return None }
+    acc = acc * 10L - d
+  }
+  if start == 1 { Some(acc) } else if acc == -9223372036854775807L - 1L { None } else { Some(-acc) }
+}
+fn yes(value : Bool) -> codec::Json { codec::Json::boolean(value) }
+
+fn first(value : codec::Json, keys : Array[String]) -> String {
   for key in keys {
     let words = field(value, key)
     if words != "" { return words }
@@ -95,7 +135,7 @@ let danger : cellbuf::Style = cellbuf::Style::{ fg: 0xff9299, bg: -1, attrs: 0, 
 let light_theme : widgets::Theme = widgets::Theme::light()
 let dark_theme : widgets::Theme = widgets::Theme::dark()
 
-fn surface_style(style : cellbuf::Style, light : Bool) -> cellbuf::Style {
+fn surface_style(style : cellbuf::Style, light : Bool, embedded : Bool = false) -> cellbuf::Style {
   let fg = if light {
     match style.fg {
       -1 => light_theme.text
@@ -109,8 +149,13 @@ fn surface_style(style : cellbuf::Style, light : Bool) -> cellbuf::Style {
       color => color
     }
   } else if style.fg == -1 { dark_theme.text } else { style.fg }
-  let bg = if style.bg == -1 { if light { light_theme.background } else { dark_theme.background } }
-  else if light && style.bg == 0x263b50 { light_theme.selection_bg }
+  let base_bg = if light {
+    if embedded { light_theme.panel } else { light_theme.background }
+  } else {
+    if embedded { dark_theme.panel } else { dark_theme.background }
+  }
+  let bg = if style.bg == -1 { base_bg }
+  else if style.bg == 0x263b50 { if light { light_theme.selection_bg } else { dark_theme.selection_bg } }
   else { style.bg }
   cellbuf::Style::{fg, bg, attrs: style.attrs, link_id: style.link_id}
 }
@@ -121,16 +166,21 @@ fn clipped(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect) -> cellbuf::Rect {
   cellbuf::Rect::new(x, y, clamp(rect.right(), x, buf.cols) - x, clamp(rect.bottom(), y, buf.rows) - y)
 }
 
-fn row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, style : cellbuf::Style, light : Bool = false) -> Unit {
-  if y >= 0 && y < rect.h {
-    buf.draw(rect.x, rect.y + y, rect.right(), clean_display(value), surface_style(style, light)) |> ignore
+fn row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, style : cellbuf::Style, light : Bool = false, embedded : Bool = false, fill_row : Bool = false) -> Unit {
+  if y >= 0 && y < rect.h && rect.w > 0 {
+    let ink = surface_style(style, light, embedded=embedded)
+    if fill_row {
+      buf.fill(cellbuf::Rect::new(rect.x, rect.y + y, rect.w, 1), ink)
+    }
+    let shown = widgets::truncate(clean_display(value), rect.w)
+    buf.draw(rect.x, rect.y + y, rect.right(), shown, ink) |> ignore
   }
 }
 
-fn panel(buf : cellbuf::ScreenBuf, area : cellbuf::Rect, title : String, help : String, light : Bool = false) -> cellbuf::Rect {
+fn panel(buf : cellbuf::ScreenBuf, area : cellbuf::Rect, title : String, help : String, light : Bool = false, embedded : Bool = false) -> cellbuf::Rect {
   let rect = clipped(buf, area)
-  row(buf, rect, 0, title, heading, light=light)
-  row(buf, rect, rect.h - 1, help, muted, light=light)
+  row(buf, rect, 0, title, heading, light=light, embedded=embedded)
+  row(buf, rect, rect.h - 1, help, muted, light=light, embedded=embedded)
   cellbuf::Rect::new(rect.x, rect.y + 2, rect.w, max(0, rect.h - 3))
 }
 
@@ -158,11 +208,11 @@ fn slice(value : String, start : Int, end : Int) -> String {
   value.to_bytes().slice(start, end).to_string()
 }
 
-fn words(value : base_codec::Json) -> String {
+fn words(value : codec::Json) -> String {
   match value {
-    base_codec::Json::Null => ""
-    base_codec::Json::Str(s) => s
-    _ => base_codec::json_stringify(value)
+    codec::Json::Null => ""
+    codec::Json::String(s) => s
+    _ => value.stringify()
   }
 }
 
@@ -182,13 +232,13 @@ fn clean_display(value : String) -> String {
 }
 
 fn utf8(value : Int) -> String {
-  match base_codec::json_parse(if value <= 0xffff {
+  match codec::parse_json(if value <= 0xffff {
     "\"\\u" + hex_quad(value) + "\""
   } else {
     let x = value - 0x10000
     "\"\\u" + hex_quad(0xd800 + (x >> 10)) + "\\u" + hex_quad(0xdc00 + (x & 1023)) + "\""
   }) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Str(s)) => s
+    Ok(codec::Json::String(s)) => s
     _ => ""
   }
 }
@@ -232,9 +282,9 @@ fn lower(value : String) -> String {
   output.to_string()
 }
 
-fn number(value : base_codec::Json, fallback : Double) -> Double {
+fn number(value : codec::Json, fallback : Double) -> Double {
   match value {
-    base_codec::Json::Num(n, _) => n
+    codec::Json::Number(n, _) => n
     _ => fallback
   }
 }
@@ -260,15 +310,15 @@ fn find_at(value : String, term : String) -> Int {
   -1
 }
 
-fn highlight_row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, term : String, style : cellbuf::Style, light : Bool = false) -> Unit {
+fn highlight_row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, term : String, style : cellbuf::Style, light : Bool = false, embedded : Bool = false) -> Unit {
   if y < 0 || y >= rect.h { return }
   let at = find_at(value, term)
-  if at < 0 { row(buf, rect, y, value, style, light=light); return }
+  if at < 0 { row(buf, rect, y, value, style, light=light, embedded=embedded); return }
   let line = rect.y + y
-  let x = buf.draw(rect.x, line, rect.right(), clean_display(slice(value, 0, at)), surface_style(style, light))
+  let x = buf.draw(rect.x, line, rect.right(), clean_display(slice(value, 0, at)), surface_style(style, light, embedded=embedded))
   let end = at + term.length()
-  let x = buf.draw(x, line, rect.right(), clean_display(slice(value, at, end)), surface_style(selected, light))
-  buf.draw(x, line, rect.right(), clean_display(slice(value, end, value.length())), surface_style(style, light)) |> ignore
+  let x = buf.draw(x, line, rect.right(), clean_display(slice(value, at, end)), surface_style(selected, light, embedded=embedded))
+  buf.draw(x, line, rect.right(), clean_display(slice(value, end, value.length())), surface_style(style, light, embedded=embedded)) |> ignore
 }
 
 fn decimal(value : String) -> Option[Int] {

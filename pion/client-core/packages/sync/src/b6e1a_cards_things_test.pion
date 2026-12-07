@@ -380,6 +380,8 @@ test "b6e1a chat-things 2/11: a_chats_things_are_its_files_links_and_pull_reques
     latest.contains("\"title\":\"设计稿\"") && !latest.contains("api.example.com"),
     "PR card merged & code block URL ignored: " + latest,
   )
+  // (its card's `updatedAt` said in words beside it, before its own `createdAt`: views.ts `#chatThings`, present.ts `times`)
+  b6e1a_ct_must(latest.contains("\"updatedAt\":3000") && latest.contains("\"time\":{\"updatedAt\":{\"at\":3000,"), "PR card's updatedAt in words: " + latest)
   let q_shot = b6e1a_ct_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chatThings\",\"station\":\"" + station + "\",\"thread\":7,\"q\":\"SHOT\"}}")
   b6e1a_ct_must(q_shot.contains("\"links\":[]") && q_shot.contains("\"counts\":{\"media\":3,\"files\":1,\"links\":2,\"pulls\":1}"), "q=SHOT keeps total counts: " + q_shot)
   let q_pr = b6e1a_ct_wire(core, "{\"id\":3,\"subscribe\":{\"topic\":\"chatThings\",\"station\":\"" + station + "\",\"thread\":7,\"q\":\"按天\"}}")

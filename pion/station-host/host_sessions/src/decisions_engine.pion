@@ -355,7 +355,7 @@ fn dec_codex_config_provider(text : String) -> (String, Option[String], Option[S
   (provider, bases.get(provider), env_keys.get(provider))
 }
 
-fn decision_connection(w : World, data : String, profile : base_codec::Json) -> Option[DecisionConn] {
+fn decision_connection_fs(data : String, profile : base_codec::Json) -> Option[DecisionConn] {
   match dec_env_get(profile, "TYPESAFE_API_KEY") {
     Some(k) => return Some(DecisionConn::{ base: dec_env_get(profile, "TYPESAFE_BASE_URL").unwrap_or("https://api.typesafe.ai/v1"), key: k, provider: "jev", session_header: false })
     None => ()
@@ -367,7 +367,7 @@ fn decision_connection(w : World, data : String, profile : base_codec::Json) -> 
   let kind = dec_access_kind(profile)
   let access = prop(profile, "access")
   let key = field(access, "key").trim()
-  if kind == "opencode-go" || kind == "api-provider" || kind == "env" {
+  if kind == "opencode-go" || kind == "api-provider" {
     let prov_id = if kind == "opencode-go" { "opencode-go" } else { field(access, "provider") }
     let ep_str = field(access, "endpoint")
     let proto_str = field(access, "protocol")
@@ -392,8 +392,8 @@ fn decision_connection(w : World, data : String, profile : base_codec::Json) -> 
   }
   if !dec_profile_has_codex(profile) { return None }
   let home = home_of_profile(data, profile)
-  let (provider, base_opt, env_key_opt) = match fs_read(w, home + "/config.toml") {
-    Ok(text) => dec_codex_config_provider(text)
+  let (provider, base_opt, env_key_opt) = match station_sys::read_file_strict(home + "/config.toml") {
+    Ok(b) => dec_codex_config_provider(b.to_string())
     Err(_) => ("openai", None, None)
   }
   let base = match base_opt {
@@ -406,10 +406,13 @@ fn decision_connection(w : World, data : String, profile : base_codec::Json) -> 
   }
   let mut found_key = dec_env_get(profile, env_key)
   if found_key.is_none() && provider == "openai" {
-    match disk_json(w, home + "/auth.json") {
-      Ok(auth) => {
-        let ak = field(auth, "OPENAI_API_KEY").trim()
-        if ak != "" { found_key = Some(ak) }
+    match station_sys::read_file_strict(home + "/auth.json") {
+      Ok(b) => match base_codec::json_parse(b.to_string()) {
+        Ok(auth) => {
+          let ak = field(auth, "OPENAI_API_KEY").trim()
+          if ak != "" { found_key = Some(ak) }
+        }
+        Err(_) => ()
       }
       Err(_) => ()
     }
@@ -418,6 +421,10 @@ fn decision_connection(w : World, data : String, profile : base_codec::Json) -> 
     Some(k) => Some(DecisionConn::{ base: base, key: k, provider: "chat_logprobs", session_header: false })
     None => None
   }
+}
+
+fn decision_connection(_w : World, data : String, profile : base_codec::Json) -> Option[DecisionConn] {
+  decision_connection_fs(data, profile)
 }
 
 fn decision_transport(c : DecisionConn, model : String) -> DecisionConfig {
@@ -432,8 +439,8 @@ fn decision_transport(c : DecisionConn, model : String) -> DecisionConfig {
   }
 }
 
-fn decision_fingerprint(w : World, data : String, profile : base_codec::Json) -> String {
-  let c = decision_connection(w, data, profile)
+fn decision_fingerprint_fs(data : String, profile : base_codec::Json) -> String {
+  let c = decision_connection_fs(data, profile)
   let c_json = match c {
     Some(conn) => base_codec::json_arr([base_codec::json_str(conn.base), base_codec::json_str(conn.key), base_codec::json_str(conn.provider)])
     None => base_codec::json_null()
@@ -450,6 +457,10 @@ fn decision_fingerprint(w : World, data : String, profile : base_codec::Json) ->
     c_json,
   ])
   crypto::sha256_hex(base_codec::json_stringify(payload).to_bytes())
+}
+
+fn decision_fingerprint(_w : World, data : String, profile : base_codec::Json) -> String {
+  decision_fingerprint_fs(data, profile)
 }
 
 fn decision_priority(model : String) -> Int {
@@ -499,13 +510,19 @@ fn capability_json(state : String, detail : String, reason : String, model : Opt
   ])
 }
 
-fn discover_decision_capability(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, check : base_codec::Json) -> base_codec::Json {
-  let fp = decision_fingerprint(w, data, profile)
+fn discover_decision_capability_core(
+  data : String,
+  profile : base_codec::Json,
+  check : base_codec::Json,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+  decide_fn : (DecisionConfig, ChoiceQuestion, base_codec::Json) -> Result[ChoiceResult, String],
+) -> base_codec::Json {
+  let fp = decision_fingerprint_fs(data, profile)
   let check_state = field(check, "state")
   if check_state == "login" || check_state == "failed" {
     return capability_json("unavailable", "Decision capability will be checked once signed in", "signed_out", None, None, [], fp)
   }
-  let conn = match decision_connection(w, data, profile) {
+  let conn = match decision_connection_fs(data, profile) {
     Some(c) => c
     None => return capability_json("unsupported", "Current login does not expose decision probabilities", "no_probabilities", None, None, [], fp)
   }
@@ -522,8 +539,8 @@ fn discover_decision_capability(w : World, stop : host_runtime::CancelToken, dat
   if raw_models.length() == 0 {
     let hdrs : Array[(String, String)] = [("authorization", "Bearer " + conn.key)]
     if conn.session_header { hdrs.push(("x-opencode-session", station_sys::random_hex(16).unwrap_or("0000000000000000"))) }
-    match host_connects::http_request_cancel(w, stop, "GET", dec_trim_trailing_slashes(conn.base) + "/models", hdrs, "", 8000) {
-      Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+    match http_fn("GET", dec_trim_trailing_slashes(conn.base) + "/models", hdrs, "", 8000) {
+      Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
         Ok(j) => match prop(j, "data") {
           Arr(xs) => { for item in xs { let id = field(item, "id").trim(); if id != "" && !dec_model_disabled(profile, id) { raw_models.push(id) } } }
           _ => ()
@@ -535,7 +552,6 @@ fn discover_decision_capability(w : World, stop : host_runtime::CancelToken, dat
   }
   let candidates = sort_dedup_decision_models(raw_models)
   let verified : Array[String] = []
-  let until = clock_now_ms(w) + 25000L
   let evidence = base_codec::json_obj([
     ("user", base_codec::json_str("What is 2 + 2?")),
     ("proposedPost", base_codec::json_str("4")),
@@ -544,9 +560,8 @@ fn discover_decision_capability(w : World, stop : host_runtime::CancelToken, dat
   let q = completion_question()
   let limit = if candidates.length() < DECISION_TRIED { candidates.length() } else { DECISION_TRIED }
   for i in 0..<limit {
-    if clock_now_ms(w) >= until || host_runtime::cancelled(stop) { break }
     let cfg = decision_transport(conn, candidates[i])
-    match decide_http(w, stop, cfg, q, evidence) {
+    match decide_fn(cfg, q, evidence) {
       Ok(r) if r.selected == "complete" && r.probabilities.get("complete").unwrap_or(0.0) >= cfg.threshold => verified.push(cfg.model)
       _ => ()
     }
@@ -558,16 +573,37 @@ fn discover_decision_capability(w : World, stop : host_runtime::CancelToken, dat
   }
 }
 
-fn resolved_decision_model(w : World, data : String, profile : base_codec::Json, check_json : base_codec::Json, chosen : String) -> Option[DecisionConfig] {
+fn discover_decision_capability(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, check : base_codec::Json) -> base_codec::Json {
+  let until = clock_now_ms(w) + 25000L
+  discover_decision_capability_core(
+    data,
+    profile,
+    check,
+    fn(m, u, h, b, t) {
+      let (st, body, _) = host_connects::http_request_cancel(w, stop, m, u, h, b, t)?
+      Ok((st, body))
+    },
+    fn(cfg, q, ev) {
+      if clock_now_ms(w) >= until || host_runtime::cancelled(stop) { return Err("deadline") }
+      decide_http(w, stop, cfg, q, ev)
+    },
+  )
+}
+
+fn resolved_decision_model_fs(data : String, profile : base_codec::Json, check_json : base_codec::Json, chosen : String) -> Option[DecisionConfig] {
   if chosen == "" || dec_model_disabled(profile, chosen) { return None }
   let cap = prop(check_json, "decision")
   if field(cap, "state") != "ready" { return None }
-  if field(cap, "fingerprint") != decision_fingerprint(w, data, profile) { return None }
-  let conn = decision_connection(w, data, profile)?
+  if field(cap, "fingerprint") != decision_fingerprint_fs(data, profile) { return None }
+  let conn = decision_connection_fs(data, profile)?
   if conn.provider != field(cap, "provider") { return None }
   let ok = string_items(prop(cap, "models")).contains(chosen) || field(cap, "model") == chosen
   if !ok { return None }
   Some(decision_transport(conn, chosen))
+}
+
+fn resolved_decision_model(_w : World, data : String, profile : base_codec::Json, check_json : base_codec::Json, chosen : String) -> Option[DecisionConfig] {
+  resolved_decision_model_fs(data, profile, check_json, chosen)
 }
 
 // ---- Archive review evidence assembly (station/src/sessions/review.ts:90-112 & store/card-kinds.ts) ----

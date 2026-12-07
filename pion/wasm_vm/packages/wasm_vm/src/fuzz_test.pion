@@ -1,0 +1,122 @@
+///| Malformed-input robustness: thousands of deterministic mutations (bit flips,
+///| random bytes, truncation, insertion, LEB stretching) of real plugin modules must
+///| each compile to `Err` or to a module that instantiates and runs under a small
+///| fuel budget without crashing the host. Any panic here fails the test process.
+
+struct Rng {
+  mut s : UInt64
+}
+
+fn Rng::next(self : Rng) -> Int {
+  let mut x = self.s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  self.s = x
+  (x >> 33).to_int64().to_int()
+}
+
+fn Rng::below(self : Rng, n : Int) -> Int {
+  if n <= 0 {
+    0
+  } else {
+    self.next() % n
+  }
+}
+
+fn mutate(src : Bytes, rng : Rng) -> Bytes {
+  let mut b = src.view(0, src.length()).to_bytes()
+  let rounds = 1 + rng.below(4)
+  for _ in 0..<rounds {
+    let n = b.length()
+    if n < 9 {
+      break
+    }
+    // Keep the 8-byte header mostly intact so mutations reach the sections.
+    let at = 8 + rng.below(n - 8)
+    match rng.below(6) {
+      0 => b[at] = (b[at].to_int() ^ (1 << rng.below(8))).to_byte()
+      1 => b[at] = rng.below(256).to_byte()
+      2 => b = b.view(0, at).to_bytes()
+      3 => {
+        let nb = Bytes::new(n + 1)
+        b.blit_to(nb, 0, 0, at)
+        nb[at] = rng.below(256).to_byte()
+        b.blit_to(nb, at, at + 1, n - at)
+        b = nb
+      }
+      4 => b[at] = (b[at].to_int() | 0x80).to_byte()
+      _ => {
+        // Splice a chunk of the module over another place.
+        let from = 8 + rng.below(n - 8)
+        let len = 1 + rng.below(16)
+        for k in 0..<len {
+          if at + k < n && from + k < n {
+            b[at + k] = b[from + k]
+          }
+        }
+      }
+    }
+  }
+  b
+}
+
+fn fuzz_module(name : String, seed : UInt64, iters : Int) -> (Int, Int) {
+  let src = load_fixture(name)
+  let rng = Rng::{ s: seed }
+  let cfg = WasmConfig::{ ..WasmConfig::default(), max_pages: 64L, stack_slots: 16384 }
+  let mut compiled = 0
+  let mut ran = 0
+  for _ in 0..<iters {
+    let b = mutate(src, rng)
+    match compile(b, cfg) {
+      Err(_) => ()
+      Ok(m) => {
+        compiled += 1
+        let l = HostLinker::new()
+        for imp in m.imports {
+          if imp.kind == EXTERN_FUNC {
+            let t = m.types[imp.type_idx]
+            let nres = t.results.length()
+            l.define_func(imp.module, imp.name, t.params, t.results, fn(_i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
+              let out : Array[Int64] = []
+              for _ in 0..<nres {
+                out.push(1L)
+              }
+              Ok(out)
+            })
+          }
+        }
+        match instantiate(m, l, cfg) {
+          Err(_) => ()
+          Ok(inst) => {
+            for e in m.exports {
+              if e.kind == EXTERN_FUNC {
+                let t = m.func_type(e.idx)
+                let args : Array[Int64] = []
+                for _ in 0..<t.params.length() {
+                  args.push(rng.below(64).to_int64())
+                }
+                inst.set_fuel(20000L)
+                match inst.call(e.name, args) {
+                  Ok(_) => ran += 1
+                  Err(_) => ran += 1
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  (compiled, ran)
+}
+
+test "fuzz: mutated plugins never crash compile or run" {
+  let (c1, r1) = fuzz_module("bench/bench.wasm", 0x9E3779B97F4A7C15UL, 1500)
+  let (c2, r2) = fuzz_module("tests/e2e/plugin.wasm", 0xD1B54A32D192ED03UL, 1500)
+  // Some mutations must survive validation, or the run-time half tests nothing.
+  if c1 + c2 < 20 || r1 + r2 < 20 {
+    panic("too few mutants compiled/ran: \{c1}+\{c2} / \{r1}+\{r2}")
+  }
+}

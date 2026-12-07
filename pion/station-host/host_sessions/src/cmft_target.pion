@@ -147,17 +147,21 @@ struct CmftAccount {
   runtimes : Array[String]
 }
 
-/// The enabled accounts of config.json that chats of `ws` may run on (`p.enabled !== false && allowedIn`), in order.
-fn cmft_accounts(w : World, data : String, cfg : base_codec::Json, ws : Option[String], home : Option[String]) -> Array[CmftAccount] {
+fn cmft_accounts_with(cfg : base_codec::Json, ws : Option[String], home : Option[String], allow_borrowed : (String) -> Bool) -> Array[CmftAccount] {
   let out : Array[CmftAccount] = []
   for raw in values(prop(cfg, "profiles")) {
     let id = field(raw, "id")
-    if id == "" || prop(raw, "enabled") is Bool(false) || !profile_serves_ws(raw, ws, home) || !borrowed_serves(w, data, id, ws, home) { continue }
+    if id == "" || prop(raw, "enabled") is Bool(false) || !profile_serves_ws(raw, ws, home) || !allow_borrowed(id) { continue }
     let runtimes = string_items(prop(raw, "runtimes"))
     if runtimes.length() == 0 && field(raw, "runtime") != "" { runtimes.push(field(raw, "runtime")) }
     out.push(CmftAccount::{ id, runtimes })
   }
   out
+}
+
+/// The enabled accounts of config.json that chats of `ws` may run on (`p.enabled !== false && allowedIn`), in order.
+fn cmft_accounts(w : World, data : String, cfg : base_codec::Json, ws : Option[String], home : Option[String]) -> Array[CmftAccount] {
+  cmft_accounts_with(cfg, ws, home, fn(id : String) -> Bool { borrowed_serves(w, data, id, ws, home) })
 }
 
 /// `serves`: account `id` runs `model` (none: any) on `runtime`.
@@ -180,17 +184,13 @@ fn cmft_infer_runtime(cfg : base_codec::Json, data : String, accounts : Array[Cm
   preferred
 }
 
-/// `pickRuntimeAndProfile`: the target's runtime on an account that runs its model, else one that runs the runtime
-/// (its model dropped), else the first account's first runtime; among the accounts it binds where it binds any.
-fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]]) -> Result[CmftPick, String] {
+fn cmft_pick_with(cfg : base_codec::Json, data : String, accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], choose : (String, Option[String], Array[String]) -> String) -> Result[CmftPick, String] {
   let bound_ids = bound.unwrap_or([])
   let pick_from = fn(rt : String, pool : Array[CmftAccount], m : Option[String]) -> CmftPick {
     let fits : Array[String] = []
     for a in pool { if bound_ids.contains(a.id) { fits.push(a.id) } }
     let listed = if fits.length() > 0 { fits } else { let all : Array[String] = []; for a in pool { all.push(a.id) }; all }
-    let id = if fits.length() == 1 { fits[0] } else {
-      match select_profile(w, db, owner, rt, m, ws, listed, [], false) { Ok(p) => p.id; Err(_) => listed[0] }
-    }
+    let id = if fits.length() == 1 { fits[0] } else { choose(rt, m, listed) }
     let kept = if bound_ids.length() > 0 { Some(bound_ids) } else { None }
     CmftPick::{ runtime: rt, profile: id, model: m, pinned: bound_ids.length() == 1 && bound_ids[0] == id, profiles: kept }
   }
@@ -198,7 +198,7 @@ fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Js
     let fits_model : Array[CmftAccount] = []
     let fits_rt : Array[CmftAccount] = []
     for a in accounts {
-      if cmft_serves(cfg, owner.data, a, runtime, model) { fits_model.push(a) }
+      if cmft_serves(cfg, data, a, runtime, model) { fits_model.push(a) }
       if a.runtimes.contains(runtime) { fits_rt.push(a) }
     }
     if fits_model.length() > 0 { return Ok(pick_from(runtime, fits_model, model)) }
@@ -212,6 +212,14 @@ fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Js
     return Ok(pick_from(rt, fits, None))
   }
   Err("no enabled agent profile is available in this workspace for cmft.dispatch")
+}
+
+/// `pickRuntimeAndProfile`: the target's runtime on an account that runs its model, else one that runs the runtime
+/// (its model dropped), else the first account's first runtime; among the accounts it binds where it binds any.
+fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]]) -> Result[CmftPick, String] {
+  cmft_pick_with(cfg, owner.data, accounts, runtime, model, bound, fn(rt : String, m : Option[String], listed : Array[String]) -> String {
+    match select_profile(w, db, owner, rt, m, ws, listed, [], false) { Ok(p) => p.id; Err(_) => listed[0] }
+  })
 }
 
 /// pool.ts `fallbackEfforts`: a runtime's usual reasoning levels.

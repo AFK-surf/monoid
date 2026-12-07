@@ -910,6 +910,80 @@ pub fn error_json(m : String) -> String {
   sql_db::stringify_json(base_codec::json_obj([("error", base_codec::json_str(m))]))
 }
 
+/// `{"error": m, "errorCode": code}` (Node `api/request.ts` `error(status, m, code)`): a client from before reads
+/// `error` alone, a new one says the code in its reader's language. `m` stays the English the site gives.
+pub fn error_coded_json(m : String, code : base_codec::Json) -> String {
+  sql_db::stringify_json(error_coded(m, code))
+}
+
+/// `error_coded_json`'s body as JSON (its tests stringify it without SQLite, which `pionc test` does not link).
+/// A code that is not an object leaves `errorCode` out (Node's `error` never writes `"errorCode": null`).
+pub fn error_coded(m : String, code : base_codec::Json) -> base_codec::Json {
+  match code {
+    base_codec::Json::Obj(_) => base_codec::json_obj([("error", base_codec::json_str(m)), ("errorCode", code)])
+    _ => base_codec::json_obj([("error", base_codec::json_str(m))])
+  }
+}
+
+/// A refusal no person causes with a current app (Node `genericError`): `cause` (English) beside the generic code
+/// of `status`.
+pub fn generic_json(status : Int, cause : String) -> String {
+  sql_db::stringify_json(generic(status, cause))
+}
+
+/// `generic_json`'s body as JSON.
+pub fn generic(status : Int, cause : String) -> base_codec::Json {
+  match readops_core::generic_refusal_code(status) {
+    base_codec::Json::Null => base_codec::json_obj([("error", base_codec::json_str(cause))])
+    c => error_coded(cause, c)
+  }
+}
+
+/// A refusal in the words Node told this program (`word(...)`), beside the code of the catalog key they are.
+pub fn worded_json(said : String, key : String) -> String {
+  sql_db::stringify_json(worded(said, key))
+}
+
+/// `worded_json`'s body as JSON.
+pub fn worded(said : String, key : String) -> base_codec::Json {
+  error_coded(said, readops_core::refusal_code(key))
+}
+
+/// A chat or session that is not there for this viewer, `error` as main says it, `station.refused.chat.gone` beside.
+pub fn gone_json(msg : String) -> String {
+  sql_db::stringify_json(gone(msg))
+}
+
+/// `gone_json`'s body as JSON.
+pub fn gone(msg : String) -> base_codec::Json {
+  error_coded(msg, readops_core::refusal_code("station.refused.chat.gone"))
+}
+
+/// The 404 of what a path names in another workspace (`elsewhere`; Node `api/seen.ts` `notHere`): a chat's or
+/// session's is the chat-gone refusal, a job's stays text only.
+pub fn not_here(msg : String) -> String {
+  sql_db::stringify_json(not_here_body(msg))
+}
+
+/// `not_here`'s body as JSON.
+pub fn not_here_body(msg : String) -> base_codec::Json {
+  if msg.starts_with("no job ") {
+    base_codec::json_obj([("error", base_codec::json_str(msg))])
+  } else {
+    gone(msg)
+  }
+}
+
+/// A read's refusal as the status and body the device is answered: its code beside `error` when it has one, `error`
+/// alone when it has none (no generic code is made up for it). None for an error that is not a refusal.
+pub fn read_refusal(e : readops_core::ReadError) -> Option[(Int, base_codec::Json)] {
+  match e {
+    readops_core::ReadError::Refused(status, m) => Some((status, base_codec::json_obj([("error", base_codec::json_str(m))])))
+    readops_core::ReadError::RefusedCoded(status, m, code) => Some((status, error_coded(m, code)))
+    _ => None
+  }
+}
+
 /// Extract SSE `event:` from the opening header lines before `data:` (O(1), never scans the payload body).
 pub fn sse_event_name(frame : String) -> String {
   let n = frame.length()

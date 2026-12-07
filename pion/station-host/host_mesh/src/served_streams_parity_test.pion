@@ -1,0 +1,125 @@
+import "base_codec"
+import "station_mesh"
+
+// Verifies the cross-runtime stream isolation, multicast coalescing, and per-stream
+// ordering invariants of `served-programs.test.ts:186-239` on Pion's production
+// `Plane::hub_many` + `Plane::stream_more` across 4 concurrent streams.
+
+fn sp_decode_out(out : HubOut) -> station_mesh::HubFrame {
+  match out {
+    HubBinary(raw) => match station_mesh::hub_frame_decode(raw) {
+      Ok(f) => f
+      Err(e) => panic("hub_frame_decode failed: " + e)
+    }
+    _ => panic("expected HubBinary frame")
+  }
+}
+
+test "parity(served-programs): 4 concurrent Hub SSE streams coalesce A/B targets and preserve stream 10 C + done order" {
+  let p = hub_test_plane()
+  let ids : Array[Int64] = [10L, 11L, 12L, 13L]
+  for id in ids {
+    let st = hub_test_member(p, id, 200L, "GET", priority = station_mesh::HUB_SSE)
+    p.hub_result(st, 200, "text/event-stream", "", false, true)
+  }
+  let base = p.hub.outbox.length()
+
+  // Coalesced multicast pieces across (10, 12) and (11, 13), followed by C and done on stream 10.
+  p.hub_many("-10,-12", "A")
+  p.hub_many("-11,-13", "B")
+  p.stream_more(-10L, "C", false)
+  p.stream_more(-10L, "", true)
+
+  debug_assert(p.hub.outbox.length() == base + 4, "expected 4 outbox entries, got " + (p.hub.outbox.length() - base).to_string())
+
+  // 1. Mdata("A") -> [10, 12]
+  let f0 = sp_decode_out(p.hub.outbox[base])
+  match f0.payload {
+    Mdata(targets, bytes) => {
+      debug_assert(targets.length() == 2 && targets[0] == 10L && targets[1] == 12L, "piece A targets [10, 12]")
+      debug_assert(bytes.to_string() == "A", "piece A payload")
+    }
+    _ => debug_assert(false, "expected Mdata for piece A")
+  }
+
+  // 2. Mdata("B") -> [11, 13]
+  let f1 = sp_decode_out(p.hub.outbox[base + 1])
+  match f1.payload {
+    Mdata(targets, bytes) => {
+      debug_assert(targets.length() == 2 && targets[0] == 11L && targets[1] == 13L, "piece B targets [11, 13]")
+      debug_assert(bytes.to_string() == "B", "piece B payload")
+    }
+    _ => debug_assert(false, "expected Mdata for piece B")
+  }
+
+  // 3. Single-stream chunk "C" on stream 10 (not FIN)
+  let f2 = sp_decode_out(p.hub.outbox[base + 2])
+  debug_assert(f2.id == 10L, "chunk C belongs to stream 10")
+  debug_assert((f2.flags & station_mesh::HUB_FIN) == 0, "chunk C must not set FIN")
+  match f2.payload {
+    Data(b) => debug_assert(b.to_string() == "C", "chunk C payload")
+    _ => debug_assert(false, "expected Data frame for C")
+  }
+
+  // 4. Stream 10 FIN frame; streams 11, 12, 13 stay open and isolated.
+  let f3 = sp_decode_out(p.hub.outbox[base + 3])
+  debug_assert(f3.id == 10L && (f3.flags & station_mesh::HUB_FIN) != 0, "done frame closes stream 10")
+
+  debug_assert(!p.hub.streams.contains(10L), "stream 10 removed after FIN")
+  debug_assert(p.hub.streams.contains(11L) && !p.hub.streams[11L].sent_fin, "stream 11 remains open")
+  debug_assert(p.hub.streams.contains(12L) && !p.hub.streams[12L].sent_fin, "stream 12 remains open")
+  debug_assert(p.hub.streams.contains(13L) && !p.hub.streams[13L].sent_fin, "stream 13 remains open")
+
+  // Pruning closed stream 10 narrows Mdata([10, 12], "A") into unicast Data("A") for stream 12 and keeps Mdata("B") intact.
+  p.hub_prune(10L)
+  let mut saw_a_for_12 = false
+  let mut saw_b_for_11_13 = false
+  for i in p.hub.out_at..<p.hub.outbox.length() {
+    match p.hub.outbox[i] {
+      HubBinary(raw) => match station_mesh::hub_frame_decode(raw) {
+        Ok(frame) => match frame.payload {
+          Data(bytes) if frame.id == 12L && bytes.to_string() == "A" => saw_a_for_12 = true
+          Mdata(targets, bytes) => {
+            if bytes.to_string() == "B" {
+              debug_assert(targets.length() == 2 && targets[0] == 11L && targets[1] == 13L, "multicast B unaffected by stream 10 prune")
+              saw_b_for_11_13 = true
+            }
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+      _ => ()
+    }
+  }
+  debug_assert(saw_a_for_12 && saw_b_for_11_13, "both multicast chunks preserved for surviving streams")
+}
+
+test "parity(served-programs): 4 concurrent direct MemberStreams isolate A/B fan-out and preserve stream 10 C + end order" {
+  let p = stream_test_plane("/direct-served-unit", "", false)
+  let ids : Array[Int64] = [10L, 11L, 12L, 13L]
+  for id in ids {
+    // writing=true holds pushes in st.queue so we can inspect exact per-stream byte order without shell I/O.
+    p.members.streams.set(id, MemberStream::{
+      conn: 1L, sid: id, key: "v:" + id.to_string(),
+      queue: [], queued: 0, writing: true, ending: false, want: false,
+      zstd_opening: false, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
+      zstd_head: None, raw_queue: [], raw_queued: 0,
+    })
+  }
+
+  p.hub_many("10,12", "A")
+  p.hub_many("11,13", "B")
+  p.stream_more(10L, "C", false)
+  p.stream_more(10L, "", true)
+
+  let s10 = p.members.streams[10L]
+  let s11 = p.members.streams[11L]
+  let s12 = p.members.streams[12L]
+  let s13 = p.members.streams[13L]
+
+  debug_assert(s10.queue.length() == 2 && s10.queue[0].to_string() == "A" && s10.queue[1].to_string() == "C" && s10.ending, "stream 10 received A then C then end")
+  debug_assert(s11.queue.length() == 1 && s11.queue[0].to_string() == "B" && !s11.ending, "stream 11 received only B and stays open")
+  debug_assert(s12.queue.length() == 1 && s12.queue[0].to_string() == "A" && !s12.ending, "stream 12 received only A and stays open")
+  debug_assert(s13.queue.length() == 1 && s13.queue[0].to_string() == "B" && !s13.ending, "stream 13 received only B and stays open")
+}

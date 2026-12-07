@@ -1,0 +1,92 @@
+// Parity tests for `station/test/keep-relays.test.ts` in `host_mesh`:
+// - Relay token partial refusal leaves other relays given it and lets next token proceed.
+// - Turning still.fail's relays off/on and removing workspace relays updates endpoint + setRelayEntries.
+// - Relay entries synced on startup, cleared when `ours` disabled, restored when `ours` re-enabled.
+
+import "base_codec"
+import "host_shim"
+import "station_mesh"
+
+fn krp_held(p : Plane) -> Array[String] {
+  match p.front { Some(f) => f.held; None => [] }
+}
+
+test "parity(keep-relays): partial relay token refusal leaves other relays given it and allows next token" {
+  let p = rt_settled("krp-partial-refuse")
+  p.take_relay_token("fresh", WR_SECS + 3600L, WR_SECS)
+  let held = krp_held(p)
+  debug_assert(held.length() == 2, "both R1 and R2 issued with fresh token")
+  debug_assert(held[0].contains("\"token\":\"fresh\"") && held[1].contains("\"token\":\"fresh\""), "both carry fresh token")
+  // R1 refuses, R2 succeeds.
+  let calls = p.ways_sync.relay_calls.keys()
+  for id in calls {
+    let (_, url) = p.ways_sync.relay_calls.get(id).unwrap_or(("", ""))
+    let err = if url == WR_R1 { "refused" } else { "" }
+    let _ = p.relay_completed(host_shim::ShellDone::{ id: id, error: err, json: "{}", bytes: None }, 1000L)
+  }
+  debug_assert(p.ways_sync.relay.given == "" && p.ways_sync.relay_retry > 0L, "partial refusal does not mark token fully given")
+  // Next token arrives immediately -> issued to both relays without being blocked by prior refusal.
+  p.take_relay_token("next", WR_SECS + 7200L, WR_SECS)
+  let after = krp_held(p)
+  debug_assert(after.length() == 4, "next token issued to both relays")
+  debug_assert(after[2].contains("\"token\":\"next\"") && after[3].contains("\"token\":\"next\""), "both carry next token")
+  rt_answer_all(p, "")
+  debug_assert(p.ways_sync.relay.given == "next", "next token settled")
+}
+
+test "parity(keep-relays): setRelayEntries synced on startup, cleared when ours turned off, restored when turned back on" {
+  let entry = "https://relay-cn.still.example"
+  let cloud_extra = ",\"ways\":{\"relays\":[\"" + WR_OWN + "\"],\"off\":[]},\"relay_entries\":[\"" + entry + "\"],\"relay_entry_targets\":{\"" + entry + "\":\"" + WR_R1 + "\"}"
+  let p = wr_plane(wr_cloud(cloud_extra), front=Some(FrontLink::new("/nonexistent/krp-entries.sock", 1)))
+  p.net.endpoint = 7L
+  p.ways_sync.bound = [WR_R1, WR_R2]
+  p.ways_sync.kept = []
+
+  // Startup sync: inserts WR_OWN, sets relay entries for WR_R1, and calls keep.
+  p.sync_bound_relays(WR_SECS)
+  let h1 = krp_held(p)
+  let mut saw_entries_start = false
+  for line in h1 {
+    if line.contains("\"op\":\"setRelayEntries\"") && line.contains(entry) && line.contains(WR_R1) {
+      saw_entries_start = true
+    }
+  }
+  debug_assert(saw_entries_start, "startup must sync relay_entries via setRelayEntries")
+  rt_answer_all(p, "")
+  debug_assert(p.ways_sync.entries_key != "", "entries_key recorded after completion")
+
+  // Turning off still.fail's relays (`ours`) removes R1 and R2 -> relay_entries cleared to [].
+  match p.ways.set_relays("w1", [WR_OWN], Some("Ada"), 1000L) { Ok(_) => (); Err(e) => panic(e) }
+  match p.ways.set_way("w1", "ours", false, 2000L) { Ok(_) => (); Err(e) => panic(e) }
+  let before_off = krp_held(p).length()
+  p.sync_bound_relays(WR_SECS)
+  let h2 = krp_held(p)
+  let mut saw_entries_cleared = false
+  let mut saw_remove_r1 = false
+  for i in before_off..<h2.length() {
+    if h2[i].contains("\"op\":\"setRelayEntries\"") && h2[i].contains("\"entries\":[]") {
+      saw_entries_cleared = true
+    }
+    if h2[i].contains("\"op\":\"removeRelay\"") && h2[i].contains(WR_R1) {
+      saw_remove_r1 = true
+    }
+  }
+  debug_assert(saw_remove_r1 && saw_entries_cleared, "turning ours off removes R1 and clears relay_entries")
+  rt_answer_all(p, "")
+  debug_assert(p.ways_sync.entries_key == "", "entries_key cleared")
+
+  // Turning `ours` back on -> R1/R2 inserted and relay_entries restored.
+  match p.ways.set_way("w1", "ours", true, 3000L) { Ok(_) => (); Err(e) => panic(e) }
+  let before_on = krp_held(p).length()
+  p.sync_bound_relays(WR_SECS)
+  let h3 = krp_held(p)
+  let mut saw_entries_restored = false
+  for i in before_on..<h3.length() {
+    if h3[i].contains("\"op\":\"setRelayEntries\"") && h3[i].contains(entry) && h3[i].contains(WR_R1) {
+      saw_entries_restored = true
+    }
+  }
+  debug_assert(saw_entries_restored, "turning ours back on restores relay_entries")
+  rt_answer_all(p, "")
+  debug_assert(p.ways_sync.entries_key != "", "entries_key restored")
+}

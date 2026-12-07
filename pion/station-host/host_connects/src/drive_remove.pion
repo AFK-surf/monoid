@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 
 // Removing from the drive (station/src/drive/drive.ts `remove`): to the machine's trash, or for good when asked; the
 // root itself, the station's own data and anything holding it never.
@@ -64,9 +65,17 @@ fn drive_op_remove_with_prot(data : String, prot : Array[String], viewer : Drive
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
-pub fn drive_op_remove(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool, permanent : Bool = false) -> Result[base_codec::Json, DriveErr] {
+pub fn drive_op_remove(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool, permanent : Bool = false, helper_files : Option[HelperFiles] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
+  let prot = protected_dirs(w, data)
+  if let Some(hf) = helper_files {
+    let backend = hf.live_backend(w, stop)
+    let words = drive_words(w, data, viewer)
+    if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
+      return helper_drive_remove(backend, prot, place, permanent, hf, words)
+    }
+  }
   let how = DriveRemoval::{ permanent: permanent, trash: machine_trash(), home: trash_home(w, None), now: clock_now_ms(w) }
-  drive_op_remove_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, how)
+  drive_op_remove_with_prot(data, prot, viewer, root, rel, anywhere, how)
 }
 
 // As `drive_op_remove`, to the trash `how` names.

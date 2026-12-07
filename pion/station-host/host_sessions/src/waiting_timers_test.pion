@@ -22,6 +22,9 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: told,
+    connect_bots: Map::new(),
+    projects_told: Map::new(),
+    failover: FailoverState::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
@@ -38,7 +41,7 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
     box: req_box,
     data: d,
     port: 0,
-    nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), interrupted: Map::new(), read_back: Map::new(),
+    nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),
@@ -58,6 +61,7 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
 fn wt_setup_db(data : String) -> sql_db::Db {
   debug_assert(station_sys::mkdir_p(data), "mkdir")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       t.exec(station_store::core_schema_ddl() + "CREATE INDEX IF NOT EXISTS sessions_conv ON sessions (conv, key);")

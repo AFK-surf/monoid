@@ -12,7 +12,8 @@ import { personChainsOf } from "../src/cloud/state.ts";
 import { bring, handover, station as movedStation, world as movedWorld } from "./lock-moved-world.ts";
 import { Refused, type RigRequest, RigRequests, said } from "../src/rigs/requests.ts";
 import { rigTools } from "../src/rigs/tool.ts";
-import { STILLFAIL_SURFACE } from "../src/store/store.ts";
+import { INTERNAL_CONNECT, InternalChat, nextTsAt } from "../src/sessions/internal.ts";
+import { MANUAL, STILLFAIL_SURFACE, Store } from "../src/store/store.ts";
 
 const WS = "work";
 const RIG = { id: "aa".repeat(32), name: "build-box", owner: "pat", owner_email: "Pat@Example.com", owner_name: "Pat" };
@@ -270,4 +271,118 @@ test("on a lock moved to its people's logs a rig's add is held by the state in f
   assert.equal(c.locked()!.state!.persons.get("carol"), mw.carol.genesis);
   assert.equal(c.locked()!.state!.members.get("carol")?.role, "viewer");
   assert.equal(adds.holds(WS, rig), false, "a viewer's rig is not held");
+});
+
+test("rig requests from an external Comma thread post plain text there and an interactive card to the session's still.fail home chat", async () => {
+  const store = Store.open(":memory:");
+  const db = store.db;
+  try {
+    let now = 1_800_000_000_000;
+    const session = "comma:TASK:100.1";
+    store.insertSession({
+      key: session,
+      connect: "comma",
+      runtime: "claude",
+      profile: "cc",
+      workspace: "/tmp/rig-comma-home",
+      token: "tok",
+      ws: WS,
+      createdBy: "pat@example.com",
+      createdAt: now,
+      lastActiveAt: now,
+    });
+    const comma = store.openThread("comma:comma", "TASK", "100.1", "Build iOS", "usr_1");
+    store.joinThread(comma.id, session, "comma");
+    const [firstN] = store.insertMessage({ thread: comma.id, ts: "1.000000", authorKind: "person", author: "usr_1", text: "Run iOS build", attachments: [] });
+    db.prepare("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?,?,?,?)").run(comma.id, firstN, session, now);
+
+    const commaPosts: { channel: string; threadTs: string; text: string }[] = [];
+    let commaSeq = 1;
+    const internal = new InternalChat();
+    const hub = {
+      store,
+      internal,
+      nextTs: () => nextTsAt((now += 10)),
+      chat: (connect: string) =>
+        connect === INTERNAL_CONNECT
+          ? internal
+          : {
+              post: async (where: { channel: string; threadTs: string }, text: string) => {
+                commaPosts.push({ ...where, text });
+                return `${++commaSeq}.000000`;
+              },
+            },
+      shared: () => {},
+      notify: () => {},
+    };
+
+    const key = ed();
+    const secs = () => Math.floor(now / 1000);
+    let ids = 0;
+    const requests = new RigRequests({
+      db,
+      hub: hub as never,
+      home: () => WS,
+      self: () => SELF,
+      title: () => "Build iOS",
+      now: () => now,
+      bring: async () => ({ until: secs() + 3600 }),
+      release: () => {},
+      id: () => `r_ext_${++ids}`,
+    });
+
+    // 1. No homeChat exists yet: station_use posts plain text to Comma, creates homeChat, and puts the interactive rig card there.
+    assert.equal(store.homeChat(session), null);
+    const req1 = await requests.ask(session, RIG, WS, "run iOS signing", undefined);
+    const home = store.homeChat(session);
+    assert.ok(home !== null && home.surface === STILLFAIL_SURFACE && home.home === session, "homeChat created automatically");
+    assert.equal(store.latestThread(session)?.thread.id, comma.id, "Comma stays the latest thread for deliveries");
+    assert.equal(commaPosts.length, 1);
+    assert.match(commaPosts[0]!.text, /build-box/);
+    assert.match(commaPosts[0]!.text, /pat@example\.com/);
+    assert.equal(store.pendingCardHeader(comma.id), null, "Comma thread carries no interactive card");
+
+    const card1 = store.pendingCardHeader(home.id);
+    assert.ok(card1 !== null, "homeChat holds the pending rig approval card");
+    const cardObj1 = card1[1] as { assignee?: string; rig?: { request?: string; chat?: string; station?: string; outcome?: unknown } };
+    assert.equal(cardObj1.assignee, "pat@example.com");
+    assert.equal(cardObj1.rig?.request, req1.id);
+    assert.equal(cardObj1.rig?.chat, "TASK/100.1");
+    assert.equal(req1.thread, home.id);
+    assert.equal(req1.cardTs, card1[0].ts);
+
+    // Approving with the signed grant referencing req1.chat settles and closes the card on homeChat.
+    const grant1 = says("grant", {
+      v: 1, sub: "pat", ws: WS, rig: RIG.id, station: SELF, session, chat: req1.chat, request: req1.id, title: req1.title, by: req1.by,
+      timeout: req1.timeout, at: secs(), exp: latest(secs(), req1.timeout),
+    } as GrantBody, key);
+    assert.equal(await requests.decide("pat", req1.id, WS, grant1, null), null);
+    assert.equal(store.pendingCardHeader(home.id), null, "approving settles the rig card on homeChat");
+    requests.release(session, RIG.id);
+
+    // 2. User writes in homeChat, then returns to Comma so latestThread switches back to Comma: reuses existing homeChat.
+    const [appN] = store.insertMessage({ thread: home.id, ts: hub.nextTs(), authorKind: "person", author: "pat@example.com", text: "ok in app", attachments: [] });
+    db.prepare("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?,?,?,?)").run(home.id, appN, session, (now += 100));
+    const [commaN2] = store.insertMessage({ thread: comma.id, ts: "3.000000", authorKind: "person", author: "usr_1", text: "back in comma", attachments: [] });
+    db.prepare("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?,?,?,?)").run(comma.id, commaN2, session, (now += 100));
+    assert.equal(store.latestThread(session)?.thread.id, comma.id);
+
+    const req2 = await requests.ask(session, RIG, WS, "run second build", undefined);
+    assert.equal(store.homeChat(session)?.id, home.id, "reuses existing homeChat");
+    assert.equal(commaPosts.length, 2);
+    const card2 = store.pendingCardHeader(home.id);
+    assert.ok(card2 !== null && (card2[1] as { rig?: { request?: string } }).rig?.request === req2.id);
+    assert.equal(await requests.decide("pat", req2.id, WS, null, null), null);
+    assert.equal(store.pendingCardHeader(home.id), null, "denying closes the rig card on homeChat");
+
+    // 3. When homeChat is manually hidden, fall back to plain text on Comma without posting into the hidden homeChat.
+    db.prepare("UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE id = ?").run(now, MANUAL, home.id);
+    const req3 = await requests.ask(session, RIG, WS, "hidden fallback", undefined);
+    assert.equal(commaPosts.length, 3);
+    assert.equal(store.pendingCardHeader(home.id), null, "does not post card into hidden homeChat");
+    assert.equal(req3.thread, undefined);
+    assert.equal(req3.cardTs, undefined);
+  } finally {
+    store.close();
+  }
 });

@@ -19,6 +19,7 @@ import type { Inner } from "../core.ts";
 import { join } from "../data.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { current as currentLang, t } from "../i18n.ts";
+import { noRoute } from "../notice-code.ts";
 import { encode, type Effect as OpEffect, type Request } from "../ops.ts";
 import { topicKey, type Topic } from "../protocol.ts";
 import { Kind, type SpanContext } from "../trace.ts";
@@ -1815,7 +1816,7 @@ export class StationsSync {
       if (asked._tag === "Failure") {
         // Not answered: failed as a read is. Answered no (a station from before has no such route): read whole.
         if (asked.failure.status === undefined) return yield* Effect.fail(asked.failure);
-        if (asked.failure.status === 404 && asked.failure.message.startsWith("no route ")) link.changesRefused = this.#core.host.nowMs();
+        if (asked.failure.status === 404 && noRoute(asked.failure)) link.changesRefused = this.#core.host.nowMs();
         return yield* whole;
       }
       const order = get(asked.success, "order");
@@ -2516,7 +2517,7 @@ export class StationsSync {
         // (of the rest, a batch its station will not answer is let go of with this sweep: put back, it would be asked
         // again as its workspace is switched to, each time)
         if (!idle || retried) putBack();
-        if (e.status === 404 && e.message.startsWith("no route ")) {
+        if (e.status === 404 && noRoute(e)) {
           link.batchRefused = this.#core.host.nowMs();
           return idle ? undefined : yield* this.#historyEach(address);
         }
@@ -2706,7 +2707,7 @@ export class StationsSync {
   /// never pushed, read when a history's step is opened. A person waits on it (Priority.asked: never behind what is
   /// kept current), and it is tried while the station seems away too: what went wrong is theirs to see.
   detail(address: string, key: string, from: number, to: number): Effect.Effect<void, CoreError> {
-    const work = Effect.suspend(() => (this.#links.has(address) ? Effect.asVoid(this.channels.read(transcriptOf(address, key), { from, to, whole: true }, { quiet: true })) : Effect.void));
+    const work = Effect.suspend(() => (this.#links.has(address) ? Effect.asVoid(this.channels.read(transcriptOf(address, key), { from, to, whole: true }, { quiet: true, wake: true })) : Effect.void));
     return Deferred.await(this.#enqueue(address, `detail/${key}/${from}-${to}`, Priority.asked, work));
   }
 
@@ -3392,7 +3393,7 @@ export class StationsSync {
           if (stale()) return;
           if (changed._tag === "Failure") {
             const status = changed.failure.status;
-            if (status === 404 && changed.failure.message.startsWith("no route ")) {
+            if (status === 404 && noRoute(changed.failure)) {
               link.sharedChangesRefused = this.#core.host.nowMs();
               if (link.build !== null) this.#core.data.setSharedNoRouteBuild(address, link.build);
               // Fall through to whole GET /chats?shared=1.
@@ -4480,6 +4481,10 @@ export class StationsSync {
       }
       return answer;
     }).pipe(Effect.ensuring(Effect.sync(() => watch?.drop())));
+  }
+
+  sleeping(address: string): boolean {
+    return this.requests.wire.sleeping?.(StationAddr.parse(address)) === true;
   }
 
   /// A person's message into a thread; answers its entry number as the station takes it.

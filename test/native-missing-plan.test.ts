@@ -114,8 +114,11 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_MAC_SHELL_STATION",
     "BRANCH_MAC_STATION_PION",
     "BRANCH_NATIVES",
+    "BRANCH_WIN_NATIVES",
     "BRANCH_WIN_READER",
   ]);
+  assert.ok(!BRANCH.BRANCH_NATIVES!.some((a) => /:(android-arm64|win32-x64)$/.test(a)), "BRANCH_NATIVES excludes android-arm64 and win32-x64");
+  assert.ok(!BRANCH.BRANCH_NATIVES!.includes("pdf-wasm:wasm32"), "BRANCH_NATIVES excludes release_smoke-only pdf-wasm:wasm32");
   assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
@@ -421,6 +424,10 @@ test("wait-shell.sh fails fast on main/PR when pipeline is queued or any watched
     pipeJobs: string;
     mnRun?: string;
     mnJobs?: string;
+    branchPipeRun?: string;
+    branchPipeJobs?: string;
+    branchMnRun?: string;
+    branchMnJobs?: string;
     pipeArts?: string;
     /** Epoch returned before each sleep tick (advances only when wait-shell calls sleep). */
     sleepEpochs?: number[];
@@ -466,10 +473,14 @@ exec "${realNode}" "$@"
 printf '%s\\n' "$*" >> "${calls}"
 if [ "$1" = "api" ]; then
   case "$2" in
+    *pipeline.yml/runs*branch=main*) printf '%s\\n' '${opts.branchPipeRun ?? opts.pipeRun}' ;;
     *pipeline.yml/runs*) printf '%s\\n' '${opts.pipeRun}' ;;
+    *main-natives-linux.yml/runs*branch=main*) printf '%s\\n' '${opts.branchMnRun ?? opts.mnRun ?? ""}' ;;
     *main-natives-linux.yml/runs*) printf '%s\\n' '${opts.mnRun ?? ""}' ;;
     *actions/runs/100/jobs*) printf '%s\\n' '${opts.pipeJobs}' ;;
     *actions/runs/200/jobs*) printf '%s\\n' '${opts.mnJobs ?? "{}"}' ;;
+    *actions/runs/300/jobs*) printf '%s\\n' '${opts.branchMnJobs ?? "{}"}' ;;
+    *actions/runs/301/jobs*) printf '%s\\n' '${opts.branchPipeJobs ?? "{}"}' ;;
     *actions/runs/100/artifacts*) printf '%s\\n' '${opts.pipeArts ?? '{"artifacts":[]}'}' ;;
   esac
   exit 0
@@ -660,6 +671,129 @@ exit 1
   });
   assert.equal(prSkippedStillMissing.res.status, 1, prSkippedStillMissing.res.stdout + prSkippedStillMissing.res.stderr);
   assert.match(prSkippedStillMissing.res.stdout, /shell-station:linux-x64/);
+
+  // 13. Main with pipeline cancelled, same-SHA main-natives-linux active for other (launcher+runner) & rescue -> publishes on tick 2 (exit 0).
+  const otherRescuePublished = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"],
+    missingTicks: [["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"], []],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "200 in_progress ",
+    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1001, 1002],
+  });
+  assert.equal(otherRescuePublished.res.status, 0, otherRescuePublished.res.stdout + otherRescuePublished.res.stderr);
+  assert.match(otherRescuePublished.res.stdout, /published after/);
+
+  // 14. Main with pipeline cancelled, same-SHA main-natives-linux other & rescue still in_progress at deadline -> deterministic clean handoff (exit 0).
+  const otherRescueHandoff = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"],
+    missingTicks: [["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"]],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "200 in_progress ",
+    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(otherRescueHandoff.res.status, 0, otherRescueHandoff.res.stdout + otherRescueHandoff.res.stderr);
+  assert.match(otherRescueHandoff.res.stdout, /handing off cleanly to downstream jobs/);
+
+  // 15. Cross-SHA rapid-merge (Commit A touched launcher -> main-natives-linux 300 active; Commit B did not touch
+  // launcher so same-SHA mn_run is empty, and Commit C superseded B's pipeline -> completed cancelled): B keeps
+  // polling native.ts missing and exits 0 once its exact content key lands, but refuses blind handoff (exit 1)
+  // if the same-slot cross-SHA job (e.g. a different key K2 or runner-only) has not published K1 by deadline.
+  const crossShaPublished = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"], []],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "",
+    branchMnRun: "300 in_progress ",
+    branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1001, 1002],
+  });
+  assert.equal(crossShaPublished.res.status, 0, crossShaPublished.res.stdout + crossShaPublished.res.stderr);
+  assert.match(crossShaPublished.res.stdout, /published after/);
+
+  const crossShaSameSlotWrongKey = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"]],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "",
+    branchMnRun: "300 in_progress ",
+    branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(crossShaSameSlotWrongKey.res.status, 1, crossShaSameSlotWrongKey.res.stdout + crossShaSameSlotWrongKey.res.stderr);
+  assert.match(crossShaSameSlotWrongKey.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
+
+  // 16. Cross-SHA fallback via active branch=main pipeline.yml: waits and exits 0 once B's exact content key lands,
+  // but fails fast at deadline if still missing (same-slot cross-SHA pipeline never authorizes blind handoff).
+  const crossShaPipelinePublished = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"], []],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "301 in_progress ",
+    branchPipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+    branchMnRun: "",
+    sleepEpochs: [1000, 1001, 1002],
+  });
+  assert.equal(crossShaPipelinePublished.res.status, 0, crossShaPipelinePublished.res.stdout + crossShaPipelinePublished.res.stderr);
+  assert.match(crossShaPipelinePublished.res.stdout, /published after/);
+
+  const crossShaPipelineWrongKey = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"]],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "301 in_progress ",
+    branchPipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+    branchMnRun: "",
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(crossShaPipelineWrongKey.res.status, 1, crossShaPipelineWrongKey.res.stdout + crossShaPipelineWrongKey.res.stderr);
+  assert.match(crossShaPipelineWrongKey.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
+
+  // 17. Negative guard: cross-SHA main-natives-linux 300 finished plan and is ONLY building mesh (not other),
+  // while Commit B's pipeline was cancelled and launcher:linux-x64 is still missing -> fails fast (exit 1).
+  const crossShaUnrelatedSlot = runWait({
+    ref: "refs/heads/main",
+    specs: ["launcher:linux-x64"],
+    missingTicks: [["launcher:linux-x64"]],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    branchPipeRun: "",
+    branchMnRun: "300 in_progress ",
+    branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · mesh)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(crossShaUnrelatedSlot.res.status, 1, crossShaUnrelatedSlot.res.stdout + crossShaUnrelatedSlot.res.stderr);
+  assert.match(crossShaUnrelatedSlot.res.stdout, /launcher:linux-x64/);
+
+  // 18. wait-shell.sh also recognizes decoupled natives-build-linux job names on PR branches and main.
+  const hostSplitPr = runWait({
+    ref: "refs/heads/feat/test",
+    specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
+    missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
+    pipeRun: "100 in_progress ",
+    pipeJobs: '{"jobs":[{"name":"natives-build-linux (linux-x64 · shell)","status":"in_progress","conclusion":null},{"name":"natives-build (linux-arm64 · shell)","status":"in_progress","conclusion":null}]}',
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(hostSplitPr.res.status, 0, hostSplitPr.res.stdout + hostSplitPr.res.stderr);
+  assert.match(hostSplitPr.res.stdout, /handing off cleanly to downstream jobs/);
 });
 
 test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when an ordinary missing probe hangs past deadline", { skip: process.platform === "win32" }, (t) => {
@@ -883,7 +1017,7 @@ exec "${realNode}" "$@"
   assert.equal(readFileSync(tickFile, "utf8").trim(), "3");
 });
 
-test("main-natives-linux.yml push paths cover every shell-station and mesh input file", () => {
+test("main-natives-linux.yml push paths cover every watched native input file", () => {
   const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
   const pathsBlock = /paths:\n((?:      - .+\n)+)/.exec(yml);
   assert.ok(pathsBlock, "main-natives-linux.yml has on.push.paths");
@@ -892,8 +1026,264 @@ test("main-natives-linux.yml push paths cover every shell-station and mesh input
     if (p.endsWith("/**")) return file.startsWith(p.slice(0, -2));
     return file === p;
   });
-  const inputs = [...new Set(["shell-station", "mesh"].flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
+  const watchedParts = [
+    "shell-station", "shell-apple", "shell-apple-station", "shell", "engine",
+    "mesh", "launcher", "runner", "rescue", "screen", "screen-linux",
+    "archive-rs", "station-load", "pdf-wasm", "iroh-wasm", "helper",
+  ];
+  const inputs = [...new Set(watchedParts.flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
   assert.ok(inputs.length > 50, `${inputs.length} input files`);
   const uncovered = inputs.filter((f) => !matches(f));
   assert.deepEqual(uncovered, [], `main-natives-linux.yml paths missing: ${uncovered.join(", ")}`);
+  // main-natives-linux.yml checks all `--linux --mac` parts so blocked main pipelines never strand cross/Mac/reader keys.
+  const mnMissingMatch = /missing="\$\(node scripts\/native\.ts missing ([^"]+)\)"/.exec(yml);
+  assert.ok(mnMissingMatch, "main-natives-linux.yml runs node scripts/native.ts missing");
+  assert.deepEqual(mnMissingMatch[1]!.trim().split(/\s+/), ["--linux", "--mac"]);
+  // pion-station-main.yml still watches the exact 6 Linux station specs it consumes on main.
+  const expectedTargets = ["shell-station:linux-x64", "shell-station:linux-arm64", "mesh:linux-x64", "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"];
+  const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  const shellCheckWantMatch = /if \[ "\$GITHUB_REF" = refs\/heads\/main \]; then\n\s+want=\(([^)]+)\)/.exec(mainPion);
+  assert.ok(shellCheckWantMatch, "pion-station-main.yml shell-check defines main want=(...)");
+  assert.deepEqual(shellCheckWantMatch[1]!.trim().split(/\s+/), expectedTargets);
+  const waitShellMainMatch = /if \[ "\$GITHUB_REF" = refs\/heads\/main \]; then\n\s+bash scripts\/with-timeout\.sh @\$\(\(JOB_END - 5\)\) bash scripts\/wait-shell\.sh ([^\n]+)/.exec(mainPion);
+  assert.ok(waitShellMainMatch, "pion-station-main.yml wait-shell invokes wait-shell.sh on main");
+  assert.deepEqual(waitShellMainMatch[1]!.trim().split(/\s+/), expectedTargets);
+  assert.match(mainPion, /acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" runner mesh rescue/);
+});
+
+test("main-natives-linux.yml plan partitions every --linux and --mac part without drops or duplicates", () => {
+  const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
+  const scriptMatch = /      - id: plan\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)\n  publish:/.exec(yml);
+  assert.ok(scriptMatch, "extracts plan bash script from main-natives-linux.yml");
+  const planScript = scriptMatch[1]!
+    .replace(/^          /gm, "")
+    .replace(/\$\{\{ vars\.MINI1 \}\}/g, "on");
+  const linuxParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--linux"], { cwd: root, encoding: "utf8" });
+  const macParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--mac"], { cwd: root, encoding: "utf8" });
+  assert.equal(linuxParts.status, 0, linuxParts.stderr);
+  assert.equal(macParts.status, 0, macParts.stderr);
+  const expected = [...linuxParts.stdout.trim().split(/\s+/), ...macParts.stdout.trim().split(/\s+/)].filter(Boolean);
+  assert.ok(expected.length >= 50, `expected >= 50 parts, got ${expected.length}`);
+
+  const runPlan = (missingStdout: string, eventName: string, ghStub = "") => {
+    const tmp = mkdtempSync(join(tmpdir(), "mn-plan-"));
+    try {
+      const bin = join(tmp, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(tmp, "missing.txt"), missingStdout);
+      writeFileSync(join(bin, "node"), `#!/bin/sh\ncat "${join(tmp, "missing.txt")}"\n`);
+      chmodSync(join(bin, "node"), 0o755);
+      writeFileSync(join(bin, "gh"), `#!/bin/sh\n${ghStub || "exit 1"}\n`);
+      chmodSync(join(bin, "gh"), 0o755);
+      const outPath = join(tmp, "github_output");
+      writeFileSync(outPath, "");
+      const res = spawnSync("bash", ["-c", planScript], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_OUTPUT: outPath,
+          GITHUB_EVENT_NAME: eventName,
+          GITHUB_REPOSITORY: "AFK-surf/monoid",
+          GITHUB_SHA: "deadbeef",
+        },
+      });
+      assert.equal(res.status, 0, res.stderr + res.stdout);
+      const out: Record<string, string> = {};
+      for (const line of readFileSync(outPath, "utf8").split("\n")) {
+        const eq = line.indexOf("=");
+        if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
+      }
+      return out;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  // Full --linux --mac set on workflow_dispatch: 100% covered, 0 dropped, 0 duplicated, wait-shell labels preserved.
+  const full = runPlan(expected.join("\n") + "\n", "workflow_dispatch");
+  const s1 = JSON.parse(full.matrix!).include as Array<{ parts: string; label: string; slot: string; family: string }>;
+  const s2 = JSON.parse(full.readers_matrix!).include as Array<{ parts: string; label: string; target: string; cas_slot: string }>;
+  const labels1 = new Set(s1.map((e) => e.label));
+  for (const req of ["linux-x64 · shell", "linux-arm64 · shell", "linux-x64 · mesh", "linux-x64 · rescue", "linux-x64 · other"]) {
+    assert.ok(labels1.has(req), `stage-1 missing wait-shell label ${req}`);
+  }
+  const labels2 = new Set(s2.map((e) => e.label));
+  for (const req of ["linux-x64 · readers", "linux-arm64 · readers", "win32-x64 · readers", "win32-arm64 · readers", "linux-x64 · harness"]) {
+    assert.ok(labels2.has(req), `stage-2 missing reader label ${req}`);
+  }
+  const planned = [
+    ...s1.flatMap((e) => e.parts.split(/\s+/)),
+    ...s2.flatMap((e) => e.parts.split(/\s+/)),
+    ...(full.missing_mac_list ? full.missing_mac_list.split(/\s+/) : []),
+    ...(full.missing_mac_reader_list ? full.missing_mac_reader_list.split(/\s+/) : []),
+    ...(full.missing_mac_shell_station_list ? full.missing_mac_shell_station_list.split(/\s+/) : []),
+    ...(full.missing_mac_station_pion_list ? full.missing_mac_station_pion_list.split(/\s+/) : []),
+  ].filter(Boolean);
+  assert.equal(planned.length, expected.length, "no duplicate specs across planned buckets");
+  assert.deepEqual([...planned].sort(), [...expected].sort());
+  assert.equal(full.mac_runner, '["self-hosted","quick"]');
+
+  // Empty missing list emits valid empty outputs.
+  const empty = runPlan("", "workflow_dispatch");
+  assert.equal(empty.matrix, '{"include":[]}');
+  assert.equal(empty.readers_matrix, '{"include":[]}');
+  assert.equal(empty.missing_mac_list, "");
+  assert.equal(empty.missing_mac_station_pion_list, "");
+
+  // Active same-SHA pipeline plan skips duplicate publishing on push.
+  const skipped = runPlan(
+    "shell-station:linux-x64\nshell-apple:darwin-arm64\n",
+    "push",
+    'case "$*" in *pipeline.yml/runs*) echo "999 in_progress " ;; */jobs*) echo "in_progress " ;; esac',
+  );
+  assert.equal(skipped.matrix, '{"include":[]}');
+  assert.equal(skipped.readers_matrix, '{"include":[]}');
+  assert.equal(skipped.missing_mac_list, "");
+});
+
+test("pipeline.yml plan splits linux-x64+wasm32 from cross targets and scopes branch natives to consumers", { skip: process.platform === "win32" }, () => {
+  const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  const envVars: Record<string, string> = {};
+  for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) {
+    envVars[m[1]!] = m[2]!.trim();
+  }
+  const scriptMatch = /      - id: natives\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)      # On main, restore cached Windows Pion updaters/.exec(yml);
+  assert.ok(scriptMatch, "extracts plan natives script from pipeline.yml");
+  const script = scriptMatch[1]!
+    .replace(/^          /gm, "")
+    .replace(/\$\{\{ vars\.MINI1 \}\}/g, "on");
+
+  const linuxParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--linux"], { cwd: root, encoding: "utf8" });
+  const macParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--mac"], { cwd: root, encoding: "utf8" });
+  assert.equal(linuxParts.status, 0, linuxParts.stderr);
+  assert.equal(macParts.status, 0, macParts.stderr);
+  const allLinux = linuxParts.stdout.trim().split(/\s+/).filter(Boolean);
+  const allMac = macParts.stdout.trim().split(/\s+/).filter(Boolean);
+  const allParts = [...allLinux, ...allMac];
+
+  const runNativesPlan = (ref: string, planFlags: Record<string, string>) => {
+    const tmp = mkdtempSync(join(tmpdir(), "pipe-natives-plan-"));
+    try {
+      const bin = join(tmp, "bin");
+      mkdirSync(bin);
+      // Stub `node scripts/native.ts missing <args...>` by resolving missingWanted(args) against allParts (pretend everything wanted is missing).
+      writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+exec "${process.execPath}" -e '
+import { missingWanted } from ${JSON.stringify(join(root, "scripts/native.ts"))};
+for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" + t);
+' -- "\${@:3}"
+`);
+      chmodSync(join(bin, "node"), 0o755);
+      const planText = Object.entries(planFlags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n";
+      writeFileSync(join(tmp, "plan"), planText);
+      const outPath = join(tmp, "github_output");
+      writeFileSync(outPath, "");
+      const res = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          ...envVars,
+          PATH: `${bin}:${process.env.PATH}`,
+          RUNNER_TEMP: tmp,
+          GITHUB_OUTPUT: outPath,
+          GITHUB_REF: ref,
+        },
+      });
+      assert.equal(res.status, 0, res.stderr + res.stdout);
+      const out: Record<string, string> = {};
+      for (const line of readFileSync(outPath, "utf8").split("\n")) {
+        const eq = line.indexOf("=");
+        if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
+      }
+      return out;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  // 1. Main with all 54 parts missing: linux-x64 + wasm32 land in linux_host_matrix / linux_host_readers_matrix,
+  //    cross targets land in linux_matrix / linux_readers_matrix, 0 drops, 0 duplicates.
+  const mainOut = runNativesPlan("refs/heads/main", {});
+  const host1 = JSON.parse(mainOut.linux_host_matrix!).include as Array<{ target: string; parts: string }>;
+  const host2 = JSON.parse(mainOut.linux_host_readers_matrix!).include as Array<{ target: string; parts: string }>;
+  const cross1 = JSON.parse(mainOut.linux_matrix!).include as Array<{ target: string; parts: string }>;
+  const cross2 = JSON.parse(mainOut.linux_readers_matrix!).include as Array<{ target: string; parts: string }>;
+  assert.ok(host1.length > 0 && host1.every((e) => e.target === "linux-x64" || e.target === "wasm32"), JSON.stringify(host1));
+  assert.ok(host2.length > 0 && host2.every((e) => e.target === "linux-x64"), JSON.stringify(host2));
+  assert.ok(cross1.length > 0 && cross1.every((e) => e.target !== "linux-x64" && e.target !== "wasm32"), JSON.stringify(cross1));
+  assert.ok(cross2.length > 0 && cross2.every((e) => e.target !== "linux-x64" && e.target !== "wasm32"), JSON.stringify(cross2));
+  const mainPlanned = [
+    ...host1.flatMap((e) => e.parts.split(/\s+/)),
+    ...host2.flatMap((e) => e.parts.split(/\s+/)),
+    ...cross1.flatMap((e) => e.parts.split(/\s+/)),
+    ...cross2.flatMap((e) => e.parts.split(/\s+/)),
+    ...(mainOut.missing_win_list ? mainOut.missing_win_list.split(/\s+/) : []),
+    ...(mainOut.missing_harness_list ? mainOut.missing_harness_list.split(/\s+/) : []),
+    ...(mainOut.missing_mac_list ? mainOut.missing_mac_list.split(/\s+/) : []),
+    ...(mainOut.missing_mac_reader_list ? mainOut.missing_mac_reader_list.split(/\s+/) : []),
+    ...(mainOut.missing_mac_shell_station_list ? mainOut.missing_mac_shell_station_list.split(/\s+/) : []),
+    ...(mainOut.missing_mac_station_pion_list ? mainOut.missing_mac_station_pion_list.split(/\s+/) : []),
+  ].filter(Boolean);
+  assert.equal(mainPlanned.length, allParts.length, "no duplicate specs on main");
+  assert.deepEqual([...mainPlanned].sort(), [...allParts].sort());
+
+  // 2. Non-station PR branch: zero cross-builds (no win32-*, linux-arm64, android-arm64), no pdf-wasm, no Apple jobs.
+  const quietBranch = runNativesPlan("refs/heads/feat/ui-only", {
+    station: "false",
+    station_windows_test: "false",
+    release_smoke: "false",
+    mac_build_macos: "false",
+    check_mac: "false",
+    station_host_macos: "false",
+    core_tests: "false",
+  });
+  assert.equal(quietBranch.linux_matrix, '{"include":[]}', "non-station branch builds zero cross targets");
+  assert.equal(quietBranch.linux_readers_matrix, '{"include":[]}');
+  assert.equal(quietBranch.missing_win_list, "");
+  assert.equal(quietBranch.missing_mac_shell_station_list, "");
+  assert.ok(!quietBranch.linux_host_matrix!.includes("pdf-wasm:wasm32"), "non-release-smoke branch skips pdf-wasm");
+
+  // 3. Branch with station_host_macos=true (and station=false): plans shell-apple-station without natives-mac-main.
+  const macHostBranch = runNativesPlan("refs/heads/feat/host-test", {
+    station: "false",
+    station_windows_test: "false",
+    release_smoke: "false",
+    mac_build_macos: "false",
+    check_mac: "false",
+    station_host_macos: "true",
+    core_tests: "false",
+  });
+  assert.equal(macHostBranch.missing_mac_shell_station_list, "shell-apple-station:darwin-arm64");
+  assert.equal(macHostBranch.missing_mac_main_list, "");
+  assert.equal(macHostBranch.linux_matrix, '{"include":[]}');
+
+  // 4. Branch with station_windows_test=true (and station=false): plans win32-x64 + win32-arm64 + win readers, never android-arm64.
+  const winTestBranch = runNativesPlan("refs/heads/feat/win-host-test", {
+    station: "false",
+    station_windows_test: "true",
+    release_smoke: "false",
+    mac_build_macos: "false",
+    check_mac: "false",
+    station_host_macos: "false",
+    core_tests: "false",
+  });
+  assert.ok(winTestBranch.linux_matrix!.includes("win32-x64") && winTestBranch.linux_matrix!.includes("win32-arm64"), winTestBranch.linux_matrix);
+  assert.ok(!winTestBranch.linux_matrix!.includes("android-arm64"), "branch never builds android-arm64");
+  assert.equal(winTestBranch.missing_win_list, "pion-reader:win32-x64 station-pion:win32-x64");
+
+  // 5. Branch with release_smoke=true: includes pdf-wasm:wasm32 in linux_host_matrix.
+  const smokeBranch = runNativesPlan("refs/heads/feat/ci-smoke", {
+    station: "false",
+    station_windows_test: "false",
+    release_smoke: "true",
+    mac_build_macos: "false",
+    check_mac: "false",
+    station_host_macos: "false",
+    core_tests: "false",
+  });
+  assert.ok(smokeBranch.linux_host_matrix!.includes("pdf-wasm:wasm32"), smokeBranch.linux_host_matrix);
+  assert.equal(smokeBranch.linux_matrix, '{"include":[]}');
 });

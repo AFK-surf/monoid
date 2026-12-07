@@ -23,9 +23,12 @@ let RETRY_MOST_MS : Int64 = 300000L
 
 // The full stations of `ws` (neither task-only nor a rig, someone's own machine lent for tasks): the only ones that
 // claim a connect, are told claims or asked a directory.
-fn full_stations_in(plane : host_mesh::PlaneInbox, ws : String) -> Array[String] {
+fn full_stations_in(plane : host_mesh::PlaneInbox, ws : String) -> Array[String] { full_station_ids(plane_answer(plane,true,ws)) }
+
+// The full stations a workspace's roster (`PlaneInbox::roster_to`'s answer) names.
+fn full_station_ids(roster : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
-  match base_codec::json_get(plane_answer(plane,true,ws),"stations") {
+  match base_codec::json_get(roster,"stations") {
     Some(Arr(xs)) => {
       for x in xs {
         let rig = match base_codec::json_get(x,"rig") { Some(Null) | None => false; _ => true }
@@ -250,9 +253,12 @@ fn MoveHandle::exchange_directory_now(self : MoveHandle, w : World, data : Strin
 // An exchange with `peer` ended: one that failed asked again by the turns' thread (`retries_due`) `RETRY_MS` later, twice
 // as long each time it fails again (`retry:<peer>`, its wait and when it is due); one whole lets its retry go.
 fn MoveHandle::exchanged(self : MoveHandle, w : World, peer : String, whole : Bool) -> Unit {
+  self.exchanged_at(clock_now_ms(w), peer, whole)
+}
+
+fn MoveHandle::exchanged_at(self : MoveHandle, now : Int64, peer : String, whole : Bool) -> Unit {
   if whole { self.set("retry:" + peer,base_codec::json_null()); return }
   let was = self.get("retry:" + peer)
-  let now = clock_now_ms(w)
   // (one not due yet stays as it is: a failure meanwhile asks nothing sooner)
   match prop(was,"at") { Num(at,_) if at.to_int64() > now => return; _ => () }
   let wait = match prop(was,"wait") { Num(n,_) => if n.to_int64() * 2L < RETRY_MOST_MS { n.to_int64() * 2L } else { RETRY_MOST_MS }; _ => RETRY_MS }

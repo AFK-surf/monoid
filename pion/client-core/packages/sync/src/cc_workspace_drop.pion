@@ -46,13 +46,12 @@ fn ClientCore::collect_stations_to_purge(self : ClientCore, ws : String) -> Arra
 /// belonging to `ws` / `stations` (zero SQLite or host I/O).
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
   self.membership.workspace_event_base.remove(ws)
+  self.archive_forget_where(fn(st) { stations.contains(st) || choose_scope_of(st) == ws })
+  for st in self.archives_unconfirmed.keys() {
+    if self.archives_unconfirmed.get(st) == Some(ws) { self.archives_unconfirmed.remove(st) }
+  }
   self.profiles_overview.forget_workspace(ws)
   self.search_stamps.clear()
-  for t in self.all_active_topics() {
-    if t.name == "profiles" && self.profiles_scope(t) == ws {
-      self.search_stamps.profiles.remove(protocol::topic_key(t))
-    }
-  }
   self.workspace_marks.forget_workspace(ws, stations)
   // Invalidate before stopping streams. Their final callbacks may still hold the contact or batch.
   let of_ws = fn(st : String) -> Bool { stations.contains(st) || choose_scope_of(st) == ws }
@@ -67,7 +66,18 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
       }
     }
   }
+  // (what was made for its clocks, its agents' attention, how often its stations' chats were told changed and the
+  // threads its frame's events touched, let go of with it)
+  self.made.clear()
+  self.frame_touched_forget(of_ws)
+  for key in self.attention_made.keys() {
+    if of_ws(made_station_of(key)) { self.attention_made.remove(key) }
+  }
+  for st in self.chat_rows_moved.keys() {
+    if of_ws(st) { self.chat_rows_moved.remove(st) }
+  }
   self.forget_drawn_workspace(ws)
+  self.opened_kept_forget_workspace(ws, stations)
   self.forget_chat_pages(ws + "/")
   let kept_scopes : Array[(String, ChatsChangedScope)] = []
   for pair in self.pending_chats_changed_scopes {

@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "sf"
 import "signals"
 import "view"
@@ -37,19 +36,11 @@ pub fn window_held_node(n : view::View, p : Page, back_label : () -> String, on_
     if !phone && bar {
       page.box(fn(t) { t.height(.By(fn() { Some(top() + sf::viewer_bar_h_now()) })).shrink(.Is(0.0)) |> ignore }) |> ignore
     }
-    page.box(fn(body) {
-      body.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
-      sf::empty_state_node(body, "external", name, note=fn() { sf::t("web-pages.window.openElsewhere") }, action=fn(a) {
-        sf::button_node(a, fn() { sf::t("web-pages.window.takeBack") }, fn() { window_take_back(p) |> ignore }, tone=.Ghost) |> ignore
-        sf::button_node(a, fn() { sf::t("web-pages.window.jump") }, fn() { window_jump(p) |> ignore }, tone=.Primary, icon="external") |> ignore
-      })
-      |> ignore
-    })
-    |> ignore
+    held_body_node(page, name, fn() { window_take_back(p) |> ignore }, fn() { window_jump(p) |> ignore })
   })
   |> ignore
   guard !phone && bar else { return }
-  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   n.box(fn(layer) {
     layer.over(.Is(true)) |> ignore
@@ -58,4 +49,34 @@ pub fn window_held_node(n : view::View, p : Page, back_label : () -> String, on_
   })
   |> ignore
   tips_at.v = Some(n.box(fn(l) { l.over(.Is(true)) |> ignore }))
+}
+
+///|
+/// What the middle of a place left for a window of its own says (window_held_node's, workspace_held_node's), in
+/// `page`: `name`, 已在独立窗口中打开, 移回此处 (`take_back`) and 跳转到窗口 (`jump`).
+fn held_body_node(page : view::View, name : () -> String, take_back : () -> Unit, jump : () -> Unit) -> Unit {
+  page.box(fn(body) {
+    body.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+    sf::empty_state_node(body, "external", name, note=fn() { sf::t("web-pages.window.openElsewhere") }, action=fn(a) {
+      sf::button_node(a, fn() { sf::t("web-pages.window.takeBack") }, take_back, tone=.Ghost) |> ignore
+      sf::button_node(a, fn() { sf::t("web-pages.window.jump") }, jump, tone=.Primary, icon="external") |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// The first window while every workspace of the person's is in a window of its own (window_workspace.pion), in `n`
+/// (all of the window): on the page's ground, its top `top()` high dragging the window where its buttons are the app's,
+/// and in its middle as a page's place says it (held_body_node) the workspace's `name`, 移回此处 (`take_back`) and
+/// 跳转到窗口 (`jump`). Nothing moves as it comes or goes.
+pub fn workspace_held_node(n : view::View, name : () -> String, take_back : () -> Unit, jump : () -> Unit, top : () -> Double) -> Unit {
+  n.grow(.Is(1.0)).min_height(.Is(Some(0.0))).ground(.By(fn() { sf::theme().p.bg })) |> ignore
+  n.box(fn(page) {
+    page.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+    page.box(fn(t) { t.height(.By(fn() { Some(top()) })).shrink(.Is(0.0)).moves_window(.Is(true)) |> ignore }) |> ignore
+    held_body_node(page, name, take_back, jump)
+  })
+  |> ignore
 }

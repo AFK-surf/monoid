@@ -112,7 +112,7 @@ pub fn agy_token_ready(text : String) -> Bool {
   }
 }
 
-fn check_result(w : World, state : String, detail : String, models : Option[Array[String]], plan : Option[String]) -> base_codec::Json {
+fn check_result_at(now : Int64, state : String, detail : String, models : Option[Array[String]], plan : Option[String]) -> base_codec::Json {
   let listed = match models {
     Some(ms) => {
       let arr : Array[base_codec::Json] = []
@@ -125,7 +125,7 @@ fn check_result(w : World, state : String, detail : String, models : Option[Arra
     ("state", base_codec::json_str(state)),
     ("detail", base_codec::json_str(detail)),
     ("models", listed),
-    ("checkedAt", base_codec::json_int64(clock_now_ms(w))),
+    ("checkedAt", base_codec::json_int64(now)),
   ]
   match plan {
     Some(p) if p != "" => fields.push(("plan", base_codec::json_str(p)))
@@ -134,7 +134,11 @@ fn check_result(w : World, state : String, detail : String, models : Option[Arra
   base_codec::json_obj(fields)
 }
 
-fn parse_model_ids(body : String, drop_batch : Bool) -> Array[String] {
+fn check_result(w : World, state : String, detail : String, models : Option[Array[String]], plan : Option[String]) -> base_codec::Json {
+  check_result_at(clock_now_ms(w), state, detail, models, plan)
+}
+
+fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true) -> Array[String] {
   let out : Array[String] = []
   match base_codec::json_parse(body) {
     Ok(j) => {
@@ -142,7 +146,10 @@ fn parse_model_ids(body : String, drop_batch : Bool) -> Array[String] {
         Arr(a) => a
         _ => match prop(j, "models") {
           Arr(a) => a
-          _ => match j { Arr(a) => a; _ => [] }
+          _ => match prop(j, "items") {
+            Arr(a) => a
+            _ => match j { Arr(a) => a; _ => [] }
+          }
         }
       }
       for m in items {
@@ -160,7 +167,7 @@ fn parse_model_ids(body : String, drop_batch : Bool) -> Array[String] {
     }
     Err(_) => ()
   }
-  out.sort()
+  if sort_ids { out.sort() }
   out
 }
 
@@ -199,31 +206,42 @@ fn cursor_api_origin(w : World) -> String {
   if base.ends_with("/") { base.slice(0, base.length() - 1) } else { base }
 }
 
-fn check_api_provider(w : World, stop : host_runtime::CancelToken, source : station_drivers::Source, endpoint : Option[String], protocol : Option[String], key : String, is_login : Bool, words : host_upkeep::Words) -> base_codec::Json {
+fn check_api_provider_core(
+  now : Int64,
+  source : station_drivers::Source,
+  endpoint : Option[String],
+  protocol : Option[String],
+  key : String,
+  is_login : Bool,
+  words : host_upkeep::Words,
+  command_code_override : Option[String],
+  openrouter_override : Option[String],
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> base_codec::Json {
   let at = match station_drivers::resolve_endpoints(source, endpoint, protocol) {
     Some(e) => e
-    None => return check_result(w, "failed", words.tr("station.profile.addressNeeded", []), None, None)
+    None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None)
   }
   if source.served && endpoint.is_none() {
-    return check_result(w, "ok", words.tr("station.profile.servedCold", [("provider", source.name)]), None, None)
+    return check_result_at(now, "ok", words.tr("station.profile.servedCold", [("provider", source.name)]), None, None)
   }
   if is_login && key == "" {
-    return check_result(w, "login", words.tr("station.profile.kimiSignedOut", []), None, None)
+    return check_result_at(now, "login", words.tr("station.profile.kimiSignedOut", []), None, None)
   }
   if source.id == "google-vertex" {
     if station_drivers::vertex_account_project(key).is_none() {
-      return check_result(w, "failed", words.tr("station.profile.vertexKeyInvalid", []), None, None)
+      return check_result_at(now, "failed", words.tr("station.profile.vertexKeyInvalid", []), None, None)
     }
-    return check_result(w, "unknown", words.tr("station.profile.vertexUnchecked", []), None, None)
+    return check_result_at(now, "unknown", words.tr("station.profile.vertexUnchecked", []), None, None)
   }
   if at.decision.is_some() && at.chat.is_none() && at.responses.is_none() && at.anthropic.is_none() {
-    return check_result(w, "ok", words.tr("station.profile.decisionOnly", [("provider", source.name)]), None, None)
+    return check_result_at(now, "ok", words.tr("station.profile.decisionOnly", [("provider", source.name)]), None, None)
   }
   let base = match at.chat {
     Some(u) => u
     None => match at.responses {
       Some(u) => u
-      None => match at.anthropic { Some(u) => u + "/v1"; None => return check_result(w, "failed", words.tr("station.profile.addressNeeded", []), None, None) }
+      None => match at.anthropic { Some(u) => u + "/v1"; None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None) }
     }
   }
   let anthropic_only = at.chat.is_none() && at.responses.is_none()
@@ -236,40 +254,130 @@ fn check_api_provider(w : World, stop : host_runtime::CancelToken, source : stat
   if source.session_header {
     headers.push(("x-opencode-session", station_sys::random_hex(16).unwrap_or("stillfail-session")))
   }
-  let list_at = if source.id == "command-code" { env_get(w, "STILLFAIL_COMMAND_CODE_API").unwrap_or(base) } else { base }
+  let list_at = if source.id == "command-code" {
+    command_code_override.unwrap_or(base)
+  } else if source.id == "openrouter" {
+    openrouter_override.unwrap_or(base)
+  } else {
+    base
+  }
   if source.id == "command-code" {
     let ph = headers.copy()
     ph.push(("content-type", "application/json"))
-    match host_connects::http_request_cancel(w, stop, "POST", list_at + "/chat/completions", ph, "{}", 15000) {
-      Ok((st, _, _)) if st == 401 || st == 403 => {
-        if is_login { return check_result(w, "login", words.tr("station.profile.kimiSignedOut", []), None, None) }
-        return check_result(w, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
+    match http_fn("POST", list_at + "/chat/completions", ph, "{}", 15000) {
+      Ok((st, _)) if st == 401 || st == 403 => {
+        if is_login { return check_result_at(now, "login", words.tr("station.profile.kimiSignedOut", []), None, None) }
+        return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
       }
-      Ok((st, _, _)) if st >= 500 => return check_result(w, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
-      Err(e) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
+      Ok((st, _)) if st >= 500 => return check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
+      Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
       _ => ()
     }
   }
   if source.id == "openrouter" {
-    match host_connects::http_request_cancel(w, stop, "GET", list_at + "/key", headers, "", 15000) {
-      Ok((st, _, _)) if st == 401 || st == 403 => return check_result(w, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
-      Ok((st, _, _)) if st < 200 || st >= 300 => return check_result(w, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
-      Err(e) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
+    match http_fn("GET", list_at + "/key", headers, "", 15000) {
+      Ok((st, _)) if st == 401 || st == 403 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
+      Ok((st, _)) if st < 200 || st >= 300 => return check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
+      Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
       _ => ()
     }
   }
-  match host_connects::http_request_cancel(w, stop, "GET", list_at + "/models", headers, "", 15000) {
-    Ok((st, _, _)) if st == 401 || st == 403 => {
-      if is_login { return check_result(w, "login", words.tr("station.profile.kimiSignedOut", []), None, None) }
-      check_result(w, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
+  match http_fn("GET", list_at + "/models", headers, "", 15000) {
+    Ok((st, _)) if st == 401 || st == 403 => {
+      if is_login { return check_result_at(now, "login", words.tr("station.profile.kimiSignedOut", []), None, None) }
+      check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
     }
-    Ok((st, _, _)) if st < 200 || st >= 300 => check_result(w, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
-    Ok((_, body, _)) => {
+    Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
+    Ok((_, body)) => {
       let models = parse_model_ids(body, true)
-      check_result(w, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+      check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
     }
-    Err(e) => check_result(w, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
+    Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
+}
+
+fn check_opencode_go_core(
+  now : Int64,
+  base : String,
+  use_key : String,
+  is_login : Bool,
+  words : host_upkeep::Words,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> base_codec::Json {
+  let hdrs = [("authorization", "Bearer " + use_key)]
+  match http_fn("GET", base + "/v1/usage", hdrs, "", 15000) {
+    Ok((st, _)) if is_login && (st == 401 || st == 403) => return check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
+    Ok((st, _)) if st < 200 || st >= 300 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None)
+    Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
+    _ => ()
+  }
+  match http_fn("GET", base + "/v1/models", hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => {
+      let models = parse_model_ids(body, false)
+      check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+    }
+    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.modelsUnreadable", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None)
+    Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
+  }
+}
+
+fn check_anthropic_api_core(
+  now : Int64,
+  base : String,
+  raw_key : String,
+  words : host_upkeep::Words,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> base_codec::Json {
+  let hdrs = [("x-api-key", raw_key), ("anthropic-version", "2023-06-01")]
+  match http_fn("GET", base + "/v1/models?limit=100", hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => {
+      let models = parse_model_ids(body, false)
+      check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+    }
+    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "Anthropic"), ("status", st.to_string())]), None, None)
+    Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
+  }
+}
+
+fn check_cursor_subscription_core(
+  now : Int64,
+  base : String,
+  login : Option[(String, String)],
+  words : host_upkeep::Words,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> base_codec::Json {
+  let (api_key, kept_email) = match login {
+    Some(l) => l
+    None => return check_result_at(now, "login", words.tr("station.profile.signedOut", []), None, None)
+  }
+  let auth = "Basic " + base_codec::base64_encode((api_key + ":").to_bytes())
+  let hdrs = [("authorization", auth), ("accept", "application/json")]
+  let email = match http_fn("GET", base + "/v1/me", hdrs, "", 15000) {
+    Ok((st, _)) if st == 401 || st == 403 => return check_result_at(now, "login", words.tr("station.profile.cursorKeyRevoked", []), None, None)
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => { let e = field(j, "userEmail"); if e != "" { e } else { kept_email } }
+      Err(_) => kept_email
+    }
+    Ok((st, _)) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", "HTTP " + st.to_string())]), None, None)
+    Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
+  }
+  let models = match http_fn("GET", base + "/v1/models", hdrs, "", 20000) {
+    Ok((st, body)) if st >= 200 && st < 300 => {
+      let ms = parse_model_ids(body, false, sort_ids=false)
+      if ms.length() > 0 { Some(ms) } else { None }
+    }
+    _ => None
+  }
+  let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
+  check_result_at(now, "ok", detail, models, None)
+}
+
+fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String, source : station_drivers::Source, endpoint : Option[String], protocol : Option[String], key : String, is_login : Bool, words : host_upkeep::Words) -> base_codec::Json {
+  let http_fn = fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    Ok((st, body))
+  }
+  check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn)
 }
 
 /// Checks any profile across all runtimes and access kinds (`station/src/accounts/profiles.ts` `checkProfile`).
@@ -282,47 +390,28 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
   let is_machine = prop(profile, "machine") is Bool(true)
   let is_login = prop(access, "login") is Bool(true)
   let raw_key = field(access, "key").trim()
+  let live_http = fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    Ok((st, body))
+  }
 
   if kind == "service" {
     let svc = field(access, "service")
     if svc == "colab" {
-      if fs_exists(w, home + "/colab-auth.json") {
-        return check_result(w, "ok", words.tr("station.profile.signedIn", []), None, None)
-      }
-      return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
+      let urls = colab_urls_for(w)
+      return colab_check_with(w, stop, home, urls, words, clock_now_ms(w))
     }
     return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
   }
 
   if kind == "opencode-go" {
     let base = opencode_origin(w)
-    let hdrs = [("authorization", "Bearer " + raw_key)]
-    match host_connects::http_request_cancel(w, stop, "GET", base + "/v1/usage", hdrs, "", 15000) {
-      Ok((st, _, _)) if is_login && (st == 401 || st == 403) => return check_result(w, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
-      Ok((st, _, _)) if st < 200 || st >= 300 => return check_result(w, "failed", words.tr("station.profile.keyRefused", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None)
-      Err(e) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
-      _ => ()
-    }
-    match host_connects::http_request_cancel(w, stop, "GET", base + "/v1/models", hdrs, "", 15000) {
-      Ok((st, body, _)) if st >= 200 && st < 300 => {
-        let models = parse_model_ids(body, false)
-        return check_result(w, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
-      }
-      Ok((st, _, _)) => return check_result(w, "failed", words.tr("station.profile.modelsUnreadable", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None)
-      Err(e) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
-    }
+    let use_key = if is_login { maybe_renew_console_before_check(w, stop, data, field(profile, "id"), home, raw_key) } else { raw_key }
+    return check_opencode_go_core(clock_now_ms(w), base, use_key, is_login, words, live_http)
   }
 
   if kind == "anthropic-api" {
-    let hdrs = [("x-api-key", raw_key), ("anthropic-version", "2023-06-01")]
-    match host_connects::http_request_cancel(w, stop, "GET", anthropic_origin(w) + "/v1/models?limit=100", hdrs, "", 15000) {
-      Ok((st, body, _)) if st >= 200 && st < 300 => {
-        let models = parse_model_ids(body, false)
-        return check_result(w, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
-      }
-      Ok((st, _, _)) => return check_result(w, "failed", words.tr("station.profile.keyRefused", [("provider", "Anthropic"), ("status", st.to_string())]), None, None)
-      Err(e) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
-    }
+    return check_anthropic_api_core(clock_now_ms(w), anthropic_origin(w), raw_key, words, live_http)
   }
 
   if kind == "api-provider" {
@@ -332,16 +421,17 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
       None => return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
     }
     let key = if is_login && provider_id == "kimi-code" {
-      match fs_read(w, home + "/kimi-code.token") {
-        Ok(t) => t.trim()
-        Err(_) => match disk_json(w, home + "/kimi-code.json") { Ok(j) => field(j, "access"); Err(_) => "" }
+      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, home)
+      if signed_out || k_tok == "" {
+        return check_result(w, "login", words.tr("station.profile.kimiSignedOut", []), None, None)
       }
+      k_tok
     } else { raw_key }
     let ep_raw = field(access, "endpoint")
     let ep = if ep_raw == "" { None } else { station_drivers::clean_endpoint(ep_raw) }
     let proto_raw = field(access, "protocol")
     let proto = if proto_raw == "" { None } else { Some(proto_raw) }
-    return check_api_provider(w, stop, source, ep, proto, key, is_login, words)
+    return check_api_provider(w, stop, data, source, ep, proto, key, is_login, words)
   }
 
   if kind == "subscription" {
@@ -406,31 +496,7 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
           Ok(raw) => cursor_login_in(raw)
           Err(_) => None
         }
-        let (api_key, kept_email) = match login {
-          Some(l) => l
-          None => return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
-        }
-        let auth = "Basic " + base_codec::base64_encode((api_key + ":").to_bytes())
-        let hdrs = [("authorization", auth), ("accept", "application/json")]
-        let base = cursor_api_origin(w)
-        let email = match host_connects::http_request_cancel(w, stop, "GET", base + "/v1/me", hdrs, "", 15000) {
-          Ok((st, _, _)) if st == 401 || st == 403 => return check_result(w, "login", words.tr("station.profile.cursorKeyRevoked", []), None, None)
-          Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-            Ok(j) => { let e = field(j, "userEmail"); if e != "" { e } else { kept_email } }
-            Err(_) => kept_email
-          }
-          Ok((st, _, _)) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "HTTP " + st.to_string())]), None, None)
-          Err(e) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
-        }
-        let models = match host_connects::http_request_cancel(w, stop, "GET", base + "/v1/models", hdrs, "", 20000) {
-          Ok((st, body, _)) if st >= 200 && st < 300 => {
-            let ms = parse_model_ids(body, false)
-            if ms.length() > 0 { Some(ms) } else { None }
-          }
-          _ => None
-        }
-        let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
-        return check_result(w, "ok", detail, models, None)
+        return check_cursor_subscription_core(clock_now_ms(w), cursor_api_origin(w), login, words, live_http)
       }
       "devin" => {
         let env_set : Map[String, String] = Map::new()

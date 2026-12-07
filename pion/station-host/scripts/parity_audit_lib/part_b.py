@@ -334,6 +334,22 @@ def _has_symlink_component(repo: Path, rel_path: str) -> bool:
     return False
 
 
+def _merge_missing_assertions(base: list[str], overlay: list[str], resolved: set[str] | None = None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in base:
+        if resolved and item in resolved:
+            continue
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    for item in overlay:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
 def _apply_blackbox_manifest(
     repo: Path,
     manifest_path: Path,
@@ -384,6 +400,8 @@ def _apply_blackbox_manifest(
 
         missing_assertions_raw = e.get("missing_assertions")
         missing_assertions: list[str] = []
+        resolved_missing_raw = e.get("resolved_missing_assertions")
+        resolved_missing: list[str] = []
         if status == "partial":
             if (
                 not isinstance(missing_assertions_raw, list)
@@ -394,6 +412,15 @@ def _apply_blackbox_manifest(
                 entry_ok = False
             else:
                 missing_assertions = [x.strip() for x in missing_assertions_raw]
+            if resolved_missing_raw is not None:
+                if (
+                    not isinstance(resolved_missing_raw, list)
+                    or not all(isinstance(x, str) and x.strip() for x in resolved_missing_raw)
+                ):
+                    errors.append(f"{mf_name}: {ts_path} resolved_missing_assertions must be a list of non-empty strings")
+                    entry_ok = False
+                else:
+                    resolved_missing = [x.strip() for x in resolved_missing_raw]
         elif status == "ported_new" and missing_assertions_raw is not None:
             if not isinstance(missing_assertions_raw, list) or len(missing_assertions_raw) > 0:
                 errors.append(f"{mf_name}: {ts_path} with status 'ported_new' cannot have non-empty missing_assertions")
@@ -482,7 +509,7 @@ def _apply_blackbox_manifest(
         if existing is not None:
             orig_status = existing["status"]
             if orig_status in BLACKBOX_PRESERVED_STATUSES:
-                if status == "partial":
+                if status == "partial" and orig_status != "ported_new":
                     errors.append(f"{mf_name}: {ts_path} cannot downgrade existing status {orig_status!r} to 'partial'")
                     continue
                 suites_list = existing.setdefault("blackbox_suites", [])
@@ -490,6 +517,14 @@ def _apply_blackbox_manifest(
                     suites_list.append(sf_rel)
                 existing["pion_refs_count"] = existing.get("pion_refs_count", 0) + len(cited_names)
             elif orig_status in BLACKBOX_UPGRADEABLE_STATUSES:
+                base_missing = list(existing.get("missing_assertions") or [])
+                if status == "partial" and resolved_missing:
+                    unknown_resolved = [x for x in resolved_missing if x not in base_missing]
+                    if unknown_resolved:
+                        errors.append(
+                            f"{mf_name}: {ts_path} resolved_missing_assertions cites item(s) absent from base ledger: {unknown_resolved}"
+                        )
+                        continue
                 suites_list = existing.setdefault("blackbox_suites", [])
                 if sf_rel not in suites_list:
                     suites_list.append(sf_rel)
@@ -502,8 +537,15 @@ def _apply_blackbox_manifest(
                     upgraded += 1
                 else:
                     existing["status"] = "partial"
-                    existing["missing_assertions"] = list(missing_assertions)
+                    existing["missing_assertions"] = _merge_missing_assertions(
+                        base_missing, missing_assertions, set(resolved_missing) if resolved_missing else None
+                    )
         else:
+            if status == "partial" and resolved_missing:
+                errors.append(
+                    f"{mf_name}: {ts_path} resolved_missing_assertions cites item(s) absent from base ledger: {resolved_missing}"
+                )
+                continue
             auto_orig = preserved_auto.get(ts_path)
             if auto_orig in BLACKBOX_PRESERVED_STATUSES:
                 if status == "partial":
@@ -647,7 +689,14 @@ def validate_ledgers(
                 elif not declared:
                     errors.append(f"{fname}: {ts_path} cites {pf} which declares no tests")
             if ts_path not in entries_by_test and status in LEDGER_STATUSES:
-                entries_by_test[ts_path] = {"status": status, "ledger": fname, "pion_refs_count": len(refs)}
+                entry: dict[str, Any] = {"status": status, "ledger": fname, "pion_refs_count": len(refs)}
+                if status in BLACKBOX_UPGRADEABLE_STATUSES:
+                    raw_ma = e.get("missing_assertions")
+                    if isinstance(raw_ma, list):
+                        base_ma = [x.strip() for x in raw_ma if isinstance(x, str) and x.strip()]
+                        if base_ma:
+                            entry["missing_assertions"] = base_ma
+                entries_by_test[ts_path] = entry
 
     manifest_path = (repo / BLACKBOX_MANIFEST_REL) if blackbox_manifest is None else blackbox_manifest
     manifest_summary: dict[str, Any] | None = None
@@ -705,7 +754,7 @@ def audit_station_tests(repo: Path) -> dict[str, Any]:
             r["ledger_file"] = le["ledger"]
             if le.get("blackbox_suites"):
                 r["blackbox_suites"] = le["blackbox_suites"]
-            if le.get("missing_assertions"):
+            if le["status"] == "partial" and le.get("missing_assertions"):
                 r["missing_assertions"] = le["missing_assertions"]
         elif r["pion_status"] == "ALREADY_COVERED_ON_PION":
             bucket = "covered_existing"

@@ -33,7 +33,7 @@ pub fn conversation_of_session(db : sql::Sql, station : String, session : String
 }
 
 fn chat_record_by_agent_table(db : sql::Sql, station : String, session : String, archived : Int) -> Option[store::ChatRecord] {
-  let q = "SELECT c.station, c.archived, c.id, c.json FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = ? ORDER BY c.ord, c.id LIMIT 1"
+  let q = "SELECT c.station, c.archived, c.id, c.json, c.unread FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = ? ORDER BY c.ord, c.id LIMIT 1"
   match db.all(q, params=[base_codec::json_str(station), base_codec::json_str(session), base_codec::json_int(archived)]) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => {
       let r = rows[0]
@@ -42,6 +42,7 @@ fn chat_record_by_agent_table(db : sql::Sql, station : String, session : String,
         archived: sql::col_int(r, 1),
         id: sql::col_text(r, 2),
         json: sql::col_text(r, 3),
+        unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
       })
     }
     _ => None
@@ -164,12 +165,80 @@ pub fn bound_thread_for_session(db : sql::Sql, station : String, key : String) -
       }
       _ => ()
     }
+    match store::thread_of_session(db, station, anchor) {
+      Some(t) => return Some(t)
+      None => ()
+    }
     match own_thread_from_detail(db, station, anchor) {
       Some(t) => return Some(t)
       None => ()
     }
   }
-  own_thread_from_detail(db, station, key)
+  match store::thread_of_session(db, station, key) {
+    Some(t) => Some(t)
+    None => own_thread_from_detail(db, station, key)
+  }
+}
+
+/// A known archived session without a row can still resolve through the station's thread index.
+pub fn archived_session_needs_threads(db : sql::Sql, station : String, key : String) -> Bool {
+  let agent = raw_agent_from_session_tables(db, station, key).unwrap_or(base_codec::json_null())
+  if j_opt_int64(agent, "archivedAt").is_none() || chat_record_for_session_any(db, station, key).is_some() {
+    return false
+  }
+  match db.all("SELECT 1 FROM list WHERE station = ? AND list = 'threads'", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rows) => rows.length() == 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// The session keys taking part in a thread (`views.ts` `members`).
+fn thread_member_keys(thread : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for m in j_arr(thread, "sessions") {
+    match base_codec::json_get(m, "session") {
+      Some(base_codec::Json::Str(s)) => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}
+
+/// A chat's agent `key` as its page reads it (`views.ts` `agent(…, forChat)`), and its jobs: its detail as held (its
+/// summary as listed in it, `session_detail`), else its summary as listed, else as held, else as the chat's row
+/// (`row`) lists it with the row's connect (`#rowAgent`); none where none is known.
+fn chat_agent_raw(db : sql::Sql, station : String, key : String, row : base_codec::Json) -> Option[(base_codec::Json, Option[Array[base_codec::Json]])] {
+  match store::session_detail(db, station, key) {
+    Some(detail) => {
+      let jobs = match base_codec::json_get(detail, "jobs") {
+        Some(base_codec::Json::Arr(xs)) => Some(xs)
+        _ => Some([])
+      }
+      return match base_codec::json_get(detail, "session") {
+        Some(base_codec::Json::Obj(fs)) => Some((base_codec::Json::Obj(fs), jobs))
+        _ => None
+      }
+    }
+    None => ()
+  }
+  match store::session_listed_summary(db, station, key) {
+    Some(sum) => return Some((sum, Some([])))
+    None => ()
+  }
+  match store::session_summary(db, station, key) {
+    Some(sum) => return Some((sum, Some([])))
+    None => ()
+  }
+  for a in j_arr(row, "agents") {
+    if j_str(a, "key") == key {
+      let out = match base_codec::json_get(row, "connect") {
+        Some(base_codec::Json::Str(c)) => cl_with(a, "connect", base_codec::json_str(c))
+        _ => a
+      }
+      return Some((out, Some([])))
+    }
+  }
+  None
 }
 
 fn raw_agent_from_session_tables(db : sql::Sql, station : String, key : String) -> Option[base_codec::Json] {
@@ -247,6 +316,7 @@ pub fn project_chat_by_params(
   notices : Option[NoticeContext] = None,
   reads : ChatReads = ChatReads::none(),
   md_store_for : Option[(String) -> store::MdStore] = None,
+  out_chat_row : Option[Array[base_codec::Json]] = None,
   out_thread_read : Option[Array[Option[Int]]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let mut eff_station = station
@@ -373,10 +443,12 @@ pub fn project_chat_by_params(
         online=online,
         station_name=station_name,
         chat_meta=eff_meta,
+        archived_row=eff_archived,
         compact=compact,
         notices=notices,
         reads=reads,
         out_thread_read=out_thread_read,
+        out_chat_row=out_chat_row,
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v
@@ -391,6 +463,10 @@ pub fn project_chat_by_params(
       let chat_doc = match eff_meta {
         Some(cm) => cm
         None => base_codec::json_null()
+      }
+      match out_chat_row {
+        Some(out) if eff_meta.is_some() => out.push(chat_doc)
+        _ => ()
       }
       let row_agents_raw = j_arr(chat_doc, "agents")
       let row_agent_by_key : Map[String, base_codec::Json] = Map::new()
@@ -435,7 +511,7 @@ pub fn project_chat_by_params(
               Some(c) => Some(c)
               None => row_connect
             }
-            chat_agents_out.push(chat_agent_shown(ra, connect_hint, reads, lang=lang))
+            chat_agents_out.push(chat_agent_shown(ra, connect_hint, reads, lang=lang, jobs=store::session_jobs(db, eff_station, ak)))
             match base_codec::json_get(ra, "archivedAt") {
               Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Str(_)) => eff_archived = true
               _ => ()
@@ -481,7 +557,7 @@ pub fn project_chat_by_params(
       }
       let out : Array[(String, base_codec::Json)] = [
         ("archived", base_codec::json_bool(eff_archived)),
-        ("me", base_codec::json_obj([("email", base_codec::json_str(viewer_email))])),
+        ("me", chat_viewer(viewer_email)),
         ("title", base_codec::json_str(title)),
         ("cc", base_codec::json_arr([])),
         ("people", base_codec::json_arr(j_arr(chat_doc, "people"))),
@@ -544,4 +620,8 @@ fn push_chat_classified(out : Array[(String, base_codec::Json)], classified : ba
     }
     _ => ()
   }
+}
+
+fn chat_viewer(email : String) -> base_codec::Json {
+  base_codec::json_obj([("id", base_codec::json_str(email)), ("email", base_codec::json_str(email))])
 }

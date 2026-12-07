@@ -279,3 +279,82 @@ test "wave2 memory-runners-bounded & dirs-bounded: set_query_observer 40 vs 400 
   debug_assert(r1_dirty_steps[0] == r1_dirty_steps[1], "1-runner+dirty VM steps invariant 40 vs 400: " + r1_dirty_steps[0].to_string() + " vs " + r1_dirty_steps[1].to_string())
   debug_assert(dir_steps[0] == dir_steps[1], "resolve_session_dir_arguments VM steps invariant 40 vs 400: " + dir_steps[0].to_string() + " vs " + dir_steps[1].to_string())
 }
+
+test "memory-dirs-bounded parity: live directory takes precedence while old archived answer remains cached across delete/reinsert" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic("open: " + e.message) }
+  let db = st.db
+  mfbb_insert_session(db, "old", "/same", "old", 1L, Some(1L))
+  debug_assert(builders_legacy::directory_install(db).is_ok(), "directory_install")
+  let mut settled = false
+  for _i in 0..<16 {
+    match builders_legacy::directory_step(db, limit=64) { Ok(true) => { settled = true; break }; Ok(false) => (); Err(_) => panic("directory_step") }
+  }
+  debug_assert(settled, "directory_step settled")
+
+  let cache = ArchivedDirCache::new()
+  let told : Array[String] = []
+  // 1. Initial lookup finds archived "old" and caches it.
+  match session_at_dir(db, "/same/sub", cache) {
+    Some(k) => told.push(k)
+    None => panic("expected archived session old")
+  }
+  // 2. Delete "old" and insert "new-archived" (also archived): cached archived answer "old" stays retained.
+  debug_assert(db.run("DELETE FROM sessions WHERE key = 'old'", []).is_ok(), "delete old")
+  mfbb_insert_session(db, "new-archived", "/same", "new-archived", 2L, Some(1L))
+  match session_at_dir(db, "/same/sub", cache) {
+    Some(k) => told.push(k)
+    None => panic("expected cached archived session old")
+  }
+  // 3. Insert a live session under "/same": live match always wins over cached archived answer.
+  mfbb_insert_session(db, "live", "/same", "live", 3L, None)
+  match session_at_dir(db, "/same/sub", cache) {
+    Some(k) => told.push(k)
+    None => panic("expected live session")
+  }
+  debug_assert(told.length() == 3 && told[0] == "old" && told[1] == "old" && told[2] == "live", "expected [old, old, live], got: " + told.join(","))
+  db.close()
+
+  // 4. Unindexed fallback (session_dir_meta unready): still resolves live over cached archived.
+  let st_unidx = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic("open unidx: " + e.message) }
+  let db_u = st_unidx.db
+  mfbb_insert_session(db_u, "u-old", "/unidx", "u-old", 1L, Some(1L))
+  let ucache = ArchivedDirCache::new()
+  debug_assert(session_at_dir(db_u, "/unidx/sub", ucache) == Some("u-old"), "unindexed fallback finds archived")
+  debug_assert(db_u.run("DELETE FROM sessions WHERE key = 'u-old'", []).is_ok(), "delete u-old")
+  mfbb_insert_session(db_u, "u-new-arch", "/unidx", "u-new-arch", 2L, Some(1L))
+  debug_assert(session_at_dir(db_u, "/unidx/sub", ucache) == Some("u-old"), "unindexed fallback retains cached archived answer")
+  mfbb_insert_session(db_u, "u-live", "/unidx", "u-live", 3L, None)
+  debug_assert(session_at_dir(db_u, "/unidx/sub", ucache) == Some("u-live"), "unindexed fallback prefers live over cached archived")
+  db_u.close()
+
+  // 5. Production call-site cache reuse via resolve_session_by_proc_cwd on real /proc/<pid>/cwd (Linux).
+  let pid = getpid()
+  match station_sys::readlink("/proc/" + pid.to_string() + "/cwd") {
+    Some(my_cwd) if my_cwd != "" => {
+      let (parent, data_dir) = cp3_tmp_dir("mem-dirs-proc-cwd")
+      let st_f = match station_store::Store::open(data_dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic("open file db: " + e.message) }
+      let db_f = st_f.db
+      mfbb_insert_session(db_f, "proc-old", my_cwd, "proc-old", 1L, Some(1L))
+      debug_assert(builders_legacy::directory_install(db_f).is_ok(), "install dir idx on file db")
+      for _i in 0..<16 {
+        match builders_legacy::directory_step(db_f, limit=64) { Ok(true) => break; Ok(false) => (); Err(_) => panic("dir step") }
+      }
+      debug_assert(resolve_session_by_proc_cwd(data_dir, [pid]) == Some("proc-old"), "first proc_cwd lookup caches proc-old")
+      debug_assert(db_f.run("DELETE FROM sessions WHERE key = 'proc-old'", []).is_ok(), "delete proc-old")
+      mfbb_insert_session(db_f, "proc-new-arch", my_cwd, "proc-new-arch", 2L, Some(1L))
+      // Must reuse PROC_CWD_ARCHIVED_CACHE across calls and return "proc-old", NOT "proc-new-arch"!
+      debug_assert(
+        resolve_session_by_proc_cwd(data_dir, [pid]) == Some("proc-old"),
+        "second proc_cwd lookup must reuse per-data ArchivedDirCache and retain proc-old",
+      )
+      mfbb_insert_session(db_f, "proc-live", my_cwd, "proc-live", 3L, None)
+      debug_assert(resolve_session_by_proc_cwd(data_dir, [pid]) == Some("proc-live"), "live session beats cached archived in resolve_session_by_proc_cwd")
+      db_f.close()
+      let m = PROC_CWD_ARCHIVED_CACHE.lock()
+      let _ = m.remove(data_dir)
+      PROC_CWD_ARCHIVED_CACHE.unlock()
+      let _ = remove_tree_under_root(parent, data_dir)
+    }
+    _ => ()
+  }
+}

@@ -108,7 +108,8 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
       let rt_filter = if prop(ask,"runtimeGiven") is Bool(true) && requested != "" { Some(requested) } else { None }
       let chosen = chosen_here(db,cfg,statuses_kept(db),creator,Some(ws),optional(home),rt_filter,now)?
       let prof = peer_profile(w,r.data,ws,home,chosen.runtime,chosen.model,named_profile)?
-      (chosen.runtime,prof,chosen.model,effort)
+      let eff = if effort != "" { effort } else { usual_effort(db,creator,chosen.runtime,chosen.model,now)?.unwrap_or("") }
+      (chosen.runtime,prof,chosen.model,eff)
     } else {
       match peer_create_profile(w,r.data,ws,home,requested,model,named_profile,false) {
         Ok((rt,p)) => (rt,p,model,effort)

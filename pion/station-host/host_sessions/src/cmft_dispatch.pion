@@ -101,15 +101,13 @@ fn cmft_set_runtime(db : sql_db::Db, key : String, row : Map[String, base_codec:
   match res { Ok(_) => Ok(()); Err(e) => Err(e.message) }
 }
 
-/// The existing session converged on a target that changed (cmft.ts's existing-session branch): whether its runs
-/// changed, and whether it landed where the target says (else tried again on the next dispatch).
-fn cmft_converge(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], key : String, row : Map[String, base_codec::Json], t : CmftTarget, now : Int64) -> (Bool, Bool) {
+fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, accounts : Array[CmftAccount], key : String, row : Map[String, base_codec::Json], t : CmftTarget, now : Int64, choose : (String, Option[String], Array[String]) -> String) -> (Bool, Bool) {
   let cur_rt = text_column(row, "runtime")
   let cur_model = optional(text_column(row, "model"))
   let cur_effort = optional(text_column(row, "effort"))
   let cur_profile = text_column(row, "profile")
   if t.runtime != "" && station_drivers_known(t.runtime) && t.runtime != cur_rt {
-    match cmft_pick(w, db, owner, cfg, ws, accounts, t.runtime, t.model, t.profiles) {
+    match cmft_pick_with(cfg, data, accounts, t.runtime, t.model, t.profiles, choose) {
       Ok(p) if p.runtime == t.runtime => {
         let effort = cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile)
         match cmft_set_runtime(db, key, row, p, effort, now) { Ok(_) => return (true, true); Err(_) => return (false, false) }
@@ -121,7 +119,7 @@ fn cmft_converge(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec
   if !station_drivers_known(rt) { return (false, true) }
   let mut next_model = cur_model
   match t.model {
-    Some(m) => { for a in accounts { if cmft_serves(cfg, owner.data, a, rt, Some(m)) { next_model = Some(m); break } } }
+    Some(m) => { for a in accounts { if cmft_serves(cfg, data, a, rt, Some(m)) { next_model = Some(m); break } } }
     None => if t.from_bind { next_model = None }
   }
   let mut next_effort = cur_effort
@@ -131,13 +129,13 @@ fn cmft_converge(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec
     next_effort = None
   }
   let mut fits = false
-  for a in accounts { if a.id == cur_profile && cmft_serves(cfg, owner.data, a, rt, next_model) { fits = true } }
+  for a in accounts { if a.id == cur_profile && cmft_serves(cfg, data, a, rt, next_model) { fits = true } }
   let expected = match t.profiles { Some(ps) if ps.length() > 0 => Some(ps); _ => None }
   let current = match base_codec::json_parse(text_column(row, "profiles")) { Ok(Arr(xs)) if xs.length() > 0 => Some(string_items(base_codec::json_arr(xs))); _ => None }
   let profiles_changed = t.from_bind && (match (expected, current) { (None, None) => false; (Some(a), Some(b)) => a != b; _ => true })
   let bound_mismatch = match expected { Some(ps) => !ps.contains(cur_profile); None => false }
   if !fits || bound_mismatch || profiles_changed {
-    match cmft_pick(w, db, owner, cfg, ws, accounts, rt, next_model, t.profiles) {
+    match cmft_pick_with(cfg, data, accounts, rt, next_model, t.profiles, choose) {
       Ok(p) => {
         let effort = if t.effort != "" { cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile) } else if t.from_bind { None } else { cur_effort }
         match cmft_set_runtime(db, key, row, p, effort, now) { Ok(_) => (); Err(_) => return (false, true) }
@@ -154,6 +152,14 @@ fn cmft_converge(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec
   }
 }
 
+/// The existing session converged on a target that changed (cmft.ts's existing-session branch): whether its runs
+/// changed, and whether it landed where the target says (else tried again on the next dispatch).
+fn cmft_converge(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], key : String, row : Map[String, base_codec::Json], t : CmftTarget, now : Int64) -> (Bool, Bool) {
+  cmft_converge_with(db, owner.data, cfg, accounts, key, row, t, now, fn(rt : String, m : Option[String], listed : Array[String]) -> String {
+    match select_profile(w, db, owner, rt, m, ws, listed, [], false) { Ok(p) => p.id; Err(_) => listed[0] }
+  })
+}
+
 fn station_drivers_known(runtime : String) -> Bool { runtime != "" && station_drivers::runtime_kind_from_str(runtime).is_some() }
 
 /// The chat of a dispatch's session (`openThreadOf("chat", "CHAT", key)`), the session in it.
@@ -167,7 +173,7 @@ fn cmft_home_thread(db : sql_db::Db, key : String, title : String, author : Stri
         match t.first("SELECT id FROM threads WHERE surface='chat' AND channel='CHAT' AND thread_ts=?1", [k])? { Some(r) => row_id(r, "id")?; None => return Err(reject("the session's chat was not made")) }
       }
     }
-    let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'channel',?3) ON CONFLICT(thread,session) DO UPDATE SET left_at=NULL", [sql_db::int64_to_json(found), k, sql_db::int64_to_json(now)])?
+    let _ = station_store::join_thread(t, found, key, "channel", now)?
     Ok(found)
   })
   match res { Ok(v) => Ok(v); Err(e) => Err(e.message) }
@@ -302,7 +308,10 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   }
   // (its instructions, runs or host isolation changed: its process opened again before the turn)
   if existed && (instr_changed || cfg_changed || mode_changed) { cmft_reopen(owner, key) }
-  match mcp { Some(specs) => owner.cmft.mount(key, specs, clock_monotonic_us() / 1000L); None => () }
+  match mcp {
+    Some(specs) => owner.cmft.mount(key, specs, clock_monotonic_us() / 1000L)
+    None => if owner.cmft.has_failed(key) { let _ = cmft_hydrate_from_db(db, owner, key, clock_monotonic_us() / 1000L) }
+  }
   // (a new session asked of its first message after the answer: its tier, its listing, a Router's never hidden)
   if !existed { ask_new(w, db, owner, "cmft", key, prompt_text, auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid) }
   told_session(owner, key)
@@ -327,7 +336,11 @@ fn cmft_inbound_delivery_pending(db : sql_db::Db, key : String, msg_id : String)
 /// delivery; an already-completed duplicate dispatch is a pure no-op so it never overwrites newer committed MCP config.
 fn cmft_wake_replayed(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, msg_id : String, mcp : Option[Array[CmftMcpSpec]]) -> Unit {
   if !cmft_inbound_delivery_pending(db, key, msg_id) { return }
-  match mcp { Some(specs) if !owner.cmft.mounted(key) => owner.cmft.mount(key, specs, clock_monotonic_us() / 1000L); _ => () }
+  match mcp {
+    Some(specs) if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => owner.cmft.mount(key, specs, clock_monotonic_us() / 1000L)
+    None if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => { let _ = cmft_hydrate_from_db(db, owner, key, clock_monotonic_us() / 1000L) }
+    _ => ()
+  }
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
 }
 

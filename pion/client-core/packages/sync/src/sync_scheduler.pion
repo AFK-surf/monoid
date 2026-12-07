@@ -925,7 +925,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                 return
               }
-              req_fn("POST", "/changed/shared", [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+              req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
                 if self.transport_epoch != enqueue_epoch || self.events.stopped {
                   fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                   return

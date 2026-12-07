@@ -4791,11 +4791,7 @@ pub fn ActorsGen::on_turn_ended_k(
     match a.agent {
       Some(g) => {
         let check_lent = fn(reason : String, ran_out : Bool) -> Unit {
-          let is_auth_retried = match a.turn {
-            Some(t) => t.auth_retried
-            None => false
-          }
-          if reason == "auth" && is_auth_retried {
+          if reason == "auth" && is_some(a.turn) {
             sessions_core::try_k(
               fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
                 self.agent_do_k(a, g, "lentExpired", [], tk)
@@ -5924,7 +5920,20 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                         )
                                       }
                                     }
-                                    None => with_allow(lent_expired || ran_out || !t.auth_retried)
+                                    None => {
+                                      let allow = lent_expired || ran_out || !t.auth_retried
+                                      if allow && (lent_expired || ran_out) {
+                                        match a.profile {
+                                          base_codec::Json::Str(p) => {
+                                            if p != "" && !array_contains_str(a.auth_tried, p) {
+                                              a.auth_tried.push(p)
+                                            }
+                                          }
+                                          _ => ()
+                                        }
+                                      }
+                                      with_allow(allow)
+                                    }
                                   }
                                 }
                               }

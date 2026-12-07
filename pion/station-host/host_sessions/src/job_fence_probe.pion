@@ -1,0 +1,82 @@
+import "host_runtime"
+import "host_upkeep"
+import "station_jobs"
+import "station_sys"
+
+// What this machine gives station_jobs' probe of the jobs' memory fence (job_fence.pion `probe_job_fence`,
+// linux-cgroup.ts `liveIo`), the probe made once as the station starts (linux-cgroup.ts `jobFence`: Node's first job
+// waits for it; here it is made before the jobs of before are started again, which are fenced too), and the station's
+// own oom_score_adj lowered (linux-cgroup.ts `protectSelfOomScore`).
+
+// Where a command is on PATH, as the shell finds it.
+fn command_on_path(w : World, name : String) -> Option[String] {
+  let os = station_sys::os_name()
+  for dir in env_get(w, "PATH").unwrap_or("").split(":") {
+    if dir != "" && host_upkeep::program_on_path_for_os(dir, name, os) && station_sys::is_executable(dir + "/" + name) {
+      return Some(dir + "/" + name)
+    }
+  }
+  None
+}
+
+fn meminfo_now(key : String) -> Int64 {
+  match station_sys::read_file_strict("/proc/meminfo") {
+    Ok(info) => station_jobs::meminfo_bytes(info.to_string(), key)
+    Err(_) => 0L
+  }
+}
+
+fn live_job_fence_io(w : World, stop : host_runtime::CancelToken) -> station_jobs::JobFenceIo {
+  station_jobs::JobFenceIo::{
+    os: station_sys::os_name(),
+    env: fn(name : String) -> String { env_get(w, name).unwrap_or("") },
+    total: fn() -> Int64 { meminfo_now("MemTotal") },
+    swap_bytes: fn() -> Int64 { meminfo_now("SwapTotal") },
+    find: fn(name : String) -> Option[String] { command_on_path(w, name) },
+    // sync: as the station starts, before it serves; each command ended at JOB_PROBE_MS or by the station's stop
+    run: fn(argv : Array[String]) -> Result[String, String] { host_upkeep::command(w, stop, argv, station_jobs::JOB_PROBE_MS) },
+  }
+}
+
+// This station's fence for its jobs; none: they run unfenced, said why on Linux.
+fn probed_job_fence(w : World, stop : host_runtime::CancelToken) -> Option[station_jobs::JobFence] {
+  if station_sys::os_name() != "linux" {
+    return None
+  }
+  let said = station_jobs::probe_job_fence(live_job_fence_io(w, stop))
+  match said.fence {
+    Some(f) => {
+      let all = match f.total {
+        Some(t) => " allJobsMax=" + t.to_string()
+        None => " notUnderOne=" + said.alone
+      }
+      let high = match f.limits.high {
+        Some(h) => " memoryHigh=" + h.to_string()
+        None => ""
+      }
+      io_eprintln(w, "jobs: jobs fenced in cgroup scopes memoryMax=" + f.limits.max.to_string() + high + all)
+    }
+    None => io_eprintln(w, "jobs: jobs not fenced in cgroup scopes: " + said.why)
+  }
+  said.fence
+}
+
+/// The station's own oom_score_adj lowered as far as it may (Linux; nothing elsewhere), so the kernel's OOM killer
+/// takes what its agents run before it. Failing quietly.
+pub fn protect_self_oom_score(w : World) -> Unit {
+  if station_sys::os_name() != "linux" {
+    return
+  }
+  let file = "/proc/self/oom_score_adj"
+  let was = match station_sys::read_file_strict(file) {
+    Ok(said) => said.to_string().trim()
+    Err(_) => return
+  }
+  let now = station_jobs::lower_oom_score(was, fn(to : String) -> Bool {
+    station_sys::write_at(file, 0L, to.to_bytes(), false, None, None, false) is Ok(_)
+  })
+  match now {
+    Some(n) if n.to_string() != was => io_eprintln(w, "station: the station's oom_score_adj lowered from " + was + " to " + n.to_string())
+    _ => ()
+  }
+}

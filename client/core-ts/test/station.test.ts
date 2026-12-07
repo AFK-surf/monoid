@@ -304,6 +304,46 @@ test("a_session_at_work_is_followed_live", async () => {
   core.close();
 });
 
+test("live_topic_reuses_frozen_timeline_across_streaming_step_updates", async () => {
+  const answers = base();
+  answers["GET /chats"] = [{ id: "7", thread: 7, session: "k1", title: "部署", agents: [{ key: "k1", process: "running" }], lastActiveAt: 1 }];
+  const { host, core, push } = await started(answers);
+  try {
+    await host.time.pass(200);
+    const ui = core.connect();
+    subscribe(core, ui, 1, { topic: "live", station: "ws/st", key: "k1" });
+    await host.settle();
+    push("live", { key: "k1", type: "timeline", start: 0, entries: [{ kind: "user", text: "go" }, { kind: "assistant", text: "ok" }], usage: { modelCalls: 1, inputTokens: 1, cachedTokens: 0, outputTokens: 1 } });
+    await host.time.pass(100);
+    const first = (core.inner.store.value({ topic: "live", station: "ws/st", key: "k1" }) as { ok: { timeline: readonly unknown[] } }).ok.timeline;
+    assert.equal(Object.isFrozen(first), true, "live timeline is frozen for O(1) downstream memoization");
+
+    let logRangeCalls = 0;
+    const origLogRange = core.inner.data.logRange.bind(core.inner.data);
+    core.inner.data.logRange = ((table, station, id, from, to) => {
+      if (table === "transcript" && id === "k1") logRangeCalls++;
+      return origLogRange(table, station, id, from, to);
+    }) as typeof core.inner.data.logRange;
+
+    for (let k = 1; k <= 5; k++) {
+      push("live", { key: "k1", type: "steps", steps: [{ id: `s${k}`, step: "thinking", input: "", startedAt: k }], phase: { phase: "thinking", elapsedMs: k * 10 } });
+      await host.time.pass(50);
+    }
+    const afterSteps = (core.inner.store.value({ topic: "live", station: "ws/st", key: "k1" }) as { ok: { timeline: readonly unknown[] } }).ok.timeline;
+    assert.equal(logRangeCalls, 0, "pure step/phase updates must not re-run logRange on unchanged transcript");
+    assert.equal(afterSteps, first, "unchanged transcript reuses exact frozen timeline array reference");
+
+    push("live", { key: "k1", type: "timeline", start: 2, entries: [{ kind: "assistant", text: "more" }], usage: { modelCalls: 2, inputTokens: 2, cachedTokens: 0, outputTokens: 2 } });
+    await host.time.pass(100);
+    const afterAppend = (core.inner.store.value({ topic: "live", station: "ws/st", key: "k1" }) as { ok: { timeline: readonly unknown[] } }).ok.timeline;
+    assert.equal(logRangeCalls, 1, "appending a transcript entry reads the updated range once");
+    assert.equal(afterAppend.length, 3);
+    assert.notEqual(afterAppend, first);
+  } finally {
+    core.close();
+  }
+});
+
 test("an_important_activity_reaches_the_live_topic_ahead_of_a_routine_call", async () => {
   const answers = base();
   answers["GET /chats"] = [{ id: "7", thread: 7, session: "k1", title: "部署", agents: [{ key: "k1", process: "running" }], lastActiveAt: 1 }];

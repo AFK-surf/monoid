@@ -232,21 +232,23 @@ pub fn ClientCore::ref_mark(self : ClientCore, base : String, station : String, 
 }
 
 /// The titles marked in a text (`@[title]`, `REF_MARK`), in order.
-fn ref_marks_in(text : String) -> Array[String] {
+fn ref_mark_spans(text : String, expand : Bool = false) -> Array[(Int, Int, String)] {
   let bs = text.to_bytes()
-  let out : Array[String] = []
+  let out : Array[(Int, Int, String)] = []
   let mut i = 0
   while i + 1 < bs.length() {
     if bs[i].to_int() == 0x40 && bs[i + 1].to_int() == 0x5B {
       let start = i + 2
       let mut j = start
-      while j < bs.length() && bs[j].to_int() != 0x5D && bs[j].to_int() != 0x0A {
+      let max_bytes = REF_MARK_MAX * 4
+      while j < bs.length() && j - start < max_bytes && bs[j].to_int() != 0x5D && bs[j].to_int() != 0x0A {
         j += 1
       }
       if j < bs.length() && bs[j].to_int() == 0x5D && j > start {
         let inner = ref_bytes_of(text, start, j)
-        if ref_utf16_len(inner) <= REF_MARK_MAX {
-          out.push(inner)
+        let length = if expand { ref_code_points(inner).length() } else { ref_utf16_len(inner) }
+        if length <= REF_MARK_MAX {
+          out.push((i, j + 1, inner))
           i = j + 1
           continue
         }
@@ -277,12 +279,12 @@ pub fn ClientCore::refs_marked(self : ClientCore, station : String, text : Strin
     return []
   }
   let all = ref_record(self.db, ws)
-  let titles = ref_marks_in(text)
+  let titles = ref_mark_spans(text)
   let out : Array[String] = []
   for i in 0..<titles.length() {
     let mut j = all.length() - 1
     while j >= 0 {
-      if all[j].0 == titles[i] {
+      if all[j].0 == titles[i].2 {
         if !out.contains(all[j].1) {
           out.push(all[j].1)
         }
@@ -292,6 +294,36 @@ pub fn ClientCore::refs_marked(self : ClientCore, station : String, text : Strin
     }
   }
   out
+}
+
+/// Replace the composer marks with the latest kept links in the message's own workspace.
+fn ClientCore::expand_chat_refs(self : ClientCore, station : String, text : String) -> String {
+  let spans = ref_mark_spans(text, expand=true)
+  if spans.length() == 0 { return text }
+  let ws = match station.index_of("/") {
+    at if at > 0 => station.slice(0, at)
+    _ => station
+  }
+  if !self.can_read_workspace(ws) { return text }
+  let links : Map[String, String] = Map::new()
+  for pair in ref_record(self.db, ws) { links.set(pair.0, pair.1) }
+  if links.keys().length() == 0 { return text }
+  let bytes = text.to_bytes()
+  let out = StringBuilder::new()
+  let mut from = 0
+  for span in spans {
+    let (start, end, title) = span
+    match links.get(title) {
+      Some(link) => {
+        out.write_string(ref_bytes_of_bytes(bytes, from, start))
+        out.write_string("[" + title + "](" + link + ")")
+        from = end
+      }
+      None => ()
+    }
+  }
+  out.write_string(ref_bytes_of_bytes(bytes, from, bytes.length()))
+  out.to_string()
 }
 
 /// One `[^/?#\s]+` run of a link from byte `at`: where it ends (`at` where none).

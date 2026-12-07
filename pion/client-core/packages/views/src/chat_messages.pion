@@ -1,5 +1,6 @@
 // An individual message as shown, kept on its subscribed page (views.ts shownMessage).
 import "base_codec"
+import "i18n"
 
 struct ShownMessage {
   source : base_codec::Json
@@ -11,8 +12,10 @@ struct ShownMessage {
   mine : Bool
   waiting : Bool
   outgoing : Option[String]
-  md_key : String
-  markdown : Option[String]
+  agent : Option[(String, String, Option[String])]
+  // whether its tree was drawn of an older reading (`markdown.ts` `isProvisionalMarkdown`), asked for again till its
+  // own is read anew; one read as words are read now stands while its words do (it never changes)
+  md_provisional : Bool
   value : base_codec::Json
 }
 
@@ -67,9 +70,39 @@ pub struct ChatMessages {
   mut delivery_slot : Int
   delivery_order : Array[Int]
   pub mut made : Int
+  /// When each message's words of time were made, of what (`output.ts`: a keyed item made again only as it changes or
+  /// its minute moves on, `#made` reading the clock it was made for): by its seq, as last made.
+  mut times : Map[Int, MessageMade]
+  /// When each thing its agents said elsewhere had its words of time made, by what it is (as a message's).
+  mut elsewhere_times : Map[String, Int64]
 }
 
-pub fn ChatMessages::new() -> ChatMessages { ChatMessages::{ edits: Map::new(), items: Map::new(), delivered: Map::new(), delivery_slot: 0, delivery_order: [], made: 0 } }
+/// A message's words of time as made: of what (`source`), for what clock (`at`, its offset and language).
+struct MessageMade {
+  source : base_codec::Json
+  at : Int64
+  offset : Int
+  lang : String
+}
+
+pub fn ChatMessages::new() -> ChatMessages {
+  ChatMessages::{ edits: Map::new(), items: Map::new(), delivered: Map::new(), delivery_slot: 0, delivery_order: [], made: 0, times: Map::new(), elsewhere_times: Map::new() }
+}
+
+/// When message `seq` (`source`) has its words of time made, asked at `now` (`output.ts` `#made`: an item kept while it
+/// is the same, made again of the clock as its minute moves on): the moment they were made in this minute where it is
+/// the same, else `now`; kept in `next` (what is kept once the page is made).
+fn message_made_at(memo : Option[ChatMessages], next : Map[Int, MessageMade], seq : Int, source : base_codec::Json, now : Int64, offset : Int, lang : String) -> Int64 {
+  let at = match memo {
+    Some(m) => match m.times.get(seq) {
+      Some(t) if t.at / 60000L == now / 60000L && t.offset == offset && t.lang == lang && (physical_equal(t.source, source) || base_codec::json_eq(t.source, source)) => t.at
+      _ => now
+    }
+    None => now
+  }
+  next.set(seq, MessageMade::{ source, at, offset, lang })
+  at
+}
 
 fn sanitize_attachment(att : base_codec::Json) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = [
@@ -100,19 +133,21 @@ fn sanitize_attachments(raw : base_codec::Json) -> Array[base_codec::Json] {
 
 /// A message not gone yet as a chat's page draws it (`Outgoing`): its id (`ck` where it has none), words, files without
 /// their bytes, quotes, state and times in words.
-pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_offset_min : Int, lang : String) -> base_codec::Json {
+pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_offset_min : Int, lang : String, origin~ : String = "") -> base_codec::Json {
   let ob_id = match j_opt_str(item, "id") {
     Some(s) => s
     None => ck
   }
   let ob_at = match j_opt_int64(item, "createdAt") { Some(v) => v; None => now_ms }
+  let words = j_str(item, "text")
+  let state = j_opt_str(item, "state").unwrap_or("sending")
+  let attachments = outgoing_files_shown(item, sanitize_attachments(item))
   let ob_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(ob_id)),
-    ("text", base_codec::json_str(j_str(item, "text"))),
-    ("attachments", base_codec::json_arr(outgoing_files_shown(item, sanitize_attachments(item)))),
+    ("text", base_codec::json_str(words)),
     ("quotes", base_codec::json_arr(j_arr(item, "quotes"))),
     ("createdAt", base_codec::json_int64(ob_at)),
-    ("state", base_codec::json_str(match j_opt_str(item, "state") { Some(s) => s; None => "sending" })),
+    ("state", base_codec::json_str(state)),
     (
       "time",
       base_codec::json_obj([
@@ -126,7 +161,77 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
       ]),
     ),
   ]
-  push_opt_str(ob_fields, "error", j_opt_str(item, "error"))
+  if words != "" {
+    ob_fields.push(("words", drawn_words(words_units(words), false)))
+  }
+  // (a failure kept as its station's code, `errorCode`, is said in the language now in place of the words it was kept with,
+  // and the code is not part of what is shown: `notice-code.ts` `errorSaid`)
+  let error = match base_codec::json_get(item, "errorCode") {
+    Some(coded) => match code_words(coded, lang, origin) {
+      Some(w) => Some(w)
+      None => j_opt_str(item, "error")
+    }
+    _ => j_opt_str(item, "error")
+  }
+  push_opt_str(ob_fields, "error", error)
+  push_opt_int64(ob_fields, "seq", j_opt_int64(item, "seq"))
+  push_opt_bool(ob_fields, "final", j_opt_bool(item, "final"))
+  let cards : Array[base_codec::Json] = []
+  let inline = j_opt_str(item, "inlineUpload")
+  let mut count = 0
+  let mut size = 0.0
+  let mut sent = 0.0
+  let mut all_told = true
+  for upload in j_arr(item, "uploads") {
+    let key = j_opt_str(upload, "id")
+    let name = j_opt_str(upload, "name")
+    match (key, name) {
+      (Some(id), Some(label)) if Some(id) != inline => {
+        count += 1
+        let bytes = j_opt_int64(upload, "size").unwrap_or(0L)
+        size += bytes.to_double()
+        match j_opt_int64(upload, "sent") {
+          Some(at) if at >= 0L => sent += at.to_double()
+          _ => all_told = false
+        }
+        let fields = [("name", base_codec::json_str(label)), ("size", base_codec::json_int64(bytes))]
+        let width = j_opt_int64(upload, "width")
+        let height = j_opt_int64(upload, "height")
+        if is_image_name(label) || is_video_name(label) {
+          fields.push(("path", base_codec::json_str("upload:" + id)))
+          fields.push(("upload", base_codec::json_str(id)))
+          if width.unwrap_or(0L) > 0L && height.unwrap_or(0L) > 0L {
+            push_opt_int64(fields, "width", width)
+            push_opt_int64(fields, "height", height)
+          }
+          attachments.push(base_codec::json_obj(fields))
+        } else {
+          fields.push(("id", base_codec::json_str(id)))
+          push_opt_int64(fields, "sent", j_opt_int64(upload, "sent"))
+          push_opt_str(fields, "error", j_opt_str(upload, "error"))
+          push_opt_bool(fields, "waits", j_opt_bool(upload, "waits"))
+          if state == "sending" { cards.push(base_codec::json_obj(fields)) }
+        }
+      }
+      _ => ()
+    }
+  }
+  let wait = j_opt_str(item, "waits")
+  match wait {
+    Some(words) => ob_fields.push(("waits", base_codec::json_str(words)))
+    None if state == "sending" && count > 0 => {
+      let words = if all_told && size > 0.0 {
+        let progress = if sent >= size { 1.0 } else { sent / size }
+        ob_fields.push(("progress", base_codec::json_num(progress)))
+        if progress >= 1.0 { i18n::tr(lang, "common.uploadConfirming") }
+        else { i18n::tr(lang, "core-views.outbox.uploading", args=[("percent", (progress * 100.0).floor().to_int().to_string())]) }
+      } else { i18n::tr(lang, "common.uploading") }
+      ob_fields.push(("waits", base_codec::json_str(words)))
+    }
+    None => ()
+  }
+  if cards.length() > 0 { ob_fields.push(("uploads", base_codec::json_arr(cards))) }
+  ob_fields.push(("attachments", base_codec::json_arr(attachments)))
   base_codec::json_obj(ob_fields)
 }
 

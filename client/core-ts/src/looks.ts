@@ -308,7 +308,7 @@ export function outboxShown(outbox: J[]): J[] {
 export function outboxHeld(outbox: J[]): J[] {
   return outbox.map((e) => {
     if (get(e, "state") !== "failed" || get(e, "unreached") !== true || get(e, "final") === true) return e;
-    const { error: _error, ...rest } = e as Record<string, unknown>;
+    const { error: _error, errorCode: _errorCode, ...rest } = e as Record<string, unknown>;
     const { unsure: _unsure, ...left } = rest;
     return { ...left, state: "sending", waits: t("core-logic.looks.outbox.held"), ...(!outboxUnsure(e) ? { held: true } : {}) };
   });

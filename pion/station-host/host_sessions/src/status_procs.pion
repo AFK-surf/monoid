@@ -1,0 +1,117 @@
+/// Lock-protected snapshot of live session process states (`(session_key, "running" | "warm")`)
+/// and incremental waiting-tracker change notifications updated by the sessions actor and read
+/// off-actor by the local `status.sock` door without blocking.
+/// `waiting` entries encode `(kind, key)`: `0` = reset, `1` = session dirty, `2` = session removed.
+let WAITING_CHANGE_CAP : Int = 64
+
+pub struct StatusProcesses {
+  inner : Mutex[Array[(String, String)]]
+  waiting : Mutex[Array[(Int, String)]]
+}
+
+pub fn StatusProcesses::new() -> StatusProcesses {
+  StatusProcesses::{
+    inner: Mutex::new([]),
+    waiting: Mutex::new([]),
+  }
+}
+
+pub fn StatusProcesses::note_session(self : StatusProcesses, key : String) -> Unit {
+  let w = self.waiting.lock()
+  if !(w.length() == 1 && w[0].0 == 0) {
+    w.push((1, key))
+    if w.length() > WAITING_CHANGE_CAP {
+      w.clear()
+      w.push((0, ""))
+    }
+  }
+  self.waiting.unlock()
+}
+
+pub fn StatusProcesses::note_session_removed(self : StatusProcesses, key : String) -> Unit {
+  let w = self.waiting.lock()
+  if !(w.length() == 1 && w[0].0 == 0) {
+    w.push((2, key))
+    if w.length() > WAITING_CHANGE_CAP {
+      w.clear()
+      w.push((0, ""))
+    }
+  }
+  self.waiting.unlock()
+}
+
+pub fn StatusProcesses::drain_waiting_changes(self : StatusProcesses) -> (Bool, Array[String], Array[String]) {
+  let w = self.waiting.lock()
+  let mut reset = false
+  let dirty : Array[String] = []
+  let removed : Array[String] = []
+  for item in w {
+    if item.0 == 0 {
+      reset = true
+    } else if item.0 == 1 {
+      dirty.push(item.1)
+    } else if item.0 == 2 {
+      removed.push(item.1)
+    }
+  }
+  w.clear()
+  self.waiting.unlock()
+  (reset, dirty, removed)
+}
+
+pub fn StatusProcesses::snapshot(self : StatusProcesses) -> Array[(String, String)] {
+  let cur = self.inner.lock()
+  let out : Array[(String, String)] = []
+  for item in cur {
+    out.push(item)
+  }
+  self.inner.unlock()
+  out
+}
+
+fn StatusProcesses::sync(
+  self : StatusProcesses,
+  active : Map[String, Running],
+  warm : Map[String, WarmRunner],
+) -> Bool {
+  let next_map : Map[String, String] = Map::new()
+  for k in active.keys() {
+    next_map.set(k, "running")
+  }
+  for k in warm.keys() {
+    if !active.contains(k) {
+      next_map.set(k, "warm")
+    }
+  }
+  let changed_keys : Array[String] = []
+  let cur = self.inner.lock()
+  let prev_map : Map[String, String] = Map::new()
+  for item in cur {
+    prev_map.set(item.0, item.1)
+  }
+  let mut changed = cur.length() != next_map.length()
+  for item in cur {
+    let (k, st) = item
+    if next_map.get(k) != Some(st) {
+      changed = true
+      changed_keys.push(k)
+    }
+  }
+  for k in next_map.keys() {
+    if !prev_map.contains(k) {
+      changed = true
+      changed_keys.push(k)
+    }
+  }
+  if changed {
+    cur.clear()
+    for k in next_map.keys() {
+      cur.push((k, next_map[k]))
+    }
+  }
+  self.inner.unlock()
+  for k in changed_keys {
+    self.note_session(k)
+  }
+  changed
+}

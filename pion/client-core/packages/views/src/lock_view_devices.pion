@@ -65,9 +65,21 @@ pub fn lock_device_label(label : String) -> Option[LockDeviceLabel] {
   }
 }
 
-struct LockDeviceSeen {
-  label : String
-  at : Option[Double]
+/// The localized app and machine from a current or legacy device label.
+pub fn lock_named_device_parts(label : String, lang : String, origin : String) -> Option[(String, String, String, Bool)] {
+  match lock_device_label(label) {
+    Some(parts) => {
+      let brand = if parts.brand == "still.fail mbui" { i18n::product_of(origin).name } else { parts.brand }
+      let machine = if parts.machine.length() > 0 { parts.machine } else { i18n::tr(lang, "web-pages.security.unnamed") }
+      Some((parts.app + " " + brand, brand + device_app_words(lang, parts.app), machine, parts.app == "android" || parts.app == "ios"))
+    }
+    None => None
+  }
+}
+
+pub struct LockDeviceSeen {
+  pub label : String
+  pub at : Option[Double]
 }
 
 struct LockDeviceRow {
@@ -93,7 +105,7 @@ fn keep_device_use(by : Map[String, LockDeviceSeen], key : String, seen : LockDe
   }
 }
 
-fn last_used(d : lock::Device, seen : Map[String, LockDeviceSeen]) -> LockDeviceSeen {
+pub fn lock_device_last_used(d : lock::Device, seen : Map[String, LockDeviceSeen]) -> LockDeviceSeen {
   let prefix = d.sub + "\n"
   let mut latest = seen.get(prefix + "base\n" + d.id).unwrap_or(LockDeviceSeen::{ label: "", at: None })
   match d.endpoints {
@@ -124,6 +136,19 @@ fn device_line(parts : Array[String]) -> String {
   line
 }
 
+/// The app group, app name, machine name and phone flag shared by device and approval rows.
+pub fn lock_device_display(kind : String, label : String, older : Bool, lang : String, origin : String) -> (String, String, String, Bool) {
+  let no_name = if older { i18n::tr(lang, "web-pages.security.olderClient") } else if kind == "web" {
+    i18n::tr(lang, "web-pages.security.webDevice")
+  } else {
+    i18n::tr(lang, "web-pages.security.appDevice")
+  }
+  match lock_named_device_parts(label, lang, origin) {
+    Some(parts) => parts
+    None => ("", "", if label.length() > 0 { label } else { no_name }, false)
+  }
+}
+
 fn lock_device_row(
   d : lock::Device, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, seen : LockDeviceSeen, knows_seen : Bool,
 ) -> LockDeviceRow {
@@ -132,19 +157,7 @@ fn lock_device_row(
   let mine = d.id == inp.device_id && d.sub == inp.viewer_sub
   let trusted = d.sign_key.is_some()
   let manager = inp.viewer_role == "owner" || inp.viewer_role == "admin"
-  let no_name = if older { i18n::tr(lang, "web-pages.security.olderClient") } else if d.kind == "web" {
-    i18n::tr(lang, "web-pages.security.webDevice")
-  } else {
-    i18n::tr(lang, "web-pages.security.appDevice")
-  }
-  let (group, app, name, phone) = match lock_device_label(label) {
-    Some(parts) => {
-      let brand = if parts.brand == "still.fail mbui" { i18n::product_of(origin).name } else { parts.brand }
-      let machine = if parts.machine.length() > 0 { parts.machine } else { i18n::tr(lang, "web-pages.security.unnamed") }
-      (parts.app + " " + brand, brand + device_app_words(lang, parts.app), machine, parts.app == "android" || parts.app == "ios")
-    }
-    None => ("", "", if label.length() > 0 { label } else { no_name }, false)
-  }
+  let (group, app, name, phone) = lock_device_display(d.kind, label, older, lang, origin)
   let used = if mine {
     Some(i18n::tr(lang, "web-pages.security.thisDevice"))
   } else {
@@ -273,13 +286,11 @@ fn lock_device_groups(rows : Array[LockDeviceRow], lang : String, renew : Array[
   out
 }
 
-fn lock_members_view(
-  st : lock::LockState, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, metadata : Option[Array[base_codec::Json]],
-) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+pub fn lock_device_uses(metadata : Array[base_codec::Json], may_see : (String) -> Bool) -> Map[String, LockDeviceSeen] {
   let seen : Map[String, LockDeviceSeen] = Map::new()
-  for row in metadata.unwrap_or([]) {
+  for row in metadata {
     let sub = seen_device_text(row, "sub")
-    if sub != inp.viewer_sub && inp.viewer_role != "owner" && inp.viewer_role != "admin" {
+    if !may_see(sub) {
       continue
     }
     let base = seen_device_text(row, "base")
@@ -292,6 +303,14 @@ fn lock_members_view(
     if base.length() > 0 { keep_device_use(seen, sub + "\nbase\n" + base, stamp) }
     if endpoint.length() > 0 { keep_device_use(seen, sub + "\ndevice\n" + endpoint, stamp) }
   }
+  seen
+}
+
+fn lock_members_view(
+  st : lock::LockState, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, metadata : Option[Array[base_codec::Json]],
+  people : Map[String, base_codec::Json],
+) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let seen = lock_device_uses(metadata.unwrap_or([]), fn(sub) { sub == inp.viewer_sub || inp.viewer_role == "owner" || inp.viewer_role == "admin" })
   let devices : Map[String, Array[lock::Device]] = Map::new()
   let all = st.devices.values()
   for extra in st.extra_devices { all.push(extra.0) }
@@ -310,7 +329,7 @@ fn lock_members_view(
     let mut web = 0
     let mut rest = 0
     for d in devices.get(m.sub).unwrap_or([]) {
-      rows.push(lock_device_row(d, inp, signs, now, lang, origin, last_used(d, seen), metadata.is_some()))
+      rows.push(lock_device_row(d, inp, signs, now, lang, origin, lock_device_last_used(d, seen), metadata.is_some()))
       if d.sign_key.is_some() { trusted += 1 }
       else if d.kind == "web" { web += 1 }
       else { rest += 1 }
@@ -321,12 +340,26 @@ fn lock_members_view(
     if web > 0 { counts.push(i18n::tr(lang, "web-pages.security.memberWebDevices", [("n", web.to_string())])) }
     let summary = if counts.length() > 0 { counts.join(" · ") } else { i18n::tr(lang, "web-pages.security.memberNoDevices") }
     let groups = lock_device_groups(rows, lang, renew, m.sub == inp.viewer_sub)
-    out.push(base_codec::json_obj([
-      ("sub", base_codec::json_str(m.sub)), ("email", base_codec::json_str(m.email)), ("name", base_codec::json_str(m.email)),
+    // (their name and picture as the workspace's view says them, `people`: `views/lock.ts` `lockView`)
+    let person = people.get(m.sub)
+    let said = fn(k : String) -> Option[String] {
+      match person {
+        Some(p) => match base_codec::json_get(p, k) { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+        None => None
+      }
+    }
+    let name = said("name").unwrap_or("")
+    let fields : Array[(String, base_codec::Json)] = [
+      ("sub", base_codec::json_str(m.sub)), ("email", base_codec::json_str(m.email)), ("name", base_codec::json_str(name)),
       ("role", base_codec::json_str(m.role)), ("you", base_codec::json_bool(m.sub == inp.viewer_sub)),
-      ("nameText", base_codec::json_str(m.email)), ("roleText", base_codec::json_str(role_text(m.role, lang))),
+      ("nameText", base_codec::json_str(if name.length() > 0 { name } else { m.email })), ("roleText", base_codec::json_str(role_text(m.role, lang))),
       ("groups", base_codec::json_arr(groups)), ("devicesText", base_codec::json_str(summary)),
-    ]))
+    ]
+    match said("picture") {
+      Some(pic) if pic.length() > 0 => fields.push(("picture", base_codec::json_str(pic)))
+      _ => ()
+    }
+    out.push(base_codec::json_obj(fields))
   }
   (out, renew)
 }

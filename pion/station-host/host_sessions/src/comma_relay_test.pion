@@ -65,5 +65,43 @@ test "comma-relay: unreachable target preserves local task.leave, formats task.s
     Err(e) => panic("read_range_path: " + e.to_string())
   }
 
+  // 5) Relayed inbound task.file multi-chunk download & adversarial error refusals.
+  let asked_offsets : Array[Int64] = []
+  let dest = dir + "/downloaded.txt"
+  let dl_ok = comma_relayed_download_file(
+    fn(ws : String, op : String, params : base_codec::Json) -> Result[base_codec::Json, String] {
+      debug_assert(ws == "ws1" && op == "task.file", "ws/op match")
+      debug_assert(field(params, "task") == "cnv_1" && field(params, "session") == "cm@st_relay:TASK:1", "task/session match")
+      let off = relay_count(params, "offset").unwrap_or(-1L)
+      asked_offsets.push(off)
+      if off == 0L {
+        Ok(base_codec::json_obj([("offset", base_codec::json_int(0)), ("data", base_codec::json_str(base_codec::base64_encode("hel".to_bytes())))]))
+      } else {
+        Ok(base_codec::json_obj([("offset", base_codec::json_int(3)), ("data", base_codec::json_str(base_codec::base64_encode("lo".to_bytes())))]))
+      }
+    },
+    "ws1", "cnv_1", "cm@st_relay:TASK:1", 2L, None, 0, 5L, dest,
+  )
+  debug_assert(dl_ok is Ok(_), "multi-chunk relayed task.file download succeeded")
+  debug_assert(asked_offsets == [0L, 3L], "requested sequential offsets")
+  match station_sys::read_file_strict(dest) {
+    Ok(bs) => debug_assert(bs.to_string() == "hello", "reassembled bytes match hello")
+    Err(_) => panic("downloaded file missing")
+  }
+  let dl_bad_off = comma_relayed_download_file(
+    fn(_ws : String, _op : String, _params : base_codec::Json) -> Result[base_codec::Json, String] {
+      Ok(base_codec::json_obj([("offset", base_codec::json_int(99)), ("data", base_codec::json_str(base_codec::base64_encode("hi".to_bytes())))]))
+    },
+    "ws1", "cnv_1", "cm@st_relay:TASK:1", 2L, None, 0, 2L, dir + "/bad.txt",
+  )
+  debug_assert(dl_bad_off is Err(_), "mismatched offset refused")
+  let dl_missing = comma_relayed_download_file(
+    fn(_ws : String, _op : String, _params : base_codec::Json) -> Result[base_codec::Json, String] {
+      Ok(base_codec::json_obj([("missing", base_codec::json_str("attachment expired"))]))
+    },
+    "ws1", "cnv_1", "cm@st_relay:TASK:1", 2L, None, 0, 2L, dir + "/missing.txt",
+  )
+  debug_assert(dl_missing == Err("attachment expired"), "missing attachment propagates error")
+
   lrm_rm_dir(dir)
 }

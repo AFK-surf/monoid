@@ -1,5 +1,6 @@
+import "codec"
+import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -75,32 +76,32 @@ fn tab_src(base : sfbase::Source, away : Elsewhere, calls : Array[(String, Strin
       }
       let got = base.topic(name, params).get().snapshot()
       if name == "shareIn" {
-        away.shared_in.push(settings::text(Some(mbt_compat::MbtJson::Object(params)), "scope"))
+        away.shared_in.push(settings::text(Some(codec::Json::Object(params)), "scope"))
       }
       match (name, got.value) {
-        ("accounts", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
+        ("accounts", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(codec::Json::Array([])) }
         ("workspaces", Some(_)) if away.unanswered => sfbase::Topic::{ ..got, value: None }
-        ("workspaces", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array([])) }
+        ("workspaces", Some(_)) if away.signed_out => sfbase::Topic::{ ..got, value: Some(codec::Json::Array([])) }
         ("workspaces", Some(.Array(accounts))) if !away.gone.is_empty() || away.failing || away.all_gone => {
-          let kept = mbt_compat::arr_map(accounts, fn(a) {
+          let kept = collections::arr_map(accounts, fn(a) {
             match a {
               .Object(m) => {
                 let m = m.copy()
-                match mbt_compat::ordered_map_get_mapkey(m, "workspaces") {
+                match collections::ordered_map_get_mapkey(m, "workspaces") {
                   Some(.Array(list)) =>
-                  m.set("workspaces", mbt_compat::MbtJson::Array(mbt_compat::arr_filter(list, fn(w) { !away.all_gone && !away.gone.contains(settings::text(Some(w), "id")) })))
+                  m.set("workspaces", codec::Json::Array(collections::arr_filter(list, fn(w) { !away.all_gone && !away.gone.contains(settings::text(Some(w), "id")) })))
                   _ => ()
                 }
                 if away.failing {
-                  m.set("loaded", mbt_compat::MbtJson::False)
-                  m.set("error", mbt_compat::MbtJson::String("network"))
+                  m.set("loaded", codec::Json::False)
+                  m.set("error", codec::Json::String("network"))
                 }
-                mbt_compat::MbtJson::Object(m)
+                codec::Json::Object(m)
               }
               _ => a
             }
           })
-          sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Array(kept)) }
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Array(kept)) }
         }
         _ => got
       }
@@ -122,7 +123,7 @@ fn tab_in_view(src : sfbase::Source) -> String {
 
 ///|
 fn tab_prefs_ws(src : sfbase::Source) -> String {
-  settings::text(src.topic("prefs", mbt_compat::ordered_map_new()).get().value, "workspace")
+  settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "workspace")
 }
 
 ///|
@@ -175,13 +176,13 @@ test "a browser's tab, at 60 and 120 frames a second: anchored to the workspace 
       // the person switches in this tab: kept by the tab, written to the prefs for the tab opened next
       other_tab_writes(src, first)
       t.run_for(ui::move_most_ms)
-      let pref_writes = mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("\"workspace\":\"" + other + "\"") }).length()
+      let pref_writes = collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("\"workspace\":\"" + other + "\"") }).length()
       sfbase::switch_workspace_to(src, other)
       t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
       if tab_in_view(src) != other { panic("\{at}: the tab's own switch did not switch (\{tab_in_view(src)})") }
       if tab.kept != other { panic("\{at}: the tab's own switch not kept (\{tab.kept})") }
       if tab_prefs_ws(src) != other { panic("\{at}: the tab's own switch not written to the prefs") }
-      if mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("\"workspace\":\"" + other + "\"") }).length() != pref_writes + 1 { panic("\{at}: the switch's prefs.set not called once") }
+      if collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("\"workspace\":\"" + other + "\"") }).length() != pref_writes + 1 { panic("\{at}: the switch's prefs.set not called once") }
       // its workspaces read with an error for now (a network's failure) leaving it out: the first shown meanwhile, the
       // anchor and the tab's keeping as they were; read again, it is back
       away.gone.push(other)

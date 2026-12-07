@@ -6,6 +6,7 @@ import "host_upkeep"
 import "readops_core"
 import "sql_db"
 import "station_drivers"
+import "station_sys"
 
 // A session's context cleared by a person (hub.ts `clear`, the actor's `clear_now`), and what its next conversation is
 // told (actor.ts `openAgent` `wasCleared`, afresh.ts `toldCleared`, `toldLongChat`, instructions.ts `cleared`,
@@ -73,6 +74,17 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
     "People cleared your context: this is a new conversation in the same chat, and your earlier one in this session is no longer loaded. Read the chat back before you act on what comes below" + (if threads.length() == 0 { "" } else { ": chat_history for " + list }) + ". Your earlier work (session_history with chat " + key + ") is not to be read back by default: only when you need something from it."
   }
   // (a long chat's people's words read back too: afresh.ts `toldLongChat`)
+  match told_long_chat(db, key) {
+    Some(long) => Some(note + "\n\n" + long)
+    None => Some(note)
+  }
+}
+
+fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
+  let none : Array[(Int64,String)] = []
+  let told = match threads_told_of(db,key) { Ok(t) => t; Err(_) => (none,false) }
+  let threads = told_addresses(told)
+  let list = threads.join(", ")
   let mut count = 0L
   for t in told.0 {
     match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread = ?1 AND kind = 'message' AND letter IS NULL",[sql_db::int64_to_json(t.0)]) {
@@ -80,9 +92,29 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
       _ => ()
     }
   }
-  if count <= LONG_CHAT { return Some(note) }
-  let long = "This chat is long (" + count.to_string() + " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it" + (if threads.length() == 0 { "" } else { " (chat_history for " + list + ", older pages with before)" }) + ": their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked."
-  Some(note + "\n\n" + long)
+  if count <= LONG_CHAT { return None }
+  Some("This chat is long (" + count.to_string() + " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it" + (if threads.length() == 0 { "" } else { " (chat_history for " + list + ", older pages with before)" }) + ": their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked.")
+}
+
+// `long-chat.test.ts`: when context compacts in a long chat (> LONG_CHAT messages), steer the active
+// steerable turn immediately with a station notice; otherwise (or if steer is refused) queue a one-shot
+// note to prepend to the next prompt in `start_runner`, consumed only once `Request::Written` confirms delivery.
+fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+  let long_note = match told_long_chat(db, key) {
+    Some(n) => n
+    None => return false
+  }
+  match owner.active.get(key) {
+    Some(run) if (turn == "" || run.turn == turn) && run.steerable => {
+      let steer_text = "<message via=\"station\">\n" + long_note + "\n</message>"
+      if run.input.try_send(user_line(steer_text)) {
+        return true
+      }
+    }
+    _ => ()
+  }
+  owner.long_chat_pending.set(key, "")
+  true
 }
 
 // `afresh.ts` `startsAfresh`: decides via O(1) `runtime_session_source` point-lookup whether a resumed session must
@@ -272,4 +304,8 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
       Ok(())
     }
   }
+}
+
+fn carry_slot_key(data : String, key : String) -> String {
+  canonical_db_path(data) + "\u{0}" + key
 }

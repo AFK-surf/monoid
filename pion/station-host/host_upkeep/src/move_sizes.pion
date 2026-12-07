@@ -489,10 +489,9 @@ fn MoveSizes::history_of(self : MoveSizes, db_path : String, home : String, ws :
   if any { Some(sum) } else { None }
 }
 
-// Whether moving `keys` in workspace `ws` is refused (`chats.ts` `historyAsked`); fails closed on `history == "without"`.
+// Whether moving `keys` in workspace `ws` is refused (`chats.ts` `historyAsked`).
 pub fn history_asked(sizes : MoveSizes, db_path : String, home : String, ws : String, keys : Array[String], label : String, most : Double, ask_history : Bool, history : String, lang : Words, fresh : Bool = false) -> Option[String] {
-  if history == "without" { return Some("moving a chat without its execution history (history: \"without\") is not supported on this station yet: pass history: \"with\" to move it with its history") }
-  if !ask_history || history == "with" { return None }
+  if !ask_history || history == "with" || history == "without" { return None }
   let bytes = match sizes.history_of(db_path, home, ws, keys, fresh=fresh) { Some(b) => b; None => return None }
   if bytes <= most { return None }
   Some(lang.tr("station.move.askHistory", [("chat", label), ("size", gb_tenths(bytes))]))

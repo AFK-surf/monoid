@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "widgets"
 
 struct Cached {
@@ -20,7 +20,7 @@ pub fn HistoryCache::clear(self : HistoryCache) -> Unit { self.entries.clear() }
 
 /// The caller owns the cache for one chat/theme. Revision changes invalidate edits
 /// and Markdown that arrived separately even when its source and ID are unchanged.
-pub fn HistoryCache::message(self : HistoryCache, id : String, revision : String, width : Int, source : String, md : mbt_compat::MbtJson, words : mbt_compat::MbtJson, active : Bool, theme : widgets::Theme) -> Array[StyledLine] {
+pub fn HistoryCache::message(self : HistoryCache, id : String, revision : String, width : Int, source : String, md : codec::Json, words : codec::Json, active : Bool, theme : widgets::Theme) -> Array[StyledLine] {
   let key = width.to_string() + ":" + id
   if !active {
     match self.entries.get(key) {
@@ -28,7 +28,7 @@ pub fn HistoryCache::message(self : HistoryCache, id : String, revision : String
       _ => ()
     }
   }
-  let lines = if words is mbt_compat::MbtJson::Array(_) { person_lines(source, words, width, theme) } else { markdown_lines(source, md, width, theme) }
+  let lines = if words is codec::Json::Array(_) { person_lines(source, words, width, theme) } else { markdown_lines(source, md, width, theme) }
   self.misses = self.misses + 1
   if !active {
     if self.entries.length() >= 2048 { self.clear() }

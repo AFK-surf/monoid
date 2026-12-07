@@ -139,6 +139,7 @@ pub fn Shell::fetch_k(
   stall_ms : Option[Int64] = None,
   redirect : Option[String] = None,
   called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
+  traceparent_at_send : () -> Option[String] = fn() -> Option[String] { None },
 ) -> Unit {
   let pairs : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str(method_name)),
@@ -157,33 +158,45 @@ pub fn Shell::fetch_k(
     Some(r) => pairs.push(("redirect", base_codec::json_str(r)))
     None => ()
   }
-  self.call_k(
-    "fetch",
-    base_codec::json_obj(pairs),
-    fn(ex : effect::Exit[Answer]) -> Unit {
-      match ex {
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Succeeded(ans) => {
-          let status = field_int64(ans.json, "status").to_int()
-          let resp_headers = parse_headers_json(ans.json)
-          let redirected = field_bool(ans.json, "redirected")
-          let resp_body = match ans.bytes {
-            Some(b) => b
-            None => Bytes::new(0)
-          }
-          k(effect::Exit::Succeeded(FetchResponse::{
-            status: status,
-            headers: resp_headers,
-            body: resp_body,
-            redirected: redirected,
-          }))
+  let args = base_codec::json_obj(pairs)
+  let answer = fn(ex : effect::Exit[Answer]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(ans) => {
+        let status = field_int64(ans.json, "status").to_int()
+        let resp_headers = parse_headers_json(ans.json)
+        let redirected = field_bool(ans.json, "redirected")
+        let resp_body = match ans.bytes {
+          Some(b) => b
+          None => Bytes::new(0)
         }
+        k(effect::Exit::Succeeded(FetchResponse::{
+          status: status,
+          headers: resp_headers,
+          body: resp_body,
+          redirected: redirected,
+        }))
       }
-    },
-    bytes=body,
-    called=called,
-  )
+    }
+  }
+  let ask = fn(done : (effect::Exit[Answer]) -> Unit) -> Unit {
+    let sent = match traceparent_at_send() {
+      Some(parent) => {
+        let outgoing = headers.copy()
+        outgoing.push(("traceparent", parent))
+        let fields = pairs.copy()
+        base_codec::json_obj_set(fields, "headers", headers_to_json(outgoing))
+        base_codec::json_obj(fields)
+      }
+      None => args
+    }
+    self.call_raw_k("fetch", sent, done, body, called)
+  }
+  match self.request_wakes {
+    Some(wakes) => self.waking_fetch_k(wakes, args, ask, answer)
+    None => ask(answer)
+  }
 }
 
 /// Open a streaming HTTP response (`stream.open`), returning its handle id, status, and headers.

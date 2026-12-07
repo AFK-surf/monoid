@@ -42,12 +42,19 @@
   `GET /.well-known/monoid-hub-keys`, changes push live to station presence sockets (`state.hub`) and admin/member
   sockets, and stations/clients mint short-lived `monoid-hub+jwt` tokens via `POST /v1/stations/hub/token` and
   `POST /v1/hub/token`.
-  Hub pods send operational counters to `POST /v1/hub/load`. The Directory keeps the report credential hash.
+  Hub pods send operational counters to `POST /v1/hub/load` and serverless wake requests to `POST /v1/hub/wake`.
+  Both routes authenticate Hub pods with zero static secrets: Hub signs short-lived, request-bound ML-DSA-87 JWTs
+  (`monoid-hub-service+jwt`, bound to `aud`, `htm`, `htu`, `bsh`, and `jti`), and Directory fetches and caches Hub's
+  ML-DSA-87 public keys from `<hub_config.url origin>/.well-known/monoid-hub-identity` behind a config-version fence
+  (`src/hub-identity.ts`, `src/directory/hub.ts`), recording wake `jti`s in `hub_wake_jtis` to prevent replay.
   RelayLoad keeps two samples per pod and eight days of minute history. UTC-day totals are kept separately so a
   long gap within one day still counts toward that day without a rate. RelayLoad notifies connected admin consoles.
   RelayLoad also keeps eight days of client performance and network aggregates from accepted client trace batches.
   The network dimension uses only the Worker's country and carrier. Aggregate rows carry no trace or account IDs.
   Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
+  Workspace managers can bind an L4ES organization and its scoped wake credential. The Directory stores the binding,
+  returns its summary to managers, and authorizes wake lookups against the Hub rollout and full station membership.
+  The API Worker alone verifies the organization and forwards wakes to L4ES.
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal

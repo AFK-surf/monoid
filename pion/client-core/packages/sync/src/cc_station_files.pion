@@ -135,18 +135,6 @@ fn header_int(reply : HttpReply, name : String) -> Option[Int64] {
   }
 }
 
-/// A station from before a route answers `404` with `no route …` (`requests.ts` `isNoRoute`).
-fn is_no_route(body : Bytes) -> Bool {
-  match base_codec::json_parse(bytes_to_str(body)) {
-    base_codec::JsonParseResult::Ok(j) =>
-    match base_codec::json_get(j, "error") {
-      Some(base_codec::Json::Str(e)) => e.starts_with("no route ")
-      _ => false
-    }
-    base_codec::JsonParseResult::Err(_) => false
-  }
-}
-
 fn ClientCore::file_unreadable(self : ClientCore) -> protocol::CoreError {
   protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }
 }
@@ -200,6 +188,7 @@ fn ClientCore::station_file_request(
       self.status_end(waiting[0], n)
     }
   }
+  let headers = self.trace_call_headers(headers)
   let fiber = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     (tr.request_k)(method_name, path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
@@ -239,14 +228,14 @@ fn ClientCore::chat_part_answer(self : ClientCore, offset : Int64, received : In
     Ok(x) => x
     Err(f) => return Err(f)
   }
-  if reply.status == 404 && is_no_route(reply.body) {
+  if station_no_route(reply.status, reply.body) {
     return Err(file_fail(protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "station.core.fileOldStation", []) }, 404))
   }
   if reply.status != 200 {
     if reply.status == 404 {
       return Err(file_fail(protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }, 404))
     }
-    return Err(file_fail(station_http_error(self.lang, reply.status, reply.body), reply.status))
+    return Err(file_fail(station_http_error(self.lang, reply.status, reply.body, origin=self.cloud_origin), reply.status))
   }
   let total = match header_int(reply, "stillfail-total") {
     Some(t) => t
@@ -261,11 +250,11 @@ fn ClientCore::drive_part_answer(self : ClientCore, offset : Int64, received : I
     Ok(x) => x
     Err(f) => return Err(f)
   }
-  if reply.status == 404 && is_no_route(reply.body) {
+  if station_no_route(reply.status, reply.body) {
     return Err(file_fail(protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "station.core.driveOldStation", []) }, 404))
   }
   if reply.status != 200 {
-    return Err(file_fail(station_http_error(self.lang, reply.status, reply.body), reply.status))
+    return Err(file_fail(station_http_error(self.lang, reply.status, reply.body, origin=self.cloud_origin), reply.status))
   }
   let total = match header_int(reply, "stillfail-total") {
     Some(t) => t
@@ -361,7 +350,7 @@ fn ClientCore::station_file_stream(
   let span = self.file_exchange_trace(st, method_name, path)
   let streams = match self.station_streams_of(st, on_wire_bytes=fn(n : Int) -> Unit {
     match span {
-      Some(trace) if !trace.ended => trace.wire_bytes += n.to_int64()
+      Some(trace) if !trace.span.ended => trace.wire_bytes += n.to_int64()
       _ => ()
     }
   }) {
@@ -421,12 +410,17 @@ fn ClientCore::station_file_stream(
       fibers[0].interrupt()
     }
   }
+  let headers = if span.is_none() { self.trace_call_headers(headers) } else { headers }
   let fiber = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let sent = match span {
+      Some(trace) => station_trace_headers(headers, trace.span, live=self.client_reports.may_send_sampled(trace.span.generation))
+      None => headers
+    }
     read_within_k(
       streams,
       method_name,
       path,
-      headers,
+      sent,
       Bytes::new(0),
       fn(s : Int, h : Array[(String, String)]) -> Unit {
         if over[0] {

@@ -1,6 +1,7 @@
 // Station transports over streams-v1, with the station's normal mesh transport for excluded routes.
 import "base_codec"
 import "effect"
+import "i18n"
 import "mesh"
 import "wire"
 
@@ -10,6 +11,7 @@ struct HubRequest {
   method_name : String
   path : String
   headers : Array[(String, String)]
+  trace : Option[(String) -> String]
   body : Bytes
   sse : Bool
 }
@@ -19,15 +21,24 @@ pub struct HubWrappedStation {
   workspace : String
   station : String
   eligible : () -> Bool
+  lang : () -> String
   get_credential_k : (Bool, (effect::Exit[String]) -> Unit) -> Unit
   mesh_transport : StationTransport
+  trace_fence : (Array[(String, String)]) -> Option[(String) -> String]
   mesh_streams : StationStreams
   mesh_events : StationEventStream
   mesh_way : Option[() -> Option[(Option[String], Option[String])]]
   mesh_net : Option[() -> Option[base_codec::Json]]
   mesh_warm_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit]
   mesh_measure_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit]
-  mut warming_p2p : Bool
+  // the inner mesh transport's on-demand switch, its standby and its holds (`MeshStationTransport`)
+  mesh_on_demand : Option[(Bool) -> Unit]
+  mesh_standby : Option[() -> Bool]
+  mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit]
+  // whether the Hub served it as last judged, and the `/events` streams opened on the P2P link meanwhile: each ended
+  // as the Hub serves it again, so its stream opens anew over the Hub and the P2P link may go idle
+  mut hub_serves : Bool
+  fallen_back : Array[effect::Deferred[Unit]]
 }
 
 pub fn HubWrappedStation::new(
@@ -43,15 +54,78 @@ pub fn HubWrappedStation::new(
   mesh_net : Option[() -> Option[base_codec::Json]] = None,
   mesh_warm_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
   mesh_measure_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  mesh_on_demand : Option[(Bool) -> Unit] = None,
+  mesh_standby : Option[() -> Bool] = None,
+  mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
+  lang : () -> String = fn() -> String { "en" },
 ) -> HubWrappedStation {
-  HubWrappedStation::{
-    pool: pool, workspace: workspace, station: station, eligible: eligible,
+  let wrapped = HubWrappedStation::{
+    pool: pool, workspace: workspace, station: station, eligible: eligible, lang: lang,
     get_credential_k: get_credential_k, mesh_transport: mesh_transport,
     mesh_streams: mesh_streams, mesh_events: mesh_events,
     mesh_way: mesh_way, mesh_net: mesh_net, mesh_warm_k: mesh_warm_k,
     mesh_measure_k: mesh_measure_k,
-    warming_p2p: false,
+    mesh_on_demand: mesh_on_demand, mesh_standby: mesh_standby, mesh_hold_k: mesh_hold_k,
+    trace_fence, hub_serves: false, fallen_back: [],
   }
+  // (told as the Hub's presence of it moves: its socket up or down, its roster, its routes)
+  pool.watch(workspace + "/" + station, fn() -> Unit { wrapped.sync_on_demand() })
+  wrapped.sync_on_demand()
+  wrapped
+}
+
+/// The one judgement of the P2P link's keeping (`mesh.ts` `setOnDemand` as the Hub drives it): on demand while the Hub
+/// serves this station, so the mesh lets an idle link go and stands by; off the moment the Hub does not (down, the
+/// station off its roster, the workspace off its routes or no longer eligible), so the link carries everything again
+/// and is never let go of while it does.
+pub fn HubWrappedStation::sync_on_demand(self : HubWrappedStation) -> Unit {
+  let serves = self.active_hub_link().is_some()
+  let back = serves && !self.hub_serves
+  self.hub_serves = serves
+  match self.mesh_on_demand {
+    Some(f) => f(serves)
+    None => ()
+  }
+  if back && self.fallen_back.length() > 0 {
+    // (the Hub back: an `/events` stream that fell back to the P2P link ends, opened anew over the Hub)
+    let ended = self.fallen_back.copy()
+    self.fallen_back.clear()
+    for d in ended {
+      let _ = d.succeed(())
+    }
+  }
+}
+
+/// An `/events` stream opened on the P2P link while the Hub does not serve the station: ended (as a station ends one)
+/// once the Hub serves it again (`sync_on_demand`), its read on the link cut short and its stream given back.
+fn HubWrappedStation::fallback_events_k(
+  self : HubWrappedStation,
+  path : String,
+  headers : Array[(String, String)],
+  on_headers : (Array[(String, String)]) -> Unit,
+  on_piece : (Bytes) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let back : effect::Deferred[Unit] = effect::Deferred::new()
+  self.fallen_back.push(back)
+  effect::race_first_k(
+    fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { (self.mesh_events.open_k)(path, headers, on_headers, on_piece, rk) },
+    fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { back.wait_k(rk) },
+    fn(ex : effect::Exit[Unit]) -> Unit {
+      let kept : Array[effect::Deferred[Unit]] = []
+      for d in self.fallen_back {
+        if !physical_equal(d, back) {
+          kept.push(d)
+        }
+      }
+      self.fallen_back.clear()
+      for d in kept {
+        self.fallen_back.push(d)
+      }
+      k(ex)
+    },
+  )
 }
 
 fn HubWrappedStation::active_hub_link(self : HubWrappedStation) -> Option[SharedHubLink] {
@@ -59,7 +133,7 @@ fn HubWrappedStation::active_hub_link(self : HubWrappedStation) -> Option[Shared
     return None
   }
   match self.pool.active_link(self.workspace) {
-    Some(link) if link.welcomed && !link.closed && link.online.get(self.workspace + "/" + self.station) == Some(true) => Some(link)
+    Some(link) if link.welcomed && !link.closed && link.is_online(self.workspace + "/" + self.station) => Some(link)
     _ => None
   }
 }
@@ -74,39 +148,68 @@ pub fn HubWrappedStation::way(self : HubWrappedStation) -> Option[(Option[String
   }
 }
 
+/// Its figures (`wire.net`): the Hub's with the P2P link's beside it where one is up, its standby where the mesh let
+/// an idle one go (`hub_standby_p2p`; none ever up, no `p2p`), else the P2P link's alone.
 pub fn HubWrappedStation::net(self : HubWrappedStation) -> Option[base_codec::Json] {
+  self.sync_on_demand()
   let inner = match self.mesh_net {
     Some(f) => f()
     None => None
   }
   match self.active_hub_link() {
-    Some(link) => Some(link.net_fields(base_codec::json_null(), inner))
+    Some(link) => {
+      let standby = match self.mesh_standby {
+        Some(f) => f()
+        None => false
+      }
+      let p2p = match inner {
+        Some(_) => inner
+        None => if standby { Some(hub_standby_p2p()) } else { None }
+      }
+      Some(link.net_fields(base_codec::json_null(), p2p))
+    }
     None => inner
   }
 }
 
-pub fn HubWrappedStation::warm_p2p(self : HubWrappedStation) -> Unit {
-  if self.warming_p2p || self.active_hub_link().is_none() {
-    return
+/// The P2P figures of a station whose link the mesh let go of idle while the Hub carries it (`wire.ts`
+/// `STANDBY_P2P`): `path: "standby"`, `standby: true`, nothing measured.
+pub fn hub_standby_p2p() -> base_codec::Json {
+  base_codec::json_obj([
+    ("path", base_codec::json_str("standby")),
+    ("relay", base_codec::json_null()),
+    ("rttMs", base_codec::json_null()),
+    ("rxBytes", base_codec::json_int(0)),
+    ("txBytes", base_codec::json_int(0)),
+    ("rxBps", base_codec::json_int(0)),
+    ("txBps", base_codec::json_int(0)),
+    ("standby", base_codec::json_bool(true)),
+  ])
+}
+
+/// The P2P link warmed and held (`detail-view`) while a page shows the station's detail or diagnostics: what it gives
+/// back lets the hold go, the link then let go of idle by the mesh as any other (`wire.warmP2p`).
+pub fn HubWrappedStation::warm_p2p(self : HubWrappedStation) -> () -> Unit {
+  let (warm_k, hold_k) = match (self.mesh_warm_k, self.mesh_hold_k) {
+    (Some(w), Some(h)) => (w, h)
+    _ => return fn() -> Unit { () }
   }
-  let has_p2p = match self.mesh_net {
-    Some(f) => f().is_some()
-    None => false
-  }
-  if has_p2p {
-    return
-  }
-  match self.mesh_warm_k {
-    Some(warm_k) => {
-      self.warming_p2p = true
-      let _ = self.pool.sh.rt.fork_quiet_named("hub-warm-p2p", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-        warm_k(fn(_ : effect::Exit[Unit]) -> Unit {
-          self.warming_p2p = false
-          k(effect::Exit::Succeeded(()))
-        })
+  let rt = self.pool.sh.rt
+  let held = rt.fork_quiet_named("hub-warm-p2p", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    hold_k("detail-view", fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (the link dialled beside it; held until the page closes: this task interrupted, the hold given back)
+      let _ = rt.fork_quiet_named("hub-warm-p2p dial", fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        warm_k(fn(_ : effect::Exit[Unit]) -> Unit { wk(effect::Exit::Succeeded(())) })
       })
-    }
-    None => ()
+      effect::never_k(bk)
+    }, k)
+  })
+  // (let go of in a task of its own: a page closes outside any)
+  fn() -> Unit {
+    let _ = rt.fork_quiet_named("hub-warm-p2p let go", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      held.interrupt()
+      k(effect::Exit::Succeeded(()))
+    })
   }
 }
 
@@ -201,8 +304,37 @@ fn HubWrappedStation::request_of(
   HubRequest::{
     workspace: self.workspace, station: self.station, method_name: method_name,
     path: admin_api_path(if sse { hub_events_path(path) } else { path }),
-    headers: headers, body: body, sse: sse,
+    headers: wake_intent(method_name, path, headers), trace: (self.trace_fence)(headers), body: body, sse: sse,
   }
+}
+
+fn HubRequest::headers_now(req : HubRequest) -> Array[(String, String)] {
+  match station_headers_at_send(req.headers, req.trace) {
+    Some(at_send) => at_send()
+    None => req.headers
+  }
+}
+
+// why the Hub could not carry a request, as the TypeScript core's `HUB_FALLBACK` codes say it (`hub-wire.ts`)
+let HUB_FALLBACK_DOWN : String = "hub_down"
+let HUB_FALLBACK_OFFLINE : String = "station_offline"
+
+/// The code of why the Hub could not carry a request (`hub_can_fallback`'s failure), as the TypeScript core's
+/// `CoreError` code of it: the socket gone `hub_down`, a stream reset by its RST code.
+fn hub_fallback_code(ex : effect::Exit[Unit]) -> String {
+  match ex {
+    effect::Exit::Failed(effect::EffectError::Custom("hub_rst:1")) => HUB_FALLBACK_OFFLINE
+    effect::Exit::Failed(effect::EffectError::Custom("hub_rst:4")) => "workspace_locked"
+    effect::Exit::Failed(effect::EffectError::Custom("hub_rst:6")) => "unsupported"
+    _ => HUB_FALLBACK_DOWN
+  }
+}
+
+/// `headers` saying why the Hub handed the request to the P2P link (`HUB_FALLBACK_HEADER`, the wire's alone).
+fn hub_fell_back(headers : Array[(String, String)], code : String) -> Array[(String, String)] {
+  let out = hub_fallback_stripped(headers)
+  out.push((HUB_FALLBACK_HEADER, code))
+  out
 }
 
 fn hub_can_fallback(ex : effect::Exit[Unit], started : Bool, exposed : Bool, req : HubRequest) -> Bool {
@@ -275,32 +407,63 @@ fn HubWrappedStation::route_k(
   req : HubRequest,
   on_head : (Int, Array[(String, String)]) -> Bool,
   on_piece : (Bytes) -> Bool,
-  fallback : () -> Unit,
+  fallback_to_mesh : (Array[(String, String)]) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
-  if !self.eligible() || hub_iroh_only(req.path, req.headers) {
-    fallback()
+  // (on the P2P link as the Hub is not asked: its workspace not routed, or a route that goes on P2P alone)
+  let on_p2p = fn() -> Unit { fallback_to_mesh(req.headers_now()) }
+  // (the Hub could not carry it: why, said on the P2P dial's span, `hub_fell_back`)
+  let fallback = fn(code : String) -> Unit { fallback_to_mesh(hub_fell_back(req.headers_now(), code)) }
+  let key = req.workspace + "/" + req.station
+  let direct = hub_iroh_only(req.path, req.headers)
+  let known = self.pool.station_sleeping(req.workspace, req.station)
+  if !self.eligible() || (direct && !known) {
+    on_p2p()
     return
   }
   let link = match self.pool.link(req.workspace) {
     Some(l) => l
     None => {
-      fallback()
+      fallback(HUB_FALLBACK_DOWN)
       return
     }
   }
   let ready = match link.rosters.get(req.workspace) {
     Some(roster) => roster
     None => {
-      fallback()
+      fallback(HUB_FALLBACK_DOWN)
       return
     }
   }
   ready.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => {
-        if link.closed || link.online.get(req.workspace + "/" + req.station) != Some(true) {
-          fallback()
+        if !self.eligible() { k(effect::Exit::Interrupted); return }
+        if link.is_sleeping(key) {
+          if !link.client_wake || header_said(req.headers, WAKE_HEADER).is_none() {
+            k(effect::Exit::Failed(hub_error("station_sleeping")))
+            return
+          }
+          link.wake_k(req.workspace, req.station, self.eligible, fn(woke : effect::Exit[Unit]) -> Unit {
+            match woke {
+              effect::Exit::Succeeded(_) if !self.eligible() => k(effect::Exit::Interrupted)
+              effect::Exit::Succeeded(_) if direct => on_p2p()
+              effect::Exit::Succeeded(_) => self.routed_k(link, req, on_head, on_piece, fallback, k, None, may_fallback=false)
+              effect::Exit::Failed(effect::EffectError::Custom("station_wake_forbidden")) => {
+                let why = i18n::tr(self.lang(), "station.core.wakeForbidden")
+                k(effect::Exit::Failed(mesh::MeshError::new("forbidden", why, cause=HUB_WAKE_FORBIDDEN).to_effect_error()))
+              }
+              other => k(other)
+            }
+          })
+          return
+        }
+        if direct {
+          on_p2p()
+          return
+        }
+        if link.closed || !link.is_online(key) {
+          fallback(if link.closed { HUB_FALLBACK_DOWN } else { HUB_FALLBACK_OFFLINE })
           return
         }
         let cold = req.sse && hub_route(req.path) == "/events" && !hub_query_has(req.path, "since")
@@ -316,7 +479,8 @@ fn HubWrappedStation::route_k(
           self.routed_k(link, req, on_head, on_piece, fallback, k, None)
         }
       }
-      effect::Exit::Failed(_) => fallback()
+      effect::Exit::Failed(_) if known || link.is_sleeping(key) => k(effect::Exit::Failed(hub_error("station_sleeping")))
+      effect::Exit::Failed(_) => fallback(HUB_FALLBACK_DOWN)
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
   })
@@ -328,9 +492,10 @@ fn HubWrappedStation::routed_k(
   req : HubRequest,
   on_head : (Int, Array[(String, String)]) -> Bool,
   on_piece : (Bytes) -> Bool,
-  fallback : () -> Unit,
+  fallback : (String) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
   gate : Option[effect::Semaphore],
+  may_fallback : Bool = true,
 ) -> Unit {
   let mut held = gate
   let give_back = fn() -> Unit {
@@ -367,8 +532,8 @@ fn HubWrappedStation::routed_k(
     on_piece(piece)
   }, fn(end : effect::Exit[Unit]) -> Unit {
     give_back()
-    if hub_can_fallback(end, started[0], exposed, req) {
-      fallback()
+    if may_fallback && !link.is_sleeping(req.workspace + "/" + req.station) && hub_can_fallback(end, started[0], exposed, req) {
+      fallback(hub_fallback_code(end))
     } else {
       k(end)
     }
@@ -394,7 +559,7 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
           chunks.push(chunk)
           size += chunk.length()
           true
-        }, fn() -> Unit { (self.mesh_transport.request_k)(method_name, path, headers, body, k) },
+        }, fn(sent) { (self.mesh_transport.request_k)(method_name, path, without_wake(sent), body, k) },
         fn(ex : effect::Exit[Unit]) -> Unit {
           match ex {
             effect::Exit::Succeeded(_) => {
@@ -413,7 +578,7 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
     },
     stream_k: fn(path : String, headers : Array[(String, String)], on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.events_k(path, headers, fn(_ : Array[(String, String)]) -> Unit {}, on_chunk,
-        fn() -> Unit { (self.mesh_transport.stream_k)(path, headers, on_chunk, k) }, fn() -> Unit {}, k)
+        fn(sent) { (self.mesh_transport.stream_k)(path, sent, on_chunk, k) }, fn() -> Unit {}, k)
     },
   }
 }
@@ -427,7 +592,7 @@ pub fn HubWrappedStation::streams(self : HubWrappedStation) -> StationStreams {
         on_head(s, hs)
         true
       }, fn(piece : Bytes) -> Bool { on_piece(piece); true },
-      fn() -> Unit { (self.mesh_streams.read_k)(method_name, path, headers, body, on_head, on_piece, k) }, k)
+      fn(sent) { (self.mesh_streams.read_k)(method_name, path, without_wake(sent), body, on_head, on_piece, k) }, k)
     },
     duplex_k: self.mesh_streams.duplex_k,
     screen_k: self.mesh_streams.screen_k,
@@ -440,7 +605,7 @@ fn HubWrappedStation::events_k(
   headers : Array[(String, String)],
   on_headers : (Array[(String, String)]) -> Unit,
   on_piece : (Bytes) -> Unit,
-  fallback : () -> Unit,
+  fallback : (Array[(String, String)]) -> Unit,
   on_live : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
@@ -501,7 +666,7 @@ pub fn HubWrappedStation::event_stream(self : HubWrappedStation) -> StationEvent
   let open = fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,
     on_piece : (Bytes) -> Unit, on_live : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.events_k(path, headers, on_headers, on_piece,
-      fn() -> Unit { (self.mesh_events.open_k)(path, headers, on_headers, on_piece, k) }, on_live, k)
+      fn(sent) { self.fallback_events_k(path, sent, on_headers, on_piece, k) }, on_live, k)
   }
   StationEventStream::{
     open_k: fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,

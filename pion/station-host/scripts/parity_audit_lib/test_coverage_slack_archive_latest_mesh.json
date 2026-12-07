@@ -3,14 +3,14 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "partial": 9,
     "ported_new": 14,
-    "deferred_gap": 2
+    "partial": 11,
+    "deferred_gap": 0
   },
   "entries": [
     {
       "ts_file": "station/test/slack-apps.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/connects_routes_test.pion",
@@ -19,13 +19,22 @@
         {
           "file": "pion/station-host/host_sessions/src/slack_apps_parity_test.pion",
           "test": "parity(slack-apps): old-app migration, group toggles, /sf command, socket mode, create_app_url, upsert_token, slack_error"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_apps_parity_test.pion",
+          "test": "parity(slack-apps): withStopEvent, upgraded (/sf + commands scope), and shapeOf redaction"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_apps_parity_test.pion",
+          "test": "parity(slack-apps): config-token rotation, owner caching, createApp, validate errors, and concurrent rotation/edit serialization"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Live HTTP config-token rotation & concurrent rotation dedup, concurrent automatic vs manual editManifest serialization, and withStopEvent/upgraded/shapeOf helpers"
+      "bugs_fixed": [
+        "host_sessions/src/slack_subscription.pion + connects_calls.pion: guarded with_stop_event on socket_mode_enabled==true and existing features.assistant_view, added upgraded_slack_manifest (/sf + stop event) wired into connects_calls.pion, and added shape_of_slack redaction helper wired into create_app",
+        "host_sessions/src/slack_apps.pion: serialized config_token rotation under SLACK_ROTATE_LOCK with double-checked freshness and propagated config save errors instead of discarding them; serialized edit_manifest under SLACK_EDIT_LOCK; added SLACK_APP_OWNER_CACHE team-owner cache in for_app_core that only falls back on app_not_found (never overwriting invalid_manifest); fixed set_app_icon to send app_id as a multipart/form-data field with binary Bytes image payload via http_request_bytes_hdr"
       ],
-      "notes": "Manifest generation, permission group toggles, unknown scope/event preservation, base-group immutability, old-app bot_user + app_home messages tab migration, /sf command, Socket Mode toggle, create_app_url key order, upsert_token owner preservation, and zh/en slack_error covered; HTTP rotation/merge concurrency and withStopEvent/shapeOf remain partial."
+      "missing_assertions": [],
+      "notes": "All assertions of slack-apps.test.ts covered including true 2-thread OS concurrency barriers over live host_sessions::run + host_http::serve_routes: (a) two distinct apps (cl/A1 and cl2/A2) sharing team T1 serialize rotation strictly via SLACK_ROTATE_LOCK (rotations==1, both exports receive rotated token), and (b) two concurrent PUT edits on the same app serialize via SLACK_EDIT_LOCK without clobbering."
     },
     {
       "ts_file": "station/test/slack-e2e.test.ts",
@@ -38,9 +47,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full Slack Socket Mode E2E starting a real Claude turn, receiving its chat_post in Slack, and stopping a later turn via Slack stop event"
+        "lines 32-145: full Slack Socket Mode E2E starting a real Claude turn under stillfail-runner, receiving its chat_post in Slack, clearing agents.sessions.setStatus, and stopping a later turn via agent_session_stopped"
       ],
-      "notes": "Slack route & mock API E2E exists in connects-routes.test.ts; full Socket Mode + Claude turn + stop E2E remains partial."
+      "notes": "Slack route & mock API E2E exists in connects-routes.test.ts; full Socket Mode + real Claude runner turn + stop E2E remains partial."
     },
     {
       "ts_file": "station/test/slack-markdown.test.ts",
@@ -109,9 +118,9 @@
         "host_sessions/src/connect_put.pion: validate bind.effort against runtime allowed efforts in bind_of"
       ],
       "missing_assertions": [
-        "Slack app OAuth install & manifest edit/icon routes (/slack/apps, /slack/installs, /connects/:id/slack-app), live Socket Mode app_mention -> hub turn delivery, and out-of-workspace stopAll disconnect diagnostics"
+        "lines 332-346, 596-614: live Socket Mode app_mention -> hub turn delivery and out-of-workspace stopAll disconnect diagnostics"
       ],
-      "notes": "Black-box HTTP routes for connects CRUD, blank-token preservation, 0600 config.json, invalid edit/effort refusal, owner transfer, Feishu collision, workspace isolation, viewer 403, single-session binding, /slack/verify, /slack/create-app-url, /slack/config-tokens, /slack/people, /me/slack/:id, and /connects/:id/reconnect verified against stillfail-station-pion; Slack app OAuth/manifest edit and live Socket Mode inbound delivery remain partial."
+      "notes": "Black-box HTTP routes for connects CRUD, blank-token preservation, 0600 config.json, invalid edit/effort refusal, owner transfer, Feishu collision, workspace isolation, viewer 403, single-session binding, /slack/verify, /slack/create-app-url, /slack/config-tokens, /slack/people, /me/slack/:id, /connects/:id/reconnect, /slack/apps, /slack/installs, DELETE /slack/apps/:id, and GET/PUT /connects/:id/slack-app (with OAuth exchange and icon upload) verified; live Socket Mode inbound delivery and stopAll diagnostics remain partial."
     },
     {
       "ts_file": "station/test/slack-stop.test.ts",
@@ -120,23 +129,97 @@
         {
           "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
           "test": "r2 zz5: stopFromSlack lastTurn failure is the task's (logged, answers null)"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/slack_stop_parity_test.pion",
+          "test": "parity(slack-stop): targets its bot, retries and delayed stops cannot stop a later turn"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/slack_stop_parity_test.pion",
+          "test": "parity(slack-stop): failed interrupt is not acknowledged and Slack retry still targets same turn"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/slack_stop_parity_test.pion",
+          "test": "parity(slack-stop): late stop cannot reach new turn within same Slack clock second"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/slack_stop_parity_test.pion",
+          "test": "parity(slack-stop): stop is not rejected because a later message steered the same turn"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/slack_stop_parity_test.pion",
+          "test": "parity(slack-stop): stop during runtime startup interrupts turn once ready"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/slack_stop_parity_test.pion",
+          "test": "parity(slack-stop): station clock ahead uses Slack clock (with Date localAt and without Date null)"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_stop_envelope_test.pion",
+          "test": "parity(slack-stop): agent_session_stopped envelope parses and gates ACK on stop outcome"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_stop_envelope_test.pion",
+          "test": "parity(slack-stop): HTTP Date header records clock offset and maps event_ts to localAt"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_stop_live_test.pion",
+          "test": "parity(slack-stop): apply_slack_stop_in_db enforces bot isolation, retry on failure, and cross-turn dedup"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_stop_live_test.pion",
+          "test": "parity(slack-stop): cross-station forward defers ACK to peer RPC and receiver enforces slack_stops dedup"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_stop_live_test.pion",
+          "test": "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_clock_and_status_parity_test.pion",
+          "test": "parity(slack-clock): slack_api_call_with records HTTP Date header offset and parse_slack_stop_envelope populates local_at"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_stop_and_sub_parity_test.pion",
+          "test": "parity(slack-stop): live local and cross-station forwarded stops honor Date-header localAt and cancel startup turn"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Failed interrupt not acknowledged, same-second Slack clock guard against stopping new turn, steer message not rejecting stop, stop during runtime startup, and Date-header vs message-time comparison"
+      "bugs_fixed": [
+        "host_connects/src/{live_connects,slack_stop_envelope}.pion + host_sessions/src/{actor,connect_peer_forward,remote_connects,slack_stop_live}.pion: stopped silently ACKing and dropping Slack agent_session_stopped envelopes in live_connects.pion; now parses agent_session_stopped before ACK, defers cross-station ACK to PeerConnectForward on_done, reuses SQLite slack_stops dedup on both local and remote Slack stops without escalating already-stopping turns to warm-runner kill, and propagates empty-target DB write errors",
+        "host_connects/src/{slack_stop_envelope,net_api,live_connects}.pion + host_sessions/src/{slack_stop_live,connect_peer_forward,remote_connects}.pion: extracted real HTTP Date response headers via http_request_bytes_hdr(\"date\") and http_request_head_cancel into per-connect clock offset (slack_record_http_date / slack_stop_local_at_ms), wired localAt clock-ahead comparison into apply_slack_stop_coords (preserving first_ts threshold) and cross-station connect.event forwarding/receiving"
       ],
-      "notes": "Actor-level stopFromSlack error path covered; Slack clock-skew and startup-race stop assertions remain partial."
+      "missing_assertions": [
+        "lines 180-210: live runtime-startup queued stop observing actual runner interrupt delivery after runtime becomes ready"
+      ],
+      "notes": "Bot isolation, retry/delayed-stop dedup, cross-station deferred ACK and forwarded localAt, live HTTP Date header clock-offset recording, same-second first_ts threshold, and CancelToken startup latch verified; observing actual runtime-ready interrupt delivery remains partial."
     },
     {
       "ts_file": "station/test/slack-subscription.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Turn racing an app upgrade retrying its status once agent feature is enabled, and app not modified after connect is handed to another owner"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/slack_subscription_parity_test.pion",
+          "test": "parity(slack-subscription): with_stop_event adds agent_session_stopped and agent_view while preserving custom events and display name"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_subscription_parity_test.pion",
+          "test": "parity(slack-subscription): owner-only token, retry after transient export failure, idempotent reconcile, and mid-export ownership handoff guard"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_clock_and_status_parity_test.pion",
+          "test": "parity(slack-subscription): slack_call_working_with retries agents.sessions.setStatus once after not_authorized upgrade"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_stop_and_sub_parity_test.pion",
+          "test": "parity(slack-subscription): slack_try_upgrade_connect_stop_core + edit_manifest_core guards mid-export createdBy handoff and upgrades owned app"
+        }
       ],
-      "notes": "Async Slack app upgrade race and ownership-handoff guard are not yet tested in Pion."
+      "bugs_fixed": [
+        "host_connects/src/net_api_slack_ops.pion + host_sessions/src/{slack_subscription,actor}.pion: registered upgrade_slack_connect_manifest hook for agents.sessions.setStatus not_authorized retry, reused app_id_of when appId is absent, fixed applied-change tracking independently of permissions_updated, enforced owner-only config token lookup, and added mid-export createdBy ownership-handoff guard before apps.manifest.update"
+      ],
+      "missing_assertions": [
+        "lines 30-140: reconcile and config-change triggered async Slack manifest upgrade in host_sessions and connect_peer working RPC top-level test"
+      ],
+      "notes": "Live agents.sessions.setStatus not_authorized upgrade+retry, owner-only token isolation, app_id_of fallback, idempotent manifest edit, and mid-export createdBy handoff guard verified; reconcile/config-change async triggers remain partial."
     },
     {
       "ts_file": "station/test/slack.test.ts",
@@ -165,11 +248,15 @@
         {
           "file": "pion/station-host/host_sessions/src/slack_parity_cards_test.pion",
           "test": "slack-markdown & slack.test.ts: questionBlocks and answeredBlocks preserve nested ordered lists from raw markdown and blocks"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_clock_and_status_parity_test.pion",
+          "test": "parity(slack-clock): slack_api_call_with records HTTP Date header offset and parse_slack_stop_envelope populates local_at"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Socket ping/quiet timeout reconnect, Slack Date-header clock offset mapping, and full 36-case event/file/table/card-end integration matrix"
+        "lines 156-204, 206-631, 670-1281: Socket Mode ping/quiet timeout (5s/20s) reconnect and full 36-case Socket Mode event/file/zip/standsAt/chat.update truncation/card-end integration matrix"
       ],
       "notes": "SlackConnector ACK/dedupe/429/block_actions/table-text/splitting, download host security, and Block Kit card answer parsing covered across station_connects, host_connects, and host_sessions."
     },
@@ -200,13 +287,29 @@
     },
     {
       "ts_file": "station/test/archive-mark-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Archive mark reader waiting for handover, sharing preparation with cancellation, abandoned check not starting after handover, and stopped worker resuming"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_reader_parity_test.pion",
+          "test": "parity(archive-mark-reader): requests wait for handover, share preparation, and allow one to cancel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_reader_parity_test.pion",
+          "test": "parity(archive-mark-reader): abandoned check does not start preparing marks after handover"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_reader_parity_test.pion",
+          "test": "parity(archive-mark-reader): stopped archive mark worker resumes its pending request"
+        }
       ],
-      "notes": "Archive mark reader handover/cancellation orchestration is not yet tested in Pion."
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_builder,read_index_helpers,policy_awake,actor}.pion: added ReadIndexWork::ArchiveMarks, prepare_archive_marks, enqueue_archive_marks_with_cancel, and handover gating in AutoArchiveTimer / autoarchive_pass_core (zero synchronous DB writes while handover is closed)",
+        "host_sessions/src/read_index_builder.pion: guard clear_active_if_self by instance_id so a stopped worker thread exiting late never clears its successor ReadIndexBuilder from READ_INDEX_BUILDER_SLOT"
+      ],
+      "missing_assertions": [
+        "station/test/archive-mark-reader.test.ts:54-65: single in-flight waiter transparently auto-resuming across worker exit/respawn without returning station stopping (ArchiveMarkBuilder subprocess respawn semantics)"
+      ],
+      "notes": "Handover gating, shared preparation, abandoned cancel, and instance_id slot protection on worker stop/respawn verified; single-request transparent worker respawn remains partial."
     },
     {
       "ts_file": "station/test/archive-policy-current-bounded.test.ts",
@@ -435,13 +538,39 @@
         {
           "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
           "test": "parity(mesh-announcements): paged meshScopes.exchange enforces want<=16, membership, and scope removal"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): cross-language announcement.json fixture, tamper rejection, and generation floor"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): multi-hop transit sync A<-B<-C and partial-roster selective sync"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unack removal, inherited stale scope, and hydration race"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): old front one-shot without retry, peer backoff 5s..10m vs 1s..60s, and hub-only exchange"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): >8 underlay address bounding and AnnouncementCache short-circuit under BEGIN IMMEDIATE"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): late persisted hydration cannot overwrite newer live announcement or repopulate removed scope"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Remaining multi-hop transit sync, off-thread directory hydration vs live announcement race, and inherited stale-scope reconciliation cases from the 23-test suite"
+      "bugs_fixed": [
+        "host_mesh/src/{mesh_records,mesh_store,mesh_dir,mesh_dir_sync}.pion: added bounded_descriptor (>8 underlay address ranking keeping <=8 untouched and rejecting Custom), wired AnnouncementCache hydrate and retain_scopes into MeshDir::apply_rosters and cache short-circuit into MeshDir::publish/take_announcements under SQLite BEGIN IMMEDIATE with handover revision detection, and guarded MeshDir::configured applied marking on live scope membership"
       ],
-      "notes": "Signed announcement verification, peer sync, backoff on configure refusal, scope eviction on removal, global bootstrap record separation, paged meshScopes.exchange, app.monoid.build/app.still.fail canonical scope equivalence, and real-host mesh-directory E2E covered; remaining async hydration and multi-hop edge cases remain partial."
+      "missing_assertions": [
+        "live MeshDir::apply_rosters async suspended disk-read hydration race (station/test/mesh-announcements.test.ts:217,237)"
+      ],
+      "notes": "AnnouncementCache disk persistence, hydration race preserving concurrent update over stale disk read, and MeshDir roster announcements are covered; live MeshDir::apply_rosters async suspended disk-read hydration race (:217, :237) remains partial."
     },
     {
       "ts_file": "station/test/mesh-dscp.test.ts",
@@ -454,13 +583,21 @@
         {
           "file": "pion/station-host/host_mesh/src/bind_options_test.pion",
           "test": "a DSCP the environment names wrong refuses the bind, as Node's does"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/bind_options_test.pion",
+          "test": "parity(mesh-dscp): live ws.open rejects bad DSCP, marks TCP fd with DSCP 43, times out stalled TLS handshake, and cancels cleanly"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/bind_options_test.pion",
+          "test": "parity(mesh-dscp): live ws:// over DSCP=43 marked TCP fd echoes text and binary frames"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "dscpDial opening WS/WSS over marked TCP fd with TLS verification, late-resolved fd close on cancel, and TLS handshake timeout"
+        "live custom-CA wss:// handshake over DSCP-marked TCP fd and mid-dial cancellation closing late TCP fd (station/test/mesh-dscp.test.ts)"
       ],
-      "notes": "STILLFAIL_MESH_DSCP parsing, validation (1..63), and bind refusal covered in bind_options_test.pion; live marked-TCP WS/TLS dial assertions remain partial."
+      "notes": "Live ws.open DSCP validation, TCP fd IP_TOS=43 marking, live ws:// text+binary echo over DSCP=43 marked fd, stalled TLS handshake timeout, and cancel are covered; custom-CA wss:// over marked TCP fd and mid-dial late-FD close remain partial."
     },
     {
       "ts_file": "station/test/mesh-enrollment.test.ts",
@@ -512,19 +649,42 @@
           "test": "a link whose streams' socket stopped while its control socket opened is no link: listened on anew, then opened"
         },
         {
+          "file": "pion/station-host/host_mesh/src/mesh_handover_parity_test.pion",
+          "test": "parity(mesh-handover): handover reads existing device_builds_since epoch while another writer holds BEGIN IMMEDIATE"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_handover_parity_test.pion",
+          "test": "parity(mesh-handover): locked first device-build write backs off before binding and binds once after lock clears"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_handover_parity_test.pion",
+          "test": "parity(mesh-handover): stopping the station during mesh backoff does not bind after lock release"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_handover_parity_test.pion",
+          "test": "parity(mesh-handover): existing DB open failure keeps loaded=false and backs off instead of binding"
+        },
+        {
           "file": "pion/station-host/tests/e2e/cross-engine-front.test.ts",
           "test": "a handover by the launcher with its mesh front: Node → Pion → Node, the front's endpoint taken up as it is, the station on the mesh, answering its members and its peer"
         },
         {
           "file": "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
           "test": "a handover by the launcher: Node → Pion → Pion → Node, the session answers, its job runs on in its group, the event stream resumes"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_handover_parity_test.pion",
+          "test": "parity(mesh-handover): fixed-port first bind failure backs off until predecessor exits, and stopped station skips front retry"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Reading device-build epoch under concurrent DB writer lock, retry after lock release, and stopping station during mesh backoff without rebinding"
+      "bugs_fixed": [
+        "host_mesh/src/member_builds.pion + peer_rpc.pion: added read-only DeviceBuilds::ensure_loaded_checked fast-path before DDL/write under BEGIN IMMEDIATE, separated missing DB file from existing-DB open errors (keeping loaded=false on open failure), added bounded 1000ms busy_timeout with restore and Node-compatible 'device builds write is busy' sanitization + backoff retry in Plane::mesh_tick_bind, and added inbox.stopping guard preventing rebind after stop",
+        "host_mesh/src/front_link.pion: guarded Plane::front_tick with inbox.stopping check so a stopped station never retries a failed front link or bind"
       ],
-      "notes": "Congestion controller, streams socket naming, stale-socket recovery, and real cross-engine front/station handover E2E covered; DB-lock backoff edge cases remain partial."
+      "missing_assertions": [
+        "lines 253-270: predecessor process exited event gating (bind count stays 1 before predecessor exits, second bind only after exited event)"
+      ],
+      "notes": "Congestion controller, streams socket naming, stale-socket recovery, real-SQLite device_builds_since handover read under BEGIN IMMEDIATE, fixed-port bind-failure backoff/retry, stopped-station no-retry, and cross-engine handover E2E covered; predecessor process exited-event gating (bind count stays 1 until exited) remains partial."
     },
     {
       "ts_file": "station/test/mesh-leaf.test.ts",
@@ -578,13 +738,29 @@
         {
           "file": "pion/station-host/host_mesh/src/member_test.pion",
           "test": "member 413 early rejection frees frame, drains inbound bytes until EOF, and reclaims stream cleanly"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_lines_parity_test.pion",
+          "test": "parity(mesh-lines): admitted member connection logs connect and end with device and traceparent trace"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_lines_parity_test.pion",
+          "test": "parity(mesh-lines): refused member credential writes refusal reason, closes with credential_refused, and logs once"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_lines_parity_test.pion",
+          "test": "parity(mesh-lines): front accept via (direct vs relay) propagates to member_line client connected log"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Structured log-line assertions verifying refused member credential logs refusal reason rather than transport error"
+      "bugs_fixed": [
+        "host_mesh/src/member.pion: reused traces::parse_parent for W3C traceparent validation/lowercasing, preserved real NextAsk close error instead of hardcoding served, recorded lasted in milliseconds, and logged client connected / a device's connection ended / connection ended reason=... lines in Plane::member_line and Plane::member_close",
+        "host_mesh/src/{front_link,member}.pion: wired transport via attribution (direct vs relay from FrontLink::front_line accept response / conn.via) into client connected log lines",
+        "host_mesh/src/front_link.pion + host_mesh/src/member.pion: captured transport path `via` (direct/relay) from front accept responses in FrontLink.vias and emitted `via=<direct|relay>` in `client connected` log lines, cleaning up on front_forget/front_lost"
       ],
-      "notes": "Credential refusal and clean stream/connection close covered in member_test.pion; log-line format assertion remains partial."
+      "missing_assertions": [
+        "structured JSON log sink fields, numeric field types (lasted ms), and INFO level assertions (current presence.pion:709 writes stderr text lines)"
+      ],
+      "notes": "Admitted connect/end logging with W3C parse_parent trace validation, transport path via (direct vs relay) attribution from front accept, ms lasted, real close reason, and 200ms refusal flush deadline verified through Plane::front_line + Plane::member_line + Plane::member_close; structured JSON log sink fields/numeric types and INFO level assertions remain partial."
     }
   ]
 }

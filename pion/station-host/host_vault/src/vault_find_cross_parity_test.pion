@@ -306,7 +306,7 @@ test "parity(vault-cross-workspace): owner isolation, archived-session guard, no
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()) }
+  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new() }
   let door = VaultDoor::{ actor: actor, data: dir, stop: stop, station: "st1" }
   let caller = Caller::{ token: "tok1", workspace: "ws_b" }
 
@@ -317,9 +317,9 @@ test "parity(vault-cross-workspace): owner isolation, archived-session guard, no
   let dup_ask = door.ask_with(caller, "ws_b", base_codec::json_obj([("item", text("Shared Token")), ("reason", text("deploy"))]), 1700000000000L, plain_yes, no_lock)
   debug_assert(match dup_ask { Err(msg) => msg.contains("Multiple secrets named"); Ok(_) => false }, "same-name local/cross collision refused")
 
-  // 4. Asking for a cross-workspace secret refuses cleanly instead of emitting an unapprovable dead-end card!
+  // 4. Asking for a cross-workspace secret without a lock refuses cleanly instead of emitting an unapprovable dead-end card!
   let cross_ask = door.ask_with(caller, "ws_b", base_codec::json_obj([("item", text("i_remote")), ("reason", text("deploy"))]), 1700000000000L, plain_yes, no_lock)
-  debug_assert(match cross_ask { Err(msg) => msg.contains("not yet supported"); Ok(_) => false }, "cross ask refuses cleanly without dead-end card")
+  debug_assert(match cross_ask { Err(msg) => msg.contains("lock"); Ok(_) => false }, "cross ask refuses cleanly without lock")
   debug_assert(db.first("SELECT 1 FROM vault_requests WHERE ws='ws_b'", []).unwrap_or(None).is_none(), "no unapprovable cross card written to vault_requests")
 
   // 5. end_session deletes vault_cross_listings for s1 while leaving s2's row untouched.

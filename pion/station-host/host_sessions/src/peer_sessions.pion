@@ -3,6 +3,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "js_json"
+import "jscase"
 import "readops_chats"
 import "readops_core"
 import "sql_db"
@@ -35,6 +36,7 @@ let PEER_CHAT_WRITES : Array[String] = [
 ]
 
 fn Remoting::peer_session(self : Remoting, w : World, owner : TurnOwner, waits : WaitPool, req : host_mesh::PeerRequest, request : base_codec::Json) -> Bool {
+  search_peer_heard(req.peer)
   let method = field(request,"method")
   if !PEER_CHAT_READS.contains(method) && !PEER_CHAT_WRITES.contains(method) { return false }
   let ws = match peer_workspace(req,request) { Ok(v) => v; Err(e) => { req.answer(Err(e)); return true } }
@@ -179,7 +181,7 @@ fn peer_chat_list(db : sql_db::Db, cloud : base_codec::Json, ws : String, args :
   let routed = base_codec::json_obj([
     ("ws",base_codec::json_str(ws)),
     ("home",base_codec::json_str(field(cloud,"workspace"))),
-    ("query",base_codec::json_str(query)),
+    ("query",base_codec::json_str(jscase::lower(query))),
     ("model",base_codec::json_str(model)),
     ("createdBy",base_codec::json_str(if station_common::ascii_lower(creator) == "me" { "" } else { creator })),
     ("archived",archived),("project",project),("offset",base_codec::json_int(offset)),("limit",base_codec::json_int(limit)),

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "codec"
+import "collections"
 import "settings"
 import "sf"
 import "ui"
@@ -33,7 +34,7 @@ fn live_watch_reset() -> Unit {
 ///|
 /// Updates the watched-chat state from the host's `"native:watch.state"` event JSON.
 pub fn live_watch_said(json : String) -> Unit {
-  let parsed = match mbt_compat::mbt_json_parse(json) {
+  let parsed = match codec::parse_json(json) {
     Ok(v) => Some(v)
     Err(_) => return
   }
@@ -41,7 +42,7 @@ pub fn live_watch_said(json : String) -> Unit {
   let can_notify = settings::flag(parsed, "canNotify")
   let watch = settings::field(parsed, "watch")
   let (station, session, title) = match watch {
-    Some(mbt_compat::MbtJson::Object(_)) => (
+    Some(codec::Json::Object(_)) => (
       settings::text(watch, "station"),
       settings::text(watch, "session"),
       settings::text(watch, "title"),
@@ -66,7 +67,7 @@ pub fn live_watch_is(station : String, session : String) -> Bool {
 
 ///|
 /// Localized strings passed to Android's LiveWatchService so its notification matches the app language.
-pub fn live_watch_texts() -> mbt_compat::MbtJson {
+pub fn live_watch_texts() -> codec::Json {
   let keys = [
     "android-misc.liveWatch.channel",
     "android-misc.liveWatch.stop",
@@ -87,11 +88,11 @@ pub fn live_watch_texts() -> mbt_compat::MbtJson {
     "android-misc.liveWatch.failedHidden",
     "android-misc.liveWatch.doneHidden",
   ]
-  let pairs : Array[(String, mbt_compat::MbtJson)] = []
+  let pairs : Array[(String, codec::Json)] = []
   for k in keys {
-    pairs.push((k, mbt_compat::MbtJson::String(sf::t(k))))
+    pairs.push((k, codec::Json::String(sf::t(k))))
   }
-  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(pairs))
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
 }
 
 ///|
@@ -106,7 +107,7 @@ pub fn live_watch_sync_texts() -> Unit {
     return
   }
   live_watch_texts_lang.v = lang
-  ui::native_call("watch.texts", mbt_compat::json_to_codec(live_watch_texts())) |> ignore
+  ui::native_call("watch.texts", live_watch_texts()) |> ignore
 }
 
 ///|
@@ -116,12 +117,12 @@ pub fn live_watch_toggle(src : Source, r : ChatRef) -> Unit {
     return
   }
   if live_watch_is(r.station, r.session) {
-    let params = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("clear", mbt_compat::MbtJson::True)]))
+    let params = codec::Json::Object(collections::ordered_map_from_array([("clear", codec::Json::True)]))
     ui::haptic(ui::Haptic::Confirm)
-    ui::native_call("watch.set", mbt_compat::json_to_codec(params), on_got=fn(res) {
+    ui::native_call("watch.set", params, on_got=fn(res) {
       match res {
         Ok(j) => {
-          live_watch_said(mbt_compat::json_of_codec(j).stringify())
+          live_watch_said(j.stringify())
           toast_later(sf::t("android-misc.liveWatch.stopped"))
         }
         Err(_) => toast_later(sf::t("android-misc.liveWatch.actionFailed"))
@@ -138,18 +139,18 @@ pub fn live_watch_toggle(src : Source, r : ChatRef) -> Unit {
     }
     return
   }
-  let pairs : Array[(String, mbt_compat::MbtJson)] = [
-    ("station", mbt_compat::MbtJson::String(r.station)),
-    ("session", mbt_compat::MbtJson::String(r.session)),
-    ("title", mbt_compat::MbtJson::String(r.title)),
+  let pairs : Array[(String, codec::Json)] = [
+    ("station", codec::Json::String(r.station)),
+    ("session", codec::Json::String(r.session)),
+    ("title", codec::Json::String(r.title)),
     ("texts", live_watch_texts()),
   ]
-  let params = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(pairs))
+  let params = codec::Json::Object(collections::ordered_map_from_array(pairs))
   ui::haptic(ui::Haptic::Confirm)
-  ui::native_call("watch.set", mbt_compat::json_to_codec(params), on_got=fn(res) {
+  ui::native_call("watch.set", params, on_got=fn(res) {
     match res {
       Ok(j) => {
-        live_watch_said(mbt_compat::json_of_codec(j).stringify())
+        live_watch_said(j.stringify())
         toast_later(sf::t("android-misc.liveWatch.started"))
       }
       Err(why) =>

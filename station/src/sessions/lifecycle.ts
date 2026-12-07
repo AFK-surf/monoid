@@ -14,8 +14,8 @@ import { cloneFile } from "../ops/clone.ts";
 import { DISK_LOW_BYTES } from "../ops/disk.ts";
 import { PlaceRefused } from "../ops/places.ts";
 import { log } from "../ops/log.ts";
-import { tr, type Lang, stationLang } from "../ops/i18n.ts";
-import { code, render } from "../ops/notice-code.ts";
+import { Said, type Lang, stationLang } from "../ops/i18n.ts";
+import { CodedRefusal, type NoticeCode, code, render } from "../ops/notice-code.ts";
 import { clean, inside, samePath, within } from "../ops/paths.ts";
 import { RELIEVE_FULL_EVERY_MS, pruneRepoWorktrees, relieveOrphanTranscripts, treeBytes } from "../ops/storage.ts";
 import { IDLE_MEASURED_MAX, emptyUpkeepState, patchUpkeepState } from "../ops/upkeep-state.ts";
@@ -37,7 +37,7 @@ import { collectWorktreeRegistrations, jsonlFilesSoon, packed, removeWorktreeReg
 import { agentHomes } from "./agent-home.ts";
 import { safeUrl } from "./clones.ts";
 import { roomOfSoon } from "./footprint.ts";
-import { noProfileHere, type Profile, type Runtime, runtimeNamed, runtimeTitle } from "./config.ts";
+import { noProfileHereCode, type Profile, type Runtime, runtimeNamed, runtimeTitle } from "./config.ts";
 import { serves } from "./pool.ts";
 import { billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
 import { migratePresetProjectsByRenames, parsePresetProjectsMeta } from "../api/routes/preset-projects.ts";
@@ -75,11 +75,14 @@ export type NewChat = {
   presetCopy?: PresetCopy | null;
 };
 
+/// Main's English text of a refusal here, its code beside it; the status is the route's (`as(400, …)` of routes/hub.ts).
+const withCode = (text: string, errorCode: NoticeCode) => new CodedRefusal(text, { errorCode });
+
 function checkSpeed(runtime: string, speed: ModelSpeed | null | undefined, supportsUltrafast: boolean, lang: Lang): void {
   if (speed == null) return;
-  if (modelSpeed(speed) === null || !FAST_RUNTIMES.includes(runtime as Runtime)) throw new Error(tr(lang, "station.speed.invalid"));
+  if (modelSpeed(speed) === null || !FAST_RUNTIMES.includes(runtime as Runtime)) throw new Said(code("station.speed.invalid"), lang);
   if (speed === "ultrafast" && (runtime !== "codex" || !supportsUltrafast)) {
-    throw new Error(tr(lang, "station.speed.ultrafast_unavailable"));
+    throw new Said(code("station.speed.ultrafast_unavailable"), lang);
   }
 }
 
@@ -105,7 +108,7 @@ async function bindSingleInTurn(hub: Hub, connectId: string, target: string | nu
     return key;
   }
   const row = hub.store.getSession(target);
-  if (!row) throw new Error(`unknown session ${target}`);
+  if (!row) throw withCode(`unknown session ${target}`, code("station.refused.chat.gone"));
   if (row.runtime !== connect.bind.runtime) throw new Error(`session ${target} runs ${row.runtime}, the connect runs ${connect.bind.runtime}`);
   // A connect's sessions are its workspace's chats: none of another workspace.
   const home = hub.workspaces()[0] ?? null;
@@ -172,7 +175,7 @@ export function say(hub: Hub, thread: number, user: string, text: string, attach
   once?: { before: () => void; inserted: (n: number) => void; targets: () => string[]; workspace: string | null }): number {
   const checkChat = () => {
     stillfailChat(hub, thread);
-    if (hub.store.manuallyArchived(thread)) throw new Error(tr(stationLang(), "station.chat.archived"));
+    if (hub.store.manuallyArchived(thread)) throw new Said(code("station.chat.archived"), stationLang());
   };
   checkChat();
   const before = once === undefined ? undefined : () => { once.before(); checkChat(); };
@@ -286,20 +289,20 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   const before = made();
   if (before !== null) return before;
   const runtime = options.runtime;
-  if (config.disabledRuntimes.includes(runtime)) throw new Error(tr(lang, "station.runtime.disabled", { runtime: runtimeTitle(runtime) }));
+  if (config.disabledRuntimes.includes(runtime)) throw new Said(code("station.runtime.disabled", { runtime: runtimeTitle(runtime) }), lang);
   const all = config.profiles.filter((p) => p.runtimes.includes(runtime));
-  if (all.length === 0) throw new Error(`no ${runtime} profile configured`);
+  if (all.length === 0) throw withCode(`no ${runtime} profile configured`, code("station.refused.profile.noneForRuntime", { runtime: runtimeTitle(runtime) }));
   const rawList = Array.isArray(options.profiles) ? [...new Set(options.profiles.map((x) => x.trim()).filter((x) => x !== ""))] : [];
   const wantedProfiles = rawList.length > 0 ? rawList : options.profile ? [options.profile] : null;
   if (wantedProfiles !== null) {
     for (const id of wantedProfiles) {
       const requested = all.find((p) => p.id === id);
-      if (requested?.enabled === false) throw new Error(tr(lang, "station.profile.disabled", { profile: requested.name }));
+      if (requested?.enabled === false) throw new Said(code("station.profile.disabled", { profile: requested.name }), lang);
     }
   }
   const here = new Set(hub.profilesIn(options.ws ?? null).map((p) => p.id));
   const profiles = all.filter((p) => here.has(p.id));
-  if (profiles.length === 0) throw new Error(noProfileHere(lang, runtime, all));
+  if (profiles.length === 0) throw new Said(noProfileHereCode(runtime, all), lang);
   const model = trimmed(options.model);
   // (what its preset binds it to, held here too: an app from before or another way in changes none of it)
   const bound = options.presetCopy ?? (preset !== null ? await hub.presets.get(options.ws ?? hub.workspaces()[0] ?? null, preset) : null);
@@ -321,10 +324,10 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
       const found = profiles.find((p) => p.id === id);
       if (!found) {
         const there = all.find((p) => p.id === id);
-        throw new Error(there ? tr(lang, "station.profile.notHere", { profile: there.name }) : `no ${runtime} profile ${id}`);
+        throw there ? new Said(code("station.profile.notHere", { profile: there.name }), lang) : new Error(`no ${runtime} profile ${id}`);
       }
       if (!serves(found, model)) {
-        throw new Error(model !== null ? tr(lang, "station.profile.modelOff", { profile: found.name, model }) : `profile "${found.name}" has all models disabled`);
+        throw model !== null ? new Said(code("station.profile.modelOff", { profile: found.name, model }), lang) : withCode(`profile "${found.name}" has all models disabled`, code("station.refused.profile.allModelsOff", { name: found.name }));
       }
       subset.push(found);
     }
@@ -1634,7 +1637,7 @@ async function copyTranscript(roots: Roots, session: MachineSession, shared: str
 /// working directory. Each chat links to the conversation as it was at import.
 export async function continueMachineSession(hub: Hub, roots: Roots, found: MachineSession, createdBy: string, lang: Lang = stationLang(), ws: string | null = null): Promise<[string, ThreadRow]> {
   if (found.runtime !== "agy") return continueFound(hub, roots, found, createdBy, lang, ws);
-  if (ws !== null) throw new Error(tr(lang, "station.session.agyHomeOnly"));
+  if (ws !== null) throw new Said(code("station.session.agyHomeOnly"), lang);
   const dir = sharedTranscripts(hub.config().dataDir, "agy");
   await mkdir(dir, { recursive: true });
   return withLock(dir, () => continueFound(hub, roots, found, createdBy, lang, ws));
@@ -1646,7 +1649,7 @@ async function continueFound(hub: Hub, roots: Roots, found: MachineSession, crea
   // One it went on in (a runtime session left for a new one included).
   const going = store.sessionOfRuntime(runtime, found.id);
   if (going) {
-    if (runtime === "agy" && going.ws != null) throw new Error(tr(lang, "station.session.agyInUse"));
+    if (runtime === "agy" && going.ws != null) throw new Said(code("station.session.agyInUse"), lang);
     const thread = store.homeChat(going.key) ?? (runtime === "agy" ? openChat(hub, going.key, createdBy, going.title) : null);
     if (thread) {
       if (going.archivedAt !== null) {
@@ -1662,7 +1665,7 @@ async function continueFound(hub: Hub, roots: Roots, found: MachineSession, crea
   try {
     if (found.runtime !== "agy") await hub.places.directory(found.cwd, { lang });
   } catch (e) {
-    if (e instanceof PlaceRefused && (e.reason === "gone" || e.reason === "not_a_directory")) throw new Error(tr(lang, "station.session.cwdGone", { cwd: found.cwd }));
+    if (e instanceof PlaceRefused && (e.reason === "gone" || e.reason === "not_a_directory")) throw new Said(code("station.session.cwdGone", { cwd: found.cwd }), lang);
     throw e;
   }
   // Looked at again, in case it was continued meanwhile.
@@ -1674,7 +1677,7 @@ async function continueFound(hub: Hub, roots: Roots, found: MachineSession, crea
   const config = hub.config();
   // On the profiles the chat's workspace runs on.
   const profiles = hub.profilesIn(ws).filter((p) => p.runtimes.includes(runtime));
-  if (profiles.length === 0) throw new Error(tr(lang, "station.session.noProfile", { runtime: runtimeTitle(runtime) }));
+  if (profiles.length === 0) throw new Said(code("station.session.noProfile", { runtime: runtimeTitle(runtime) }), lang);
   // The model it ran, where a profile runs it; else the one picked runs its own.
   const keptModel = found.model !== null && profiles.some((p) => p.models.includes(found.model!)) ? found.model : null;
   const profile = hub.accounts.pick(profiles, keptModel, false);

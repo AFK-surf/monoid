@@ -82,7 +82,7 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
   let stop = self.stop
   spawn(s, fn() -> Unit {
     let outcome = match to {
-      None => start_update(w, stop, data, app, base, channel, installed, override_meta, lang, product, at)
+      None => start_update(w, stop, data, app, base, channel, installed, override_meta, lang, product, at, works, door)
       Some(v) => start_back(w, stop, data, app, channel, v, lang, at, was_auto)
     }
     works.put(door, Work::Started(at, outcome))
@@ -92,7 +92,7 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
 
 // The station's installer of the latest release planned (release.ts `planUpdate`), handed what a delta made of the
 // release this one runs (`takeDelta`), and started apart from the station.
-fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app : String, base : String, channel : String, installed : String, override_meta : Option[station_cli::OverrideMeta], lang : station_ops::Lang, product : station_ops::Product, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
+fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app : String, base : String, channel : String, installed : String, override_meta : Option[station_cli::OverrideMeta], lang : station_ops::Lang, product : station_ops::Product, at : Int64, works : Works, door : host_upkeep::UpdatesDoor) -> Result[StartedUpdate, host_upkeep::Said] {
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
   let ports = build_host_cli_ports(w, data, app, stop=Some(stop))
   let env : Map[String, String] = Map::new()
@@ -102,7 +102,8 @@ fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app 
     Err(e) => return Err(host_upkeep::Said::Text(e))
   }
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
-  let handed = station_cli::take_delta(plan, app, ports)
+  works.put(door, Work::Planned(at))
+  let handed = station_cli::take_delta(plan, app, ports, deadline_ms=Some(clock_now_ms(w) + 90000L))
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
   let given : Array[(String, String)] = [("STILLFAIL_DATA", data)]
   for kv in plan.env { given.push(kv) }

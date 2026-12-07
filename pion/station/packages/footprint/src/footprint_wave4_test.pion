@@ -358,3 +358,77 @@ test "w4-footprint: all 21 rebuildable dirs, exact hardlink-dedup bytes, nonexis
     _ => panic("missing rebuild array in room")
   }
 }
+
+test "w7-footprint: cooperative cancellation aborts before walk (0 lstats) and mid-walk, then subsequent uncancelled measure succeeds" {
+  let stats : Map[String, StatInfo] = Map::new()
+  let dirs : Map[String, Array[String]] = Map::new()
+  let mut ino = 1L
+  let add_dir = fn(p : String, kids : Array[String]) -> Unit {
+    ino = ino + 1L
+    stats.set(p, StatInfo::{ code: 0, kind: 2L, dev: 1L, ino: ino, nlink: 1L, blocks: 8L })
+    dirs.set(p, kids)
+  }
+  let top_kids : Array[String] = []
+  for d in 0..<12 {
+    let dn = "d" + d.to_string()
+    top_kids.push(dn)
+    let files : Array[String] = []
+    for f in 0..<20 {
+      let fnm = "f" + f.to_string()
+      files.push(fnm)
+      ino = ino + 1L
+      stats.set("/c/" + dn + "/" + fnm, StatInfo::{ code: 0, kind: 1L, dev: 1L, ino: ino, nlink: 1L, blocks: 4L })
+    }
+    add_dir("/c/" + dn, files)
+  }
+  add_dir("/c", top_kids)
+
+  let lstat_calls : Array[Int] = [0]
+  let ops = FsOps::{
+    lstat: fn(p : String) -> StatInfo {
+      lstat_calls[0] = lstat_calls[0] + 1
+      match stats.get(p) {
+        Some(s) => s
+        None => StatInfo::{ code: 1, kind: 0L, dev: 0L, ino: 0L, nlink: 0L, blocks: 0L }
+      }
+    },
+    readdir: fn(p : String) -> (Bytes, Int) {
+      match dirs.get(p) {
+        Some(n) => (w4_fp_pack(n), 0)
+        None => (Bytes::new(0), 1)
+      }
+    },
+    exists: fn(p : String) -> Bool { stats.get(p).is_some() },
+    is_dir: fn(p : String) -> Bool {
+      match stats.get(p) {
+        Some(s) => s.kind == 2L
+        None => false
+      }
+    },
+    head: fn(_p : String, _m : Int) -> (Bytes, Int) { (Bytes::new(0), 1) },
+    now_ms: fn() -> Int64 { 1000L },
+  }
+  let req = "{\"path\":\"/c\",\"finding\":false,\"strict\":true,\"maxEntries\":5000,\"maxDurationMs\":60000}"
+
+  // 1. Pre-aborted cancel: fails immediately with ABORT_ERR and 0 lstats.
+  lstat_calls[0] = 0
+  let pre = answer_with_ops_cancel(req, "/", ops, fn() -> Bool { true })
+  let pre_s = base_codec::json_stringify(pre)
+  expect(pre_s.contains("\"code\":\"ABORT_ERR\"") && pre_s.contains("\"error\":\"aborted\""), "pre-abort error: " + pre_s)
+  expect(lstat_calls[0] == 0, "pre-abort must not touch filesystem, got lstats=" + lstat_calls[0].to_string())
+
+  // 2. Mid-walk cancel: aborts after 5 lstats instead of walking all 253 entries.
+  lstat_calls[0] = 0
+  let mid = answer_with_ops_cancel(req, "/", ops, fn() -> Bool { lstat_calls[0] >= 5 })
+  let mid_s = base_codec::json_stringify(mid)
+  expect(mid_s.contains("\"code\":\"ABORT_ERR\"") && mid_s.contains("\"error\":\"aborted\""), "mid-walk abort error: " + mid_s)
+  expect(lstat_calls[0] >= 5 && lstat_calls[0] < 20, "mid-walk abort stopped early, got lstats=" + lstat_calls[0].to_string())
+
+  // 3. Subsequent uncancelled measure completes cleanly with exact byte total.
+  lstat_calls[0] = 0
+  let after = answer_with_ops_cancel(req, "/", ops, fn() -> Bool { false })
+  expect(w4_fp_complete(after), "subsequent measure completes: " + base_codec::json_stringify(after))
+  // 13 dirs * 4096 + 240 files * 2048 = 53248 + 491520 = 544768
+  expect(w4_fp_size(after) == 544768L, "exact post-abort bytes: " + w4_fp_size(after).to_string())
+  expect(lstat_calls[0] == 253, "full walk visited all 253 entries: " + lstat_calls[0].to_string())
+}

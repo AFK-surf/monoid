@@ -65,9 +65,9 @@ done
       assert.equal(existsSync(join(station, "linux-portal.py")), platform.startsWith("linux-"));
       assert.equal(existsSync(join(station, "linux-gamepad.py")), platform.startsWith("linux-"));
       assert.equal(existsSync(join(station, "stillfail-screen-linux")), platform.startsWith("linux-"), `${platform}: native Linux screen helper`);
-      // the Pion reader (scripts/native.ts `pion-reader`) and opt-in full Pion station (`station-pion`), every platform's
-      assert.ok(existsSync(join(station, win ? "stillfail-pion.exe" : "stillfail-pion")), `${platform}: the Pion reader`);
+      // Multi-call Pion binary (`stillfail-station-pion`, symlinked as `stillfail-pion` on Unix; Windows resolves `stillfail-station-pion.exe` directly).
       assert.ok(existsSync(join(station, win ? "stillfail-station-pion.exe" : "stillfail-station-pion")), `${platform}: the Pion station`);
+      assert.equal(existsSync(join(station, win ? "stillfail-pion.exe" : "stillfail-pion")), !win, `${platform}: Unix symlink, no Windows duplicate`);
       assert.ok(existsSync(join(root, "out/stillfail/rescue", win ? "stillfail-rescue.exe" : "stillfail-rescue")), `${platform}: the rescue daemon seed`);
       assert.equal(existsSync(join(station, "stillfail-screen.exe")), win, `${platform}: the Windows screen helper`);
       assert.equal(existsSync(join(station, "agent-desktop.exe")), win, `${platform}: agent-desktop`);

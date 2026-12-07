@@ -1,4 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -11,6 +14,12 @@
 #include <unistd.h>
 
 extern char **environ;
+
+#ifndef MONOID_TUI_VERSION
+#define MONOID_TUI_VERSION "0.1.0-dev"
+#endif
+
+const char *monoid_tui_version(void) { return MONOID_TUI_VERSION; }
 
 enum { LIMIT = 4 * 1024 * 1024 };
 static char *buffer;
@@ -121,6 +130,7 @@ int monoid_tui_edit(const char *data, int len) {
 
 int monoid_tui_open_link(const char *text, int len) {
     if (len <= 0 || memchr(text, 0, (size_t)len)) return -1;
+    if (getenv("SSH_CONNECTION") || getenv("SSH_TTY") || getenv("SSH_CLIENT")) return -2;
 #ifndef __APPLE__
     if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return -1;
     const char *program = "xdg-open";

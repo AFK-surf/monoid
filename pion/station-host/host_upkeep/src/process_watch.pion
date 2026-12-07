@@ -15,7 +15,7 @@ let HISTORY_MS : Int64 = 600000L
 // Woken, how long after the first look (what the next is counted from) the second is, for figures at once.
 pub let FIRST_MS : Int64 = 1000L
 
-// A process of the machine's table (`ps -axo pid=,ppid=,pgid=,rss=,comm=`).
+// A process of the machine's table (`ps -axo pid=,ppid=,pgid=,rss=,comm=`; on Windows `stillfail-runner --ps`).
 pub struct WatchedProc { pub pid : Int; pub ppid : Int; pub pgid : Int; pub bytes : Int64; pub command : String }
 
 // Whose a process is: a chat's, the agents', the station's.
@@ -87,10 +87,10 @@ pub fn parse_ps_args(text : String) -> Map[Int, String] {
   out
 }
 
-// A program as people know it: its executable's name.
+// A program as people know it: its executable's name (after a `/`, or a Windows path's `\`).
 pub fn program_of(command : String) -> String {
   let mut i = command.length()
-  while i > 0 && command.code_unit_at(i - 1) != 47 { i -= 1 }
+  while i > 0 && command.code_unit_at(i - 1) != 47 && command.code_unit_at(i - 1) != 92 { i -= 1 }
   let name = command.slice(i, command.length())
   if name == "" { "?" } else { name }
 }
@@ -451,8 +451,9 @@ fn parse_paused_pids(text : String) -> Result[Array[Int], String] {
 }
 
 // Resumes processes a previous station paused and wrote down in `file` on startup, then removes `file`
-// (even if corrupt), matching `station/src/jobs/memory.ts` `resumePausedBefore`.
-fn resume_paused_before(file : String, signal : (Int, Int) -> Unit) -> Result[Array[Int], String] {
+// (even if corrupt), matching `station/src/jobs/memory.ts` `resumePausedBefore`: SIGCONT each, or where signals pause
+// nothing (Windows) `pause` all at once, removing `file` only once that is done.
+fn resume_paused_before(file : String, signal : (Int, Int) -> Unit, pause : Option[(Array[Int], Bool) -> Unit] = None) -> Result[Array[Int], String] {
   let text = match station_sys::read_file_strict(file) {
     Ok(b) => b.to_string()
     Err(_) => return Ok([])
@@ -460,7 +461,10 @@ fn resume_paused_before(file : String, signal : (Int, Int) -> Unit) -> Result[Ar
   let parsed = parse_paused_pids(text)
   match parsed {
     Ok(pids) => {
-      for pid in pids { signal(pid, SIG_CONT) }
+      match pause {
+        Some(p) => p(pids, false)
+        None => { for pid in pids { signal(pid, SIG_CONT) } }
+      }
       let _ = station_sys::unlink(file)
       Ok(pids)
     }

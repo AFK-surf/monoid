@@ -405,9 +405,101 @@ test "parity(chat-share-index): recursive OFF/ON replacements, rowid replacement
   drain_shares(db_rb)
   debug_assert(br_count(db_rb, "SELECT COUNT(*) AS n FROM chat_share_targets") == 3, "3 targets after retry")
 
-  // 3. Unusual old share values (invalid JSON / non-numeric used) handled safely without crashing.
+  // 3. Unusual old share values (invalid JSON / non-numeric used) mark chat_share_uncertain, fall back safely, and recover once 'old' is deleted (TS:125-132).
   debug_assert(db_rb.run("INSERT INTO chat_shares(session,shared,write,by,at) VALUES('invalid','not json',0,'a',?1),('old','[{\"workspace\":\"one\"}]',0,'a','not-a-number')", [sql_db::int64_to_json(now)]).is_ok(), "unusual")
   drain_shares(db_rb)
-  debug_assert(station_store::chat_shares(db_rb, now).is_ok(), "unusual values safe")
+  debug_assert(br_count(db_rb, "SELECT COUNT(*) AS n FROM chat_share_uncertain WHERE session='old'") == 1, "old marked uncertain")
+  debug_assert(station_store::chat_shares(db_rb, now).is_ok(), "unusual values fall back safely")
+  debug_assert(db_rb.run("DELETE FROM chat_shares WHERE session='old'", []).is_ok(), "delete old")
+  drain_shares(db_rb)
+  debug_assert(br_count(db_rb, "SELECT COUNT(*) AS n FROM chat_share_uncertain") == 0, "uncertain cleared after deleting old")
+  debug_assert(station_store::chat_shares(db_rb, now).is_ok(), "indexed share lookup restored after deleting old")
   db_rb.close()
+}
+
+test "parity(chat-share-index): two-connection WAL single-snapshot read for live, due, and lapsed share queries" {
+  let idle = station_store::XSHARE_IDLE_MS
+  let now = 10_000L + idle
+  let mk_json = fn(ws : String, used : Int64) -> String {
+    "[{\"workspace\":\"" + ws + "\",\"used\":" + used.to_string() + "}]"
+  }
+  let dir = br_tmp_dir("share-snap")
+  let path = dir + "/store.db"
+  let db = br_open_file_db(path, true)
+  let old = br_open_file_db(path, false)
+  debug_assert(old.run("INSERT INTO chat_shares(session,shared,write,by,at) VALUES('first',?1,0,'a',?2)", [base_codec::json_str(mk_json("one", now - idle - 100L)), sql_db::int64_to_json(now)]).is_ok(), "seed first")
+  let drain = fn(d : sql_db::Db) -> Unit {
+    for _ in 0..<40 {
+      match builders_legacy::share_step(d, limit=3) {
+        Ok(true) => break
+        Ok(false) => ()
+        Err(e) => panic("share_step failed")
+      }
+    }
+  }
+  debug_assert(builders_legacy::share_install(db).is_ok(), "install")
+  drain(db)
+
+  // 1) Concurrent insert during chat_shares() must not leak into the active read snapshot.
+  let mut changed1 = false
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("chat_share_index_meta") && !changed1 {
+      changed1 = true
+      let _ = old.run("INSERT INTO chat_shares(session,shared,write,by,at) VALUES('later',?1,0,'a',?2)", [base_codec::json_str(mk_json("two", now - 1L)), sql_db::int64_to_json(now)])
+    }
+  }))
+  match station_store::chat_shares(db, now) {
+    Ok(live) => debug_assert(live.length() == 0, "snapshot before concurrent insert sees 0 live")
+    Err(e) => panic(e.message)
+  }
+  db.set_query_observer(None)
+  debug_assert(changed1, "observer fired concurrent insert")
+  match station_store::chat_shares(db, now) {
+    Ok(live) => debug_assert(live.length() == 1 && live[0].0 == "later", "next read sees later")
+    Err(e) => panic(e.message)
+  }
+
+  // 2) Concurrent update during lapse_chat_shares() keeps snapshot consistent.
+  let mut changed2 = false
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("chat_share_index_meta") && !changed2 {
+      changed2 = true
+      let _ = old.run("UPDATE chat_shares SET shared=?1 WHERE session='first'", [base_codec::json_str(mk_json("three", now - 10L))])
+    }
+  }))
+  let due_before = match station_store::lapse_chat_shares(db, now - 200L, now) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  db.set_query_observer(None)
+  debug_assert(changed2, "observer fired concurrent update")
+  debug_assert(due_before.0 == ["first"], "snapshot before update sees exact due=['first']")
+  let due_after = match station_store::lapse_chat_shares(db, now - 200L, now) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(due_after.0.length() == 0, "next read sees exact due=[] after first updated to live")
+
+  // Drain index, then test concurrent lapse during lapsed_share_workspaces().
+  drain(db)
+  let mut changed3 = false
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("chat_share_index_meta") && !changed3 {
+      changed3 = true
+      let _ = old.run("UPDATE chat_shares SET shared=?1 WHERE session='first'", [base_codec::json_str(mk_json("one", now - idle - 1L))])
+    }
+  }))
+  match station_store::lapsed_share_workspaces(db, Some(["one", "three"]), now) {
+    Ok(lapsed) => debug_assert(lapsed.length() == 0, "snapshot before lapse sees 0 lapsed")
+    Err(e) => panic(e.message)
+  }
+  db.set_query_observer(None)
+  debug_assert(changed3, "observer fired concurrent lapse")
+  match station_store::lapsed_share_workspaces(db, Some(["one", "three"]), now) {
+    Ok(lapsed) => debug_assert(lapsed.length() == 1 && lapsed[0] == "one", "next read sees one lapsed")
+    Err(e) => panic(e.message)
+  }
+  old.close()
+  db.close()
+  br_rm_dir(dir)
 }

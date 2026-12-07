@@ -64,7 +64,7 @@ export const MeshLive = Layer.effectDiscard(
     const screens = yield* ScreenRegistry;
     const events = yield* Events;
     const rigSide = yield* RigSide;
-    const { restartFront, data } = yield* Paths;
+    const { restartFront, onHubSleep, data } = yield* Paths;
     const run = Effect.gen(function* () {
       // Not in a workspace yet: on the mesh once `enroll` writes cloud.json.
       if (!cloud.state.state) yield* cloud.changes.pipe(Stream.filter(() => cloud.state.state !== null), Stream.runHead);
@@ -149,7 +149,7 @@ export const MeshLive = Layer.effectDiscard(
         (target, workspace) => meshDirectory?.scopeFor(target, workspace));
       const hub = yield* followHub(plane, () => config.raw(), {
         station: endpoint.id(), data, iroh: irohCall, peers, side,
-        admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential,
+        admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential, sleep: onHubSleep ? { store, onSleep: onHubSleep } : undefined,
         dial: hubDialFor(native),
         answerDirectory: (peer, workspace, request) => meshDirectory === undefined
           ? Promise.reject(new Error("native mesh directory is not available"))
@@ -184,6 +184,8 @@ export const MeshLive = Layer.effectDiscard(
         }));
       }
       peers.attach(call);
+      // (off the mesh once this run ends, until keptRunning's next one attaches its own)
+      yield* Effect.addFinalizer(() => Effect.sync(() => peers.detach(call)));
       // (its watch of the ways, which lets go of connections through a relay turned off, ends with the mesh)
       yield* Effect.addFinalizer(() => Effect.sync(() => { irohCall.close?.(); closePeerRelays(endpoint); }));
       // The agents' door's way to the other stations' web services (peer-http.ts).

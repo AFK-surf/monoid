@@ -1,0 +1,50 @@
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+
+test "connect-directory parity: MoveHandle::exchanged_at enforces 1s/2s/4s/... exponential backoff capped at RETRY_MOST_MS and clears on whole" {
+  let mh = MoveHandle::{
+    asks: Channel::new(4),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(4),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    exchanging: Mutex::new(Map::new()),
+    unanswered: Mutex::new(Map::new()),
+    sizes: host_upkeep::MoveSizes::open(""),
+    sizes_wake: host_mesh::RosterLatch::new(),
+    held_plan: host_upkeep::HeldMovePlans::new(),
+  }
+  let wait_of = fn() -> Int64 {
+    match prop(mh.get("retry:peer-b"), "wait") { Num(n, _) => n.to_int64(); _ => -1L }
+  }
+  let at_of = fn() -> Int64 {
+    match prop(mh.get("retry:peer-b"), "at") { Num(n, _) => n.to_int64(); _ => -1L }
+  }
+  // 1st failure at t=1000 -> wait=1000, at=2000
+  mh.exchanged_at(1000L, "peer-b", false)
+  debug_assert(wait_of() == 1000L && at_of() == 2000L, "1st backoff 1s")
+  // Premature failure at t=1500 (< at=2000) is ignored so schedule is not shortened
+  mh.exchanged_at(1500L, "peer-b", false)
+  debug_assert(wait_of() == 1000L && at_of() == 2000L, "premature failure ignored")
+  // 2nd failure at t=2000 -> wait=2000, at=4000
+  mh.exchanged_at(2000L, "peer-b", false)
+  debug_assert(wait_of() == 2000L && at_of() == 4000L, "2nd backoff 2s")
+  // 3rd failure at t=4000 -> wait=4000, at=8000
+  mh.exchanged_at(4000L, "peer-b", false)
+  debug_assert(wait_of() == 4000L && at_of() == 8000L, "3rd backoff 4s")
+  // Repeated failures double up to RETRY_MOST_MS (300000ms) cap
+  let mut t = 8000L
+  for _ in 0..<12 {
+    mh.exchanged_at(t, "peer-b", false)
+    t = at_of()
+  }
+  debug_assert(wait_of() == RETRY_MOST_MS, "backoff capped at RETRY_MOST_MS")
+  // Whole exchange clears retry entry completely
+  mh.exchanged_at(t, "peer-b", true)
+  debug_assert(mh.get("retry:peer-b") is Null, "whole exchange clears retry")
+}

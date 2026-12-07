@@ -47,10 +47,24 @@ pub let HUB_TELL_METHODS : Array[String] = [
   "retire.tell",
 ]
 
+/// Requests that can start a sleeping peer to complete explicit collaboration.
+pub let WAKE_METHODS : Array[String] = [
+  "session.read", "session.start", "session.configure", "session.archive", "session.close", "session.size",
+  "task.prepare", "task.start", "task.stop", "task.clean",
+  "vault.run", "vault.capture", "vault.revoke",
+  "share.borrow", "share.lend", "share.quotaReset",
+  "comma.task", "comma.task_back", "connect.call", "mcp.list", "mcp.call",
+]
+
+pub fn hub_wakes(method : String) -> Bool {
+  station_common::str_array_contains(WAKE_METHODS, method)
+}
+
 /// Answers or bodies that are streams of bytes: never through the hub.
 pub let HUB_STREAM_ONLY_METHODS : Array[String] = [
   "file.get", "file.put", "task.file", "task.files", "session.file", "drive.walk", "drive.part", "drive.release",
   "replica.put", "replica.get", "replica.chat", "move.repo.bundle", "move.open", "handover.put", "handover.rows",
+  "plugin.registry.get", "plugin.blob.get",
 ]
 
 /// Asked of each station online at once through one `fanout.ask`.
@@ -232,7 +246,7 @@ pub fn hub_url(raw : String) -> Option[String] {
 
 /// Where a station's hub is, from its config (`hub.url`, `hub.mode`, `hub.token`, `hub.fallback`) or `env_url`
 /// (`STILLFAIL_HUB_URL`); None when there is none: the station is on the mesh alone, as always.
-pub fn hub_settings_of(config : base_codec::Json, env_url : String) -> Option[HubSettings] {
+pub fn hub_settings_of(config : base_codec::Json, env_url : String, env_mode : String = "") -> Option[HubSettings] {
   let hub = match base_codec::json_get(config, "hub") {
     Some(base_codec::Json::Obj(f)) => base_codec::Json::Obj(f)
     _ => base_codec::json_null()
@@ -246,16 +260,20 @@ pub fn hub_settings_of(config : base_codec::Json, env_url : String) -> Option[Hu
     Some(u) => u
     None => return None
   }
-  let mode = if station_common::json_str_field(hub, "mode").unwrap_or("") == "serverless" {
-    "serverless"
-  } else {
-    "resident"
-  }
   let token = match station_common::json_str_field(hub, "token") {
     Some(t) => if t == "" { None } else { Some(t) }
     None => None
   }
-  Some(HubSettings::{ url, mode, token, fallback: station_common::json_bool_field(hub, "fallback") != Some(false) })
+  Some(HubSettings::{ url, mode: hub_mode_of(config, env_mode), token, fallback: station_common::json_bool_field(hub, "fallback") != Some(false) })
+}
+
+fn hub_mode_of(config : base_codec::Json, env_mode : String) -> String {
+  let hub = base_codec::json_get(config, "hub").unwrap_or(base_codec::json_null())
+  match station_common::json_str_field(hub, "mode") {
+    Some("resident") => "resident"
+    Some("serverless") => "serverless"
+    _ => if env_mode == "serverless" { "serverless" } else { "resident" }
+  }
 }
 
 /// Cloud-announced Hub routing from a station's presence `state` frame (`hub: { url, workspaces }`).
@@ -306,8 +324,9 @@ pub fn hub_effective_settings(
   config_raw : base_codec::Json,
   env_url : String,
   cloud_hub : Option[CloudHub],
+  env_mode : String = "",
 ) -> Option[(HubSettings, Bool)] {
-  match hub_settings_of(config_raw, env_url) {
+  match hub_settings_of(config_raw, env_url, env_mode=env_mode) {
     Some(local) => Some((local, false))
     None =>
     match cloud_hub {
@@ -315,7 +334,7 @@ pub fn hub_effective_settings(
       match hub_url(ch.url) {
         Some(url) =>
         if ch.workspaces.length() > 0 {
-          Some((HubSettings::{ url, mode: "resident", token: None, fallback: true }, true))
+          Some((HubSettings::{ url, mode: hub_mode_of(config_raw, env_mode), token: None, fallback: true }, true))
         } else {
           None
         }
@@ -596,6 +615,7 @@ pub fn hub_hello(
   public_key : Option[String],
   signature : Option[String],
   token : Option[String],
+  wake_handle : Option[String] = None,
 ) -> base_codec::Json {
   let f = [
     ("type", s("hello")),
@@ -618,6 +638,10 @@ pub fn hub_hello(
   }
   match token {
     Some(t) => f.push(("token", s(t)))
+    None => ()
+  }
+  match wake_handle {
+    Some(handle) => f.push(("wake", obj([("handle", s(handle))])))
     None => ()
   }
   obj(f)

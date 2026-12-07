@@ -84,12 +84,14 @@ fn workspace_profile_station_roster(raw : base_codec::Json) -> base_codec::Json 
 /// Release station-owned view state after its stored documents have been removed.
 fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], owns : (String) -> Bool) -> Array[String] {
   self.drop_md_stores_for(stations)
+  self.archive_forget_where(owns)
   self.memory_docs.drop_stations(stations)
   self.link_cards.drop_stations(stations)
   self.station_resources.drop_stations(stations)
   self.board_drop_stations(stations)
   self.browse_held.forget_stations(owns)
   self.profile_models.drop_stations(owns)
+  self.overview_cache.drop_stations(owns)
   self.drive_replies_stale(self.drive_folders.forget_stations(owns))
   self.drive_folders.stop_watches(fn(w : DriveWatch) -> Bool { owns(topic_text(w.topic, "station")) })
   self.composer_uploads.drop_stations(stations)

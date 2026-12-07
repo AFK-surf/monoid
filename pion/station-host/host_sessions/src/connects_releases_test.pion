@@ -146,8 +146,9 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
     bind_runtime: "claude",
     bind_profile: "cc",
     attachments: None,
-    ack: None,
+    explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
+    quoted: "",
   }
   let ev_b = host_connects::ConnectInboundEvent::{
     kind: "slack",
@@ -163,8 +164,9 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
     bind_runtime: "claude",
     bind_profile: "cc",
     attachments: None,
-    ack: None,
+    explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
+    quoted: "",
   }
   debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000000L, ev_a) == Ok(true), "ws A mention accepted")
   debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000100L, ev_b) == Ok(true), "ws B mention accepted")
@@ -207,8 +209,9 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
     bind_runtime: "claude",
     bind_profile: "cc",
     attachments: None,
-    ack: None,
+    explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
+    quoted: "",
   }
   debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000200L, ev_b_followup) == Ok(true), "ws B follow-up accepted")
   let ent_b2 = entries(db, tid_b.to_string()).body
@@ -386,11 +389,14 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: None,
+    connect_bots: Map::new(),
+    projects_told: Map::new(),
+    failover: FailoverState::new(),
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
-    active: active, box: req_box, data: d1, port: 0, nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), interrupted: Map::new(), read_back: Map::new(), waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
+    active: active, box: req_box, data: d1, port: 0, nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(), tar_waiters: Map::new(),
     tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(), copies: None, once: host_mesh::OnceBook::new(), names: Map::new()
   }
@@ -593,7 +599,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let arch_start = match station_sys::proc_start_time_ms(arch_pid) { Some(ms) => ms; None => panic("expected arch start time") }
   let arch_rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-archived")
   let _ = station_sys::write_file_atomic(runners_dir + "/" + arch_rid + ".json", ("{\"runner\":" + arch_pid.to_string() + ",\"startedAt\":" + arch_start.to_string() + "}").to_bytes())
-  take_up_left_from(db, owner, 60000L, 1000L)
+  let _ = take_up_left_from(db, owner, 60000L, 1000L)
   debug_assert(owner.left.contains(arch_rid), "R9 P1: take_up_left retains archived session's live runner in owner.left when stop fails")
   debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-b"], "ws-a", true, "{\"ws-b\":\"p2\"}").is_err(), "R9 P1: whole-station rig_downgrade returns retryable Err while archived runner is still alive")
   debug_assert(owner.left.contains(arch_rid), "R9 P1: owner.left keeps archived runner until exit confirmed")

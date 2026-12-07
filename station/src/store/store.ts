@@ -841,6 +841,7 @@ export class Store {
   /// Hand-written title changes in this process, for requests that must not overwrite a later rename.
   #titleRevisions = new Map<number, number>();
   #hasPasswordRequests: boolean;
+  #profileStatusFlushers = new Set<() => void>();
 
   /// Its time: what the rows say things happened at (a TestClock in tests).
   readonly clock: Clock.Clock;
@@ -1006,9 +1007,26 @@ export class Store {
   }
 
   /// Closes the database (and removes an in-memory store's archive): the Rust's drop.
+  /// Flushes any coalesced profile status writes first; if flushing fails, throws and leaves the connection open so
+  /// queued writes are not silently dropped and closing can be retried once the failure clears.
   close(): void {
+    this.#flushProfileStatus();
     this.db.close();
     if (this.#temp !== null) rmSync(this.#temp, { recursive: true, force: true }); // sync: a test's store in memory only
+  }
+
+  /// Registers a flusher invoked before reading `profile_status` / `profile_quota_hours` or closing the store so
+  /// coalesced writes stay linearizable for direct store readers. Returns an unregister function.
+  onBeforeProfileStatusRead(flush: () => void): () => void {
+    this.#profileStatusFlushers.add(flush);
+    return () => {
+      this.#profileStatusFlushers.delete(flush);
+    };
+  }
+
+  #flushProfileStatus(): void {
+    if (this.#profileStatusFlushers.size === 0 || this.db.isTransaction) return;
+    for (const flush of [...this.#profileStatusFlushers]) flush();
   }
 
   /// Hears what changes from now on; the function returned stops it.
@@ -4825,6 +4843,24 @@ export class Store {
     ).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string }));
   }
 
+  /// Whether `connect` already participates in `(channel, threadTs)` in workspace `ws` (indexed via `threads_at`).
+  hasConnectThread(connect: string, ws: string, home: boolean, channel: string, threadTs: string): boolean {
+    return (
+      this.#one(
+        `SELECT 1 FROM threads t INDEXED BY threads_at
+         JOIN thread_sessions s ON s.thread = t.id
+         JOIN sessions x ON x.key = s.session
+         WHERE t.channel = ?1 AND t.thread_ts = ?2 AND s.connect = ?3 AND (x.ws = ?4 OR (?5 AND x.ws IS NULL))
+         LIMIT 1`,
+        channel,
+        threadTs,
+        connect,
+        ws,
+        home ? 1 : 0,
+      ) !== undefined
+    );
+  }
+
   /// Chats kept instead of offered for archiving. Null selects every viewer, for automatic archiving.
   keptChats(viewer: string | null): Set<number> {
     const rows = viewer === null ? this.#all("SELECT DISTINCT thread FROM kept_chats")
@@ -5666,6 +5702,7 @@ export class Store {
   // ── profile checks and quotas ──
 
   profileStatus(): Map<string, ProfileStatus> {
+    this.#flushProfileStatus();
     return new Map(
       this.#all("SELECT profile, check_json, quota_json FROM profile_status")
         .map((r): [string, ProfileStatus] => [r.profile, { check: parsed(r.check_json) ?? null, quota: parsed(r.quota_json) ?? null }])
@@ -5686,29 +5723,76 @@ export class Store {
   /// last reading of each hour, those PACE_HOURS before it let go in the same write. Returns the written hour row, or
   /// null when only `profile_status` was updated.
   setProfileQuota(profile: string, quota: Json): QuotaHour | null {
-    const at = checkedAt(quota);
-    const windows = typeof quota === "object" && quota !== null && quota.state === "ok" && at !== null && at > 0 ? hourWindows(quota) : [];
+    const row = profileQuotaHour(profile, quota);
     const status = () => this.#run(
       `INSERT INTO profile_status (profile, quota_json, quota_at) VALUES (?, ?, ?)
        ON CONFLICT (profile) DO UPDATE SET quota_json = excluded.quota_json, quota_at = excluded.quota_at`,
-      profile, JSON.stringify(quota), at,
+      profile, JSON.stringify(quota), checkedAt(quota),
     );
-    if (windows.length === 0 || at === null) {
+    if (row === null) {
       status();
       return null;
     }
     // One commit, not three: each autocommit is an fsync on the main thread.
-    const hour = Math.floor(at / HOUR_MS);
     this.#tx(() => {
       status();
-      this.#run(
-        `INSERT INTO profile_quota_hours (profile, hour, windows_json, at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (profile, hour) DO UPDATE SET windows_json = excluded.windows_json, at = excluded.at`,
-        profile, hour, JSON.stringify(windows), at,
-      );
-      this.#run("DELETE FROM profile_quota_hours WHERE profile = ? AND hour < ?", profile, hour - PACE_HOURS);
+      this.#writeProfileQuotaHour(row);
     });
-    return { profile, hour, at, windows };
+    return row;
+  }
+
+  /// Keeps a batch of profile checks and/or quotas in a single transaction, coalescing background refresh waves so a
+  /// busy disk or WAL checkpoint does not amplify dozens of per-profile commits into multi-second main-thread stalls.
+  setProfileStatuses(writes: readonly ProfileStatusWrite[]): void {
+    if (writes.length === 0) return;
+    const hoursFor = (w: ProfileStatusWrite): readonly QuotaHour[] => {
+      if (w.quotaHours !== undefined) return w.quotaHours;
+      if (w.quota === undefined) return [];
+      const row = profileQuotaHour(w.profile, w.quota);
+      return row === null ? [] : [row];
+    };
+    const writeOne = (w: ProfileStatusWrite) => {
+      const hasCheck = w.check !== undefined;
+      const hasQuota = w.quota !== undefined;
+      if (hasCheck && hasQuota) {
+        this.#run(
+          `INSERT INTO profile_status (profile, check_json, checked_at, quota_json, quota_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (profile) DO UPDATE SET
+             check_json = excluded.check_json, checked_at = excluded.checked_at,
+             quota_json = excluded.quota_json, quota_at = excluded.quota_at`,
+          w.profile, JSON.stringify(w.check), checkedAt(w.check), JSON.stringify(w.quota), checkedAt(w.quota),
+        );
+      } else if (hasCheck) {
+        this.#run(
+          `INSERT INTO profile_status (profile, check_json, checked_at) VALUES (?, ?, ?)
+           ON CONFLICT (profile) DO UPDATE SET check_json = excluded.check_json, checked_at = excluded.checked_at`,
+          w.profile, JSON.stringify(w.check), checkedAt(w.check),
+        );
+      } else if (hasQuota) {
+        this.#run(
+          `INSERT INTO profile_status (profile, quota_json, quota_at) VALUES (?, ?, ?)
+           ON CONFLICT (profile) DO UPDATE SET quota_json = excluded.quota_json, quota_at = excluded.quota_at`,
+          w.profile, JSON.stringify(w.quota), checkedAt(w.quota),
+        );
+      }
+      for (const row of hoursFor(w)) this.#writeProfileQuotaHour(row);
+    };
+    if (writes.length === 1 && hoursFor(writes[0]!).length === 0) {
+      writeOne(writes[0]!);
+      return;
+    }
+    this.#tx(() => {
+      for (const w of writes) writeOne(w);
+    });
+  }
+
+  #writeProfileQuotaHour(row: QuotaHour): void {
+    this.#run(
+      `INSERT INTO profile_quota_hours (profile, hour, windows_json, at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (profile, hour) DO UPDATE SET windows_json = excluded.windows_json, at = excluded.at`,
+      row.profile, row.hour, JSON.stringify(row.windows), row.at,
+    );
+    this.#run("DELETE FROM profile_quota_hours WHERE profile = ? AND hour < ?", row.profile, row.hour - PACE_HOURS);
   }
 
   /// What the profiles' allowances said and their calls spent in each of the PACE_HOURS hours up to `nowHour` (GET
@@ -5716,6 +5800,7 @@ export class Store {
   /// the calls' each workspace's range of usage_15m's key (scope, quarter, ...) from `from * 4` (the hour's first
   /// quarter) on, by usage_scope_totals (profile-hours.ts), so a read takes those hours' rows alone.
   profileHours(nowHour: number): { quotas: QuotaHour[]; spend: SpendHour[]; speed: SpeedQuarter[]; cacheHours: CacheBucket[]; cacheQuarters: CacheBucket[] } {
+    this.#flushProfileStatus();
     const from = nowHour - PACE_HOURS;
     const quarters = (nowHour - SPEED_QUARTER_HOURS) * 4;
     // (one snapshot: a step the reader's builder commits meanwhile is seen whole or not at all)
@@ -5736,11 +5821,13 @@ export class Store {
 
   /// Every profile's allowances' hours from `fromHour` on, by profile and hour.
   profileQuotaHours(fromHour: number): QuotaHour[] {
+    this.#flushProfileStatus();
     return sortQuotaHoursIfNeeded(this.#all(QUOTA_HOURS_READ, fromHour).map(quotaHourOf));
   }
 
   /// One profile's allowances' hours from `fromHour` on, by hour: what an allowance of it kept changed alone.
   profileQuotaHoursFor(profile: string, fromHour: number): QuotaHour[] {
+    this.#flushProfileStatus();
     return this.#all(QUOTA_HOURS_FOR_PROFILE_READ, profile, fromHour).map(quotaHourOf);
   }
 
@@ -7137,6 +7224,17 @@ function normalizeAcceptProposalFields(
     outRefs = clean.length > 0 ? clean : null;
   }
   return { finalName, dbNote, outNote, dbRefs, outRefs };
+}
+
+/// A batched write to `profile_status` (and `profile_quota_hours` when `quotaHours` or `quota` carries hour windows).
+export type ProfileStatusWrite = { profile: string; check?: Json; quota?: Json; quotaHours?: readonly QuotaHour[] };
+
+/// Computes the `profile_quota_hours` row that `setProfileQuota` / `setProfileStatuses` writes for `quota`, or null.
+export function profileQuotaHour(profile: string, quota: Json): QuotaHour | null {
+  const at = checkedAt(quota);
+  const windows = typeof quota === "object" && quota !== null && quota.state === "ok" && at !== null && at > 0 ? hourWindows(quota) : [];
+  if (windows.length === 0 || at === null) return null;
+  return { profile, hour: Math.floor(at / HOUR_MS), at, windows };
 }
 
 /// `value.get("checkedAt").and_then(Value::as_i64)`.

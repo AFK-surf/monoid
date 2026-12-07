@@ -1,0 +1,100 @@
+// Real-process parity tests for `station/test/linux-cgroup.test.ts` "the leader's shell": a fenced job's arguments
+// (`station_jobs::lasting_job_args_under`) run under a stand-in for systemd-run (one that runs the command as --scope
+// execs it, one that fails before it as systemd-run does without a bus): the job runs once, its exit code and log its
+// own, its marker taken away; one killed in its scope has its exit file written for it and its log told why.
+
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+fn jf_read(path : String) -> String {
+  match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(_) => ""
+  }
+}
+
+// A fence whose systemd-run is the stand-in at `dir`, in the slice with all the jobs' ceiling of 3 GiB.
+fn jf_fence(dir : String, ok : Bool) -> station_jobs::JobFence {
+  let path = dir + (if ok { "/systemd-run-ok" } else { "/systemd-run-fails" })
+  let script = if ok {
+    "#!/bin/sh\necho scoped >>'" + dir + "/scoped'\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n"
+  } else {
+    "#!/bin/sh\necho \"Failed to connect to user scope bus\" >&2\nexit 1\n"
+  }
+  jl_must(station_sys::write_file_atomic(path, script.to_bytes(), mode=493), "write the stand-in 0755")
+  let limits = station_jobs::JobMemoryLimits::{ max: 1073741824L, high: None }
+  station_jobs::JobFence::{ argv: station_jobs::job_scope_argv(path, limits, sliced=true), limits: limits, total: Some(3221225472L) }
+}
+
+// Runs `command` as a fenced lasting job in a group of its own, to its end: its exit code.
+fn jf_run(dir : String, fence : station_jobs::JobFence, command : String, event : Int64) -> Int {
+  let opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: station_jobs::lasting_job_args_under(Some(fence), command, dir + "/exit", dir + "/log"),
+    env: Some(["PATH=/usr/local/bin:/usr/bin:/bin"]),
+    cwd: dir,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let cp = match station_sys::proc_spawn(event, opts) {
+    Ok(c) => c
+    Err(e) => panic("proc_spawn fenced job: " + e)
+  }
+  let st = match jl_wait_exit(event, host_shim::now_ms() + 10000L) {
+    Some(s) => s
+    None => {
+      let _ = cp.kill(station_sys::SIG_KILL, true)
+      let _ = cp.close()
+      panic("the fenced job did not end in time")
+    }
+  }
+  let _ = cp.close()
+  st.code
+}
+
+fn jf_clean(dir : String) -> Unit {
+  for name in ["systemd-run-ok", "systemd-run-fails", "scoped", "runs", "exit", "exit.scope", "log"] {
+    let _ = station_sys::unlink(dir + "/" + name)
+  }
+  let _ = station_sys::rmdir(dir)
+}
+
+test "parity(linux-cgroup): a fenced job runs once with its exit code and log, in the scope or here when the scope could not be made" {
+  if station_sys::os_name() == "win32" {
+    return ()
+  }
+  let mut event = 920001L
+  for ok in [true, false] {
+    let dir = jl_temp_dir("jf-leader")
+    let code = jf_run(dir, jf_fence(dir, ok), "echo ran >>'" + dir + "/runs'; echo \"said 'it'\"; exit 7", event)
+    event += 1L
+    jl_must(code == 7, "the job's exit code passed on, got " + code.to_string())
+    jl_must(jf_read(dir + "/runs") == "ran\n", "run once")
+    jl_must(jf_read(dir + "/exit") == "7", "its exit file")
+    jl_must(jf_read(dir + "/log") == "said 'it'\n", "its log")
+    jl_must(station_sys::lstat_raw(dir + "/exit.scope").is_none(), "its marker taken away")
+    jl_must(station_sys::lstat_raw(dir + "/scoped").is_some() == ok, "systemd-run asked")
+    jf_clean(dir)
+  }
+}
+
+test "parity(linux-cgroup): a job killed in its scope is not run again: its exit file written whole, its log told of both ceilings" {
+  if station_sys::os_name() == "win32" {
+    return ()
+  }
+  let dir = jl_temp_dir("jf-killed")
+  let fence = jf_fence(dir, true)
+  // (killed before the wrapper writes its exit file, as the scope's OOM kill would)
+  let code = jf_run(dir, fence, "echo ran >>'" + dir + "/runs'; kill -9 $PPID", 920011L)
+  jl_must(code == 137, "137 passed on, got " + code.to_string())
+  jl_must(jf_read(dir + "/runs") == "ran\n", "run once")
+  jl_must(jf_read(dir + "/exit") == "137", "its exit file written for it")
+  jl_must(station_sys::lstat_raw(dir + "/exit.tmp").is_none(), "moved into place whole")
+  let note = station_jobs::job_killed_note(fence.limits, total=fence.total)
+  jl_must(jf_read(dir + "/log") == note + "\n" && note.contains("or at all jobs' together of 3072 MiB"), "its log says why: " + jf_read(dir + "/log"))
+  jf_clean(dir)
+}

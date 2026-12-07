@@ -54,7 +54,7 @@ fn ClientCore::vault_browse_lock_unread(self : ClientCore, ws : String) -> Bool 
 /// `browseCandidates`: of each other workspace of this account's, the personal vaults keyed to this device and their
 /// items listed to agents under the vault's key; what a page shows leaves out a vault whose items cannot be read.
 fn ClientCore::vault_browse(self : ClientCore, ws : String) -> VaultBrowse {
-  match self.vault_browse_of(ws, false) {
+  match self.vault_browse_of(ws, false, shown=true) {
     Ok(b) => b
     Err(_) => VaultBrowse::{ workspaces: [], unkeyed: 0, unread: 0 }
   }
@@ -62,12 +62,13 @@ fn ClientCore::vault_browse(self : ClientCore, ws : String) -> VaultBrowse {
 
 /// The same, `strict` (`vault.browseCandidates` asked for itself): the items of a vault it reads that cannot be read
 /// are its error, the one place what it reads is decided.
-fn ClientCore::vault_browse_of(self : ClientCore, ws : String, strict : Bool) -> Result[VaultBrowse, protocol::CoreError] {
+fn ClientCore::vault_browse_of(self : ClientCore, ws : String, strict : Bool, shown : Bool = false) -> Result[VaultBrowse, protocol::CoreError] {
   let sub = self.membership.effective_sub()
   let out : Array[(String, String, Array[base_codec::Json])] = []
   let mut unkeyed = 0
   let mut unread = 0
-  if sub.length() == 0 || self.device_sign_key.is_none() || !self.vault_able() {
+  if sub.length() == 0 || !self.vault_able() ||
+  (self.device_sign_key.is_none() && (!shown || self.vault.shown_signer.is_none())) {
     return Ok(VaultBrowse::{ workspaces: out, unkeyed, unread })
   }
   for other in self.membership.known_workspaces() {
@@ -89,14 +90,14 @@ fn ClientCore::vault_browse_of(self : ClientCore, ws : String, strict : Bool) ->
         owns = true
       }
     }
-    let lock = match self.vault_lock_of(other) {
+    let lock = match self.vault_lock_of(other, shown~) {
       Ok(l) => l
       Err(_) => {
         if owns { unkeyed += 1 }
         continue
       }
     }
-    let here = self.vault_here(other, h, lock)
+    let here = self.vault_here(other, h, lock, shown~)
     let device = match here.me {
       Some((d, s)) => if s == sub { d } else {
         if owns { unkeyed += 1 }
@@ -235,11 +236,11 @@ fn ClientCore::vault_cross_no_key(self : ClientCore, src : String, r : Option[ba
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => return true
   }
-  let lock = match self.vault_lock_of(src) {
+  let lock = match self.vault_lock_of(src, shown=true) {
     Ok(l) => l
     Err(_) => return true
   }
-  let here = self.vault_here(src, h, lock)
+  let here = self.vault_here(src, h, lock, shown=true)
   let (device, box_key) = match (here.me, here.box_key) {
     (Some((d, s)), Some(b)) => if s == sub { (d, b) } else { return true }
     _ => return true
@@ -311,7 +312,7 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
     let vouched = self.vault_certs(h, lock)
     for f in h.map("vaults") {
       let v = f.1
-      if vj_true(v, "deleted") || !vault_asked_for(h, f.0) || !vault_trusted(lock, v) || !vault_can_manage(lock, v, me_sub) {
+      if vj_true(v, "deleted") || !vault_asked_for(h, f.0) || !self.vault_trusted(lock, v) || !vault_can_manage(lock, v, me_sub) {
         continue
       }
       if !vault_keyed_to(v, me_device, vj_text(mine, "box")) {
@@ -327,7 +328,7 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
           continue
         }
         // (when `to` is signed on the ask, only the targeted approver's keyed devices are prompted)
-        let ask_rec = match vault_asked(lock, h, ws, f.0, cert, Some(csub)) {
+        let ask_rec = match self.vault_asked(lock, h, ws, f.0, cert, Some(csub)) {
           Some(x) => x
           None => continue
         }
@@ -430,9 +431,9 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
     }
   }
   let unread = self.vault_lock_unread(ws)
-  let lock = self.vault_lock_of(ws)
+  let lock = self.vault_lock_of(ws, shown=true)
   let me = match lock {
-    Ok(l) => self.vault_me(ws, l)
+    Ok(l) => self.vault_me_shown(ws, l)
     Err(_) => None
   }
   let untrusted = lock is Err(_) || (me.is_none() && !(!self.vault_safe(ws) && self.personal_standing() == "none"))
@@ -494,17 +495,17 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
   if untrusted {
     return if save { ans("noKey", []) } else { ans("noKey", [("lasts", lasts_of(ws, r))]) }
   }
-  let here = self.vault_here(ws, h, l)
+  let here = self.vault_here(ws, h, l, shown=true)
   if save {
     let changes = match r {
       Some(q) => base_codec::json_get(q, "describe").is_some() || base_codec::json_get(q, "remove").is_some()
       None => false
     }
     if changes {
-      return ans(if vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else { "approve" }, [])
+      return ans(if self.vault_no_key(here, h, r, true) { "noKey" } else if !here.set_up { "setUp" } else { "approve" }, [])
     }
     let device = match here.me { Some((d, _)) => Some(d); None => None }
-    let a = if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else if vault_no_key(here, h, r, true) { "noKey" } else { "approve" }
+    let a = if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else if self.vault_no_key(here, h, r, true) { "noKey" } else { "approve" }
     let extra : Array[(String, base_codec::Json)] = []
     if a == "approve" {
       match vault_save_targets(here) {
@@ -517,7 +518,7 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
     }
     return ans(a, extra)
   }
-  ans(if vault_no_key(here, h, r, false) { "noKey" } else { "approve" }, [("lasts", lasts_of(ws, r))])
+  ans(if self.vault_no_key(here, h, r, false) { "noKey" } else { "approve" }, [("lasts", lasts_of(ws, r))])
 }
 
 /// The vaults a secret may be kept in on this device, where more than one is keyed here (`keyedTargets`).
@@ -607,7 +608,7 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
 
 /// The latest ask of `vid` by `cert`'s device and box that holds (`vaultAsked`), the greater canonical text of two of
 /// one `at`; of `sub`'s own where said.
-fn vault_asked(lock : vault::LockView, h : VaultHeldEdit, ws : String, vid : String, cert : base_codec::Json, sub : Option[String]) -> Option[base_codec::Json] {
+fn ClientCore::vault_asked(self : ClientCore, lock : vault::LockView, h : VaultHeldEdit, ws : String, vid : String, cert : base_codec::Json, sub : Option[String]) -> Option[base_codec::Json] {
   let device = vj_text(cert, "device")
   let bx = vj_text(cert, "box")
   let mut best : Option[base_codec::Json] = None
@@ -616,11 +617,11 @@ fn vault_asked(lock : vault::LockView, h : VaultHeldEdit, ws : String, vid : Str
       continue
     }
     let f = codec_to_form(a)
-    if vault_core::ask_ok(lock, f, false).is_some() {
+    if vault_core::ask_ok(lock, f, false, checks=self.vault_verify_crypto()).is_some() {
       continue
     }
     match sub {
-      Some(s) => if !vault_core::ask_owners(lock, f, false).contains(s) { continue }
+      Some(s) => if !vault_core::ask_owners(lock, f, false, checks=self.vault_verify_crypto()).contains(s) { continue }
       None => ()
     }
     best = match best {

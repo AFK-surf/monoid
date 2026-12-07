@@ -61,7 +61,7 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
   let params = parse_query_map(self.query)
   let q = params.get("q").unwrap_or(params.get("query").unwrap_or("")).trim()
   if q.length() > 200 {
-    self.ask.answer(400, "application/json", "{\"error\":\"a search is at most 200 characters\"}")
+    self.ask.answer(400, "application/json", coded_body("a search is at most 200 characters", "station.refused.search.tooLong", args=[("limit", base_codec::json_int(200))]))
     return
   }
   let allowed_kinds = member_search_kinds(params.get("kinds").unwrap_or(""))
@@ -103,7 +103,7 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
   db.close()
   match res {
     Ok(body) => self.ask.answer(200, "application/json", body)
-    Err(e) => self.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err(e) => self.ask.answer(if e == "search requires a query" { 400 } else { 500 }, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }
 }
 
@@ -141,7 +141,7 @@ fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
   let parts = path.split("/")
   match (ask.method, parts.length()) {
     ("GET", 2) if parts[1] == "host" => {
-      let job = MemberHostJob::{ stop: owner.stop, data: owner.data, ask: ask }
+      let job = MemberHostJob::{ stop: owner.stop, data: owner.data, plane: plane, ask: ask }
       if pool.submit(Job::MemberHost(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
     }
     ("GET", 2) if parts[1] == "search" => {
@@ -153,7 +153,7 @@ fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
       let a = settings_ask(ask)
       let words = ask_words(w, owner.data, a)
       if !ask.viewer.manages() || !ask.viewer.home { return Some(Some(said(403, words.tr("station.cloudOrigin.managersOnly", [])))) }
-      let body = match body_of(a, false) { Some(b) => b; None => return Some(Some(said(400, "invalid JSON"))) }
+      let body = match body_of(a, false) { Some(b) => b; None => return Some(Some(generic(400, "invalid JSON"))) }
       if !is_obj(body) || field(body, "origin") != MONOID_ORIGIN || !(prop(body, "origin") is Str(_)) {
         return Some(Some(said(400, "origin: expected " + MONOID_ORIGIN)))
       }

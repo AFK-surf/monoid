@@ -3,7 +3,7 @@
 // it join one more, staying in those it is in: for the owners and admins of any of them. `lock`: that workspace's
 // lock's head as the asking device has it, which the station pins there (a locked station joins locked ones only); a lock
 // it keeps there already, not holding that head, stays (409, cli.ts `KeptLock`): only its machine resets it.
-import { type Answer, type Request, error, json } from "../request.ts";
+import { type Answer, type Request, error, genericError, json } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { managesStation } from "../../mesh/credential.ts";
 import type { Cloud } from "../../cloud/state.ts";
@@ -34,7 +34,7 @@ export const routes = ({ cloud, data, changed }: WorkspacesDeps): Route[] => [
       try {
         ({ token, lock, rig, person } = JSON.parse(r.body.toString("utf8") || "{}") ?? {});
       } catch {
-        return error(400, "invalid JSON");
+        return genericError(400, "invalid JSON");
       }
       if (typeof token !== "string" || token === "") return error(400, "token is required");
       if (lock !== undefined && lock !== null && (typeof lock !== "string" || !/^[0-9a-f]{64}$/.test(lock))) return error(400, "lock: a lock's hash");

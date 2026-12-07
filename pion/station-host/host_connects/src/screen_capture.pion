@@ -30,6 +30,7 @@ fn ScreenCapture::first_picture(self : ScreenCapture) -> Result[ScreenVideo,Stri
 }
 
 fn ScreenCapture::send(self : ScreenCapture, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
+  if self.desktop is Some(d) && d.closed { return Ok(()) }
   (self.input)(mac,linux,portal)
 }
 

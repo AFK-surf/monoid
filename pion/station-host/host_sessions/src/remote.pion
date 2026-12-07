@@ -6,6 +6,7 @@ import "host_runtime"
 import "host_shim"
 import "host_vault"
 import "sql_db"
+import "station_cloud"
 import "station_jobs"
 import "station_ops"
 import "station_sessions_host"
@@ -17,7 +18,7 @@ import "station_sys"
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
 // Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer` + comma/peer.ts + rig/module.ts).
-let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed", "comma.task", "comma.task_back", "connect.event", "connect.bots", "connect.route", "connect.call"]
+let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed", "comma.task", "comma.task_back", "connect.event", "connect.bots", "connect.route", "connect.call", "sched.policy"]
 fn served_remote_methods() -> Array[String] {
   let methods : Array[String] = []
   for method in SERVED { methods.push(method) }
@@ -78,13 +79,15 @@ struct Remoting {
   mut hosts : Option[Hosts]
   // Grants' commands between stations (`vault.`), and the pool that runs them.
   mut vault : Option[(VaultRuns,WaitPool)]
+  // Off-actor read desk for `#remote` `store.jobsEnds` (`remote_jobs_ends.pion`).
+  jobs_ends : RemoteJobsEndsDesk
   // The station's logins to command-line tools (logins.pion).
   logins : Logins
   // Members' event streams (member_events.pion).
   events : MemberEvents
   batches : Map[Int64, MemberBatch]
   // Other stations' reads of usage and chats the index keeper answers (comma_indexes.pion), answered as they come.
-  outflow_reads : Array[(host_mesh::PeerRequest, Channel[Result[String,String]])]
+  outflow_reads : Array[(host_mesh::PeerRequest, Channel[Result[String,String]], String, Int64)]
   airplay_installs : AirplayInstalls
   mut device_pairs : Option[DevicePairDesk]
   desktop_helper : Option[host_connects::DesktopHelper]
@@ -108,6 +111,8 @@ struct Remoting {
   bots_told : Mutex[Map[String, String]]
   connect_uploads : Mutex[Map[String, ConnectUploadRecord]]
   connect_stands : Mutex[Map[String, String]]
+  // Whom the workspaces' scheduling policies were told (scheduling_sync.pion).
+  sched : SchedSync
 }
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
@@ -115,7 +120,7 @@ fn remote_now() -> Int64 { host_shim::wall_ms() }
 fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None, feedback : Bool = false, connects : Option[host_connects::ConnectsHandle] = None, rig_only : Bool = false) -> Remoting {
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,logins:open_logins(data,connects=connects),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),devices:devices,spool_check:None,feedback:feedback,xshare:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new())}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,jobs_ends:RemoteJobsEndsDesk::new(),logins:open_logins(data,connects=connects),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),devices:devices,spool_check:None,feedback:feedback,xshare:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),sched:SchedSync::new()}
   // Register both the bounded non-blocking member queue and remote peer RPC sinks with `Plane`
   // eagerly during startup (before `ready.send(true)` and before `host_main` starts `run_presence`
   // or writes `run/mcp.json`), so early member asks and mixed-role peer RPCs (`task.prepare`, etc.)
@@ -134,6 +139,7 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
         ])
         let _ = p.serve(served_remote_methods(),described,r.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
         let _ = p.members(r.members_in, MESH_WAKE)
+        r.sched_watch()
       }
       None => ()
     }
@@ -229,7 +235,8 @@ fn Remoting::resume_jobs_queue(self : Remoting) -> Unit {
 fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
   let mut best = self.logins.delay(now)
   let actor_due = match self.hosts { Some(h) => h.actors.next_timer_delay(now); None => -1L }
-  for wait in [self.events.delay(now), self.events.samples_delay(now), left_behind_delay(self.left_behind, now), actor_due] {
+  // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion).
+  for wait in [self.events.delay(now), self.events.samples_delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now)] {
     if wait >= 0L && (best < 0L || wait < best) { best = wait }
   }
   best
@@ -241,6 +248,7 @@ fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
   self.events.tick(now)
   self.event_samples_tick(now)
   tick_left_behind_jobs(self.db, self.left_behind, now, fn(g : Int) -> Bool { alive(g, true) }, fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) })
+  for ws in self.sched.due(now) { self.sched_sync(Some(ws)) }
   let hosts = match self.hosts { Some(h) => h; None => return }
   let _ = hosts.actors.fire_due_timers(now)
 }
@@ -335,11 +343,19 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
     }
   }
   if self.outflow_reads.length() > 0 {
-    let waiting : Array[(host_mesh::PeerRequest, Channel[Result[String,String]])] = []
+    let cur_home = home_ws_from_disk(self.data)
+    let cur_ver = station_cloud::home_workspace_gen(self.data)
+    let waiting : Array[(host_mesh::PeerRequest, Channel[Result[String,String]], String, Int64)] = []
     for item in self.outflow_reads {
-      let (req, answer) = item
+      let (req, answer, home_before, ver_before) = item
       match answer.try_recv() {
-        Ok(Some(Ok(text))) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(text.to_bytes().length()))]), Some(text.to_bytes()))))
+        Ok(Some(Ok(text))) => {
+          if cur_ver != ver_before || cur_home != home_before {
+            req.answer(Err("workspace changed"))
+          } else {
+            req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(text.to_bytes().length()))]), Some(text.to_bytes()))))
+          }
+        }
         Ok(Some(Err(e))) => req.answer(Err(e))
         Ok(None) => req.answer(Err("station stopping"))
         Err(_) => waiting.push(item)
@@ -359,6 +375,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     Err(e) => { req.answer(Err(e)); return }
     Ok(v) => v
   }
+  if req.method() == "sched.policy" { self.sched_policy_heard(req,request); return }
   if self.peer_session(w,owner,waits,req,request) { return }
   if req.method() == "rig.add" && !is_rig_ws {
     match self.plane {
@@ -424,13 +441,15 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   if req.method() == "outflow.read" && (field(request, "op") == "outflowUsage" || field(request, "op") == "outflowChats") {
     // (read off this thread by the index keeper, peer.ts `peerRead`: answered in `drain` once it says)
     if req.workspace.trim() == "" { req.answer(Err("which workspace is not known")); return }
+    let home_before = home_ws_from_disk(self.data)
+    let ver_before = station_cloud::home_workspace_gen(self.data)
     let answer : Channel[Result[String,String]] = Channel::new(1)
     let args = match base_codec::json_get(request, "args") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     if owner.comma_bridge.index_kept.load() == 0 || !owner.comma_bridge.index_in.send(host_connects::CommaIndexAsk::Read(req.workspace, field(request, "op"), base_codec::json_stringify(args), answer, MESH_WAKE)) {
       req.answer(Err("station stopping"))
       return
     }
-    self.outflow_reads.push((req, answer))
+    self.outflow_reads.push((req, answer, home_before, ver_before))
     return
   }
   if req.method() == "comma.changed" {
@@ -445,10 +464,42 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     return
   }
   if req.method() == "outflow.read" {
-    req.answer(match handle_peer_outflow_read(self.db, self.data, req.workspace, request) {
-      Ok((head, raw)) => Ok(host_mesh::PeerAnswer::of(head, raw))
-      Err(e) => Err(e)
-    })
+    let data = self.data
+    let initial_home = home_ws_from_disk(data)
+    let initial_gen = station_cloud::home_workspace_gen(data)
+    let guarded = peer_outflow_read_guarded(
+      req.peer,
+      req.workspace,
+      fn() -> String { home_ws_from_disk(data) },
+      fn() -> Int64 { station_cloud::home_workspace_gen(data) },
+      fn(_p : String, ws : String) -> Result[Unit, String] { if ws.trim() == "" { Err("which workspace is not known") } else { Ok(()) } },
+      fn() -> Result[String, String] {
+        match handle_peer_outflow_read(self.db, data, req.workspace, request) {
+          Ok((_, Some(raw))) => Ok(raw.to_string())
+          Ok((_, None)) => Ok("null")
+          Err(e) => Err(e)
+        }
+      },
+    )
+    match guarded {
+      Ok(raw) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(raw.to_bytes()))))
+      Err(e) if is_outflow_messages_pending(e) => {
+        let job = Job::PeerOutflowRead(PeerOutflowReadJob::{
+          data: data,
+          peer: req.peer,
+          workspace: req.workspace,
+          request: request,
+          stop: owner.stop,
+          initial_home: initial_home,
+          initial_gen: initial_gen,
+          req: req,
+        })
+        if !waits.submit(job) {
+          req.answer(Err(e))
+        }
+      }
+      Err(e) => req.answer(Err(e))
+    }
     return
   }
   if req.method() == "comma.say" {
@@ -545,6 +596,26 @@ fn Remoting::archived(self : Remoting, session : String) -> Unit {
   }
 }
 
+fn job_is_over(j : station_jobs::JobRecord) -> Bool {
+  match j.state {
+    Stopped | Failed => true
+    Exited => j.port.is_none()
+    _ => false
+  }
+}
+
+fn validate_forward_job(jobs : station_jobs::JobManager, session : String, args : base_codec::Json) -> Result[Option[String], String] {
+  let job = field(args, "job").trim()
+  if job == "" { return Ok(None) }
+  match jobs.get(job) {
+    Some(j) if j.session == session => {
+      if job_is_over(j) { return Err("job " + job + " has ended") }
+      Ok(Some(job))
+    }
+    _ => Err("no job " + job + " of this session: job_list names them")
+  }
+}
+
 // peer_forward (tools/forward.ts): its text, as the tool answers.
 fn Remoting::forward(self : Remoting, session : String, workspace : Option[String], args : base_codec::Json, done : (Result[String,String]) -> Unit) -> Unit {
   let plane = match self.plane { Some(p) => p; None => { done(Err("this station is not on the mesh yet; try again shortly")); return } }
@@ -554,6 +625,11 @@ fn Remoting::forward(self : Remoting, session : String, workspace : Option[Strin
   for k in ["station","port","close","local_port"] { match base_codec::json_get(args,k) { Some(v) => fields.push((k,v)); None => () } }
   for k in ["port","close","local_port"] {
     match base_codec::json_get(args,k) { Some(Num(n,_)) if n<1.0 || n>65535.0 || n!=n.to_int().to_double() => { done(Err(k+": a port, 1 to 65535")); return }; Some(Null) | None | Some(Num(_,_)) => (); _ => { done(Err(k+": a port, 1 to 65535")); return } }
+  }
+  match validate_forward_job(self.jobs, session, args) {
+    Err(e) => { done(Err(e)); return }
+    Ok(Some(job)) => fields.push(("job", base_codec::json_str(job)))
+    Ok(None) => ()
   }
   let _ = plane.forward_to(base_codec::json_obj(fields),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match r {
@@ -598,6 +674,7 @@ fn Remoting::close(self : Remoting) -> Unit {
       None => ()
     }
   }
+  self.jobs_ends.close()
   self.asks.clear()
   self.peer_in.close()
   while true {

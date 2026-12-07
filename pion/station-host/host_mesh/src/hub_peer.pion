@@ -51,7 +51,12 @@ fn Plane::hub_below_capacity(self : Plane, peer : String, method : String) -> Bo
 }
 
 fn Plane::hub_carries(self : Plane, ws : String, secs : Int64) -> Bool {
-  self.hub.settings.is_some() && self.hub.workspaces.contains(ws) && !self.hub_locked(ws, secs)
+  self.hub.settings.is_some() &&
+  self.hub.reconfigure_by == 0L &&
+  self.hub.machine.welcomed &&
+  self.hub.announced.contains(ws) &&
+  self.hub.workspaces.contains(ws) &&
+  !self.hub_locked(ws, secs)
 }
 
 fn hub_dir_version(signed : base_codec::Json, field : String) -> Option[(String, Int64)] {
@@ -187,7 +192,7 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   let deadline = if listed.is_some() { LIST_MS } else { 30000L }
   self.serial -= 1L
   let id = "a" + self.serial.to_string()
-  let frame = station_mesh::hub_ask(id, ws, peer, request, deadline, !station_mesh::hub_is_tell(method))
+  let frame = station_mesh::hub_ask(id, ws, peer, request, deadline, station_mesh::hub_wakes(method))
   match station_mesh::hub_encode(frame) {
     Ok(text) => {
       h.asks.set(id, HubAsk::{ ws, peer, request, listed, answer, fallback: cfg.fallback, telling: false, deadline: now + deadline })

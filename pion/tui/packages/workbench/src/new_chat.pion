@@ -1,6 +1,6 @@
 import "cellbuf"
 import "input"
-import "mbt_compat"
+import "codec"
 import "richtext"
 import "widgets"
 
@@ -19,31 +19,31 @@ struct NewChatForm {
 struct Choice {
   id : String
   label : String
-  value : mbt_compat::MbtJson
+  value : codec::Json
 }
 
 fn NewChatForm::new() -> NewChatForm {
   NewChatForm::{creating: false, field_index: 0, station: "", runtime: "", model: "", effort: "", speed: "", context: 0L, preset: "", skills: []}
 }
 
-fn station_items(value : mbt_compat::MbtJson) -> Array[mbt_compat::MbtJson] {
-  if value is mbt_compat::MbtJson::Array(_) { richtext::items(value) } else { list(value, "items") }
+fn station_items(value : codec::Json) -> Array[codec::Json] {
+  if value is codec::Json::Array(_) { richtext::items(value) } else { list(value, "items") }
 }
 
-fn choice(id : String, label : String, value : mbt_compat::MbtJson) -> Choice { Choice::{id, label, value} }
+fn choice(id : String, label : String, value : codec::Json) -> Choice { Choice::{id, label, value} }
 fn simple(id : String, label : String) -> Choice { choice(id, label, str(id)) }
 
 fn Workbench::begin_new_chat(self : Workbench) -> Array[Action] {
   self.overlay = Overlay::NewChat
   self.create = NewChatForm::new()
   self.reset_input("", false)
-  self.new_chat = mbt_compat::MbtJson::Null
-  self.pick = mbt_compat::MbtJson::Null
-  self.skills = mbt_compat::MbtJson::Null
+  self.new_chat = codec::Json::Null
+  self.pick = codec::Json::Null
+  self.skills = codec::Json::Null
   [sub("newChat", [("scope", str(self.workspace))])]
 }
 
-fn Workbench::pick_params(self : Workbench, station : String) -> Array[(String, mbt_compat::MbtJson)] {
+fn Workbench::pick_params(self : Workbench, station : String) -> Array[(String, codec::Json)] {
   [("station", str(station)), ("of", str("new"))]
 }
 
@@ -51,8 +51,8 @@ fn Workbench::select_station(self : Workbench, station : String) -> Array[Action
   if station == "" || station == self.create.station { return [] }
   let actions = []
   if self.create.station != "" { actions.push(drop("pick", self.pick_params(self.create.station))) }
-  self.pick = mbt_compat::MbtJson::Null
-  self.skills = mbt_compat::MbtJson::Null
+  self.pick = codec::Json::Null
+  self.skills = codec::Json::Null
   self.create.station = station
   self.create.runtime = ""
   self.create.model = ""

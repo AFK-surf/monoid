@@ -81,11 +81,8 @@ test "parity(chat-handover-history): MoveSizes::history_of and history_asked thr
   debug_assert(sizes.history_of(db_path, "w1", "w2", ["chat:c-hist"], fresh=true).is_none(), "other workspace must not measure chat:c-hist")
   debug_assert(history_asked(sizes, db_path, "w1", "w2", ["chat:c-hist"], "c-hist", 100.0, true, "", words, fresh=true).is_none(), "other workspace must not leak history size")
 
-  // 4. history="without" fails closed (P1-2: never silently transfers transcripts); history="with" and app press allowed.
-  match history_asked(sizes, db_path, "w1", "w1", ["chat:c-hist"], "c-hist", 100.0, true, "without", words, fresh=true) {
-    Some(msg) => debug_assert(msg.contains("without") && msg.contains("not supported"), "history=without must fail closed: " + msg)
-    None => panic("history=without must fail closed instead of silently carrying transcripts")
-  }
+  // 4. history="without" is now supported (allowed by history_asked and skips transcripts in handover_out); history="with" and app press allowed.
+  debug_assert(history_asked(sizes, db_path, "w1", "w1", ["chat:c-hist"], "c-hist", 100.0, true, "without", words, fresh=true).is_none(), "history=without allowed")
   debug_assert(history_asked(sizes, db_path, "w1", "w1", ["chat:c-hist"], "c-hist", 100.0, true, "with", words, fresh=true).is_none(), "history=with allowed")
   debug_assert(history_asked(sizes, db_path, "w1", "w1", ["chat:c-hist"], "c-hist", 100.0, false, "", words, fresh=true).is_none(), "app press (ask_history=false) allowed")
 
@@ -411,4 +408,59 @@ test "parity(chat-handover-moves): move_arrive stopped.log lifecycle and move_ch
   }
   db.close()
   ch_upkeep_cleanup(dir)
+}
+
+test "parity(conversation-settle): show_chat_in_db activates coming: member and settles conversation anchor" {
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = tx.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(1,'slack:T1','C1','500.1','T','U1',1000)", [])?
+      let _ = tx.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,conv) VALUES('r2:C1:500.1','r2','thread','claude','cc','/w/r2','t2',2000,2000,NULL,'r2:C1:500.1'),('r4:C1:500.1','r4','thread','claude','cc','/w/r4','t4',4000,4000,'coming:ws1',NULL)", [])?
+      let _ = tx.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'r2:C1:500.1','r2',2000),(1,'r4:C1:500.1','r4',4000)", [])?
+      let _ = tx.run("INSERT INTO handed_over(session,station,at) VALUES('r4:C1:500.1','st-a',3500)", [])?
+      Ok(())
+    }).is_ok(),
+    "seed sessions and birth thread",
+  )
+  // Before show, coming:ws1 session is ungrouped (conv IS NULL -> conversation_of returns itself).
+  debug_assert(station_store::conversation_of(db, "r4:C1:500.1") is Ok("r4:C1:500.1"), "coming session ungrouped before show")
+
+  // Production show_chat_in_db (invoked by HandIns::show) clears coming:ws1 -> NULL, deletes handed_over, and settles conv.
+  debug_assert(show_chat_in_db(db, "ws1", "ws1", "st-a", ["r4:C1:500.1"], 5000L).is_ok(), "show_chat_in_db")
+  match db.first("SELECT ws FROM sessions WHERE key = 'r4:C1:500.1'", []) {
+    Ok(Some(row)) => debug_assert(sql_db::is_json_null(sql_db::row_val(row, "ws")), "r4 ws activated to NULL")
+    _ => panic("missing r4 row")
+  }
+  match db.first("SELECT COUNT(*) AS n FROM handed_over WHERE session = 'r4:C1:500.1'", []) {
+    Ok(Some(row)) => debug_assert(match sql_db::row_val(row, "n") { Num(v, _) => v == 0.0; _ => false }, "handed_over cleared")
+    _ => panic("handed_over count")
+  }
+  debug_assert(station_store::conversation_of(db, "r4:C1:500.1") is Ok("r2:C1:500.1"), "showChat settled r4 into r2 conversation")
+
+  // Left member re-mentioned joins hidden home chat via production station_store::Store::join_thread (TS:103-116).
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = tx.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(202,'slack:T1','C1','202.1','T3','U1',1000)", [])?
+      let _ = tx.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('x:C1:202.1','x','thread','claude','cc','/w/x','tx',1000,1000,NULL),('y:C1:202.1','y','thread','claude','cc','/w/y','ty',2000,2000,NULL)", [])?
+      Ok(())
+    }).is_ok(),
+    "seed t3",
+  )
+  debug_assert(store.join_thread(202L, "x:C1:202.1", "x", 1000L).is_ok(), "join x")
+  debug_assert(store.join_thread(202L, "y:C1:202.1", "y", 2000L).is_ok(), "join y")
+  debug_assert(db.run("UPDATE thread_sessions SET left_at = 2500 WHERE thread = 202 AND session = 'y:C1:202.1'", []).is_ok(), "leave y")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home,hidden_at,hidden_by) VALUES(299,'chat','CHAT','202.99','Hx','U1',3000,'x:C1:202.1',5000,'auto')", []).is_ok(), "hidden hx")
+  debug_assert(store.join_thread(299L, "x:C1:202.1", "chat", 3000L).is_ok(), "join x hx")
+  match db.first("SELECT COUNT(*) AS n FROM thread_sessions WHERE thread = 299 AND session = 'y:C1:202.1' AND left_at IS NULL", []) {
+    Ok(Some(row)) => debug_assert(match sql_db::row_val(row, "n") { Num(v, _) => v == 0.0; _ => false }, "y not in hidden hx before re-mention")
+    _ => panic("count before")
+  }
+  // Re-mention y -> join_thread clears left_at and settles -> y added to hx even though hx is hidden.
+  debug_assert(store.join_thread(202L, "y:C1:202.1", "y", 6000L).is_ok(), "re-join y")
+  match db.first("SELECT COUNT(*) AS n FROM thread_sessions WHERE thread = 299 AND session = 'y:C1:202.1' AND left_at IS NULL", []) {
+    Ok(Some(row)) => debug_assert(match sql_db::row_val(row, "n") { Num(v, _) => v == 1.0; _ => false }, "y joined hidden hx on re-mention")
+    _ => panic("count after")
+  }
+  db.close()
 }

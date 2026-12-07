@@ -19,7 +19,8 @@ export type { LinkNet, PeerDiag, RequestHead, SocketOut };
 /// timeout, the network). None on a wire with no connection of its own.
 /// `drop`: the way it came on taken for gone (its stream went silent), what else is open to the station kept where it
 /// answers (`reset` takes the way requests go on now). None on a wire with no connection of its own.
-export type WireReply = { status: number; headers: [string, string][]; body: Pull<Uint8Array>; via: string | null; relay?: string | null; ended?: () => string | null; drop?: () => void };
+/// `preferred`: a preferred transport became available. An events reader can resume there from its cursor.
+export type WireReply = { status: number; headers: [string, string][]; body: Pull<Uint8Array>; via: string | null; relay?: string | null; ended?: () => string | null; drop?: () => void; preferred?: Effect.Effect<void> };
 
 export function replyHeader(reply: { headers: [string, string][] }, name: string): string | undefined {
   return reply.headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
@@ -59,6 +60,7 @@ export type WireSocket = { reply: WireReply; send: SocketOut; tap?: (call: numbe
 /// How requests reach a station. A request for an event stream carries `accept: text/event-stream`. What is open (a
 /// reply's body, a socket) closes with the scope it was asked in.
 export interface StationWire {
+  sleeping?(station: StationAddr): boolean;
   /// `wrote`: how much of the body has gone out, now and then as it goes (a wire that sends it whole says nothing).
   /// `guard`: optional capability predicate re-checked right before each transport send (and retry); returning
   /// `false` aborts the send immediately with `auth_stale`.
@@ -88,7 +90,16 @@ export interface StationWire {
   /// Measures the ways to the station now.
   measure?(station: StationAddr): Effect.Effect<void, CoreError>;
   /// Warms a P2P (iroh) link to a Hub-routed station on demand (e.g. while its detail page is open) so P2P latency is visible.
-  warmP2p?(station: StationAddr): Effect.Effect<void, CoreError>;
+  warmP2p?(station: StationAddr): Effect.Effect<void, CoreError, Scope.Scope>;
+  hubConfigured?(workspace: string): boolean;
+  /// Whether a request that goes on P2P alone (a bulk part, a drive read) would dial a new P2P link to a station the Hub
+  /// carries (on it now, or its workspace routed to a Hub): none is up to carry it. Work no one waits on (fill.ts) is
+  /// not the reason to dial one.
+  coldP2p?(station: StationAddr): boolean;
+  /// The workspace's Hub link as its own row shows it (hub-wire.ts); null where the workspace has none.
+  hubStatus?(workspace: string): HubStatus | null;
+  hubRouted?(station: StationAddr): boolean;
+  hubOnline?(station: StationAddr): Effect.Effect<boolean>;
   /// A preview page's WebSocket. Only the mesh carries one.
   socket?(station: StationAddr, head: RequestHead): Effect.Effect<WireSocket, CoreError, Scope.Scope>;
   /// A view of one of the station's screens: the head line carries `screen`, and the stream
@@ -101,6 +112,10 @@ export interface StationWire {
   /// stream to the tab's host as it is, both ways (farview.ts). Only the mesh carries one.
   farview?(station: StationAddr, head: RequestHead, screen: string): Effect.Effect<WireSocket, CoreError, Scope.Scope>;
 }
+
+/// A workspace's Hub link: where it is, whether it is up (or on its way back), how many of the workspace's stations it
+/// reaches (their addresses, `<workspace>/<station>`, in order), and its own figures while up.
+export type HubStatus = { host: string; online: boolean; reconnecting: boolean; routedStations: number; routedStationIds: string[]; net: LinkNet | null };
 
 /// What a terminal view asks, as its head line's `terminal` has it (station/src/terminals/terminals.ts `asked`): its
 /// size in cells, whether it types (`control`) and takes it from whoever does (`taken`, 接管), where a new one opens.

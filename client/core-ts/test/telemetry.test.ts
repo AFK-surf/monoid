@@ -127,14 +127,24 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           blocking: 0,
           moved_over_8: 15,
           moved_laid_over_8: 4,
+          gpu_frames: 1200,
+          gpu_over_8: 25,
+          gpu_over_16: 6,
+          gpu_over_24: 2,
           gpu_dropped: 9,
           gpu_max_ms: 28,
+          layout: "medium",
+          win_w: 720,
+          win_h: 840,
+          display_hz: 120,
           worst_page: "Home",
           chat_title: "must-be-dropped",
         },
       },
     });
     core.receive(ui, { kind: "call", id: 32, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 30000, attrs: { shown_s: 30, hangs: 3, stalls: 0, max_ms: 80 } } });
+    // GPU-only frame drops (stalls=0, hangs=0, gpu_dropped>=3) also emit.
+    core.receive(ui, { kind: "call", id: 36, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 15000, attrs: { shown_s: 15, hangs: 0, stalls: 0, gpu_dropped: 4, layout: "medium" } } });
 
     // first_page: each one told, with how long from the splash and its two allowed attributes alone.
     const sinceCore = Math.round(host.monotonicMs() - core.inner.startedAt);
@@ -174,7 +184,7 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.equal(firstAttrs["stillfail.nested"], undefined, "non-primitive attr stripped");
 
     const hangSpans = all.filter((s) => s.name === "ui.hang_summary");
-    assert.equal(hangSpans.length, 2, "only stalls>0 or hangs>=3 emitted");
+    assert.equal(hangSpans.length, 3, "stalls>0, hangs>=3, or gpu_dropped>=3 emitted");
     const hang0 = attrsOf(hangSpans[0]!);
     assert.equal(hang0["stillfail.stalls"], 1);
     assert.equal(hang0["stillfail.frames"], 1200);
@@ -182,7 +192,15 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.equal(hang0["stillfail.blocking"], 0);
     assert.equal(hang0["stillfail.moved_over_8"], 15);
     assert.equal(hang0["stillfail.moved_laid_over_8"], 4);
+    assert.equal(hang0["stillfail.gpu_frames"], 1200);
+    assert.equal(hang0["stillfail.gpu_over_8"], 25);
+    assert.equal(hang0["stillfail.gpu_over_16"], 6);
+    assert.equal(hang0["stillfail.gpu_over_24"], 2);
     assert.equal(hang0["stillfail.gpu_dropped"], 9);
+    assert.equal(hang0["stillfail.layout"], "medium");
+    assert.equal(hang0["stillfail.win_w"], 720);
+    assert.equal(hang0["stillfail.win_h"], 840);
+    assert.equal(hang0["stillfail.display_hz"], 120);
     assert.equal(hang0["stillfail.gpu_max_ms"], 28);
     assert.equal(hang0["stillfail.worst_page"], "Home");
     assert.equal(hang0["stillfail.chat_title"], undefined, "disallowed hang attr stripped");

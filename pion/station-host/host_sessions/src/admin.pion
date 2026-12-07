@@ -11,7 +11,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   let bad_rt = fn() -> host_http::Reply {
     let words = host_upkeep::config_lang(w, owner.data)
     let w2 = if lang != "" { words.in_lang(lang) } else { words }
-    said(400, w2.tr("station.admin.badRuntime", []))
+    said_coded(w2, 400, "station.admin.badRuntime")
   }
   let mode = match req.runtime {
     Some(r) if r.trim() != "" => {
@@ -49,7 +49,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     None => None
   }
-  let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false) { Ok(p) => p; Err(e) => return reply(400,e) }
+  let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) { Ok(p) => p; Err(e) => return reply(400,e) }
   let model = match req.model { Some(m) => base_codec::json_str(m); None => match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }
   let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
@@ -102,6 +102,10 @@ fn set_thread_title(db : sql_db::Db, remoting : Remoting, thread : String, body 
     Err(e) => return reply(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e.message))])))
   }
   retitled(id)
+  match remoting.devices {
+    Some(dev) => dev.notify_thread_changed(id)
+    None => ()
+  }
   let renamed = [base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(id))])]
   remoting.events.changed(renamed)
   match remoting.xshare { Some(x) => x.store_changed(renamed); None => () }

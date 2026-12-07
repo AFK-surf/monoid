@@ -170,7 +170,10 @@ fn new_slack_connect(w : World, job : MemberConnects, asker : Asker, input : bas
   let made = match install { Some(k) => made_app(cfg,k); None => if app_given != "" { made_app(cfg,app_given) } else { None } }
   // (an app made here, being connected: Socket Mode and its events on in its manifest)
   match made {
-    Some(m) => match edit_manifest(w,data,field(m,"by"),field(m,"appId"),fn(cur : base_codec::Json) -> Option[base_codec::Json] { Some(with_socket_mode(cur,true)) }) {
+    Some(m) => match edit_manifest(w,data,field(m,"by"),field(m,"appId"),fn(cur : base_codec::Json) -> Option[base_codec::Json] {
+      let sm = with_socket_mode(cur,true)
+      Some(match upgraded_slack_manifest(sm) { Some(u) => u; None => sm })
+    }) {
       Ok(_) => ()
       Err(e) => return Err(refusal(400,asker.tr("station.slackApp.socketModeFailed",[("error",slack_error(asker.words,e))])))
     }

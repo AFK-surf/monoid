@@ -2,7 +2,7 @@
 // a thread's or a transcript's items, and what a link holds beyond them (its state, the sessions at work, host samples,
 // jobs' logs). A topic subscribed makes what it shows more urgent in the sync; it never asks for anything itself. A
 // thread's window and a transcript's page are the topic's own state: where the reader is.
-import { Deferred, Effect, type Fiber } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import type { Inner } from "../core.ts";
 import { membersOf } from "../db/account.ts";
 import { CoreError } from "../error.ts";
@@ -92,6 +92,10 @@ export class StationTopics implements Owner {
   readonly #windows = new Map<string, Window>();
   /// Each live topic's first item shown (history.older moves it back).
   readonly #firsts = new Map<string, number>();
+  /// Each live topic's last frozen timeline slice, reused across pure steps/phase/usage/rate flushes when the
+  /// transcript log has not changed (`logPutSince`), avoiding O(N) `logRange` rebuilds and unlocking O(1) memoization
+  /// in `history.ts` `pageOf` and `activity`.
+  readonly #liveTimelines = new Map<string, { db: unknown; rev: number; first: number; end: number; from: number; timeline: readonly unknown[] }>();
   /// Each live topic's page before what it shows, while it is read or after its read failed (why, and how many times in a
   /// row): asked for once at a time, and not again till a while after a failure, the history saying which.
   readonly #olders = new Map<string, { reading: boolean; failed: string | null; misses: number }>();
@@ -119,7 +123,7 @@ export class StationTopics implements Owner {
   /// Stations whose single-station detail or diagnostics view is currently open, and those for which a P2P warm-up
   /// has already been kicked off once Hub confirmed the station online during this open session.
   readonly #p2pWarmWanted = new Set<string>();
-  readonly #p2pWarmTried = new Set<string>();
+  readonly #p2pWarmFibers = new Map<string, Fiber.Fiber<void>>();
 
   constructor(core: Inner, sync: StationsSync) {
     this.#core = core;
@@ -346,6 +350,7 @@ export class StationTopics implements Owner {
     this.#windows.delete(key);
     this.#bringing.delete(key);
     this.#firsts.delete(key);
+    this.#liveTimelines.delete(key);
     this.#olders.delete(key);
     const sampler = this.#samplers.get(key);
     if (sampler) {
@@ -655,13 +660,32 @@ export class StationTopics implements Owner {
       first = Math.max(end - TRANSCRIPT_PAGE, span ? span.min : 0);
       this.#firsts.set(tk, first);
     }
-    // The unbroken run that ends the transcript, back as far as `first`.
-    const items = data.logRange("transcript", station, key, first, end - 1);
-    let from = end;
-    while (from > first && items.has(from - 1)) from--;
+    // The unbroken run that ends the transcript, back as far as `first`. Reuse the previous frozen timeline when the
+    // transcript log and window bounds are unchanged (e.g. streaming steps/phase/usage/rate updates).
+    const db = data.of(station);
+    const prev = this.#liveTimelines.get(tk);
+    const since = data.logPutSince("transcript", station, key, prev !== undefined && prev.db === db ? prev.rev : 0);
+    let from: number;
+    let timeline: readonly unknown[];
+    if (
+      prev !== undefined &&
+      prev.db === db &&
+      prev.first === first &&
+      prev.end === end &&
+      (since.put !== null ? since.put.length === 0 : prev.rev === 0 && since.rev === 0)
+    ) {
+      from = prev.from;
+      timeline = prev.timeline;
+    } else {
+      const items = data.logRange("transcript", station, key, first, end - 1);
+      from = end;
+      while (from > first && items.has(from - 1)) from--;
+      const built: unknown[] = [];
+      for (let n = from; n < end && items.has(n); n++) built.push(items.get(n));
+      timeline = Object.freeze(built);
+      this.#liveTimelines.set(tk, { db, rev: since.rev, first: from, end, from, timeline });
+    }
     this.#firsts.set(tk, from);
-    const timeline: unknown[] = [];
-    for (let n = from; n < end && items.has(n); n++) timeline.push(items.get(n));
     // Its stream says it has entries and none is held here (spared, let go for room, or never read): nothing of it is
     // loaded, whatever its steps' snapshot said, and what goes on after them waits for them (else it would go on from
     // nothing, under "the start of the session"). Held up to some way short of it (a stream back after a while), what
@@ -1264,7 +1288,9 @@ export class StationTopics implements Owner {
   p2pWarmWanted(station: string, wanted: boolean): void {
     if (!wanted) {
       this.#p2pWarmWanted.delete(station);
-      this.#p2pWarmTried.delete(station);
+      const fiber = this.#p2pWarmFibers.get(station);
+      this.#p2pWarmFibers.delete(station);
+      if (fiber !== undefined) this.#core.runner.fork(Fiber.interrupt(fiber));
       return;
     }
     this.#p2pWarmWanted.add(station);
@@ -1275,15 +1301,15 @@ export class StationTopics implements Owner {
   /// has confirmed this station online. Checked on view open and on every `way`/`net` sample tick so both arrival
   /// orders (detail-before-Hub and Hub-before-detail) warm reliably without dialing repeatedly on failure.
   #tryWarmP2p(station: string): void {
-    if (!this.#p2pWarmWanted.has(station) || this.#p2pWarmTried.has(station)) return;
+    if (!this.#p2pWarmWanted.has(station) || this.#p2pWarmFibers.has(station)) return;
     const warmP2p = this.#sync.wire.warmP2p;
     if (!warmP2p) return;
     const link = this.#sync.link(station);
     if (!link) return;
     const path = this.#sync.wire.way ? (this.#sync.wire.way(link.addr)?.path ?? null) : (this.#sync.wire.net?.(link.addr)?.path ?? null);
     if (path !== "hub") return;
-    this.#p2pWarmTried.add(station);
-    this.#core.runner.fork(Effect.ignore(warmP2p.call(this.#sync.wire, link.addr)));
+    const hold = Effect.scoped(Effect.andThen(Effect.ignore(warmP2p.call(this.#sync.wire, link.addr)), Effect.never));
+    this.#p2pWarmFibers.set(station, this.#core.runner.fork(hold));
   }
 
   #sampleNet(station: string, by: string): void {
@@ -1351,7 +1377,7 @@ export class StationTopics implements Owner {
             p2pSent += typeof get(s, "p2pSent") === "number" ? (get(s, "p2pSent") as number) : 0;
             p2pLost += typeof get(s, "p2pLost") === "number" ? (get(s, "p2pLost") as number) : 0;
           }
-          p2p = { path: reading.p2p.path, relay: reading.p2p.relay, rttMs: reading.p2p.rttMs, sent: p2pSent, lost: p2pLost };
+          p2p = { path: reading.p2p.path, relay: reading.p2p.relay, rttMs: reading.p2p.rttMs, sent: p2pSent, lost: p2pLost, ...(reading.p2p.standby ? { standby: true } : {}) };
         }
         value = { path: reading.path, relay: reading.relay, rttMs: reading.rttMs, rxBytes: reading.rxBytes, txBytes: reading.txBytes, samples: [...samples], measured, todayRxBytes: reading.today?.[0] ?? null, todayTxBytes: reading.today?.[1] ?? null, lan: reading.lan ?? [], ...(p2p !== undefined ? { p2p } : {}) };
         last = [now, reading];

@@ -38,6 +38,8 @@ struct Batch3FakeDb {
   account_docs : Map[String, String]
   chats : Array[Batch3ChatRow]
   said : Array[Batch3SaidRow]
+  /// The sessions' held details' `jobs`, by `<station>:<key>`.
+  detail_jobs : Map[String, String]
 }
 
 fn Batch3FakeDb::new() -> Batch3FakeDb {
@@ -58,6 +60,7 @@ fn Batch3FakeDb::new() -> Batch3FakeDb {
     account_docs: Map::new(),
     chats: [],
     said: [],
+    detail_jobs: Map::new(),
   }
   holder.push(db)
   db
@@ -97,7 +100,12 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
   let p = j_arr(args, "params")
   let rows : Array[base_codec::Json] = []
 
-  if stmt == store::sql_station_doc_by_kind() {
+  if stmt == "SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)" {
+    match self.detail_jobs.get(b3_p_str(p, 0) + ":" + b3_p_str(p, 1)) {
+      Some(jobs) => rows.push(base_codec::json_arr([base_codec::json_str(jobs)]))
+      None => ()
+    }
+  } else if stmt == store::sql_station_doc_by_kind() {
     let want_kind = b3_p_str(p, 0)
     for i in 0..<self.stations.length() {
       let (addr, kind, json) = self.stations[i]
@@ -227,26 +235,41 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
     for c in self.chats { if c.station == b3_p_str(p, 0) && c.archived == 1 { n += 1 } }
     rows.push(base_codec::json_arr([base_codec::json_int(n)]))
   } else if stmt.contains("archived = 1") {
+    // (`db/chat-reads.ts` `archived`: one station's, `?1`, `?2` the most)
     let st = b3_p_str(p, 0)
     let lim = b3_p_int(p, 1)
+    let found : Array[(Int64, base_codec::Json)] = []
     for i in 0..<self.chats.length() {
-      if lim >= 0 && rows.length() >= lim {
-        break
-      }
       let c = self.chats[i]
-      if c.station == st && c.archived == 1 {
+      if c.archived == 1 && c.station == st {
         let th_j = match c.thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() }
         let doc = parse_json_or_null(c.json)
         let arch = base_codec::json_get(doc, "archived").unwrap_or(base_codec::Json::Null)
         let last = base_codec::json_get(doc, "last").unwrap_or(base_codec::Json::Null)
-        rows.push(base_codec::json_arr([
-          base_codec::json_str(c.id), th_j, base_codec::json_int64(j_opt_int64(arch, "at").unwrap_or(c.last_active)),
+        let at = j_opt_int64(arch, "at").unwrap_or(c.last_active)
+        found.push((at, base_codec::json_arr([
+          base_codec::json_str(c.id), th_j, base_codec::json_int64(at),
           base_codec::json_get(doc, "session").unwrap_or(base_codec::Json::Null),
           base_codec::json_get(doc, "title").unwrap_or(base_codec::Json::Null),
           base_codec::json_get(last, "text").unwrap_or(base_codec::Json::Null),
           base_codec::json_get(arch, "by").unwrap_or(base_codec::Json::Null),
-        ]))
+          base_codec::json_int(if j_bool(arch, "alone") { 1 } else { 0 }), base_codec::json_int(i),
+        ])))
       }
+    }
+    // (newest first)
+    for i in 1..<found.length() {
+      let cur = found[i]
+      let mut j = i - 1
+      while j >= 0 && found[j].0 < cur.0 {
+        found[j + 1] = found[j]
+        j -= 1
+      }
+      found[j + 1] = cur
+    }
+    for f in found {
+      if lim >= 0 && rows.length() >= lim { break }
+      rows.push(f.1)
     }
   }
 
@@ -321,7 +344,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   fake.stations.push((
     "ws-1/st-on",
     "overview",
-    "{\"id\":\"st-on\",\"name\":\"Studio\",\"online\":true,\"automaticDecisions\":{\"settings\":{\"completion\":{\"enabled\":true},\"archiveReview\":{\"enabled\":true}}},\"software\":{\"updatable\":true,\"auto\":false,\"newer\":true,\"version\":\"1.0.0\",\"latest\":\"1.1.0\",\"channel\":\"stable\",\"builtAt\":" +
+    "{\"id\":\"st-on\",\"name\":\"Studio\",\"online\":true,\"automaticDecisions\":{\"settings\":{\"completion\":{\"enabled\":true}}},\"software\":{\"updatable\":true,\"auto\":false,\"newer\":true,\"version\":\"1.0.0\",\"latest\":\"1.1.0\",\"channel\":\"stable\",\"builtAt\":" +
     old_built.to_string() +
     "}}",
   ))
@@ -409,6 +432,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   }
   assert_opt_eq(j_opt_int(st_j, "decisionsOn"), Some(1))
   assert(!j_bool(st_j, "hintNoReview"))
+  assert_eq(j_str(st_j, "hintReviewText"), "")
 
   let upd_j = match project_station_updates(db, "ws-1", now_ms) {
     sql::SqlResult::Ok(v) => v
@@ -453,8 +477,10 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
     id: "c1",
     thread: Some(7),
     last_active: now_ms,
-    json: "{\"title\":\"Refactor\",\"agents\":[{\"jobs\":[{\"id\":\"j-svc\",\"name\":\"dev-web\",\"state\":\"running\",\"port\":3000,\"startedAt\":1000}]}]}",
+    json: "{\"title\":\"Refactor\",\"agents\":[{\"key\":\"s7\",\"jobs\":[{\"id\":\"j-inline\",\"name\":\"inline\",\"state\":\"running\",\"startedAt\":1000}]}]}",
   })
+  // (a chat's jobs are its agents' details', never the row's inline ones: `views.ts` an agent's `jobs`)
+  fake.detail_jobs.set("ws-1/st-1:s7", "[{\"id\":\"j-svc\",\"name\":\"dev-web\",\"state\":\"running\",\"port\":3000,\"startedAt\":1000}]")
   let db = match sql::Sql::open(fake.shell, "b3-3") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("open failed")
@@ -507,12 +533,13 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
   }
   assert(base_codec::json_stringify(rates_j).contains("≈ 125 token/s"))
 
-  let cj = match project_chat_jobs(db, "ws-1/st-1", 7, open_jobs, now_ms) {
+  let cj = match collect_chat_jobs(db, "ws-1/st-1", 7, open_jobs) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("chatJobs failed")
   }
-  assert(j_bool(cj, "hasServices"))
-  assert_eq(j_arr(cj, "jobs").length(), 1)
+  assert_eq(cj.length(), 1)
+  assert(j_opt_int(cj[0], "port").is_some())
+  assert_eq(j_str(cj[0], "id"), "j-svc")
 
   let lj = match project_long_jobs(db, "ws-1", briefs, open_jobs, now_ms) {
     sql::SqlResult::Ok(v) => v

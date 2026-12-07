@@ -391,8 +391,9 @@ pub fn weixin_process_poll_batch_checked(
       is_mention: parsed.addressed,
       bind_runtime: cfg.bind_runtime,
       bind_profile: cfg.bind_profile,
-      ack: None,
+      explicit_runtime: "", explicit_model: "", ack: None,
       files_json: "",
+      quoted: "",
     }
     if !is_current() {
       return Err("weixin binding was replaced")
@@ -500,9 +501,10 @@ pub fn run_weixin_worker(
             attachments: ev.attachments,
             is_mention: ev.is_mention,
             bind_runtime: ev.bind_runtime,
-            bind_profile: ev.bind_profile,
+            bind_profile: ev.bind_profile, explicit_runtime: ev.explicit_runtime, explicit_model: ev.explicit_model,
             ack: Some(ack_ch),
             files_json: ev.files_json,
+            quoted: "",
           }
           if !inbound.send(move stamped) { return false }
           match ack_ch.recv() {
@@ -522,20 +524,22 @@ pub fn run_weixin_worker(
             }
           }
           Err(err) => {
-            if err.contains("binding was replaced") || !is_current() { break }
             attempts = attempts + 1
-            let expired = err.contains("code " + WEIXIN_SESSION_EXPIRED_CODE.to_string())
-            if expired {
-              marked_connected = false
-              let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err))
-              let _ = on_change.send(true)
-              sleep_cancellable(w, stop, WEIXIN_SESSION_PAUSE_MS)
-            } else {
-              if err.contains("persistence") || attempts >= 3 {
+            match weixin_poll_error_action(err, is_current(), attempts) {
+              StopLoop => break
+              PauseExpired(pause_ms) => {
+                marked_connected = false
                 let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err))
                 let _ = on_change.send(true)
+                sleep_cancellable(w, stop, pause_ms)
               }
-              sleep_cancellable(w, stop, next_backoff(attempts))
+              Backoff(report, delay_ms) => {
+                if report {
+                  let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err))
+                  let _ = on_change.send(true)
+                }
+                sleep_cancellable(w, stop, delay_ms)
+              }
             }
           }
         }
@@ -560,6 +564,23 @@ pub fn run_weixin_worker(
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)
   }
+}
+
+enum WeixinPollErrorAction {
+  StopLoop
+  PauseExpired(Int64)
+  Backoff(Bool, Int64)
+}
+
+fn weixin_poll_error_action(err : String, is_current : Bool, next_attempts : Int) -> WeixinPollErrorAction {
+  if err.contains("binding was replaced") || !is_current {
+    return WeixinPollErrorAction::StopLoop
+  }
+  if err.contains("code " + WEIXIN_SESSION_EXPIRED_CODE.to_string()) {
+    return WeixinPollErrorAction::PauseExpired(WEIXIN_SESSION_PAUSE_MS)
+  }
+  let report = err.contains("persistence") || next_attempts >= 3
+  WeixinPollErrorAction::Backoff(report, next_backoff(next_attempts))
 }
 
 fn weixin_api_url(base_url : String, path : String, route_tag : String) -> String {

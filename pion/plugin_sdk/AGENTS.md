@@ -1,0 +1,55 @@
+# Working in `pion/plugin_sdk` (for agents)
+
+Standalone pure-Pion workspace for the `monoid-plugin-v1` plugin protocol: the shared protocol and
+policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI and example plugins.
+
+## Boundaries
+
+- Reuse `pion/station/TOOLCHAIN` and `pion/station/scripts/ensure-pionc.sh`; never pin a second toolchain.
+- Depend on no other part of the repository (`pion/app`, `pion/station`, `pion/client-core`, `cloud/`, any Wasm engine). Hosts depend on
+  this workspace, not the other way round.
+- No Node, no JIT, no C: every package is pure Pion. Plugins are written in Pion and built with
+  `pionc build --release --target wasm32 --wasm-plugin`.
+
+## Guest code (`packages/plugin_proto`, `packages/plugin_sdk`, `examples/`)
+
+- Anything a guest can reach must compile to a module with zero `pion_rt.*` imports. Never use `Double`/`Float`
+  formatting or parsing there (it imports `pion_rt.pion_double_to_str`), nor std/json or base_codec's `Json`, which
+  carry `Double`; `plugin_proto`'s float-free `Json` is the one to use.
+- Pion's `Ptr` is 64-bit even on wasm32. Exports and `#wasm_import` declarations take and return addresses as `Int`
+  (Wasm i32) and convert with the SDK's `ptr_at` / `addr_of`, or the canonical signatures break.
+- Host functions are `#wasm_import("monoid", …)` and must match `plugin_proto`'s `HOST_IMPORTS` exactly. Network,
+  timers, connect messages, schedule signals and UI are effects, never imports.
+- Handlers take the clock from `Ctx.now_ms`, never from `host_now_ms`: native tests cannot link the imports, and
+  schedule hooks get no clock at all.
+- What `parse_json_memo` hands out is shared with later parses: the SDK gives plugin code only strings and numbers
+  read from it or a `json_copy`, never the value itself (copying every hit costs more than parsing again).
+
+## Policy
+
+- Validation fails closed: unknown manifest keys, ambiguous URLs, unreadable addresses and malformed modules are
+  refusals, never normalised into something else. Report every manifest problem, not only the first.
+- `parse_manifest` reads every schedule protocol (none said is 1), so a registry listing an old plugin still syncs the
+  plugins beside it; whatever runs or verifies a schedule hook refuses another than `SCHED_PROTOCOL` through
+  `sched_protocol_refusal`, never a check of its own.
+- A change to what a host enforces lands in `plugin_proto` (`net_policy`, `effect_policy`, `wasm_audit`) with
+  adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
+- A host hands a plugin nothing that `echoes_secret` (results through `withhold_secret_echoes`, every request text
+  at the last gate), and parses what a plugin hands it with `parse_json_limited`; guests use `parse_json`.
+- A host serving a `monoid` import calls `import_allowed_in` with the class of the op being served: the static audit
+  can refuse impure imports only for plugins that schedule and do nothing else.
+
+## Tests and examples
+
+- `debug_assert` is stripped by `pionc test --release`: tests assert with a local `ck` that panics.
+- Example plugins are reproducible: their committed `manifest.json` carries the SHA-256 of the module built by the
+  pinned toolchain and the pinned `wasm-opt` (`scripts/wasm-opt.sh`; pionc otherwise takes any it finds, or none). After changing the
+  SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
+  `scripts/examples.sh --stamp <out>`, commit the manifests and copy `<out>/sched_vn_affinity.wasm` over
+  `pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm` (the schedule host's fixture, held to the
+  manifest's hash). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
+
+## Verification
+
+- `bash pion/plugin_sdk/scripts/ci.sh [<out>]` (what `.github/workflows/pion-plugin-sdk.yml` runs)
+- `pionc test --release --filter <case> pion/plugin_sdk`

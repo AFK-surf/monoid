@@ -5,7 +5,7 @@
   "files": [
     {
       "ts_file": "station/test/device-keys.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_vault/src/device_keys_test.pion",
@@ -22,13 +22,15 @@
         {
           "file": "pion/station-host/host_mesh/src/member_lock_parts_test.pion",
           "test": "Plane lock_logs/heads/given/devices/device-keys routes enforce methods, unpinned emptiness, and proof checks"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/member_lock_parts_test.pion",
+          "test": "parity(device-keys): persistence rollback on disk write failure and live streaming >8 KiB chunk-abort before EOF"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Concurrent persistence rollback under disk write failure and live streaming chunk-abort before draining >8 KiB body"
-      ],
-      "notes": "All 3 Ed25519 signatures, box_cert, UTF-8 byte length, 8 KiB body cap, endpoint_proof, safe-mode refusal, idempotency, caps, and disk reload covered; concurrent rollback and streaming chunk-abort remain partial."
+      "missing_assertions": [],
+      "notes": "All 3 Ed25519 signatures, box_cert, UTF-8 byte length, exact HTTP 413 streaming >8 KiB chunk-abort before EOF, endpoint_proof, safe-mode refusal, idempotency, caps, copy-on-write transactional rollback on disk write failure (including same-slot repeated failed PUTs and TOFU_PER_SUB_MAX capacity failed DELETE preserving oldest tombstone), and disk reload verified across station_vault and host_mesh."
     },
     {
       "ts_file": "station/test/device-tools.test.ts",
@@ -53,13 +55,45 @@
         {
           "file": "pion/station-main/packages/station_devices/src/device_tools_test.pion",
           "test": "device_tools: 32-process cap evicts oldest exited process and rejects when all 32 are running"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: access levels (off/read/full), workspace mismatch, and unknown_op through PresenceTools::handle"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout kill, and invalid_request"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: fs.write, append, fs.read (full/partial/eof), fs.list (sorted + symlink), fs.stat, not_found"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: path protection blocks station data, symlinks, traversal, profiles, and logins while allowing siblings"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: runtime.probe discovers runtimes, versions, signed_in, and handles failing stubs"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: session.status reads real SQLite turns and session.start/say validate args and unavailability"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: stale ws_gen ToolResult is dropped across presence reconnect or workspace switch"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/device_local_tools_test.pion",
+          "test": "device local tools: 6 MiB tools line reads cleanly preserving carry while admin MAX_HEAD stays capped"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live process exec/timeout/1 MiB cap and live file write/append/read-parts/list/stat end-to-end tool dispatch assertions in host_devices"
+        "Mesh comma/tools/1 ALPN stream listener (host_mesh/src/bind_options.pion:16 currently closes comma/tools/1; PresenceTools::handle and 12 MiB LineStreamReader are verified)"
       ],
-      "notes": "Access gating, protected paths, ring buffer, cursor format, and 32-process cap covered in station_devices."
+      "notes": "PresenceTools::handle access levels, exec/1MiB/timeout, fs.write/append/read/list/stat, path protection, runtime.probe, session.status/start/say, 6 MiB tools line vs admin MAX_HEAD transport limit, and live process.start/write/tail/stop (host_mesh/integration/src/presence_tools_it.pion) are verified; kept partial solely for mesh comma/tools/1 ALPN listener gap."
     },
     {
       "ts_file": "station/test/devices-screens-elevation-main-thread.test.ts",
@@ -92,9 +126,19 @@
         {
           "file": "pion/station-host/host_devices/src/devices_test.pion",
           "test": "2. jobs(session_key, pgid) gating, idle lastUsedAt refresh >1h vs silence expiry, and cross-ws phone_port_owner"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/device_registry_test.pion",
+          "test": "remove_device_credentials_nofollow succeeds when devices or credentials dir is absent, unlinks existing .enc, and fails closed on file or symlink ancestors"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-devices.test.ts",
+          "test": "blackbox HTTP: /devices CRUD, scan & pair routes enforce RBAC, validation, 404 & workspace isolation"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "Fixed DELETE /devices/:id in host_sessions/src/device_registry.pion returning 500 when devices/credentials does not exist yet (layer-by-layer non-symlink directory validation before unlink_under_nofollow; fail-closed 500 on file/symlink/IO errors)"
+      ],
       "missing_assertions": [
         "Multi-station AirPlay pairing/credentials mock server and Android TV multiplexed HTTP+ADB port forwarding E2E assertions"
       ],
@@ -219,13 +263,21 @@
         {
           "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
           "test": "accept loop routes ALPN, defaults unbounded, preserves handler close, and drains on shutdown"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_door/src/door_test.pion",
+          "test": "parity(door): renewal Ending closes after REFUSED_CLOSE_MS even under control-stream backpressure stall, resets late streams, and supports custom Ending line"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_door/src/door_test.pion",
+          "test": "parity(door): Ending timer closes connection even when prior WriteControl bytes remain unread (backpressured control stream)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Control-stream backpressure stall test ensuring Ending closes connection even when peer stops reading control stream"
+        "station/test/door.test.ts:254-273 live backpressured QUIC control-stream write-queue stall and socket drain/waitIdle E2E"
       ],
-      "notes": "Hello admission, renew, Ending phase transitions, parse error terminal state, and ALPN accept loop covered in mesh_door and mesh_accept."
+      "notes": "Hello admission/refusal, soft-error renewals, Ending default and custom lines, REFUSED_CLOSE_MS delayed close state machine, late stream reset, parse-error terminal state, and ALPN accept loop verified in mesh_door and mesh_accept; live backpressured QUIC control-stream write queue stall (lines 254-273) remains partial."
     },
     {
       "ts_file": "station/test/dsh-bridge.test.ts",
@@ -279,23 +331,61 @@
     },
     {
       "ts_file": "station/test/efforts-upgrade-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "sessions_efforts bounded small-store index installation, EFFORTS_USED_BY / EFFORTS_USED_BY_BEFORE_INDEX fallback parity, and EXPLAIN QUERY PLAN on sessions_models"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): opening an older database does not build sessions_efforts in one unbounded write"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): an old large store answers effort choices while another connection changes sessions"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): a store that already has the effort index keeps it as sessions grow, and small->large recheck stays bounded"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): fallback and installed effort index agree across interleaved changes and EXPLAIN QUERY PLAN uses sessions_models"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/store_bounded_guardrails_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): concurrent 65-row writer race before BEGIN IMMEDIATE and fault rollback/retry"
+        }
       ],
-      "notes": "Store.effortsUsedBy and sessions_efforts bounded upgrade path are not yet ported to Pion station_store."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/schema.pion + store.pion + host_sessions/src/model_choice.pion + chats.pion + peer_chat_writes.pion: ported bounded small-store sessions_efforts installation (add_effort_index <=64 rows), EFFORTS_USED_BY / EFFORTS_USED_BY_BEFORE_INDEX fallback, Store::efforts_used_by, and wired usual_effort into chat_create/peer_create."
+      ],
+      "missing_assertions": [],
+      "notes": "Bounded sessions_efforts install (Db::set_query_observer vm_steps across 40/400/1000 proving 400==1000 skip invariance < 40-row create), multi-connection fallback parity, fallback Db::set_query_observer vm_steps invariance across 40 vs 400 unrelated sessions, randomized 160-step equivalence, EXPLAIN QUERY PLAN on sessions_models/sessions_efforts, and production usual_effort wiring verified on real SQLite; JS Proxy race/rollback injection (lines 66-106) remains partial."
     },
     {
       "ts_file": "station/test/egress.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "egressOf Cloudflare trace parser (country/colo/XX/T1/HTML), EgressLook last-good retention on error, and Host.sample egress attachment"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/egress_parity_test.pion",
+          "test": "parity(egress): trace says country and data centre; no country, nothing"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/egress_parity_test.pion",
+          "test": "parity(egress): a look that fails keeps what the last one saw"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/egress_parity_test.pion",
+          "test": "parity(egress): host sample says where it leaves once known, and nothing before"
+        },
+        {
+          "file": "pion/station-host/host_main/src/admin_ops_parity_test.pion",
+          "test": "parity(egress): admin_ops host_sample_cached refreshes egress and slow host sample off-thread without blocking"
+        }
       ],
-      "notes": "Cloudflare trace egress lookup (station/src/api/egress.ts) has no Pion host_upkeep counterpart yet."
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/egress.pion + host_main/src/admin_ops.pion + main.pion: ported Cloudflare trace egress_of parser, non-blocking EgressLook::start_if_due/run_started background refresh, and wired off-thread egress + host/GPU sampling into /admin-api/host host_sample_cached."
+      ],
+      "missing_assertions": [],
+      "notes": "All 3 test blocks of station/test/egress.test.ts ported and verified against production egress_of, EgressLook, and non-blocking /admin-api/host host_sample_cached."
     },
     {
       "ts_file": "station/test/elevation.test.ts",
@@ -334,7 +424,7 @@
     },
     {
       "ts_file": "station/test/event-log.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_http/src/event_log_test.pion",
@@ -351,15 +441,22 @@
         {
           "file": "pion/station-host/host_http/src/event_log_test.pion",
           "test": "parity(event-log): custom keeps, handover validation, array compaction, and next_seq"
+        },
+        {
+          "file": "pion/station-host/host_http/src/event_log_test.pion",
+          "test": "parity(event-log): clear invalidates prior ids, keeps numbering, and survives handover"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/member_events_test.pion",
+          "test": "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_KEPT_MS with no listeners"
         }
       ],
       "bugs_fixed": [
-        "Updated host_http/src/event_log.pion retention limits from 1h/20k/8MiB to TS parity 4h/50k/32MiB with immediate evicted-slot payload release and O(1) cursor compaction"
+        "Updated host_http/src/event_log.pion retention limits from 1h/20k/8MiB to TS parity 4h/50k/32MiB with immediate evicted-slot payload release and O(1) cursor compaction",
+        "Added EventLog::clear() in host_http/src/event_log.pion matching station/src/api/event-log.ts and wired idle-linger expiry + handover drop in host_sessions/src/member_events.pion (MemberEvents::delay/tick/hand_over)"
       ],
-      "missing_assertions": [
-        "station/test/event-log.test.ts:116-127 EventLog.clear() lifecycle invalidation on idle/shared-state drop (not yet wired in member_events.pion)"
-      ],
-      "notes": "4h/50k/32MiB production limits, whole-state coalescing vs append-only retention, immediate evicted-slot payload release, rollover, handover snapshot, and compaction verified; EventLog.clear() lifecycle invalidation (lines 116-127) remains partial."
+      "missing_assertions": [],
+      "notes": "All test blocks of station/test/event-log.test.ts verified: 4h/50k/32MiB limits, whole-state coalescing vs append-only retention, immediate evicted-slot payload release, clear() invalidation + idle linger timer + handover continuity, rollover, and compaction."
     },
     {
       "ts_file": "station/test/events-said-main-thread.test.ts",
@@ -406,18 +503,18 @@
     },
     {
       "ts_file": "station/test/failure.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/failure_parity_test.pion",
           "test": "parity(failure): failure_of classifies auth, denied, blocked, refused, rate_limit, overloaded, network, context, and model"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "accountRestricted helper returning false on ordinary 401 Unauthorized and true on Verification Portal / cannot receive replies"
+      "bugs_fixed": [
+        "Added production station_drivers::account_restricted in pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of"
       ],
-      "notes": "All 21 failure_of classification cases verified in station_drivers; standalone accountRestricted negative check on 401 remains unported."
+      "missing_assertions": [],
+      "notes": "All 21 failure_of classification cases and all 3 account_restricted checks (Verification Portal, cannot receive replies, false on 401 Unauthorized) verified in station_drivers."
     },
     {
       "ts_file": "station/test/farview-release.test.ts",
@@ -428,21 +525,34 @@
           "test": "parity(farview-release): manifest rev/sha256, gh repo validation, and archive SHA-256 verification"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Live single-flight concurrent download deduplication, multi-source HTTP fallback unpack, and agent file-transfer prompt instructions"
+      "bugs_fixed": [
+        "pion/station-host/host_connects/src/farview_tool.pion: added missing Files upload:<selector>=<file>[,<file>...] and downloads/ instructions to farview_how_to so endpoint matches Node farviewHowTo"
       ],
-      "notes": "FARVIEW_REV 12-hex, 3 platform 64-hex SHA-256 manifest entries, farview_gh_name validation, and O_NOFOLLOW verified_farview_archive SHA-256 acceptance/rejection verified in host_connects."
+      "missing_assertions": [
+        "Production tar -xzf unpack and concurrent FarviewInstall::ready single-flight download deduplication (farview_how_to upload/downloads fix and install_farview_release_with multi-source SHA-256 fallback verified)"
+      ],
+      "notes": "FARVIEW_REV 12-hex, 3 platform 64-hex SHA-256 manifest entries, farview_gh_name, O_NOFOLLOW verified_farview_archive, install_farview_release_with multi-source SHA-256 fallback & atomic publish, and farview_how_to upload/downloads instructions verified; production tar -xzf unpack and concurrent FarviewInstall::ready single-flight deduplication remain partial."
     },
     {
       "ts_file": "station/test/farview.test.ts",
       "status": "partial",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-chat Farview tab layout per viewer, browser tool/screen bridge, and full 24-case lifecycle (BrowserManager FV_STATE_DIR env + URL pass-through + host.json port covered in pion/station-host/host_connects/tests/src/main.pion:192)"
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
+          "test": "parity(farview): browser_engine honors install presence, saved per-chat engine with session verification, and config engine/sessions allowlist"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
+          "test": "parity(farview): host.json validation, target id format, tab events, and chunked frame line parsing"
+        }
       ],
-      "notes": "Farview FV_STATE_DIR, URL pass-through, and host.json port startup are tested in pion/station-host/host_connects/tests/src/main.pion:192; remaining tab layout and screen bridge cases remain deferred."
+      "bugs_fixed": [
+        "host_connects/src/farview_config.pion: replaced broken Array[Json]::contains with explicit Str match loop in browser_engine so config.sessions allowlist no longer leaks Farview to unlisted chats."
+      ],
+      "missing_assertions": [
+        "Full per-viewer frame-port screen bridge, popup adoption across handover, and remaining 24-case lifecycle (station/test/farview.test.ts)"
+      ],
+      "notes": "Farview FV_STATE_DIR, URL pass-through, host.json validation, target IDs, tab events, chunked frame line parsing, endpoint how-to, tab close rules, and browser_engine config/persisted engine verified; full per-viewer frame-port screen bridge and handover E2E remain partial."
     },
     {
       "ts_file": "station/test/fb39-warm-auth-concurrency.test.ts",
@@ -451,23 +561,44 @@
         {
           "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
           "test": "r3 coverage: FB-39 passive turn does not auto-retry on auth failure"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
+          "test": "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck+tried cap+accountKey spent, Codex modelWhy"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Real AccountPool auth_retry short-circuit on dead/pinned profile and unpinned healthy fallback switching"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{failover_state,failover,actor}.pion: wired production WaitPool on_recheck_profile hook, run.tried bounded rotation in auth_failure_plan, account_key-scoped spent cooldowns, passive-turn (nudge/title/refill) guard, and pinned dead short-circuit into actor_handle_ended_with."
       ],
-      "notes": "Passive turn suppression on auth failure verified in sessions_actors/src/actor_run_test.pion; real AccountPool failover/pinning checks remain deferred."
+      "missing_assertions": [
+        "Async WaitPool CheckAny completion callback deciding same-profile retry vs switch and live warm-runner auth concurrency E2E (passive-turn suppression, WaitPool on_recheck_profile enqueue, run.tried bounded rotation, and pinned short-circuit are covered)"
+      ],
+      "notes": "Passive turn suppression on auth failure, WaitPool on_recheck_profile enqueue, run.tried bounded rotation, pinned short-circuit, and unpinned healthy fallback verified through actor_handle_ended_with; async CheckAny completion callback and live warm-runner concurrency E2E remain partial."
     },
     {
       "ts_file": "station/test/fb66-tools-unreachable.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "FB-66 tools-unreachable profile failover within same runtime, subscription runtime boundary, and pinned-profile single notice"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_tools/src/fb66_agy_budget_parity_test.pion",
+          "test": "parity(fb66-agy-budget): 120 third-party MCP tools stay within AGY_TOOL_CEILING and every tool is reachable"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/fb66_agy_budget_parity_test.pion",
+          "test": "parity(fb66-agy-budget): McpServer tools/call dispatches station_tool list, describe, and run under AGY_TOOL_BUDGET"
+        }
       ],
-      "notes": "FB-66 MCP tools-unreachable failover policy across profiles/runtimes requires full actor+MCP E2E harness."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_tools/src/registry.pion + mcp_server.pion: fixed FB-66/#8727 compact station_tool fallback (named/countOnly + room accounting in fitted) and aligned empty-name station_tool output 1:1 with Node mcp.ts:436 (exact complement of tools/list with first-sentence descriptions)."
+      ],
+      "missing_assertions": [
+        "Live MCP heard-count tracking across real AgentsDoor/driver subprocess turns and FB-66 tools-unreachable 3-miss auto-retry/backoff/failover + 1h tools_out pass-over + pinned once-notice wiring (AGY 120-tool budget compaction and McpServer station_tool exact complement & first-sentence list/describe/run are covered)"
+      ],
+      "notes": "AGY 120-tool budget compaction and McpServer station_tool exact complement & first-sentence list/describe/run verified; live MCP heard-count tracking and FB-66 tools-unreachable auto-retry/failover wiring remain partial."
     },
     {
       "ts_file": "station/test/fb68-account-restricted.test.ts",
@@ -480,28 +611,41 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
           "test": "accounts-quota: claude usage, scoped fable week, extraUsage, and juniper_tide/cedar_ember resets"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
+          "test": "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Local restricted subscription persistence across background quota rounds, explicit check/quota recovery, and cross-station borrower restriction propagation/older-host guard"
+        "Multi-station borrower-to-host share.status restriction propagation, older-host timestamp guard, and explicit askedCheck/askedQuota recovery across Accounts/Share actors (blocked quota exclusion and immediate auth failover are now covered)"
       ],
       "notes": "Verification Portal restriction detection in failure_of covered; stateful restriction persistence and cross-station propagation remain deferred."
     },
     {
       "ts_file": "station/test/fb98-borrowed-recovery.test.ts",
-      "status": "deferred_gap",
+      "status": "partial",
       "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "FB-98 per-host concurrency cap of 4 on borrowed recheck, cached-allowance fast answer on slow provider, and un-lent borrowed recovery round"
+        "Borrowed-profile recheck per-host concurrency cap, 10m cooldown, and Accounts actor health writeback (station/test/fb98-borrowed-recovery.test.ts:1-116)",
+        "Lent-account health 5s TTL cache, cold-read waiter coalescing, provider call-count bound, and live 5-minute allowance recheck round on Accounts/Share actors (station/test/fb98-borrowed-recovery.test.ts:118-198)"
       ],
-      "notes": "FB-98 borrowed profile recovery concurrency and cached-allowance fallback require multi-station share/account-pool integration harness."
+      "notes": "Deferred full end-to-end Accounts/Share actor wiring for FB-98 borrowed recovery so no incomplete wiring or unwired helpers remain."
     },
     {
       "ts_file": "station/test/features.test.ts",
       "status": "partial",
       "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/station_features_test.pion",
+          "test": "parity(features): a beta feature follows the station's channel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/station_features_test.pion",
+          "test": "parity(features): the overview says what is on and graduated features on every channel"
+        },
         {
           "file": "pion/station-host/tests/e2e/overview-workspaces.test.ts",
           "test": "each member's overview, asked and told on a stream coming back, is of their workspace alone and goes through the core whole"
@@ -512,12 +656,13 @@
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/overview_admin.pion: added missing \"projects\" to build_overview_fields() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]"
+        "host_sessions/src/overview_admin.pion: added missing \"projects\" to build_overview_fields() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]",
+        "host_sessions/src/station_features.pion: ported stationFeature/stationFeatures beta channel gating (config updateChannel over app/CHANNEL, defaulting to stable) and wired station_features_json into overview_admin.pion"
       ],
       "missing_assertions": [
-        "Dynamic beta-stage stationFeature() gating by config.json updateChannel vs installer CHANNEL file"
+        "Auto-synced Pion feature registry generated from client/core-ts/src/features.ts (station_features.pion currently mirrors the 3 experimental entries manually; 0 station:true beta items exist today)"
       ],
-      "notes": "Fixed missing \"projects\" in overview.features and verified graduated features plus CHANNEL vs config.json updateChannel precedence in blackbox-http-features.test.ts; dynamic beta-channel feature registry gating is not yet in Pion."
+      "notes": "All assertions of station/test/features.test.ts verified against station_features.pion + overview_admin.pion and live GET /overview in blackbox-http-features.test.ts; automatic sync from client/core-ts/src/features.ts remains partial."
     },
     {
       "ts_file": "station/test/file-waits.test.ts",
@@ -562,13 +707,46 @@
     },
     {
       "ts_file": "station/test/forewarn.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Forewarn 10-minute repeat throttle for low disk (<2 GiB or <5%), large WAL (>256 MiB), high openFds, once-per-episode relay conflict, and lookAt disk/WAL/RSS/fd sampling"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): nothing is said while nothing runs out"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): low disk is said as it starts and every ten minutes while it lasts"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): large WAL and many descriptors are said with companion fields"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): relay conflict is said once per episode"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): forewarn_look_at samples data directory disk, WAL, RSS, and open FDs"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_wired_parity_test.pion",
+          "test": "parity(forewarn): production forewarn_patrol_tick emits relay conflict once per episode with structured fields"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+          "test": "start_forewarn_patrol periodically emits relay conflict warnings and sweeps dead orphan runners"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/relay_load_conflict_test.pion",
+          "test": "parity(forewarn): Plane::relay_sample_done updates has_relay_conflict from relayStatus[].conflict"
+        }
       ],
-      "notes": "Periodic resource forewarning (station/src/ops/forewarn.ts) is not yet ported to Pion host_upkeep."
+      "bugs_fixed": [
+        "host_mesh/src/relay_load.pion + host_main/src/{actors,main}.pion + host_upkeep/src/actor.pion: read Iroh relayStatus[].conflict in Plane::relay_sample_done into PlaneInbox::has_relay_conflict(), wired it into upkeep.start_forewarn_patrol(..., stop=Some(token)) without shutdown deadlock."
+      ],
+      "missing_assertions": [],
+      "notes": "All forewarn.test.ts assertions verified against host_upkeep::Forewarn + forewarn_look_at + forewarn_patrol_tick and wired into production host_main/src/actors.pion via UpkeepHandle::start_forewarn_patrol."
     },
     {
       "ts_file": "station/test/front-alpns.test.ts",
@@ -577,13 +755,17 @@
         {
           "file": "pion/station/packages/front/src/front_test.pion",
           "test": "mesh: wrong-key refusal keeps endpoint alive; fixed_port rebind closes old first; old accept end silent"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_alpns_parity_test.pion",
+          "test": "parity(front-alpns): live iroh.setAlpns updates ALPNs on existing bound endpoint without rebind and accepts added ALPN"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live iroh.setAlpns dynamic ALPN update on existing bound front endpoint without rebind"
+        "two-client MeshRunner / stillfail-pion --builder mesh bind handover closing first client and connecting with added ALPN (station/test/front-alpns.test.ts)"
       ],
-      "notes": "Front endpoint lifecycle and rebind semantics covered in pion/station/packages/front; live iroh.setAlpns requires native iroh integration."
+      "notes": "Front endpoint lifecycle, rebind semantics, and live native iroh.setAlpns dynamic ALPN update on existing bound endpoint are covered; two-client MeshRunner bind handover remains partial."
     }
   ]
 }

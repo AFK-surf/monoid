@@ -9,8 +9,10 @@ let HUB_UNAVAILABLE : String = "hub_unavailable"
 let HUB_REMOTE_EOF : String = "hub_remote_eof"
 let HUB_HANDSHAKE_MS : Int = 10000
 let HUB_CONNECTOR_MS : Int = 30000
+// each wake after the welcome sends a probe `ping` (`hub-wire.ts` `HUB_PING_MS`)
 let HUB_PING_MS : Int = 25000
-let HUB_SILENT_MS : Int64 = 60000L
+// how long a probe sent as the socket fell under suspicion waits for anything heard (`hub-wire.ts` `HUB_PROBE_GRACE_MS`)
+let HUB_PROBE_GRACE_MS : Int = 5000
 
 struct HubProbe {
   mut attempt : Int
@@ -27,11 +29,26 @@ pub struct HubClientPool {
   mut routes : Map[String, String]
   cold_events : effect::Semaphore
   mut connector_changed : (String, Bool) -> Unit
+  // each station wrapped, by `ws/station`: told as the Hub's presence of a station may have moved (`watch`)
+  watchers : Map[String, () -> Unit]
 }
 
 struct HubConnectorCall {
   kind : String
   reply : effect::Deferred[base_codec::Json]
+}
+
+enum HubStationLife { Online; Sleeping; WakeFailed; Offline }
+
+struct HubLife {
+  status : HubStationLife
+  mode : String
+  at : Int64
+}
+
+struct HubWake {
+  id : String
+  reply : effect::Deferred[Unit]
 }
 
 struct SharedHubLink {
@@ -42,10 +59,15 @@ struct SharedHubLink {
   ready : effect::Deferred[Unit]
   outgoing : effect::Semaphore
   streams : Map[Int64, HubStream]
-  online : Map[String, Bool]
+  life : Map[String, HubLife]
+  life_seen : Map[String, Bool]
+  wakes : Map[String, HubWake]
+  mut client_wake : Bool
   rosters : Map[String, effect::Deferred[Unit]]
   connector_calls : Map[String, HubConnectorCall]
   connector_changed : (String, Bool) -> Unit
+  // its stations' presence may have moved (`HubClientPool::presence_moved`)
+  presence : () -> Unit
   probe_ready : () -> Unit
   disconnected : () -> Unit
   stream_ended : () -> Unit
@@ -61,6 +83,10 @@ struct SharedHubLink {
   mut hello_sent_at : Int64
   mut ping_id : String
   mut ping_sent_at : Int64
+  // the liveness probe sent at the last wake with nothing heard since (-1: none; anything heard lets it go), and
+  // whether the socket is under suspicion (`hub-wire.ts` `#probe`, `#suspect`)
+  mut probe_sent_at : Int64
+  mut suspect : Bool
   mut rtt_ms : Option[Double]
   mut rx_bytes : Int64
   mut tx_bytes : Int64
@@ -84,6 +110,29 @@ pub fn HubClientPool::new(
     routes: Map::new(),
     cold_events: effect::Semaphore::new(8),
     connector_changed: fn(_, _) {},
+    watchers: Map::new(),
+  }
+}
+
+/// `told` run whenever the Hub's presence of station `key` (`ws/station`) may have moved: a socket up or down, a
+/// roster or a station's life heard, the routes configured. One a station, the latest wrapping's.
+pub fn HubClientPool::watch(self : HubClientPool, key : String, told : () -> Unit) -> Unit {
+  self.watchers.set(key, told)
+}
+
+/// The watcher of `key` let go of (a Hub row no longer shown, `cc_topics_hub.pion`).
+pub fn HubClientPool::unwatch(self : HubClientPool, key : String) -> Unit {
+  self.watchers.remove(key)
+}
+
+///|
+/// Every watcher told (`watch`), each in turn.
+fn HubClientPool::presence_moved(self : HubClientPool) -> Unit {
+  for key in self.watchers.keys() {
+    match self.watchers.get(key) {
+      Some(f) => f()
+      None => ()
+    }
   }
 }
 
@@ -128,10 +177,13 @@ pub fn HubClientPool::configure(self : HubClientPool, routes : Map[String, Strin
       None => ()
     }
   }
+  self.presence_moved()
 }
 
 pub fn HubClientPool::close(self : HubClientPool) -> Unit {
   self.configure(Map::new())
+  // (what each wrapping holds let go of with the pool: none of them is told again)
+  self.watchers.clear()
 }
 
 fn hub_error(why : String) -> effect::EffectError {
@@ -175,7 +227,12 @@ fn SharedHubLink::close(self : SharedHubLink, why : String, remote_eof : Bool = 
   }
   self.connector_calls.clear()
   self.end_streams(why, remote_eof)
-  self.online.clear()
+  self.client_wake = false
+  for key in self.wakes.keys() {
+    if let Some(wake) = self.wakes.get(key) { let _ = wake.reply.fail(hub_error("station_wake_failed")) }
+  }
+  self.wakes.clear()
+  (self.presence)()
   for ws in self.rosters.keys() {
     match self.rosters.get(ws) {
       Some(ready) => { let _ = ready.fail(hub_error(why)) }
@@ -329,15 +386,24 @@ fn SharedHubLink::roster(self : SharedHubLink, frame : base_codec::Json) -> Unit
     Some(base_codec::Json::Arr(rows)) => rows
     _ => return
   }
+  let listed : Map[String, Bool] = Map::new()
   for row in stations {
     let station = j_str(row, "station")
     let key = ws + "/" + station
-    // A presence event can arrive while the roster is in flight.
-    if station != "" && self.online.get(key).is_none() {
-      self.online.set(key, j_str(row, "status") == "online")
+    if station == "" { continue }
+    listed.set(key, true)
+    let heard = hub_life(row)
+    // A newer event can arrive while the roster is in flight.
+    let newer = self.life_seen.contains(key) && self.life_at(key) >= heard.at
+    if !newer { self.life.set(key, heard) }
+  }
+  for key in self.life.keys() {
+    if key.starts_with(ws + "/") && !listed.contains(key) && !self.life_seen.contains(key) {
+      self.life.remove(key)
     }
   }
   let _ = ready.succeed(())
+  (self.presence)()
   self.pending_rosters -= 1
   if self.pending_rosters == 0 {
     let _ = self.ready.succeed(())
@@ -395,7 +461,9 @@ fn SharedHubLink::control_k(
         return
       }
       self.welcomed = true
-      self.connectors = json_strs(frame, "caps").contains("connectors")
+      let caps = json_strs(frame, "caps")
+      self.connectors = caps.contains("connectors")
+      self.client_wake = caps.contains("client-wake")
       let dt = self.sh.rt.now() - self.hello_sent_at
       self.rtt_ms = Some(if dt < 1L { 1.0 } else { dt.to_double() })
       self.query_k(0, k)
@@ -420,8 +488,18 @@ fn SharedHubLink::control_k(
       let ws = j_str(frame, "workspace")
       let station = j_str(frame, "station")
       if self.welcomed && self.workspaces.contains(ws) && station != "" {
-        self.online.set(ws + "/" + station, j_str(frame, "status") == "online")
+        let key = ws + "/" + station
+        let heard = hub_life(frame)
+        if !self.life_seen.contains(key) || heard.at == 0L || heard.at >= self.life_at(key) {
+          self.life_seen.set(key, true)
+          self.life.set(key, heard)
+          (self.presence)()
+        }
       }
+      k(effect::Exit::Succeeded(()))
+    }
+    "client.wake.ok" | "client.wake.err" => {
+      self.wake_answered(frame)
       k(effect::Exit::Succeeded(()))
     }
     "connect.status.event" => {
@@ -463,6 +541,9 @@ fn SharedHubLink::receive_k(
   }
   self.sh.ws_next_k(self.handle, fn(ex : effect::Exit[shell::WsMessage]) -> Unit {
     self.heard_at = self.sh.rt.now()
+    // (anything heard answers the probe: the socket is alive)
+    self.probe_sent_at = -1L
+    self.suspect = false
     match ex {
       effect::Exit::Succeeded(shell::WsMessage::Text(text)) => {
         self.rx_bytes += text.to_bytes().length().to_int64()
@@ -577,39 +658,59 @@ fn SharedHubLink::open_granted_k(
   })
 }
 
+/// One wake of the keepalive (`hub-wire.ts` `#keepalive`): silence alone never closes the socket, since a timer held
+/// back (the app in the background, the machine asleep) wakes long after anything could have been heard. A probe is
+/// sent instead; one still unanswered at the next wake puts the socket under suspicion and sends another, given
+/// `HUB_PROBE_GRACE_MS`; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down. Before
+/// the welcome nothing is probed nor judged: `HUB_HANDSHAKE_MS` (`start`) bounds the handshake.
 fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  // timer: one liveness check for the socket and all of its noping=1 event streams.
-  effect::sleep_k(HUB_PING_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+  // timer: one liveness probe for the socket and all of its noping=1 event streams.
+  effect::sleep_k(if self.suspect { HUB_PROBE_GRACE_MS } else { HUB_PING_MS }, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) if !self.closed => {
-        if self.sh.rt.now() - self.heard_at >= HUB_SILENT_MS {
-          self.close(HUB_UNAVAILABLE)
-          k(effect::Exit::Succeeded(()))
-          return
-        }
-        if self.welcomed && self.ping.is_none() {
-          let pid = self.sh.rt.now().to_string()
-          self.ping_id = pid
-          self.ping_sent_at = self.sh.rt.now()
-          self.ping = Some(self.sh.rt.fork_quiet_named("hub-ping", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-            self.send_text_k(base_codec::json_obj([
-              ("type", base_codec::json_str("ping")),
-              ("id", base_codec::json_str(pid)),
-            ]), fn(sent : effect::Exit[Unit]) -> Unit {
-              self.ping = None
-              match sent {
-                effect::Exit::Failed(_) => self.close(HUB_UNAVAILABLE)
-                _ => ()
-              }
-              done(sent)
-            })
-          }))
+        if self.welcomed {
+          let now = self.sh.rt.now()
+          if self.probe_sent_at >= 0L && self.heard_at < self.probe_sent_at {
+            if self.suspect {
+              self.close(HUB_UNAVAILABLE)
+              k(effect::Exit::Succeeded(()))
+              return
+            }
+            self.suspect = true
+          } else {
+            self.suspect = false
+          }
+          self.probe_sent_at = now
+          self.send_probe(now)
         }
         self.heartbeat_k(k)
       }
       other => k(other)
     }
   })
+}
+
+/// A probe `ping` sent (its id kept for the round trip `pong` answers); none while the last one is still being sent.
+fn SharedHubLink::send_probe(self : SharedHubLink, now : Int64) -> Unit {
+  if self.ping.is_some() {
+    return
+  }
+  let pid = now.to_string()
+  self.ping_id = pid
+  self.ping_sent_at = now
+  self.ping = Some(self.sh.rt.fork_quiet_named("hub-ping", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.send_text_k(base_codec::json_obj([
+      ("type", base_codec::json_str("ping")),
+      ("id", base_codec::json_str(pid)),
+    ]), fn(sent : effect::Exit[Unit]) -> Unit {
+      self.ping = None
+      match sent {
+        effect::Exit::Failed(_) => self.close(HUB_UNAVAILABLE)
+        _ => ()
+      }
+      done(sent)
+    })
+  }))
 }
 
 fn HubClientPool::active_link(self : HubClientPool, workspace : String) -> Option[SharedHubLink] {
@@ -760,12 +861,17 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     Some(value) => value
     None => return None
   }
-  match self.links.get(url) {
+  let life = match self.links.get(url) {
     Some(link) => {
       if !link.closed { return Some(link) }
       if link.streams.keys().length() > 0 { self.draining.push(link) }
+      let retained : Map[String, HubLife] = Map::new()
+      for key in link.life.keys() {
+        if link.is_sleeping(key) { retained.set(key, link.life[key]) }
+      }
+      retained
     }
-    None => ()
+    None => Map::new()
   }
   let workspaces = hub_workspaces(self.routes, url)
   let rosters : Map[String, effect::Deferred[Unit]] = Map::new()
@@ -780,10 +886,14 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     ready: effect::Deferred::new(),
     outgoing: effect::Semaphore::new(1),
     streams: Map::new(),
-    online: Map::new(),
+    life: life,
+    life_seen: Map::new(),
+    wakes: Map::new(),
+    client_wake: false,
     rosters: rosters,
     connector_calls: Map::new(),
     connector_changed: self.connector_changed,
+    presence: fn() { self.presence_moved() },
     probe_ready: fn() { self.clear_probe(url) },
     disconnected: fn() {
       if hub_workspaces(self.routes, url) == workspaces { self.retry_probe(url) }
@@ -808,6 +918,8 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     hello_sent_at: 0L,
     ping_id: "",
     ping_sent_at: 0L,
+    probe_sent_at: -1L,
+    suspect: false,
     rtt_ms: None,
     rx_bytes: 0L,
     tx_bytes: 0L,
@@ -819,4 +931,78 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
   self.links.set(url, link)
   link.start(self.read_token_k)
   Some(link)
+}
+
+/// The workspace's Hub link as its own row shows it (`client/core-ts/src/station/hub-wire.ts` `hubStatus`): where it
+/// is, whether it is up or on its way back, how many of the workspace's stations it reaches and its own figures while
+/// up; none where the workspace is not routed to a Hub (none, or safe mode keeping it on its mesh: `hub_routes`).
+pub fn HubClientPool::hub_status(self : HubClientPool, workspace : String) -> Option[base_codec::Json] {
+  let url = match self.routes.get(workspace) {
+    Some(value) => value
+    None => return None
+  }
+  let known = self.links.get(url)
+  let link = match known {
+    Some(l) => if l.closed { None } else { Some(l) }
+    None => None
+  }
+  let online = match link {
+    Some(l) => l.welcomed && l.pending_rosters == 0
+    None => false
+  }
+  // (no link yet: the connectors' probe dials it; one closed: its probe's retry, if any, brings it back)
+  let reconnecting = if online {
+    false
+  } else {
+    match known {
+      None => true
+      Some(l) => !l.closed || self.probes.get(url).is_some()
+    }
+  }
+  let routed : Array[String] = []
+  let host = match known {
+    Some(l) => {
+      if online {
+        for key in l.life.keys() {
+          if key.starts_with(workspace + "/") && l.life[key].status is Online {
+            routed.push(key)
+          }
+        }
+      }
+      l.host
+    }
+    None => mesh::url_host(url).unwrap_or("")
+  }
+  let net = match link {
+    Some(l) => if online { l.net_fields(base_codec::json_null(), None) } else { base_codec::json_null() }
+    None => base_codec::json_null()
+  }
+  Some(base_codec::json_obj([
+    ("host", base_codec::json_str(host)),
+    ("online", base_codec::json_bool(online)),
+    ("reconnecting", base_codec::json_bool(reconnecting)),
+    ("routedStations", base_codec::json_num(routed.length().to_double())),
+    ("routedStationIds", base_codec::json_arr(hub_sorted_json(routed))),
+    ("net", net),
+  ]))
+}
+
+/// `keys` in order, each a JSON string (`hubStatus`'s sorted addresses).
+fn hub_sorted_json(keys : Array[String]) -> Array[base_codec::Json] {
+  let taken : Array[Bool] = []
+  for _ in keys {
+    taken.push(false)
+  }
+  let out : Array[base_codec::Json] = []
+  for _ in keys {
+    let mut at = -1
+    for i in 0..<keys.length() {
+      if !taken[i] && (at < 0 || keys[i] < keys[at]) {
+        at = i
+      }
+    }
+    taken[at] = true
+    out.push(base_codec::json_str(keys[at]))
+  }
+  out
 }

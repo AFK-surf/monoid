@@ -108,6 +108,8 @@ struct SimNet {
   bind_args : Map[Int, base_codec::Json]
   // the `addr` of every `iroh.connect`, in order
   connects : Array[base_codec::Json]
+  // when true, hold client-side `istream.finish` shell replies so tests can interrupt `Out::finish_k` in flight
+  mut hold_finish : Bool
 }
 
 fn SimNet::new() -> SimNet {
@@ -133,6 +135,7 @@ fn SimNet::new() -> SimNet {
     relay_ops: [],
     keys: [[], []],
     next_draw: 0,
+    hold_finish: false,
   }
   for side in 0..<2 {
     let s = side
@@ -871,7 +874,9 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
           self.later(delay, fn() -> Unit { self.deliver_stream_chunk(st, role, None) })
         }
         self.maybe_drop_stream(st, role)
-        self.shells[side].answer(id, base_codec::json_obj([]))
+        if !(self.hold_finish && side == 0) {
+          self.shells[side].answer(id, base_codec::json_obj([]))
+        }
       }
       _ => self.shells[side].refuse(id, "no stream")
     }
@@ -1132,6 +1137,15 @@ fn SimDoor::serve_request_k(self : SimDoor, s : Inbound, carry : wire::Carry, k 
       }
       self.seen_paths.push(path)
       self.seen_heads.push(line)
+      if path == "/half-close" {
+        let head = (base_codec::json_stringify(base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_obj([]))])) + "\n").to_bytes()
+        s.out.write_k(head, fn(_ : effect::Exit[Unit]) -> Unit {
+          s.out.finish_k(fn(_ : effect::Exit[Unit]) -> Unit {
+            s.take_k(fn(_ : effect::Exit[Option[Bytes]]) -> Unit { k(effect::Exit::Succeeded(())) })
+          })
+        })
+        return
+      }
       if path == "/duplex" {
         let head = (base_codec::json_stringify(base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_obj([]))])) + "\n").to_bytes()
         s.out.write_k(head, fn(wex : effect::Exit[Unit]) -> Unit {

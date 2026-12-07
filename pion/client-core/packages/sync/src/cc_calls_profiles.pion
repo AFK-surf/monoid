@@ -471,7 +471,7 @@ fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Uni
       StationGot::NotAnswered(_) => owed(true)
       StationGot::Answered(status, said) =>
       if status < 200 || status >= 300 {
-        let gone = stars_from_before(self.station_refusal(status, said), status) || status == 403
+        let gone = stars_from_before(status, said) || status == 403
         if gone {
           self.stars_mark(ws, sid, "metPresetProjects", true)
         }

@@ -37,6 +37,7 @@ struct SimCase {
   slices : ImmArray[SimCasePart]
   mask : String
   sensor : String
+  chrome_json : String
 }
 struct SimDisplay {
   width : Int
@@ -76,10 +77,10 @@ fn sim_num(doc : base_codec::Json, key : String) -> Double {
   match member_num(doc,key) { Some(n) if n >= -8192.0 && n <= 8192.0 => n; _ => 0.0 }
 }
 
-fn sim_pdf_path(w : World, root : String, leaf : String) -> String {
+fn sim_pdf_path(root : String, leaf : String) -> String {
   if !sim_case_name(leaf,allow_spaces=true) { return "" }
   let path = root+"/"+leaf+".pdf"
-  if fs_exists(w,path) { path } else { "" }
+  if station_sys::stat_raw(path).is_some() { path } else { "" }
 }
 
 fn sim_mask(path : String) -> Option[SimMask] {
@@ -92,7 +93,12 @@ fn sim_mask(path : String) -> Option[SimMask] {
     let corners : Array[Double] = []
     for i in 2..<6 { corners.push(ptr_read_i32(out,i.to_int64()*4L).to_double()/10000.0) }
     Some(SimMask::{size,corners:corners.to_imm()})
-  } else { None }
+  } else {
+    match station_sys::read_file_strict_capped(path, SIM_MASK_MAX_PDF_BYTES.to_int64()) {
+      Ok(raw) => sim_mask_panel_of(raw)
+      Err(_) => None
+    }
+  }
   ptr_free(out)
   result
 }
@@ -149,18 +155,22 @@ fn sim_plist(w : World, stop : host_runtime::CancelToken, file : String) -> base
 }
 
 fn sim_device_type(w : World, stop : host_runtime::CancelToken, types : Array[base_codec::Json], id : String) -> SimDeviceType {
+  sim_device_type_from(types,id,fn(file : String) -> base_codec::Json { sim_plist(w,stop,file) })
+}
+
+fn sim_device_type_from(types : Array[base_codec::Json], id : String, read_plist : (String) -> base_codec::Json) -> SimDeviceType {
   for entry in types {
     if tab_string(entry,"identifier") != id { continue }
     let name = tab_string(entry,"name")
     let bundle = tab_string(entry,"bundlePath")
     if bundle == "" || !bundle.starts_with("/") { break }
     let root = bundle+"/Contents/Resources"
-    let raw_caps = sim_plist(w,stop,root+"/capabilities.plist")
+    let raw_caps = read_plist(root+"/capabilities.plist")
     let caps = base_codec::json_get(raw_caps,"capabilities").unwrap_or(raw_caps)
     let dims = sim_part(caps,"ScreenDimensionsCapability")
     let width = sim_num(dims,"main-screen-width").to_int()
     let height = sim_num(dims,"main-screen-height").to_int()
-    let profile = sim_plist(w,stop,root+"/profile.plist")
+    let profile = read_plist(root+"/profile.plist")
     let sensor = tab_string(profile,"sensorBarImage")
     let masks : Map[String,SimMask] = Map::new()
     let panels : Array[SimMask] = []
@@ -168,7 +178,7 @@ fn sim_device_type(w : World, stop : host_runtime::CancelToken, types : Array[ba
     for name in read_dir_names(root).unwrap_or([]) {
       if !name.ends_with(".pdf") || name.starts_with("sensor_bar") { continue }
       let leaf = name.slice(0,name.length()-4)
-      let path = sim_pdf_path(w,root,leaf)
+      let path = sim_pdf_path(root,leaf)
       if let Some(mask) = sim_mask(path) {
         masks.set(leaf,mask)
         panels.push(mask)
@@ -176,17 +186,17 @@ fn sim_device_type(w : World, stop : host_runtime::CancelToken, types : Array[ba
     }
     for display in sim_displays(caps,profile) {
       let corners = match masks.get(display.mask) { Some(mask) => mask.corners; None => [] }
-      if let Some(device_case) = sim_case_layout(w,display,root,sensor,corners) { cases.push(device_case) }
+      if let Some(device_case) = sim_case_layout(display,root,sensor,corners) { cases.push(device_case) }
     }
     return SimDeviceType::{name,width,height,panels:panels.to_imm(),cases:cases.to_imm()}
   }
   SimDeviceType::{name:"",width:0,height:0,panels:[],cases:[]}
 }
 
-fn sim_case_parts(w : World, root : String, images : base_codec::Json) -> Array[SimCasePart] {
+fn sim_case_parts(root : String, images : base_codec::Json) -> Array[SimCasePart] {
   let parts : Array[SimCasePart] = []
   for key in SIM_CASE_PARTS {
-    let path = sim_pdf_path(w,root,tab_string(images,key))
+    let path = sim_pdf_path(root,tab_string(images,key))
     match sim_pdf_size(path) {
       Some(size) => parts.push(SimCasePart::{path,size})
       None => return []
@@ -195,10 +205,10 @@ fn sim_case_parts(w : World, root : String, images : base_codec::Json) -> Array[
   parts
 }
 
-fn sim_case_layout(w : World, display : SimDisplay, bundle : String, sensor : String, corners : ImmArray[Double]) -> Option[SimCase] {
+fn sim_case_layout(display : SimDisplay, bundle : String, sensor : String, corners : ImmArray[Double], root : String = SIM_CASE_ROOT, draw : (String, Int, Int) -> Result[SimPixels, String] = sim_pdf_pixels) -> Option[SimCase] {
   let bare = if display.chrome.starts_with(SIM_CASE_PREFIX) { display.chrome.slice(SIM_CASE_PREFIX.length(),display.chrome.length()) } else { display.chrome }
   if !sim_case_name(bare) { return None }
-  let dir = SIM_CASE_ROOT+"/"+bare+".devicechrome/Contents/Resources"
+  let dir = root+"/"+bare+".devicechrome/Contents/Resources"
   let raw = match station_sys::read_file_under_nofollow_capped(dir,"chrome.json",262144L) {
     Ok(raw) => raw.to_string()
     Err(_) => return None
@@ -211,14 +221,15 @@ fn sim_case_layout(w : World, display : SimDisplay, bundle : String, sensor : St
   let top = sim_num(sizing,"topHeight")
   let pad_x = sim_num(padding,"left")
   let pad_y = sim_num(padding,"top")
-  let composite = sim_pdf_path(w,dir,tab_string(images,"composite"))
-  let slices = if composite == "" { sim_case_parts(w,dir,images) } else { [] }
-  let mask = sim_pdf_path(w,bundle,display.mask)
+  let composite = sim_pdf_path(dir,tab_string(images,"composite"))
+  let composite_size = sim_pdf_size(composite)
+  let slices = if composite_size.is_none() { sim_case_parts(dir,images) } else { [] }
+  let mask = sim_pdf_path(bundle,display.mask)
   let mut live = sim_size(display.width.to_double()/display.scale,display.height.to_double()/display.scale)
   let mut centre : Option[(Double,Double)] = None
-  let natural = match sim_pdf_size(composite) {
+  let natural = match composite_size {
     Some(size) => {
-      if let Some(opening) = sim_pdf_opening(composite,size) {
+      if let Some(opening) = sim_pdf_opening_with(composite,size,draw) {
         if let Some(mask_size) = sim_pdf_size(mask) {
           let scale = sim_round(mask_size.width/opening.size.width)
           let scale = if scale > 0 { scale.to_double() } else { 1.0 }
@@ -231,24 +242,26 @@ fn sim_case_layout(w : World, display : SimDisplay, bundle : String, sensor : St
     None if slices.length() == 8 => sim_size(live.width+left+sim_num(sizing,"rightWidth"),live.height+top+sim_num(sizing,"bottomHeight"))
     None => return None
   }
+  let use_composite = if composite_size.is_some() { composite } else { "" }
   let body = SimRect::{x:pad_x,y:pad_y,size:natural}
   let frame = sim_size(natural.width+pad_x+sim_num(padding,"right"),natural.height+pad_y+sim_num(padding,"bottom"))
-  let (cx,cy) = centre.unwrap_or(if composite != "" { (natural.width/2.0,natural.height/2.0) } else { (left+live.width/2.0,top+live.height/2.0) })
+  let (cx,cy) = centre.unwrap_or(if use_composite != "" { (natural.width/2.0,natural.height/2.0) } else { (left+live.width/2.0,top+live.height/2.0) })
   let screen = SimRect::{x:pad_x+cx-live.width/2.0,y:pad_y+cy-live.height/2.0,size:live}
   let buttons : Array[SimCaseButton] = []
   for b in sim_rows(doc,"inputs") {
-    if let Some(button) = sim_case_button(w,dir,b,body) { buttons.push(button) }
+    if let Some(button) = sim_case_button(dir,b,body) { buttons.push(button) }
     if buttons.length() >= 48 { break }
   }
   let hash = bare+"\x00"+display.mask+"\x00"+sensor+"\x00"+display.width.to_string()+"x"+display.height.to_string()
   Some(SimCase::{key:crypto::sha1_hex(hash.to_bytes()).slice(0,16),width:display.width,height:display.height,
-    frame,body,screen,corners,buttons:buttons.to_imm(),composite,slices:slices.to_imm(),mask,sensor:sim_pdf_path(w,bundle,sensor)})
+    frame,body,screen,corners,buttons:buttons.to_imm(),composite:use_composite,slices:slices.to_imm(),mask,sensor:sim_pdf_path(bundle,sensor),
+    chrome_json:dir+"/chrome.json"})
 }
 
-fn sim_case_button(w : World, dir : String, doc : base_codec::Json, body : SimRect) -> Option[SimCaseButton] {
+fn sim_case_button(dir : String, doc : base_codec::Json, body : SimRect) -> Option[SimCaseButton] {
   let name = tab_string(doc,"name")
   if name == "" || name.length() > 128 { return None }
-  let up = sim_pdf_path(w,dir,tab_string(doc,"image"))
+  let up = sim_pdf_path(dir,tab_string(doc,"image"))
   let size = match sim_pdf_size(up) { Some(size) => size; None => return None }
   let offsets = sim_part(doc,"offsets")
   let normal = sim_part(offsets,"normal")
@@ -273,7 +286,7 @@ fn sim_case_button(w : World, dir : String, doc : base_codec::Json, body : SimRe
   Some(SimCaseButton::{name,rect:SimRect::{x,y,size},dx:if has_normal { sim_num(normal,"x")-out_x } else { -out_x },
     dy:if has_normal { sim_num(normal,"y")-out_y } else { -out_y },front,
     page:station_common::json_int_field(doc,"usagePage").unwrap_or(0),usage:station_common::json_int_field(doc,"usage").unwrap_or(0),
-    up,down:sim_pdf_path(w,dir,tab_string(doc,"imageDown")),under:tab_string(doc,"imageDownDrawMode") == "compositeUnder"})
+    up,down:sim_pdf_path(dir,tab_string(doc,"imageDown")),under:tab_string(doc,"imageDownDrawMode") == "compositeUnder"})
 }
 
 fn sim_case_min(a : Double, b : Double) -> Double { if a < b { a } else { b } }

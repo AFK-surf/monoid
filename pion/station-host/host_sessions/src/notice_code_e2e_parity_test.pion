@@ -1,0 +1,112 @@
+// Top-level production parity tests for:
+// - station/test/notice-code-e2e.test.ts (turns.pion::finish_turn_core -> turn_notice_at -> entries.notice -> answer_read_at_with_cancel("entries") noticeCode)
+// - station/test/notice-code.test.ts (station notice emission sites preserving valid noticeCode payloads in entries.notice and reader output)
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn nce_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/sf-nce-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+fn nce_rm(dir : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity(notice-code-e2e): failed turn writes station.notice.modelWhy into entries.notice and reader returns noticeCode after at" {
+  let dir = nce_dir("e2e")
+  let init_db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  debug_assert(station_store::init_schema(init_db).is_ok(), "init_schema")
+  init_db.close()
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic("attach: " + e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("no db") }
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('chat:nc','ember','chat:nc','claude','cc','/w','tok',1,1,1,'ws1')", []).is_ok(), "session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','C1','100.1','chat:nc',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:nc','ember',1)", []).is_ok(), "ts")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('turn-fail','chat:nc',1,'input',100)", []).is_ok(), "turn")
+
+  let why = "API Error: Connection dropped (ECONNRESET)"
+  let res = finish_turn_core(engine, db, "chat:nc", "turn-fail", Some(why), 200L)
+  debug_assert(res.is_ok(), "finish_turn_core must succeed")
+
+  // Verify entries.notice in SQLite directly.
+  let entry_row = match db.first("SELECT n, text, notice FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => r
+    _ => panic("expected notice entry")
+  }
+  let text = text_column(entry_row, "text")
+  let notice_raw = text_column(entry_row, "notice")
+  debug_assert(text.starts_with("⚠️ The model failed: API Error"), "notice text: " + text)
+  let notice_json = match base_codec::json_parse(notice_raw) { Ok(j) => j; Err(e) => panic("parse notice json: " + e) }
+  debug_assert(field(notice_json, "key") == "station.notice.modelWhy", "notice key")
+  debug_assert(field(prop(notice_json, "args"), "why") == why, "notice args.why")
+  debug_assert(prop(notice_json, "failed") is Bool(true), "notice failed=true")
+
+  // Read back via top-level reader `answer_read_at_with_cancel(..., "entries", ...)` and verify `noticeCode` wire JSON.
+  let tok = host_runtime::CancelToken::new()
+  let rep = answer_read_at_with_cancel(db, dir, Map::new(), "en", "entries", [("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))], 300L, tok)
+  debug_assert(rep.status == 200, "entries read status 200: " + rep.body.to_string())
+  let body = rep.body.to_string()
+  debug_assert(body.contains("\"noticeCode\""), "reader output must contain noticeCode: " + body)
+  debug_assert(body.contains("\"station.notice.modelWhy\""), "reader output must contain station.notice.modelWhy: " + body)
+  debug_assert(body.contains("\"failed\":true"), "reader output must contain failed:true: " + body)
+  let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic("parse entries: " + e) }
+  match prop(parsed, "entries") {
+    Arr(items) if items.length() > 0 => {
+      let last = items[items.length() - 1]
+      let nc = prop(last, "noticeCode")
+      debug_assert(field(nc, "key") == "station.notice.modelWhy", "wire noticeCode.key")
+      debug_assert(field(prop(nc, "args"), "why") == why, "wire noticeCode.args.why")
+      debug_assert(prop(nc, "failed") is Bool(true), "wire noticeCode.failed")
+    }
+    _ => panic("expected non-empty entries array")
+  }
+  engine.close()
+  nce_rm(dir)
+}
+
+test "parity(notice-code): station notice emission sites preserve valid noticeCode payloads across clear and failure" {
+  let dir = nce_dir("sites")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,runtime_session_id,running,created_at,last_active_at,ws) VALUES('chat:s1','ember','chat:s1','claude','cc','/w','tok','r1',0,1,1,'ws1')", []).is_ok(), "session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1.1','chat:s1',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:s1','ember',1)", []).is_ok(), "ts")
+  // Verify all 5 failure notice classifications matching station/test/notice-code.test.ts:122-126.
+  let code_str = fn(n : station_store::EntryNotice) -> String { n.notice.unwrap_or("") }
+  let (t_rl, n_rl) = failed_turn_notice_payload("rate_limit: 429 Too Many Requests")
+  debug_assert(t_rl.starts_with("⚠️") && code_str(n_rl).contains("\"station.notice.rateLimit\""), "rateLimit: " + code_str(n_rl))
+  let (t_auth, n_auth) = failed_turn_notice_payload("auth: 401")
+  debug_assert(t_auth.starts_with("⚠️") && code_str(n_auth).contains("\"station.notice.auth\""), "auth: " + code_str(n_auth))
+  let (t_why, n_why) = failed_turn_notice_payload("boom\nstack")
+  debug_assert(t_why.starts_with("⚠️") && code_str(n_why).contains("\"station.notice.failedWhy\"") && code_str(n_why).contains("\"boom\""), "failedWhy: " + code_str(n_why))
+  let (t_empty, n_empty) = failed_turn_notice_payload("")
+  debug_assert(t_empty.starts_with("⚠️") && code_str(n_empty).contains("\"station.notice.failed\""), "failed: " + code_str(n_empty))
+  let (t_mod, n_mod) = failed_turn_notice_payload("The 'gpt-x' model is not supported")
+  debug_assert(t_mod.starts_with("⚠️") && code_str(n_mod).contains("\"station.notice.modelWhy\""), "modelWhy: " + code_str(n_mod))
+
+  // Verify clear_context_in_tx writes valid station.notice.cleared / station.notice.afresh code.
+  let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    clear_context_in_tx(t, "chat:s1", "r1", "station.notice.cleared", "Context cleared.", 100L)
+  })
+  debug_assert(cleared is Ok(true), "clear_context_in_tx succeeds")
+  let row = match db.first("SELECT notice FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1", []) { Ok(Some(r)) => r; _ => panic("row") }
+  let raw = text_column(row, "notice")
+  debug_assert(raw.contains("station.notice.cleared"), "clear_context_in_tx stores station.notice.cleared: " + raw)
+  let tok = host_runtime::CancelToken::new()
+  let rep = answer_read_at_with_cancel(db, dir, Map::new(), "en", "entries", [("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))], 200L, tok)
+  debug_assert(rep.status == 200 && rep.body.to_string().contains("\"station.notice.cleared\""), "reader returns cleared noticeCode")
+  db.close()
+  nce_rm(dir)
+}

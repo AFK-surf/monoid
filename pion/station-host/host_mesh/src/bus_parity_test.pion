@@ -1,0 +1,125 @@
+// Production parity tests for station/test/bus.test.ts:
+// - Exact method vs prefix (`share.`) vs fallback (`""`) sink routing in `select_sink`/`dispatch_peer_request`
+// - Outside admission refusal before outside handler registration (`outside_admits(..., served=false)`)
+// - Waiting for peer reply until answered vs timeout (`wait_peer_reply`)
+
+import "base_codec"
+import "host_runtime"
+import "station_cloud"
+import "station_sys"
+
+fn bus_sink(methods : Array[String], q : PeerQueue) -> Sink {
+  Sink::{
+    methods: methods,
+    spooled: [],
+    spool_dir: "",
+    gate: None,
+    describe: base_codec::json_obj([]),
+    queue: q,
+    wake: 0L,
+  }
+}
+
+test "parity(bus): exact method beats prefix beats fallback, and outside refuses before registration" {
+  let inbox = PlaneInbox::new()
+  let q_search = PeerQueue::new()
+  let q_share = PeerQueue::new()
+  let q_other = PeerQueue::new()
+  let sinks = [
+    bus_sink(["search.query"], q_search),
+    bus_sink(["share."], q_share),
+    bus_sink([""], q_other),
+  ]
+
+  let r1 = PeerRequest::local("w", "p", "{\"method\":\"search.query\",\"query\":\"q\"}", inbox)
+  debug_assert(dispatch_peer_request(sinks, "search.query", move r1) is DispatchPeer::Queued, "search.query queued")
+  match q_search.try_take() {
+    Some(got) => debug_assert(got.peer == "p" && got.workspace == "w" && got.method() == "search.query", "exact match routed to search sink")
+    None => panic("expected search.query in q_search")
+  }
+
+  let r2 = PeerRequest::local("w", "p", "{\"method\":\"share.list\"}", inbox)
+  debug_assert(dispatch_peer_request(sinks, "share.list", move r2) is DispatchPeer::Queued, "share.list queued")
+  match q_share.try_take() {
+    Some(got) => debug_assert(got.method() == "share.list", "prefix match routed to share sink")
+    None => panic("expected share.list in q_share")
+  }
+
+  let r3 = PeerRequest::local("w", "p", "{\"method\":\"task.start\"}", inbox)
+  debug_assert(dispatch_peer_request(sinks, "task.start", move r3) is DispatchPeer::Queued, "task.start queued")
+  match q_other.try_take() {
+    Some(got) => debug_assert(got.method() == "task.start", "fallback routed to otherwise sink")
+    None => panic("expected task.start in q_other")
+  }
+
+  // Without fallback sink, unregistered method is Unsupported.
+  let narrow = [bus_sink(["search.query"], q_search), bus_sink(["share."], q_share)]
+  let r4 = PeerRequest::local("w", "p", "{\"method\":\"task.start\"}", inbox)
+  debug_assert(dispatch_peer_request(narrow, "task.start", move r4) is DispatchPeer::Unsupported, "unregistered method refused without fallback")
+
+  // Outside requests are refused when served == false (no outside handler registered yet).
+  let fs = MemFs::{ files: Map::new() }
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  debug_assert(!outside_admits(store, "self", false, "w", "p", "xshare.read", false, 100L), "outside must refuse before handler registration")
+}
+
+test "parity(bus): ask waits for transport answer and times out cleanly when transport is absent" {
+  let stop = host_runtime::CancelToken::new()
+  let q = ReplyQueue::new(1)
+  let reply = Reply::{ queue: q, token: 7L, wake: 0L }
+  let expected = PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st")), ("workspace", base_codec::json_str("w")), ("method", base_codec::json_str("describe"))]), None)
+  reply.tell(Ok(expected))
+  match wait_peer_reply(stop, q, 200L) {
+    Ok(ans) => {
+      let j = ans.json()
+      debug_assert(station_common::json_str_field(j, "station") == Some("st"), "station echoed")
+      debug_assert(station_common::json_str_field(j, "workspace") == Some("w"), "workspace echoed")
+      debug_assert(station_common::json_str_field(j, "method") == Some("describe"), "method echoed")
+    }
+    Err(e) => panic("expected queued reply, got: " + e)
+  }
+
+  // Without transport/answer, wait_peer_reply times out cleanly.
+  let empty_q = ReplyQueue::new(1)
+  match wait_peer_reply(stop, empty_q, 15L) {
+    Err(e) => debug_assert(e.contains("timed out"), "timeout error expected, got: " + e)
+    Ok(_) => panic("expected timeout when no transport answers")
+  }
+}
+
+fn bus_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "parity(bus): plugin.* is routed to the plugins' sink alone and never let in from a rig or as a rig's notice" {
+  let inbox = PlaneInbox::new()
+  let q_plugins = PeerQueue::new()
+  let q_share = PeerQueue::new()
+  let q_other = PeerQueue::new()
+  let sinks = [bus_sink(["plugin."], q_plugins), bus_sink(["share."], q_share), bus_sink([""], q_other)]
+  for m in ["plugin.registry.head", "plugin.registry.get", "plugin.registry.offer", "plugin.blob.get"] {
+    let r = PeerRequest::local("w", "p", "{\"method\":\"" + m + "\"}", inbox)
+    bus_ck(dispatch_peer_request(sinks, m, move r) is DispatchPeer::Queued, m + " queued")
+    match q_plugins.try_take() {
+      Some(got) => bus_ck(got.method() == m && !got.allow_rig && !got.outside && !got.bootstrap_peer, m + " to the plugins' sink as a full station's")
+      None => panic("expected " + m + " in the plugins' sink")
+    }
+    bus_ck(q_other.try_take().is_none() && q_share.try_take().is_none(), m + " reached no other sink")
+    bus_ck(!is_rig_allowed_rpc_method(m), m + " is not a rig's method")
+    bus_ck(!is_rig_outbound_notify(m), m + " is not a rig's notice")
+    bus_ck(!bootstrap_person_method(m), m + " is not a bootstrap's")
+  }
+  // without the plugins' sink a plugin request is unsupported, never another part's
+  let narrow = [bus_sink(["share."], q_share)]
+  let r = PeerRequest::local("w", "p", "{\"method\":\"plugin.blob.get\"}", inbox)
+  bus_ck(dispatch_peer_request(narrow, "plugin.blob.get", move r) is DispatchPeer::Unsupported, "unsupported without the plugins")
+}
+
+test "parity(bus): plugin.* keeps the stations level by itself: it takes the syncs' own exchanges, never a person's" {
+  for m in ["plugin.registry.head", "plugin.registry.get", "plugin.registry.offer", "plugin.blob.get"] {
+    bus_ck(background_peer_method(m) && !priority_peer_method(m), m + " is a sync's")
+  }
+  bus_ck(!background_peer_method("login.call"), "a person's request is not")
+}

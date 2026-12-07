@@ -18,6 +18,28 @@ struct AcpAsk {
   optional : Bool
 }
 
+let AGY_NO_CATALOG_ERR : String = "Antigravity CLI could not load its model catalog: connection failed"
+let AGY_NO_EXPERIMENTS_ERR : String = "Antigravity CLI could not load its experiments: connection failed"
+
+// Extracts the `--log-file <path>` argument from an Antigravity CLI launch (direct or wrapped by a proxy).
+fn agy_log_file_from_args(args : Array[String]) -> Option[String] {
+  let mut i = 0
+  while i + 1 < args.length() {
+    if args[i] == "--log-file" && args[i + 1] != "" { return Some(args[i + 1]) }
+    i = i + 1
+  }
+  None
+}
+
+// Whether `home`'s Antigravity CLI OAuth token belongs to a consumer Google subscription (where Mendel/CCPA applies).
+fn agy_is_consumer_profile(home : String) -> Bool {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  match station_sys::read_file_strict_capped(station_drivers::agy_token_path(home,sep),65536L) {
+    Ok(b) => station_drivers::agy_is_consumer_token(b.to_string())
+    Err(_) => false
+  }
+}
+
 struct AcpRun {
   runtime : String
   label : String
@@ -37,6 +59,11 @@ struct AcpRun {
   // What is taken out of anything said back of it: the station's tools' token, a sign-in key, the runtimes' keys its
   // environment carries.
   secrets : Array[String]
+  // Antigravity CLI: per-process `--log-file` path from launch args, consumer-subscription gate, and whether retries
+  // remain (once retries exhaust with models loaded, `opened` logs and continues rather than hard-failing).
+  agy_log : Option[String]
+  agy_consumer : Bool
+  mut agy_retry_experiments : Bool
   // Devin: the key its profile's sign-in left, read once.
   devin_key : Option[String]
   // Kiro: its config options as last said (kiro.ts `absorb`: a session opened, an answer, `config_option_update`).
@@ -53,9 +80,11 @@ struct AcpRun {
 
 fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> AcpRun {
   let runtime = station_drivers::runtime_kind_to_str(spec.runtime)
-  let meta = match spec.runtime {
-    Grok => match spec.opening_meta_json { Some(m) => match base_codec::json_parse(m) { Ok(j) => Some(j); Err(_) => None }; None => None }
-    _ => None
+  let caps = station_drivers::driver_capabilities(spec.runtime)
+  let meta = if caps.opening_meta && spec.runtime is Grok {
+    match spec.opening_meta_json { Some(m) => match base_codec::json_parse(m) { Ok(j) => Some(j); Err(_) => None }; None => None }
+  } else {
+    None
   }
   let opening : Array[(String,base_codec::Json)] = match (spec.runtime, spec.rules_dir) {
     (Devin, Some(dir)) => [("additionalDirectories",base_codec::json_arr([base_codec::json_str(dir)]))]
@@ -69,9 +98,11 @@ fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> 
   for name in ["WINDSURF_API_KEY","XAI_API_KEY","GROK_CODE_XAI_API_KEY","KIRO_API_KEY"] {
     match station_drivers::env_get(spec.env,name) { Some(v) if v != "" => secrets.push(v); _ => () }
   }
+  let agy_log = match spec.runtime { Agy => agy_log_file_from_args(spec.args); _ => None }
+  let agy_consumer = match spec.runtime { Agy => agy_log.is_some() && agy_is_consumer_profile(input.profile_home); _ => false }
   let key = match spec.runtime { Devin => devin_key(input.profile_home); _ => None }
   match key { Some(k) => secrets.push(k); None => () }
-  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,devin_key:key,options:base_codec::json_null(),model:input.model,context:[0,0],calls:0,last_call:"",windows:Map::new()}
+  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_retry_experiments:false,devin_key:key,options:base_codec::json_null(),model:input.model,context:[0,0],calls:0,last_call:"",windows:Map::new()}
 }
 
 // The key a Devin profile's sign-in left (devin.ts `devinKey`).
@@ -199,7 +230,18 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json) -> Result
   match self.runtime {
     "agy" => {
       // (its backend not reached as it started: no model it would take, agy.ts `ready` AgyNoCatalog)
-      if agy_offered(prop(res,"models")).length() == 0 { return Err("Antigravity CLI could not load its model catalog: connection failed") }
+      if agy_offered(prop(res,"models")).length() == 0 { return Err(AGY_NO_CATALOG_ERR) }
+      // (consumer subscription: startup ListExperiments failed while models recovered; retry through
+      // AGY_CATALOG_RETRY_MS while retries remain, else open anyway and rely on `toolsLost`, agy.ts `AgyNoExperiments`)
+      if self.agy_consumer && self.agy_retry_experiments {
+        match self.agy_log {
+          Some(path) => match station_sys::read_file_strict_capped(path,2097152L) {
+            Ok(b) => if station_drivers::agy_experiments_failed(b.to_string()) { return Err(AGY_NO_EXPERIMENTS_ERR) }
+            Err(_) => ()
+          }
+          None => ()
+        }
+      }
       // (the model at the thinking level asked, among those the runtime offers: agy.ts `agyVariant`)
       let wanted = match agy_model_id_opt(self.asked,self.effort,prop(res,"models")) {
         Some(w) => w

@@ -390,7 +390,16 @@ pub fn RigRequests::deliver(self : RigRequests, id : String) -> Unit {
     RequestStatus::Granted => ()
     _ => return
   }
-  match (self.deps.bring)(r) {
+  self.apply_delivery(id, (self.deps.bring)(r))
+}
+
+///| Apply the outcome of an async or sync `rig.grant` delivery attempt to a granted request.
+pub fn RigRequests::apply_delivery(
+  self : RigRequests,
+  id : String,
+  outcome : Result[Int64, BringError],
+) -> Unit {
+  match outcome {
     Ok(until) => {
       match self.get(id) {
         Some(now_r) => {
@@ -528,6 +537,25 @@ pub fn RigRequests::release(
     if rig_ok && dev_ok && self.live(r) {
       self.end_req(r, rig_ended("released"), true, false, None)
       ended.push(r)
+    }
+    i = i + 1
+  }
+  ended
+}
+
+///| End all open pending/granted rig requests for an archived or removed session.
+pub fn RigRequests::on_session_archived(self : RigRequests, session : String) -> Array[RigRequest] {
+  let ended : Array[RigRequest] = []
+  let xs = self.by_session(session)
+  let mut i = 0
+  while i < xs.length() {
+    let r = xs[i]
+    match r.status {
+      RequestStatus::Pending | RequestStatus::Granted => {
+        self.end_req(r, rig_ended("archived"), true, false, None)
+        ended.push(r)
+      }
+      _ => ()
     }
     i = i + 1
   }

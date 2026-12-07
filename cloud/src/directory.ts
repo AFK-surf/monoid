@@ -690,12 +690,36 @@ export class Directory extends DurableObject<Env> {
     return this.#hub.rotateKey(by, this.env.PUBLIC_ORIGIN);
   }
 
-  adminRotateHubReportToken() {
-    return this.#hub.rotateReportToken(this.env.PUBLIC_ORIGIN);
+  workspaceL4es(sub: string, workspace: string) {
+    return this.#workspaces.l4es(sub, workspace);
   }
 
-  verifyHubReportToken(hashHex: string): boolean {
-    return this.#hub.verifyHubReportToken(hashHex);
+  setWorkspaceL4es(sub: string, workspace: string, verified: Parameters<DirectoryWorkspaces["setL4es"]>[2]) {
+    return this.#workspaces.setL4es(sub, workspace, verified);
+  }
+
+  deleteWorkspaceL4es(sub: string, workspace: string) {
+    return this.#workspaces.deleteL4es(sub, workspace);
+  }
+
+  hubWakeTarget(jwt: string, bodySha256B64: string, workspace: string, station: string) {
+    return this.#hub.wakeTarget(
+      jwt,
+      bodySha256B64,
+      workspace,
+      station,
+      this.env.PUBLIC_ORIGIN,
+      this.env.PUBLIC_ORIGIN.startsWith("http://"),
+    );
+  }
+
+  verifyHubLoad(jwt: string, bodySha256B64: string): Promise<"ok" | "unauthorized" | "unavailable"> {
+    return this.#hub.verifyHubLoad(
+      jwt,
+      bodySha256B64,
+      this.env.PUBLIC_ORIGIN,
+      this.env.PUBLIC_ORIGIN.startsWith("http://"),
+    );
   }
 
   adminSetWorkspaceHub(workspace: string, enabled: boolean): { id: string; hub_enabled: boolean } {

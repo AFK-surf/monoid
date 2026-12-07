@@ -25,6 +25,7 @@ pub fn ClientCore::set_cloud_op_executor(
 }
 
 fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
+  self.client_reports.finish_call_span(ev)
   let (j, b) = protocol::encode_core_event(ev)
   self.emit_wire_out(j, bytes=b)
 }
@@ -211,29 +212,42 @@ fn is_station_error_key(s : String) -> Bool {
   true
 }
 
-/// The error a station's refusal is said by (`station/requests.ts` `httpError`): its `code` when it is a
-/// word, else `http_<status>`; its `error` words, or that the request failed with the status.
-pub fn station_http_error(lang : String, status : Int, body : Bytes) -> protocol::CoreError {
-  let data = match base_codec::json_parse(bytes_to_str(body)) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-  }
+/// The error a station's refusal is said by (`station/requests.ts` `httpError`): its `code` when it is a word, else
+/// `http_<status>`; its `errorCode` said in `lang` where it is valid (`i18n::code_valid`), the station's own `error`
+/// kept as the words of a no-route refusal (R5: the apps match `no route `); else its `error`, a key of the catalog
+/// said as its words (R6), else the words as written, else that the request failed with the status.
+/// `origin` is the cloud's (`ClientCore.cloud_origin`) whose product's name the words say; `""` says still.fail's.
+pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : String = "") -> protocol::CoreError {
+  let data = station_body(body)
   let code = match base_codec::json_get(data, "code") {
     Some(base_codec::Json::Str(c)) => if is_error_word(c) { c } else { "http_" + status.to_string() }
     _ => "http_" + status.to_string()
   }
   let failed = i18n::tr(lang, "station.core.requestFailed", [("status", status.to_string())])
-  let said = match base_codec::json_get(data, "error") {
-    // A refusal said by the key of its words (`station.files.notFound`…: `station/src/read/sessions.ts`) in this device's language.
-    Some(base_codec::Json::Str(e)) =>
-    if is_station_error_key(e) {
-      i18n::tr(lang, e)
-    } else if e.length() > 0 {
-      e
+  let text = match base_codec::json_get(data, "error") {
+    Some(base_codec::Json::Str(e)) => Some(e)
+    _ => None
+  }
+  let said = match valid_error_code(data) {
+    Some(coded) => if is_no_route_code(coded) {
+      match text {
+        Some(e) => e
+        None => failed
+      }
     } else {
-      failed
+      i18n::code_said(coded, lang, origin)
     }
-    _ => failed
+    None => match text {
+      // A refusal said by the key of its words (`station.files.notFound`…): in the reader's words where the catalog has
+      // it; any other key-shaped text as `i18n::tr` says it, as the TypeScript core's `t(e)` does (R6).
+      Some(e) => if is_station_error_key(e) {
+        let as_key = base_codec::json_obj([("key", base_codec::json_str(e))])
+        if i18n::code_valid(as_key) { i18n::code_said(as_key, lang, origin) } else { i18n::tr(lang, e) }
+      } else {
+        e
+      }
+      None => failed
+    }
   }
   // (a station older than this core talks to: `oldest.ts` `stationTooOld`'s words)
   if status == 426 && code == "station_too_old" {
@@ -241,6 +255,63 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes) -> protocol
   }
   let eff_code = if status == 409 && base_codec::json_get(data, "moved").is_some() { "moved" } else { code }
   protocol::CoreError::{ code: eff_code, message: said }
+}
+
+/// A refusal's body as JSON (an empty object where it is none).
+fn station_body(body : Bytes) -> base_codec::Json {
+  match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+  }
+}
+
+/// The body's `errorCode` where it is a valid notice code (`i18n::code_valid`), else none.
+fn valid_error_code(data : base_codec::Json) -> Option[base_codec::Json] {
+  match base_codec::json_get(data, "errorCode") {
+    Some(c) => if i18n::code_valid(c) { Some(c) } else { None }
+    None => None
+  }
+}
+
+fn is_no_route_code(code : base_codec::Json) -> Bool {
+  match base_codec::json_get(code, "key") {
+    Some(base_codec::Json::Str(k)) => k == "station.refused.noRoute"
+    _ => false
+  }
+}
+
+/// A station's answer to a path it has no route for (`station.refused.noRoute`; a station from before codes says `no route
+/// GET /…`): a 404 whose valid code says so, else whose `error` starts `no route ` (`requests.ts` `isNoRoute`).
+pub fn station_no_route(status : Int, body : Bytes) -> Bool {
+  if status != 404 {
+    return false
+  }
+  let data = station_body(body)
+  match valid_error_code(data) {
+    Some(c) => is_no_route_code(c)
+    None => match base_codec::json_get(data, "error") {
+      Some(base_codec::Json::Str(e)) => e.starts_with("no route ")
+      _ => false
+    }
+  }
+}
+
+/// The code a failed row keeps beside its text (`errorCode`): the station's, where it is valid and not a no-route one
+/// (`views/local.ts` `outboxState`'s `code`; a no-route refusal is never said by its code, R5).
+pub fn station_error_code(body : Bytes) -> Option[base_codec::Json] {
+  match valid_error_code(station_body(body)) {
+    Some(c) => if is_no_route_code(c) { None } else { Some(c) }
+    None => None
+  }
+}
+
+/// A failed outbox row's kept entry with the station's code beside its text (`errorCode`, `views/local.ts` `outboxState`),
+/// or with none where the failure came without a valid one.
+pub fn outbox_raw_coded(raw : base_codec::Json, code : Option[base_codec::Json]) -> base_codec::Json {
+  match code {
+    Some(c) => j_set_field(raw, "errorCode", c)
+    None => j_without_keys(raw, ["errorCode"])
+  }
 }
 
 /// `^[a-z][a-z0-9_]*$` (`requests.ts` `httpError`).
@@ -328,7 +399,7 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
       fk(effect::Exit::Succeeded(()))
       return
     }
-    let ev = match ex {
+    let ev = match station_http_outcome(ex) {
       effect::Exit::Interrupted => protocol::CoreEvent::Err(id, host_failure(lang, "interrupted"))
       effect::Exit::Failed(e) => {
         let text = effect_error_text(e)
@@ -354,7 +425,7 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
           base_codec::JsonParseResult::Err(_) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
         }
       } else {
-        protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body))
+        protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin))
       }
     }
     match (req.effect, ev) {
@@ -366,6 +437,9 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
         return
       }
       _ => ()
+    }
+    if req.method != "GET" && req.effect.changes_archive() && ev is protocol::CoreEvent::Ok(_, _, _) {
+      self.archive_changed(canon)
     }
     self.reply_later(ev)
     // (a file of the memory written, or refused for a version that moved on: the memory read again, `afterWrite`)
@@ -387,6 +461,11 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
   let (headers, body) = match req.body {
     Some(b) => ([("accept", "application/json"), ("content-type", "application/json")], base_codec::json_stringify(b).to_bytes())
     None => ([("accept", "application/json")], Bytes::new(0))
+  }
+  let parent = self.client_reports.parent_header()
+  match parent {
+    Some(p) => headers.push(("traceparent", p))
+    None => ()
   }
   let _ = self.rt.fork_quiet_named("station-read:" + st + ":" + call_name, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still_readable() {
