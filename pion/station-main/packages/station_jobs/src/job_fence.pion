@@ -1,0 +1,149 @@
+// A job's memory fenced by the kernel (Linux, cgroup v2), as station/src/jobs/linux-cgroup.ts does it: the job's
+// shell run under a leader that raises its oom_score_adj and runs `systemd-run --user --scope … -- <the job's shell>`,
+// the job's shell run here instead where the scope could not be made. The pgid stays the leader's. What a host probes
+// (systemd-run, a user manager with the memory controller delegated) and when it fences is the host's; this is the
+// arguments, byte for byte Node's.
+
+/// The oom_score_adj a job's processes start with (memory.ts OOM_FIRST).
+pub let JOB_OOM_SCORE : Int = 500
+
+/// linux-cgroup.ts FENCE: $0..$3 the job shell's own, $4 its script, $5 the marker, $6 the killed note, then the
+/// fence's argv.
+pub let JOB_FENCE : String = "{ echo 500 >/proc/self/oom_score_adj; } 2>/dev/null\n" +
+"n=$0 c=$1 e=$2 l=$3 i=$4 m=$5 k=$6\n" +
+"shift 6\n" +
+"\"$@\" /bin/sh -c ': >\"$0\"; exec \"$@\"' \"$m\" /bin/sh -c \"$i\" \"$n\" \"$c\" \"$e\" \"$l\"\n" +
+"code=$?\n" +
+"if [ -e \"$m\" ]; then rm -f \"$m\"; if [ \"$code\" = 137 ]; then printf '%s\\n' \"$k\" >>\"$l\"; fi; exit \"$code\"; fi\n" +
+"exec /bin/sh -c \"$i\" \"$n\" \"$c\" \"$e\" \"$l\""
+
+/// A job's memory limits: `high` none where the machine has no swap.
+pub struct JobMemoryLimits {
+  pub max : Int64
+  pub high : Option[Int64]
+}
+
+fn parse_bytes(s : String) -> Option[Int64] {
+  let t = station_common::trim_ascii(s)
+  let b = t.to_bytes()
+  if b.length() == 0 || b.length() > 15 {
+    return None
+  }
+  let mut n : Int64 = 0.to_int64()
+  for i in 0..<b.length() {
+    let d = b[i].to_int()
+    if !station_common::is_ascii_digit(d) {
+      return None
+    }
+    n = n * 10.to_int64() + (d - 0x30).to_int64()
+  }
+  Some(n)
+}
+
+/// linux-cgroup.ts memoryLimits: what leaves the machine max(4 GiB, a quarter), 1 GiB at least; MemoryHigh at 85% of
+/// it only with swap. `asked`: STILLFAIL_JOB_MEMORY_LIMIT_BYTES ("" when unset; "0": none).
+pub fn job_memory_limits(total : Int64, asked : String, swap : Bool) -> Option[JobMemoryLimits] {
+  let gib : Int64 = 1073741824L
+  let max = match parse_bytes(asked) {
+    Some(n) => {
+      if n == 0.to_int64() {
+        return None
+      }
+      n
+    }
+    None => {
+      let quarter = total / 4.to_int64()
+      let keep = if quarter > gib * 4.to_int64() { quarter } else { gib * 4.to_int64() }
+      let left = total - keep
+      if left > gib { left } else { gib }
+    }
+  }
+  Some(JobMemoryLimits::{ max: max, high: if swap { Some(max * 85.to_int64() / 100.to_int64()) } else { None } })
+}
+
+/// linux-cgroup.ts scopeArgv.
+pub fn job_scope_argv(systemd_run : String, limits : JobMemoryLimits) -> Array[String] {
+  let argv = [systemd_run, "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=" + limits.max.to_string()]
+  match limits.high {
+    Some(h) => {
+      argv.push("-p")
+      argv.push("MemoryHigh=" + h.to_string())
+    }
+    None => ()
+  }
+  argv.push("-p")
+  argv.push("OOMPolicy=kill")
+  argv.push("--")
+  argv
+}
+
+/// linux-cgroup.ts killedNote.
+pub fn job_killed_note(limits : JobMemoryLimits) -> String {
+  let mib = (limits.max + 524288L) / 1048576L
+  "[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of " + mib.to_string() + " MiB"
+}
+
+/// linux-cgroup.ts fencedShell: `lasting_job_args`' arguments under the fence `argv`, its marker at `marker`.
+pub fn fenced_job_args(base : Array[String], argv : Array[String], marker : String, note : String) -> Array[String] {
+  let out = ["-c", JOB_FENCE, base[2], base[3], base[4], base[5], base[1], marker, note]
+  for a in argv {
+    out.push(a)
+  }
+  out
+}
+
+test "job memory limits follow the Node station's" {
+  let gib : Int64 = 1073741824L
+  match job_memory_limits(gib * 16.to_int64(), "", true) {
+    Some(l) => {
+      if l.max != gib * 12.to_int64() {
+        panic("16 GiB: 12 GiB")
+      }
+      if l.high != Some(gib * 12.to_int64() * 85.to_int64() / 100.to_int64()) {
+        panic("high 85%")
+      }
+    }
+    None => panic("limits")
+  }
+  match job_memory_limits(gib * 2.to_int64(), "", false) {
+    Some(l) => {
+      if l.max != gib || l.high is Some(_) {
+        panic("1 GiB at least, no high without swap")
+      }
+    }
+    None => panic("limits")
+  }
+  if job_memory_limits(gib, "0", true) is Some(_) {
+    panic("0: none")
+  }
+  match job_memory_limits(gib * 16.to_int64(), "2G", true) {
+    Some(l) => if l.max != gib * 12.to_int64() { panic("bad override not taken") }
+    None => panic("limits")
+  }
+}
+
+test "fenced job args are the Node station's" {
+  let limits = JobMemoryLimits::{ max: 314572800L, high: None }
+  let argv = job_scope_argv("/usr/bin/systemd-run", limits)
+  let want = ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=314572800", "-p", "OOMPolicy=kill", "--"]
+  if argv.length() != want.length() {
+    panic("argv length")
+  }
+  for i in 0..<want.length() {
+    if argv[i] != want[i] {
+      panic("argv " + argv[i])
+    }
+  }
+  let note = job_killed_note(limits)
+  if note != "[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of 300 MiB" {
+    panic(note)
+  }
+  let base = lasting_job_args("make", "/e", "/l")
+  let args = fenced_job_args(base, argv, "/e.scope", note)
+  if args[0] != "-c" || args[1] != JOB_FENCE || args[2] != JOB_COMMAND_NAME || args[3] != "make" || args[4] != "/e" || args[5] != "/l" {
+    panic("job shell's words")
+  }
+  if args[6] != base[1] || args[7] != "/e.scope" || args[8] != note || args[9] != "/usr/bin/systemd-run" || args.length() != 9 + want.length() {
+    panic("fence's words")
+  }
+}

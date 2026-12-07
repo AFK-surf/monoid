@@ -1,0 +1,253 @@
+// Jobs fenced in memory-capped cgroup scopes (src/jobs/linux-cgroup.ts): the ceiling's formula and its overrides, the
+// probe's every way out, the station's own oom_score_adj, and the leader's shell run for real under a stand-in for
+// systemd-run (one that runs the command, one that fails before it): the job runs once, its exit code passed on, its
+// group the leader's, and stopped by it whole (jobs.ts `stop`).
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { Jobs, WRAPPER } from "../src/jobs/jobs.ts";
+import {
+  FENCE, type Fence, JOB_OOM_SCORE, killedNote, PROBE_SCRIPT, fencedShell, lowerOomScore, memoryLimits, probeFence, type ProbeIo, scopeArgv,
+} from "../src/jobs/linux-cgroup.ts";
+import { OOM_FIRST } from "../src/jobs/memory.ts";
+import { groupAlive } from "../src/ops/group.ts";
+import { WINDOWS } from "../src/platform/index.ts";
+import { Store } from "../src/store/store.ts";
+import { killGroups } from "./kill-groups.ts";
+
+const GiB = 1024 ** 3;
+const dirs: string[] = [];
+const all: Jobs[] = [];
+const stores: Store[] = [];
+after(async () => {
+  for (const j of all) {
+    await j.shutdown().catch(() => undefined);
+    await killGroups(j.store.listJobs(null).map((job) => job.pgid));
+  }
+  for (const s of stores) s.close();
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+const scratch = () => {
+  const dir = mkdtempSync(join(tmpdir(), "cgroup-"));
+  dirs.push(dir);
+  return dir;
+};
+
+/// A stand-in for systemd-run: `ok` runs what follows `--` in its own process (as --scope execs it), else fails as
+/// systemd-run does without a bus, before running anything.
+function standIn(dir: string, ok: boolean): string {
+  const path = join(dir, ok ? "systemd-run-ok" : "systemd-run-fails");
+  writeFileSync(path, ok
+    ? `#!/bin/sh\necho scoped >>'${join(dir, "scoped")}'\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n`
+    : `#!/bin/sh\necho "Failed to connect to user scope bus" >&2\nexit 1\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+const fenceOf = (systemdRun: string): Fence => ({ argv: [systemdRun, "--user", "--scope", "--"], limits: { max: GiB, high: 0.85 * GiB } });
+
+/// The job's shell as jobs.ts `spawn` makes it.
+const jobShell = (command: string, exit: string, log: string): [string, string[]] =>
+  ["/bin/sh", ["-c", `exec >>"$3" 2>&1; ${WRAPPER}`, "stillfail-job", command, exit, log]];
+
+/// Runs `[program, args]` as jobs.ts does (a group of its own), to its end: its exit code and pid.
+function runGrouped([program, args]: [string, string[]], cwd: string): Promise<{ code: number | null; pid: number }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, { cwd, detached: true, stdio: "ignore" });
+    child.once("error", reject);
+    child.once("exit", (code) => resolve({ code, pid: child.pid! }));
+  });
+}
+
+describe("the memory ceiling", () => {
+  test("leaves the machine max(4 GiB, a quarter), 1 GiB at least; throttled from 85% only with swap", () => {
+    assert.deepEqual(memoryLimits(16 * GiB, {}, true), { max: 12 * GiB, high: Math.floor(12 * GiB * 0.85) });
+    assert.deepEqual(memoryLimits(16 * GiB, {}, false), { max: 12 * GiB, high: null });
+    assert.equal(memoryLimits(64 * GiB, {}, true)!.max, 48 * GiB);
+    assert.equal(memoryLimits(8 * GiB, {}, true)!.max, 4 * GiB);
+    assert.equal(memoryLimits(4 * GiB, {}, true)!.max, GiB);
+    assert.equal(memoryLimits(2 * GiB, {}, true)!.max, GiB);
+  });
+
+  test("STILLFAIL_JOB_MEMORY_LIMIT_BYTES sets it, 0 turns it off, anything else is not taken", () => {
+    assert.deepEqual(memoryLimits(16 * GiB, { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "2000000000" }, true), { max: 2e9, high: 1.7e9 });
+    assert.equal(memoryLimits(16 * GiB, { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "0" }, true), null);
+    for (const bad of ["", "-1", "1.5", "2G", "x"]) assert.equal(memoryLimits(16 * GiB, { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: bad }, true)!.max, 12 * GiB, bad);
+  });
+
+  test("the scope's arguments", () => {
+    assert.deepEqual(scopeArgv("/usr/bin/systemd-run", { max: 100, high: 85 }), [
+      "/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect",
+      "-p", "MemoryMax=100", "-p", "MemoryHigh=85", "-p", "OOMPolicy=kill", "--",
+    ]);
+    assert.deepEqual(scopeArgv("/sr", { max: 100, high: null }), ["/sr", "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=100", "-p", "OOMPolicy=kill", "--"]);
+  });
+
+  test("the Pion station's leader script is this one, byte for byte", () => {
+    const source = readFileSync(join(import.meta.dirname, "../../pion/station-main/packages/station_jobs/src/job_fence.pion"), "utf8");
+    const decl = /pub let JOB_FENCE : String = ([\s\S]*?)\n\n/.exec(source)![1]!;
+    const literals = [...decl.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`) as string);
+    assert.equal(literals.join(""), FENCE);
+  });
+
+  test("a job starts as likely to be taken by the OOM killer as the memory watch makes it", () => {
+    assert.equal(JOB_OOM_SCORE, OOM_FIRST);
+    assert.ok(FENCE.startsWith(`{ echo ${OOM_FIRST} >/proc/self/oom_score_adj; }`));
+  });
+});
+
+describe("the probe", () => {
+  const io = (over: Partial<ProbeIo> = {}): ProbeIo & { asked: string[][] } => {
+    const asked: string[][] = [];
+    return {
+      asked,
+      os: "linux", env: {}, total: () => 16 * GiB, swapBytes: async () => GiB,
+      find: async () => "/usr/bin/systemd-run",
+      run: async (program, args) => {
+        asked.push([program, ...args]);
+        return `${12 * GiB}\n`;
+      },
+      ...over,
+    };
+  };
+
+  test("fences where a probe scope reads back its memory.max", async () => {
+    const i = io();
+    const { fence } = await probeFence(i);
+    assert.deepEqual(fence, { argv: scopeArgv("/usr/bin/systemd-run", memoryLimits(16 * GiB, {}, true)!), limits: memoryLimits(16 * GiB, {}, true) });
+    assert.deepEqual(i.asked, [[...fence!.argv, "/bin/sh", "-c", PROBE_SCRIPT]]);
+  });
+
+  test("sets no MemoryHigh on a machine without swap", async () => {
+    const { fence } = await probeFence(io({ swapBytes: async () => 0 }));
+    assert.deepEqual(fence!.limits, { max: 12 * GiB, high: null });
+    assert.ok(!fence!.argv.some((a) => a.startsWith("MemoryHigh=")));
+  });
+
+  test("does not elsewhere, each said why", async () => {
+    const cases: [Partial<ProbeIo>, RegExp][] = [
+      [{ os: "macos" }, /not Linux/],
+      [{ env: { STILLFAIL_JOB_CGROUP: "0" } }, /STILLFAIL_JOB_CGROUP=0/],
+      [{ env: { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "0" } }, /LIMIT_BYTES=0/],
+      [{ find: async () => null }, /no systemd-run/],
+      [{ run: async () => { throw new Error("Failed to connect to user scope bus via local transport"); } }, /no user scope: Failed to connect/],
+      // (no memory controller delegated: the scope's memory.max is not there, or not what was asked)
+      [{ run: async () => "" }, /not delegated/],
+      [{ run: async () => "max\n" }, /not delegated \(memory.max max\)/],
+    ];
+    for (const [over, why] of cases) {
+      const said = await probeFence(io(over));
+      assert.equal(said.fence, null);
+      assert.match(said.why, why);
+    }
+  });
+});
+
+describe("the station's own oom_score_adj", () => {
+  const io = (now: string, allowed: (v: string) => boolean) => {
+    const wrote: string[] = [];
+    return { wrote, read: async () => now, write: async (v: string) => { if (!allowed(v)) throw new Error("EACCES"); wrote.push(v); } };
+  };
+
+  test("lowered to 0 where it may, else to its manager's floor, else left", async () => {
+    assert.equal(await lowerOomScore(io("200\n", () => true)), 0);
+    const user = io("200\n", (v) => Number(v) >= 100);
+    assert.equal(await lowerOomScore(user), 100);
+    assert.deepEqual(user.wrote, ["100"]);
+    assert.equal(await lowerOomScore(io("200", () => false)), 200);
+    assert.equal(await lowerOomScore(io("50", (v) => Number(v) >= 20)), 50, "never raised");
+  });
+
+  test("left where it is at 0 or below, and when unreadable", async () => {
+    const zero = io("0", () => true);
+    assert.equal(await lowerOomScore(zero), 0);
+    assert.equal(await lowerOomScore(io("-500", () => true)), -500);
+    assert.deepEqual(zero.wrote, []);
+    assert.equal(await lowerOomScore({ read: async () => { throw new Error("ENOENT"); }, write: async () => {} }), null);
+  });
+});
+
+describe("the leader's shell", { skip: WINDOWS ? "a POSIX shell's" : false }, () => {
+  test("is the job's shell with the fence's words after it", () => {
+    const [sh, args] = fencedShell(jobShell("make", "/e", "/l"), fenceOf("/sr"), "/e.scope");
+    assert.equal(sh, "/bin/sh");
+    assert.deepEqual(args, ["-c", FENCE, "stillfail-job", "make", "/e", "/l", `exec >>"$3" 2>&1; ${WRAPPER}`, "/e.scope", killedNote(fenceOf("/sr").limits), "/sr", "--user", "--scope", "--"]);
+    assert.throws(() => fencedShell(["/bin/sh", ["-c", "x"]], fenceOf("/sr"), "/m"));
+  });
+
+  for (const ok of [true, false]) {
+    test(`runs the job once with its exit code and log, ${ok ? "in the scope" : "here when the scope could not be made"}`, async () => {
+      const dir = scratch();
+      const exit = join(dir, "exit");
+      const log = join(dir, "log");
+      const marker = join(dir, "exit.scope");
+      const runs = join(dir, "runs");
+      const shell = fencedShell(jobShell(`echo ran >>'${runs}'; echo "said 'it'"; exit 7`, exit, log), fenceOf(standIn(dir, ok)), marker);
+      const { code } = await runGrouped(shell, dir);
+      assert.equal(code, 7);
+      assert.equal(readFileSync(runs, "utf8"), "ran\n", "once");
+      assert.equal(readFileSync(exit, "utf8"), "7");
+      assert.equal(readFileSync(log, "utf8"), "said 'it'\n");
+      assert.ok(!existsSync(marker), "its marker taken away");
+      assert.equal(existsSync(join(dir, "scoped")), ok, "systemd-run asked");
+    });
+  }
+
+  test("a job the scope ran and that failed before its exit file is not run again", async () => {
+    const dir = scratch();
+    const runs = join(dir, "runs");
+    // (killed before the wrapper writes its exit file, as the scope's OOM kill would)
+    const shell = fencedShell(jobShell(`echo ran >>'${runs}'; kill -9 $PPID`, join(dir, "exit"), join(dir, "log")), fenceOf(standIn(dir, true)), join(dir, "m"));
+    const { code } = await runGrouped(shell, dir);
+    assert.equal(code, 137);
+    assert.equal(readFileSync(runs, "utf8"), "ran\n");
+    assert.ok(!existsSync(join(dir, "exit")));
+    assert.equal(readFileSync(join(dir, "log"), "utf8"), `${killedNote(fenceOf("x").limits)}\n`, "its log says why");
+    assert.match(killedNote(fenceOf("x").limits), /memory ceiling of 1024 MiB$/);
+    assert.equal(readFileSync(join(dir, "scoped"), "utf8"), "scoped\n");
+  });
+});
+
+describe("fenced jobs", { skip: WINDOWS ? "a POSIX shell's" : false }, () => {
+  function rig(ok: boolean) {
+    const dir = scratch();
+    const store = Store.open(":memory:");
+    stores.push(store);
+    const jobs = new Jobs({ store, data: dir, notify: () => {}, link: () => null, fence: async () => fenceOf(standIn(dir, ok)) });
+    all.push(jobs);
+    const work = join(dir, "work");
+    mkdirSync(work, { recursive: true });
+    return { dir, store, jobs, work };
+  }
+  const until = async (check: () => boolean) => {
+    while (!check()) await new Promise((r) => setTimeout(r, 5));
+  };
+
+  for (const ok of [true, false]) {
+    test(`keep their group: what they start is the leader's, stopped whole (${ok ? "scoped" : "fallen back"})`, async () => {
+      const r = rig(ok);
+      const pids = join(r.dir, "pids");
+      const job = await r.jobs.start("s1", "long", `sleep 300 & echo "$! $(ps -o pgid= -p $!)" >'${pids}'; wait`, r.work, null, false);
+      await until(() => existsSync(pids) && readFileSync(pids, "utf8").endsWith("\n"));
+      const pgid = r.store.getJob(job.id)!.pgid!;
+      const [sleeper, group] = readFileSync(pids, "utf8").trim().split(/\s+/).map(Number);
+      assert.equal(group, pgid, "the sleeper is in the leader's group");
+      assert.ok(groupAlive(pgid));
+      await r.jobs.stop(job.id);
+      assert.equal(existsSync(join(r.dir, "scoped")), ok, "systemd-run asked");
+      assert.ok(!groupAlive(pgid), "stopped whole");
+      assert.throws(() => process.kill(sleeper!, 0));
+    });
+  }
+
+  test("a job that ends has its exit code taken in", async () => {
+    const r = rig(true);
+    const job = await r.jobs.start("s1", "short", "exit 3", r.work, null, false);
+    await until(() => r.store.getJob(job.id)!.state !== "running");
+    assert.equal(r.store.getJob(job.id)!.exitCode, 3);
+  });
+});
