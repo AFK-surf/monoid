@@ -204,7 +204,7 @@ test "history opening, jump, failures and tool payloads use transcript entries" 
   }
   history.handle(press(101), 24) |> ignore
   let grid = scene_roundtrip(Surface::Timeline(history), 80, 24)
-  require(grid.contains("errors") && !grid.contains("Inspecting the release manifest"), "error filter leaked successful steps")
+  require(grid.contains("仅错误") && !grid.contains("Inspecting the release manifest"), "error filter leaked successful steps")
 }
 
 test "Drive actions stay on the chosen station and respect editor versions" {

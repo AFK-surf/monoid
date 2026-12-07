@@ -170,14 +170,14 @@ pub fn History::handle(self : History, event : input::Event, height : Int) -> Ar
 
 fn history_kind(item : HistoryRow) -> String {
   match item.kind {
-    "step" if flag(item.data, "failed") => "Error"
-    "step" => "Tool call"
-    "result" if flag(item.data, "failed") => "Error result"
-    "result" => "Tool result"
-    "thought" => "Thought"
-    "received" => "Received"
-    "post" => "Posted"
-    _ => "Note"
+    "step" if flag(item.data, "failed") => "失败"
+    "step" => "工具"
+    "result" if flag(item.data, "failed") => "报错"
+    "result" => "结果"
+    "thought" => "思考"
+    "received" => "收到"
+    "post" => "已发"
+    _ => "记录"
   }
 }
 
@@ -272,19 +272,19 @@ fn History::detail(self : History, item : HistoryRow) -> Array[HistoryLine] {
   out
 }
 
-pub fn History::render(self : History, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
-  let title = "Execution history" + (if self.errors { "  /  errors" } else { "" })
+pub fn History::render(self : History, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
+  let title = "执行历史" + (if self.errors { "  /  仅错误" } else { "" })
   let help = match self.jump {
-    Some(value) => "Jump to transcript entry #" + value + "▏"
-    None => if area.w < 60 { "j/k move  Enter expand" } else {
-      "j/k move   g/G first/last   Enter expand   # jump   e errors" + (if flag(self.value, "more") { "   o older" } else { "" })
+    Some(value) => "跳转到记录 #" + value + "▏"
+    None => if area.w < 60 { "j/k 移动  Enter 展开" } else {
+      "j/k 移动   g/G 首尾   Enter 展开   # 跳转   e 仅错误" + (if flag(self.value, "more") { "   o 更早" } else { "" })
     }
   }
-  let body = panel(buf, area, title, help, light=light)
+  let body = panel(buf, area, title, help, light=light, embedded=embedded)
   let visible = self.visible()
   if visible.is_empty() {
     let edge = first(self.value, ["failed", "edge"])
-    row(buf, body, 0, if edge == "" { "No transcript entries" } else { edge }, muted, light=light)
+    row(buf, body, 0, if edge == "" { "暂无执行记录" } else { edge }, muted, light=light, embedded=embedded)
     return
   }
   let start = if self.expanded != "" { self.at } else { max(0, self.at - max(0, body.h - 2)) }
@@ -293,15 +293,15 @@ pub fn History::render(self : History, buf : cellbuf::ScreenBuf, area : cellbuf:
     if y >= body.h { break }
     let item = visible[i]
     let active = i == self.at
-    let label = (if active { "› " } else { "  " }) + "#" + words(item.entry) + "  " + history_kind(item) + "  " + item.title
-    row(buf, body, y, label, if active { selected } else if flag(item.data, "failed") { danger } else { cellbuf::Style::plain() }, light=light)
+    let label = (if active { "› " } else { "  " }) + "#" + words(item.entry) + "  " + history_kind(item) + (if item.title != "" { "  " + item.title } else { "" })
+    row(buf, body, y, label, if active { selected } else if flag(item.data, "failed") { danger } else { cellbuf::Style::plain() }, light=light, embedded=embedded)
     y = y + 1
     if item.id == self.expanded {
       let lines = self.detail(item)
       let offset = min(self.detail_offset, max(0, lines.length() - 1))
       for k in offset..<lines.length() {
         if y >= body.h { break }
-        row(buf, body, y, "    " + lines[k].text, lines[k].style, light=light)
+        row(buf, body, y, "    " + lines[k].text, lines[k].style, light=light, embedded=embedded)
         y = y + 1
       }
     }
@@ -417,33 +417,33 @@ pub fn Inspector::handle(self : Inspector, event : input::Event, cols : Int, row
   self.list.handle(event, rows, cols < 85)
 }
 
-pub fn Inspector::render(self : Inspector, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
+pub fn Inspector::render(self : Inspector, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
   let title = match self.tab {
-    InspectorTab::Subchats => "Subchats"
-    InspectorTab::Outline => "Chat outline"
-    InspectorTab::Letters => "Letters"
-    InspectorTab::Agent => "Agent"
+    InspectorTab::Subchats => "子对话"
+    InspectorTab::Outline => "对话大纲"
+    InspectorTab::Letters => "来信"
+    InspectorTab::Agent => "代理"
   }
   if !(self.tab is InspectorTab::Agent) {
-    self.list.render(buf, area, title, "↑↓ select   Enter open   Esc back", "No items", light=light)
+    self.list.render(buf, area, title, "↑↓ 选择   Enter 打开   Esc 返回", "暂无内容", light=light, embedded=embedded)
     return
   }
-  let body = panel(buf, area, title, "c configure a new chat   Esc back", light=light)
+  let body = panel(buf, area, title, "c 新建对话   Esc 返回", light=light, embedded=embedded)
   let config = get(self.agent, "agent")
   let agent = if config is codec::Json::Null { self.agent } else { config }
-  row(buf, body, 0, [field(agent, "runtime"), field(agent, "model"), field(agent, "effort"), field(agent, "speed")].join("  "), heading, light=light)
-  row(buf, body, 1, [field(self.value, "work"), field(self.value, "tokens"), field(self.value, "cost")].join("  "), muted, light=light)
+  row(buf, body, 0, [field(agent, "runtime"), field(agent, "model"), field(agent, "effort"), field(agent, "speed")].join("  "), heading, light=light, embedded=embedded)
+  row(buf, body, 1, [field(self.value, "work"), field(self.value, "tokens"), field(self.value, "cost")].join("  "), muted, light=light, embedded=embedded)
   let mut y = 3
   for label in ["context", "cache"] {
     let part = get(self.value, label)
     if !(part is codec::Json::Null) {
       let percent = number(get(part, "percent"), 0.0)
-      row(buf, body, y, label + "  " + (if flag(part, "unknown") { "" } else { meter(percent / 100.0, 18) + "  " }) + field(part, "text"), good, light=light)
+      row(buf, body, y, label + "  " + (if flag(part, "unknown") { "" } else { meter(percent / 100.0, 18) + "  " }) + field(part, "text"), good, light=light, embedded=embedded)
       y = y + 1
     }
   }
   for item in array(get(self.value, "latest")) {
-    row(buf, body, y + 1, field(item, "text"), cellbuf::Style::plain(), light=light)
+    row(buf, body, y + 1, field(item, "text"), cellbuf::Style::plain(), light=light, embedded=embedded)
     y = y + 1
   }
 }

@@ -263,16 +263,16 @@ pub fn Surface::handle(self : Surface, event : input::Event, cols : Int, rows : 
   }
 }
 
-pub fn Surface::render(self : Surface, buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, light : Bool = false) -> Unit {
-  buf.fill(rect, surface_style(cellbuf::Style::plain(), light))
+pub fn Surface::render(self : Surface, buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
+  buf.fill(rect, surface_style(cellbuf::Style::plain(), light, embedded=embedded))
   match self {
     Surface::Configuration(view) => view.render(buf, rect, light=light)
     Surface::Finder(view) => view.render(buf, rect, light=light)
-    Surface::Tasks(view) => view.render(buf, rect, light=light)
-    Surface::Remote(view) => view.list.render(buf, rect, "Remote  /  " + view.name, "↑↓ select   Enter open   Esc back", "No remote screens or terminals", light=light)
+    Surface::Tasks(view) => view.render(buf, rect, light=light, embedded=embedded)
+    Surface::Remote(view) => view.list.render(buf, rect, "Remote  /  " + view.name, "↑↓ select   Enter open   Esc back", "No remote screens or terminals", light=light, embedded=embedded)
     Surface::Log(view) => view.render(buf, rect, light=light)
-    Surface::Timeline(view) => view.render(buf, rect, light=light)
-    Surface::Side(view) => view.render(buf, rect, light=light)
+    Surface::Timeline(view) => view.render(buf, rect, light=light, embedded=embedded)
+    Surface::Side(view) => view.render(buf, rect, light=light, embedded=embedded)
     Surface::Files(view) => view.render(buf, rect, light=light)
     Surface::Reader(view) => view.render(buf, rect, light=light)
     Surface::Peek(view) => view.render(buf, rect, light=light)

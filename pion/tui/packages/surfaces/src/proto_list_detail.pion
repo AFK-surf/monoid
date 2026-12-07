@@ -61,31 +61,31 @@ pub fn ListDetail::handle(self : ListDetail, event : input::Event, height : Int,
   []
 }
 
-pub fn ListDetail::render(self : ListDetail, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, title : String, help : String, empty : String, term? : String, light : Bool = false) -> Unit {
-  let body = panel(buf, area, title, help, light=light)
+pub fn ListDetail::render(self : ListDetail, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, title : String, help : String, empty : String, term? : String, light : Bool = false, embedded : Bool = false) -> Unit {
+  let body = panel(buf, area, title, help, light=light, embedded=embedded)
   let wide = body.w >= 85
   let (list, detail) = if wide { body.split_h(clamp(body.w / 3, 26, 48)) } else { (body, body) }
   if wide || !self.detail {
     let start = clamp(self.at - max(0, list.h - 2), 0, self.rows.length())
-    if self.rows.is_empty() { row(buf, list, 0, empty, muted, light=light) }
+    if self.rows.is_empty() { row(buf, list, 0, empty, muted, light=light, embedded=embedded) }
     for y in 0..<min(list.h, self.rows.length() - start) {
       let item = self.rows[start + y]
       let on = start + y == self.at
-      if on { buf.fill(cellbuf::Rect::new(list.x, list.y + y, max(0, list.w - 1), 1), surface_style(selected, light)) }
-      row(buf, list, y, (if on { "› " } else { "  " }) + item.label, if on { selected } else { cellbuf::Style::plain() }, light=light)
+      if on { buf.fill(cellbuf::Rect::new(list.x, list.y + y, max(0, list.w - 1), 1), surface_style(selected, light, embedded=embedded)) }
+      row(buf, list, y, (if on { "› " } else { "  " }) + item.label, if on { selected } else { cellbuf::Style::plain() }, light=light, embedded=embedded)
     }
   }
   if wide || self.detail {
     if self.current() is Some(item) {
       let content = if wide {
-        for y in 0..<detail.h { row(buf, cellbuf::Rect::new(detail.x, detail.y, 1, detail.h), y, "│", muted, light=light) }
+        for y in 0..<detail.h { row(buf, cellbuf::Rect::new(detail.x, detail.y, 1, detail.h), y, "│", muted, light=light, embedded=embedded) }
         cellbuf::Rect::new(detail.x + 3, detail.y, max(0, detail.w - 3), detail.h)
       } else { detail }
-      row(buf, content, 0, item.label, heading, light=light)
-      row(buf, content, 1, item.note, muted, light=light)
+      row(buf, content, 0, item.label, heading, light=light, embedded=embedded)
+      row(buf, content, 1, item.note, muted, light=light, embedded=embedded)
       let query = match term { Some(value) => value, None => "" }
       for y in 0..<min(max(0, content.h - 3), item.lines.length() - self.offset) {
-        highlight_row(buf, content, y + 3, item.lines[self.offset + y], query, cellbuf::Style::plain(), light=light)
+        highlight_row(buf, content, y + 3, item.lines[self.offset + y], query, cellbuf::Style::plain(), light=light, embedded=embedded)
       }
     }
   }
