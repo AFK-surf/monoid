@@ -189,9 +189,9 @@
         "pion/station-host/host_sessions/src/{failover_state,failover,actor,turns}.pion: wired accountKey-keyed model_unsupported negative cache (10m TTL, stale-vs-converged check auto-clear, unified resolve_account_key including Codex auth.json account_id+JWT sub), production on_refresh_models WaitPool CheckAny hook, unlisted custom model strict=false fix, and coded station.notice.modelWhy in finish_with."
       ],
       "missing_assertions": [
-        "station/test/codex-model-failover.test.ts:131-162: full codex_actor app-server main-loop account failover and async WaitPool model-list convergence clearing negative cache"
+        "station/test/codex-model-failover.test.ts:131-162: full World-threaded codex_actor app-server main-loop account failover and async WaitPool model-list convergence clearing negative cache"
       ],
-      "notes": "Codex live subprocess notification -> codex_handle_notification/codex_turn_completed (model_unsupported + contextCompaction), actor_handle_ended_with, and sibling auth.json account_id negative cache covered; full codex_actor async model-list convergence remains partial."
+      "notes": "Codex live subprocess notification -> codex_handle_notification/codex_turn_completed (model_unsupported + contextCompaction), actor_handle_ended_with, and sibling auth.json account_id negative cache covered; World-threaded codex_actor async model-list convergence remains partial."
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
@@ -225,13 +225,17 @@
         {
           "file": "pion/station/packages/parse_codex/src/codex_test.pion",
           "test": "parse_codex: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
+          "test": "parity(codex): build_codex_launch MCP/plugin/resume config and live app-server notification lifecycle"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Codex app-server subprocess lifecycle, transcript path learning, text-only MCP/shell disabling, plugin disabling, and runner adoption (1464-line driver suite)"
+        "station/test/codex.test.ts: full 1464-line World-threaded codex_actor app-server subprocess lifecycle, transcript path learning, and runner adoption"
       ],
-      "notes": "Notification parsing, failure classification, and UTF-16 lone surrogate parity covered in parse_codex/src/codex_test.pion."
+      "notes": "Notification parsing, failure classification, UTF-16 lone surrogate parity, build_codex_launch CODEX_HOME/app-server args, and live subprocess turn/started -> item/agentMessage/delta -> turn/completed lifecycle covered; full World-threaded codex_actor driver suite remains partial."
     },
     {
       "ts_file": "station/test/colab-mesh-dispatch.test.ts",
@@ -554,15 +558,19 @@
         {
           "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
           "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion",
+          "test": "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/cursor.pion & agent_io.pion: extracted private cursor_bridge_exchange(AgentIo) with prompt validation before spawn and non-starving stderr/stdout child_io polling."
       ],
       "missing_assertions": [
-        "station/test/copilot.test.ts:201-249,434+: Copilot SDK bridge borrowed profile /meta 401 renewal, /models fallback, credential isolation, tool restrictions, usage, steer, cancel, and resume"
+        "station/test/copilot.test.ts:201-249: external @microsoft/copilot-sdk bridge live /meta 401 token renewal and /models fallback"
       ],
-      "notes": "Borrowed door auth (copilot_door_test.pion), copilot_prepare_launch, and live subprocess Copilot compact/Notice/end exchange covered; full SDK bridge lifecycle remains partial."
+      "notes": "Borrowed door auth (copilot_door_test.pion), copilot_prepare_launch, build_copilot_launch borrowed credential isolation & resume setup, and live subprocess cursor_bridge_exchange compact/Notice/steer/cancel/resume covered; external @microsoft/copilot-sdk bridge /meta 401 renewal remains partial."
     },
     {
       "ts_file": "station/test/cpu-profile.test.ts",
@@ -632,7 +640,7 @@
     },
     {
       "ts_file": "station/test/cursor.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/parse_cursor/src/cases_test.pion",
@@ -649,13 +657,15 @@
         {
           "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
           "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/drivers_batch2_live_parity_test.pion",
+          "test": "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and session-id guard"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/cursor.test.ts:178-277: live steer, abort, toolsLost, resume-without-transcript refusal, and reattaching an in-flight turn"
-      ],
-      "notes": "parse_cursor line/replay/lone-surrogate, cursor_prepare_launch rules folder, and live subprocess cursor_bridge_exchange (open, RuntimeId, tool_call, end, secret-redacted open refusal) covered; steer/abort/toolsLost/resume-reattach remains partial."
+      "missing_assertions": [],
+      "notes": "parse_cursor line/replay/lone-surrogate, cursor_prepare_launch rules folder, live subprocess cursor_bridge_exchange (open, RuntimeId, tool_call, end, secret-redacted open refusal, inbox steer, abort, error/toolsLost, session-id traversal guard), and live stillfail-runner reattach/replay covered."
     },
     {
       "ts_file": "station/test/delete-marks-bounded.test.ts",
