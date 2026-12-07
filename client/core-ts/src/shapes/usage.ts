@@ -16,7 +16,7 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["jobs", vec("Job")],
   ], { keepNone: true }),
   AgentRatesView: struct([
-    ["title", "String"], ["total", "String"], ["status", "String"], ["basis", "String"],
+    ["title", "String"], ["total", "String"], ["totalRate", opt("f64"), { skipNone: true }], ["status", "String"], ["basis", "String"],
     ["rows", vec("AgentRateRow")], ["more", "String"], ["notes", vec("String")],
   ], { doc: "The workspace's current estimated model output rate, summed over reached stations; at most 20 session rows.", keepNone: true }),
   AgentRateRow: struct([
