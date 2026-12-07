@@ -2380,6 +2380,30 @@ export function ownerSignerHere(inner: Inner, ws: string): { sub: string; key: s
   }
 }
 
+/// The owners' devices that approve in workspace `ws` by the lock in force here, each key with the member the lock
+/// says it is: as a station's plugins' safe mode takes them (pion/station-host host_plugins `owner_keys`: every
+/// device's signing key the rules' signer says is an owner's own, never a passkey). None where no lock is on.
+export function ownerKeysHere(inner: Inner, ws: string): { key_id: string; sub: string }[] {
+  const h = held(inner, ws);
+  if (!h?.head) return [];
+  try {
+    const at = now(inner);
+    const force = inForceOf(inner, ws, h.entries);
+    if (force.f.disabled) return [];
+    const checked = force.checked ?? checkedChain(h.entries, at);
+    const out: { key_id: string; sub: string }[] = [];
+    for (const d of allFoldedDevices(force.f)) {
+      const key = d?.sign_key;
+      if (typeof key !== "string" || !/^ed25519:[0-9a-f]{64}$/.test(key) || out.some((o) => o.key_id === key)) continue;
+      const by = signerIn(checked, key, at);
+      if (by !== null && by.role === "owner" && by.own && !by.passkey) out.push({ key_id: key, sub: by.sub });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /// The entry of workspace `ws`'s lock a rig that pins none yet is to pin, as `enrolled` names one to a new station: its
 /// head as held here, where it is on (or moved: the chain is pinned all the same); null where none is (rigs.ts
 /// `#vouch`, FB-45: a rig that joined before safe mode was turned on takes no lock the control plane alone brings).

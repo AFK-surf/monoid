@@ -10,7 +10,7 @@ import { Effect } from "effect";
 import { CoreError } from "../src/error.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { parsePlugin } from "../src/plugin-parse.ts";
-import { type PluginRegistry, bodySha256, canonicalJson, parseRegistry, registryHeadPayload, withEnabled, without } from "../src/plugin-registry.ts";
+import { type PluginRegistry, bodySha256, canonicalJson, headSignedBy, isField, isPluginId, isSemver, parseRegistry, registryHeadPayload, signedHead, withEnabled, without } from "../src/plugin-registry.ts";
 import { PAGE_SIZE, cut, pluginValue, pluginsValue, readOf } from "../src/plugins-view.ts";
 import type { StationAddr } from "../src/station/addr.ts";
 import { type PluginsEnv, runPlugin } from "../src/views/plugins.ts";
@@ -103,10 +103,14 @@ function stationOf(reg: PluginRegistry): Station {
 const SEED = new Uint8Array(32).fill(7);
 const KEY = `ed25519:${hex(ed25519.getPublicKey(SEED))}`;
 
+/// `reg` with its head signed by the owner of `KEY`.
+const owned = (reg: PluginRegistry): PluginRegistry => signedHead(reg, KEY, SUB, hex(ed25519.sign(registryHeadPayload(reg), SEED)));
+
 function envOf(st: Station, o: { locked?: boolean; manages?: boolean; owner?: boolean } = {}) {
   const asked: string[] = [];
   let gen = 1;
   let signed = 0;
+  let changes = 0;
   const locked = o.locked ?? false;
   const owner = o.owner ?? false;
   const env: PluginsEnv = {
@@ -115,8 +119,10 @@ function envOf(st: Station, o: { locked?: boolean; manages?: boolean; owner?: bo
     head: () => (locked ? "h1" : null),
     viewer: () => ({ locked, canSign: locked && owner, canWrite: locked ? owner : (o.manages ?? true), manages: o.manages ?? true }),
     owner: () => (locked && owner ? { sub: SUB, key: KEY } : null),
-    call: (_at: StationAddr, method, path, body) =>
+    owners: () => [{ key_id: KEY, sub: SUB }],
+    call: (_at: StationAddr, method, path, body, guard) =>
       Effect.suspend(() => {
+        if (!guard()) return Effect.fail(new CoreError("auth_stale", "guarded"));
         if (method === "GET") {
           st.gets += 1;
           st.onGet?.(st.gets);
@@ -128,9 +134,9 @@ function envOf(st: Station, o: { locked?: boolean; manages?: boolean; owner?: bo
       }),
     ask: (reason) => Effect.sync(() => void asked.push(reason)),
     signer: () => Effect.succeed({ id: KEY, signBytes: (b: Uint8Array) => (signed++, hex(ed25519.sign(b, SEED))) }),
-    changed: () => {},
+    changed: () => void changes++,
   };
-  return { env, asked, bump: () => gen++, signedCount: () => signed };
+  return { env, asked, bump: () => gen++, signedCount: () => signed, changes: () => changes };
 }
 
 const run = (env: PluginsEnv, name: string, params: Record<string, unknown>) =>
@@ -158,7 +164,7 @@ test("outside safe mode an admin turns a plugin off: the registry one epoch on, 
 });
 
 test("a page showing another epoch changes nothing: refused, never made again over the newer", async () => {
-  const st = stationOf(registryOf([entryOf(1)], 6));
+  const st = stationOf(owned(registryOf([entryOf(1)], 6)));
   const { env } = envOf(st, { locked: true, owner: true });
   const e = err(await run(env, "plugin.uninstall", { id: "dev.example.p001", expectedEpoch: 5 }));
   assert.equal(e.code, "plugin_stale");
@@ -182,7 +188,7 @@ test("in safe mode an admin, or a device signing for no owner, changes nothing a
 });
 
 test("in safe mode an owner's own device asks them, then signs the head a station takes", async () => {
-  const st = stationOf(registryOf([entryOf(1), entryOf(2)], 9));
+  const st = stationOf(owned(registryOf([entryOf(1), entryOf(2)], 9)));
   const { env, asked } = envOf(st, { locked: true, owner: true });
   const r = await run(env, "plugin.setEnabled", { id: "dev.example.p002", enabled: false, expectedEpoch: 9 });
   assert.equal(r._tag, "Success");
@@ -194,7 +200,7 @@ test("in safe mode an owner's own device asks them, then signs the head a statio
   assert.match(sent.head_sig!.sig_hex, /^[0-9a-f]{128}$/);
   assert.ok(ed25519.verify(Buffer.from(sent.head_sig!.sig_hex, "hex"), registryHeadPayload(sent), ed25519.getPublicKey(SEED)));
   // (the same body signed again, at the same epoch)
-  const st2 = stationOf(registryOf([entryOf(1)], 3));
+  const st2 = stationOf(owned(registryOf([entryOf(1)], 3)));
   const { env: env2 } = envOf(st2, { locked: true, owner: true });
   assert.equal((await run(env2, "plugin.resignHead", { expectedEpoch: 3 }))._tag, "Success");
   const again = parseRegistry((st2.posted[0] as { body: { registry: string } }).body.registry)!;
@@ -207,13 +213,13 @@ test("in safe mode an owner's own device asks them, then signs the head a statio
 
 test("what moved while the person was asked signs nothing", async () => {
   // (the workspace's authGen)
-  const st = stationOf(registryOf([entryOf(1)], 2));
+  const st = stationOf(owned(registryOf([entryOf(1)], 2)));
   const a = envOf(st, { locked: true, owner: true });
   a.env.ask = () => Effect.sync(() => a.bump());
   assert.equal(err(await run(a.env, "plugin.uninstall", { id: "dev.example.p001", expectedEpoch: 2 })).code, "auth_stale");
   assert.deepEqual([st.posted.length, a.signedCount()], [0, 0]);
   // (the registry, read again after they answered)
-  const st2 = stationOf(registryOf([entryOf(1)], 2));
+  const st2 = stationOf(owned(registryOf([entryOf(1)], 2)));
   st2.onGet = (n) => {
     if (n === 2) st2.reg = registryOf([entryOf(1, { enabled: false })], 3);
   };
@@ -221,7 +227,7 @@ test("what moved while the person was asked signs nothing", async () => {
   assert.equal(err(await run(b.env, "plugin.uninstall", { id: "dev.example.p001", expectedEpoch: 2 })).code, "plugin_stale");
   assert.deepEqual([st2.posted.length, b.signedCount()], [0, 0]);
   // (the device no longer signing for an owner)
-  const st3 = stationOf(registryOf([entryOf(1)], 2));
+  const st3 = stationOf(owned(registryOf([entryOf(1)], 2)));
   const c = envOf(st3, { locked: true, owner: true });
   c.env.ask = () => Effect.sync(() => void (c.env.owner = () => null));
   assert.equal(err(await run(c.env, "plugin.uninstall", { id: "dev.example.p001", expectedEpoch: 2 })).code, "plugin_not_signer");
@@ -246,4 +252,79 @@ test("a plugin no longer there is said so; params missing are refused", async ()
   assert.throws(() => parsePlugin("plugin.setEnabled", { workspace: WS, station: "st1", id: "x", expectedEpoch: 1 }));
   assert.throws(() => parsePlugin("plugin.uninstall", { workspace: WS, station: "ws/st1", id: "x", expectedEpoch: 1 }));
   assert.equal(parsePlugin("plugin.sign", { workspace: WS, station: "st1" }), null);
+});
+
+test("in safe mode a registry no owner signed is changed only by signing it again whole", async () => {
+  const forged = (reg: PluginRegistry): PluginRegistry => signedHead(reg, KEY, "sub-someone", hex(ed25519.sign(registryHeadPayload(reg), SEED)));
+  const tampered = (reg: PluginRegistry): PluginRegistry => ({ ...owned(reg), epoch: reg.epoch });
+  const bad = [
+    registryOf([entryOf(1), entryOf(2)], 5),
+    forged(registryOf([entryOf(1), entryOf(2)], 5)),
+    { ...owned(registryOf([entryOf(1), entryOf(2)], 4)), epoch: 5 },
+    tampered(registryOf([entryOf(1), entryOf(2, { enabled: false })], 5)),
+  ];
+  bad[3] = { ...bad[3]!, entries: registryOf([entryOf(1), entryOf(2)], 5).entries };
+  for (const reg of bad) {
+    assert.equal(headSignedBy(reg, [{ key_id: KEY, sub: SUB }]), false);
+    const st = stationOf(reg);
+    const { env, asked, signedCount } = envOf(st, { locked: true, owner: true });
+    assert.equal(err(await run(env, "plugin.setEnabled", { id: "dev.example.p001", enabled: false, expectedEpoch: 5 })).code, "plugin_head_untrusted");
+    assert.equal(err(await run(env, "plugin.uninstall", { id: "dev.example.p002", expectedEpoch: 5 })).code, "plugin_head_untrusted");
+    assert.deepEqual([st.posted.length, asked.length, signedCount()], [0, 0, 0]);
+    // (signing it again whole is the way out, and says how many plugins it vouches for)
+    assert.equal((await run(env, "plugin.resignHead", { expectedEpoch: 5 }))._tag, "Success");
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!, /2/);
+    const sent = parseRegistry((st.posted[0] as { body: { registry: string } }).body.registry)!;
+    assert.ok(headSignedBy(sent, [{ key_id: KEY, sub: SUB }]));
+  }
+});
+
+test("a signature the key did not make signs nothing", async () => {
+  const st = stationOf(owned(registryOf([entryOf(1)], 2)));
+  const { env } = envOf(st, { locked: true, owner: true });
+  const other = new Uint8Array(32).fill(9);
+  env.signer = () => Effect.succeed({ id: KEY, signBytes: (b: Uint8Array) => hex(ed25519.sign(b, other)) });
+  assert.equal(err(await run(env, "plugin.uninstall", { id: "dev.example.p001", expectedEpoch: 2 })).code, "plugin_not_signer");
+  assert.equal(st.posted.length, 0);
+});
+
+test("one refused as stale reads the station again; a request whose call no longer stands is not sent", async () => {
+  const st = stationOf(registryOf([entryOf(1)], 6));
+  const a = envOf(st);
+  assert.equal(err(await run(a.env, "plugin.uninstall", { id: "dev.example.p001", expectedEpoch: 5 })).code, "plugin_stale");
+  assert.equal(a.changes(), 1);
+  const b = envOf(st);
+  st.onGet = () => b.bump();
+  assert.equal(err(await run(b.env, "plugin.uninstall", { id: "dev.example.p001", expectedEpoch: 6 })).code, "auth_stale");
+  assert.equal(st.posted.length, 0);
+});
+
+test("a registry is read only as plugin_registry reads it: ids, versions and members as it takes them", () => {
+  for (const id of ["dev.example.p001", "a.b", "a_b.c-d"]) assert.ok(isPluginId(id), id);
+  for (const id of ["a", "nodot", "-a.b", "a-.b", "a..b", "a.b.", "A.b", "a.b!", `a.${"b".repeat(62)}`, "é.b"]) assert.ok(!isPluginId(id), id);
+  for (const v of ["0.1.0", "1.2.3-rc.1", "1.2.3+build.05", "10.20.30-alpha-1"]) assert.ok(isSemver(v), v);
+  for (const v of ["1.2", "01.2.3", "1.2.3-01", "1.2.3-", "1.2.3+", "1.2.3-a..b", "1.2.3-é", `1.2.3-${"a".repeat(60)}`]) assert.ok(!isSemver(v), v);
+  for (const f of ["sub-lin", "名字", "a".repeat(256)]) assert.ok(isField(f), f);
+  for (const f of ["", "a\u0001", "a".repeat(257), "\ud800x"]) assert.ok(!isField(f), f);
+  const reg = registryOf([entryOf(1)]);
+  for (const e of [{ id: "x".repeat(200) }, { version: "1.2" }, { installed_by: "" }, { approval_sig: { key_id: `ed25519:${"a".repeat(64)}`, signer_sub: "", sig_hex: "b".repeat(128) } }]) {
+    assert.equal(parseRegistry(canonicalJson({ ...reg, entries: [{ ...reg.entries[0]!, ...e }] })), null, JSON.stringify(e));
+  }
+  // (sixty-four ids of 2 KB each, which no station serves, make no page of 141 KB: none at all)
+  const long = registryOf(Array.from({ length: 64 }, (_, i) => entryOf(i, { id: `dev.example.${"x".repeat(2000)}${String(i).padStart(3, "0")}` })));
+  assert.equal(readOf(answerOf(long), WS), null);
+});
+
+test("what a station says beside its registry is kept bounded: its plugins alone, its words cut", () => {
+  const reg = registryOf([entryOf(1)]);
+  const a = answerOf(reg, { states: { "dev.example.p001": ["invalid", "w".repeat(5000)] }, quarantined: { "dev.example.p001": ["r".repeat(256), 1, 2], "dev.example.other": ["x", 1, 2] } }) as { plugins: unknown[] };
+  a.plugins.push(...Array.from({ length: 300 }, (_, i) => ({ id: `dev.example.n${i}`, state: "ready", why: "x".repeat(1000) })));
+  const read = readOf(a, WS)!;
+  assert.deepEqual([...read.states.keys()], ["dev.example.p001"]);
+  assert.equal(read.states.get("dev.example.p001")!.why.length, 1024);
+  assert.deepEqual([...read.quarantines.keys()], ["dev.example.p001"]);
+  // (a page asked past the last there can be is said as that last one)
+  assert.equal(pluginsValue("st1", read, VIEWER, 4294967295).page, 2);
+  assert.equal(pluginsValue("st1", read, VIEWER, 4294967295).plugins.length, 0);
 });

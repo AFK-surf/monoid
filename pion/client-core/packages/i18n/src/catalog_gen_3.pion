@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.rig.card.allowDeviceDetail" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个对话的 agent 可以连接这台设备"), zh_tw: CatalogEntry::Plain("這個對話的 agent 可以連接這台裝置"), en: CatalogEntry::Plain("This chat's agent can connect to this device"), ja: CatalogEntry::Plain("このチャットの agent がこのデバイスに接続できます"), ko: CatalogEntry::Plain("이 대화의 agent가 이 기기에 연결할 수 있습니다") })
     "station.rig.card.allowRigDetail" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个对话的 agent 可以在这台 station 上运行任务"), zh_tw: CatalogEntry::Plain("這個對話的 agent 可以在這台 station 上執行任務"), en: CatalogEntry::Plain("This chat's agent can run tasks on this station"), ja: CatalogEntry::Plain("このチャットの agent がこの station でタスクを実行できます"), ko: CatalogEntry::Plain("이 대화의 agent가 이 station에서 작업을 실행할 수 있습니다") })
     "station.rig.card.deny" => Some(LangEntries::{ zh: CatalogEntry::Plain("拒绝"), zh_tw: CatalogEntry::Plain("拒絕"), en: CatalogEntry::Plain("Refuse"), ja: CatalogEntry::Plain("拒否"), ko: CatalogEntry::Plain("거부") })
     "station.rig.card.denyDetail" => Some(LangEntries::{ zh: CatalogEntry::Plain("通知 agent 已拒绝"), zh_tw: CatalogEntry::Plain("通知 agent 已拒絕"), en: CatalogEntry::Plain("The agent is told it was refused"), ja: CatalogEntry::Plain("拒否したことを agent に通知します"), ko: CatalogEntry::Plain("agent에 거부되었음을 알립니다") })

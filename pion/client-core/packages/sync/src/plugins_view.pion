@@ -88,15 +88,24 @@ pub fn plugins_read_of(answer : base_codec::Json, ws : String) -> Option[Plugins
   if registry.workspace != ws {
     return None
   }
+  // (what is kept of the rest is bounded whatever the station said: the first MAX_PLUGINS of each list, of plugins
+  // the registry has alone, their words cut as they are shown)
+  let installed : Map[String, Bool] = Map::new()
+  for e in registry.entries {
+    installed.set(e.id, true)
+  }
   let states : Map[String, (String, String)] = Map::new()
-  for p in pv_arr(base_codec::json_get(answer, "plugins")) {
+  let listed = pv_arr(base_codec::json_get(answer, "plugins"))
+  for i in 0..<(if listed.length() < reg::MAX_PLUGINS { listed.length() } else { reg::MAX_PLUGINS }) {
+    let p = listed[i]
     if !pv_is_obj(p) {
       continue
     }
     match base_codec::json_get(p, "id") {
-      Some(base_codec::Json::Str(id)) => {
+      Some(base_codec::Json::Str(id)) =>
+      if installed.get(id).is_some() {
         let s = pv_str(base_codec::json_get(p, "state"))
-        states.set(id, (if pv_state_known(s) { s } else { "invalid" }, pv_str(base_codec::json_get(p, "why"))))
+        states.set(id, (if pv_state_known(s) { s } else { "invalid" }, plugins_cut(pv_str(base_codec::json_get(p, "why")), PLUGIN_WHY_BYTES)))
       }
       _ => ()
     }
@@ -104,15 +113,17 @@ pub fn plugins_read_of(answer : base_codec::Json, ws : String) -> Option[Plugins
   let quarantines : Map[String, (String, Int64, Int64)] = Map::new()
   let local = base_codec::json_get(answer, "local").unwrap_or(base_codec::json_null())
   if pv_is_obj(local) {
-    for p in pv_arr(base_codec::json_get(local, "plugins")) {
+    let kept = pv_arr(base_codec::json_get(local, "plugins"))
+    for i in 0..<(if kept.length() < reg::MAX_PLUGINS { kept.length() } else { reg::MAX_PLUGINS }) {
+      let p = kept[i]
       if !pv_is_obj(p) {
         continue
       }
       let q = base_codec::json_get(p, "quarantined").unwrap_or(base_codec::json_null())
       match base_codec::json_get(p, "id") {
         Some(base_codec::Json::Str(id)) =>
-        if pv_is_obj(q) {
-          quarantines.set(id, (pv_str(base_codec::json_get(q, "reason")), pv_nat(base_codec::json_get(q, "trap_count")), pv_nat(base_codec::json_get(q, "at_ms"))))
+        if pv_is_obj(q) && installed.get(id).is_some() {
+          quarantines.set(id, (plugins_cut(pv_str(base_codec::json_get(q, "reason")), PLUGIN_REASON_BYTES), pv_nat(base_codec::json_get(q, "trap_count")), pv_nat(base_codec::json_get(q, "at_ms"))))
         }
         _ => ()
       }
@@ -292,8 +303,13 @@ fn pv_row_fields(read : PluginsRead, e : reg::InstalledPlugin) -> Array[(String,
   ]
 }
 
-/// The `plugins` topic's value (`pluginsValue`): page `page` of the station's plugins, by id.
-pub fn plugins_value(station : String, read : PluginsRead, viewer : PluginsViewer, page : Int) -> base_codec::Json {
+/// The last page there can be (`LAST_PAGE`: `MAX_PLUGINS` / `PAGE_SIZE`): a page asked past it is said as it.
+pub let PLUGINS_LAST_PAGE : Int = 2
+
+/// The `plugins` topic's value (`pluginsValue`): page `asked` of the station's plugins (`PLUGINS_LAST_PAGE` at most),
+/// by id.
+pub fn plugins_value(station : String, read : PluginsRead, viewer : PluginsViewer, asked : Int64) -> base_codec::Json {
+  let page = if asked < 0L { 0 } else if asked > PLUGINS_LAST_PAGE.to_int64() { PLUGINS_LAST_PAGE } else { asked.to_int() }
   let entries = read.registry.entries
   let rows : Array[base_codec::Json] = []
   let from = page.to_int64() * PLUGINS_PAGE_SIZE.to_int64()

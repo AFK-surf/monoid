@@ -9,6 +9,7 @@
 // it is exactly that text again (`parseRegistry`), so a change made here keeps every entry as the station had it, byte
 // for byte, and the station checks every rule of an entry again as it takes the change.
 import { hex, sha256, utf8 } from "./util.ts";
+import { ed25519StrictOk } from "./vault/verified.ts";
 
 /// The tag an owner device signs a registry's head under (`approval.pion` `REGISTRY_TAG`).
 export const REGISTRY_TAG = "monoid.plugin.registry.v1";
@@ -117,6 +118,69 @@ export function registryHeadPayload(reg: PluginRegistry): Uint8Array {
 
 // ---- read back ----
 
+const MAX_FIELD = 256;
+
+const lowerAlnum = (c: number): boolean => (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+
+/// A plugin id (`plugin_proto` `is_valid_plugin_id`): reverse-domain `[a-z0-9][a-z0-9._-]{1,62}`, a dot at least, no
+/// empty, dash-led or dash-ended label.
+export function isPluginId(id: string): boolean {
+  const n = id.length;
+  if (n < 2 || n > 63 || !lowerAlnum(id.charCodeAt(0))) return false;
+  let dots = 0;
+  let labelStart = 0;
+  for (let i = 0; i < n; i++) {
+    const c = id.charCodeAt(i);
+    if (c === 46) {
+      if (i === labelStart || id.charCodeAt(i - 1) === 45) return false;
+      dots++;
+      labelStart = i + 1;
+    } else if (c === 45) {
+      if (i === labelStart) return false;
+    } else if (!(lowerAlnum(c) || c === 95)) return false;
+  }
+  return labelStart < n && id.charCodeAt(n - 1) !== 45 && dots >= 1;
+}
+
+const semverNum = (s: string): boolean => /^(0|[1-9][0-9]{0,8})$/.test(s);
+function semverIds(s: string, numeric: boolean): boolean {
+  if (s === "") return false;
+  for (const part of s.split(".")) {
+    if (!/^[0-9A-Za-z-]+$/.test(part)) return false;
+    if (numeric && /^[0-9]+$/.test(part) && part.length > 1 && part[0] === "0") return false;
+  }
+  return true;
+}
+
+/// SemVer 2.0.0 of 64 bytes at most (`plugin_proto` `is_valid_semver`).
+export function isSemver(s: string): boolean {
+  if (utf8(s).length > 64) return false;
+  let core = s;
+  let build: string | null = null;
+  const plus = s.indexOf("+");
+  if (plus >= 0) [core, build] = [s.slice(0, plus), s.slice(plus + 1)];
+  let pre: string | null = null;
+  const dash = core.indexOf("-");
+  if (dash >= 0) [core, pre] = [core.slice(0, dash), core.slice(dash + 1)];
+  const nums = core.split(".");
+  return nums.length === 3 && nums.every(semverNum) && (pre === null || semverIds(pre, true)) && (build === null || semverIds(build, false));
+}
+
+/// Printable, well-formed text of 1..256 UTF-8 bytes (`registry.pion` `is_field`: a `sub`, a reason).
+export function isField(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 32) return false;
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1);
+      if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) return false;
+  }
+  const n = utf8(s).length;
+  return n > 0 && n <= MAX_FIELD;
+}
+
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX128 = /^[0-9a-f]{128}$/;
 const isStr = (v: unknown): v is string => typeof v === "string";
@@ -127,7 +191,7 @@ function sigOf(v: unknown): OwnerSig | null | undefined {
   if (typeof v !== "object" || Array.isArray(v)) return undefined;
   const o = v as Record<string, unknown>;
   if (!isStr(o.key_id) || !isStr(o.signer_sub) || !isStr(o.sig_hex)) return undefined;
-  if (!o.key_id.startsWith("ed25519:") || !HEX64.test(o.key_id.slice(8)) || !HEX128.test(o.sig_hex)) return undefined;
+  if (!o.key_id.startsWith("ed25519:") || !HEX64.test(o.key_id.slice(8)) || !isField(o.signer_sub) || !HEX128.test(o.sig_hex)) return undefined;
   return { key_id: o.key_id, signer_sub: o.signer_sub, sig_hex: o.sig_hex };
 }
 
@@ -136,9 +200,9 @@ function entryOf(v: unknown, epoch: number): InstalledPlugin | null {
   const o = v as Record<string, unknown>;
   const sig = sigOf(o.approval_sig);
   if (
-    !isStr(o.id) || !isStr(o.version) || typeof o.enabled !== "boolean" || !isStr(o.manifest_json) || !isStr(o.manifest_sha256) ||
+    !isStr(o.id) || !isPluginId(o.id) || !isStr(o.version) || !isSemver(o.version) || typeof o.enabled !== "boolean" || !isStr(o.manifest_json) || !isStr(o.manifest_sha256) ||
     !HEX64.test(o.manifest_sha256) || !isStr(o.wasm_sha256) || !HEX64.test(o.wasm_sha256) || !isNat(o.wasm_size, MAX_WASM_BYTES) || o.wasm_size === 0 ||
-    !isStr(o.tier) || !TIERS.includes(o.tier) || !isStr(o.granted_caps) || !isStr(o.installed_by) || !isNat(o.installed_epoch, epoch) || sig === undefined
+    !isStr(o.tier) || !TIERS.includes(o.tier) || !isStr(o.granted_caps) || !isStr(o.installed_by) || !isField(o.installed_by) || !isNat(o.installed_epoch, epoch) || sig === undefined
   ) return null;
   return {
     id: o.id, version: o.version, enabled: o.enabled, manifest_json: o.manifest_json, manifest_sha256: o.manifest_sha256, wasm_sha256: o.wasm_sha256,
@@ -200,3 +264,28 @@ export const signedHead = (reg: PluginRegistry, keyId: string, sub: string, sigH
   ...reg,
   head_sig: { key_id: keyId, signer_sub: sub, sig_hex: sigHex },
 });
+
+// ---- whose head it is ----
+
+/// An owner device's signing key and the member the lock says it is (`approval.pion` `OwnerKey`).
+export type OwnerKey = { readonly key_id: string; readonly sub: string };
+
+/// Whether `reg`'s head is signed by one of `owners` (`approval.pion` `verify_registry` in safe mode): a head at all,
+/// by a key among them, naming the member the lock names for it, and the signature good over `registryHeadPayload`.
+export function headSignedBy(reg: PluginRegistry, owners: readonly OwnerKey[]): boolean {
+  const s = reg.head_sig;
+  if (s === null) return false;
+  const k = owners.find((o) => o.key_id === s.key_id);
+  if (k === undefined || k.sub !== s.signer_sub) return false;
+  try {
+    return ed25519StrictOk(hexBytes(s.sig_hex), registryHeadPayload(reg), hexBytes(s.key_id.slice(8)));
+  } catch {
+    return false;
+  }
+}
+
+function hexBytes(h: string): Uint8Array {
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}

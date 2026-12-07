@@ -942,6 +942,14 @@ test("a station's plugins fit their bars: a page of 128, one turned off, a plugi
   const ops = diffKeyed(pluginsValue("st1", read, viewer, 0), pluginsValue("st1", next, viewer, 0), specOf({ topic: "plugins" }));
   const delta = Buffer.byteLength(JSON.stringify({ kind: "sub", id: 1, d: ops }));
   assert.ok(delta <= DELTA_BAR_KB * 1024, `plugins delta: ${delta} bytes`);
+  // (every row of a page changed at once, by changes made elsewhere between two reads: the store sends the page whole
+  // where that is lighter than the ops (collections.ts `heavier`), and the page whole is held to its bar)
+  const allOff = all.map((e, i) => wide(i, false));
+  const flipped = readOf(answerOf(registryOf(allOff, 5), { states }), WS)!;
+  const page = pluginsValue("st1", flipped, viewer, 0);
+  const many = diffKeyed(pluginsValue("st1", read, viewer, 0), page, specOf({ topic: "plugins" }));
+  assert.ok(bytes(page) <= BAR_KB * 1024, `plugins page flipped: ${bytes(page)} bytes`);
+  if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`plugins: 64 rows flipped, ops ${Buffer.byteLength(JSON.stringify(many))}, page ${bytes(page)} bytes`);
   // (a manifest of 64 KiB, its grants as long as it can ask for)
   const grants: [string, string[]][] = Array.from({ length: 60 }, (_, i) => ["net.http", Array.from({ length: 3 }, (_, j) => `https://h${i}-${j}.example.com/${'"'.repeat(300)}`)]);
   const big = entryOf(1, { manifest: manifestOf("dev.example.big", { summary: '"'.repeat(280), pad: 65536 - 400 }), grants });

@@ -83,13 +83,38 @@ const registries = [
   table("plp_signed", rows);
 }
 {
+  // (heads: whose each is, as `headSignedBy` says and `verify_registry` must say of the owner named)
+  const rows = [];
+  const base = fx.registryOf([fx.entryOf(1), fx.entryOf(2)], 5);
+  const sign = (r, sub = fx.SUB, seed = SEED) => reg.signedHead(r, KEY, sub, hex(ed25519.sign(reg.registryHeadPayload(r), seed)));
+  const cases = [
+    base,
+    sign(base),
+    sign(base, "sub-someone"),
+    { ...sign(fx.registryOf([fx.entryOf(1), fx.entryOf(2)], 4)), epoch: 5 },
+    sign(base, fx.SUB, Uint8Array.from({ length: 32 }, (_, i) => i)),
+  ];
+  for (const r of cases) rows.push([reg.canonicalJson(r), KEY, fx.SUB, reg.headSignedBy(r, [{ key_id: KEY, sub: fx.SUB }]) ? "ok" : "err"]);
+  table("plp_heads", rows);
+}
+{
   // (texts no station serves: this core reads none of them)
   const two = reg.canonicalJson(registries[1][1]);
+  const entry = (e) => reg.canonicalJson({ ...registries[1][1], entries: [{ ...registries[1][1].entries[0], ...e }] });
   const rows = [
     [JSON.stringify(JSON.parse(two), null, 1)],
     [two.replace('"head_sig":null', '"head_sig":null,"x":1')],
     [two.replace('"schema":1', '"schema":2')],
     [JSON.stringify({ ...JSON.parse(two), entries: JSON.parse(two).entries.reverse() })],
+    [entry({ id: "x".repeat(70) })],
+    [entry({ id: "Dev.example.a" })],
+    [entry({ id: "dev.example-" })],
+    [entry({ version: "1.2" })],
+    [entry({ version: "01.2.3" })],
+    [entry({ installed_by: "" })],
+    [entry({ installed_by: "a\u0001" })],
+    [entry({ installed_by: "a".repeat(257) })],
+    [entry({ approval_sig: { key_id: `ed25519:${"a".repeat(64)}`, signer_sub: "", sig_hex: "b".repeat(128) } })],
   ];
   for (const [t] of rows) if (reg.parseRegistry(t) !== null) throw new Error("a text TS reads");
   table("plp_refused", rows);
@@ -121,7 +146,7 @@ const registries = [
     const read = view.readOf(a, fx.WS);
     const r = JSON.parse(a.registry);
     for (const [vi, v] of viewers.entries()) {
-      for (const page of [0, 1, 2]) rows.push([name, String(vi), "page", String(page), JSON.stringify(view.pluginsValue("st1", read, v, page))]);
+      for (const page of [0, 1, 2, 7, 4294967295]) rows.push([name, String(vi), "page", String(page), JSON.stringify(view.pluginsValue("st1", read, v, page))]);
       for (const e of [...r.entries.slice(0, 7).map((x) => x.id), "dev.example.none"]) rows.push([name, String(vi), "id", e, JSON.stringify(view.pluginValue("st1", read, v, e))]);
       if (name === "wordy") break;
     }

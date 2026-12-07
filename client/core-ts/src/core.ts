@@ -1452,6 +1452,9 @@ function callAuthTarget(
         ...(v !== undefined ? { vault: v } : {}),
       };
     }
+    case "plugin":
+      // (every `plugin.*` call writes, held to the workspace it names: views/plugins.ts)
+      return { protectedWrite: true, workspace: call.call.workspace };
     case "lock": {
       const action = call.name;
       const readOnly = action === "state" || action === "prompts";

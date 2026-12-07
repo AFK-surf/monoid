@@ -76,7 +76,6 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/sched/packages/sched_core/src/decide.pion",
             "pion/sched/vectors/conformance.json",
             "pion/sched/packages/sched_plugin/src/runtime.pion",
-            "pion/plugin_sdk/packages/plugin_proto/src/hooks.pion",
             "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
         ):
             res = plan_paths([p])
@@ -87,6 +86,8 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/client-core/packages/sync/src/client.pion",
             "pion/base/packages/wire/src/lib.pion",
             "pion/rules/packages/lock/src/lib.pion",
+            "pion/plugin_sdk/packages/plugin_proto/src/hooks.pion",
+            "pion/plugin_registry/packages/plugin_registry/src/registry.pion",
         ):
             res = plan_paths([p])
             self.assertEqual(

@@ -19,6 +19,10 @@ fn plp_must(cond : Bool, what : String) -> Unit {
   }
 }
 
+fn plp_int64(s : String) -> Int64 {
+  base_codec::parse_int64_str(s).unwrap_or(0L)
+}
+
 fn plp_int(s : String) -> Int {
   match base_codec::parse_int64_str(s) {
     Some(n) => n.to_int()
@@ -107,7 +111,7 @@ test "plugins parity: a station's answer makes the TypeScript core's pages and p
     }
     let v = plp_viewer(c.1)
     let got = if c.2 == "page" {
-      plugins_value("st1", read, v, plp_int(c.3))
+      plugins_value("st1", read, v, plp_int64(c.3))
     } else {
       plugin_value("st1", read, v, c.3)
     }
@@ -130,5 +134,14 @@ test "plugins parity: each grant's tier is the one plugin_proto gives it" {
     for p in proto::permissions(parsed) {
       plp_eq(plugin_tier_of_grant(p.key, p.params), proto::tier_name(p.tier), m.0 + " " + p.key)
     }
+  }
+}
+
+test "plugins parity: whose head a registry has is what verify_registry says of its owner" {
+  for c in plp_heads() {
+    let r = plp_parse(c.0)
+    let owner = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: c.1, sub: c.2 }])
+    let got = if reg::verify_registry(r, owner) is Ok(_) { "ok" } else { "err" }
+    plp_eq(got, c.3, "head of " + c.0)
   }
 }

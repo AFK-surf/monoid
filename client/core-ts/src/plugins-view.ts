@@ -5,7 +5,7 @@
 // fit, else left empty: never cut), its grants (each parameter cut to fit, a budget for them all) and what the station
 // says of it here (its state, why, its quarantine). Lengths are counted in UTF-8 bytes, each character as it would be
 // escaped at most (`cost`), so both cores cut at the same place.
-import { type PluginRegistry, parseRegistry } from "./plugin-registry.ts";
+import { MAX_PLUGINS, type PluginRegistry, parseRegistry } from "./plugin-registry.ts";
 import { utf8 } from "./util.ts";
 
 /// Rows a page holds at most.
@@ -49,19 +49,22 @@ export function readOf(answer: unknown, ws: string): PluginsRead | null {
   if (a === null || typeof a.registry !== "string") return null;
   const registry = parseRegistry(a.registry);
   if (registry === null || registry.workspace !== ws) return null;
+  // (what is kept of the rest is bounded whatever the station said: the first MAX_PLUGINS of each list, of plugins
+  // the registry has alone, their words cut as they are shown)
+  const installed = new Set(registry.entries.map((e) => e.id));
   const states = new Map<string, { state: string; why: string }>();
-  for (const p of Array.isArray(a.plugins) ? a.plugins : []) {
+  for (const p of Array.isArray(a.plugins) ? a.plugins.slice(0, MAX_PLUGINS) : []) {
     const o = obj(p);
-    if (o === null || typeof o.id !== "string") continue;
-    states.set(o.id, { state: STATES.includes(str(o.state)) ? str(o.state) : "invalid", why: str(o.why) });
+    if (o === null || typeof o.id !== "string" || !installed.has(o.id)) continue;
+    states.set(o.id, { state: STATES.includes(str(o.state)) ? str(o.state) : "invalid", why: cut(str(o.why), WHY_BYTES) });
   }
   const quarantines = new Map<string, { reason: string; trapCount: number; atMs: number }>();
   const local = obj(a.local);
-  for (const p of local !== null && Array.isArray(local.plugins) ? local.plugins : []) {
+  for (const p of local !== null && Array.isArray(local.plugins) ? local.plugins.slice(0, MAX_PLUGINS) : []) {
     const o = obj(p);
     const q = obj(o?.quarantined);
-    if (o === null || typeof o.id !== "string" || q === null) continue;
-    quarantines.set(o.id, { reason: str(q.reason), trapCount: nat(q.trap_count), atMs: nat(q.at_ms) });
+    if (o === null || typeof o.id !== "string" || q === null || !installed.has(o.id)) continue;
+    quarantines.set(o.id, { reason: cut(str(q.reason), REASON_BYTES), trapCount: nat(q.trap_count), atMs: nat(q.at_ms) });
   }
   return { registry, headOk: a.headOk === true, states, quarantines };
 }
@@ -185,9 +188,13 @@ function rowOf(read: PluginsRead, e: PluginRegistry["entries"][number]) {
   };
 }
 
-/// The `plugins` topic's value (`PluginsView`): page `page` of the station's plugins, by id.
-export function pluginsValue(station: string, read: PluginsRead, viewer: PluginsViewer, page: number) {
+/// The last page there can be (`MAX_PLUGINS` / `PAGE_SIZE`): a page asked past it is said as it.
+export const LAST_PAGE = MAX_PLUGINS / PAGE_SIZE;
+
+/// The `plugins` topic's value (`PluginsView`): page `asked` of the station's plugins (`LAST_PAGE` at most), by id.
+export function pluginsValue(station: string, read: PluginsRead, viewer: PluginsViewer, asked: number) {
   const entries = read.registry.entries;
+  const page = Math.min(Math.max(0, Math.floor(asked)), LAST_PAGE);
   const from = page * PAGE_SIZE;
   return {
     station,

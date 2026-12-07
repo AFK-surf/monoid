@@ -3,11 +3,14 @@
 // the topics' owner, `runPlugin`) and `client/core-ts/src/views/lock.ts` `ownerSignerHere`.
 //
 // What a station has is read whole (`GET /plugins`) only while a page shows it: as one is shown, as the station's
-// stream opens while it is, and after each change made here; kept in memory under the `authGen` of its workspace it was
-// read in. A change is a whole registry made here with `plugin_registry` itself (its text, its body's hash and the head
+// stream opens or comes back while it is, after each change made here and after one refused as stale; kept in memory
+// under the `authGen` of its workspace it was read in, shown only while the station is still the workspace's, a 4xx
+// said rather than waited on. A change is a whole registry made here with `plugin_registry` itself (its text, its body's hash and the head
 // payload are that package's), taken by the station only at `expectedEpoch + 1` (or, signed again, at
 // `expectedEpoch`): the registry is read afresh and a page that showed another epoch is refused (`plugin_stale`). In
-// safe mode only an owner's own trusted device changes it, the person asked first; once they answered, the account,
+// safe mode only an owner's own trusted device changes it, and only a registry whose head an owner the lock here names
+// signed (`plugins_owner_keys`, `verify_registry`; `plugin.resignHead` alone signs one that is not, whole), the person
+// asked first; once they answered, the account,
 // the workspace's `authGen`, the lock's head and the registry are looked at again, and anything moved stops the call
 // before anything is signed. The lock's signing key signs `registry_head_payload` alone. A quarantine is lifted on its
 // station alone (no epoch, nothing signed).
@@ -105,8 +108,9 @@ fn ClientCore::read_plugins(self : ClientCore, st : String) -> Unit {
   let sent = self.station_get_k(st, "/plugins", "plugins", fn(got : StationGot) -> Unit {
     match got {
       StationGot::Answered(status, said) =>
-      if status >= 200 && status < 300 && stands() && self.auth.workspace_auth_gen(ws) == gen && self.plugins.turn.get(st).unwrap_or(0L) == turn {
-        self.plugins.held.set(st, PlHeld::{ read: plugins_read_of(said, ws), gen })
+      // (a 4xx is kept as a read that says nothing, which the topic says: never waited on)
+      if status >= 200 && status < 500 && stands() && self.auth.workspace_auth_gen(ws) == gen && self.plugins.turn.get(st).unwrap_or(0L) == turn {
+        self.plugins.held.set(st, PlHeld::{ read: if status < 300 { plugins_read_of(said, ws) } else { None }, gen })
         self.push_plugins(st)
       }
       StationGot::NotAnswered(_) => ()
@@ -189,6 +193,18 @@ fn ClientCore::evaluate_plugins_topic(self : ClientCore, id : Int64, topic : pro
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  // (a station no longer the workspace's says nothing more of its plugins: what it said is let go of)
+  let station_id = topic_text(topic, "station")
+  let mut listed = false
+  for s in list_workspace_stations(self.db, ws) {
+    if s.id == station_id {
+      listed = true
+    }
+  }
+  if !listed {
+    self.plugins.held.remove(st)
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
   let h = match self.plugins.held.get(st) {
     Some(h) => if h.gen == self.auth.workspace_auth_gen(ws) { h } else { return Some(protocol::CoreEvent::Waiting(id)) }
     None => return Some(protocol::CoreEvent::Waiting(id))
@@ -201,8 +217,8 @@ fn ClientCore::evaluate_plugins_topic(self : ClientCore, id : Int64, topic : pro
   let station = topic_text(topic, "station")
   if topic.name == "plugins" {
     let page = match topic.param("page") {
-      Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n <= 4294967295.0 { n.to_int() } else { 0 }
-      _ => 0
+      Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n <= 4294967295.0 { n.to_int64() } else { 0L }
+      _ => 0L
     }
     return Some(protocol::CoreEvent::Value(id, plugins_value(station, read, viewer, page), None))
   }
@@ -374,7 +390,7 @@ fn ClientCore::plugins_install_k(self : ClientCore, id : Int64, a : PluginAsk, f
   let st = a.ws + "/" + a.station
   match self.plugin_fence_err(f) {
     Some(e) => {
-      self.reply_later(protocol::CoreEvent::Err(id, e))
+      self.plugin_fail(id, a, e)
       return
     }
     None => ()
@@ -390,9 +406,69 @@ fn ClientCore::plugins_install_k(self : ClientCore, id : Int64, a : PluginAsk, f
         self.plugins_changed_at(st)
         self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("epoch", base_codec::json_int64(made.epoch))]), None))
       }
-      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, self.plugin_refused(e)))
+      Err(e) => self.plugin_fail(id, a, self.plugin_refused(e))
     }
   }, may=fn() -> Option[protocol::CoreError] { self.plugin_fence_err(f) })
+}
+
+/// A call's refusal answered (`runPlugin`'s `tapError`): one refused as stale reads the station again, so its page
+/// shows what it has now.
+fn ClientCore::plugin_fail(self : ClientCore, id : Int64, a : PluginAsk, e : protocol::CoreError) -> Unit {
+  if e.code == "plugin_stale" {
+    self.plugins_changed_at(a.ws + "/" + a.station)
+  }
+  self.reply_later(protocol::CoreEvent::Err(id, e))
+}
+
+/// The owners' devices that approve in `ws` by the lock in force here (`ownerKeysHere`, the station's `owner_keys`):
+/// every device's signing key the rules' signer says is an owner's own, never a passkey.
+fn ClientCore::plugins_owner_keys(self : ClientCore, ws : String) -> Array[reg::OwnerKey] {
+  let out : Array[reg::OwnerKey] = []
+  match self.held_lock_state(ws) {
+    Some(h) => if h.head.length() == 0 { return out }
+    None => return out
+  }
+  let f = match self.rig_lock_state(ws) {
+    Some(s) => s
+    None => return out
+  }
+  if f.disabled {
+    return out
+  }
+  let now = (self.rt.now() / 1000L).to_double()
+  let keys : Array[String] = []
+  for d in f.devices.values() {
+    match d.sign_key { Some(k) => keys.push(k); None => () }
+  }
+  for x in f.extra_devices {
+    match x.0.sign_key { Some(k) => keys.push(k); None => () }
+  }
+  for k in keys {
+    let mut seen = false
+    for o in out {
+      if o.key_id == k {
+        seen = true
+      }
+    }
+    if !reg::is_ed25519_key_id(k) || seen {
+      continue
+    }
+    match lock::signer(f, k, Some(now)) {
+      Some(by) => if by.role == "owner" && by.own && !by.passkey { out.push(reg::OwnerKey::{ key_id: k, sub: by.sub }) }
+      None => ()
+    }
+  }
+  out
+}
+
+/// Whether a change of `a`'s may sign over `r` in safe mode (`vouched`): its head an owner's the lock here names, or
+/// the call one that signs the whole of it again (`plugin.resignHead`).
+fn ClientCore::plugins_vouched(self : ClientCore, a : PluginAsk, r : reg::PluginRegistry) -> Bool {
+  a.kind == "resignHead" || reg::verify_registry(r, reg::SafeModePolicy::Locked(self.plugins_owner_keys(a.ws))) is Ok(_)
+}
+
+fn ClientCore::plugin_untrusted(self : ClientCore) -> protocol::CoreError {
+  plugins_err("plugin_head_untrusted", i18n::tr(self.lang, "core-misc.plugin.headUntrusted"))
 }
 
 /// What the station has is read again (`changed`): what was on its way before the change is dropped.
@@ -404,7 +480,7 @@ fn ClientCore::plugins_changed_at(self : ClientCore, st : String) -> Unit {
 /// Once the person said yes (safe mode): everything looked at again, the registry read again and found unchanged,
 /// then its head signed with the lock's key of this owner's own device and sent.
 fn ClientCore::plugins_sign_k(self : ClientCore, id : Int64, a : PluginAsk, f : PluginFence, first : reg::PluginRegistry, made : reg::PluginRegistry) -> Unit {
-  let refuse = fn(e : protocol::CoreError) -> Unit { self.reply_later(protocol::CoreEvent::Err(id, e)) }
+  let refuse = fn(e : protocol::CoreError) -> Unit { self.plugin_fail(id, a, e) }
   match self.plugin_fence_err(f) {
     Some(e) => return refuse(e)
     None => ()
@@ -423,6 +499,9 @@ fn ClientCore::plugins_sign_k(self : ClientCore, id : Int64, a : PluginAsk, f : 
     }
     if reg::canonical_json(again.registry) != reg::canonical_json(first) {
       return refuse(self.plugin_stale())
+    }
+    if !self.plugins_vouched(a, again.registry) {
+      return refuse(self.plugin_untrusted())
     }
     let (key, sign) = match (self.device_sign_key, self.lock_writes.sign) {
       (Some(k), Some(s)) => (k, s)
@@ -475,7 +554,7 @@ fn ClientCore::call_plugin(self : ClientCore, id : Int64, name : String, params 
           self.plugins_changed_at(st)
           self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(a.id))]), None))
         }
-        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, self.plugin_refused(e)))
+        Err(e) => self.plugin_fail(id, a, self.plugin_refused(e))
       }
     }, may=fn() -> Option[protocol::CoreError] { self.plugin_fence_err(f) })
     return None
@@ -489,28 +568,34 @@ fn ClientCore::call_plugin(self : ClientCore, id : Int64, name : String, params 
   self.plugins_fresh_k(a, f, fn(r : Result[PluginsRead, protocol::CoreError]) -> Unit {
     let first = match r {
       Ok(x) => x.registry
-      Err(e) => return self.reply_later(protocol::CoreEvent::Err(id, e))
+      Err(e) => return self.plugin_fail(id, a, e)
     }
     // (the page showed another epoch: what it asked is never made again over the newer one)
     if first.epoch != a.expected {
-      return self.reply_later(protocol::CoreEvent::Err(id, self.plugin_stale()))
+      return self.plugin_fail(id, a, self.plugin_stale())
+    }
+    // (a change in safe mode only of what an owner signed: anything else is signed again only as such)
+    if viewer.locked && !self.plugins_vouched(a, first) {
+      return self.plugin_fail(id, a, self.plugin_untrusted())
     }
     let made = match self.plugins_changed(a, first) {
       Ok(m) => m
-      Err(e) => return self.reply_later(protocol::CoreEvent::Err(id, e))
+      Err(e) => return self.plugin_fail(id, a, e)
     }
     if !viewer.locked {
       return self.plugins_install_k(id, a, f, made)
     }
     let reason = if a.kind == "resignHead" {
-      i18n::tr(self.lang, "core-misc.plugin.reason.resign")
+      i18n::tr(self.lang, "core-misc.plugin.reason.resign", [("count", first.entries.length().to_string())])
     } else {
       i18n::tr(self.lang, "core-misc.plugin.reason.change", [("name", a.id)])
     }
+    // (`askPerson`, as every write the person signs here asks: a host with no lock screen to ask by (`no_device_lock`)
+    // asks nobody, as passwords and rigs do; one that asks and is refused, cancelled or answers nothing signs nothing)
     self.ask_person_k(reason, fn(said : Result[Unit, protocol::CoreError]) -> Unit {
       match said {
         Ok(_) => self.plugins_sign_k(id, a, f, first, made)
-        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ ..e, code: if e.code == "lock_refused" { "plugin_refused" } else { e.code } }))
+        Err(e) => self.plugin_fail(id, a, protocol::CoreError::{ ..e, code: if e.code == "lock_refused" { "plugin_refused" } else { e.code } })
       }
     })
   })
