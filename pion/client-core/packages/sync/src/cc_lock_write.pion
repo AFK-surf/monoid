@@ -1327,7 +1327,7 @@ fn ClientCore::taken_by_any_k(
     })
   })
   let _ = self.rt.fork_quiet_named("lock-taken:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (tr.request_k)("GET", "/lock?after=" + (seq - 1).to_string(), [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    (tr.request_k)("GET", "/lock?after=" + (seq - 1).to_string(), [("accept", "application/json"), (P2P_DIAL_HEADER, "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
       deadline.interrupt()
       let mut took = false
       match ex {

@@ -145,3 +145,82 @@ test "plugins parity: whose head a registry has is what verify_registry says of 
     plp_eq(got, c.3, "head of " + c.0)
   }
 }
+
+fn plp_row_said(r : PluginAskRowOf) -> String {
+  match r {
+    AskNone => "none"
+    AskBad => "bad"
+    AskRow(x) =>
+    base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_str(x.id),
+      base_codec::json_str(x.kind),
+      base_codec::json_str(x.plugin_id),
+      base_codec::json_str(x.version),
+      base_codec::json_str(x.manifest_sha256),
+      base_codec::json_str(x.wasm_sha256),
+      base_codec::json_int(x.wasm_size),
+      base_codec::json_str(x.reason),
+      base_codec::json_int64(x.expires_at),
+      base_codec::json_int64(x.expected_epoch),
+    ]))
+  }
+}
+
+let PLP_ASK : String = "pa_0123456789abcdef0123456789abcdef"
+
+fn plp_row(answer : String) -> PluginAskRow {
+  match plugin_ask_row_of(plp_json(answer), "ws-plugins", PLP_ASK) {
+    AskRow(r) => r
+    _ => panic("plugins_parity: no row in " + answer)
+  }
+}
+
+test "plugins parity: an ask's row, its pieces, its manifest and its grants are read as the TypeScript core reads them" {
+  for c in plp_ask_rows() {
+    plp_eq(plp_row_said(plugin_ask_row_of(plp_json(c.0), "ws-plugins", PLP_ASK)), c.1, "row of " + c.0)
+  }
+  for c in plp_pieces() {
+    let total = if c.2 == "-1" { None } else { Some(plp_int64(c.2)) }
+    plp_eq(if plugin_piece_ok(plp_int(c.0), plp_int(c.1), total, plp_int(c.3)) { "ok" } else { "no" }, c.4, "piece " + c.0 + " " + c.1 + " " + c.2 + " " + c.3)
+  }
+  for c in plp_ask_manifests() {
+    let bytes = match base_codec::hex_decode(c.1) {
+      Some(b) => b
+      None => panic("plugins_parity: hex")
+    }
+    plp_eq(plugin_manifest_is_asked(plp_row(c.0), bytes).unwrap_or("none"), c.2, "manifest " + c.1)
+  }
+  for c in plp_totals() {
+    let reply = HttpReply::{ status: 200, headers: [("stillfail-total", c.0)], body: Bytes::new(0) }
+    plp_eq(match header_int(reply, "stillfail-total") { Some(n) => n.to_string(); None => "none" }, c.1, "stillfail-total " + c.0)
+  }
+  for c in plp_grants() {
+    plp_eq(if plugin_grants_ok(c.0) { "ok" } else { "no" }, c.1, "grants " + c.0)
+  }
+}
+
+test "plugins parity: the registry an approval makes and the install it signs are the TypeScript core's byte for byte" {
+  for c in plp_approved() {
+    let tier = if c.4 == "" { None } else { Some(c.4) }
+    match plugins_approved(plp_parse(c.0), plp_row(c.1), c.2, c.3, tier, "sub-lin") {
+      Ok(r) => {
+        plp_eq(reg::canonical_json(r), c.5, "approved " + c.3)
+        plp_eq(base_codec::hex_encode(plugins_entry_payload(r, "dev.example.ask").unwrap_or(Bytes::new(0))), c.6, "payload " + c.3)
+      }
+      Err(code) => plp_eq("err " + code, c.5, "refused " + c.3)
+    }
+  }
+  for c in plp_approved_signed() {
+    let r = plp_parse(c.0)
+    let owner = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: c.1, sub: c.2 }])
+    plp_must(reg::verify_registry(r, owner) is Ok(_), "its head")
+    match reg::find_entry(r, c.3) {
+      Some(e) => {
+        plp_must(reg::entry_approval(r.workspace, e, owner) is Ok(_), "its install's approval")
+        let other = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: c.1, sub: "sub-someone-else" }])
+        plp_must(reg::entry_approval(r.workspace, e, other) is Err(_), "taken for another member")
+      }
+      None => panic("plugins_parity: no entry")
+    }
+  }
+}

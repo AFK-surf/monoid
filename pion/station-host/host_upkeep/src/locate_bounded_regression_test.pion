@@ -399,3 +399,116 @@ test "parity(live-locator): Locator concurrent large+small interleaving, cancel 
   db.close()
   cold_test_rm_rf(dir)
 }
+
+test "parity(live-locator): same-call stale-snapshot rejection and retry-to-completion via locate_sources_with_hints_via and Locator accepted=false" {
+  let dir = station_sys::tmpdir() + "/sf-lbr-same-" + station_sys::random_hex(6).unwrap_or("1")
+  let tdir = dir + "/transcripts/claude/-w"
+  debug_assert(station_sys::mkdir_p(tdir), "mkdir tdir")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  cold_test_write(tdir + "/old.jsonl", "")
+  cold_test_write(tdir + "/new.jsonl", "")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, runtime_session_id) VALUES('one','ember','home','claude','cc','/w','tok-1',1,1,'mine','old')",
+      [],
+    ).is_ok(),
+    "insert session one",
+  )
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('one','old','cc',0,'claude')", []).is_ok(),
+    "insert old source",
+  )
+
+  // 1. Same-call Locator `accepted: false` retries the current batch on the SAME request id
+  //    without cancelling or dropping state, then finishes cleanly on `accepted: true`.
+  let emitted : Array[base_codec::Json] = []
+  let loc = locate::Locator::new(
+    builders_core::ShellClient::new(),
+    db,
+    dir,
+    "/",
+    emit=Some(fn(line : String) -> Unit {
+      match base_codec::json_parse(line) {
+        Ok(j) => emitted.push(j)
+        Err(e) => panic("invalid json: " + e)
+      }
+    }),
+  )
+  loc.heard("{\"type\":\"locate\",\"id\":41,\"key\":\"one\",\"profiles\":[]}")
+  loc.heard("{\"type\":\"hints\",\"id\":41,\"hints\":{\"elsewhere\":[],\"rollouts\":[],\"said\":[]}}")
+  let mut batch_count = 0
+  for m in emitted {
+    if match base_codec::json_get(m, "type") { Some(base_codec::Json::Str(s)) => s == "batch"; _ => false } {
+      batch_count += 1
+    }
+  }
+  debug_assert(batch_count == 1, "first batch emitted before accepted:false")
+  emitted.clear()
+  loc.heard("{\"type\":\"accepted\",\"id\":41,\"accepted\":false}")
+  let mut reasked_hints = false
+  for m in emitted {
+    if match base_codec::json_get(m, "type") { Some(base_codec::Json::Str(s)) => s == "hints"; _ => false } {
+      reasked_hints = true
+    }
+  }
+  debug_assert(reasked_hints, "accepted:false re-asks hints on the same locate id")
+  let paths_same : Array[String] = []
+  let (done_same, cur_same, _, _) = lbr_drive_to_done(loc, 41, emitted, paths_same)
+  debug_assert(done_same && cur_same && paths_same.length() == 1 && paths_same[0].ends_with("/old.jsonl"), "same-id retry completes cleanly")
+
+  // 2. Same-call `locate_sources_with_hints_via` rejects a stale snapshot when a concurrent Codex
+  //    rollout report arrives mid-scan, retries in the same call, and returns the fresh paths;
+  //    and fails closed if every attempt goes stale.
+  let codex_id = "codex-same-call-1"
+  let codex_home = dir + "/codex-home"
+  let codex_path = codex_home + "/sessions/2026/12/07/rollout-" + codex_id + ".jsonl"
+  debug_assert(station_sys::mkdir_p(codex_home + "/sessions/2026/12/07"), "mkdir codex_home")
+  cold_test_write(codex_path, "")
+  let sources = [locate::Source::{ id: codex_id, runtime: "codex", profile: Some("cx") }]
+  let mut calls = 0
+  let res = locate_sources_with_hints_via(
+    dir,
+    [("cx", codex_home)],
+    sources,
+    ["/w"],
+    fn(_hints : base_codec::Json) -> (Array[(String, String)], base_codec::Json) {
+      calls += 1
+      if calls == 1 {
+        // Simulate a concurrent rollout report landing after snapshot_location_hints was taken.
+        let _ = remember_codex_rollout(codex_home, codex_id, codex_path)
+        return ([("/stale/predecessor.jsonl", "codex")], base_codec::json_obj([]))
+      }
+      ([(codex_path, "codex")], base_codec::json_obj([]))
+    },
+  )
+  match res {
+    Ok(got) => {
+      debug_assert(calls == 2, "stale snapshot rejected once and retried in the same call: calls=" + calls.to_string())
+      debug_assert(got.length() == 1 && got[0].0 == codex_path, "retry returned fresh path, never predecessor")
+    }
+    Err(e) => panic("expected retry-to-completion Ok, got Err: " + e)
+  }
+
+  let mut always_stale_calls = 0
+  let stale_res = locate_sources_with_hints_via(
+    dir,
+    [("cx", codex_home)],
+    sources,
+    ["/w"],
+    fn(_hints : base_codec::Json) -> (Array[(String, String)], base_codec::Json) {
+      always_stale_calls += 1
+      let p = codex_home + "/sessions/2026/12/07/rollout-stale-" + always_stale_calls.to_string() + "-" + codex_id + ".jsonl"
+      cold_test_write(p, "")
+      let _ = remember_codex_rollout(codex_home, codex_id, p)
+      ([("/stale.jsonl", "codex")], base_codec::json_obj([]))
+    },
+  )
+  debug_assert(stale_res.is_err() && always_stale_calls == 3, "exhausting 3 stale snapshots fails closed")
+
+  host_native::release_shell()
+  db.close()
+  cold_test_rm_rf(dir)
+}

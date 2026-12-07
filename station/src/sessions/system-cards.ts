@@ -1,4 +1,5 @@
-// A system card (a login, a vault's secret, a password, a rig, a sign-in, a phone: store/card-kinds.ts) waits on a
+// A system card (a login, a vault's secret, a password, a rig, a sign-in, a phone, a plugin install: store/card-kinds.ts,
+// the last asked only by the Pion station, whose `host_plugins` holds them) waits on a
 // request this station holds, and on nothing else: a person's message never closes it. So each one waiting
 // (pending_system_cards) must have its request still waiting here, or it waits for ever and its chat with it (a blue
 // dot nobody can take away, 2026-12-07: login cards eleven days old, their logins gone with a restart). Each part that
@@ -11,8 +12,8 @@
 import { log } from "../ops/log.ts";
 import type { Store } from "../store/store.ts";
 
-export type SystemCardKind = "login" | "vault" | "password" | "rig" | "signin" | "adb";
-export const SYSTEM_CARD_KINDS: readonly SystemCardKind[] = ["login", "vault", "password", "rig", "signin", "adb"];
+export type SystemCardKind = "login" | "vault" | "password" | "rig" | "signin" | "adb" | "plugin";
+export const SYSTEM_CARD_KINDS: readonly SystemCardKind[] = ["login", "vault", "password", "rig", "signin", "adb", "plugin"];
 
 /// What a system card names: its kind, the request (the login's id, a request's id), and for a login the station it runs
 /// on when that is another one (`station`, its id). Null: no system card.
@@ -26,7 +27,7 @@ export function cardRequest(card: unknown): CardRequest | null {
     if (typeof card.login !== "string") return null;
     return { kind: "login", id: card.login, ...(typeof card.station === "string" && card.station !== "" ? { station: card.station } : {}) };
   }
-  for (const kind of ["vault", "password", "rig", "adb"] as const) {
+  for (const kind of ["vault", "password", "rig", "adb", "plugin"] as const) {
     const of = card[kind];
     if (isObject(of)) return typeof of.request === "string" ? { kind, id: of.request } : { kind, id: "" };
   }
@@ -49,6 +50,20 @@ export type PartCards = Pick<SystemCards, "holds" | "onStart" | "started" | "qui
 
 /// How many waiting cards are looked at a step (one read of the store's index each).
 export const PAGE = 64;
+
+/// Whether plugin install ask `id` still waits in this store (`plugin_asks`, made and answered by the Pion station's
+/// host_plugins): pending and not past its time. The Node station answers no ask, but holds what one left in the same
+/// store as the engines hand it to each other; a chat handed in from another station has no row here and its card is
+/// closed, its agent told. A store with no such table holds none.
+export function pluginAskWaits(store: Store, id: string): boolean {
+  if (id === "") return false;
+  try {
+    const row = store.db.prepare("SELECT status, expires_at FROM plugin_asks WHERE id = ?").get(id) as { status: string; expires_at: number } | undefined;
+    return row !== undefined && row.status === "pending" && store.now() < Number(row.expires_at) * 1000;
+  } catch {
+    return false;
+  }
+}
 
 /// What the agent whose card was closed is told (in its words: notices to agents are not translated).
 export function strandedNotice(card: WaitingCard): string {

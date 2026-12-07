@@ -165,10 +165,11 @@ pub fn ReaderState::learn_catalog(self : ReaderState, models : base_codec::Json)
 pub struct ReadSignals {
   pub mut prepare_up_jobs : Option[String]
   pub mut prepare_workspace_up_jobs : Bool
+  pub mut shared_etag : Option[String]
 }
 
 pub fn ReadSignals::new() -> ReadSignals {
-  ReadSignals::{ prepare_up_jobs: None, prepare_workspace_up_jobs: false }
+  ReadSignals::{ prepare_up_jobs: None, prepare_workspace_up_jobs: false, shared_etag: None }
 }
 
 // ── 20 Pure Hoisted Helpers (exact L0 closure) ──

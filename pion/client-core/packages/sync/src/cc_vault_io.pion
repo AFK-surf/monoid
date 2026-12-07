@@ -21,6 +21,7 @@ fn ClientCore::vault_get(
   k : (Int, base_codec::Json) -> Unit,
   on_drop : () -> Unit = fn() -> Unit { () },
   may : () -> Bool = fn() -> Bool { true },
+  dial : Bool = false,
 ) -> Bool {
   self.station_get_k(
     address,
@@ -38,6 +39,7 @@ fn ClientCore::vault_get(
     },
     on_drop~,
     may~,
+    dial~,
   )
 }
 

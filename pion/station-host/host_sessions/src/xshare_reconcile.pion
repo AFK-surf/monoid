@@ -1,9 +1,11 @@
 import "base_codec"
 import "station_store"
 
-// What is told and asked brought in line (index.ts `reconcile`): a round at a time, again if asked meanwhile. Every
-// request of a round goes at once; each answer is taken as it comes (xshare.pion `answered`), and the round ends once
-// all came: then what nothing is shared with any more is forgotten, and what was not told is told again later.
+// What is told and asked brought in line (index.ts `reconcile`): re-entrant while slow peers are still in flight so
+// unresponsive targets never head-of-line block other stations; each per-target helper skips already-in-flight asks
+// and sets `again = true` to re-check once they settle. Each answer is taken as it comes (xshare.pion `answered`),
+// and the round ends once all round asks settled: then what nothing is shared with any more is forgotten, and what
+// was not told is told again later.
 
 fn XShares::reconcile(self : XShares) -> Unit {
   prepare_chat_share_index(self.data)
@@ -14,6 +16,7 @@ fn XShares::reconcile(self : XShares) -> Unit {
   let first = !self.round
   self.round = true
   if first {
+    debug_assert(self.outstanding == 0, "xshare: new round started with non-zero outstanding")
     self.again = false
     self.pending = false
   }
@@ -293,5 +296,5 @@ fn XShares::round_done(self : XShares) -> Unit {
     self.retry_at = self.now() + self.retry_ms
     self.retry_ms = if self.retry_ms * 2L > XSHARE_RETRY_MAX_MS { XSHARE_RETRY_MAX_MS } else { self.retry_ms * 2L }
   }
-  if self.again && !self.has_any_inflight_round_ask() { self.reconcile() }
+  if self.again { self.reconcile() }
 }

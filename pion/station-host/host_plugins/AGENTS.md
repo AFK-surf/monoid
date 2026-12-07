@@ -83,14 +83,18 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - The asks' table is made, and what no pending ask stages swept, by the sessions actor on its own connection once
   the store is ready (`host_sessions` `actor.pion`): nothing here opens or writes `stillfail.db` before that, and no
   read makes schema.
-- An ask leaves `pending` once, in one transaction with its card's close (the row changed counted as exactly one):
-  `closed_cards.viewer` is the person who decided, or the asking session itself for one expired or withdrawn, and
-  the card's entry is never rewritten (entries are append-only). Past `ASK_TTL_SECS` an ask is read as gone, never by
-  a timer; a member's read writes nothing, and the next write makes it `expired`. An archived chat's are withdrawn.
+- An ask leaves `pending` once, in one transaction with its card's close (the row changed counted as exactly one),
+  its outcome queued for the card (`card_outbox` field `plugin`: an edit entry, never the card's entry rewritten) and,
+  for one approved, rejected or expired, a station message delivered to the asking session while it is live in the
+  card's thread, so no restart or hand-over loses the word. `closed_cards.viewer` is the person who decided (their email, else their id), or the
+  asking session itself for one expired or withdrawn. What was settled is told the sessions actor after the commit
+  (`SyncBox::settled`, `host_sessions` `plugin_asks_settled`), never waited on. Past `ASK_TTL_SECS` an ask is read as
+  gone; a member's read writes nothing; the next write, or the system cards' clock as its day ends (quiet in the
+  start's pass), makes it `expired`. An archived or deleted chat's are withdrawn, its agent not told.
 - A member is told an ask's row and its bytes alone (hashed against the row each time they are served or installed),
   never a permission, tier or grant worked out here: a device in safe mode works those out from the bytes it read.
 - `GET /plugins/module` serves a pending ask's module to its workspace's members, and an installed one by its hash
   only while a plugin naming it is `Reckoning::usable` (judged before any module is read), each piece cut from bytes
   hashed whole for that answer.
-- `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` turns it on) until the apps draw its card and a
-  decision wakes the asking chat: an agent offered it before would wait on a card nobody can answer.
+- `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` turns it on) until the apps draw its card: an agent
+  offered it before would wait on a card nobody can answer.

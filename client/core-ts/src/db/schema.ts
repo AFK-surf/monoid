@@ -903,7 +903,16 @@ export function ensureMoved(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// no `mineOf`, no `answeredBy`), per-station viewer identity/language/build metadata (`shared_meta`), and keyed viewer
 /// marks (`shared_mark`) so cold-start mark diffs re-project only changed rows by index. Made where missing at every
 /// open, as `said` and `moved`.
+export function ensureSyncTag(sql: Sql, snapshot?: SchemaSnapshot): void {
+  const has = snapshot ? snapshot.tables.has("sync_tag") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_tag'").length > 0;
+  if (has) return;
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS sync_tag (station TEXT NOT NULL, kind TEXT NOT NULL, etag TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (station, kind)) WITHOUT ROWID",
+  );
+}
+
 export function ensureSharedSidecar(sql: Sql, snapshot?: SchemaSnapshot): void {
+  ensureSyncTag(sql, snapshot);
   const snap = snapshot ?? readSchemaSnapshot(sql);
   if (snap.tables.has("shared_sidecar") && snap.tables.has("shared_mark") && snap.tables.has("shared_meta")) return;
   sql.exec(`

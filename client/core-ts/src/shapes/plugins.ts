@@ -2,6 +2,16 @@
 import { opt, struct, vec, type Shape } from "./dsl.ts";
 
 export const PLUGIN_SHAPES: Record<string, Shape> = {
+  PluginAsk: struct([
+    ["request", "String", { doc: "The ask's id (`pa_…`): what `plugin.inspectAsk`, `plugin.approveInstall` and `plugin.rejectInstall` name as `ask`." }],
+    ["ws", "String", { doc: "The workspace it asks to install in." }],
+    ["kind", "String", { doc: "install (a new plugin or another version) | reapprove (one installed, approved again)." }],
+    ["pluginId", "String"],
+    ["version", "String"],
+    ["name", "String", { said: true, doc: "Its name as the card says it; empty where it does not fit 64 bytes. What it may do is never here: `plugin.inspectAsk` reads its manifest." }],
+    ["wasmSize", "u32", { doc: "Its module's bytes (4 MiB at most)." }],
+    ["status", opt("String"), { doc: "Ended: approved | rejected | expired | withdrawn. Absent while it waits." }],
+  ], { doc: "An agent's ask to install a plugin, as its card in the chat says it." }),
   PluginRow: struct([
     ["id", "String", { doc: "The plugin's id (reverse-domain), what `plugin` and the `plugin.*` calls name it by." }],
     ["name", "String", { said: true, doc: "Its name as its manifest says it; empty where the manifest says none fit to show (64 bytes at most)." }],

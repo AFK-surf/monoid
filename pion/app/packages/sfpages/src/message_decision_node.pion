@@ -40,14 +40,23 @@ fn decision_asks(m : sfbase::Message) -> Asks {
   match m.card {
     Option::Some(at) if (at.kind == "login") && (match at.login { login => (login != ""), _ => false }) => match at.login { login => .Login, _ => panic("unreachable") }
     Option::None if m.options is Option::None => if m.asked { .Alone } else { Asks::Nothing }
-    Option::Some(pos) if (match pos.ask { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(p) if (match p.phone { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(at2) if (match at2.signin { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(at3) if (match at3.rig { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(at4) if (match at4.password { Some(_) => true, _ => false }) => Asks::Nothing
+    // (a card in place of its words, answered on it (message_card_node): nothing under it but 忽略 while it is asked,
+    // so one gone stale, from another station or with nothing left to press is never a way that ends)
+    Option::Some(pos) if (match pos.ask { Some(_) => true, _ => false }) => card_asks(m)
+    Option::Some(p) if (match p.phone { Some(_) => true, _ => false }) => card_asks(m)
+    Option::Some(at2) if (match at2.signin { Some(_) => true, _ => false }) => card_asks(m)
+    Option::Some(at3) if (match at3.rig { Some(_) => true, _ => false }) => card_asks(m)
+    Option::Some(at4) if (match at4.password { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at5) if at5.kind == "text" && at5.vault == "" => Asks::Text
     _ => .Options
   }
+}
+
+///|
+/// Under a post whose card is in place of its words (a vault item's, a phone's, a sign-in's, a rig's, a password's):
+/// 忽略 alone while it is asked (`asked`: the core's, gone once answered or let go), else nothing.
+fn card_asks(m : sfbase::Message) -> Asks {
+  if m.asked && !decision_settled(m) { .Alone } else { Asks::Nothing }
 }
 
 ///|
@@ -483,13 +492,17 @@ fn ask_dismiss_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       Option::None => Option::None
     }
   }
-  let shown = fn() {
+  // (held as what they come to, so the post or the chat's view changing in what does not move them (its words, a new
+  // post) runs nothing under them)
+  let shown_now = signals::computed(fn(_) {
     match key() {
       Some(k) => (asked() || resolved()) && asking() && !dismissed.has(k)
       Option::None => false
     }
-  }
-  let live = fn() { shown() && !resolved() }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  let shown = fn() { shown_now.get() }
+  let live_now = signals::computed(fn(_) { shown() && !resolved() }, same=fn(a, b) { a == b }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  let live = fn() { live_now.get() }
   v.show(shown, fn(s) {
     sf::style_node(s, fn() { if lead { under_post_room_lead() } else { under_post_room() } }, loc="src/sfpages/message_decision_node.pion@stillfail")
     // (忽略 as wide as its words at the start, not drawn across the column)

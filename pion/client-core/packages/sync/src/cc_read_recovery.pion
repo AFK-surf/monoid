@@ -701,6 +701,10 @@ fn ClientCore::pump_read_thread_k(
                 }
               }
               self.mark_thread_rows_dirty(st, thread)
+              match self.station_events(st) {
+                Some(ev) => ev.woke.marks_dirty_gen += 1
+                None => ()
+              }
               self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, conf_now, eff_unread))
               self.push_read_affected_subs(st, ws, thread=thread)
               let settled_n = if conf_now > returned_n { conf_now } else { returned_n }

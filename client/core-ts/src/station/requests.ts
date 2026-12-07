@@ -43,9 +43,20 @@ export const WAKE = "stillfail-wake";
 /// Why the Hub handed the request to the P2P link (hub-wire.ts `HUB_FALLBACK`'s code): said on the dial's span as
 /// `stillfail.hub_fallback_code` (mesh-wire.ts). Said to the wire alone, never sent.
 export const HUB_FALLBACK_CODE = "stillfail-hub-fallback";
+/// What a person asks for or a decision waits on, which may dial a P2P link to a station the Hub carries (hub-wire.ts
+/// `HubStationWire.request`): a read that goes on P2P alone (`isClientHubIrohOnly`) without it goes only on a link
+/// already up and otherwise fails `p2p_not_dialed`. Said to the wire alone, never sent.
+export const P2P_DIAL = "stillfail-p2p-dial";
+/// Every mark said to the wire alone, stripped before a request goes to a station or the Hub.
+const WIRE_ONLY = [NO_HEDGE, BULK, BULK_LANE, WAKE, HUB_FALLBACK_CODE, P2P_DIAL];
+
+/// Whether the request carries a mark said to the wire alone (`wireHeaders` strips it).
+export function wireOnly(headers: RequestHead["headers"]): boolean {
+  return headers.some(([key]) => WIRE_ONLY.includes(key.toLowerCase()));
+}
 
 export function wireHeaders(headers: RequestHead["headers"]): RequestHead["headers"] {
-  return headers.filter(([key]) => ![NO_HEDGE, BULK, BULK_LANE, WAKE, HUB_FALLBACK_CODE].includes(key.toLowerCase()));
+  return headers.filter(([key]) => !WIRE_ONLY.includes(key.toLowerCase()));
 }
 /// What a batch's answer is as a station streams it (station/src/api/admin.ts `batchLines`): a line of JSON a read,
 /// in order. New clients ask for `BATCH_LINES` so older stations whose streaming zstd encoder did not finish its frame
@@ -179,7 +190,7 @@ function plainBy(z: Unzstd, reply: WireReply, partial: boolean): Pull<Uint8Array
 }
 
 /// A reply head's header `name` (lower case), if it has it.
-function headerOf(headers: [string, string][], name: string): string | undefined {
+export function headerOf(headers: [string, string][], name: string): string | undefined {
   return headers.find(([k]) => k.toLowerCase() === name)?.[1];
 }
 
@@ -258,9 +269,11 @@ export class Requests {
   /// comes, in pieces of at least STREAM_STEP (the last smaller), not kept (the body given is empty); `onHead`: the reply's status
   /// and head as they come, before its body. `json`: validate finite compression/JSON and bound each idle wait.
   /// `flushCut`: hand the last short batch to the sink on failure or cancellation, for a download keeping its bytes.
+  /// `most`: the bytes its body may have at most, decompressed (more: the read stops there, `too_large`); such a body
+  /// is finite, so a compressed one must end its frame.
   /// Not `quiet`, it is in a person's sight: the station's background waits while it is under way, and what is idle
   /// there gives way (scheduler.ts `foregroundBegin`).
-  exchange(station: StationAddr, method: string, path: string, headers: [string, string][], body: Uint8Array, quiet: boolean, ctx: SpanContext | null, heard?: (loaded: number) => void, wrote?: (sent: number) => void, sink?: (piece: Uint8Array) => void, onHead?: (status: number, headers: [string, string][]) => void, json = false, flushCut = false, guard?: () => boolean): Effect.Effect<{ status: number; headers: [string, string][]; body: Uint8Array; json?: unknown }, CoreError> {
+  exchange(station: StationAddr, method: string, path: string, headers: [string, string][], body: Uint8Array, quiet: boolean, ctx: SpanContext | null, heard?: (loaded: number) => void, wrote?: (sent: number) => void, sink?: (piece: Uint8Array) => void, onHead?: (status: number, headers: [string, string][]) => void, json = false, flushCut = false, guard?: () => boolean, most?: number): Effect.Effect<{ status: number; headers: [string, string][]; body: Uint8Array; json?: unknown }, CoreError> {
     const isRead = (method.toUpperCase() === "GET" || method.toUpperCase() === "HEAD") && !path.startsWith("/preview/");
     const headIdleMs = json ? JSON_IDLE_MS : isRead ? BODY_IDLE_MS : 0;
     const bodyIdleMs = json ? JSON_IDLE_MS : BODY_IDLE_MS;
@@ -311,14 +324,30 @@ export class Requests {
               held.length = 0;
               heldBytes = 0;
             };
-            const bytes = yield* readAll(yield* plain(this.#core.host, counted, !json), (chunk) => {
+            const source = yield* plain(this.#core.host, counted, !json && most === undefined);
+            // (a body held to `most`: read no further than one byte past it)
+            let over = false;
+            let read = 0;
+            const pull: Pull<Uint8Array> = most === undefined ? source : {
+              take: Effect.flatMap(source.take, (chunk) => {
+                if (chunk !== null && (read += chunk.length) > most) {
+                  over = true;
+                  return Effect.fail(HostError.said(t("station.core.invalidReply")));
+                }
+                return Effect.succeed(chunk);
+              }),
+            };
+            const bytes = yield* readAll(pull, (chunk) => {
               loaded += chunk.length;
               if (heard && loaded - told >= PART_STEP) heard((told = loaded));
               if (give) {
                 held.push(chunk);
                 if ((heldBytes += chunk.length) >= STREAM_STEP) hand();
               }
-            }, give === undefined).pipe(Effect.onExit((exit) => Effect.sync(() => { if (exit._tag === "Success" || flushCut) hand(); })));
+            }, give === undefined).pipe(
+              Effect.mapError((e) => (over ? new CoreError("too_large", t("station.core.invalidReply")) : e)),
+              Effect.onExit((exit) => Effect.sync(() => { if (exit._tag === "Success" || flushCut) hand(); })),
+            );
             span.set("http.response.body.size", came);
             if (came !== loaded) span.set("stillfail.body.decompressed", loaded);
             if (recording(this.#core.host)) recordInbound(this.#core.host, `${stationTag(station.toString())} req:${route(path)}`, loaded || came, 1);
@@ -344,7 +373,9 @@ export class Requests {
           ),
         );
         if (result._tag === "Failure") {
-          failed(span, result.failure);
+          // (not dialed is no failure of the station's: said on the span, never as an error)
+          if (result.failure.code === "p2p_not_dialed") span.set("stillfail.p2p_not_dialed", true);
+          else failed(span, result.failure);
           endSpan();
           return yield* Effect.fail(result.failure);
         }
@@ -355,16 +386,18 @@ export class Requests {
   }
 
   /// A JSON request; a non-2xx answer is an error. `noHedge`: kept current in the background, never asked twice at once
-  /// (NO_HEDGE).
+  /// (NO_HEDGE). `dial`: a person or a decision waits on it, so a read on P2P alone may dial a link to a station the Hub
+  /// carries (P2P_DIAL).
   /// `held`: what the station answered this read with last and its tag (`etag`), asked again only if changed
   /// (`if-none-match`): unchanged (304, no body), it is that answer again. `tagged`: told the tag of what it answers (none
   /// from a station from before tags, which answers whole every time).
-  call(station: StationAddr, method: string, path: string, body: unknown, options: { quiet?: boolean; ctx?: SpanContext | null; headers?: [string, string][]; noHedge?: boolean; wake?: boolean; guard?: () => boolean; held?: { tag: string; answer: unknown } | null; tagged?: (tag: string | null) => void } = {}): Effect.Effect<unknown, CoreError> {
+  call(station: StationAddr, method: string, path: string, body: unknown, options: { quiet?: boolean; ctx?: SpanContext | null; headers?: [string, string][]; noHedge?: boolean; wake?: boolean; dial?: boolean; guard?: () => boolean; held?: { tag: string; answer: unknown } | null; tagged?: (tag: string | null) => void } = {}): Effect.Effect<unknown, CoreError> {
     const bytes = body === undefined || body === null ? empty : toJsonBytes(body);
     const headers: [string, string][] = body === undefined || body === null ? [] : [["content-type", "application/json"]];
     if (options.headers) headers.push(...options.headers);
     if (options.noHedge) headers.push([NO_HEDGE, "1"]);
     if (options.wake) headers.push([WAKE, "1"]);
+    if (options.dial) headers.push([P2P_DIAL, "1"]);
     const held = options.held ?? null;
     if (held !== null) headers.push(["if-none-match", held.tag]);
     return Effect.flatMap(this.exchange(station, method, path, headers, bytes, options.quiet ?? false, options.ctx ?? null, undefined, undefined, undefined, undefined, true, false, options.guard), (r) => {
@@ -831,7 +864,7 @@ export class Requests {
 
   /// A request to a web service on the station's machine (`/preview/<port>`), passed through as it is.
   preview(station: StationAddr, port: number, method: string, path: string, headers: [string, string][], body: Uint8Array, ctx: SpanContext | null) {
-    return this.exchange(station, method, `/preview/${port}${path.startsWith("/") ? path : `/${path}`}`, headers, body, false, ctx);
+    return this.exchange(station, method, `/preview/${port}${path.startsWith("/") ? path : `/${path}`}`, [...headers, [P2P_DIAL, "1"]], body, false, ctx);
   }
 
   /// A preview request whose answer is handed on as it comes: its head once it is there, then its body (open while the
@@ -841,7 +874,7 @@ export class Requests {
       const full = `/preview/${port}${path.startsWith("/") ? path : `/${path}`}`;
       const status = this.#status(station);
       const waiting = status.begin({ station: station.toString() }, stationWhat(method, full), false);
-      const [span, head] = this.#head(station, method, full, headers, body.length, ctx);
+      const [span, head] = this.#head(station, method, full, [...headers, [P2P_DIAL, "1"]], body.length, ctx);
       span.set("stillfail.stream", true);
       const opened = yield* Effect.result(this.wire.request(station, head, body).pipe(Effect.ensuring(Effect.sync(() => waiting.end()))));
       if (opened._tag === "Failure") {

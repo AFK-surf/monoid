@@ -11,7 +11,7 @@ import { connect as tcpConnect, createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import test from "node:test";
+import test, { describe } from "node:test";
 
 const exec = promisify(execFile);
 const binary = resolve(process.argv[2]);
@@ -24,6 +24,8 @@ const exists = (path) => access(path).then(() => true, () => false);
 // (zsh where this machine has it: its own case is run there alone)
 const zsh = ["/bin/zsh","/usr/bin/zsh"].find((p) => existsSync(p)) ?? "";
 const run = (root, ...args) => exec(binary, args, { env: { ...process.env, TMPDIR: root }, timeout: 20000 });
+
+describe("host_upkeep integration", { concurrency: 3 }, () => {
 
 test("the copies kept of other stations: heads only over what is here, files by hash, a corrupt head keeps every file", async (t) => {
   const root = await sandbox(t);
@@ -604,7 +606,8 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
   await new Promise((ok) => slow.listen(0, "127.0.0.1", ok));
   port.slow = slow.address().port;
   t.after(() => slow.close());
-  const closed = await new Promise((ok) => { const s = tcpServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => ok(p)); }); });
+  // Reserved privileged port 1 on 127.0.0.1 always refuses without TOCTOU ephemeral-port reuse under concurrent tests.
+  const closed = 1;
   const fetch = async (direct, entry, ms = 5000) => {
     heard.length = 0;
     const url = `https://localhost:${direct}/releases/station.json`;
@@ -787,4 +790,5 @@ test("start_forewarn_patrol periodically emits relay conflict warnings and sweep
 test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via runtime_sessions_page", async (t) => {
   const root = await sandbox(t);
   await run(root, "archive-upkeep-left-segments", root);
+});
 });

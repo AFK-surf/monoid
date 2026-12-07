@@ -167,7 +167,7 @@ fn StationTransport::with_client_trace(t : StationTransport, st : String, report
       (t.request_k)(method, path, station_trace_headers(headers, trace), body, fn(answer) {
         match answer {
           effect::Exit::Succeeded(r) => reports.end_http_span(trace, r.status, r.body.length())
-          effect::Exit::Failed(_) => reports.end_http_span(trace, 0, -1, failed=true)
+          effect::Exit::Failed(e) => reports.end_http_span(trace, 0, -1, failed=station_failed(e))
           effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
         }
         k(answer)
@@ -188,6 +188,15 @@ fn StationTransport::with_client_trace(t : StationTransport, st : String, report
         k(answer)
       })
     },
+  }
+}
+
+/// Whether a request's failure is said as one on its span: a read not dialed (`p2p_not_dialed`, `hub_wire_station.pion`
+/// `route_k`) is no failure of the station's (`requests.ts` `exchange`).
+fn station_failed(e : effect::EffectError) -> Bool {
+  match mesh::mesh_error_of(e) {
+    Some(m) => m.code != "p2p_not_dialed"
+    None => true
   }
 }
 
@@ -253,7 +262,7 @@ fn StationStreams::with_client_trace(t : StationStreams, st : String, reports : 
         counts[1] += bytes.length()
         on_piece(bytes)
       }, fn(answer) {
-        reports.end_http_span(trace, counts[0], counts[1], failed=answer is effect::Exit::Failed(_), cancelled=answer is effect::Exit::Interrupted)
+        reports.end_http_span(trace, counts[0], counts[1], failed=match answer { effect::Exit::Failed(e) => station_failed(e); _ => false }, cancelled=answer is effect::Exit::Interrupted)
         k(answer)
       })
     },
