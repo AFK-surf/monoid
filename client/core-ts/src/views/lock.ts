@@ -801,7 +801,7 @@ function readStations(inner: Inner, ws: string): Effect.Effect<void> {
   return Effect.forEach(
     [...f.stations.keys()],
     (id) =>
-      Effect.map(Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock?after=999999999", null, { quiet: true })), (r) => {
+      Effect.map(Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock?after=999999999", null, { quiet: true, dial: true })), (r) => {
         if (r._tag !== "Success") return;
         // (told only where it says another head than it did: a read that brought nothing new makes nothing again)
         const head = readHead(get(r.success, "head"));
@@ -1181,7 +1181,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     const p = part(inner, ws);
     const was = held(inner, ws);
     const off = was?.head ? fold(was.entries).disabled : true;
-    const ask = (id: string, path: string) => Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", path, null, { quiet: true }));
+    const ask = (id: string, path: string) => Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", path, null, { quiet: true, dial: true }));
     // (whether a station said another head than it did before: what its lock shows, `keeps`, told as the lock is held)
     let headsMoved = false;
     let probesChanged = false;
@@ -1605,7 +1605,7 @@ function givenOf(inner: Inner, ws: string, id: string, o: { heads: boolean; bodi
   return Effect.gen(function* () {
     const still = NOTHING_STILL;
     const at = new StationAddr(ws, id);
-    const ask = (method: "GET" | "POST", path: string, body: unknown = null) => Effect.result(inner.stations.requests.call(at, method, path, body, { quiet: true }));
+    const ask = (method: "GET" | "POST", path: string, body: unknown = null) => Effect.result(inner.stations.requests.call(at, method, path, body, { quiet: true, dial: true }));
     const strings = (x: unknown) => arr(x).filter((y): y is string => typeof y === "string");
     let bodies: J[] = [], lacking: string[] = [], logs: J[] = [];
     if (o.heads) {
@@ -1705,7 +1705,7 @@ export function readSeen(inner: Inner, ws: string): Effect.Effect<J[] | null> {
       Effect.gen(function* () {
         const answers = yield* answersOf(
           inner,
-          stations.map((id) => Effect.map(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock/devices", null, { quiet: true }), (r) => ({ id, seen: arr(get(r, "devices")) }))),
+          stations.map((id) => Effect.map(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock/devices", null, { quiet: true, dial: true }), (r) => ({ id, seen: arr(get(r, "devices")) }))),
           () => OTHERS_MS,
           stations.map((id) => `${ws}/${id}`),
         );
@@ -3184,7 +3184,7 @@ function personAsk(inner: Inner, sub: string, at: StationAddr, join = false): Ef
           const was = held.get(k);
           let tag: string | null = null;
           return Effect.map(
-            inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true, held: was?.tag != null ? { tag: was.tag, answer: was.answer } : null, tagged: (t) => void (tag = t) }),
+            inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true, dial: true, held: was?.tag != null ? { tag: was.tag, answer: was.answer } : null, tagged: (t) => void (tag = t) }),
             (answer): PersonAsked => {
               // (an answer begun before one kept since says nothing of the tag held now)
               if (n >= (held.get(k)?.n ?? 0)) held.set(k, tag !== null ? { n, tag, answer } : { n, tag: null, answer: null });
@@ -4374,12 +4374,12 @@ function draft(inner: Inner, ws: string): Effect.Effect<void, CoreError> {
       arr(get(view(inner, ws), "stations")),
       (s) =>
         Effect.gen(function* () {
-          const r = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock", null, { quiet: true }));
+          const r = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock", null, { quiet: true, dial: true }));
           // One that answers with a lock of its own keeps another (turned on before, not off there): reset first.
           p.probes.set(s.id, r._tag === "Success" ? (readHead(get(r.success, "head")) === null ? "ok" : "other") : r.failure.status === 404 || /404|no route/.test(r.failure.message) ? "old" : "offline");
           lockSeen(inner).touch(`draft ${ws}`);
           if (r._tag !== "Success" || !arr(get(r.success, "serves")).includes("devices")) return;
-          const d = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock/devices", null, { quiet: true }));
+          const d = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock/devices", null, { quiet: true, dial: true }));
           if (d._tag === "Success") came.push(arr(get(d.success, "devices")));
         }),
       { concurrency: 4, discard: true },
@@ -5175,7 +5175,7 @@ function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, exp
         Effect.gen(function* () {
           p.refused.delete(id);
           const res = yield* Effect.timeoutOption(
-            Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock", null, { quiet: true })),
+            Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock", null, { quiet: true, dial: true })),
             ASKED_MS,
           );
           if (res._tag === "None") {
@@ -6399,7 +6399,7 @@ function stationMoved(inner: Inner, sub: string, ws: string, station: string): E
 function protectAgain(inner: Inner, ws: string, station: string, name: string): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const at = new StationAddr(ws, station);
-    const asked = yield* Effect.result(inner.stations.requests.call(at, "GET", "/lock", null, { quiet: true }));
+    const asked = yield* Effect.result(inner.stations.requests.call(at, "GET", "/lock", null, { quiet: true, dial: true }));
     if (asked._tag === "Failure") return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.stationOffline", { name })));
     const h = held(inner, ws);
     const p = part(inner, ws);
@@ -6628,8 +6628,9 @@ export class Lock {
     return this.#byHand ? Effect.retry(asked, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }) : asked;
   }
 
+  /// (what a lock's own act waits on: its reads may dial, requests.ts `P2P_DIAL`)
   #station(id: string, method: string, path: string, body: unknown = null) {
-    return this.#inner.stations.requests.call(new StationAddr(this.ws, id), method, path, body, { ctx: this.#ctx });
+    return this.#inner.stations.requests.call(new StationAddr(this.ws, id), method, path, body, { ctx: this.#ctx, dial: true });
   }
 
   /// This device's base key: the mesh's device key.
@@ -6718,7 +6719,7 @@ export class Lock {
           named,
           (id) =>
             Effect.map(
-              Effect.result(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true })),
+              Effect.result(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true, dial: true })),
               (r): { ok: true; receipt?: LockResetReceipt } | null => {
                 if (r._tag !== "Success") return null;
                 const c = classifyLockHead(r.success);
@@ -7064,7 +7065,7 @@ export class Lock {
               targetIds,
               (id) =>
                 Effect.map(
-                  Effect.result(Effect.timeoutOption(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true }), ASKED_MS)),
+                  Effect.result(Effect.timeoutOption(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true, dial: true }), ASKED_MS)),
                   (r): { kind: "pinned"; head: Head } | { kind: "empty" | "other" | "unknown" } => {
                     if (r._tag !== "Success" || r.success._tag !== "Some") return { kind: "unknown" };
                     const c = classifyLockHead(r.success.value);
@@ -7538,7 +7539,7 @@ export class Lock {
       let refused: Refused | null = null;
       for (const id of stations)
         self.#inner.runner.fork(Effect.flatMap(Effect.result(self.#station(id, "POST", "/lock", { entries })), (r) =>
-          Effect.flatMap(r._tag === "Success" ? (letGo(entries, r.success) ? Effect.succeed(true) : taken(id, get(r.success, "head"))) : Effect.succeed(false), (took) => Effect.sync(() => {
+          Effect.flatMap(r._tag === "Success" ? (letGo(entries, r.success) ? Effect.succeed(true) : taken(id, get(r.success, "head"))) : self.#letGoBefore(id, entries, r.failure), (took) => Effect.sync(() => {
             if (took) return void Deferred.doneUnsafe(done, Effect.succeed(true));
             refused ??= self.#refusedBy(id, r, genesis);
             if (--left === 0) Deferred.doneUnsafe(done, Effect.succeed(false));
@@ -7561,6 +7562,13 @@ export class Lock {
   /// before (404), the network. Which lock it keeps is as it last said this run (`part.heads`, its GET /lock): its 409
   /// carries its head, but a station's refusal reaches the core as its code, words and status alone
   /// (station/requests.ts `httpError`). What becomes of the entry then is `#lost`'s.
+  /// A `disable` a station refused (409) and that keeps no lock when asked after: it took the `disable` first another
+  /// way (the cloud's push) and let this lock go, which is what was asked (`letGo`), never a refusal.
+  #letGoBefore(id: string, entries: readonly Entry[], failure: CoreError): Effect.Effect<boolean> {
+    if (failure.status !== 409 || entries[entries.length - 1]?.kind !== "disable") return Effect.succeed(false);
+    return Effect.map(Effect.result(this.#station(id, "GET", "/lock?after=999999999")), (r) => r._tag === "Success" && get(r.success, "head") === null);
+  }
+
   #refusedBy(id: string, r: Result.Result<unknown, CoreError>, genesis: string): Refused | null {
     if (r._tag !== "Failure" || r.failure.status !== 409) return null;
     const theirs = part(this.#inner, this.ws).heads.get(id);

@@ -3,6 +3,7 @@
 // used as the independent reference oracle for Wave B6b-1b1 Files 1 & 2 (`lock-handover-model` & `lock-moved-state`).
 
 import "base_codec"
+import "crypto"
 import "form"
 import "lock"
 import "mesh"
@@ -50,6 +51,7 @@ fn RmRng::int(self : RmRng, n : Int) -> Int {
 
 struct RmKey {
   seed : Bytes
+  kp : crypto::Ed25519KeyPair
   hex : String
   id : String
 }
@@ -60,13 +62,16 @@ fn rm_key(n : Int) -> RmKey {
   seed[29] = ((n >> 16) & 0xff).to_byte()
   seed[30] = ((n >> 8) & 0xff).to_byte()
   seed[31] = (n & 0xff).to_byte()
-  let hex = lw_pub_hex(seed)
-  RmKey::{ seed: seed, hex: hex, id: "ed25519:" + hex }
+  let kp = match crypto::Ed25519KeyPair::from_seed(seed) {
+    Ok(k) => k
+    Err(_) => panic("rm_key from_seed")
+  }
+  let hex = base_codec::hex_encode(kp.public_key())
+  RmKey::{ seed: seed, kp: kp, hex: hex, id: "ed25519:" + hex }
 }
 
 fn RmKey::sign_hex(self : RmKey, msg : Bytes) -> String {
-  let (_, sig) = mesh::ed25519_sign(self.seed, msg)
-  base_codec::hex_encode(sig)
+  base_codec::hex_encode(self.kp.sign(msg))
 }
 
 fn rm_unw[T](x : Option[T]) -> T {
@@ -80,6 +85,9 @@ struct RmCryptoCache {
   sig_cache : vault_core::VerifiedCache
   entry_hashes : Map[String, String]
   sigs : Map[String, String]
+  specs : Array[RmDevSpec]
+  st_keys3 : Array[RmKey]
+  w2_keys : Array[RmKey]
   lock_c : lock::Crypto
   person_c : lock::Crypto
 }
@@ -90,6 +98,9 @@ fn RmCryptoCache::new() -> RmCryptoCache {
     sig_cache: sc,
     entry_hashes: Map::new(),
     sigs: Map::new(),
+    specs: rm_specs(),
+    st_keys3: rm_station_keys3(),
+    w2_keys: rm_w2_keys(),
     lock_c: vault_core::lock_crypto(cache=Some(sc)),
     person_c: vault_core::person_lock_crypto(cache=Some(sc)),
   }

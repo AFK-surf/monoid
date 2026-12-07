@@ -474,6 +474,33 @@ test "station mesh net: a link's reading says where the station said it is on it
   for i in 0..<said.length() {
     sm_must(base_codec::json_stringify(lan[i]) == base_codec::json_stringify(base_codec::json_str(said[i])), "address " + i.to_string())
   }
+  let bound_json = base_codec::json_stringify(net.binds()[0])
+  sm_must(bound_json.contains("\"backupKeepAliveMs\":5000") && bound_json.contains("\"backupIdleMs\":15000"), "default slow backup timing: " + bound_json)
+  sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+  net.settle()
+}
+
+test "station mesh backup_timing=None omits backupKeepAliveMs and backupIdleMs" {
+  let net = sm_net()
+  let sm = StationMesh::new(net.sh, sm_store(), backup_timing=None)
+  sm.retune(["https://r1.example"], [])
+  let seen : Array[MeshAdmission] = []
+  let a = sm_station(net, sm, SM_WS1, SM_PA, seen)
+  match sm_connect(net, a) {
+    Some(effect::Exit::Succeeded(_)) => ()
+    _ => panic("station mesh: linked")
+  }
+  let bound_json = base_codec::json_stringify(net.binds()[0])
+  sm_must(!bound_json.contains("backupKeepAliveMs") && !bound_json.contains("backupIdleMs"), "omitted when None: " + bound_json)
+  let was_beta = cloud_channel_is_beta()
+  set_cloud_channel_beta(false)
+  sm_must(channel_backup_timing() is None, "stable channel disables slow backup timing")
+  set_cloud_channel_beta(true)
+  match channel_backup_timing() {
+    Some(bt) => sm_must(bt.keep_alive_ms == mesh::backup_keep_alive_ms && bt.idle_ms == mesh::backup_idle_ms, "beta channel uses 5000/15000")
+    None => panic("beta channel should enable slow backup timing")
+  }
+  set_cloud_channel_beta(was_beta)
   sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
   net.settle()
 }

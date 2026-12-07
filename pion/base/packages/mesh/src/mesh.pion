@@ -16,6 +16,17 @@ let dead_pings : Int = 3
 pub let probe_ms : Int = 5000
 pub let race_grace_ms : Int = 1000
 pub let retire_ms : Int = 10000
+pub let backup_keep_alive_ms : Int = 5000
+pub let backup_idle_ms : Int = 15000
+
+pub struct BackupTiming {
+  pub keep_alive_ms : Int
+  pub idle_ms : Int
+}
+
+pub fn BackupTiming::default() -> BackupTiming {
+  BackupTiming::{ keep_alive_ms: backup_keep_alive_ms, idle_ms: backup_idle_ms }
+}
 
 pub struct Store {
   pub get_k : (String, (effect::Exit[Option[Bytes]]) -> Unit) -> Unit
@@ -72,6 +83,8 @@ pub struct Options {
   // how long an idle on-demand place keeps its link in the foreground and the background (`lease.pion`)
   pub idle_fg_ms : Int
   pub idle_bg_ms : Int
+  // slower keep-alive and idle timeout on `Backup` paths while an `Available` path is open (`mesh.ts` `backupTiming`)
+  pub backup_timing : Option[BackupTiming]
 }
 
 pub fn Options::new(
@@ -88,6 +101,7 @@ pub fn Options::new(
   idle : Option[(String) -> Bool] = None,
   idle_fg_ms : Int = on_demand_idle_fg_ms,
   idle_bg_ms : Int = on_demand_idle_bg_ms,
+  backup_timing : Option[BackupTiming] = Some(BackupTiming::default()),
 ) -> Options {
   Options::{
     alpn: alpn,
@@ -103,6 +117,7 @@ pub fn Options::new(
     idle: idle,
     idle_fg_ms: idle_fg_ms,
     idle_bg_ms: idle_bg_ms,
+    backup_timing: backup_timing,
   }
 }
 
@@ -343,7 +358,7 @@ pub fn Mesh::make_k(
               None => WallClock::of(sh.rt)
             }
             let bound_token = relay_token_now(kept_token, kept_expires, (now_clk.now_ms)())
-            bind_k(sh, relays, options.relay_only, binding, entries, secret, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
+            bind_k(sh, relays, options.relay_only, binding, entries, secret, backup_timing=options.backup_timing, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
               match bex {
                 effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => k(effect::Exit::Failed(e))

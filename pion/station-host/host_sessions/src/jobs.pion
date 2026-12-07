@@ -1,5 +1,6 @@
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -127,6 +128,16 @@ fn jobs_tell(db : sql_db::Db, notices : InboxNotices, said : (String) -> Unit) -
 // `fence`: how this machine's jobs are fenced (job_fence_probe.pion), the ones started again here too.
 fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule, notices : InboxNotices, fence : Option[station_jobs::JobFence] = None) -> station_jobs::JobManager {
   let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
+  if station_sys::os_name() == "win32" {
+    match host_upkeep::win_runner(w) {
+      Some(runner) => {
+        if !jobs.install_win_command(runner) {
+          io_eprintln(w, "jobs: could not install native stillfail-job.exe from " + runner)
+        }
+      }
+      None => ()
+    }
+  }
   jobs.on_unfollowed = fn(id : String) -> Unit { let _ = schedule.adopted.remove(id) }
   jobs.env_for = fn(session : String, env : Array[String]) -> Array[String] { job_git_env(data,db,home_workspace(w,data),session,env) }
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {

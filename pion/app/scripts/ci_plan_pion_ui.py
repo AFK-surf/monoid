@@ -66,10 +66,15 @@ CONTRACT_EXACT = frozenset({
     "station/src/agents/runtime.ts",
     "station/src/read/runtime-view.ts",
     "pion/station-host/host_sessions/src/runtime_compat.pion",
+    "pion/station-host/host_sessions/src/plugins_door.pion",
+    "pion/station-host/host_plugins/src/install.pion",
+    "pion/station-host/host_plugins/src/asks.pion",
     "client/core-ts/src/titles.ts",
     "client/core-ts/src/util.ts",
     "client/core-ts/src/whitespace.ts",
     "client/core-ts/src/work.ts",
+    # (the TypeScript core's plugin module request, pinned beside the Pion core's)
+    "client/core-ts/src/views/plugin-module.ts",
 })
 
 

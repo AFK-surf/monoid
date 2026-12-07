@@ -426,6 +426,43 @@ pub fn target_of(v : form::Json) -> Target {
   }
 }
 
+///| An OS as every side means it, whatever its word (the Node station's `macos`/`windows`, the Pion station's and
+///| Node's `process.platform` `darwin`/`win32`), in any case: `darwin`, `win32`, else the word in lower case.
+pub fn canon_os(s : String) -> String {
+  let w = ascii_lower(s)
+  if w == "macos" {
+    "darwin"
+  } else if w == "windows" {
+    "win32"
+  } else {
+    w
+  }
+}
+
+///| An architecture as every side means it (`x86_64`/`amd64` and `x64`, `aarch64` and `arm64`), in any case: `x64`,
+///| `arm64`, else the word in lower case.
+pub fn canon_arch(s : String) -> String {
+  let w = ascii_lower(s)
+  if w == "x86_64" || w == "amd64" {
+    "x64"
+  } else if w == "aarch64" {
+    "arm64"
+  } else {
+    w
+  }
+}
+
+fn ascii_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }).to_byte())
+    i = i + 1
+  }
+  sb.to_string()
+}
+
 pub fn target_label(t : Target, key : String) -> Option[String] {
   match jget(t.labels, key) {
     Some(form::Json::Str(s)) => Some(s)

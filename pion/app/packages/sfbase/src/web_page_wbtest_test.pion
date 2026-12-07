@@ -86,3 +86,63 @@ test "web_page_new_at: a session's id never given twice" {
   let b = web_page_new_at("https://example.com", "o")
   wp_check(a.id != b.id && a.url == b.url, "two pages at one address")
 }
+
+///|
+fn wp_with_env(env : Array[(String, String)], f : () -> Unit) -> Unit {
+  let _ = ui::Tester::new(fn(_) { }, env=env)
+  f()
+}
+
+///|
+test "system_link_url: beta and product builds rewrite shared cloud app routes and add web=1 without touching other URLs" {
+  let svc = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
+  let chat = "https://app.still.fail/o/ws1/st1/s-c1"
+  let invite = "https://app.still.fail/invite#tok1"
+  let standalone = "https://app.still.fail/w/ws1/s/st1/services/j-web"
+  // Beta desktop (youdid.wtf): rewrites app.still.fail -> app.youdid.wtf and appends web=1.
+  set_test_channel(Option::None)
+  sf::set_product("")
+  wp_with_env([("MBUI_OWN", "1"), ("MBUI_BETA", "1")], fn() {
+    wp_check(browser_link_origin() == "https://app.youdid.wtf", "youdid.wtf browser origin")
+    wp_check(system_link_url(svc) == "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "youdid.wtf service link")
+    wp_check(system_link_url(chat) == "https://app.youdid.wtf/o/ws1/st1/s-c1?web=1", "youdid.wtf chat link")
+    wp_check(system_link_url(invite) == "https://app.youdid.wtf/invite?web=1#tok1", "youdid.wtf invite link")
+    wp_check(system_link_url(standalone) == "https://app.youdid.wtf/w/ws1/s/st1/services/j-web?web=1", "youdid.wtf standalone service link")
+    wp_check(system_link_url("https://app.monoid.build/o/ws1/st1/s-c1?service=j-web") == "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "youdid.wtf cross-brand shared cloud")
+    wp_check(system_link_url("HTTPS://APP.STILL.FAIL/o/ws1/st1/s-c1?service=j-web&web=1") == "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "youdid.wtf uppercase and idempotent web=1")
+    // External, marketing, and non-app download routes stay untouched.
+    wp_check(system_link_url("https://example.com/o/ws1/st1/s-c1") == "https://example.com/o/ws1/st1/s-c1", "external link unchanged")
+    wp_check(system_link_url("https://still.fail/download") == "https://still.fail/download", "marketing site unchanged")
+    wp_check(system_link_url("https://app.monoid.build/releases/latest/mac-beta") == "https://app.monoid.build/releases/latest/mac-beta", "release download unchanged")
+    wp_check(system_link_url("https://app.still.fail/") == "https://app.still.fail/", "root path unchanged")
+  })
+  // Beta monoid desktop (monoid.zone): rewrites app.monoid.build / app.still.fail -> app.monoid.zone + web=1.
+  wp_with_env([("MBUI_OWN", "1"), ("MBUI_BETA", "1"), ("MBUI_CLOUD", "https://app.monoid.build"), ("MBUI_PRODUCT", "monoid")], fn() {
+    wp_check(browser_link_origin() == "https://app.monoid.zone", "monoid.zone browser origin")
+    wp_check(system_link_url("https://app.monoid.build/o/ws1/st1/s-c1?service=j-web") == "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "monoid.zone service link")
+    wp_check(system_link_url(svc) == "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "monoid.zone legacy still.fail link")
+  })
+  // Stable still.fail desktop: stays on app.still.fail and appends web=1.
+  wp_with_env([("MBUI_OWN", "1")], fn() {
+    wp_check(browser_link_origin() == "https://app.still.fail", "stable browser origin")
+    wp_check(system_link_url(svc) == "https://app.still.fail/o/ws1/st1/s-c1?service=j-web&web=1", "stable service link")
+    wp_check(system_link_url("https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web") == "https://app.still.fail/o/ws1/st1/s-c1?service=j-web&web=1", "stable rewrites beta link")
+  })
+  // Web beta via prefs (no MBUI_BETA env): follows prefs.testChannel and sf::product().
+  wp_with_env([], fn() {
+    set_test_channel(Some(true))
+    sf::set_product("still.fail")
+    wp_check(system_link_url(svc) == "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "web beta still.fail")
+    sf::set_product("monoid")
+    wp_check(system_link_url(svc) == "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "web beta monoid")
+    set_test_channel(Some(false))
+    wp_check(system_link_url(svc) == "https://app.monoid.build/o/ws1/st1/s-c1?service=j-web&web=1", "web stable monoid")
+  })
+  set_test_channel(Option::None)
+  sf::set_product("")
+  // Custom self-hosted cloud: only appends web=1 on its own origin, never rewrites shared cloud URLs.
+  wp_with_env([("MBUI_CLOUD", "https://sf.internal.example")], fn() {
+    wp_check(system_link_url("https://sf.internal.example/o/ws1/st1/s-c1?service=j1") == "https://sf.internal.example/o/ws1/st1/s-c1?service=j1&web=1", "self-hosted own link")
+    wp_check(system_link_url(svc) == svc, "self-hosted leaves app.still.fail untouched")
+  })
+}

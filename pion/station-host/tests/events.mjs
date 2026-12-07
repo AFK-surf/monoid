@@ -15,7 +15,7 @@ async function start() {
   // Watch before spawn so a fast startup cannot race registration.
   const changed = watch(root, { recursive: true, signal: AbortSignal.timeout(5000) });
   const pending = changed.next();
-  child = spawn(binary, ["run", "--data-dir", root], { stdio: "inherit", env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1" } });
+  child = spawn(binary, ["run", "--data-dir", root], { stdio: "inherit", env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_JOB_CGROUP: "0" } });
   ended = once(child, "exit");
   try {
     let event = await pending;

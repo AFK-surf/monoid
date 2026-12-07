@@ -297,13 +297,24 @@ test "an account shared by a selector keeps it as another station takes it over,
   let whole = match station_sys::read_file_strict(a.data + "/config.json") { Ok(bytes) => bytes; Err(_) => panic("config.json read") }
   sel_must(station_sys::write_file_atomic(a.data + "/config.json", "{\"profiles\":[".to_bytes()), "config.json cut short")
   sel_must(retried().contains("config.json could not be read") && a.sharing.asks.length() == asks_now, "config.json unreadable: not asked again, " + retried())
+  // Nor is a config.json gone, or one whose profiles are no list: never the account gone, whose request (its `allow`
+  // from before) would be asked again.
+  sel_must(station_sys::write_file_atomic(a.data + "/config.json", "{\"profiles\":{}}".to_bytes()), "profiles no list")
+  sel_must(retried().contains("config.json could not be read") && a.sharing.asks.length() == asks_now && profile_by_id_read(None, a.data, "acct-key") is Err(_), "profiles no list: not asked again, " + retried())
+  let _ = station_sys::unlink(a.data + "/config.json")
+  sel_must(retried().contains("config.json could not be read") && a.sharing.asks.length() == asks_now && profile_by_id_read(None, a.data, "acct-key") is Err(_), "config.json gone: not asked again, " + retried())
+  sel_must(station_sys::write_file_atomic(a.data + "/config.json", "{\"profiles\":[]}".to_bytes()) && profile_by_id_read(None, a.data, "acct-key") is Ok(None), "a list without it: the account is gone")
   sel_must(station_sys::write_file_atomic(a.data + "/config.json", whole), "config.json as it was")
+  sel_must(profile_by_id_read(None, a.data, "acct-key") is Ok(Some(p)) && jstr(p, "id") == "acct-key", "a list with it: the account as it is")
   // The request as it is asked again: one with a selector by the request of its own, whatever it was kept as (a
   // build that kept it as `share.take` too); one kept before the account had its selector not at all; with the
   // account gone from here (the other may have it), only while the selector kept still lends it there.
   let now = Some(sa_prof(a.data, "acct-key"))
   let as_take = sel_j("{\"method\":\"share.take\",\"profileId\":\"acct-key\",\"allow\":null,\"selector\":" + SEL_KEPT + "}")
   sel_must(a.sharing.take_request_kept(now, as_take, b.id, "w") is Ok(q) && jstr(q, "method") == TAKE_SELECTOR && base_codec::json_stringify(jget(q, "selector")) == SEL_KEPT, "a kept request with the account's selector: by the request of its own")
+  // The account's selector written again with its keys in another order is the same selector: asked again.
+  let reordered = sel_j(base_codec::json_stringify(sa_prof(a.data, "acct-key")).replace(SEL_KEPT, "{\"egressGroup\":\"egress-east\",\"matchLabels\":{\"zone\":\"east\"}}"))
+  sel_must(base_codec::json_stringify(reordered).contains("{\"egressGroup\":\"egress-east\",\"matchLabels\"") && a.sharing.take_request_kept(Some(reordered), as_take, b.id, "w") is Ok(q) && jstr(q, "method") == TAKE_SELECTOR, "keys in another order: the same selector")
   let before = sel_j("{\"method\":\"share.take\",\"profileId\":\"acct-key\",\"allow\":null}")
   sel_must(a.sharing.take_request_kept(now, before, b.id, "w") is Err(_), "kept before its selector: not asked again")
   let plain = Some(sel_j("{\"id\":\"plain\",\"share\":{\"id\":\"sh-1\",\"allow\":null}}"))

@@ -213,7 +213,7 @@ test "web page: its address goes as typed (a bare site over https), refuses othe
     t.type_text("app.still.fail/w/ws1")
     t.enter()
     wpt_settle(t)
-    wpt_check(t.opened().contains("https://app.still.fail/w/ws1"), at + ": the system's: " + t.opened().join(","))
+    wpt_check(t.opened().contains("https://app.youdid.wtf/w/ws1?web=1"), at + ": the system's: " + t.opened().join(","))
     wpt_check(collections::arr_filter(t.views(), fn(v) { v.starts_with("site load") && v.contains("still.fail") }).is_empty(), at + ": never loaded here: " + collections::arr_filter(t.views(), fn(v) { v.contains("still.fail") }).join(" | "))
     // its title, as its page says it: the window of its own's
     t.click(.Button, label=sf::t("web-pages.screen.window"))

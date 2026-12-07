@@ -168,6 +168,9 @@ fn suite_peer_handover_nonblocking(w : World) -> Unit {
           Some(host_mesh::PlaneMessage::Rosters(reply)) => {
             reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st-b")), ("home", base_codec::json_str("ws1"))]), None)))
           }
+          Some(host_mesh::PlaneMessage::Roster(_, reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("stations", base_codec::json_arr([]))]), None)))
+          }
           Some(host_mesh::PlaneMessage::Ask(ws, dest, req_str, _, _, reply)) => {
             if dest == "st-a" {
               let qa_target = match qa_ref {
@@ -201,6 +204,9 @@ fn suite_peer_handover_nonblocking(w : World) -> Unit {
           Some(host_mesh::PlaneMessage::Serve(_, _, q, _, _, _, _)) => { let _ = qa_ch.send(q) }
           Some(host_mesh::PlaneMessage::Rosters(reply)) => {
             reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st-a")), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::Roster(_, reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("stations", base_codec::json_arr([]))]), None)))
           }
           Some(host_mesh::PlaneMessage::Ask(ws, dest, req_str, _, _, reply)) => {
             if dest == "st-slow" {
@@ -335,4 +341,3 @@ fn suite_peer_handover_nonblocking(w : World) -> Unit {
   // Part 2: Real `host_sessions::run` A -> B spooled & multi-chunk `session.put` + `session.message` forwarding.
   verify_real_put_and_message_forwarding(w)
 }
-

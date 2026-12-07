@@ -269,7 +269,7 @@
   },
   {
     "ts_file": "station/test/replica-manifest.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
@@ -322,13 +322,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_manifest_close_test.pion",
         "test": "replica-manifest(:1380): dual-field manifest+inline union and kept_drop cleanup"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_manifest_close_test.pion",
+        "test": "replica-manifest(:677): Known manifest cache hit skips loadTranscriptFiles on unchanged manifest while dropping deleted attachment and pending drop page"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "S3Place / level_place failed 2nd drop page retry and loadTranscriptFiles unchanged-manifest call-count assertion (station/test/replica-manifest.test.ts:677)"
+    "bugs_fixed": [
+      "pion/station-host/host_upkeep/src/copies_level.pion: added KnownManifest caching on Known so unchanged transcriptManifest heads skip re-loading local manifest files in level_place_with while still dropping deleted chat attachments and pending drop pages after a failed 2nd drop page"
     ],
-    "notes": "Compact transcriptManifest encoding/decoding, tamper fail-closed, S3 level_s3 sync, dual-field manifest+inline union, and gc_manifests 10-min grace surviving real OS chmod 0100 readdir EACCES + restart orphan grace are covered; failed 2nd drop page retry & manifest load count (:677) remain partial."
+    "missing_assertions": [],
+    "notes": "Full parity closed: compact transcriptManifest encoding/decoding, tamper fail-closed, S3 level_s3 sync, dual-field manifest+inline union, gc_manifests 10-min grace surviving real OS chmod 0100 readdir EACCES + restart orphan grace, and Known manifest cache hit skipping loadTranscriptFiles while reclaiming deleted attachments and failed 2nd drop page files (:677, RED->GREEN mutation verified)."
   },
   {
     "ts_file": "station/test/replica-node-hardening.test.ts",
@@ -549,15 +553,19 @@
         "test": "parity(replica-stations): 30-day offline catch-up and keeper handover when roster changes restores losslessly"
       },
       {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
+        "test": "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Copies::targets dual-keeper failover while newcomer is unreachable"
+      },
+      {
         "file": "pion/station-host/host_upkeep/tests/integration.mjs",
         "test": "live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "reconnect-only catch-up without new writes, bounded offline request count, and dual-keeper retention while new keeper is unreachable (station/test/replica-stations.test.ts:194,227)"
+      "live multi-station reconnect-only catch-up holding head.to/day 29 without new writes and on-disk dual-keeper holders retention/drop across newcomer arrival (station/test/replica-stations.test.ts:194,227; production Copies::on_level_error <=154 asks/day backoff bound and Copies::targets failover now covered)"
     ],
-    "notes": "FolderPlace held/origins/read/drop/corrupt-head, keeper selection, workspace isolation, rollback-generation detection, and live CopiesHandle::start offline catch-up + roster-change handover + lossless take_back are covered; reconnect-only catch-up, offline request bound, and dual-keeper retention (:194,227) remain partial."
+    "notes": "FolderPlace held/origins/read/drop/corrupt-head, keeper selection, workspace isolation, rollback-generation detection, live CopiesHandle::start offline catch-up + roster-change handover + lossless take_back, and production Copies::on_level_error <=154 asks/day backoff + Copies::targets failover are covered; live reconnect-only catch-up and on-disk dual-keeper holders retention (:194,:227) remain partial."
   },
   {
     "ts_file": "station/test/replica-transcript.test.ts",

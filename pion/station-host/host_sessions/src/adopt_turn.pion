@@ -348,7 +348,7 @@ fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
       let said = match r.told.try_recv() { Ok(Some(t)) => t; _ => "" }
-      owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L + owner.warm_grace, agent=said)
+      owner.leave_runner(r.id, key, owner.mono_ms() + owner.warm_grace, agent=said)
     }
     _ => ()
   }
