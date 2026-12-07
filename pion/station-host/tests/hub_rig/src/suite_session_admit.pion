@@ -114,16 +114,21 @@ fn suite_session_admit(w : World) -> Unit {
     sa_policy(rig, sa_rule("chat_placement", two, spill="\"offline\",\"no_candidate\",\"circuit_open\""))
     sa_refused(sa_open(rig), "GLOBAL_CAP_REACHED", "full, and no spillover on capacity")
 
-    // The tiers of this station's pools alone hold: another pool's tier neither admits here nor stops the rule.
+    // The tiers of this station's pools alone hold, another pool's neither admitting here nor stopping the rule; every
+    // tier where it is in no pool of theirs.
     sa_station(rig, "{\"labels\":{\"role\":\"standby\"}}")
-    sa_policy(rig, sa_rule("chat_placement", sa_tier("main", true, pool="main") + "," + sa_tier("standby", false, pool="standby")))
-    sa_refused(sa_open(rig), "GLOBAL_CAP_REACHED", "the main pool's tier is not this station's")
+    for spill in ["\"any\"", "\"capacity\""] {
+      sa_policy(rig, sa_rule("chat_placement", sa_tier("main", true, pool="main") + "," + sa_tier("standby", false, pool="standby"), spill=spill))
+      sa_refused(sa_open(rig), "GLOBAL_CAP_REACHED", "the main pool's tier is not this station's")
+    }
     sa_policy(rig, sa_rule("chat_placement", sa_tier("main", false, pool="main") + "," + sa_tier("standby", true, pool="standby"), spill="\"capacity\""))
     sa_is(sa_open(rig), "acct-payg", "the main pool was full elsewhere: this station's tier takes it")
     sa_policy(rig, sa_rule("chat_placement", sa_tier("main", true, pool="main")))
-    sa_refused(sa_open(rig), "in no pool", "no tier is this station's")
-    sa_policy(rig, sa_rule("chat_placement", sa_tier("said", true, pool="said")))
-    sa_is(sa_open(rig), "acct-payg", "a pool by what the station says of itself")
+    sa_is(sa_open(rig), "acct-payg", "in no pool of the rule's: a station chosen by hand is not refused for it")
+    sa_policy(rig, sa_rule("chat_placement", sa_tier("main", false, pool="main")))
+    sa_refused(sa_open(rig), "GLOBAL_CAP_REACHED", "in no pool of the rule's: its tiers' accounts still hold")
+    sa_policy(rig, sa_rule("chat_placement", sa_tier("main", true, pool="main") + "," + sa_tier("said", false, pool="said")))
+    sa_refused(sa_open(rig), "GLOBAL_CAP_REACHED", "a pool by what the station says of itself")
 
     // The station's own cap of sessions.
     sa_station(rig, "{\"maxSessions\":8}")
@@ -136,12 +141,12 @@ fn suite_session_admit(w : World) -> Unit {
     rig.set_profile_status("acct-sub", fo_check_json("ok"), fo_quota_json("ok", 100))
     sa_policy(rig, prepaid_only)
     sa_refused(sa_open(rig), "METERED_DISALLOWED", "the subscription out of quota")
-    // The subscription signed out: the prepaid tier takes nothing here, and whether it is full is another station's word.
+    // The subscription signed out: no account of the prepaid tier is full, so a rule that spills over on capacity stops.
     rig.set_profile_status("acct-sub", fo_check_json("login"), fo_quota_json("ok", 5))
     sa_policy(rig, prepaid_only)
     sa_refused(sa_open(rig), "METERED_DISALLOWED", "only the account billed by use left")
     sa_policy(rig, sa_rule("chat_placement", two, spill="\"capacity\""))
-    sa_is(sa_open(rig), "acct-payg", "the tier may be full elsewhere")
+    sa_refused(sa_open(rig), "METERED_DISALLOWED", "signed out is not full")
     sa_policy(rig, sa_rule("chat_placement", two, spill="\"offline\""))
     sa_refused(sa_open(rig), "METERED_DISALLOWED", "an account refused here is no tier offline")
 
@@ -150,7 +155,7 @@ fn suite_session_admit(w : World) -> Unit {
     rig_assert(db.exec("ALTER TABLE scheduling_policy RENAME TO scheduling_policy_away") is Ok(_), "the table away")
     db.close()
     let (status, body) = rig.member_post("/sessions", "{\"runtime\":\"claude\"}", ws="ws-2")
-    rig_assert(status == 400 && sa_field(body, "error").starts_with("cannot read the scheduling policy"), "unread: " + status.to_string() + " " + body)
+    rig_assert(status == 500 && sa_field(body, "error").starts_with("cannot read the scheduling policy"), "unread: " + status.to_string() + " " + body)
     rig.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(base_dir)
   })

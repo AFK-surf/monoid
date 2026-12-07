@@ -50,7 +50,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     None => None
   }
   // (one account asked for is run on as asked; any other pick is this station's, which the policy's placement narrows)
-  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked) { Ok(a) => a; Err(e) => return said(400,e) } }
+  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked) { Ok(a) => a; Err(e) => return said(500,e) } }
   let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=false,admit=admit) {
     Ok(p) => p
     // (an account out of quota is none a placement counts on, and its first turn would move to another)

@@ -250,7 +250,12 @@ fn select_profile_with_config(
 fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
   let routed = match sched_route_policy(db, ws) {
     Ok(Some(r)) => r
-    Ok(None) => return station_drivers::pick_profile(candidates, model, signals, strict)
+    Ok(None) => {
+      // (the policy `admit` was read of is in force no more: the full ones it was to judge are no candidates either)
+      let free : Array[station_drivers::Profile] = []
+      for p in candidates { if admit.is_none() || !station_drivers::is_session_capped(p, (signals.max_sessions_fn)(p.id), (signals.load_fn)(p.id)) { free.push(p) } }
+      return station_drivers::pick_profile(free, model, signals, strict)
+    }
     Err(e) => return Err(e)
   }
   // (the one count, read wherever the pick reads an account's sessions: here, elsewhere, or both)

@@ -8,17 +8,14 @@ import "station_drivers"
 import "station_rules_bridge"
 
 // Which accounts of this station a new chat asked for here (POST /sessions) may run on where the workspace's policy in
-// force has a rule for its placement: those of the rule's tiers this station is of, as pion/sched's `chat_placement`
-// reads them now (billing, egress group, caps, constraints, labels and taints, the station's own cap). The station that
+// force has a rule for its placement: those pion/sched's `chat_placement` on this station (`explicitStation`) takes
+// now, by the rule's tiers (billing, egress group, caps, constraints, labels and taints, the station's own cap). The station that
 // placed it here knew this one's accounts by their summary alone, and the last free one may be taken since: the chat
 // is then refused, never made on an account its tier does not take. Only a pick this station makes is narrowed: a chat
 // asked for on one account is its asker's choice, and a session already here is `turn_account_route`'s alone.
 
 struct SessionAdmit {
   policy : form::Json
-  // (the rule of the chat's placement, as pion/sched reads it and as the policy says it)
-  rule : sched_core::Rule
-  said : form::Json
   request : base_codec::Json
   station : base_codec::Json
 }
@@ -28,18 +25,18 @@ struct SessionAdmit {
 fn session_admit(w : World, db : sql_db::Db, owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ws : Option[String], requester : String, runtime : String, model : Option[String], asked : base_codec::Json) -> Result[Option[SessionAdmit],String] {
   let of = match ws { Some(id) => id; None => home_workspace(w,owner.data).unwrap_or("") }
   let routed = match sched_route_policy(db,of)? { Some(r) => r; None => return Ok(None) }
-  let request : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("chat_placement")),("topK",base_codec::json_int(50))]
+  let (here,_) = sched_here(owner.data)
+  let request : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("chat_placement")),("explicitStation",base_codec::json_str(here)),("topK",base_codec::json_int(50))]
   let preset = optional(field(asked,"preset")).unwrap_or(field(prop(asked,"presetCopy"),"id"))
   for kv in [("requester",requester),("runtime",runtime),("model",model.unwrap_or("")),("key",field(asked,"clientKey")),("presetId",preset)] {
     if kv.1 != "" { request.push((kv.0,base_codec::json_str(kv.1))) }
   }
   let request = base_codec::json_obj(request)
   let read = sched_core::request_of(station_rules_bridge::base_to_form(request))
-  for i in 0..<routed.rules.length() {
-    if sched_core::rule_matches(routed.rules[i],read,owner.wall_ms(w).to_double()) {
+  for rule in routed.rules {
+    if sched_core::rule_matches(rule,read,owner.wall_ms(w).to_double()) {
       let cfg = disk_json(w,owner.data + "/config.json")?
-      let station = session_station(cfg,sched_here(owner.data).0,plane,of,owner.active.length())
-      return Ok(Some(SessionAdmit::{policy:routed.policy,rule:routed.rules[i],said:sched_core::jarr(routed.policy,"rules")[i],request,station}))
+      return Ok(Some(SessionAdmit::{policy:routed.policy,request,station:session_station(cfg,here,plane,of,owner.active.length())}))
     }
   }
   Ok(None)
@@ -58,35 +55,15 @@ fn session_station(cfg : base_codec::Json, here : String, plane : Option[host_me
   sched_target(connect_row(here,base_codec::json_obj(row),here,0))
 }
 
-// Whether the rule may go on past a tier that took no account here for `reason`. The tier's other stations, unseen
-// here, can only make that reason one pion/sched ranks before it (`sched_core::tier_reason`): a full account here is
-// the tier's "capacity" whatever they say.
-fn SessionAdmit::goes_on(self : SessionAdmit, reason : String) -> Bool {
-  for r in ["capacity","circuit_open","no_candidate"] {
-    if sched_core::spills(self.rule,r) { return true }
-    if r == reason { return false }
-  }
-  false
-}
-
-// Those of `candidates` (full ones among them, which a tier's reason reads) the first tier that takes any takes, or why
-// the chat is not made here. Each tier is asked alone: one this station is not of (nothing of it was judged) is passed
-// over, whether the rule spills over or not, as its stations are the placement's to judge, not this one's.
+// Those of `candidates` (full ones among them, which a tier's reason reads) the rule takes on this station, or why the
+// chat is not made here: one decision of pion/sched's, whose tiers and spillover it judges itself.
 fn SessionAdmit::admitted(self : SessionAdmit, here : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String,Bool]) -> Result[Array[station_drivers::Profile],String] {
   let (serving,world) = sched_route_world(self.station,here,raw,candidates,runtime,model,strict,signals,down)
   // (none runs the model: the pick says so as ever)
   if serving.length() == 0 { return Ok(candidates) }
-  let mut why = "this station is in no pool of the rule's tiers"
-  for tier in sched_core::jarr(self.said,"tiers") {
-    let rule = sched_core::with_fields(self.said,[("tiers",form::Json::Arr([tier]))])
-    let policy = sched_core::with_fields(self.policy,[("rules",form::Json::Arr([rule]))])
-    let out = sched_decide([("policy",policy),("world",world),("nowMs",station_rules_bridge::base_to_form(base_codec::json_int64(signals.now_ms)))],self.request)
-    let taken : Array[station_drivers::Profile] = []
-    for c in values(prop(prop(out,"decision"),"candidates")) { for p in serving { if p.id == field(c,"accountId") { taken.push(p) } } }
-    if taken.length() > 0 { return Ok(taken) }
-    if values(prop(prop(out,"trace"),"filteredOut")).length() == 0 { continue }
-    why = sched_refusal(out)
-    if !self.goes_on(field(prop(out,"decision"),"why")) { break }
-  }
-  Err(SCHED_REFUSED + " of this station run a new " + runtime + " chat now (" + why + "); try again once a session ends, choose the chat's account, or change the policy's rule " + self.rule.id)
+  let out = sched_decide([("policy",self.policy),("world",world),("nowMs",station_rules_bridge::base_to_form(base_codec::json_int64(signals.now_ms)))],self.request)
+  let taken : Array[station_drivers::Profile] = []
+  for c in values(prop(prop(out,"decision"),"candidates")) { for p in serving { if p.id == field(c,"accountId") { taken.push(p) } } }
+  if taken.length() > 0 { return Ok(taken) }
+  Err(SCHED_REFUSED + " of this station run a new " + runtime + " chat now (" + sched_refusal(out) + "); try again once a session ends, choose the chat's account, or change the policy")
 }
