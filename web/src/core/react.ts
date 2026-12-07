@@ -101,18 +101,23 @@ function listen(key: string, topic: Topic, listener: () => void): () => void {
   if (e.drop) clearTimeout(e.drop);
   e.drop = null;
   e.listeners.add(listener);
+  const admin = topic.topic.startsWith("admin");
   e.unsubscribe ??= core().subscribe(
     topic,
     // A value clears an earlier error: the topic is readable again.
     (value) => update(e, { value, error: null, loading: false }),
-    // The last value stays on screen next to the error.
-    (error) => update(e, { value: e.state.value, error, loading: false }),
+    (error) => update(e, { value: admin ? undefined : e.state.value, error, loading: false }),
     // Boundary invalidation clears any held value immediately so stale data is never rendered or acted on.
     () => update(e, e.state.loading ? { ...e.state, waiting: true } : { value: undefined, error: null, loading: true, waiting: true }),
   );
   return () => {
     e.listeners.delete(listener);
-    if (e.listeners.size === 0) linger(key, e);
+    if (e.listeners.size === 0) {
+      if (admin) {
+        e.unsubscribe?.();
+        entries.delete(key);
+      } else linger(key, e);
+    }
   };
 }
 

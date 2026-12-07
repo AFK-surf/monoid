@@ -1728,6 +1728,10 @@ export class CloudSync {
     return this.onAdminSubList(sub, list);
   }
 
+  isOperator(sub: string): boolean {
+    return this.#admins.get(sub)?.sid === this.#core.accounts.sessionId(sub);
+  }
+
   needsAdminList(sub: string, list: string): boolean {
     const admin = this.#admins.get(sub);
     return admin !== undefined && admin.sid === this.#core.accounts.sessionId(sub)

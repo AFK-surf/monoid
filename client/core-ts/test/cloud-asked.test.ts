@@ -346,6 +346,24 @@ for (const [reason, denial] of [["403", status(403, { error: "forbidden" })], ["
   });
 }
 
+test("the console can observe operator access and revocation without opening a list", async () => {
+  let allowed = true;
+  const { s } = await operator(true, () => allowed ? { operator: true } : status(403, { error: "forbidden" }));
+  try {
+    const ui = s.core.connect();
+    const from = s.host.requests.length;
+    s.core.receiveRaw(ui, { id: 1, subscribe: { topic: "admin", account: "s1", list: "me" } });
+    await s.host.settle();
+    assert.ok(s.host.takeEmitted().some(([, m]) => m.id === 1 && "value" in m && (m.value as { operator: boolean }).operator));
+    allowed = false;
+    await count(s, () => s.host.socketClose("/v1/events"));
+    assert.ok(s.host.takeEmitted().some(([, m]) => m.id === 1 && "error" in m && m.error.status === 403));
+    assert.deepEqual(adminReads(asked(s.host, from)), { "GET /v1/admin/me": 1 });
+  } finally {
+    await s.core.close();
+  }
+});
+
 test("an admin list response already in flight cannot restore revoked data", async () => {
   let allowed = true;
   const { s } = await operator(true, () => allowed ? { operator: true } : status(403, { error: "forbidden" }));
