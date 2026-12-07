@@ -1,8 +1,8 @@
 ///| The benchmark workloads of `bench/runner` on the old `viz_wasm_vm` (same inner
 ///| repeats and FNV-1a checksums). Usage: viz_bench <bench.wasm> [samples]
 
+import "codec"
 import "collections"
-import "mbt_compat"
 import "viz_vm"
 
 let GAS : Int = 2000000000
@@ -75,7 +75,7 @@ fn run_case(world : World, name : String, samples : Int, inner : Int, body : () 
 }
 
 fn new_inst(bytes : Bytes) -> viz_vm::VizWasmInstance {
-  let st : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let st : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   oks(viz_vm::viz_wasm_instantiate(bytes, st, max_pages=1024))
 }
 
