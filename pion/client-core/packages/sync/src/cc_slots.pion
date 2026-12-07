@@ -40,3 +40,78 @@ pub fn ClientCore::leave_shared_auth(self : ClientCore) -> Unit {
     self.auth_listener = -1
   }
 }
+
+/// The workspace a call is of, read or write, as `callAuthTarget` (`call_auth_target`) names it: a composer's or a
+/// draft's key, a chat list's window (`scope`, else its first station), a still.fail cloud or station operation's
+/// station or cloud path, else its `workspace`, `scope` or `station`. What `core_runtime` sends a call to the slot of
+/// that workspace's owner by (`slot_routing.pion`); none where it names none.
+pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : base_codec::Json) -> Option[String] {
+  let _ = self
+  if name.starts_with("composer.") {
+    return ca_composer_ws(params)
+  }
+  if name == "draft.put" {
+    return match ca_draft_station(params) {
+      Some(st) => Some(ca_of_address(st))
+      None => None
+    }
+  }
+  if name == "chats.window" || name == "shareIn.open" {
+    match ca_str(params, "scope") {
+      Some(s) => return Some(s)
+      None => ()
+    }
+    match base_codec::json_get(params, "stations") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => match xs[0] {
+        base_codec::Json::Str(st) => if st.length() > 0 { return Some(ca_of_address(st)) }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  match ops_request(name, params) {
+    OpResult::Ok(req) => {
+      let t = ca_op_target(OpRequest::{ ..req, method: "POST" })
+      match t.workspace {
+        Some(ws) => return Some(ws)
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  match ca_str(params, "workspace") {
+    Some(w) => return Some(w)
+    None => ()
+  }
+  match ca_str(params, "scope") {
+    Some(s) => return Some(s)
+    None => ()
+  }
+  ca_station_ws(params)
+}
+
+/// The workspace a composer's key names (`composer` topics and calls: `new:<ws>`, or a chat's `<ws>/<st>:…`).
+pub fn composer_key_workspace(key : String) -> Option[String] {
+  ca_composer_ws(base_codec::json_obj([("key", base_codec::json_str(key))]))
+}
+
+/// Whether a call bound to an open view or socket (`screen.*`, `terminal.*` but their `view`, `farview.send`,
+/// `preview.socket.send`) is bound to one this core opened: the account's slot that holds it answers it.
+pub fn ClientCore::holds_call_view(self : ClientCore, name : String, params : base_codec::Json) -> Option[Bool] {
+  if name == "preview.socket.send" {
+    return Some(match ca_str(params, "socket") {
+      Some(s) => self.open_calls.sockets.contains(s)
+      None => false
+    })
+  }
+  let kind = if name.starts_with("screen.") && name != "screen.view" {
+    "screen"
+  } else if name.starts_with("terminal.") && name != "terminal.view" {
+    "terminal"
+  } else if name == "farview.send" {
+    "farview"
+  } else {
+    return None
+  }
+  Some(self.ca_view_bound(kind, params).is_some())
+}

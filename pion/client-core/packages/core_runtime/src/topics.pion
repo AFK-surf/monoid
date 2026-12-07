@@ -52,9 +52,14 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
   }
 }
 
-fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
-  former_history_turn(sess.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
-    if sess.core.db_account_sub != Some(sub) { return }
+/// One turn of the former records' import, for every account's database the pool holds (once a wake, by the primary):
+/// what it brought told to the slot of the account it is of.
+fn runtime_former_history_turn(dev : RuntimeSession) -> Bool {
+  former_history_turn(dev.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
+    let sess = match slot_of(dev, sub) {
+      Some(s) => s
+      None => return
+    }
     if table == "entry" {
       sess.core.imported_chat_entries(owners)
       emit_topic_refresh(sess,"chat",touched_threads=Some(owners))

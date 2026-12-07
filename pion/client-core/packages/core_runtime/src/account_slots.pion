@@ -60,6 +60,8 @@ struct SlotSet {
   /// The accounts whose slot could not be mounted in this run: settled as answered, none of their workspaces waited
   /// for (`slots_settled`), tried again by the next that asks for them.
   failed : Map[String, Bool]
+  /// The slots let go of whose routes a withdrawal on its way still holds (`retire_slot`), closed as the session stops.
+  leaving : Array[RuntimeSession]
   /// The device calls said last (`client.device`, `client.reports`, `client.focus`, `client.attend`, by name and
   /// window), told again to a slot opened after them (`replay_device_calls`).
   told : Map[String, (String, base_codec::Json)]
@@ -93,6 +95,7 @@ fn SlotSet::new() -> SlotSet {
     opening_waiters: Map::new(),
     failed: Map::new(),
     told: Map::new(),
+    leaving: [],
     held: Map::new(),
     waiting: [],
     calls: Map::new(),
@@ -632,16 +635,30 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   }
   let dev = slot_dev(slot)
   slot.stopped = true
-  let _ = bump_runtime_session_gen(slot)
-  slot.live_sync_enabled = false
-  slot.desired_live_sync = false
   slot.desired_mesh_stations.clear()
   for addr in slot.mesh_transports.keys() {
     slot.core.detach_station_transport(addr)
   }
-  take_account_routes(slot).close()
+  // (its routes taken before the generation's move would close its Hub; a withdrawal of its devices still on its way
+  // over them holds them till its last answer (`withdraw_sign_out_k`), as one account's sign-out does, else closed now)
+  let routes = take_account_routes(slot)
+  let _ = bump_runtime_session_gen(slot)
+  slot.live_sync_enabled = false
+  slot.desired_live_sync = false
+  match slot.sign_out_routes.get(slot.core.account_epoch) {
+    Some(entry) if entry.pending > 0 => {
+      entry.detached = Some(routes)
+      if !slots_contain(dev.slots.leaving, slot) {
+        dev.slots.leaving.push(slot)
+      }
+    }
+    _ => routes.close()
+  }
   for epoch in slot.sign_out_routes.keys() {
-    close_sign_out_routes(slot, epoch)
+    match slot.sign_out_routes.get(epoch) {
+      Some(entry) if entry.pending > 0 => ()
+      _ => close_sign_out_routes(slot, epoch)
+    }
   }
   slot.autodialed.clear()
   slot.ws_detail_inflight.clear()
@@ -663,6 +680,11 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   slot.core.clear_all_md_stores()
   slot.core.stop()
   slot.core.leave_shared_auth()
+  // (nothing of the device's kept through it, nor it through the device: let go of whole)
+  slot.core.set_on_device_choice_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  slot.core.set_on_device_drive_place_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  slot.core.set_on_prefs_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  slot.core.set_workspaces_merge(None)
   if slot.db.temporary && !slot.db.is_closed() {
     slot.db.close()
   }
@@ -676,11 +698,12 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   for s in kept {
     dev.slots.others.push(s)
   }
-  // (what it answered taken up again by the slots left, `slots_changed`)
+  // (what it answered taken up again by the slots left, `slots_changed`: whatever account it was held under, the
+  // primary's of before any was signed in among them)
   let ids = dev.slots.held.keys()
   for id in ids {
     match dev.slots.held.get(id) {
-      Some(h) => if h.slot == slot_sub(slot) {
+      Some(h) => if h.slot == slot_sub(slot) || is_held_by(slot, id) {
         dev.slots.held.remove(id)
         dev.slots.waiting.push(WaitingSub::{ id, topic: h.topic, keyed: h.keyed, have: None, from_id: None, refused: false })
       }
@@ -717,6 +740,13 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
 /// Every slot stopped but the primary's (the session stops: `stop_runtime_session` stops the primary).
 fn stop_other_slots(sess : RuntimeSession) -> Unit {
   let dev = slot_dev(sess)
+  // (the routes a withdrawal of a slot let go of still held: closed as the session stops)
+  for s in dev.slots.leaving {
+    for epoch in s.sign_out_routes.keys() {
+      close_sign_out_routes(s, epoch)
+    }
+  }
+  dev.slots.leaving.clear()
   dev.slots.deferred.clear()
   let others : Array[RuntimeSession] = []
   for s in dev.slots.others {
@@ -864,4 +894,14 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
       true
     }
   }
+}
+
+/// Whether subscription `id` is one slot `sess` answers (its own or its core's router's).
+fn is_held_by(sess : RuntimeSession, id : Int64) -> Bool {
+  for s in sess.runtime_subs {
+    if s.id == id {
+      return true
+    }
+  }
+  sess.core.router.active_sub_topic(id).is_some()
 }

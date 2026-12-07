@@ -318,7 +318,6 @@ pub struct ClientCore {
   /// What the call being handled says it was asked under (`protocol::call_auth_of`), and whether this connection
   /// has said it for any call (`store.ts` `#authEnforced`): from then on a protected write must say it.
   mut call_auth : Option[protocol::CallAuth]
-  mut call_auth_enforced : Bool
   /// Which account signed in here a workspace is (`workspaces.owner`), as the host knows every account's `/v1/me`
   /// (`set_workspace_owner_reader`); none set, the mounted account's alone (`cc_call_auth.pion`).
   mut workspace_owner_reader : Option[(String) -> Option[String]]
@@ -637,7 +636,6 @@ pub fn ClientCore::new(
     vault_key_asks: [],
     vault: VaultMem::new(),
     call_auth: None,
-    call_auth_enforced: false,
     workspace_owner_reader: None,
     device_notify: None,
     save_device_notify: None,

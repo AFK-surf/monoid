@@ -334,7 +334,15 @@ fn runtime_make_refresh_host(
           remaining_count = kept_accts.length()
         }
       }
-      if invalidated && (was_active_sub || remaining_count == 0) {
+      // (an account among several running in slots of their own: its slot alone let go of, the primary handed on where
+      // it was the primary, the others running on as they were: `account_slots.pion`)
+      if invalidated && remaining_count > 0 && sign_out_slot(sess, inv_sub) {
+        let d = slot_dev(sess)
+        for s in all_slots(d) {
+          persist_accounts_doc(s.db, s.core)
+        }
+        emit_account_switch_refresh(d)
+      } else if invalidated && (was_active_sub || remaining_count == 0) {
         runtime_switch_to_unauth_memory_db(sess, clear_desired_stations=true)
         persist_accounts_doc(sess.db, sess.core)
         emit_account_switch_refresh(sess)

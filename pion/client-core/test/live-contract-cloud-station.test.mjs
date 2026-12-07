@@ -1441,6 +1441,63 @@ for (const kept of [true, false]) {
   });
 }
 
+test("live contract: the personal account in view, the company's composer, draft and chat list on its own slot; the personal one refused for good hands the primary on", { timeout: 60_000 }, async (t) => {
+  const server = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-second-slot-"));
+  signedIn(dataDir, server);
+  const company = { sub: "u-company", email: "boss@example.com", name: "Boss", sid: "c" };
+  signedInToo(dataDir, server, company);
+  server.meWorkspaces.set("u-live", [{ id: WS, name: "Personal Workspace" }]);
+  server.meWorkspaces.set("u-company", [{ id: WS_COMPANY, name: "Company Workspace" }]);
+  keepStorage(dataDir, "device/prefs", { device: { workspace: WS } });
+  keepStorage(dataDir, "device/choice", { workspaceOwners: { [WS_COMPANY]: "u-company", [WS]: "u-live" } });
+  const core = new Core(dataDir, server.origin);
+  const state = { step: "personal in view" };
+  onAbort(t, core, server, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "en" })).error);
+    state.step = "the company's workspace and composer";
+    core.send({ id: 10, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
+    await core.waitFor((m) => m.id === 10 && viewOf(core, 10)?.name === "Company Workspace", "the company's workspace, its slot opened for it");
+    const key = `new:${WS_COMPANY}`;
+    core.send({ id: 11, subscribe: { topic: "composer", key } });
+    await core.waitFor((m) => m.id === 11 && ("value" in m || "error" in m), "the company's composer");
+    assert.ok(!("error" in core.messages.find((m) => m.id === 11)), "its composer answered");
+    const text = "公司草稿 company draft";
+    const wrote = await core.call(2, "composer.text", { key, text });
+    assert.ok(!wrote.error, JSON.stringify(wrote));
+    core.send({ id: 12, subscribe: { topic: "composer", key } });
+    await core.waitFor((m) => m.id === 12 && JSON.stringify(viewOf(core, 12) ?? "").includes("company draft"), "read again with its text");
+    state.step = "the company's chat list";
+    const window = await core.call(3, "chats.window", { scope: WS_COMPANY, rows: 30 });
+    assert.ok(!window.error, JSON.stringify(window));
+    core.send({ id: 13, subscribe: { topic: "chats", scope: WS_COMPANY } });
+    await core.waitFor((m) => m.id === 13 && ("value" in m || "error" in m), "the company's chat list");
+    assert.ok(!("error" in core.messages.find((m) => m.id === 13)), "its chat list answered");
+    state.step = "the personal account refused for good";
+    server.revoke("s");
+    const refreshed = await core.call(4, "auth.refresh", { sub: "u-live" });
+    assert.ok(refreshed.error, JSON.stringify(refreshed));
+    core.send({ id: 14, subscribe: { topic: "workspaces" } });
+    await core.waitFor((m) => m.id === 14 && Array.isArray(viewOf(core, 14)) && viewOf(core, 14).length === 1 && viewOf(core, 14)[0].account?.sub === "u-company" && viewOf(core, 14)[0].loaded, "the company's workspaces said on");
+    core.send({ id: 15, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
+    await core.waitFor((m) => m.id === 15 && viewOf(core, 15)?.name === "Company Workspace", "the company's page read on");
+    await core.stop();
+    // the company's draft kept in its own database alone, never the personal one's
+    const files = fs.readdirSync(dataDir, { recursive: true }).map(String);
+    const bytesOf = (base) => files.filter((n) => path.basename(n).startsWith(base)).map((n) => fs.readFileSync(path.join(dataDir, n))).reduce((a, b) => Buffer.concat([a, b]), Buffer.alloc(0));
+    assert.ok(bytesOf("account-u-company.db").includes(Buffer.from("company draft")), "kept in the company's database");
+    assert.ok(!bytesOf("account-u-live.db").includes(Buffer.from("company draft")), "nothing of it in the personal one's");
+    assert.deepEqual(server.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await server.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 function readAccountDb(dir, read) {
   const file = fs.readdirSync(dir, { recursive: true }).find((name) => path.basename(name) === "account-u-live.db");
   assert.ok(file, "the signed-in account's SQLite database");

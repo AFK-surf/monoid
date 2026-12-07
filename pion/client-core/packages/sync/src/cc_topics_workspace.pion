@@ -11,7 +11,9 @@ import "views"
 /// The `workspaces` topic.
 fn ClientCore::evaluate_workspaces_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-    return Some(protocol::CoreEvent::Value(id, base_codec::json_arr([]), None))
+    // (nothing of this core's own account: the other accounts' running beside it said all the same)
+    let none = base_codec::json_arr([])
+    return Some(protocol::CoreEvent::Value(id, match self.workspaces_merge { Some(merge) => merge(none); None => none }, None))
   }
   match views::project_workspaces(
     self.db,

@@ -100,7 +100,6 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
         // `last_ran_wake` with `g_head` so any queued UI message runs before the next batch,
         // `pion_core_runtime_send` never blocks on background Markdown, and `stop()` leaves 0 timers.
         if s.core.cache_usage_turn() { ready = true }
-        if runtime_former_history_turn(s) { ready = true }
         if s.core.md_ahead_has_work() {
           let more = s.core.md_ahead_step()
           if more || s.core.outbox.waiting() > 0 { return 0L }
@@ -113,6 +112,8 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
           None => ()
         }
       }
+      // (the former records of every account's database, one pool: once a wake)
+      if !sess.stopped && runtime_former_history_turn(sess) { ready = true }
       if ready { return 0L }
       match next_due {
         None => (-1).to_int64()
