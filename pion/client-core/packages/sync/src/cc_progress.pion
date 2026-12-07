@@ -249,7 +249,7 @@ fn ClientCore::progress_carry(self : ClientCore, address : String) -> Unit {
       StationGot::Answered(status, said) =>
       if status < 200 || status >= 300 {
         // (one from before keeps none, one that has none for this person: owed nothing)
-        let none = stars_from_before(self.station_refusal(status, said), status) || status == 403
+        let none = stars_from_before(status, said) || status == 403
         if none {
           self.progress_mark(ws, sub, false, id, true)
         }

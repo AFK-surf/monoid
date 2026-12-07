@@ -688,12 +688,14 @@ fn ClientCore::answer_pending_chat_topic(
       let view = views::project_pending_chat(
         op.queue,
         op.failed,
+        op.failed_code,
         host.viewer_email,
         host.now_ms,
         compact=false,
         utc_offset_min=host.utc_offset_min,
         lang=host.lang,
         online=self.chat_online(host, st),
+        origin=self.cloud_origin,
       )
       Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(key), outbox_kept_of(op.queue), [], host, self.chat_overview(st)), None))
     }

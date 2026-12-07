@@ -79,9 +79,9 @@ fn claude_models_with(
   }
 }
 
-fn claude_models(w : World, stop : host_runtime::CancelToken, token : String, claude_version : String = "") -> (Int, Array[String]) {
+fn claude_models(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "") -> (Int, Array[String]) {
   claude_models_with(anthropic_origin(w), token, claude_version, fn(m, u, h, b, t) {
-    let (st, body, _) = host_connects::http_request_cancel(w, stop, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
     Ok((st, body))
   })
 }
@@ -91,7 +91,7 @@ fn claude_models(w : World, stop : host_runtime::CancelToken, token : String, cl
 fn checked_claude_token(w : World, stop : host_runtime::CancelToken, data : String, pasted : String) -> Result[String,(Int,String)] {
   let words = host_upkeep::config_lang(w,data)
   let token = match claude_token_of(pasted) { Some(t) => t; None => return Err((400,words.tr("station.claudeToken.notToken",[]))) }
-  let (status,_) = claude_models(w,stop,token)
+  let (status,_) = claude_models(w,stop,data,token)
   if status == 401 || status == 403 { return Err((400,words.tr("station.claudeToken.refused",[("status",status.to_string())]))) }
   if status != 200 { return Err((502,words.tr("station.claudeToken.unchecked",[("status",if status == 0 { "-" } else { status.to_string() })]))) }
   Ok(token)
@@ -378,9 +378,9 @@ fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data :
     machine,
     recheck,
     fn() -> Option[(Bool, String, String, String)] { claude_auth_status(w, stop, home) },
-    fn(rejected : String) -> Result[String, ClaudeRenewErr] { claude_oauth_token_detailed(w, stop, url, home, machine, rejected, ver) },
+    fn(rejected : String) -> Result[String, ClaudeRenewErr] { claude_oauth_token_detailed(w, stop, url, home, machine, rejected, ver, data=data) },
     fn() -> String { match disk_json(w, home + "/.credentials.json") { Ok(c) => field(prop(c, "claudeAiOauth"), "accessToken"); Err(_) => "" } },
-    fn(tok : String) -> (Int, Array[String]) { claude_models(w, stop, tok, claude_version=ver) },
+    fn(tok : String) -> (Int, Array[String]) { claude_models(w, stop, data, tok, claude_version=ver) },
     fn() -> (String, String) {
       match disk_json(w, home + "/.credentials.json") {
         Ok(c) => {

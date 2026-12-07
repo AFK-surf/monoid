@@ -5,7 +5,9 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -98,6 +100,62 @@ test("blackbox HTTP: POST /batch dispatches sub-requests, enforces RBAC, validat
     const resJoined = bJoined.json?.answers;
     assert.ok(Array.isArray(resJoined) && resJoined.length === 1, bJoined.text);
     assert.equal(resJoined[0].status, 404, bJoined.text);
+
+    // 5. Subsystem overview composition (unique top-level keys, both profiles & connects present) & viewer read/write gating + agents' /mcp door tools/list & unknown tool refusal.
+    const ov = await ask(homeViewer, "GET", "/overview");
+    assert.equal(ov.status, 200, ov.text);
+    const topKeys: string[] = [];
+    {
+      const src = ov.text.trim();
+      let depth = 0, i = 0;
+      while (i < src.length) {
+        const ch = src[i]!;
+        if (ch === '"') {
+          let j = i + 1, key = "";
+          while (j < src.length && src[j] !== '"') {
+            if (src[j] === "\\") { key += src[j + 1] ?? ""; j += 2; continue; }
+            key += src[j]; j++;
+          }
+          let k = j + 1;
+          while (k < src.length && /\s/.test(src[k]!)) k++;
+          if (depth === 1 && src[k] === ":") topKeys.push(key);
+          i = j + 1;
+          continue;
+        }
+        if (ch === "{" || ch === "[") depth++;
+        else if (ch === "}" || ch === "]") depth--;
+        i++;
+      }
+    }
+    assert.equal(new Set(topKeys).size, topKeys.length, `GET /overview must not emit duplicate top-level keys: ${JSON.stringify(topKeys)}`);
+    assert.ok(topKeys.includes("profiles"), `GET /overview missing profiles key: ${JSON.stringify(topKeys)}`);
+    assert.ok(topKeys.includes("connects"), `GET /overview missing connects key: ${JSON.stringify(topKeys)}`);
+    assert.ok(Array.isArray(ov.json?.profiles), ov.text);
+    assert.equal((await ask(homeViewer, "POST", "/sessions", { runtime: "claude", profile: "cc" })).status, 403);
+    assert.equal((await ask(homeOwner, "GET", "/no-such-part-route")).status, 404);
+
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const tok = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(key) as { token: string }).token;
+    db.close();
+    const mcpPort = await given("mcp port", () => readJson(join(a.data, "run", "mcp.json"))?.port ?? readJson(join(a.data, "run", "ports.json"))?.mcp ?? null, station.err) as number;
+    const mcpCall = (id: number, method: string, params: Record<string, unknown> = {}) =>
+      new Promise<any>((resolve, reject) => {
+        const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+        const req = httpRequest({ host: "127.0.0.1", port: mcpPort, path: "/mcp", method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${tok}`, "content-length": Buffer.byteLength(payload) } }, (res) => {
+          let out = "";
+          res.on("data", (d) => (out += d));
+          res.on("end", () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(out)); } });
+        });
+        req.on("error", reject);
+        req.end(payload);
+      });
+    const listed = await mcpCall(1, "tools/list");
+    const names = (listed.result?.tools ?? []).map((t: any) => t.name as string);
+    for (const reqTool of ["chat_post", "secret_list", "device_list", "job_list"]) {
+      assert.ok(names.includes(reqTool), `${reqTool} missing in ${JSON.stringify(names)}`);
+    }
+    const badCall = await mcpCall(2, "tools/call", { name: "no_such_part_tool", arguments: {} });
+    assert.ok(badCall.error || badCall.result?.isError, JSON.stringify(badCall));
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

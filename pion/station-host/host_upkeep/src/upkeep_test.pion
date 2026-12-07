@@ -351,3 +351,48 @@ test "parity(runtime-sessions-page-bounded): ArchiveCadence::from_cursor/left_cu
   debug_assert(stat(root + "/sessions/s0/history/r0.zst.tmp").kind == 2, "s0/r0.zst.tmp still preserved")
   db.close()
 }
+
+test "parity(runtime-sessions-page-bounded): top-level run_archive_upkeep_post_steps sweeps superseded segments via runtime_sessions_page" {
+  let root = "/tmp/upkeep-run-if-due-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(root), "mkdir root")
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  // Seed 30 unarchived sessions x 5 segments (r0..r4, current=r4) plus 1 archived session.
+  for s in 0..<30 {
+    let key = "s" + (if s < 10 { "0" + s.to_string() } else { s.to_string() })
+    let arch = if s == 29 { "100" } else { "NULL" }
+    debug_assert(
+      db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,archived_at) VALUES ('" +
+        key + "','c','" + key + "','claude','p','/w/" + key + "','t" + s.to_string() + "',1,1,'" + key + "-r4'," + arch + ");",
+      ).is_ok(),
+      "insert session " + key,
+    )
+    for i in 0..<5 {
+      debug_assert(
+        db.exec(
+          "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES ('" +
+          key + "','" + key + "-r" + i.to_string() + "','p'," + (i + 1).to_string() + ",'claude');",
+        ).is_ok(),
+        "insert runtime_session",
+      )
+    }
+  }
+  // Place orphaned .zst.tmp on superseded s00-r0, current s00-r4, and archived s29-r0.
+  for pair in [("s00", "s00-r0"), ("s00", "s00-r4"), ("s29", "s29-r0")] {
+    let (k, id) = pair
+    let hdir = root + "/sessions/" + k + "/history"
+    debug_assert(station_sys::mkdir_p(hdir), "mkdir history")
+    debug_assert(station_sys::write_file_mode(hdir + "/" + id + ".zst.tmp", "tmp".to_bytes(), 384, false), "seed tmp")
+  }
+  let stop = host_runtime::CancelToken::new()
+  let cadence = ArchiveCadence::new(0L)
+  // Top-level upkeep post-steps entry (called by run_archive_upkeep_if_due and run_archive_upkeep_if_due_locked).
+  let res = cadence.run_archive_upkeep_post_steps(stop, db, root)
+  debug_assert(res.is_ok(), "run_archive_upkeep_post_steps ok")
+  debug_assert(stat(root + "/sessions/s00/history/s00-r0.zst.tmp").kind == 0, "superseded s00-r0.zst.tmp removed by top-level upkeep")
+  debug_assert(stat(root + "/sessions/s00/history/s00-r4.zst.tmp").kind == 2, "current s00-r4.zst.tmp preserved")
+  debug_assert(stat(root + "/sessions/s29/history/s29-r0.zst.tmp").kind == 2, "archived s29-r0.zst.tmp preserved")
+  db.close()
+  let _ = upkeep_rm_rf_one_fs("/tmp".as_cstr(), root.as_cstr(), -1, 30000)
+}

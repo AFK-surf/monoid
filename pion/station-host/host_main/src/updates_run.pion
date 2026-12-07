@@ -216,6 +216,10 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         self.check_waiting(w, s)
       }
     }
+    Planned(at) => {
+      self.set(w, "station", fn(i : Item) -> Unit { if i.updating == Some(at) { i.step = None; i.percent = Some(0) } })
+      match self.planning { Some(r) => { self.planning = None; let _ = r.send(Ok(())) }; None => () }
+    }
     Started(at, outcome) => self.started(w, at, outcome)
     Progress(kind, words, percent) => {
       match self.items.get(kind) {

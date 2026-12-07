@@ -51,6 +51,37 @@ fn Remoting::device_inventory(self : Remoting, workspace : String, include_stati
   Ok(base_codec::json_obj(fields))
 }
 
+fn is_real_dir_meta(raw : String) -> Bool {
+  let parts = raw.split("|")
+  parts.length() >= 4 && parts[0] == "dir"
+}
+
+fn remove_device_credentials_nofollow(data : String, id : String) -> Result[Unit, Int] {
+  match station_sys::lstat_raw_err(data) {
+    Ok(raw) if is_real_dir_meta(raw) && !station_sys::is_dir_symlink(data) => ()
+    Ok(_) => return Err(-5)
+    Err(code) => return Err(code)
+  }
+  let devices_dir = data + "/devices"
+  match station_sys::lstat_raw_err(devices_dir) {
+    Err(-2) => return Ok(())
+    Ok(raw) if is_real_dir_meta(raw) && !station_sys::is_dir_symlink(devices_dir) => ()
+    Ok(_) => return Err(-5)
+    Err(code) => return Err(code)
+  }
+  let creds_dir = devices_dir + "/credentials"
+  match station_sys::lstat_raw_err(creds_dir) {
+    Err(-2) => return Ok(())
+    Ok(raw) if is_real_dir_meta(raw) && !station_sys::is_dir_symlink(creds_dir) => ()
+    Ok(_) => return Err(-5)
+    Err(code) => return Err(code)
+  }
+  match station_sys::unlink_under_nofollow(data, "devices/credentials/" + id + ".enc") {
+    Ok(_) | Err(-2) => Ok(())
+    Err(code) => Err(code)
+  }
+}
+
 fn Remoting::delete_device(self : Remoting, viewer : host_mesh::Viewer, id : String) -> host_http::Reply {
   if !station_devices::is_valid_device_id(id) { return said(404,"not found") }
   let keys = [base_codec::json_str(id),base_codec::json_str(viewer.workspace)]
@@ -74,10 +105,10 @@ fn Remoting::delete_device(self : Remoting, viewer : host_mesh::Viewer, id : Str
   },fn(e : sql_db::SqlError) -> host_http::Reply { said(500,e.message) })
   if removed is Err(answer) { return answer }
   match self.devices { Some(svc) => svc.cut_whole_streams(viewer.workspace,id); None => () }
-  let gone = station_sys::unlink_under_nofollow(self.data,"devices/credentials/"+id+".enc")
+  let gone = remove_device_credentials_nofollow(self.data, id)
   self.tell_devices(viewer.workspace)
   match gone {
-    Ok(_) | Err(-2) => reply(200,"{\"ok\":true}")
+    Ok(_) => reply(200,"{\"ok\":true}")
     Err(_) => said(500,"could not remove the device's pairing credentials")
   }
 }

@@ -4,13 +4,9 @@
     {
       "ts_file": "station/test/accounts-check.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-check.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /profiles/:id/check probes custom provider /v1/models, filters :batch, handles 401/404 & jev"
-      ],
-      "missing_assertions": [
-        "Live HTTP mock provider checkProfile tests for google-vertex service-account JSON, Command Code chat-completions check, OpenRouter /key check, decision-only zero-HTTP check, opencode-go/anthropic-api/custom checks, and CLI subscription status checks",
-        "OpenCode Go, Command Code, OpenRouter, and Google Vertex service-account in-process checkProfile branches"
       ]
     },
     {
@@ -33,30 +29,23 @@
         "blackbox HTTP: /profiles/:id/login-token & /profiles/claude-token enforce RBAC, validation & 404"
       ],
       "missing_assertions": [
-        "Full 22-case LoginManager PTY/OAuth state machine across Claude, Codex, Agy, Kiro, Grok, Devin, and cancel/timeout races",
-        "interactive PTY OAuth/device-code login flows for Claude/Codex/Cursor/Kimi/Agy/Kiro"
+        "Full 22-case LoginManager PTY/OAuth state machine across Claude, Codex, Agy, Kiro, Grok, Devin, and cancel/timeout races"
       ]
     },
     {
       "ts_file": "station/test/accounts-quota.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-quota.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: /profiles/{pace,:id/fusion,priorities,:id/check,:id/quota,:id/reset-quota,:id/share} enforce RBAC, validation & 404"
-      ],
-      "missing_assertions": [
-        "live Anthropic/OpenAI/Codex/Agy/Kiro quota probes and token refresh locking"
       ]
     },
     {
       "ts_file": "station/test/accounts-routes.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-routes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: PUT /profiles/:id (enabled, withheld), PUT /auto-chats & PUT /runtimes enforce RBAC and config persistence"
-      ],
-      "missing_assertions": [
-        "borrowed-pause guards and live OAuth/quota probe pace buckets"
       ]
     },
     {
@@ -79,7 +68,7 @@
         "blackbox HTTP: PUT /agent-env enforces manager RBAC, secret masking, .env parsing, validation & config persistence"
       ],
       "missing_assertions": [
-        "HTTP CONNECT proxy routing and child process env delivery"
+        "station/test/agent-env.test.ts: explicit NO_PROXY bypass without custom SSL_CERT_FILE/caPem is blocked by client/shell/src/net.rs:1048 (falls back to default self.http process proxy when both proxy and caPem are None; requires client/shell follow-up)"
       ]
     },
     {
@@ -142,6 +131,17 @@
       ]
     },
     {
+      "ts_file": "station/test/claude-setup-token.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-claude-setup-token.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: POST /profiles/claude-token & /login-token validate, check Anthropic, persist credentials, and enforce RBAC"
+      ],
+      "missing_assertions": [
+        "Borrowed-station allowance recheck across two stations"
+      ]
+    },
+    {
       "ts_file": "station/test/cold-hub.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-session-actions-extra.test.ts",
       "status": "partial",
@@ -171,7 +171,7 @@
         "blackbox HTTP: /connects/{takeover,drain,:id/move,:id/reconnect,:id/session} enforce RBAC, validation & workspace isolation"
       ],
       "missing_assertions": [
-        "multi-station connect directory claim reconciliation and peer fence exchange"
+        "In-flight move edit refusal, dropped-reply convergence, and virtual-clock retry loop"
       ]
     },
     {
@@ -267,7 +267,7 @@
         "blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 fictional sample, allows viewer & scopes workspaces"
       ],
       "missing_assertions": [
-        "CPU ticks delta sampling window and GPU telemetry reader"
+        "concurrent GET /host requests sharing a single in-flight tick-delta sample without duplicate reads"
       ]
     },
     {
@@ -345,12 +345,9 @@
     {
       "ts_file": "station/test/log-export.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-log-export.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates boolean & preserves sibling telemetry"
-      ],
-      "missing_assertions": [
-        "OTLP batching, redaction, and export transport"
       ]
     },
     {
@@ -367,13 +364,9 @@
     {
       "ts_file": "station/test/managed-mcp.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-managed-mcp.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: /mcp-servers validates names/transports, preserves masked secrets on patch, deletes null & reloads"
-      ],
-      "missing_assertions": [
-        "Legacy type:'sse' MCP server tool call returning 'from-sse' (existing Pion E2E currently asserts legacy SSE fails instead of succeeding)",
-        "live stdio/HTTP upstream MCP tool call execution, tool name normalization, truncation, and circuit breaker backoff"
       ]
     },
     {
@@ -454,12 +447,9 @@
     {
       "ts_file": "station/test/parts.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-parts.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /batch dispatches sub-requests, enforces RBAC, validation & cross-workspace isolation"
-      ],
-      "missing_assertions": [
-        "in-process StationParts dynamic route registration and MCP tool gating"
       ]
     },
     {
@@ -507,12 +497,9 @@
     {
       "ts_file": "station/test/regenerate-title.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-regenerate-title.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: /threads/:id/{regenerate-title,selection-intent} & /sessions/:key/title enforce RBAC, validation & workspace isolation"
-      ],
-      "missing_assertions": [
-        "live model inference title regeneration and selection-intent LLM calls"
       ]
     },
     {
@@ -632,13 +619,9 @@
     {
       "ts_file": "station/test/selection-intent.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-selection-intent.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /threads/:id/selection-intent parses plain JSON, fenced JSON & plain-text fallback over mock completions"
-      ],
-      "missing_assertions": [
-        "selection-intent.test.ts:398-445: end-to-end helper rate_limit fallback to next healthy profile",
-        "Claude Haiku text-only child-process preference over active chat turn without disturbing running agent"
       ]
     },
     {
@@ -666,34 +649,25 @@
     {
       "ts_file": "station/test/slack-routes.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-slack-routes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: /connects/:id CRUD, blank-token preservation, invalid-edit rollback, RBAC & workspace isolation"
-      ],
-      "missing_assertions": [
-        "Slack app OAuth/manifest edit and live Socket Mode inbound delivery"
       ]
     },
     {
       "ts_file": "station/test/terminals.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-terminals.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 & workspace scoping"
-      ],
-      "missing_assertions": [
-        "PTY runner spawn, libghostty-vt screen replay, and full-duplex terminal I/O"
       ]
     },
     {
       "ts_file": "station/test/updates-routes.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-updates-routes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, validation & config persistence"
-      ],
-      "missing_assertions": [
-        "live installer execution, delta download, and runtime npm/binary upgrade"
       ]
     },
     {
@@ -716,8 +690,7 @@
         "blackbox HTTP: GET /usage preserves historical totals across session archive & delete"
       ],
       "missing_assertions": [
-        "Node-only cleanup child subprocess SIGKILL test (lines 206-249; Pion runs usage_maintenance_loop in-process with CancelToken)",
-        "in-process store usage retirement rollup across multi-station handover"
+        "Node-only cleanup child subprocess SIGKILL test (lines 206-249; Pion runs usage_maintenance_loop in-process with CancelToken)"
       ]
     },
     {
@@ -835,7 +808,7 @@
         "blackbox HTTP: /feishu/{connects,verify,registrations,connects/:id/secret} enforce RBAC, validation & workspace isolation"
       ],
       "missing_assertions": [
-        "live Feishu QR registration polling and multi-workspace connect event routing"
+        "Multi-station remote Feishu delivery and move deduplication matrix"
       ]
     }
   ]

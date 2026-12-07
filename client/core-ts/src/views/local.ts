@@ -40,6 +40,8 @@ export type Pending = {
   queue: J[];
   /// Why it could not be made, the last time it was tried.
   failed: string | null;
+  /// That refusal as its station's code (`errorCode`), to say it in the language then (notice-code.ts `codeWords`).
+  failedCode?: unknown;
   /// Its session and thread, once made.
   made: [string, number] | null;
   /// Its station has listed it: from then on its row is the station's alone.
@@ -51,7 +53,8 @@ export type Pending = {
 };
 
 /// An agent's first messages, sent before it has a chat.
-export type First = { queue: J[]; making: boolean; failed: string | null };
+/// (`failedCode`: its failure as its station's code, as a pending chat's)
+export type First = { queue: J[]; making: boolean; failed: string | null; failedCode?: unknown };
 
 /// A chat changed from here (`chat.rename`, `chat.pin`, `chat.keep`, `chat.archive`), until its station's rows have it.
 export type Change = {
@@ -289,11 +292,13 @@ export class Local {
     const chat = this.#pending.get(key);
     if (!chat || chat.made) return null;
     chat.failed = null;
+    chat.failedCode = undefined;
     chat.making = true;
     chat.unsent = undefined;
     for (const m of chat.queue) {
       m.state = "sending";
       m.error = null;
+      delete m.errorCode;
       delete m.unreached;
     }
     this.#savePending(key);
@@ -306,7 +311,7 @@ export class Local {
     const chat = this.#pending.get(key);
     if (!chat || chat.made) return null;
     const id = this.#nextId();
-    chat.queue.push({ ...message, id, after: 0, createdAt: Math.round(this.#now()), state: chat.failed !== null ? "failed" : "sending", error: chat.failed, ...(chat.failed !== null && chat.unsent === true ? { unreached: true } : {}) });
+    chat.queue.push({ ...message, id, after: 0, createdAt: Math.round(this.#now()), state: chat.failed !== null ? "failed" : "sending", error: chat.failed, ...(chat.failed !== null && chat.failedCode !== undefined ? { errorCode: chat.failedCode } : {}), ...(chat.failed !== null && chat.unsent === true ? { unreached: true } : {}) });
     this.#savePending(key);
     this.#changed({ kind: "pending", key });
     return id;
@@ -349,15 +354,18 @@ export class Local {
   }
 
   /// `unsent`: it was not asked for (its station down), and is once the station is reached again.
-  pendingFailed(key: string, error: string, unsent = false): void {
+  pendingFailed(key: string, error: string, unsent = false, code?: unknown): void {
     const chat = this.#pending.get(key);
     if (chat && !chat.made) {
       chat.failed = error;
+      chat.failedCode = code;
       chat.making = false;
       chat.unsent = unsent || undefined;
       for (const m of chat.queue) {
         m.state = "failed";
         m.error = error;
+        if (code !== undefined) m.errorCode = code;
+        else delete m.errorCode;
         if (unsent) m.unreached = true;
         else delete m.unreached;
       }
@@ -462,9 +470,11 @@ export class Local {
     if (!first || first.queue.length === 0) return false;
     first.making = true;
     first.failed = null;
+    first.failedCode = undefined;
     for (const m of first.queue) {
       m.state = "sending";
       m.error = null;
+      delete m.errorCode;
     }
     this.#saveFirst(k);
     this.#changed({ kind: "first", station, key });
@@ -498,15 +508,19 @@ export class Local {
     return out;
   }
 
-  firstFailed(station: string, key: string, error: string): void {
+  /// `code`: the station's refusal as a code, kept beside the words (`errorCode`) as an outbox message's.
+  firstFailed(station: string, key: string, error: string, code?: unknown): void {
     const k = this.#firstKey(station, key);
     const first = this.#firsts.get(k);
     if (first) {
       first.making = false;
       first.failed = error;
+      first.failedCode = code;
       for (const m of first.queue) {
         m.state = "failed";
         m.error = error;
+        if (code !== undefined) m.errorCode = code;
+        else delete m.errorCode;
       }
       this.#saveFirst(k);
     }
@@ -696,8 +710,10 @@ export class Local {
   /// Marks an outgoing message `sending` again, or `failed` with the error's message (`final`: refused as it is, not to
   /// be sent again).
   /// `unreached`: it failed as its station was not reached (sent again once it is: its idempotency key makes it go once).
-  outboxState(station: string, thread: number, id: string, failed: string | null, final = false, unreached = false): void {
-    const list = this.outbox(station, thread).map((m) => (m.id === id ? { ...m, state: failed !== null ? "failed" : "sending", error: failed, final: failed !== null && final ? true : undefined, unreached: failed !== null && unreached ? true : undefined } : m));
+  /// `code`: the station's refusal as a code, kept beside the words (`errorCode`) to say them again in the language then
+  /// (views.ts `drawn`); a message kept before it has none, and says its words.
+  outboxState(station: string, thread: number, id: string, failed: string | null, final = false, unreached = false, code?: unknown): void {
+    const list = this.outbox(station, thread).map((m) => (m.id === id ? { ...m, state: failed !== null ? "failed" : "sending", error: failed, errorCode: failed !== null ? code : undefined, final: failed !== null && final ? true : undefined, unreached: failed !== null && unreached ? true : undefined } : m));
     this.#outboxPut(station, thread, list);
     this.#changed({ kind: "outbox", station, thread });
   }

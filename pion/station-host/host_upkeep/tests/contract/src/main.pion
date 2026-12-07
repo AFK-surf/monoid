@@ -183,6 +183,9 @@ pub fn main(w : World) -> Int {
   if args.length() == 3 && args[1] == "forewarn-patrol" {
     match forewarn_patrol_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
+  if args.length() == 3 && args[1] == "archive-upkeep-left-segments" {
+    match archive_upkeep_left_segments_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 3 && args[1] == "repos" {
     match host_upkeep::prune_repositories(w,host_runtime::CancelToken::new(),args[2],clock_now_ms(w)+1209600001L) {
       Ok(count) => { io_println(w,count.to_string()); return 0 }

@@ -726,3 +726,100 @@ test "live topic prefers an important activity and keeps previously returned ste
   tr_must(tr_field(held, "steps") == before && !before.contains("\"ended\":true"), "the previously returned steps keep their original values")
   core.stop()
 }
+
+test "live timeline cache skips SQLite and activity rescans on streaming updates, updates incrementally on append/replace, and invalidates on cut/direct SQL/unsubscribe" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  core.events.start(rt)
+  let _ = rt.run_ready()
+  let _ = tr_sub(core, 71, "live", "k1")
+  let _ = tr_sub(core, 72, "history", "k1")
+  let _ = tr_sub(core, 73, "live", "k2")
+  let _ = rt.run_ready()
+  station.answer(TR_LATEST, 200, tr_page(0, 20, 20))
+  station.answer("/sessions/k2/timeline?before=1000000000000000&limit=200&brief=1", 200, tr_page(0, 4, 4))
+  let _ = rt.run_ready()
+  // Activate live view on k1 and warm both k1 and k2 caches
+  station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":20,\"entries\":[{\"kind\":\"user\",\"text\":\"work\"},{\"kind\":\"tool_call\",\"tool\":\"Read\",\"callId\":\"r1\",\"text\":\"{\\\"file_path\\\":\\\"/a.pion\\\"}\"}]}")
+  station.push("live", "{\"key\":\"k1\",\"type\":\"steps\",\"steps\":[{\"id\":\"s1\",\"step\":\"thinking\"}],\"phase\":{\"phase\":\"thinking\",\"elapsedMs\":100}}")
+  let _ = rt.run_ready()
+  let _ = core.live_value(tr_st(), "k1")
+  let _ = core.history_value(tr_st(), "k1")
+  let _ = core.live_value(tr_st(), "k2")
+  let reads_after_warm = core.transcripts.timeline_reads
+  let scans_after_warm = core.transcripts.activity_scans
+  let hist_made_after_warm = match core.transcripts.histories.get(tk(tr_st(), "k1")) { Some(m) => m.made; None => -1 }
+  tr_must(reads_after_warm == 2, "expected exactly 2 cold SQLite timeline reads (k1 + k2), got " + reads_after_warm.to_string())
+  tr_must(scans_after_warm == 2, "expected 2 activity scans (1 for k1 + 1 for k2), got " + scans_after_warm.to_string())
+  // 1) Pure streaming steps/rate ticks + unrelated chat table write -> 0 SQLite timeline reads, 0 activity rescans, 0 history rebuilds
+  for i in 1..<8 {
+    station.push("live", "{\"key\":\"k1\",\"type\":\"rate\",\"tokensPerSecond\":" + (30 + i).to_string() + "}")
+    let _ = rt.run_ready()
+    let lv = core.live_value(tr_st(), "k1")
+    let hv = core.history_value(tr_st(), "k1")
+    tr_must(base_codec::json_stringify(lv).contains("\"key\":\"r1\""), "cached active call preserved")
+    tr_must(base_codec::json_stringify(hv).contains("\"loaded\":true"), "history view stays loaded")
+  }
+  let _ = core.db.run("INSERT OR REPLACE INTO chat (station, id, json) VALUES (?, ?, ?)", params=[
+    base_codec::json_str(tr_st()),
+    base_codec::json_str("c-unrelated"),
+    base_codec::json_str("{\"id\":\"c-unrelated\"}"),
+  ])
+  let _ = core.live_value(tr_st(), "k1")
+  let _ = core.history_value(tr_st(), "k1")
+  tr_must(core.transcripts.timeline_reads == reads_after_warm, "streaming + unrelated chat write must not re-read transcript SQLite")
+  tr_must(core.transcripts.activity_scans == scans_after_warm, "streaming must not rescan timeline activity")
+  let hist_made_now = match core.transcripts.histories.get(tk(tr_st(), "k1")) { Some(m) => m.made; None => -1 }
+  tr_must(hist_made_now == hist_made_after_warm, "history items must not rebuild when timeline is unchanged")
+  // 2) Contiguous tail append on k1 via stream -> incremental cache update (0 SQLite reads!), k2 also stays cached!
+  let prev_tl = match core.transcripts.timelines.get(tk(tr_st(), "k1")) { Some(t) => t.timeline; None => [] }
+  station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":22,\"entries\":[{\"kind\":\"tool_result\",\"callId\":\"r1\",\"ok\":true,\"text\":\"ok\"}]}")
+  let _ = rt.run_ready()
+  let after_res = core.live_value(tr_st(), "k1")
+  let _ = core.live_value(tr_st(), "k2")
+  tr_must(core.transcripts.timeline_reads == reads_after_warm, "contiguous tail append on k1 and unaffected k2 must do 0 SQLite reads, got " + core.transcripts.timeline_reads.to_string())
+  tr_must(base_codec::json_stringify(after_res).contains("\"key\":\"think\""), "activity updated after tool_result: " + base_codec::json_stringify(after_res))
+  let next_tl = match core.transcripts.timelines.get(tk(tr_st(), "k1")) { Some(t) => t.timeline; None => [] }
+  tr_must(next_tl.length() == 23 && prev_tl.length() == 22 && physical_equal(prev_tl[0], next_tl[0]), "unchanged prefix preserves physical_equal identity")
+  // 3) In-place replacement via transcript_put_db (e.g. history.detail) -> 0 SQLite reads and new entry reflected immediately
+  let replaced_entry = base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str("Bash")), ("callId", base_codec::json_str("r2")), ("text", base_codec::json_str("{\"command\":\"echo hi\"}"))])
+  core.transcript_put_db(tr_st(), "k1", [(21, replaced_entry)], None)
+  let replaced = core.live_value(tr_st(), "k1")
+  tr_must(core.transcripts.timeline_reads == reads_after_warm, "in-place replace must do 0 SQLite reads")
+  tr_must(base_codec::json_stringify(replaced).contains("\"key\":\"r2\""), "in-place replace updated activity immediately")
+  // 3b) Re-writing an identical entry preserves timeline identity and cached activity (0 activity rescans)
+  let scans_before_dup = core.transcripts.activity_scans
+  let tl_before_dup = match core.transcripts.timelines.get(tk(tr_st(), "k1")) { Some(t) => t.timeline; None => [] }
+  let dup_entry = base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str("Bash")), ("callId", base_codec::json_str("r2")), ("text", base_codec::json_str("{\"command\":\"echo hi\"}"))])
+  core.transcript_put_db(tr_st(), "k1", [(21, dup_entry)], None)
+  let _ = core.live_value(tr_st(), "k1")
+  let tl_after_dup = match core.transcripts.timelines.get(tk(tr_st(), "k1")) { Some(t) => t.timeline; None => [] }
+  tr_must(physical_equal(tl_before_dup, tl_after_dup) && core.transcripts.activity_scans == scans_before_dup, "identical overwrite must preserve timeline identity and cached activity")
+  // 4) cut_after invalidates cache and reloads exact truncated timeline
+  core.transcript_put_db(tr_st(), "k1", [], Some(19))
+  let cut_live = core.live_value(tr_st(), "k1")
+  tr_must(core.transcripts.timeline_reads == reads_after_warm + 1, "cut_after must invalidate and reload from SQLite")
+  tr_must(present::hw_arr(cut_live, "timeline").length() == 20, "cut_after truncated timeline to 20 entries")
+  // 5) Direct store::transcript_put bypassing ClientCore is caught by transcript_table_gen
+  let reads_before_direct = core.transcripts.timeline_reads
+  let _ = store::transcript_put(core.db, tr_st(), "k1", [(20, base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("direct sql"))]))], None)
+  let direct_live = core.live_value(tr_st(), "k1")
+  tr_must(core.transcripts.timeline_reads == reads_before_direct + 1, "direct SQL transcript write must invalidate via transcript_table_gen")
+  tr_must(present::hw_arr(direct_live, "timeline").length() == 21 && base_codec::json_stringify(direct_live).contains("direct sql"), "direct SQL write visible")
+  // 5b) LRU cap (32): touching k1 keeps it resident while 32 background reads evict untouched k2
+  for i in 0..<32 {
+    let _ = core.live_value(tr_st(), "k1")
+    let _ = core.live_value(tr_st(), "bg-" + i.to_string())
+  }
+  tr_must(core.transcripts.timelines.length() <= 32, "timelines cache stays bounded to 32")
+  tr_must(core.transcripts.timelines.get(tk(tr_st(), "k1")).is_some(), "recently read k1 survives LRU eviction")
+  tr_must(core.transcripts.timelines.get(tk(tr_st(), "k2")).is_none(), "untouched k2 is evicted first")
+  // 6) Unsubscribing last viewer of k1 drops its cached timeline
+  let _ = tr_wire(core, "{\"id\":71,\"unsubscribe\":true}")
+  let _ = tr_wire(core, "{\"id\":72,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  tr_must(core.transcripts.timelines.get(tk(tr_st(), "k1")).is_none(), "hiding last topic drops cached timeline")
+  let _ = sim
+  core.stop()
+}

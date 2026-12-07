@@ -346,7 +346,7 @@ test "w3 reader-data: prepareUpJobs/prepareWorkspaceUpJobs reset on next read an
   rd_exec(db, "UPDATE session_up_job_meta SET fresh = 0 WHERE id = 1; DELETE FROM session_up_job_scopes;", "unready sup")
   let sig_err = readops_core::ReadSignals::new()
   let missing_res = rd_ask_raw(reader, db, "session", base_codec::json_obj([("key", base_codec::json_str("no-such-session")), ("jobs", base_codec::json_str("now")), ("viewer", viewer)]), sig_err)
-  debug_assert(match missing_res { Err(readops_core::ReadError::Refused(404, _)) => true; _ => false }, "missing session returns 404")
+  debug_assert(match missing_res { Err(readops_core::ReadError::Refused(404, _)) | Err(readops_core::ReadError::RefusedCoded(404, _, _)) => true; _ => false }, "missing session returns 404")
   debug_assert(sig_err.prepare_up_jobs.is_none() && !sig_err.prepare_workspace_up_jobs, "error read does not leak prepare signals")
 
   reader.close()

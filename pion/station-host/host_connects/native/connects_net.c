@@ -31,12 +31,12 @@ static char *answer(hn_response *rs, int ok, int32_t *out_status, int32_t *out_l
   return body;
 }
 
-// A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over max_bytes.
-// `want_hdr` (if non-empty) names a response header (case-insensitive, without ':') copied into `out_hdr`.
-char *hc_http_request_hdr(const char *method, const char *url, const char *headers_nl, const char *body,
-                          int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
-                          const char *want_hdr, int32_t *out_status, int32_t *out_len, char *out_hdr,
-                          int32_t out_hdr_cap) {
+// A request with an explicit proxy mode (0: process env default, 1: explicit proxy URL, 2: explicit direct bypass);
+// malloc'd body (caller frees), or NULL on transport error, cancellation or a body over max_bytes.
+char *hc_http_request_hdr_proxy(const char *method, const char *url, const char *headers_nl, const char *body,
+                                int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                                const char *want_hdr, int32_t proxy_mode, const char *proxy, int32_t *out_status,
+                                int32_t *out_len, char *out_hdr, int32_t out_hdr_cap) {
   if (out_status) *out_status = 0;
   if (out_len) *out_len = 0;
   if (out_hdr && out_hdr_cap > 0) out_hdr[0] = '\0';
@@ -45,6 +45,8 @@ char *hc_http_request_hdr(const char *method, const char *url, const char *heade
     .method = method && method[0] ? method : "GET", .url = url, .headers = headers_nl, .body = body,
     .body_len = body && body_len > 0 ? (size_t)body_len : 0, .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
     .wake = cancel_fd, .most = max_bytes > 0 ? (int64_t)max_bytes : 16 * 1024 * 1024,
+    .direct = (proxy_mode == 2) ? 1 : 0,
+    .proxy = (proxy_mode == 1 && proxy && proxy[0]) ? proxy : NULL,
   };
   hn_response rs;
   int ok = hn_http(&rq, &rs);
@@ -66,6 +68,16 @@ char *hc_http_request_hdr(const char *method, const char *url, const char *heade
     }
   }
   return answer(&rs, ok, out_status, out_len);
+}
+
+// A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over max_bytes.
+// `want_hdr` (if non-empty) names a response header (case-insensitive, without ':') copied into `out_hdr`.
+char *hc_http_request_hdr(const char *method, const char *url, const char *headers_nl, const char *body,
+                          int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                          const char *want_hdr, int32_t *out_status, int32_t *out_len, char *out_hdr,
+                          int32_t out_hdr_cap) {
+  return hc_http_request_hdr_proxy(method, url, headers_nl, body, body_len, timeout_ms, cancel_fd, max_bytes,
+                                   want_hdr, 0, NULL, out_status, out_len, out_hdr, out_hdr_cap);
 }
 
 // A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over max_bytes.
