@@ -1934,7 +1934,9 @@ test("project and tag search find an item beyond the first page through the wire
   }
 });
 
-test("a failed chat by a colleague counts in projects, tag groups and through a pending pin", async () => {
+test("a failed chat by a colleague counts in no project or tag group, nor through a pending pin", async () => {
+  // (another's failure lights no row red, so neither its group nor its project: `chat.tone IS 'alert'`, decisions.ts
+  // attention; `projects-core.test.ts` R3 holds the TypeScript core to the same)
   const { sql, call, row } = await listFixture("project-failed", ["maple"], 0, 30);
   try {
     const project = "monoid";
@@ -1949,15 +1951,16 @@ test("a failed chat by a colleague counts in projects, tag groups and through a 
       const view = await subscribe({ topic: "chats", filter: "all", groupBy: "project", ...extra });
       return view.groups.find(item => item.key === "project:monoid");
     };
-    const counts = ({ runningCount, alertCount, unreadCount }) => [runningCount, alertCount, unreadCount];
-    assert.deepEqual(counts(await group()), [1, 1, 1]);
-    assert.deepEqual(counts(await group({ tag: "ops" })), [1, 1, 1]);
+    // (a project says no count it has none of: `projects.ts`)
+    const counts = ({ runningCount, alertCount, unreadCount }) => [runningCount, alertCount ?? 0, unreadCount];
+    assert.deepEqual(counts(await group()), [1, 0, 1]);
+    assert.deepEqual(counts(await group({ tag: "ops" })), [1, 0, 1]);
     const projects = await subscribe({ topic: "projects" });
-    assert.deepEqual(counts(projects.items.find(item => item.name === project)), [1, 1, 1]);
+    assert.deepEqual(counts(projects.items.find(item => item.name === project)), [1, 0, 1]);
     await call("core.wire", { msg: { id: id++, call: "chat.pin", params: { station, session: failed.session, pinned: true } } });
     const overlaid = await group();
     assert.equal(overlaid.items.find(item => item.id === failed.id).pinned, true);
-    assert.deepEqual(counts(overlaid), [1, 1, 1]);
+    assert.deepEqual(counts(overlaid), [1, 0, 1]);
   } finally {
     sql.close();
   }
@@ -2699,9 +2702,39 @@ test("a working agent's text card stays on the chat row without its whole decisi
     const [open, plain] = [working, needs].map(chat => listItems(list).find(x => x.id === chat.id));
     assert.deepEqual([open.stateText, open.stateAbout, open.tone], ["待处理 · Name the project", undefined, "wait"], "the working agent's text card wins the row summary");
     assert.deepEqual([open.decision, open.card], [undefined, undefined]);
-    assert.deepEqual([plain.stateText, plain.stateAbout, plain.tone], ["需要你处理：Choose a folder", undefined, "wait"]);
+    // (its agent asks, but its row names nothing to answer (no `need`, as a station gives it): nothing the viewer could
+    // find to clear, so at work, never a mark only the sidebar shows: decisions.ts attention, views.test.ts likewise)
+    assert.deepEqual([plain.stateText, plain.stateAbout, plain.tone], ["需要你处理：Choose a folder", undefined, "busy"]);
     const whole = (await call("core.wire", { msg: { id: 322, subscribe: { topic: "chatRow", station, session: working.session } } })).ok.value;
     assert.equal(whole.decision?.card?.type, "text");
+  } finally { sql.close(); }
+});
+
+test("a chat's whole row names the post waiting on the viewer, card or need, and its list's row does not", async () => {
+  // (`askSeq`, ChatItem alone, `views.ts` `#chatRow` whole: what its menu's 忽略待处理 lets go)
+  const { sql, row, call } = await listFixture("ask-seq-row", ["maple"], 5, 10);
+  try {
+    const card = (seq, assignee, dismissed = false) => ({
+      seq, card: { type: "text", assignee }, message: { seq, authorKind: "agent", text: "key?" }, ...(dismissed ? { dismissed: true } : {}),
+    });
+    const asking = (r) => ({ ...r, mine: true, creator: { id: email, email },
+      agents: [{ ...r.agents[0], lastTurn: { kind: "message", ending: "need_help", outcome: "completed", startedAt: 1, endedAt: 2 } }] });
+    const chats = [
+      { ...asking(row(0)), card: card(5, email) },
+      { ...asking(row(1)), need: { seq: 7, message: { seq: 7, authorKind: "agent", text: "Need a key" } } },
+      { ...asking(row(2)), card: card(9, email, true) },
+      { ...asking(row(3)), card: card(11, "ana@example.com") },
+      asking(row(4)),
+    ];
+    for (const chat of chats) sql.run("UPDATE chat SET json=? WHERE station=? AND id=?", [JSON.stringify(chat), station, chat.id]);
+    const list = (await call("core.wire", { msg: { id: 331, subscribe: listTopic } })).ok.value;
+    assert.ok(listItems(list).every(item => item.askSeq === undefined), "a list's row says no askSeq");
+    const seqs = [];
+    for (const [i, chat] of chats.entries()) {
+      const whole = (await call("core.wire", { msg: { id: 340 + i, subscribe: { topic: "chatRow", station, session: chat.session } } })).ok.value;
+      seqs.push(whole.askSeq ?? null);
+    }
+    assert.deepEqual(seqs, [5, 7, null, null, null]);
   } finally { sql.close(); }
 });
 
@@ -3777,7 +3810,8 @@ test("chat list, row, and watch agree on the station's Slack author", async () =
 test("a failed agent gives its reason on the compact chat list", async () => {
   const { sql, row, call } = await listFixture("listed-failure-reason", ["maple"], 1, 10);
   try {
-    const record = row(0, "maple");
+    // (a chat of the viewer's: a failure is told to whoever takes part in and started it, decisions.ts attention)
+    const record = { ...row(0, "maple"), mine: true };
     record.agents[0].lastTurn = { outcome: "failed", detail: "auth: 401", startedAt: 1, endedAt: 2 };
     sql.run("UPDATE chat SET json=? WHERE station=? AND id=?", [JSON.stringify(record), station, record.id]);
     const list = (await call("budget.listTick", { topic: listTopic, now, first: true })).ok.value;

@@ -25,9 +25,9 @@ let MAX_PAGE_SNAPSHOT_BUCKETS : Int = 32
 /// its `running` column.
 pub fn sql_project_summary() -> String {
   "SELECT c.project, count(*), sum(CASE WHEN c.state IS NOT NULL THEN c.state IS 'run' ELSE c.running = 1 END), max(c.last_active),\n" +
-  "        sum(c.tone IS 'alert' OR c.state IS 'failed'),\n" +
+  "        sum(c.tone IS 'alert'),\n" +
   "        sum(c.asks = 1),\n" +
-  "        sum(coalesce(c.unread, 0) > 0 OR c.tone IS 'done')\n" +
+  "        sum(c.tone IS 'done')\n" +
   "      FROM chat AS c INDEXED BY chat_ord\n" +
   "      WHERE c.station = ?1 AND c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0\n" +
   "      GROUP BY c.project"
