@@ -218,6 +218,10 @@ fn web_side_change(src : sfbase::Source, r : sfbase::ChatRef, action : String, t
       if collections::arr_last(core) != Some(keep) {
         side_ask(src, r, "closeRight", Some(keep))
       }
+      // (one of its own was in front, closed with them: the one kept in front, as the core puts it)
+      if front != "" {
+        side_ask(src, r, "front", Some(keep))
+      }
     }
     ("clear", _) => {
       web_side_set(r, [], "")

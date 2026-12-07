@@ -1485,3 +1485,19 @@ test "web page: its workspace's owner told gone before its account leaves: its t
     wpt_check(wpt_opened(t) == opened && sfbase::web_sessions_held() == 0, place + ": nothing loaded again")
   }
 }
+
+///|
+test "web page: closing those to the right of one of the core's tabs while a page of the open web is in front: that tab in front, as the core puts it (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  guard wpt_src.v is Some(src) else { panic("no src") }
+  sfdesk::side_change(src, wpt_chat, "open", Some("jobs"))
+  sfdesk::side_change(src, wpt_chat, "open", Some("files"))
+  sfdesk::side_change(src, wpt_chat, "front", Some("jobs"))
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  sfdesk::side_change(src, wpt_chat, "closeRight", Some("files"))
+  wpt_settle(t)
+  wpt_check(wpt_tabs() == (["jobs", "files"], "files"), "files in front: " + wpt_tabs().0.join(",") + " / " + wpt_tabs().1)
+}

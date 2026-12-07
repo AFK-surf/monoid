@@ -1009,11 +1009,12 @@ pub fn web_pages_reset() -> Unit {
   web_browser_held_off.v = false
 }
 
-// A page of the open web beside a chat, a tab of its side panel (`web:["<id>","<url>"]`, the core's chat-tabs.ts
-// isWeb): the page by its session's id, the address it was opened at; the same session, whichever place draws it (the
-// panel, over the whole window, a window of its own), handed there whole. A tab kept from a run before opens its page
-// again at that address, for the account whose workspace its chat is in (web_session_for_tab). Pages nothing draws are
-// let go of past web_held_most, the oldest first, each opened again where it was as its tab or page comes back.
+// A page of the open web beside a chat, a tab of its side panel (`web:["<id>","<url>","<owner>"]`, web_tab_key's,
+// held in memory alone: web_side_put): the page by its session's id, the address it was opened at and the account it
+// was opened for; the same session, whichever place draws it (the panel, over the whole window, a window of its own),
+// handed there whole. Each was opened in this run (web_tab_adopt) and none outlives it or its account's sign-in
+// (web_sessions_owner_left). Pages nothing draws are let go of past web_held_most, the oldest first, each opened again
+// where it was as its tab or page comes back.
 
 ///|
 /// The pages of the open web a side tab holds, by id: kept while the stack and every window let go (web_page_left).
