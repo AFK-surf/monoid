@@ -127,6 +127,9 @@ fn ClientCore::wire_station_hooks(
         if was_restored || events.shared_viewer.is_none() || events.marks_pending {
           self.schedule_marks_read(station, sync, [], [], true, at_once=true)
         }
+        if was_restored {
+          self.read_shared_list(sync, events.heard_epoch())
+        }
         // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
         // lock is read again only where this run's read of it did not stand, views/lock.ts `resumed`)
         if !self.lock_station_read_stands(station) && self.workspace_lock_read_wanted(target_ws, station) {
@@ -187,6 +190,10 @@ fn ClientCore::wire_station_hooks(
     self.invalidate_all_chat_peeks_for_station(station)
     // (read afresh: where the device is written down again once its lists are, `snapshot`'s `reading`)
     self.client_reports.begin_station_read(station)
+    let _ = rt.fork_quiet_named("overview-missed:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      events.read_overview_again()
+      done(effect::Exit::Succeeded(()))
+    })
     let heard_epoch = events.heard_reading()
     self.read_shared_list(sync, heard_epoch)
     // (all its marks, as a reading afresh reads them: at once, `#marksWhole`)

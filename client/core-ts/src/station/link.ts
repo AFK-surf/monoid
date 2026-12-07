@@ -253,6 +253,14 @@ export class Link {
   sharedDelta: { changed: Set<string>; gone: Set<string> } | null = null;
   /// Monotonic sequence for `#sharedWhole` reads so stale in-flight answers (after disconnect/switch/newer snapshot) are discarded.
   sharedReadSeq = 0;
+  /// Monotonic dirty counters for in-flight conditional GET (`304`) race protection.
+  overviewDirtyGen = 0;
+  marksDirtyGen = 0;
+  sharedDirtyGen = 0;
+  /// Conditional validators staged until `#made` commits `shared_meta` / `shared_mark` in one SQLite transaction.
+  /// `undefined` preserves existing persisted `sync_tag`, `null` clears it, object writes it atomically.
+  pendingSharedTag: { etag: string; scope: string } | null | undefined = undefined;
+  pendingMarksTag: { etag: string; scope: string } | null | undefined = undefined;
   /// True while a full `GET /chats?marks=1&own=1` reconciliation is pending so a delta cannot commit under unconfirmed identity.
   marksPending = false;
   /// What its sidebar's rows were last made of (rows-made.ts RowsMemo), so a remake makes again only those that changed.

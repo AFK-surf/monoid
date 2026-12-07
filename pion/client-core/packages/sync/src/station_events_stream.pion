@@ -26,6 +26,7 @@ pub fn StationEvents::apply_marks_to_db(
   scoped_threads : Array[Int] = [],
   journal : Map[String, SharedMarkChange] = Map::new(),
   shared_fence : String = "",
+  marks_tag : Option[(String, String)] = None,
 ) -> sql::SqlResult[Array[String]] {
   if !valid_station_marks(answer) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_chat_marks" })
@@ -253,6 +254,10 @@ pub fn StationEvents::apply_marks_to_db(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
+        match write_sync_tag_in_burst(b, self.station, "shared", self.woke.staged_shared_tag) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
       }
       None => {
         // Reproject marks only under the identity that made the on-disk rows. A new identity or discarded stale staged
@@ -263,6 +268,10 @@ pub fn StationEvents::apply_marks_to_db(
         match ready_delta {
           Some(delta_rows) => {
             match self.apply_shared_delta_in_burst(b, delta_rows, self.woke.staged_delta_gone, viewer, staged_ids) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            match write_sync_tag_in_burst(b, self.station, "shared", self.woke.staged_delta_tag) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
@@ -283,6 +292,10 @@ pub fn StationEvents::apply_marks_to_db(
         }
       }
     }
+    match write_sync_tag_in_burst(b, self.station, "marks", if is_whole { marks_tag } else { None }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     match self.put_shared_meta(b, viewer) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok((viewer, false))
@@ -301,6 +314,7 @@ pub fn StationEvents::apply_marks_to_db(
       if is_whole {
         self.marks_pending = false
         self.staged_shared = None
+        self.woke.staged_shared_tag = None
         self.clear_staged_delta()
       }
       for id in staged_ids { push_unique_str(affected, seen, id) }
@@ -452,6 +466,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       match station_mark_change(ev_name, payload) {
         Some(mark) => {
+          self.woke.marks_dirty_gen += 1
           match write_station_mark(b, self.station, mark) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(current) => if self.marks_reads.length() > 0 { retold_marks.push(current) }
