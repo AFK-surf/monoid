@@ -22,6 +22,8 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   timers, connect messages, schedule signals and UI are effects, never imports.
 - Handlers take the clock from `Ctx.now_ms`, never from `host_now_ms`: native tests cannot link the imports, and
   schedule hooks get no clock at all.
+- What `parse_json_memo` hands out is shared with later parses: the SDK gives plugin code only strings and numbers
+  read from it or a `json_copy`, never the value itself (copying every hit costs more than parsing again).
 
 ## Policy
 

@@ -6,10 +6,13 @@
 ///| `plugin_proto::audit_wasm`, and any import but the one this host serves (`monoid.log`; every import is also held
 ///| to `plugin_proto::import_allowed_in` for `OpClass::Sched`, so nothing impure links). It then compiles the module
 ///| once (read-only, shared by every instance), and instantiates it once to check `monoid_plugin_abi() == 1` and a
-///| `done` answer from `monoid_plugin_init`. Every host (client, station, web) runs a schedule hook under the same
-///| protocol limits, so a plugin answers the same everywhere: 4 MiB of memory at most (`WasmConfig::sandbox_4mib`,
-///| `plugin_proto::SCHED_MAX_MEMORY_PAGES`, capped again by the manifest's `limits.maxMemoryPages`) and, per call, the
-///| smaller of the manifest's `limits.fuelPerCall` and `plugin_proto::SCHED_MAX_FUEL_PER_CALL`.
+///| `done` answer from `monoid_plugin_init`. A manifest may contribute other surfaces beside `sched` (a tool, a
+///| view): this host serves only its schedule hooks, and the module still imports nothing but `monoid.log`. Every
+///| host (client, station, web) runs a schedule hook under the same protocol limits, so a plugin answers the same
+///| everywhere: 4 MiB of memory at most (`WasmConfig::sandbox_4mib`, `plugin_proto::SCHED_MAX_MEMORY_PAGES`, capped
+///| again by the manifest's `limits.maxMemoryPages`) and, per call, the smaller of the manifest's `limits.fuelPerCall`
+///| and `plugin_proto::SCHED_MAX_FUEL_PER_CALL`. Starting an instance (the module's start function, then
+///| `monoid_plugin_abi`, then `monoid_plugin_init`) runs on one such call's fuel, all three charged to it.
 
 import "form"
 import "wasm_vm"
@@ -133,10 +136,13 @@ pub struct SchedPluginInstance {
   plugin : CompiledSchedPlugin
   inst : wasm_vm::WasmInstance
   logs : Array[String]
-  mut broken : Bool
   mut ran : Bool
   mut dirty : Bool
   mut faults_now : Int
+  ///| What is left of this plugin's fuel for the decision under way.
+  mut fuel_left : Int64
+  ///| Not asked again in this decision (its fuel spent, three faults, or it could not be started again).
+  mut out : Bool
 }
 
 pub fn SchedPluginInstance::logs(self : SchedPluginInstance) -> Array[String] {
@@ -204,10 +210,10 @@ fn trap_fault(t : wasm_vm::WasmTrap) -> (String, String) {
   (kind, msg)
 }
 
-///| Hands `req` to `monoid_plugin_init` (`op` < 0) or `monoid_plugin_invoke(op, …)` on `fuel`, and reads the
-///| answer back: `Err((kind, message))` for a trap, running out of fuel or an answer the host cannot take.
-fn call_plugin(inst : wasm_vm::WasmInstance, op : Int, req : String, fuel : Int64) -> Result[proto::InvokeResult, (String, String)] {
-  inst.set_fuel(fuel)
+///| Hands `req` to `monoid_plugin_init` (`op` < 0) or `monoid_plugin_invoke(op, …)` on the instance's fuel as it
+///| stands, and reads the answer back: `Err((kind, message))` for a trap, running out of fuel or an answer the host
+///| cannot take.
+fn call_plugin(inst : wasm_vm::WasmInstance, op : Int, req : String) -> Result[proto::InvokeResult, (String, String)] {
   let bytes = req.to_bytes()
   let p = match inst.put_bytes(bytes) {
     Ok(p) => p
@@ -233,55 +239,93 @@ fn call_plugin(inst : wasm_vm::WasmInstance, op : Int, req : String, fuel : Int6
   }
 }
 
-///| Checks the ABI version and runs `monoid_plugin_init` with an empty configuration.
-fn start(inst : wasm_vm::WasmInstance, fuel : Int64) -> Result[Unit, String] {
-  inst.set_fuel(fuel)
+///| Checks the ABI version and runs `monoid_plugin_init` with an empty configuration, both on the fuel the
+///| instance has left (what its start function left): `Err((kind, message))`, `kind` "out_of_fuel" or "refused".
+fn start(inst : wasm_vm::WasmInstance) -> Result[Unit, (String, String)] {
   match inst.call("monoid_plugin_abi", []) {
     Ok(v) => if v.length() != 1 || v[0] != 1L {
-      return Err("plugin refused: monoid_plugin_abi() is not 1")
+      return Err(("refused", "plugin refused: monoid_plugin_abi() is not 1"))
     }
-    Err(t) => return Err("plugin refused: monoid_plugin_abi: " + t.to_string())
+    Err(t) => return Err((start_kind(t), "plugin refused: monoid_plugin_abi: " + t.to_string()))
   }
-  match call_plugin(inst, -1, "{}", fuel) {
+  match call_plugin(inst, -1, "{}") {
     Ok(proto::InvokeResult::Done(_)) => Ok(())
-    Ok(proto::InvokeResult::Err(code, msg)) => Err("plugin refused: monoid_plugin_init answered " + code + ": " + msg)
-    Ok(_) => Err("plugin refused: monoid_plugin_init must answer done")
-    Err((kind, msg)) => Err("plugin refused: monoid_plugin_init: " + kind + ": " + msg)
+    Ok(proto::InvokeResult::Err(code, msg)) => Err(("refused", "plugin refused: monoid_plugin_init answered " + code + ": " + msg))
+    Ok(_) => Err(("refused", "plugin refused: monoid_plugin_init must answer done"))
+    Err((kind, msg)) => Err((if kind == "out_of_fuel" { kind } else { "refused" }, "plugin refused: monoid_plugin_init: " + kind + ": " + msg))
   }
 }
 
-///| A fresh instance of the plugin, started (`monoid_plugin_abi`, `monoid_plugin_init`) to prove it starts, and
-///| due to start again before its first call, so every decision (the first one too) pays the same start fuel.
+fn start_kind(t : wasm_vm::WasmTrap) -> String {
+  let (kind, _) = trap_fault(t)
+  if kind == "out_of_fuel" {
+    kind
+  } else {
+    "refused"
+  }
+}
+
+///| A fresh instance of the plugin, started (its start function, `monoid_plugin_abi`, `monoid_plugin_init`, all
+///| on one call's fuel) to prove it starts, and due to start again before its first call, so every decision (the
+///| first one too) pays the same start fuel.
 pub fn CompiledSchedPlugin::instantiate(self : CompiledSchedPlugin) -> Result[SchedPluginInstance, String] {
   let logs : Array[String] = []
   let inst = match wasm_vm::instantiate(self.module, log_linker(logs), self.wasm_cfg) {
     Ok(i) => i
     Err(e) => return Err("plugin refused: " + e)
   }
-  start(inst, self.fuel_per_call)?
-  Ok(SchedPluginInstance::{ plugin: self, inst, logs, broken: false, ran: false, dirty: true, faults_now: 0 })
+  match start(inst) {
+    Ok(_) => ()
+    Err((_, e)) => return Err(e)
+  }
+  Ok(SchedPluginInstance::{ plugin: self, inst, logs, ran: false, dirty: true, faults_now: 0, fuel_left: 0L, out: false })
 }
 
-///| Back to a clean state (memory, globals and tables rebuilt, the plugin started again) on at most `fuel`:
-///| the fuel it took (its start function's and `monoid_plugin_init`'s), or why it could not be.
-fn SchedPluginInstance::restart(self : SchedPluginInstance, fuel : Int64) -> Result[Int64, (String, Int64)] {
-  match self.inst.reset() {
+///| Why an instance could not be started again: `out_of_fuel` (the fuel it was given ran out) or `refused`.
+pub struct RestartFault {
+  kind : String
+  message : String
+  used : Int64
+}
+
+pub fn RestartFault::kind(self : RestartFault) -> String {
+  self.kind
+}
+
+pub fn RestartFault::used(self : RestartFault) -> Int64 {
+  self.used
+}
+
+///| Back to a clean state (memory, globals and tables rebuilt, the plugin started again) on at most `fuel`, its
+///| start function, `monoid_plugin_abi` and `monoid_plugin_init` all charged to that one budget: the fuel it took,
+///| or why it could not be and what it took trying.
+pub fn SchedPluginInstance::restart(self : SchedPluginInstance, fuel : Int64) -> Result[Int64, RestartFault] {
+  match self.inst.reset_with_fuel(fuel) {
     Ok(_) => ()
-    Err(e) => return Err((e, 0L))
+    Err(e) => {
+      let kind = if self.inst.last_trap() == wasm_vm::TRAP_OUT_OF_FUEL { "out_of_fuel" } else { "refused" }
+      return Err(RestartFault::{ kind, message: e, used: spent_of(fuel, self.inst.fuel_remaining()) })
+    }
   }
-  // `reset` ran the module's start function on the plugin's own fuel: it counts too.
-  let start_used = self.plugin.fuel_per_call - self.inst.fuel_remaining()
-  let left = fuel - start_used
-  if left <= 0L {
-    return Err(("the decision's fuel ran out restarting the plugin", start_used))
-  }
-  match start(self.inst, left) {
+  match start(self.inst) {
     Ok(_) => {
       self.ran = false
       self.dirty = false
-      Ok(start_used + left - self.inst.fuel_remaining())
+      Ok(spent_of(fuel, self.inst.fuel_remaining()))
     }
-    Err(e) => Err((e, start_used + left - self.inst.fuel_remaining()))
+    Err((kind, e)) => Err(RestartFault::{ kind, message: e, used: spent_of(fuel, self.inst.fuel_remaining()) })
+  }
+}
+
+///| What a budget of `fuel` spent, given what is left (never below 0 nor above the budget).
+fn spent_of(fuel : Int64, left : Int64) -> Int64 {
+  let used = fuel - left
+  if used < 0L {
+    0L
+  } else if used > fuel {
+    fuel
+  } else {
+    used
   }
 }
 

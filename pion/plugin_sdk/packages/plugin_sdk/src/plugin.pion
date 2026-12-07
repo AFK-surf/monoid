@@ -37,9 +37,22 @@ pub fn Ctx::ws_conns(self : Ctx) -> Array[Int64] {
 /// One schedule candidate: a target (station or rig) and the account it would run on (`Null` for a compute task,
 /// which has none), each as the host describes it. Candidates of one request share their targets and accounts:
 /// the host says each once (`targets`, `accounts`) and a candidate names them by index.
+/// A candidate's target and account as the host gave them. They are read through these methods: the values behind
+/// them may be shared with the next call's request (`proto::JsonMemo`), so plugin code gets strings and numbers read
+/// from them, or its own copy (`target`, `account`).
 pub struct Candidate {
-  pub target : proto::Json
-  pub account : proto::Json
+  target : proto::Json
+  account : proto::Json
+}
+
+/// The whole target, the caller's own copy (`json_copy`: as many allocations as it has values).
+pub fn Candidate::target(self : Candidate) -> proto::Json {
+  proto::json_copy(self.target)
+}
+
+/// The whole account (`null` with none), the caller's own copy.
+pub fn Candidate::account(self : Candidate) -> proto::Json {
+  proto::json_copy(self.account)
 }
 
 /// A string field of the target.

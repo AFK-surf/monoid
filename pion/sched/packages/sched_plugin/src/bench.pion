@@ -60,8 +60,32 @@ bench "decide with sched_vn_affinity, a 2.4 KB vn target pinned (24 pairs)" {
   }
 }
 
-bench "worst case: two looping plugins spend the decision's fuel" {
-  let pc = bench_case("plugins-share-one-decision-fuel-budget")
+bench "worst case: two looping plugins, each spending its own fuel" {
+  let pc = bench_case("looping-plugins-each-spend-only-their-own-fuel")
+  let rt = bench_runtime(pc)
+  bench_loop {
+    decide_json_with_plugins(pc.input, rt)
+  }
+}
+
+bench "decide with sched_vn_affinity, 20 targets x 10 accounts of 60 cache repos each, pinned to vn" {
+  let pc = bench_case("grid-20x10-pinned-vn-without-faults")
+  let rt = bench_runtime(pc)
+  bench_loop {
+    decide_json_with_plugins(pc.input, rt)
+  }
+}
+
+bench "decide with sched_vn_affinity, 20 targets x 4 accounts of 60 cache repos each, pinned to vn" {
+  let pc = bench_case("grid-20x4-pinned-vn-without-faults")
+  let rt = bench_runtime(pc)
+  bench_loop {
+    decide_json_with_plugins(pc.input, rt)
+  }
+}
+
+bench "isolation: a looping plugin beside sched_vn_affinity (24 pairs)" {
+  let pc = bench_case("looping-plugin-costs-only-its-own-fuel")
   let rt = bench_runtime(pc)
   bench_loop {
     decide_json_with_plugins(pc.input, rt)

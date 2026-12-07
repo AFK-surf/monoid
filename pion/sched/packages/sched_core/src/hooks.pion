@@ -59,10 +59,10 @@ pub fn hook_batch(context : form::Json, targets : Array[form::Json], accounts : 
   HookBatch::{ context, targets, accounts, pairs }
 }
 
-fn index_of_id(ids : Array[String], id : String) -> Int {
+fn index_of(slots : Array[Int], slot : Int) -> Int {
   let mut i = 0
-  while i < ids.length() {
-    if ids[i] == id {
+  while i < slots.length() {
+    if slots[i] == slot {
       return i
     }
     i = i + 1
@@ -70,29 +70,30 @@ fn index_of_id(ids : Array[String], id : String) -> Int {
   -1
 }
 
-///| The batch of `pairs` in `tier`: each target and account once, in the order the pairs first name them.
+///| The batch of `pairs` in `tier`: each target and account once, in the order the pairs first name them. A target
+///| or an account is told apart by where the world lists it, never by its id: two rows that say one id are two.
 fn Ctx::batch_of(self : Ctx, tier : Tier, pairs : Array[(Target, Option[Account])]) -> HookBatch {
-  let tids : Array[String] = []
-  let aids : Array[String] = []
+  let tslots : Array[Int] = []
+  let aslots : Array[Int] = []
   let targets : Array[form::Json] = []
   let accounts : Array[form::Json] = []
   let idx : Array[(Int, Int)] = []
   let mut i = 0
   while i < pairs.length() {
     let (t, a) = pairs[i]
-    let mut ti = index_of_id(tids, t.id)
-    if ti < 0 {
-      ti = tids.length()
-      tids.push(t.id)
+    let mut ti = index_of(tslots, t.slot)
+    if ti < 0 || t.slot < 0 {
+      ti = tslots.length()
+      tslots.push(t.slot)
       targets.push(t.raw)
     }
     let ai = match a {
       None => -1
       Some(x) => {
-        let mut k = index_of_id(aids, x.id)
-        if k < 0 {
-          k = aids.length()
-          aids.push(x.id)
+        let mut k = index_of(aslots, x.slot)
+        if k < 0 || x.slot < 0 {
+          k = aslots.length()
+          aslots.push(x.slot)
           accounts.push(x.raw)
         }
         k

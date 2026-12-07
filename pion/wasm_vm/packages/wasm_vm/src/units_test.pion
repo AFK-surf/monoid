@@ -358,6 +358,39 @@ test "units: a reset whose start function traps keeps the instance refusing call
   }
 }
 
+test "units: reset_with_fuel runs the start function on the fuel it is given" {
+  let cfg = WasmConfig::default()
+  let switch = [false]
+  let l = HostLinker::new()
+  l.define_func("host", "fail", [], [T_I32], fn(_i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] {
+    Ok([if switch[0] { 1L } else { 0L }])
+  })
+  let i = inst_of(unit("start_switch", cfg), l, cfg)
+  match i.reset_with_fuel(1000L) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let left = i.fuel_remaining()
+  if left <= 0L || left >= 1000L {
+    panic("the start function did not run on the 1000 fuel given: " + left.to_string() + " left")
+  }
+  match i.reset_with_fuel(0L) {
+    Ok(_) => panic("a start function ran on no fuel")
+    Err(_) => if i.last_trap() != TRAP_OUT_OF_FUEL { panic("not out of fuel") }
+  }
+  match i.call("ok", []) {
+    Ok(_) => panic("called after a reset that ran out of fuel")
+    Err(_) => ()
+  }
+  match i.reset() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  if i.fuel_remaining() <= 1000L {
+    panic("reset runs on initial_fuel")
+  }
+}
+
 test "units: a call into another instance stays within the caller's depth" {
   let deep = WasmConfig::default()
   let callee = inst_of(unit("depth", deep), HostLinker::new(), deep)

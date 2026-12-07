@@ -218,16 +218,16 @@ test "a large target pinned to vn is read without faults" {
 }
 
 test "fuel is the manifest's, at most the protocol's, on every host" {
-  plugin_must(vn_plugin().fuel_per_call() == 2000000L, "the manifest's fuelPerCall")
+  plugin_must(vn_plugin().fuel_per_call() == 10000000L, "the manifest's fuelPerCall")
   plugin_must(test_plugin("heavy").fuel_per_call() == proto::SCHED_MAX_FUEL_PER_CALL, "the protocol's most")
   let manifest = must_bytes(VN_MANIFEST).to_string()
-  let over = manifest.replace("\"fuelPerCall\": 2000000", "\"fuelPerCall\": " + (proto::SCHED_MAX_FUEL_PER_CALL + 1L).to_string())
+  let over = manifest.replace("\"fuelPerCall\": 10000000", "\"fuelPerCall\": " + (proto::SCHED_MAX_FUEL_PER_CALL + 1L).to_string())
   plugin_must(over != manifest, "the manifest names its fuel")
   match compile_sched_plugin(over, must_bytes(TESTDATA + "sched_vn_affinity.wasm")) {
     Ok(_) => panic("more fuel a call than the protocol allows is refused")
     Err(e) => plugin_must(e.index_of("fuelPerCall") >= 0, e)
   }
-  let tight = manifest.replace("\"fuelPerCall\": 2000000", "\"fuelPerCall\": 1000")
+  let tight = manifest.replace("\"fuelPerCall\": 10000000", "\"fuelPerCall\": 1000")
   match compile_sched_plugin(tight, must_bytes(TESTDATA + "sched_vn_affinity.wasm")) {
     Ok(_) => panic("1000 fuel cannot start sched_vn_affinity")
     Err(e) => plugin_must(e.index_of("out of fuel") >= 0, e)
@@ -243,27 +243,171 @@ test "a plugin may spend more than 5M fuel a call" {
   plugin_must(spent > 5000000L && spent < proto::SCHED_MAX_FUEL_PER_CALL, "about 6M: " + spent.to_string())
 }
 
-test "a decision's plugins share one fuel budget" {
+test "each plugin has a decision's fuel of its own" {
   let rt = runtime([test_plugin("loop_max"), test_plugin("loop_max_b")])
   rt.begin()
+  plugin_must(rt.fuel_left() == 2L * proto::SCHED_MAX_FUEL_PER_DECISION, "each plugin's fuel whole")
   let mut i = 0
   while i < 6 {
     plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), "kept")
     plugin_must(one(rt.score(ctx("vn", false, VN_REQ))).length() == 0, "no points")
     i = i + 1
   }
-  plugin_must(rt.fuel_left() == 0L, "the budget is spent")
+  plugin_must(rt.fuel_left() == 0L, "both spent their own")
   let kinds = fault_kinds(rt)
-  plugin_must(kinds.index_of("decision_fuel") >= 0, kinds)
   let n = rt.faults().length()
-  plugin_must(rt.faults()[n - 1].kind == "decision_fuel", "nothing runs after the budget: " + kinds)
-  let mut total = 0L
-  for f in rt.faults() {
-    total = total + f.fuel_used
+  plugin_must(n >= 2 && rt.faults()[n - 1].kind == "decision_fuel" && rt.faults()[n - 2].kind == "decision_fuel", "nothing runs after: " + kinds)
+  for id in ["test.sched.loop-max", "test.sched.loop-max-b"] {
+    let mut total = 0L
+    for f in rt.faults() {
+      if f.plugin == id {
+        total = total + f.fuel_used
+      }
+    }
+    plugin_must(total <= proto::SCHED_MAX_FUEL_PER_DECISION, id + " within its own fuel: " + total.to_string())
   }
-  plugin_must(total <= proto::SCHED_MAX_FUEL_PER_DECISION, "the faults' fuel is within the budget: " + total.to_string())
   rt.begin()
-  plugin_must(rt.fuel_left() == proto::SCHED_MAX_FUEL_PER_DECISION, "a new decision has its budget back")
+  plugin_must(rt.fuel_left() == 2L * proto::SCHED_MAX_FUEL_PER_DECISION, "a new decision has its fuel back")
+}
+
+///| The output of a plugin vector's case (its decision with its plugins), by name.
+fn vector_case(name : String) -> PluginCase {
+  let v = parse(must_bytes("pion/sched/vectors/plugin_conformance.json").to_string())
+  for c in sched_core::jarr(v, "cases") {
+    if sched_core::jstr(c, "name", "") == name {
+      match plugin_case(v, c) {
+        Ok(pc) => return pc
+        Err(e) => panic(e)
+      }
+    }
+  }
+  panic("no vector " + name)
+}
+
+test "a looping plugin beside sched_vn_affinity leaves its decision as it is alone" {
+  for name in ["looping-plugin-costs-only-its-own-fuel", "looping-plugin-costs-only-its-own-fuel-20x10", "looping-plugin-costs-only-its-own-fuel-20x4"] {
+    let pc = vector_case(name)
+    let both = decide_json_with_plugins(pc.input(), runtime([test_plugin("a_loop"), vn_plugin()]))
+    let alone = decide_json_with_plugins(pc.input(), runtime([vn_plugin()]))
+    for key in ["ok", "decision", "trace"] {
+      plugin_must(
+        form::json_stringify(sched_core::jfield(both, key)) == form::json_stringify(sched_core::jfield(alone, key)),
+        name + ": " + key + " differs",
+      )
+    }
+    for f in sched_core::jarr(both, "pluginFaults") {
+      plugin_must(sched_core::jstr(f, "plugin", "") == "a.loop", name + ": only the loop faults: " + form::json_stringify(f))
+    }
+    plugin_must(sched_core::jarr(alone, "pluginFaults").length() == 0, name + ": vn alone has no faults")
+  }
+}
+
+test "a restart charges the start function, the ABI check and init to one budget" {
+  let inst = match test_plugin("slow_restart").instantiate() {
+    Ok(i) => i
+    Err(e) => panic(e)
+  }
+  let used = match inst.restart(proto::SCHED_MAX_FUEL_PER_CALL) {
+    Ok(u) => u
+    Err(e) => panic(e.message)
+  }
+  // The three spins alone take 8 fuel a turn: 250000 + 125000 + 500000 turns.
+  plugin_must(used >= 7000000L && used < proto::SCHED_MAX_FUEL_PER_CALL, "all three parts charged: " + used.to_string())
+  match inst.restart(used) {
+    Ok(u) => plugin_must(u == used, "the same start takes the same fuel: " + u.to_string())
+    Err(e) => panic("starts on exactly what it takes: " + e.message)
+  }
+  // One less, or only what the start function takes, runs out: no part runs on fuel the budget does not have.
+  for budget in [used - 1L, 2000000L, 0L] {
+    match inst.restart(budget) {
+      Ok(_) => panic("started on " + budget.to_string())
+      Err(e) => {
+        plugin_must(e.kind() == "out_of_fuel", budget.to_string() + ": " + e.kind() + " " + e.message)
+        // Fuel is charged a block at a time: it stops at the first block it cannot pay for whole.
+        plugin_must(e.used() <= budget && e.used() > budget - 64L, "it spent what it had, no more: " + e.used().to_string())
+      }
+    }
+  }
+  match inst.restart(used) {
+    Ok(u) => plugin_must(u == used, "and starts again after")
+    Err(e) => panic(e.message)
+  }
+}
+
+test "a restart out of the decision's fuel leaves the plugin out of that decision only" {
+  let run = fn(rt : SchedPluginRuntime) -> String {
+    rt.begin()
+    let mut i = 0
+    while i < 4 {
+      let _ = rt.score(ctx("vn", false, VN_REQ))
+      i = i + 1
+    }
+    form::json_stringify(rt.faults_json())
+  }
+  let rt = runtime([test_plugin("slow_restart")])
+  let a = run(rt)
+  let kinds = fault_kinds(rt)
+  plugin_must(kinds == "[\"trap\",\"trap\",\"decision_fuel\"]", "two traps, then the restart runs out of the decision's fuel: " + kinds)
+  plugin_must(kinds.index_of("restart_failed") < 0, "running out is not a broken plugin")
+  let b = run(rt)
+  plugin_must(b == a, "the next decision is the first one again: " + b)
+  plugin_must(b == run(runtime([test_plugin("slow_restart")])), "as on a fresh runtime")
+}
+
+test "two rows of one id are two targets to a plugin" {
+  for order in [["vn", "sg"], ["sg", "vn"]] {
+    let ts : Array[String] = []
+    for r in order {
+      ts.push("{\"id\":\"dup-1\",\"labels\":{\"region\":\"" + r + "\"},\"runtimes\":[\"claude\"]}")
+    }
+    let input = parse(
+      "{\"policy\":{\"version\":1},\"world\":{\"targets\":[" + ts.join(",") +
+      "],\"accounts\":[{\"id\":\"a\",\"profileId\":\"a\",\"runtime\":\"claude\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"labels\":{\"data_residency\":\"vn\"}},\"nowMs\":1}",
+    )
+    let out = decide_json_with_plugins(input, runtime([vn_plugin()]))
+    let mut refused = 0
+    for r in sched_core::jarr(sched_core::jfield(out, "trace"), "filteredOut") {
+      if sched_core::jstr(r, "code", "") == "PLUGIN_FILTER" {
+        refused = refused + 1
+      }
+    }
+    plugin_must(refused == 1, order.join("/") + ": the sg row alone is refused: " + form::json_stringify(out))
+    plugin_must(sched_core::jarr(sched_core::jfield(out, "decision"), "candidates").length() == 1, order.join("/") + ": the vn row is kept")
+  }
+}
+
+test "a target too deep to hand over is asked of no plugin, and the rest of its batch is" {
+  let mut deep = "\"x\""
+  let mut i = 0
+  while i < 70 {
+    deep = "{\"k\":" + deep + "}"
+    i = i + 1
+  }
+  let ts = [target("vn-1", "vn", false), parse("{\"id\":\"odd-1\",\"labels\":{\"region\":\"sg\"},\"extra\":" + deep + "}"), target("sg-1", "sg", false)]
+  let pinned = "{\"kind\":\"chat_placement\",\"labels\":{\"data_residency\":\"vn\"}}"
+  let b = sched_core::hook_batch(hook_context(pinned), ts, [], [(0, -1), (1, -1), (2, -1)])
+  let w = wire_batch(b)
+  plugin_must(w.asked().length() == 2 && w.asked()[0] == 0 && w.asked()[1] == 2, "the deep one is left out")
+  let rt = runtime([vn_plugin()])
+  rt.begin()
+  let f = rt.filter(b)
+  plugin_must(f[0] is None && f[1] is None && f[2] is Some(_), "vn kept, the deep one no opinion, sg refused")
+  let kinds = fault_kinds(rt)
+  plugin_must(kinds == "[\"candidate_skipped\"]", kinds)
+}
+
+test "a plugin that schedules and offers a tool loads; its schedule hook is served" {
+  let rt = runtime([test_plugin("mixed")])
+  rt.begin()
+  plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), "kept")
+  plugin_must(rt.faults().length() == 0, "no faults")
+}
+
+test "a module built for schedule protocol 1 is refused before it loads" {
+  match load_plugin((TESTDATA + "legacy_vn_affinity.manifest.json", TESTDATA + "legacy_vn_affinity.wasm"), repo_file) {
+    Ok(_) => panic("a protocol 1 module loaded: it would refuse every candidate")
+    Err(e) => plugin_must(e.index_of("contributes.sched.protocol") >= 0, e)
+  }
 }
 
 test "every decision starts from a clean instance, and so does the call after a fault" {

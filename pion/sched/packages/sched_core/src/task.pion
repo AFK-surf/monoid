@@ -42,7 +42,11 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
     let mut bi = 0
     while bi < pools.length() {
       self.reset_spill()
+      // With a plugin filter, the targets the hardware fits are asked of it as one batch first; with none, each is
+      // taken as it is met, so a decision without plugins says its refusals in the order it always did.
+      let filtering = self.hooks.custom_filter is Some(_)
       let hw : Array[(Target, Option[Account])] = []
+      let ready : Array[Candidate] = []
       let mut i = 0
       while i < self.targets.length() {
         let t = self.targets[i]
@@ -52,23 +56,21 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
           self.in_pool(pools[bi], t)
         }
         if eligible && !has_target(fit, t.id) && !has_pair(hw, t.id) && self.task_hardware_ok(t, tier, tols, cs) {
-          hw.push((t, None))
+          if filtering {
+            hw.push((t, None))
+          } else {
+            self.task_fits(t, tier, scorers, tols, fair.penalty, fit, ready)
+          }
         }
         i = i + 1
       }
-      let kept = self.hook_kept(tier, hw)
-      let ready : Array[Candidate] = []
-      i = 0
-      while i < kept.length() {
-        let (t, _) = kept[i]
-        fit.push(t)
-        let why = self.task_blocker(t)
-        if why == "" {
-          ready.push(self.score(t, None, tier, scorers, tols, fair.penalty))
-        } else {
-          self.refuse(t.id, "", tier.name, blocker_code(why), why)
+      if filtering {
+        let kept = self.hook_kept(tier, hw)
+        i = 0
+        while i < kept.length() {
+          self.task_fits(kept[i].0, tier, scorers, tols, fair.penalty, fit, ready)
+          i = i + 1
         }
-        i = i + 1
       }
       if ready.length() > 0 {
         let best = keep_best(self.hook_scores(tier, ready), self.keep_most(), false)
@@ -124,6 +126,18 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
   }
   let best = keep_best(self.hook_scores(first.tier, all), self.keep_most(), false)
   self.result(rule.id, "queue", Some(best[0]), false, best, best, form::Json::Str(self.task_blocker(best[0].target)), fair.trace)
+}
+
+///| `t` fits the task's hardware (and the plugin filter): it is one of `fit`, and of `ready` when it can start now,
+///| else refused for what it waits for.
+fn Ctx::task_fits(self : Ctx, t : Target, tier : Tier, scorers : Array[Scorer], tols : Array[Toleration], penalty : Double, fit : Array[Target], ready : Array[Candidate]) -> Unit {
+  fit.push(t)
+  let why = self.task_blocker(t)
+  if why == "" {
+    ready.push(self.score(t, None, tier, scorers, tols, penalty))
+  } else {
+    self.refuse(t.id, "", tier.name, blocker_code(why), why)
+  }
 }
 
 fn has_pair(ps : Array[(Target, Option[Account])], id : String) -> Bool {

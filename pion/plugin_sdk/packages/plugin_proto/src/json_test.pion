@@ -120,3 +120,49 @@ test "json: a memo gives the same values, skipping braces in strings and refusin
     panic("a broken object was kept")
   }
 }
+
+test "json: a copy is the caller's own: changing it changes neither the original nor a later parse" {
+  let memo = JsonMemo::new()
+  let big = "{\"id\":\"t-1\",\"labels\":{\"region\":\"vn\"},\"tags\":[\"x\",\"y\"],\"pad\":\"0123456789012345678901234567890123456789012345678901234567890\"}"
+  let doc = "{\"targets\":[" + big + "," + big + "],\"n\":1}"
+  let want = match parse_json(doc) {
+    Ok(v) => json_text(v)
+    Err(e) => panic(e)
+  }
+  for round in 0..<3 {
+    let got = match parse_json_memo(doc, memo) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    if json_text(got) != want {
+      panic("round " + round.to_string() + ": " + json_text(got) + " != " + want)
+    }
+    // Change a copy of what this parse gave, every object and array in it, as a filter adding fields would.
+    let mine = json_copy(got)
+    scribble(mine, round)
+    if json_text(got) != want || json_text(mine) == want {
+      panic("round " + round.to_string() + ": the copy is not its own")
+    }
+  }
+  if memo.entries.length() != 1 {
+    panic("one object kept: " + memo.entries.length().to_string())
+  }
+}
+
+fn scribble(v : Json, round : Int) -> Unit {
+  match v {
+    Json::Obj(es) => {
+      for e in es {
+        scribble(e.1, round)
+      }
+      es.push(("derived", Json::Int(round.to_int64())))
+    }
+    Json::Arr(xs) => {
+      for x in xs {
+        scribble(x, round)
+      }
+      xs.push(Json::Str("z"))
+    }
+    _ => ()
+  }
+}

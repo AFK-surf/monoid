@@ -37,7 +37,10 @@ struct JsonParser {
 /// Objects one parse shares with the next: an object that is an element of an array of the top object (the
 /// `targets` and `accounts` of a schedule request) and spans at least `MEMO_MIN_BYTES` is kept by its exact text,
 /// and a later parse meeting the same text takes the value kept instead of parsing it again. The value is the one
-/// the text parses to, so the answer is the same with or without a memo; only the work differs.
+/// the text parses to, so the answer is the same with or without a memo; only the work differs. A value kept is
+/// shared with every later parse that meets its text, so whoever parses with a memo never changes what it gets back
+/// nor hands it to code that may: `plugin_sdk` hands plugin code only strings and numbers read from it, or a
+/// `json_copy` of it. (Copying on every hit instead costs more than parsing again: a copy is as many allocations.)
 pub struct JsonMemo {
   mut entries : Array[(String, Json)]
 }
@@ -51,48 +54,46 @@ pub fn JsonMemo::new() -> JsonMemo {
   JsonMemo::{ entries: [] }
 }
 
-/// The value kept for `text`, if any: entries of another length are passed over without reading them.
-fn JsonMemo::find(self : JsonMemo, text : String) -> Option[Json] {
-  let n = text.length()
+/// The value kept for the object `src` holds at `at`, and how many bytes its text takes: an entry is taken when its
+/// text is what `src` says from `at` on (an object's text ends with its closing brace, so the object there is that
+/// one). Its last and middle bytes are read first, so an entry of another length or another middle costs two reads,
+/// not a comparison of its whole text.
+fn JsonMemo::find_at(self : JsonMemo, src : String, at : Int) -> Option[(Json, Int)] {
+  let room = src.length() - at
   for e in self.entries {
-    if e.0.length() == n && e.0 == text {
-      return Some(e.1)
+    let t = e.0
+    let n = t.length()
+    let mid = n / 2
+    if n <= room && src.code_unit_at(at + n - 1) == t.code_unit_at(n - 1) &&
+    src.code_unit_at(at + mid) == t.code_unit_at(mid) {
+      if src.slice(at, at + n) == t {
+        return Some((e.1, n))
+      }
     }
   }
   None
 }
 
-/// Where the object starting at `start` (its `{`) ends (one past its `}`), or -1 when it does not: strings are
-/// skipped whole (escapes included), so a brace inside one is not counted.
-fn object_end(src : String, start : Int) -> Int {
-  let n = src.length()
-  let mut depth = 0
-  let mut i = start
-  while i < n {
-    let c = src.code_unit_at(i) & 0xFF
-    if c == 34 {
-      i = i + 1
-      while i < n {
-        let d = src.code_unit_at(i) & 0xFF
-        if d == 92 {
-          i = i + 2
-        } else if d == 34 {
-          break
-        } else {
-          i = i + 1
-        }
+/// A deep copy of `v`: new arrays and objects all the way down (strings, which never change, are shared), the
+/// caller's own to change.
+pub fn json_copy(v : Json) -> Json {
+  match v {
+    Json::Arr(xs) => {
+      let out : Array[Json] = Array::with_capacity(xs.length())
+      for x in xs {
+        out.push(json_copy(x))
       }
-    } else if c == 123 || c == 91 {
-      depth = depth + 1
-    } else if c == 125 || c == 93 {
-      depth = depth - 1
-      if depth == 0 {
-        return i + 1
-      }
+      Json::Arr(out)
     }
-    i = i + 1
+    Json::Obj(es) => {
+      let out : Array[(String, Json)] = Array::with_capacity(es.length())
+      for e in es {
+        out.push((e.0, json_copy(e.1)))
+      }
+      Json::Obj(out)
+    }
+    other => other
   }
-  -1
 }
 
 fn jp_fail(p : JsonParser, msg : String) -> Unit {
@@ -526,25 +527,21 @@ fn jp_value(p : JsonParser, depth : Int) -> Json {
     match p.memo {
       Some(m) => if depth == 2 {
         let start = p.pos
-        let end = object_end(p.src, start)
-        if end - start >= MEMO_MIN_BYTES {
-          let text = p.src.slice(start, end)
-          match m.find(text) {
-            Some(v) => {
-              p.pos = end
-              return v
-            }
-            None => ()
+        match m.find_at(p.src, start) {
+          Some((v, n)) => {
+            p.pos = start + n
+            return v
           }
-          let v = jp_object(p, depth)
-          if p.err.length() == 0 && p.pos == end {
-            if m.entries.length() >= MEMO_MOST {
-              m.entries = []
-            }
-            m.entries.push((text, v))
-          }
-          return v
+          None => ()
         }
+        let v = jp_object(p, depth)
+        if p.err.length() == 0 && p.pos - start >= MEMO_MIN_BYTES {
+          if m.entries.length() >= MEMO_MOST {
+            m.entries = []
+          }
+          m.entries.push((p.src.slice(start, p.pos), v))
+        }
+        return v
       }
       None => ()
     }

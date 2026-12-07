@@ -12,7 +12,7 @@ fn manifest(sha : String) -> String {
   "{\n  \"schema\": 1,\n  \"id\": \"acme.calc\",\n  \"version\": \"1.0.0\",\n  \"name\": \"Calc\",\n  \"abi\": \"monoid-plugin-v1\",\n" +
   "  \"wasm\": { \"file\": \"plugin.wasm\", \"sha256\": \"" +
   sha +
-  "\" },\n  \"contributes\": { \"sched\": { \"hooks\": [\"score\"] } }\n}\n"
+  "\" },\n  \"contributes\": { \"sched\": { \"hooks\": [\"score\"], \"protocol\": 2 } }\n}\n"
 }
 
 test "cli: stamp rewrites only the hash" {

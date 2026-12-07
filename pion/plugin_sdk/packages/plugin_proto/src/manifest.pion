@@ -16,11 +16,19 @@ pub let SCHED_MAX_MEMORY_PAGES : Int64 = 64L
 pub let DEFAULT_MEMORY_PAGES : Int64 = 64L
 pub let MAX_FUEL_PER_CALL : Int64 = 100000000L
 /// Every host runs a schedule hook under the same fuel, so a plugin answers the same on every client and station:
-/// a call has at most `SCHED_MAX_FUEL_PER_CALL` (a schedule-only manifest may not ask for more) and all the calls
-/// of one decision together at most `SCHED_MAX_FUEL_PER_DECISION`, which bounds what plugins add to a decision
-/// (about 40 ms when every unit of it is the cheapest, a one-instruction loop, on `pion/wasm_vm` on a laptop core).
+/// a call has at most `SCHED_MAX_FUEL_PER_CALL` (a schedule-only manifest may not ask for more) and all of one
+/// plugin's calls and restarts in one decision together at most `SCHED_MAX_FUEL_PER_DECISION`, which bounds what each
+/// plugin adds to a decision (about 40 ms when every unit of it is the cheapest, a one-instruction loop, on
+/// `pion/wasm_vm` on a laptop core). Each plugin has that fuel of its own, whatever runs beside it: one that loops
+/// spends only its own, and a plugin decides the same alone or beside others.
+/// A manifest with schedule hooks that says no `fuelPerCall` gets the most a call may have: a hook reads a whole
+/// batch of candidates at once.
 pub let SCHED_MAX_FUEL_PER_CALL : Int64 = 10000000L
 pub let SCHED_MAX_FUEL_PER_DECISION : Int64 = 16000000L
+/// The schedule hooks' wire, which a manifest's `contributes.sched.protocol` must name: 2 hands a hook a whole batch
+/// (`targets`, `accounts`, `candidates` as index pairs). Protocol 1 (one object per candidate) is retired: a module
+/// built for it would read a batch as nothing and refuse every candidate, so its manifest is refused instead.
+pub let SCHED_PROTOCOL : Int64 = 2L
 pub let DEFAULT_FUEL_PER_CALL : Int64 = 2000000L
 pub let MAX_ASYNC_STEPS : Int64 = 16L
 pub let DEFAULT_ASYNC_STEPS : Int64 = 8L
@@ -51,6 +59,7 @@ pub struct WasmRef {
 pub struct SchedContrib {
   pub filter : Bool
   pub score : Bool
+  pub protocol : Int64
 }
 
 pub struct ViewContrib {
@@ -550,7 +559,7 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
   let mut sched : Option[SchedContrib] = None
   match jget(j, "sched") {
     Some(s) =>
-    if check_keys(v, s, "contributes.sched", ["hooks"]) {
+    if check_keys(v, s, "contributes.sched", ["hooks", "protocol"]) {
       let hooks = opt_str_list(v, s, "hooks", "contributes.sched", 2)
       let mut filter = false
       let mut score = false
@@ -566,7 +575,23 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
       if !filter && !score {
         v.add("contributes.sched.hooks", "missing", "name at least one of filter, score")
       }
-      sched = Some(SchedContrib::{ filter, score })
+      let protocol = match jget(s, "protocol") {
+        Some(Json::Int(n)) => {
+          if n != SCHED_PROTOCOL {
+            v.add("contributes.sched.protocol", "unsupported", "schedule protocol " + n.to_string() + " is not this host's (" + SCHED_PROTOCOL.to_string() + ": a batch a call); rebuild the plugin with the current plugin_sdk")
+          }
+          n
+        }
+        Some(_) => {
+          v.add("contributes.sched.protocol", "type", "must be an integer")
+          0L
+        }
+        None => {
+          v.add("contributes.sched.protocol", "missing", "say the schedule protocol the module was built for (" + SCHED_PROTOCOL.to_string() + "); a module built before batches reads them as nothing, so rebuild it with the current plugin_sdk")
+          0L
+        }
+      }
+      sched = Some(SchedContrib::{ filter, score, protocol })
     }
     None => ()
   }
@@ -914,12 +939,13 @@ fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
   false
 }
 
-fn parse_limits(v : V, j : Option[Json], sched_only : Bool) -> Limits {
+fn parse_limits(v : V, j : Option[Json], sched_only : Bool, has_sched : Bool) -> Limits {
   let mem_cap = if sched_only { SCHED_MAX_MEMORY_PAGES } else { MAX_MEMORY_PAGES }
   let fuel_cap = if sched_only { SCHED_MAX_FUEL_PER_CALL } else { MAX_FUEL_PER_CALL }
+  let fuel_dflt = if has_sched { SCHED_MAX_FUEL_PER_CALL } else { DEFAULT_FUEL_PER_CALL }
   let dflt = Limits::{
     max_memory_pages: DEFAULT_MEMORY_PAGES,
-    fuel_per_call: DEFAULT_FUEL_PER_CALL,
+    fuel_per_call: fuel_dflt,
     max_async_steps: DEFAULT_ASYNC_STEPS,
     max_concurrent_ops: DEFAULT_CONCURRENT_OPS,
   }
@@ -931,7 +957,7 @@ fn parse_limits(v : V, j : Option[Json], sched_only : Bool) -> Limits {
       }
       Limits::{
         max_memory_pages: opt_int(v, l, "maxMemoryPages", "limits", DEFAULT_MEMORY_PAGES, 1L, mem_cap),
-        fuel_per_call: opt_int(v, l, "fuelPerCall", "limits", DEFAULT_FUEL_PER_CALL, 1000L, fuel_cap),
+        fuel_per_call: opt_int(v, l, "fuelPerCall", "limits", fuel_dflt, 1000L, fuel_cap),
         max_async_steps: opt_int(v, l, "maxAsyncSteps", "limits", DEFAULT_ASYNC_STEPS, 0L, MAX_ASYNC_STEPS),
         max_concurrent_ops: opt_int(v, l, "maxConcurrentOps", "limits", DEFAULT_CONCURRENT_OPS, 1L, MAX_CONCURRENT_OPS),
       }
@@ -1007,7 +1033,7 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
     }
   }
   let capabilities = parse_capabilities(v, id, jget(j, "capabilities"))
-  let limits = parse_limits(v, jget(j, "limits"), is_sched_only(contributes))
+  let limits = parse_limits(v, jget(j, "limits"), is_sched_only(contributes), contributes.sched.is_some())
   match contributes.connect {
     Some(cc) =>
     if cc.identity_mode == "claimed" && !capabilities.identity_claim {

@@ -341,6 +341,9 @@ pub fn tolerates(ts : Array[Toleration], t : Taint) -> Bool {
 ///| A place work can run: a station (`kind` "station"), a task-only rig ("rig") or a sandbox ("sandbox").
 pub struct Target {
   raw : form::Json
+  ///| Where the world lists it (`world.targets[slot]`; -1 when not read from a world): two rows that say the same
+  ///| id are still two targets to a plugin.
+  slot : Int
   id : String
   kind : String
   wake : String
@@ -387,6 +390,7 @@ pub fn target_of(v : form::Json) -> Target {
   }
   Target::{
     raw: v,
+    slot: -1,
     id: jstr(v, "id", ""),
     kind: jstr(v, "kind", "station"),
     wake: jstr(v, "wakeState", "hot"),
@@ -434,6 +438,8 @@ pub fn target_label(t : Target, key : String) -> Option[String] {
 ///| A model account (a profile) a session runs on, hosted by one station and lent to others by its share scope.
 pub struct Account {
   raw : form::Json
+  ///| Where the world lists it (`world.accounts[slot]`; -1 when not read from a world).
+  slot : Int
   id : String
   profile_id : String
   runtime : String
@@ -475,6 +481,7 @@ pub fn account_of(v : form::Json) -> Account {
   let taints = taints_of(jfield(v, "taints"))
   Account::{
     raw: effective_raw(v, billing, priority, all, auto, stations, selector, taints),
+    slot: -1,
     id: id,
     profile_id: jstr(v, "profileId", id),
     runtime: jstr(v, "runtime", ""),
@@ -875,6 +882,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
       let raw = effective_raw(a.raw, billing, priority, all, auto, stations, selector, taints)
       return Account::{
         raw: raw,
+        slot: a.slot,
         id: a.id,
         profile_id: a.profile_id,
         runtime: a.runtime,

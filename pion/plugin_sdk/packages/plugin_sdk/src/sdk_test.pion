@@ -186,3 +186,29 @@ test "sdk: schedule answers are written straight, the bytes their Json gives" {
     ck(p.handle(op, req) == via_json && p.handle(op, req) == via_json, "op " + op.to_string() + ": " + p.handle(op, req) + " != " + via_json)
   }
 }
+
+/// Keeps a candidate only while its target, as the plugin reads it, has no `seen` field, then marks its copy:
+/// a plugin that changes what it reads changes nothing the next call is handed.
+fn marking_filter(req : SchedRequest) -> Array[Bool] {
+  let out : Array[Bool] = []
+  for c in req.candidates {
+    let t = c.target()
+    out.push(proto::jget(t, "seen") is None)
+    match t {
+      proto::Json::Obj(es) => es.push(("seen", proto::Json::Bool(true)))
+      _ => ()
+    }
+  }
+  out
+}
+
+test "sdk: a plugin that changes the target it read changes nothing the next call reads" {
+  let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(marking_filter), score: None })
+  let big = "{\"id\":\"t-big\",\"labels\":{\"region\":\"vn\"},\"cacheRepos\":[\"github.com/example-org/a\",\"github.com/example-org/b\",\"github.com/example-org/c\"]}"
+  let req = "{\"count\":2,\"request\":{},\"targets\":[" + big + "],\"accounts\":[],\"candidates\":[[0,-1],[0,-1]]}"
+  let want = "{\"status\":\"done\",\"data\":{\"keep\":[true,true]}}"
+  for _ in 0..<3 {
+    let got = p.handle(proto::OP_SCHED_FILTER, req)
+    ck(got == want, got)
+  }
+}

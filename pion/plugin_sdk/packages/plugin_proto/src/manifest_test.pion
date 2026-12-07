@@ -5,7 +5,7 @@ fn full_manifest() -> String {
   "\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" +
   SHA +
   "\",\"profile\":\"core1+bulk+signext\"}," +
-  "\"contributes\":{\"sched\":{\"hooks\":[\"filter\",\"score\"]}," +
+  "\"contributes\":{\"sched\":{\"hooks\":[\"filter\",\"score\"],\"protocol\":2}," +
   "\"views\":[{\"slot\":\"sidebar_applet\",\"id\":\"board\",\"title\":\"Board\"},{\"slot\":\"message_card\",\"mime\":\"application/vnd.acme.issue+json\"}]," +
   "\"tools\":[{\"name\":\"linear_get_issue\",\"description\":\"Read an issue\",\"inputSchema\":{\"type\":\"object\"}}]," +
   "\"connect\":{\"kind\":\"linear-comments\",\"identityMode\":\"external\"},\"hooks\":{\"events\":[\"turn.completed\"]}}," +
@@ -20,7 +20,7 @@ fn sched_manifest(extra : String) -> String {
   "{\"schema\":1,\"id\":\"acme.sched\",\"version\":\"1.0.0\",\"name\":\"S\",\"abi\":\"monoid-plugin-v1\"," +
   "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
   SHA +
-  "\"},\"contributes\":{\"sched\":{\"hooks\":[\"score\"]}}" +
+  "\"},\"contributes\":{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2}}" +
   extra +
   "}"
 }
@@ -82,10 +82,24 @@ test "manifest: defaults apply when limits and capabilities are absent" {
   match parse_manifest(sched_manifest("")) {
     Ok(m) => {
       ck(m.limits.max_memory_pages == DEFAULT_MEMORY_PAGES, "default memory")
-      ck(m.limits.fuel_per_call == DEFAULT_FUEL_PER_CALL, "default fuel")
+      ck(m.limits.fuel_per_call == SCHED_MAX_FUEL_PER_CALL, "a schedule hook reads a whole batch: the most a call may have")
       ck(m.capabilities.http.outbound.length() == 0 && !m.capabilities.identity_claim, "no grants")
       ck(m.wasm.profile == "core1+bulk+signext", "default profile")
       ck(is_sched_only(m.contributes), "sched only")
+    }
+    Err(xs) => ck(false, xs[0].message)
+  }
+}
+
+test "manifest: schedule hooks name their protocol, and only the batch one is taken" {
+  let plain = sched_manifest("")
+  refused(plain.replace(",\"protocol\":2", ""), "contributes.sched.protocol#missing")
+  refused(plain.replace("\"protocol\":2", "\"protocol\":1"), "contributes.sched.protocol#unsupported")
+  refused(plain.replace("\"protocol\":2", "\"protocol\":\"2\""), "contributes.sched.protocol#type")
+  match parse_manifest(plain) {
+    Ok(m) => match m.contributes.sched {
+      Some(sc) => ck(sc.protocol == SCHED_PROTOCOL && !sc.filter && sc.score, "protocol 2")
+      None => ck(false, "no sched")
     }
     Err(xs) => ck(false, xs[0].message)
   }
@@ -182,7 +196,7 @@ test "manifest: contributions are validated" {
   refused(mut_full(",\"mime\":\"application/vnd.acme.issue+json\"", ""), "contributes.views[1].mime#missing")
   refused(mut_full("\"name\":\"linear_get_issue\"", "\"name\":\"Linear Get\""), "contributes.tools[0].name#invalid")
   refused(mut_full("\"events\":[\"turn.completed\"]", "\"events\":[\"vault.opened\"]"), "contributes.hooks.events#invalid")
-  refused(sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"]}}", "{}"), "contributes#missing")
+  refused(sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2}}", "{}"), "contributes#missing")
   let two_tools = mut_full(
     "{\"name\":\"linear_get_issue\",\"description\":\"Read an issue\",\"inputSchema\":{\"type\":\"object\"}}",
     "{\"name\":\"t\",\"description\":\"a\"},{\"name\":\"t\",\"description\":\"b\"}",

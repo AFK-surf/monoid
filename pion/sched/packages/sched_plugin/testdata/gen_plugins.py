@@ -5,10 +5,12 @@ Each is a tiny `monoid-plugin-v1` module (the canonical exports over a bump allo
 `monoid_plugin_invoke` answers an envelope with one item per candidate (it reads the batch's size
 from the request's leading `{"count":N`) or misbehaves on purpose: loops forever, traps, reads out
 of bounds, grows memory past the sandbox, imports what a schedule hook may not, keeps state from
-one call to the next, reads the sign of a NaN, or answers bytes no host should accept. They are made here, not by pionc, so each misbehaviour is
+one call to the next, reads the sign of a NaN, spends fuel starting up, or answers bytes no host should accept. They are made here, not by pionc, so each misbehaviour is
 exactly the instruction it names and nothing a compiler adds. The real plugin the vectors run,
 `sched_vn_affinity.wasm`, is pionc's build of `pion/plugin_sdk/examples/sched_vn_affinity` (its
-hash is the one that example's manifest commits; `sched_plugin`'s tests hold the copy to it).
+hash is the one that example's manifest commits; `sched_plugin`'s tests hold the copy to it), and
+`legacy_vn_affinity.wasm` with its manifest is that example as built for schedule protocol 1 (one object per
+candidate), kept so the host is held to refusing it.
 
 usage: gen_plugins.py [--check]     (--check: exit 1 when a committed file differs)
 """
@@ -99,11 +101,12 @@ def memcpy(dst_local, src, n):
     return lget(dst_local) + i32c(src) + i32c(n) + b"\xfc\x0a\x00\x00"
 
 
-def build(answers, invoke_body=None, imports=(), abi=1, init=b'{"status":"done","data":null}', mem_min=1, start_loop=False, pre=b"", globals_extra=0):
+def build(answers, invoke_body=None, imports=(), abi=1, init=b'{"status":"done","data":null}', mem_min=1, start_loop=False, pre=b"", globals_extra=0, start=None, abi_pre=b"", init_pre=b""):
     """answers: {op: bytes | Rep}, the answer `monoid_plugin_invoke` gives for an op (else an error envelope).
 
     A `Rep` answer is built per call: its prefix, then its item once per candidate (comma-separated, `extra` more
-    than the request's count), then its suffix. `pre` runs first on every invoke (it may patch the items)."""
+    than the request's count), then its suffix. `pre` runs first on every invoke (it may patch the items); `start` is a start function's code, and `abi_pre` and
+    `init_pre` run first in `monoid_plugin_abi` and `monoid_plugin_init`."""
     data = {INIT_AT: init}
     at = DATA_AT
     packs = {}
@@ -156,8 +159,8 @@ def build(answers, invoke_body=None, imports=(), abi=1, init=b'{"status":"done",
         + lget(1) + END
     )
     free = b"\x00" + END
-    abi_body = b"\x00" + i32c(abi) + END
-    init_body = b"\x00" + i64c(packed(INIT_AT, len(init))) + END
+    abi_body = b"\x00" + abi_pre + i32c(abi) + END
+    init_body = b"\x00" + init_pre + i64c(packed(INIT_AT, len(init))) + END
     if invoke_body is None:
         # Fixed answers by op (heap back to HEAP0: the request is never read), or answers of the batch's size.
         chain = b""
@@ -170,6 +173,8 @@ def build(answers, invoke_body=None, imports=(), abi=1, init=b'{"status":"done",
     funcs = [(1, alloc), (2, free), (0, abi_body), (3, init_body), (4, invoke_body)]
     if start_loop:
         funcs.append((5, b"\x00\x03\x40\x0c\x00" + END + END))
+    elif start is not None:
+        funcs.append((5, b"\x00" + start + END))
     func_sec = vec([uleb(t) for t, _ in funcs])
     mem_sec = vec([b"\x00" + uleb(mem_min)])
     glob_sec = vec([bytes([I32, 1]) + i32c(HEAP0) + END] + [bytes([I32, 1]) + i32c(0) + END] * globals_extra)
@@ -188,7 +193,7 @@ def build(answers, invoke_body=None, imports=(), abi=1, init=b'{"status":"done",
     if imports:
         out += section(2, imp_sec)
     out += section(3, func_sec) + section(5, mem_sec) + section(6, glob_sec) + section(7, exp_sec)
-    if start_loop:
+    if start_loop or start is not None:
         out += section(8, uleb(ni + 5))
     out += section(10, code_sec) + section(11, data_sec)
     return out
@@ -260,7 +265,7 @@ SCORES_ITEM = DATA_AT + ((len(SCORES_PREFIX) + 7) & ~7)
 
 
 def spin(n):
-    """Counts global 1 down from n: about 4 fuel a turn."""
+    """Counts global 1 down from n: 8 fuel a turn."""
     return (
         i32c(n) + gset(1)
         + b"\x02\x40\x03\x40"
@@ -330,6 +335,13 @@ def plugins():
     loop_body = b"\x00\x03\x40\x0c\x00" + END + i64c(0) + END
     p["loop_max"] = (both, {"fuelPerCall": 10000000}, build({}, invoke_body=loop_body))
     p["loop_max_b"] = (both, {"fuelPerCall": 10000000}, build({}, invoke_body=loop_body))
+    # the same loop under an id that sorts before every other plugin's: it is asked first and spends its own share
+    p["a_loop"] = (both, {"fuelPerCall": 10000000}, build({}, invoke_body=loop_body), {"id": "a.loop"})
+    # spends about 2M fuel in its start function, 1M in monoid_plugin_abi and 4M in monoid_plugin_init, then traps on
+    # every call: each restart costs about 7M of its fuel, all three parts charged
+    p["slow_restart"] = (both, {"fuelPerCall": 10000000}, build({}, invoke_body=invoke_then(UNREACHABLE), start=spin(250000), abi_pre=spin(125000), init_pre=spin(500000), globals_extra=1))
+    # a schedule filter that also offers a tool: this host serves only its schedule hook
+    p["mixed"] = (["filter"], {}, build({OP_FILTER: KEEP}), {"contributes": {"tools": [{"name": "calc", "description": "Adds numbers."}]}})
     p["bad_abi"] = (both, {}, build({OP_FILTER: KEEP}, abi=2))
     p["init_fails"] = (both, {}, build({OP_FILTER: KEEP}, init=b'{"status":"error","code":"bad_config","message":"no"}'))
     p["start_loop"] = (both, {"fuelPerCall": 100000}, build({OP_FILTER: KEEP}, start_loop=True))
@@ -348,16 +360,17 @@ def plugins():
     return p
 
 
-def manifest(key, hooks, limits, wasm):
+def manifest(key, hooks, limits, wasm, more=None):
+    more = more or {}
     m = {
         "schema": 1,
-        "id": "test.sched." + key.replace("_", "-"),
+        "id": more.get("id", "test.sched." + key.replace("_", "-")),
         "version": "0.1.0",
         "name": "Test " + key,
         "summary": "A hand-assembled schedule plugin for sched_plugin's tests.",
         "abi": "monoid-plugin-v1",
         "wasm": {"file": key + ".wasm", "sha256": hashlib.sha256(wasm).hexdigest(), "profile": "core1+bulk+signext"},
-        "contributes": {"sched": {"hooks": hooks}},
+        "contributes": dict({"sched": {"hooks": hooks, "protocol": 2}}, **more.get("contributes", {})),
         "limits": dict({"maxMemoryPages": 64, "fuelPerCall": 2000000}, **limits),
     }
     return (json.dumps(m, indent=2) + "\n").encode()
@@ -366,8 +379,10 @@ def manifest(key, hooks, limits, wasm):
 def main():
     check = "--check" in sys.argv[1:]
     stale = []
-    for key, (hooks, limits, wasm) in sorted(plugins().items()):
-        for fname, data in [(key + ".wasm", wasm), (key + ".manifest.json", manifest(key, hooks, limits, wasm))]:
+    for key, spec in sorted(plugins().items()):
+        hooks, limits, wasm = spec[:3]
+        more = spec[3] if len(spec) > 3 else None
+        for fname, data in [(key + ".wasm", wasm), (key + ".manifest.json", manifest(key, hooks, limits, wasm, more))]:
             path = os.path.join(HERE, fname)
             have = open(path, "rb").read() if os.path.exists(path) else None
             if have != data:

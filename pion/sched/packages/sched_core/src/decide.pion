@@ -42,7 +42,7 @@ pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::
   while i < ts.length() {
     let t = target_of(ts[i])
     if t.id != "" {
-      targets.push(t)
+      targets.push(Target::{ ..t, slot: i })
     }
     i = i + 1
   }
@@ -52,7 +52,7 @@ pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::
   while i < xs.length() {
     let a = account_of(xs[i])
     if a.id != "" {
-      accounts.push(apply_account_policy(a, policy.account_policies))
+      accounts.push(apply_account_policy(Account::{ ..a, slot: i }, policy.account_policies))
     }
     i = i + 1
   }
