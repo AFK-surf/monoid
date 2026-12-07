@@ -340,10 +340,11 @@ pub fn signer(s : LockState, key : String, now : Double?) -> Signer? {
 
 ///|
 /// Whether a device or passkey of `sub` an entry signed by `by` puts in is the person's own: put in by an own one of
-/// theirs, or by an owner or admin while they have had none that signs (`was`: the same device as it stood).
+/// theirs, or by an owner or admin while they have had none that signs (`was`: the same device as it stood, the same
+/// person's with the same key: one moved to another person's name is never kept theirs).
 fn own_of(s : LockState, sub : String, by : Signer, was : Device?, key : String?) -> Bool {
   let kept = match was {
-    Some(w) => w.own && w.sign_key == key
+    Some(w) => w.own && w.sub == sub && w.sign_key == key
     None => false
   }
   @role.own_device(by.sub == sub, kept, role_named(by.role), s.signed.contains(sub))
