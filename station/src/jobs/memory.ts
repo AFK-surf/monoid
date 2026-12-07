@@ -41,6 +41,7 @@ import { RUNTIME_KINDS } from "../agents/runtime.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type ProcessInfo, platform, treeOf } from "../platform/index.ts";
+import { runnerBinary } from "../platform/processes.ts";
 import type { Store } from "../store/store.ts";
 import type { DirectorySession } from "../store/session-directory.ts";
 import type { ProcessJob } from "../store/process-jobs.ts";
@@ -266,7 +267,7 @@ export function detachedOrphanUnits(
     if (pids.length === 0) continue;
     const bytes = pids.reduce((n, id) => n + (byPid.get(id)?.bytes ?? 0), 0);
     const big = pids.reduce((b, id) => ((byPid.get(id)?.bytes ?? 0) > (byPid.get(b)?.bytes ?? 0) ? id : b), pid);
-    const program = (byPid.get(big)?.command ?? "").split("/").at(-1) || "a command";
+    const program = (byPid.get(big)?.command ?? "").split(/[\\/]/).at(-1) || "a command";
     const dir = cwds.get(pid)!;
     if (!owners.has(dir)) owners.set(dir, sessionAt(dir));
     units.push({
@@ -312,7 +313,7 @@ export function unitsOf(table: readonly ProcessInfo[], jobs: readonly WatchedJob
       if (pids.length === 0) continue;
       // Named by its biggest process, the one people would recognize (node, cargo, zig), and the command's pid.
       const big = pids.reduce((b, pid) => ((byPid.get(pid)?.bytes ?? 0) > (byPid.get(b)?.bytes ?? 0) ? pid : b), child);
-      const program = (byPid.get(big)?.command ?? "").split("/").at(-1) || "a command";
+      const program = (byPid.get(big)?.command ?? "").split(/[\\/]/).at(-1) || "a command";
       units.push({ key: `pid:${child}`, session: a.session, job: null, label: `command ${program} (pid ${child})`, pids, bytes: sum(pids) });
     }
   }
@@ -329,7 +330,7 @@ export function unitsOf(table: readonly ProcessInfo[], jobs: readonly WatchedJob
     const pids = under([proc.pid]);
     if (pids.length === 0) continue;
     const big = pids.reduce((b, pid) => ((byPid.get(pid)?.bytes ?? 0) > (byPid.get(b)?.bytes ?? 0) ? pid : b), proc.pid);
-    const program = (byPid.get(big)?.command ?? proc.command).split("/").at(-1) || "a command";
+    const program = (byPid.get(big)?.command ?? proc.command).split(/[\\/]/).at(-1) || "a command";
     units.push({ key: `orphan:${proc.pid}`, session: was.session, job: null, label: `command ${program} (pid ${proc.pid}, left running after its shell ended)`, pids, bytes: sum(pids), orphan: true });
   }
   return units;
@@ -886,11 +887,14 @@ export function liveMemory(o: { data: string; store: Store; jobs: Jobs; notify: 
       else if (unit.session !== null) o.notify(unit.session, text);
     },
     stopJob: async (id) => void (await o.jobs.stop(id)),
-    signal: (pid, signal) => {
-      try {
-        process.kill(pid, signal);
-      } catch {}
-    },
+    signal: signalOn(platform.os, {
+      kill: (pid, signal) => process.kill(pid, signal),
+      runner: (args) => {
+        const child = spawn(runnerBinary(), args, { stdio: "ignore", windowsHide: true });
+        child.on("error", (error) => log.warn("memory", "the runner did not start", { args, error: error.message }));
+        child.on("exit", (code) => code !== 0 && log.warn("memory", "the runner did not pause or let go on", { args, code }));
+      },
+    }),
     self: process.pid,
     orphanRoots: async () => {
       const realData = await realpath(o.data).catch(() => null);
@@ -914,6 +918,19 @@ export function liveMemory(o: { data: string; store: Store; jobs: Jobs; notify: 
     beforeFirstLook: () => resumePausedBefore(pausedFile, (pids) => watch.resumeSaved(pids)),
   });
   return watch;
+}
+
+/// How the watch signals a process on `os`. Windows has no SIGSTOP or SIGCONT (Node's `process.kill` with them ends
+/// nothing and pauses nothing): there the runner suspends or resumes every thread of the process (`stillfail-runner
+/// --suspend|--resume <pid>`, NtSuspendProcess), started and left to run; any other signal, or any signal elsewhere, is
+/// `kill`'s. Neither ever throws to the watch: a process gone meanwhile is nothing to do.
+export function signalOn(os: string, o: { kill(pid: number, signal: NodeJS.Signals): void; runner(args: string[]): void }): (pid: number, signal: NodeJS.Signals) => void {
+  return (pid, signal) => {
+    try {
+      if (os === "windows" && (signal === "SIGSTOP" || signal === "SIGCONT")) o.runner([signal === "SIGSTOP" ? "--suspend" : "--resume", String(pid)]);
+      else o.kill(pid, signal);
+    } catch {}
+  };
 }
 
 /// Lets go on what a station before this one paused and wrote down in `file` (it ended or restarted before it let

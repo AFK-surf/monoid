@@ -9,6 +9,8 @@
 #include <string.h>
 #include <wchar.h>
 
+#include "../../../station/packages/host_shim/native/job_memory_fence.h"
+
 wchar_t *hc_win_wide(const char *text);
 wchar_t *hc_win_path(const char *path);
 char *hc_win_utf8(const wchar_t *wide, int32_t *out_len);
@@ -594,9 +596,8 @@ int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_
   console_in = console_out = NULL;
 
   b->job = CreateJobObjectW(NULL, NULL);
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { 0 };
-  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (!b->job || !SetInformationJobObject(b->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) goto done;
+  // Fenced as the station's jobs are (job_memory_fence.h), the fence left off where the system refuses it.
+  if (!b->job || !sf_job_memory_fence(b->job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)) goto done;
   SIZE_T attr_bytes = 0;
   InitializeProcThreadAttributeList(NULL, 1, 0, &attr_bytes);
   attr = attr_bytes ? malloc(attr_bytes) : NULL;

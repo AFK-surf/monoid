@@ -31,6 +31,7 @@
 
 #include "station_sys.h"
 #include "../../../../station/packages/host_shim/native/station_host.h"
+#include "../../../../station/packages/host_shim/native/job_memory_fence.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -1664,6 +1665,9 @@ int64_t sts_proc_spawn(
         /* Fail-closed Job Object assignment BEFORE ResumeThread (without KILL_ON_JOB_CLOSE
          * so closing the handle or station handover never kills detached lasting jobs). */
         h_job = CreateJobObjectW(NULL, NULL);
+        /* Its memory fenced (job_memory_fence.h: the Node station's `stillfail-runner --job` the same), the fence
+         * left off where the system refuses it. */
+        if (h_job != NULL) sf_job_memory_fence(h_job, 0);
         if (h_job == NULL || !AssignProcessToJobObject(h_job, pi.hProcess)) {
             DWORD jerr = GetLastError();
             TerminateProcess(pi.hProcess, 1);
