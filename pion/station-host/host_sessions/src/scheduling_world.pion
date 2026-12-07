@@ -106,7 +106,7 @@ fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String
 // What pion/sched projects the world of (`project_world_json`'s input): the stations' rows as they are, this
 // station's accounts for workspace `ws` in full (so its own summary is read no further: `fullAccountStations`), every
 // other station's by the summary it says, and one of its own for a station from before that says none. `usable`: the
-// accounts of this station's that can run a session now with their sessions and caps (account_summary.pion), so this
+// accounts of this station's with their sessions, caps and circuits as they are now (account_summary.pion), so this
 // station is judged by what it tells the others of itself; none given, every enabled profile of the workspace, with
 // nothing said of its sessions.
 fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, here : String, ws : String, home : Option[String], usable : Option[Array[UsableAccount]] = None) -> base_codec::Json {
@@ -131,6 +131,7 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
         if a.disabled.length() > 0 { fields.push(("disabledModels",summary_models(a.disabled))) }
         let health : Array[(String,base_codec::Json)] = [("globalActiveSessions",base_codec::json_int(a.active))]
         match a.cap { Some(cap) if cap > 0 => health.push(("maxConcurrentSessions",base_codec::json_int(cap))); _ => () }
+        for kv in a.circuit.fields() { health.push(kv) }
         fields.push(("health",base_codec::json_obj(health)))
         accounts.push(base_codec::json_obj(fields))
       }

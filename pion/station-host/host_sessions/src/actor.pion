@@ -508,6 +508,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if signin_due >= 0L && (wait_ms < 0L || signin_due < wait_ms) { wait_ms = signin_due }
         let round_ms = profiles.round_delay(owner.wall_ms(w))
         if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
+        let circuit_ms = owner.failover.circuits_delay(owner.wall_ms(w))
+        if circuit_ms >= 0L && circuit_ms < wait_ms { wait_ms = circuit_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
         if serving {
@@ -1248,6 +1250,7 @@ fn actor_handle_ended_with(
   }
   match w_opt { Some(w) => run.input.release(w); None => () }
   let _ = owner.active.remove(key)
+  circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, owner.stopping.get(key) == Some(turn), now_ms)
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
   if owner.stopping.get(key) == Some(turn) {

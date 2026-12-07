@@ -11,3 +11,8 @@
   same input gives the same bytes on every end; only a world of the stations as they are now reads them.
 - A schedule signal only orders (`PreferNoSchedule`): it never refuses a candidate, and with no policy in force the
   account pick reads none.
+- An account's circuit (`circuit_breaker.pion`) is one with its `spent` mark: whatever takes an account out of use for a
+  while opens it, and nothing keeps a second count of the same failures. It changes only as it is asked or told, at the
+  actor's clock, never by a timer of its own, and fails open: a probe that is not under way, or is for too long, holds
+  nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
+  alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`.

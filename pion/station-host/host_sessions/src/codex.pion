@@ -110,7 +110,8 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json) -> Unit {
       let why = if reason == "model_unsupported" {
         if message.trim() != "" { "model_unsupported: " + message.trim() } else { reason }
       } else if bare { "{\"detail\":\"Bad Request\"}" } else { "Codex turn failed" }
-      let kind = if reason == "model" && !bare { TurnFailKind::Model } else { TurnFailKind::Other }
+      // (what the generic words do not say of a limit or a 5xx: its account's, failover.pion and circuit_breaker.pion)
+      let kind = if bare || reason == "model_unsupported" { TurnFailKind::Other } else if reason == "rate_limit" { TurnFailKind::RateLimit } else if reason == "overloaded" || upstream_failed(TurnFailKind::Other,message + " " + base_codec::json_stringify(prop(prop(final_turn,"error"),"codexErrorInfo"))) { TurnFailKind::Overloaded } else if reason == "model" { TurnFailKind::Model } else { TurnFailKind::Other }
       codex_finish(state,turn,Some(why),fail_kind=kind)
     }
     break

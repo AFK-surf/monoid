@@ -20,7 +20,7 @@ fn candidate_health_at(db : sql_db::Db, id : String, owner : Option[TurnOwner], 
   let quota = station_drivers::parse_stored_profile_quota(text_column(saved, "quota_json"))
   let eff_acc = if account_key != "" { account_key } else { stored_account_key(db, id).unwrap_or("") }
   let spent = match owner {
-    Some(o) => o.failover.is_spent(id, quota, now_ms, account_key=eff_acc)
+    Some(o) => account_circuit(o, id, eff_acc, quota, now_ms).open()
     None => false
   }
   station_drivers::ProfileHealth::{ check: check, quota: quota, spent: spent, host_unreachable: host_unreachable }
@@ -164,6 +164,7 @@ fn select_profile_with_config(
   let down : Map[String, Bool] = Map::new()
   let accounts : Map[String, String] = Map::new()
   let eff_models : Map[String, String] = Map::new()
+  let circuits : Map[String, AccountCircuit] = Map::new()
   for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id, active.get(id).unwrap_or(0) + 1) }
   for entry in raw {
     let id = field(entry, "id")
@@ -189,7 +190,10 @@ fn select_profile_with_config(
     eff_models.set(id, eff_model_str)
     let unsupported = owner.failover.is_model_unsupported(acc_key, eff_model_str, health.check, now_ms)
     if !allow_unhealthy_fallback {
-      if health.spent || unsupported { continue }
+      if unsupported { continue }
+      // (one whose circuit is open is left to `pick_among`, where a policy in force reads why it is not taken)
+      let circuit = account_circuit(owner, id, acc_key, health.quota, now_ms)
+      circuits.set(id, circuit)
       match health.check {
         Some(check) if check.state == "login" || check.state == "failed" => continue
         Some(check) if strict && check.models.length() > 0 && model.is_some() && !has_name(check.models, model.unwrap_or("")) => continue
@@ -198,7 +202,7 @@ fn select_profile_with_config(
       let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
       if quota_is_blocked_for(health, eff_model) { continue }
       if station_drivers::quota_unavailable(health) { continue }
-      if station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota) { continue }
+      if !circuit.open() && station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota) { continue }
     } else {
       match health.check {
         Some(check) if check.state == "login" || check.state == "failed" => continue
@@ -238,7 +242,7 @@ fn select_profile_with_config(
   }
   let loads = fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, owner.borrow.slots_snapshot()) }
   let of = match ws { Some(id) => id; None => home.unwrap_or("") }
-  pick_among(db, owner.data, cfg, of, raw, candidates, runtime, model, strict, signals, down, accounts, loads, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms))
+  pick_among(db, owner.data, cfg, of, raw, candidates, runtime, model, strict, signals, down, accounts, loads, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), circuits~)
 }
 
 // The pick among `candidates` (their entries in `raw`, config.json's profiles) for a session of workspace `ws`:
@@ -249,13 +253,16 @@ fn select_profile_with_config(
 // or a candidate sets
 // what it judges by, the pick is the policy's among the same candidates (account_route_sched.pion). `uncapped`: the
 // sessions taken as none. `admit`: a new chat's, whose placement's rule says first which of them it may run on.
-fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, soft~ : Array[host_plugins::SoftTaint] = []) -> Result[station_drivers::Profile, String] {
+// `circuits`: the candidates' circuits (none given: closed). One that is open is never picked: a policy reads it, so a
+// rule spills over on `circuit_open`, and is told why it was refused.
+fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, soft~ : Array[host_plugins::SoftTaint] = [], circuits~ : Map[String, AccountCircuit] = Map::new()) -> Result[station_drivers::Profile, String] {
+  let open = fn(id : String) -> Bool { match circuits.get(id) { Some(c) => c.open(); None => false } }
   let routed = match sched_route_policy(db, ws) {
     Ok(Some(r)) => r
     Ok(None) => {
       // (the policy `admit` was read of is in force no more: the full ones it was to judge are no candidates either)
       let free : Array[station_drivers::Profile] = []
-      for p in candidates { if admit.is_none() || !station_drivers::is_session_capped(p, (signals.max_sessions_fn)(p.id), (signals.load_fn)(p.id)) { free.push(p) } }
+      for p in candidates { if !open(p.id) && (admit.is_none() || !station_drivers::is_session_capped(p, (signals.max_sessions_fn)(p.id), (signals.load_fn)(p.id))) { free.push(p) } }
       return station_drivers::pick_profile(free, model, signals, strict)
     }
     Err(e) => return Err(e)
@@ -272,15 +279,17 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
     if !unsaid && (admit.is_some() || !station_drivers::is_session_capped(p, (signals.max_sessions_fn)(p.id), sessions(p.id))) { known.push(p) }
   }
   let (here, _) = sched_here(data)
-  match admit { Some(a) => known = a.admitted(here, raw, known, runtime, model, strict, judged, down)?; None => () }
-  let picked = station_drivers::pick_profile(known, model, judged, strict)
-  if picked.is_err() { return picked }
+  match admit { Some(a) => known = a.admitted(here, raw, known, runtime, model, strict, judged, down, circuits~)?; None => () }
+  let fit : Array[station_drivers::Profile] = []
+  for p in known { if !open(p.id) { fit.push(p) } }
+  let picked = station_drivers::pick_profile(fit, model, judged, strict)
+  if picked.is_err() && fit.length() == known.length() { return picked }
   let request = sched_route_request(here, runtime, model)
   // (a plugin's live signal on this station or a candidate makes the pick the policy's too, so the signal is read)
   let ids : Array[String] = []
   for p in known { ids.push(p.id) }
   if !routed.of_accounts(request, signals.now_ms) && !sched_candidates_marked(raw, known) && !sched_soft_names(soft, here, ids) { return picked }
-  sched_pick_account(routed.policy, request, cfg, here, raw, known, runtime, model, strict, judged, down, signals.now_ms, soft~)
+  sched_pick_account(routed.policy, request, cfg, here, raw, known, runtime, model, strict, judged, down, signals.now_ms, soft~, circuits~)
 }
 
 fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
@@ -377,7 +386,7 @@ fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner
     Ok(p) => p
     Err(_) => return true
   }
-  let health = candidate_health_at(db, prof_id, Some(owner), now_ms)
+  let health = candidate_health_at(db, prof_id, Some(owner), now_ms, account_key=resolve_account_key(db, prof))
   if health.spent { return true }
   match health.check {
     Some(check) if check.state == "login" || check.state == "failed" => return true
@@ -850,6 +859,8 @@ fn handle_turn_ended_failover_with(
   if error_msg == "model_unsupported" || error_msg.starts_with("model_unsupported:") {
     return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
   }
+  // (a provider's 5xx says nothing of the model: it counts against the account's circuit, circuit_breaker.pion)
+  if upstream_failed(fail_kind, error_msg) { return false }
   let reason = match fail_kind {
     TurnFailKind::ModelUnsupported => station_drivers::FailureReason::Model
     TurnFailKind::RateLimit => station_drivers::FailureReason::RateLimit

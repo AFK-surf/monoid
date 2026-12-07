@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { createServer as httpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import type { WebSocket } from "ws";
@@ -135,8 +135,9 @@ async function plane(stateOf: (station: string) => object, withHub: boolean) {
   return { origin: `http://${authority}`, state, push, puts, syncs, recordsOf, describesOf, onHub: (station: string) => [...hubs.values()].includes(station) };
 }
 
-/// A fake Claude Code whose every turn stays under way until `<out>/release` is there (then ends as answered). Each
-/// turn it begins is said in `<out>/started`: its station and the account's home it was started on.
+/// A fake Claude Code whose every turn stays under way until `<out>/release` is there (then ends as answered), or, while
+/// `<out>/fail` is there, ends at once as its provider's 503. Each turn it begins is said in `<out>/started`: its
+/// station and the account's home it was started on.
 function heldClaude(dir: string) {
   writeFileSync(join(dir, "claude"), `#!/bin/sh
 sid=""
@@ -145,6 +146,10 @@ while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
   echo "$FAKE_STATION \${CLAUDE_CONFIG_DIR##*/}" >> "$FAKE_OUT/started"
   printf '%s\\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
+  if [ -f "$FAKE_OUT/fail" ]; then
+    printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"API Error: 503 Service Unavailable"}'
+    continue
+  fi
   while [ ! -f "$FAKE_OUT/release" ]; do sleep 0.1; done
   printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
 done
@@ -388,6 +393,66 @@ test("a chat is placed on the main station while its account has a session free,
     // The main station away: the standby.
     await ra.up.stop();
     await given("placed on the standby while the main station is away", async () => (await placed()) === w.b.id, w.detail, 40_000);
+  } finally {
+    await w.stopAll();
+  }
+});
+
+test("an account whose provider fails three turns is said open by its station: a chat goes to the standby for circuit_open alone, and back once one turn tried it", { skip, timeout: 120_000 }, async () => {
+  const w = await workspace(true, [stationOf("main", "acct-main"), stationOf("standby", "acct-standby")], true);
+  try {
+    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
+    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    // Spills over on an open circuit alone; three failures open it, for 6 s give or take a fifth, and one success closes it.
+    const policy = {
+      ...mainFirst, rules: [{ ...mainFirst.rules[0]!, spilloverOn: ["circuit_open"] }],
+      accountResilience: { circuitOpenAfterFailures: 3, circuitHalfOpenAfterMs: 6000, circuitCloseAfterSuccesses: 1 },
+    };
+    const put = await write(toA, policy);
+    assert.equal(put.status, 200, put.body);
+    await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
+    const decide = async () => {
+      const r = await adminCall(toB, "POST", "/scheduling/explain", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ request: { kind: "chat_placement", runtime: "claude", key: "chat-1" } })));
+      assert.equal(r.status, 200, r.body);
+      return JSON.parse(r.body) as { decision: { selected: null | { targetId: string } }; trace: { evaluatedTiers: { name: string; spilloverReason?: string }[]; filteredOut: { code: string }[] } };
+    };
+    const on = (what: string, station: string) => given(what, async () => { const d = await decide(); return d.decision.selected?.targetId === station ? d : null; }, w.detail);
+    const said = () => (w.p.describesOf(w.a.id).at(-1)?.scheduling?.accountSummary ?? [])[0];
+    const says = (circuit: string | undefined) => given(`the main station says its circuit ${circuit ?? "closed"}`, () => said() !== undefined && said().circuit === circuit, () => `${JSON.stringify(said())}\n${w.detail()}`);
+    const begin = async () => {
+      const made = await http(ra.up.door, "/admin-api/sessions", { body: { runtime: "claude", profile: "acct-main" } });
+      assert.equal(made.status, 200, made.text);
+      const sent = await http(ra.up.door, `/admin-api/threads/${made.json.thread?.id ?? made.json.thread?.thread?.id}/messages`, { body: { text: "go" } });
+      assert.ok(sent.status < 300, sent.text);
+    };
+    const failed = () => rows<{ n: number }>(w.a.data, "SELECT COUNT(*) AS n FROM turns WHERE outcome = 'failed'")[0]!.n;
+    await on("placed on the main station", w.a.id);
+
+    writeFileSync(join(w.out, "fail"), "1");
+    for (let i = 1; i <= 3; i++) {
+      assert.equal(said().circuit, undefined, `${i - 1} failures: closed`);
+      await begin();
+      await given(`${i} turns failed`, () => failed() === i, w.detail);
+    }
+    await says("open");
+    const spilled = await on("placed on the standby", w.b.id);
+    assert.equal(spilled.trace.evaluatedTiers[0]!.spilloverReason, "circuit_open", JSON.stringify(spilled.trace));
+    assert.ok(spilled.trace.filteredOut.some((f) => f.code === "CIRCUIT_OPEN"), JSON.stringify(spilled.trace.filteredOut));
+    assert.deepEqual(said(), { runtime: "claude", billing: "prepaid", egressGroup: "egress-east", models: ["claude-opus-5-5"], circuit: "open", usableCount: 1, maxConcurrent: 8, activeSessions: 0 });
+
+    // Nothing happens on the main station: it says itself that its account may be tried, and takes the chat again.
+    await says("half_open");
+    await on("placed on the main station to try it", w.a.id);
+    // One turn tries it, and while it is under way the others go to the standby. It is answered: closed.
+    rmSync(join(w.out, "fail"));
+    await begin();
+    await says("open");
+    await on("placed on the standby while it is tried", w.b.id);
+    writeFileSync(join(w.out, "release"), "1");
+    await says(undefined);
+    await on("placed on the main station again", w.a.id);
+    assert.equal(failed(), 3);
+    assert.ok(!JSON.stringify(w.p.describesOf(w.a.id)).includes("acct-main"), "no account id leaves the station");
   } finally {
     await w.stopAll();
   }
