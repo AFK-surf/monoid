@@ -182,6 +182,88 @@ pub fn StormTracker::sample(self : StormTracker, conn_id : Int64, now : TrafficS
   }
 }
 
+// ── A minute of connection looks summed (mirrors `station/src/mesh/storms.ts` `KeepaliveMinute`) ──
+//
+// Observation only: the packets of each kind on every connection looked at (in `KEEPALIVE_KINDS` order), the
+// connections looked at, and those of them that carried no data in the minute.
+
+/// How often the looks are summed into a line.
+pub let KEEPALIVE_MINUTE_MS : Int64 = 60000L
+
+/// How many kinds are counted, in the order `KeepaliveMinute::add` takes and `KeepaliveLine::counts` gives them:
+/// rxPackets, txPackets, rxPings, txPings, rxAckRequests, txAckRequests, rxAcks, txAcks, rxData, txData.
+pub let KEEPALIVE_KINDS : Int = 10
+
+pub struct KeepaliveLine {
+  pub secs : Int64
+  pub conns : Int64
+  pub idle : Int64
+  pub counts : Array[Int64]
+}
+
+pub struct KeepaliveMinute {
+  mut counts : Array[Int64]
+  mut conns : Int64
+  mut idle : Int64
+  mut from_ms : Int64
+}
+
+fn keepalive_zero() -> Array[Int64] {
+  let out : Array[Int64] = []
+  for _ in 0..<KEEPALIVE_KINDS {
+    out.push(0L)
+  }
+  out
+}
+
+pub fn KeepaliveMinute::new(now_ms : Int64) -> KeepaliveMinute {
+  KeepaliveMinute::{ counts: keepalive_zero(), conns: 0L, idle: 0L, from_ms: now_ms }
+}
+
+/// What one connection did since its last look, in `KEEPALIVE_KINDS` order.
+pub fn KeepaliveMinute::add(self : KeepaliveMinute, grew : Array[Int64]) -> Unit {
+  for i in 0..<KEEPALIVE_KINDS {
+    if i < grew.length() {
+      self.counts[i] = self.counts[i] + grew[i]
+    }
+  }
+}
+
+/// A connection that ended its minute (or closed in it), and how many data packets it carried in it.
+pub fn KeepaliveMinute::ended(self : KeepaliveMinute, data : Int64) -> Unit {
+  self.conns = self.conns + 1L
+  if data == 0L {
+    self.idle = self.idle + 1L
+  }
+}
+
+/// Whether a minute has passed since it began.
+pub fn KeepaliveMinute::due(self : KeepaliveMinute, now_ms : Int64) -> Bool {
+  now_ms - self.from_ms >= KEEPALIVE_MINUTE_MS
+}
+
+/// The minute's line once it has passed, and a new minute begun; None before then, or when nothing was looked at.
+pub fn KeepaliveMinute::take(self : KeepaliveMinute, now_ms : Int64) -> Option[KeepaliveLine] {
+  if !self.due(now_ms) {
+    return None
+  }
+  let line = if self.conns == 0L {
+    None
+  } else {
+    Some(KeepaliveLine::{
+      secs: (now_ms - self.from_ms + 500L) / 1000L,
+      conns: self.conns,
+      idle: self.idle,
+      counts: self.counts,
+    })
+  }
+  self.counts = keepalive_zero()
+  self.conns = 0L
+  self.idle = 0L
+  self.from_ms = now_ms
+  line
+}
+
 // ── Superseded connection tracker (mirrors `station/src/mesh/superseded.ts`) ──
 
 pub struct SupersededTracker {
