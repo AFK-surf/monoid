@@ -36,6 +36,8 @@ pub struct JobsState {
   pub mut person : Bool
   pub mut reading_person : Bool
   pub mut why : Option[String]
+  /// The task CPU slots the station gave with the queue's line as last read (`remoteQueueJobs`), 0: none said.
+  pub mut cpu_slots : Int
   pub mut closing : Bool
   pub mut looking : Bool
   pub told_long : Map[String, Bool]
@@ -55,6 +57,7 @@ pub fn JobsState::new() -> JobsState {
     person: false,
     reading_person: false,
     why: None,
+    cpu_slots: 0,
     closing: false,
     looking: false,
     told_long: Map::new(),
@@ -74,6 +77,7 @@ pub fn JobsState::reset(self : JobsState) -> Unit {
   self.person = false
   self.reading_person = false
   self.why = None
+  self.cpu_slots = 0
   self.closing = true
   self.looking = false
   self.told_long.clear()
@@ -985,13 +989,20 @@ fn JobsCtx::line_k(
       effect::Exit::Succeeded(v) => {
         let waiting : Array[admit::Waiting] = []
         let running : Array[admit::Started] = []
-        match v {
+        // (a station that counts task CPU slots says them beside its jobs: `{jobs, cpuSlots}`; else its jobs alone)
+        let (rows_v, slots) = match v {
+          base_codec::Json::Arr(_) => (v, 0)
+          _ => (sessions_core::field_of(v, "jobs"), (sessions_core::num_of(sessions_core::jget(v, "cpuSlots"))).unwrap_or(0.0).to_int())
+        }
+        self.state.cpu_slots = slots
+        match rows_v {
           base_codec::Json::Arr(rows) => {
             for i in 0..<rows.length() {
               let j = rows[i]
               let id = (sessions_core::str_of(sessions_core::jget(j, "id"))).unwrap_or("")
               let screen = is_true(sessions_core::jget(j, "screen"))
               let small = is_true(sessions_core::jget(j, "small"))
+              let cpus = (sessions_core::num_of(sessions_core::jget(j, "cpus"))).unwrap_or(1.0).to_int()
               if is_true(sessions_core::jget(j, "queued")) {
                 let sess = (sessions_core::str_of(sessions_core::jget(j, "sessionKey"))).unwrap_or("")
                 let qat = (sessions_core::num_of(sessions_core::jget(j, "startedAt"))).unwrap_or(0.0)
@@ -1001,6 +1012,7 @@ fn JobsCtx::line_k(
                   screen: screen,
                   queued_at: qat,
                   small: small,
+                  cpus: cpus,
                 })
               } else {
                 // Node's `startedAt` of a started queued job is when it began; the Pion station says so in `ranAt`.
@@ -1012,6 +1024,8 @@ fn JobsCtx::line_k(
                   id: id,
                   screen: screen,
                   small: admit::holds_small_slot(small, ran_at, self.gen.counters.now),
+                  cpus: cpus,
+                  ran_at: ran_at,
                 })
               }
             }
@@ -1041,6 +1055,8 @@ fn JobsCtx::chosen_k(
           self.state.person,
           fn(s : String) -> Option[Double] { self.state.last_of.get(s) },
           admit::claims_held(self.state.claims),
+          slots=self.state.cpu_slots,
+          now=self.gen.counters.now,
         )
         self.state.why = match chosen {
           Some(admit::Picked::Wait(w)) => Some(w)
@@ -1454,6 +1470,8 @@ fn JobsCtx::queue_of_k(
                 self.state.person,
                 fn(s : String) -> Option[Double] { self.state.last_of.get(s) },
                 admit::claims_held(self.state.claims),
+                slots=self.state.cpu_slots,
+                now=self.gen.counters.now,
               ) {
                 Some(admit::Picked::Wait(w)) => Some(w)
                 _ => None

@@ -1489,6 +1489,15 @@ pub fn RemoteCtx::tool_k(
                   base_codec::Json::Bool(true) => spec_obj = with_field(spec_obj, "small", sessions_core::jbool(true))
                   _ => ()
                 }
+                // (what the task asks of the machine, as `sched_core` reads `require`: the station that runs it checks
+                // it and holds the task to it)
+                for key in ["cpus", "memoryMaxBytes"] {
+                  let asked = sessions_core::field_of(sessions_core::field_of(args, "require"), key)
+                  match asked {
+                    base_codec::Json::Num(_, _) => spec_obj = with_field(spec_obj, key, asked)
+                    _ => ()
+                  }
+                }
                 let prepared_name = self.rhash(base_codec::json_arr([
                   sessions_core::jstr(workspace),
                   sessions_core::jstr(session),

@@ -29,6 +29,9 @@ fn meminfo_now(key : String) -> Int64 {
 fn live_job_fence_io(w : World, stop : host_runtime::CancelToken) -> station_jobs::JobFenceIo {
   station_jobs::JobFenceIo::{
     os: station_sys::os_name(),
+    cores: fn() -> Int {
+      match station_sys::read_file_strict("/sys/devices/system/cpu/online") { Ok(said) => station_jobs::online_cpus(said.to_string()); Err(_) => 0 }
+    },
     env: fn(name : String) -> String { env_get(w, name).unwrap_or("") },
     total: fn() -> Int64 { meminfo_now("MemTotal") },
     swap_bytes: fn() -> Int64 { meminfo_now("SwapTotal") },
@@ -54,7 +57,8 @@ fn probed_job_fence(w : World, stop : host_runtime::CancelToken) -> Option[stati
         Some(h) => " memoryHigh=" + h.to_string()
         None => ""
       }
-      io_eprintln(w, "jobs: jobs fenced in cgroup scopes memoryMax=" + f.limits.max.to_string() + high + all)
+      let cpu = if f.cpu_most > 0 { " cpuQuotaMost=" + f.cpu_most.to_string() + "%" } else { " noCpuQuota=" + said.cpu_why }
+      io_eprintln(w, "jobs: jobs fenced in cgroup scopes memoryMax=" + f.limits.max.to_string() + high + all + cpu)
     }
     None => io_eprintln(w, "jobs: jobs not fenced in cgroup scopes: " + said.why)
   }
