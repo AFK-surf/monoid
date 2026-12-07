@@ -2486,6 +2486,7 @@ export class Hub {
   /// The lookup of sessions by their sandbox's name a station kept while sessions ran in sandboxes, taken down (its
   /// triggers on sessions with it). Every `SWEEP_MS` (agents.ts), till there is none.
   async sweepSandboxes() {
+    if (this.sandboxNames?.isNeeded()) return;
     if (sandboxIndexEnabled(this.store.db)) await this.sandboxNameLookup().disable();
   }
 

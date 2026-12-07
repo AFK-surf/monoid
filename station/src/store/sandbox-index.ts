@@ -46,17 +46,130 @@ export function runnerChoiceFromKeys(count: number): string {
 }
 export const SANDBOX_DIRTY_BATCH = "SELECT session FROM sandbox_name_dirty ORDER BY session LIMIT ?";
 
+const MISSING_META_TABLE = /no such table:\s*(?:main\.)?sandbox_name_meta\b/i;
+const isMissingMetaTable = (error: unknown): boolean => error instanceof Error && MISSING_META_TABLE.test(error.message);
+
+function readMeta(db: DatabaseSync): { version: number; enabled: number; phase: number } | null {
+  let meta: { version: number; enabled: number; phase: number } | undefined;
+  try {
+    meta = db.prepare("SELECT version, enabled, phase FROM sandbox_name_meta WHERE id = 1").get() as
+      { version: number; enabled: number; phase: number } | undefined;
+  } catch (error) {
+    if (isMissingMetaTable(error)) return null;
+    throw error;
+  }
+  if (meta?.version !== VERSION) throw new Error(`sandbox name index version ${meta?.version ?? "missing"} is incompatible with ${VERSION}`);
+  return meta;
+}
+
 export function sandboxIndexReady(db: DatabaseSync): boolean {
-  return db.prepare(`SELECT 1 FROM sandbox_name_meta WHERE id = 1 AND version = ? AND enabled = 1 AND phase = 2
-    AND NOT EXISTS (SELECT 1 FROM sandbox_name_dirty LIMIT 1)`).get(VERSION) !== undefined;
+  try {
+    return db.prepare(`SELECT 1 FROM sandbox_name_meta WHERE id = 1 AND version = ? AND enabled = 1 AND phase = 2
+      AND NOT EXISTS (SELECT 1 FROM sandbox_name_dirty LIMIT 1)`).get(VERSION) !== undefined;
+  } catch (error) {
+    if (isMissingMetaTable(error)) return false;
+    throw error;
+  }
 }
 
 export function sandboxIndexEnabled(db: DatabaseSync): boolean {
-  if (!hasSandboxIndex(db)) return false;
-  const meta = db.prepare("SELECT version, enabled FROM sandbox_name_meta WHERE id = 1").get() as
-    { version: number; enabled: number } | undefined;
-  if (meta?.version !== VERSION) throw new Error(`sandbox name index version ${meta?.version ?? "missing"} is incompatible with ${VERSION}`);
-  return meta.enabled === 1;
+  const meta = readMeta(db);
+  return meta !== null && meta.enabled === 1;
+}
+
+/// Checks enabled and ready state without scanning `sqlite_master` on every periodic memory/resource tick.
+export function sandboxIndexState(db: DatabaseSync): { enabled: boolean; ready: boolean } | null {
+  const meta = readMeta(db);
+  if (meta === null) return null;
+  if (meta.enabled !== 1) return { enabled: false, ready: false };
+  if (meta.phase !== 2) return { enabled: true, ready: false };
+  const dirty = db.prepare("SELECT 1 FROM sandbox_name_dirty LIMIT 1").get() !== undefined;
+  return { enabled: true, ready: !dirty };
+}
+
+/// Single-snapshot sandbox lookup combining version/enabled/ready check and name reads (no `sqlite_master` scan).
+export function readSandboxSessions(db: DatabaseSync, names: readonly string[]): Map<string, string> | null {
+  db.exec("BEGIN");
+  try {
+    const meta = readMeta(db);
+    if (meta === null || meta.enabled !== 1 || meta.phase !== 2) { db.exec("COMMIT"); return null; }
+    if (db.prepare("SELECT 1 FROM sandbox_name_dirty LIMIT 1").get() !== undefined) { db.exec("COMMIT"); return null; }
+    const lookup = db.prepare(SANDBOX_SESSION);
+    const found = new Map<string, string>();
+    for (const name of names) {
+      const row = lookup.get(name) as { key: string } | undefined;
+      if (row !== undefined) found.set(name, row.key);
+    }
+    db.exec("COMMIT");
+    return found;
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+}
+
+/// Single-snapshot runner lookup combining version/enabled/phase check, bounded dirty overlay, and dirty status so
+/// periodic memory/resource checks need neither `sqlite_master` nor redundant pre/post `sandbox_name_meta` queries.
+export function readRunnerNameSessions(db: DatabaseSync, runners: readonly { id: string; part: string }[]): { sessions: Map<string, string> | null; dirty: boolean } {
+  db.exec("BEGIN");
+  try {
+    const meta = readMeta(db);
+    if (meta === null || meta.enabled !== 1 || meta.phase !== 2) { db.exec("COMMIT"); return { sessions: null, dirty: false }; }
+    const dirty = db.prepare(SANDBOX_DIRTY_BATCH).all(RUNNER_DIRTY_LIMIT + 1) as { session: string }[];
+    if (dirty.length > RUNNER_DIRTY_LIMIT) { db.exec("COMMIT"); return { sessions: null, dirty: true }; }
+    const lookup = db.prepare(RUNNER_SESSION_CANDIDATES);
+    const wanted = new Set(runners.map(({ part }) => part));
+    const changed = new Map<string, string[]>();
+    for (const { session } of dirty) {
+      const part = keyPart(session);
+      if (wanted.has(part)) changed.set(part, [...(changed.get(part) ?? []), session]);
+    }
+    const parts = new Map<string, string | undefined>();
+    const found = new Map<string, string>();
+    for (const { id, part } of runners) {
+      if (!parts.has(part)) {
+        const rows = lookup.all(sandboxName(part)) as { key: string }[];
+        let key = rows.find((row) => keyPart(row.key) === part)?.key;
+        const updates = changed.get(part);
+        if (updates !== undefined) {
+          const choices = [...new Set(key === undefined ? updates : [key, ...updates])];
+          key = (db.prepare(runnerChoiceFromKeys(choices.length)).get(...choices) as { key: string } | undefined)?.key;
+        }
+        parts.set(part, key);
+      }
+      const key = parts.get(part);
+      if (key !== undefined) found.set(id, key);
+    }
+    db.exec("COMMIT");
+    return { sessions: found, dirty: dirty.length > 0 };
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+}
+
+/// Single-snapshot takeup lookup combining version/enabled/phase check, bounded dirty overlay, and dirty status.
+export function readRunnerTakeUpSessions(db: DatabaseSync, parts: readonly string[]): { sessions: SessionRow[] | null; dirty: boolean } {
+  db.exec("BEGIN");
+  try {
+    const keys = new Set<string>();
+    let hasDirty = false;
+    if (parts.length !== 0) {
+      const meta = readMeta(db);
+      if (meta === null || meta.enabled !== 1 || meta.phase !== 2) { db.exec("COMMIT"); return { sessions: null, dirty: false }; }
+      const dirty = db.prepare(SANDBOX_DIRTY_BATCH).all(RUNNER_DIRTY_LIMIT + 1) as { session: string }[];
+      if (dirty.length > RUNNER_DIRTY_LIMIT) { db.exec("COMMIT"); return { sessions: null, dirty: true }; }
+      hasDirty = dirty.length > 0;
+      const wanted = new Set(parts);
+      const lookup = db.prepare(RUNNER_TAKEUP_NAMES);
+      for (const part of wanted) {
+        for (const { session } of lookup.all(sandboxName(part)) as { session: string }[]) {
+          if (keyPart(session) === part) keys.add(session);
+        }
+      }
+      for (const { session } of dirty) if (wanted.has(keyPart(session))) keys.add(session);
+    }
+    if (keys.size > RUNNER_TAKEUP_LIMIT || [...keys].some((key) => key.includes("\0"))) {
+      db.exec("COMMIT"); return { sessions: null, dirty: hasDirty };
+    }
+    const rows = db.prepare(RUNNER_TAKEUP_SESSIONS).all(JSON.stringify([...keys])) as Json[];
+    db.exec("COMMIT");
+    return { sessions: rows.map(toSession), dirty: hasDirty };
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
 }
 
 /// A single read snapshot keeps the readiness check and every name lookup together with older writers.
