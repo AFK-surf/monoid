@@ -191,21 +191,22 @@ pub fn sql_chat_counts_tag_unread(stations : String = "IN (SELECT value FROM jso
   project_terms_t
 }
 
-fn group_head(r : String, runs : String, unread_only : Bool) -> String {
+fn group_head(r : String, runs : String) -> String {
   "SELECT\n" +
   "        CASE WHEN " + r + ".project IS NULL OR " + r + ".project = '' THEN 1 ELSE 2 END AS grp,\n" +
   "        CASE WHEN " + r + ".project IS NULL OR " + r + ".project = '' THEN '' ELSE " + r + ".project END AS proj,\n" +
   "        count(*),\n" +
   "        sum(" + runs + "),\n" +
   "        sum(" + r + ".asks = 1),\n" +
-  (if unread_only { "        count(*),\n" } else { "        sum(coalesce(" + r + ".unread, 0) > 0 OR " + r + ".tone IS 'done'),\n" }) +
+  // (a folded group's blue mark: unread of a chat the viewer takes part in, none at work, `chatDerive.tone`'s `done`)
+  "        sum(" + r + ".tone IS 'done'),\n" +
   "        max(" + r + ".last_active),\n" +
-  "        sum(" + r + ".tone IS 'alert' OR " + r + ".state IS 'failed')\n"
+  "        sum(" + r + ".tone IS 'alert')\n"
 }
 
 /// `groupSummary` (`groupSummaryUnread` where `unread_only`).
 pub fn sql_chat_group_summary(unread_only : Bool) -> String {
-  group_head("c", chat_runs, unread_only) +
+  group_head("c", chat_runs) +
   "      FROM chat AS c INDEXED BY chat_listed\n" +
   "      WHERE c.station IN (SELECT value FROM json_each(?1)) AND c.archived = 0" + (if unread_only { " AND c.unread = 1" } else { "" }) + "\n" +
   "        AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)\n" +
@@ -215,7 +216,7 @@ pub fn sql_chat_group_summary(unread_only : Bool) -> String {
 
 /// `groupSummaryTag` (`groupSummaryTagUnread` where `unread_only`).
 pub fn sql_chat_group_summary_tag(unread_only : Bool) -> String {
-  group_head("t", tag_runs, unread_only) +
+  group_head("t", tag_runs) +
   "      FROM chat_tag AS t INDEXED BY chat_tag_station\n" +
   "      WHERE t.station IN (SELECT value FROM json_each(?1)) AND t.archived = 0 AND t.tag = ?2" + (if unread_only { " AND t.unread = 1" } else { "" }) + "\n" +
   "        AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)\n" +

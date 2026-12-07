@@ -430,9 +430,32 @@ pub fn admit_action(c : Candidate) -> String {
 
 // ── chat_placement ────────────────────────────────────────────────────────────────────────────────────────────────
 
+///| The rule for a chat on a station the request names (`explicitStation`): only its tiers with a pool the station is
+///| in, so no tier of other stations admits an account there; every tier where it is in none. Of its own tiers, those
+///| from the one a placement over every station already went on to (`placedTier`), named by a tier of its own alone.
+fn Ctx::explicit_rule(self : Ctx, rule : Rule) -> Rule {
+  let station = match self.find_target(self.req.explicit_station) {
+    Some(t) => t
+    None => return rule
+  }
+  let own : Array[Tier] = []
+  let mut i = 0
+  while i < rule.tiers.length() {
+    if self.station_branch(rule.tiers[i], station).is_some() {
+      if self.req.placed_tier != "" && rule.tiers[i].name == self.req.placed_tier {
+        own.clear()
+      }
+      own.push(rule.tiers[i])
+    }
+    i = i + 1
+  }
+  if own.length() == 0 { rule } else { Rule::{ ..rule, tiers: own } }
+}
+
 ///| Station × account joint placement of a new chat: every (target, account) pair that passes the filters of a tier
 ///| is scored together, so locality, prepaid-first, quota pace and station load are weighed in one ranking.
-fn Ctx::place(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
+fn Ctx::place(self : Ctx, matched : Rule, fair : Fair) -> form::Json {
+  let rule = self.explicit_rule(matched)
   let tols = self.tolerations_for(rule)
   let scorers = rule_scorers(rule, self.req)
   if fair.limit {

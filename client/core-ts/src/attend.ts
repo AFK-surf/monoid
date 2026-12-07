@@ -455,13 +455,19 @@ export class Attend {
     // Read only on a page in front (shown and focused): a window left open on the chat behind others, or on another
     // screen, is not being looked at. Read up to its newest while its end shows, and up to a message shown whole
     // (`seen`) whether the end does or not: a message seen whole is read.
+    // Its end shown with every message it shows laid out (`endSeq` up to the newest shown, or not said: a client from
+    // before it) reads past what follows that is never shown (`tail`: the last entry loaded, the page at its end:
+    // letters, notices folded under a message, edits): its station counts them unread (`said`) and nothing else would
+    // ever read them. A message shown not laid out yet (`endSeq` short of the newest) is never read past.
     const short = value.newer === true;
+    const last = typeof value.lastEntry === "number" ? value.lastEntry : 0;
+    const tail = !short && last > newest ? last : newest;
     let upTo = 0;
     for (const f of shown) {
       if (!f.visible || !f.focused || f.chat === null) continue;
       if (!short && f.chat.end === true) {
         const endAt = typeof f.chat.endSeq === "number" ? Math.min(f.chat.endSeq, newest) : newest;
-        upTo = Math.max(upTo, endAt);
+        upTo = Math.max(upTo, endAt >= newest ? tail : endAt);
       }
       if (typeof f.chat.seen === "number") upTo = Math.max(upTo, Math.min(f.chat.seen, newest));
     }

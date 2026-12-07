@@ -2,7 +2,6 @@
 // they take part in, those that want them and those with something unread; the chat last open in it. Only how many
 // and how urgent goes past a workspace.
 import { decodeComponent } from "../accounts.ts";
-import { failedForViewer } from "../chat-stage.ts";
 import * as decisions from "../decisions.ts";
 import * as format from "../format.ts";
 import { tr, current, type Lang } from "../i18n.ts";
@@ -33,15 +32,15 @@ export function workspaceIds(workspaces: J): string[] {
     });
 }
 
-/// What a chat's row asks of its person: alert when an agent of a chat they started (or, a row that does not say who
-/// started it, take part in) went wrong, done when it is unread with nobody at work. A row waiting for someone is
-/// counted by whom it waits for (`decisions.forViewer`), not here: an agent needing whoever started a chat of someone
-/// else's waits for them.
+/// What a chat's row asks of its person besides a card or need of theirs (decisions.attention with what it asks left
+/// out, as though let go): alert when an agent of a chat they started (or, a row that does not say who started it, take
+/// part in) went wrong, done when it is unread with nobody at work. A row waiting for someone is counted by whom it
+/// waits for (`decisions.forViewer`), not here: an agent needing whoever started a chat of someone else's waits for
+/// them. With no viewer (`me` null: the `chat.tone` column, db/account.ts), what any viewer's could be, so the rows
+/// found by it hold every one the bell counts.
 export function rowTone(row: J, me: J = null): string | null {
-  if (get(row, "mine") !== true) return null;
-  const state = present.rowState(arr(get(row, "agents")));
-  if (state === "failed") return failedForViewer(row, me) ? "alert" : null;
-  return get(row, "unread") === true && state !== "run" && state !== "block" ? "done" : null;
+  const a = decisions.attention(row, me, present.rowState(arr(get(row, "agents"))), false);
+  return a === "alert" || a === "done" ? a : null;
 }
 
 /// A failure of a chat's (its row's tone alert), as 待处理 names it to be let go (`failsGone`): the chat, and when its
@@ -195,8 +194,10 @@ function rowMade(station: string, row: J, me: J): RowMade {
   const kept = isObject(row) ? rowsMade.get(row) : undefined;
   if (kept !== undefined && kept.station === station && kept.id === id && kept.email === email && kept.lang === lang) return kept;
   work.marked++;
-  const d = decisions.forViewer(row, me);
-  const tone = rowTone(row, me);
+  // (one rule with the sidebar's mark: decisions.attention; what it is once answered from here, rowTone)
+  const shown = decisions.attention(row, me);
+  const d = shown === "wait" ? decisions.forViewer(row, me) : null;
+  const tone = shown === "alert" || shown === "done" ? shown : d !== null ? rowTone(row, me) : null;
   const agents = arr(get(row, "agents"));
   const made: RowMade = {
     station,

@@ -278,5 +278,10 @@ fn ClientCore::choose_placed(
     Some(a) => if self.choose_has_profile(there, a) { carry.push(("profile", base_codec::json_str(a))) }
     None => ()
   }
+  // (the tier it went on to, which that station, seeing no other's accounts, cannot judge itself)
+  match present::cj_text(selected, "tier") {
+    Some(t) => carry.push(("placedTier", base_codec::json_str(t)))
+    None => ()
+  }
   Ok(ChoosePlacement::{ station: there, policy: true, gen: gen, carry: Some(base_codec::json_obj(carry)) })
 }

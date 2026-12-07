@@ -805,8 +805,9 @@ pub fn ClientCore::attend_check_due_read(
   sess : Option[String],
   shown_newest : Int,
   short : Bool,
+  shown_tail : Int,
 ) -> Unit {
-  if self.read_recovery.in_rollback_push || shown_newest <= 0 || !self.attend_shown() || !self.focus_in_front() {
+  if self.read_recovery.in_rollback_push || (shown_newest <= 0 && shown_tail <= 0) || !self.attend_shown() || !self.focus_in_front() {
     return
   }
   let tr_opt = self.station_transport_of(station)
@@ -816,7 +817,7 @@ pub fn ClientCore::attend_check_due_read(
   if tr_opt.is_some() && !self.live && !self.local_outbox.online {
     return
   }
-  let up_to = self.focus_due_read_up_to(station, thread, sess, shown_newest, short)
+  let up_to = self.focus_due_read_up_to(station, thread, sess, shown_newest, short, shown_tail)
   if up_to <= 0 {
     return
   }

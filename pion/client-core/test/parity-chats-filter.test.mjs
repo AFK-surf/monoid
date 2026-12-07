@@ -54,7 +54,7 @@ async function tsGroups(dir) {
     "const get = (v: unknown, k: string): J => getU(v, k);",
     "const str = (v: J): string | null => (typeof v === 'string' ? v : null);",
     "const u64 = (v: J): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);",
-    "const chatDerive = { asks: (raw: J) => raw?.asks === 1 };",
+    "const chatDerive = { asks: (raw: J) => raw?.asks === 1, tone: (raw: J) => raw?.tone ?? null };",
     slice(projects, "const defaultCollate", "/// Single-page UTF-8 byte budget"),
     "type ChatFilter = { unread?: boolean; project?: string; unclassified?: boolean; tag?: string; groupBy?: 'time' | 'project' };",
     slice(views, "type GroupCounts =", "/// The list with its first `window` rows"),
@@ -421,7 +421,9 @@ test("chats classified here read apart and new chats asked here, filtered, count
         if (!ts.matchesClassification(shown, f)) continue;
         keys.push(k);
         total++;
-        ts.addRowToGroupTotals(want.groupTotals, { project: shown.project, unread: r.unread, tone: r.unread ? "done" : null, lastActiveAt: r.lastActive }, { asks: r === asker ? 1 : 0 });
+        // (its blue mark as its record's `tone` column says it, `chatDerive.tone`: unread of a chat of the viewer's)
+        const [[tone]] = sql.all("SELECT tone FROM chat WHERE station = ? AND id = ?", [station, id]);
+        ts.addRowToGroupTotals(want.groupTotals, { project: shown.project, unread: r.unread, tone: r.unread ? "done" : null, lastActiveAt: r.lastActive }, { asks: r === asker ? 1 : 0, tone });
       }
       // (`make`: of the visible alone, as a chat asked for here is not hidden; the viewer's own)
       if (f.hidden !== true && ts.matchesClassification({ unread: false, mine: true }, f)) {

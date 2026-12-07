@@ -151,8 +151,9 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
     Some(a) => if a.length() > 0 { return route_account(dev, a) }
     None => ()
   }
+  // (an account's own lock, of this phone's adb's page: `adb.personal*`'s `sub`)
   match opt_str_param(params, "sub") {
-    Some(a) => if a.length() > 0 && name.starts_with("auth.") { return route_account(dev, a) }
+    Some(a) => if a.length() > 0 && (name.starts_with("auth.") || name.starts_with("adb.personal")) { return route_account(dev, a) }
     None => ()
   }
   match dev.core.holds_call_view(name, params) {
@@ -177,11 +178,12 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
 }
 
 /// The calls of the device that every slot's core is told (its preferences, attention, keys, notices of a wake, what
-/// it notifies, the files kept stopped), answered by the primary's.
+/// it notifies, the files kept stopped, its adb's switch, ports and the lending the switch made stopped, its one try to
+/// join a lock face to face given up: `cc_adb_slots.pion`), answered by the primary's.
 fn is_device_call(name : String) -> Bool {
   name == "client.focus" || name == "client.attend" || name == "prefs.set" || name == "client.device" ||
   name == "client.reports" || name == "keys.set" || name == "notify.set" || name == "notify.permission" ||
-  name == "fill.stopAll"
+  name == "fill.stopAll" || name == "adb.on" || name == "adb.ports" || name == "adb.stop" || name == "adb.personalCancel"
 }
 
 /// One message from the app, handed to the slot that answers it.
@@ -375,10 +377,14 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
   }
 }
 
-/// The device calls said again to a slot opened after them (`replay_device_calls`), the last of each by name and window.
+/// The device calls said again to a slot opened after them (`replay_device_calls`), the last of each by name and window,
+/// in this order: what the device is first (`adb.on` lends only on a phone that said it is one).
+let TOLD_CALLS : Array[String] = [
+  "client.device", "client.reports", "client.attend", "client.focus", "notify.permission", "adb.on", "adb.ports",
+]
+
 fn is_told_call(name : String) -> Bool {
-  name == "client.device" || name == "client.reports" || name == "client.focus" || name == "client.attend" ||
-  name == "notify.permission"
+  TOLD_CALLS.contains(name)
 }
 
 /// The id a device call is told to the other slots' cores under: what they answer to it is never said.
@@ -399,11 +405,12 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
   let (owners, _) = compute_runtime_workspace_owners(dev)
   // (a workspace whose owner was known and is another now, or none: moved)
   let moved : Array[String] = []
+  let mut found = false
   for ws in owners.keys() {
     let now = owners.get(ws).unwrap_or("")
     match dev.slots.owners_seen.get(ws) {
       Some(was) => if was != now { moved.push(ws) }
-      None => ()
+      None => found = true
     }
     dev.slots.owners_seen.set(ws, now)
   }
@@ -443,6 +450,14 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
     }
   }
   dev.slots.reowning = false
+  // (each station's grants of this phone its workspace owner's alone: who lends to it as the owners are known now)
+  if found || moved.length() > 0 {
+    for s in all_slots(dev) {
+      if !s.stopped && s.core.db_account_sub.is_some() {
+        s.core.adb_owners_moved()
+      }
+    }
+  }
   sync_shadow_subs(dev)
   emit_topic_refresh(dev, "workspaces")
   // (what every account's says again as a slot opened or went, or a workspace's owner moved: one let go of with no
@@ -450,6 +465,7 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
   for name in AGGREGATE_TOPICS {
     emit_topic_refresh(dev, name)
   }
+  emit_topic_refresh(dev, "adbShare")
 }
 
 /// The workspace a held subscription is of (`""`: none).

@@ -454,16 +454,43 @@ export function withLetGo(row: J): J {
   return v;
 }
 
-/// A row's mark, the most urgent first: an agent failed; it waits for the viewer (a card or need they decide, not let
-/// go: forViewer; an agent needing someone where its station says not what); at work, or asking someone else (a
-/// colleague decides it, or the agent leading it: at work for the viewer, chat-stage.ts boardStageOf); something
-/// unread. Without a viewer (`me` undefined), a card waiting waits for whoever looks.
+/// Whether the viewer started a chat (a row that does not say who started it, or no viewer: whether they take part in
+/// it). (chat-stage.ts says it again: what a failure is told to.)
+export function startedBy(row: J, me: J): boolean {
+  const creator = get(row, "creator");
+  const who = typeof creator === "string" ? creator : (str(get(creator, "email")) || str(get(creator, "id")) || null);
+  return me === null || me === undefined || who === null ? get(row, "mine") === true : present.isViewer(me, who, []);
+}
+
+/// What a row asks of its viewer, the one rule the sidebar's mark (`tone`, presentRow) and the bell's 待处理
+/// (views/marks.ts rowMade, the workspace's mark) both read, so neither shows what the other does not:
+/// - `wait`: a card or need they decide, not let go (forViewer). An agent asking with no card or need its station
+///   names (an orphan `block`) waits for no one the viewer can find: never `wait`.
+/// - `alert`: it went wrong in a chat they take part in and started (chat-stage.ts failedForViewer); another's failure
+///   is not theirs to see to (one they take part in is read or unread as any other).
+/// - `busy` (the sidebar's alone; the bell counts nothing of it): its agents at work, an agent asking that the viewer
+///   did not let go, or a colleague deciding what it asks.
+/// - `done`: unread, of a chat they take part in (`mine`): one of someone else's read by no one is not theirs to read.
+/// `state` is its agents' (present.rowState), before a let-go ask is taken off it. With `asks` false what it asks is
+/// left out, as though let go (the bell's after an answer from here; the `chat.tone` column, made with no viewer).
+export function attention(row: J, me: J, state: string | null = present.rowState(arr(get(row, "agents"))), asks = true): "alert" | "wait" | "busy" | "done" | null {
+  if (asks && forViewer(row, me) !== null) return "wait";
+  const mine = get(row, "mine") === true;
+  if (state === "failed" && mine && startedBy(row, me)) return "alert";
+  if (state === "block") return asks && !letGo(row) ? "busy" : null;
+  if (state === "run" || (asks && undecided(row).length > 0)) return "busy";
+  return mine && get(row, "unread") === true ? "done" : null;
+}
+
+/// A row's mark (attention's) for a viewer. Without one (`me` undefined: a chat an agent opened, as its opener's info
+/// shows it), the most urgent first: an agent failed; a card waits for whoever looks, or an agent asks; at work;
+/// something unread.
 export function tone(row: J, me?: J): string | null {
-  const state = str(get(row, "state"));
+  const state = str(get(row, "state")) ?? null;
+  if (me !== undefined) return attention(row, me, state);
   if (state === "failed") return "alert";
-  const asks = me === undefined ? waits(row) || (state === "block" && !letGo(row)) : forViewer(row, me) !== null || (state === "block" && asked(row) === null && !led(row));
-  if (asks) return "wait";
-  if (state === "run" || (me !== undefined && undecided(row).length > 0)) return "busy";
+  if (waits(row) || (state === "block" && !letGo(row))) return "wait";
+  if (state === "run") return "busy";
   return get(row, "unread") === true ? "done" : null;
 }
 
@@ -480,10 +507,12 @@ export function presentRow(row: J, me?: J): J {
   if (!isObject(row)) return row;
   const card = ofRow(row);
   const { card: _card, decision: _decision, ...out } = row as J;
+  const state = str(out.state) ?? null;
   // Let go by the viewer: its agent asking is not its state for them (no mark, no 要你帮忙).
-  if (out.state === "block" && letGo(row)) delete out.state;
+  if (state === "block" && letGo(row)) delete out.state;
   if (card !== null) out.decision = shown(card);
-  const t0 = tone(me === undefined ? out : { ...out, card: row.card, decision: row.decision }, me);
+  // (its mark of its agents' state as it was: one let go asks nothing, nor is it unread under an agent still asking)
+  const t0 = me === undefined ? tone(out) : attention({ ...out, card: row.card, decision: row.decision }, me, state);
   if (t0 !== null) out.tone = t0;
   return out;
 }
