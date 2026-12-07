@@ -280,6 +280,8 @@ pub fn main(w : World) -> Int {
     ("wave7-turn-counts-worker", suite_wave7_turn_counts_worker),
     ("wave7-default-visibility-live", suite_wave7_default_visibility_live),
     ("wave7-adb-ask-latest-bounded", suite_wave7_adb_ask_latest_bounded),
+    ("wave7-cold-hub-policy", suite_wave7_cold_hub_policy),
+    ("wave7-cold-archive-cancel", suite_wave7_cold_archive_cancel),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0
