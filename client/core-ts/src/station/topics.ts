@@ -92,6 +92,10 @@ export class StationTopics implements Owner {
   readonly #windows = new Map<string, Window>();
   /// Each live topic's first item shown (history.older moves it back).
   readonly #firsts = new Map<string, number>();
+  /// Each live topic's last frozen timeline slice, reused across pure steps/phase/usage/rate flushes when the
+  /// transcript log has not changed (`logPutSince`), avoiding O(N) `logRange` rebuilds and unlocking O(1) memoization
+  /// in `history.ts` `pageOf` and `activity`.
+  readonly #liveTimelines = new Map<string, { db: unknown; rev: number; first: number; end: number; from: number; timeline: readonly unknown[] }>();
   /// Each live topic's page before what it shows, while it is read or after its read failed (why, and how many times in a
   /// row): asked for once at a time, and not again till a while after a failure, the history saying which.
   readonly #olders = new Map<string, { reading: boolean; failed: string | null; misses: number }>();
@@ -346,6 +350,7 @@ export class StationTopics implements Owner {
     this.#windows.delete(key);
     this.#bringing.delete(key);
     this.#firsts.delete(key);
+    this.#liveTimelines.delete(key);
     this.#olders.delete(key);
     const sampler = this.#samplers.get(key);
     if (sampler) {
@@ -655,13 +660,32 @@ export class StationTopics implements Owner {
       first = Math.max(end - TRANSCRIPT_PAGE, span ? span.min : 0);
       this.#firsts.set(tk, first);
     }
-    // The unbroken run that ends the transcript, back as far as `first`.
-    const items = data.logRange("transcript", station, key, first, end - 1);
-    let from = end;
-    while (from > first && items.has(from - 1)) from--;
+    // The unbroken run that ends the transcript, back as far as `first`. Reuse the previous frozen timeline when the
+    // transcript log and window bounds are unchanged (e.g. streaming steps/phase/usage/rate updates).
+    const db = data.of(station);
+    const prev = this.#liveTimelines.get(tk);
+    const since = data.logPutSince("transcript", station, key, prev !== undefined && prev.db === db ? prev.rev : 0);
+    let from: number;
+    let timeline: readonly unknown[];
+    if (
+      prev !== undefined &&
+      prev.db === db &&
+      prev.first === first &&
+      prev.end === end &&
+      (since.put !== null ? since.put.length === 0 : prev.rev === 0 && since.rev === 0)
+    ) {
+      from = prev.from;
+      timeline = prev.timeline;
+    } else {
+      const items = data.logRange("transcript", station, key, first, end - 1);
+      from = end;
+      while (from > first && items.has(from - 1)) from--;
+      const built: unknown[] = [];
+      for (let n = from; n < end && items.has(n); n++) built.push(items.get(n));
+      timeline = Object.freeze(built);
+      this.#liveTimelines.set(tk, { db, rev: since.rev, first: from, end, from, timeline });
+    }
     this.#firsts.set(tk, from);
-    const timeline: unknown[] = [];
-    for (let n = from; n < end && items.has(n); n++) timeline.push(items.get(n));
     // Its stream says it has entries and none is held here (spared, let go for room, or never read): nothing of it is
     // loaded, whatever its steps' snapshot said, and what goes on after them waits for them (else it would go on from
     // nothing, under "the start of the session"). Held up to some way short of it (a stream back after a while), what

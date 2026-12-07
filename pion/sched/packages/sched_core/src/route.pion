@@ -76,7 +76,7 @@ fn Ctx::route(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
     self.refuse(station.id, "", "station", "TARGET_OFFLINE", wake_text(station))
     return self.result(rule.id, "reject", None, false, [], [], form::Json::Str("offline"), fair.trace)
   }
-  let scorers = rule_scorers(rule, self.req.kind)
+  let scorers = rule_scorers(rule, self.req)
   let tols = self.tolerations_for(rule)
   let mut current : Option[Account] = None
   let mut i = 0

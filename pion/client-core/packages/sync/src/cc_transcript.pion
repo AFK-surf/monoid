@@ -38,9 +38,27 @@ pub struct TOlder {
   misses : Int
 }
 
+/// Cached live transcript timeline and timeline-derived activity for one `(station, key)`.
+pub struct LiveTimeline {
+  db_id : Int
+  mut tr_gen : Int64
+  mut from : Int
+  mut end : Int
+  mut used : Int64
+  mut timeline : Array[base_codec::Json]
+  scan : present::TimelineScan
+  mut act_base : Option[present::ActivityTimeline]
+  mut act_lang : String
+  mut act_stations : Array[(String, String)]
+}
+
 /// What this run holds of the transcripts read, by `<station>\n<key>`: the account's.
 pub struct TranscriptState {
   histories : Map[String, present::HistoryMemo]
+  timelines : Map[String, LiveTimeline]
+  mut timeline_clock : Int64
+  pub mut timeline_reads : Int
+  pub mut activity_scans : Int
   // each session's live view (`link.lives`)
   views : Map[String, present::LiveView]
   // how far each goes as streams and reads said, past its summary (`#transcriptHeads`' `last`)
@@ -87,6 +105,10 @@ pub struct TranscriptState {
 pub fn TranscriptState::new() -> TranscriptState {
   TranscriptState::{
     histories: Map::new(),
+    timelines: Map::new(),
+    timeline_clock: 0L,
+    timeline_reads: 0,
+    activity_scans: 0,
     views: Map::new(),
     heads: Map::new(),
     skipped: Map::new(),
@@ -131,6 +153,7 @@ fn tk_station_of(k : String) -> String {
 /// All of it let go of with the account.
 pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.histories.clear()
+  self.timelines.clear()
   self.views.clear()
   self.heads.clear()
   self.skipped.clear()
@@ -162,6 +185,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
 pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[String]) -> Unit {
   let of = fn(k : String) -> Bool { stations.contains(tk_station_of(k)) }
   for k in self.histories.keys() { if of(k) { self.histories.remove(k) } }
+  for k in self.timelines.keys() { if of(k) { self.timelines.remove(k) } }
   for k in self.views.keys() { if of(k) { self.views.remove(k) } }
   for k in self.heads.keys() { if of(k) { self.heads.remove(k) } }
   for k in self.skipped.keys() { if of(k) { self.skipped.remove(k) } }
@@ -230,6 +254,7 @@ fn ClientCore::tr_stands(self : ClientCore, st : String, fence : (Int64, Int64))
 /// A session its station took away (`#onSessionRemoved`): what is held of it let go of, its `session` topic saying so.
 pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, key : String) -> Unit {
   let k = tk(st, key)
+  self.transcripts.timelines.remove(k)
   self.transcripts.views.remove(k)
   self.transcripts.heads.remove(k)
   self.transcripts.skipped.remove(k)
@@ -823,22 +848,29 @@ fn ClientCore::transcript_told(self : ClientCore, st : String, key : String, ite
 /// `putLog` of a transcript: its items written, what is past `cut_after` cut, and what they say of Slack kept with them in
 /// the same transaction (`cc_elsewhere.pion` `transcript_slack`). The one way this core writes a transcript.
 fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int]) -> Unit {
+  self.ensure_search_chat_observer()
   let cached = log_index_key(st, base_codec::json_stringify(base_codec::json_str(key)), false)
   let before = self.db.write_generation()
+  let before_tr = self.station_searches.transcript_table_gen.gen
   let said = [false]
   match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said)) {
     sql::SqlResult::Ok(_) if !self.db.is_read_only() => {
       let added : Array[Int] = []
       for item in items { added.push(item.0) }
       self.log_indices.committed(cached, before, self.db.write_generation(), added, cut_after)
+      self.transcript_timeline_committed(st, key, before_tr, self.station_searches.transcript_table_gen.gen, items, cut_after)
       if said[0] { self.transcripts.slack_touched.set(tk(st, key), (st, key)) }
     }
-    _ => self.log_indices.drop(cached)
+    _ => {
+      self.log_indices.drop(cached)
+      self.transcripts.timelines.remove(tk(st, key))
+    }
   }
 }
 
 /// `forgetLog` of a transcript: its items and what they said in Slack gone.
 fn ClientCore::transcript_forget_db(self : ClientCore, st : String, key : String) -> Unit {
+  self.transcripts.timelines.remove(tk(st, key))
   store::transcript_forget(self.db, st, key)
   self.slack_forget_session(st, key)
 }
@@ -963,8 +995,10 @@ fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) ->
       self.transcript_room_opened(st, key, false)
     }
     if !self.transcript_watched(st, key) {
-      self.transcripts.firsts.remove(tk(st, key))
-      self.transcripts.olders.remove(tk(st, key))
+      let tkey = tk(st, key)
+      self.transcripts.firsts.remove(tkey)
+      self.transcripts.olders.remove(tkey)
+      self.transcripts.timelines.remove(tkey)
     }
     self.transcript_wants_again(st)
   }

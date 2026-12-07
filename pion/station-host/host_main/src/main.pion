@@ -12,6 +12,7 @@ import "host_upkeep"
 import "host_plugins"
 import "host_runtime"
 import "sqlite_ffi"
+import "reader_cli"
 import "json"
 
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
@@ -87,11 +88,53 @@ fn error(w : World, msg : String) -> Int { io_eprintln(w, msg); 1 }
 
 let g_process_start_ms : Mutex[Int64] = Mutex::new(0L)
 
+fn is_pion_reader_argv0(argv0 : String) -> Bool {
+  let base = nodepath::basename("/", argv0.replace("\\", "/"))
+  let lower = station_common::ascii_lower(base)
+  lower == "stillfail-pion" || lower == "stillfail-pion.exe"
+}
+
+fn is_pion_reader_direct_args(args : Array[String]) -> Bool {
+  if args.length() < 2 { return false }
+  if args[1].starts_with("--smoke-") { return true }
+  let mut i = 1
+  let mut has_reader_flag = false
+  while i < args.length() {
+    let a = args[i]
+    if a == "--data" || a == "--sep" || a == "--sessions" || a == "--serve" {
+      if a != "--sep" { has_reader_flag = true }
+      i = i + 2
+      continue
+    }
+    return false
+  }
+  has_reader_flag
+}
+
 pub fn main(w : World) -> Int {
   let _ = g_process_start_ms.lock()
   g_process_start_ms.set(clock_now_ms(w))
   g_process_start_ms.unlock()
   let args = world_args(w)
+  let shim_args = host_shim::args()
+  let reader_args = if shim_args.length() > 0 { shim_args } else { args }
+  // Multi-call entry: invoked via the `stillfail-pion` symlink (Unix), `--pion-reader`, or
+  // reader-only flags (`--smoke-*`, `--data/--sessions/--serve` with no station subcommand),
+  // run the embedded Pion reader/builder CLI (using `host_shim::args()` for UTF-8 argv on Windows).
+  if reader_args.length() >= 1 && is_pion_reader_argv0(reader_args[0]) {
+    reader_cli::run_reader_cli(w, reader_args)
+    return 0
+  }
+  if reader_args.length() >= 2 && reader_args[1] == "--pion-reader" {
+    let shifted : Array[String] = [reader_args[0]]
+    for i in 2..<reader_args.length() { shifted.push(reader_args[i]) }
+    reader_cli::run_reader_cli(w, shifted)
+    return 0
+  }
+  if is_pion_reader_direct_args(reader_args) {
+    reader_cli::run_reader_cli(w, reader_args)
+    return 0
+  }
   // (a sandbox's bridge, which is not the station: what it brings back is made under the umask it was given, as the
   // bridge's Node makes it; the station's own files are this host's alone)
   if args.length() >= 4 && args[2] == "host" {
@@ -125,7 +168,7 @@ pub fn main(w : World) -> Int {
     let _ = host_local_mode()
     return builders_replica::run_replica_chat(args)
   }
-  if args.length() >= 2 && args[1] == "--builder" { return run_builder(w, args) }
+  if reader_args.length() >= 2 && reader_args[1] == "--builder" { return run_builder(w, reader_args) }
   if args.length() < 2 {
     io_eprintln(w, "usage: stillfail-station-pion --version | run [--app DIR] [--port N] [--data DIR] | id | status | lock | channel | enroll | update | heap | [-C <repo>] worktree <args> | admin ...")
     return 2

@@ -398,11 +398,15 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/instructions_parity_test.pion",
           "test": "parity(instructions): overgrown bounds, file-by-file formatting, person_tag, four-layer paths, and Comma overlay"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/instructions_parity_test.pion",
+          "test": "parity(instructions): person_tag reserved names, 80-char boundary, and collision disambiguation"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/instructions.test.ts:79-97,110-146,296-330,332-380,454-493 (openOptions/linkSkills including ownName forwarding, fixed prompt helpers, parseThreadAddress, formatInbound/formatHistory/formatCardChoices, personTag reserved names/80-char boundary/collision disambiguation, and personOf)"
+        "station/test/instructions.test.ts:79-97,110-146,296-330,332-380,454-493: openOptions/linkSkills ownName forwarding, fixed prompt helpers, parseThreadAddress, formatInbound/formatHistory/formatCardChoices, and personOf (person_tag reserved names, 80-char boundary, and collision disambiguation are now covered)"
       ],
       "notes": "Project directory toggle, stillfail-move conditional inclusion, overgrown file-by-file bounds, site instructions trimming/cap/placement, person_tag, four-layer memory paths, Comma overlay, MEMORY.md 16 KB truncation, nofollow/0600 guards, migrations 121-203, and Claude launch instructions covered; prompt/inbound/card-choice formatting and openOptions/linkSkills helpers remain partial."
     },

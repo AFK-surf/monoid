@@ -264,7 +264,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
                 finally:
                     httpd.shutdown()
 
-    def test_real_android_pion_stage_only_ts_pion_and_fail_closed(self) -> None:
+    def test_real_android_pion_stage_only_ts_pion_dual_and_fail_closed(self) -> None:
         """Exercises real `android-pion.sh` with `ANDROID_PION_STAGE_ONLY=1` (no NDK required)."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -298,6 +298,23 @@ class CheckAndroidJavaTest(unittest.TestCase):
             pion_lock = (out_pion / cfg_pion["lock"]).read_text(encoding="utf-8")
             self.assertNotIn("com.facebook.", pion_lock)
             self.assertIn("androidx.webkit", pion_lock)
+
+            # STILLFAIL_CORE=dual stages what ts does, byte for byte (Hermes's Java, fbjni, Facebook's deps kept)
+            out_dual = root / "stage-dual"
+            cfg_dual = MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, out_dual, "dual", "beta")
+            dual_core = (out_dual / "java/dev/mbui/CoreHost.java").read_text(encoding="utf-8")
+            self.assertEqual(dual_core, ts_core)
+            self.assertIn("NativeLoader.init", dual_core)
+            self.assertIn("com.facebook.", (out_dual / cfg_dual["lock"]).read_text(encoding="utf-8"))
+            self.assertIn("STILLFAIL_CORE=dual", cfg_dual["//"])
+            MOD.check_dual_like_ts(out_ts, cfg_ts, out_dual, cfg_dual)
+            # (one that differs from ts's is refused)
+            (out_dual / "java/dev/mbui/CoreHost.java").write_text(dual_core + "// drift\n", encoding="utf-8")
+            with self.assertRaises(MOD.GateError):
+                MOD.check_dual_like_ts(out_ts, cfg_ts, out_dual, cfg_dual)
+            # (an unknown core is refused by android-pion.sh itself)
+            with self.assertRaises(MOD.GateError):
+                MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-core", "hermes", "beta")
 
             # Delta.java mismatch must fail closed in real android-pion.sh
             (app_dir / "android/delta/dev/mbui/Delta.java").write_text(
@@ -446,7 +463,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
                             "--invar-dir", str(invar_dir),
                             "--cache-dir", str(cache_dir),
                             "--repo-url", repo_url,
-                            "--core", "both",
+                            "--core", "all",
                             "--variant", "beta",
                         ]
                     )

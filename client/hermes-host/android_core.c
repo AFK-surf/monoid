@@ -26,6 +26,11 @@
 // (CoreHost.stopAlone), as still.fail's PushService starts its StillFailCore. The app's own activity starts one so
 // too as it is made (StillfailApp coreAhead), off the UI's thread and before the window's surface: the app takes it as
 // it starts.
+//
+// STILLFAIL_CORE_DUAL (pion/app/scripts/android-pion.sh with STILLFAIL_CORE=dual): linked beside the pure-Pion core
+// (pion/client-core), which answers core_api.h's own names, so this core's are hermes_mb_core_* and its JNI natives of
+// CoreHost.startAlone/stopAlone/running and AdbCore.send are hermes_android_*, which pion/app's stillfail_host_android.c
+// calls where this process runs Hermes (one engine a process: pion/app/native/core_mode_switch.h).
 #include <jni.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -48,6 +53,11 @@
 // dev.mbui, whichever host it is built with (mbui's, or invar's for the pure-Pion UI: STILLFAIL_UI=pion).
 #define MB_CORE_CLASS(name) "dev/mbui/" name
 #define MB_CORE_JNI(name) Java_dev_mbui_CoreHost_##name
+#ifdef STILLFAIL_CORE_DUAL
+#define MB_CORE_API(name) hermes_##name
+#else
+#define MB_CORE_API(name) name
+#endif
 
 JavaVM *mb_android_vm(void);  // android_host.c
 
@@ -219,25 +229,25 @@ static uint8_t shell_media(void *ctx, uint64_t call, uint8_t kind, uint8_t key, 
   return took ? 1 : 0;
 }
 
-void mb_core_route_media(mb_core_media_fn take) {
+void MB_CORE_API(mb_core_route_media)(mb_core_media_fn take) {
   pthread_mutex_lock(&T_lock);
   media_take = take;
   pthread_mutex_unlock(&T_lock);
 }
 
-int mb_core_screen_ack(double call, double ts) {
+int MB_CORE_API(mb_core_screen_ack)(double call, double ts) {
   sf_engine *e = A.engine;
   if (!e || call < 1) return 0;
   return sf_engine_screen_ack(e, (uint64_t)call, ts);
 }
 
-int mb_core_screen_ack_wait(double call, double ts, uint32_t wait_us) {
+int MB_CORE_API(mb_core_screen_ack_wait)(double call, double ts, uint32_t wait_us) {
   sf_engine *e = A.engine;
   if (!e || call < 1) return 0;
   return sf_engine_screen_ack_wait(e, (uint64_t)call, ts, wait_us);
 }
 
-int mb_core_screen_input(double call, const uint8_t *json, size_t len) {
+int MB_CORE_API(mb_core_screen_input)(double call, const uint8_t *json, size_t len) {
   sf_engine *e = A.engine;
   if (!e || call < 1 || !json || len == 0) return 0;
   return sf_engine_screen_input(e, (uint64_t)call, json, len);
@@ -418,11 +428,16 @@ static int core_init(JNIEnv *env) {
   // 共享调试's own client (dev.mbui.AdbCore), where the app has it
   jclass adb = (*env)->FindClass(env, MB_CORE_CLASS("AdbCore"));
   if (!cleared(env) && adb) {
+#ifdef STILLFAIL_CORE_DUAL
+    // (AdbCore.send is the library's own export, which hands it here: hermes_android_adb_send)
+    int registered = 1;
+#else
     JNINativeMethod sends[] = {{"send", "(Ljava/lang/String;)V", (void *)java_send}};
     // (AdbCore sends nothing till `bound`, set by adb_bind once the core runs: before, a call of its native finds
     // nothing registered, or no engine to take it and no AdbCore.says for its answer)
     int registered = (*env)->RegisterNatives(env, adb, sends, 1) == JNI_OK;
     cleared(env);
+#endif
     A.adb_says = (*env)->GetStaticMethodID(env, adb, "says", "([B[B)V");
     if (!cleared(env) && A.adb_says) {
       A.adb_core = (*env)->NewGlobalRef(env, adb);
@@ -465,7 +480,7 @@ static void say_fatal(const char *why) {
 }
 
 /// The app's files' `core` directory (engine->data_dir in core_client.h): kept once asked.
-const char *mb_core_data_dir(void) {
+const char *MB_CORE_API(mb_core_data_dir)(void) {
   static char *dir;
   if (dir) return dir;
   JNIEnv *env = core_env();
@@ -531,7 +546,8 @@ static void core_stop(void);
 
 static void probe_taps(void);
 
-void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx) {
+void MB_CORE_API(mb_core_start)(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message,
+                                void *ctx) {
   probe_taps();
   pthread_mutex_lock(&A_lock);
   // one started ahead that died before the app attached, or with another still.fail cloud/channel: not the app's
@@ -558,7 +574,7 @@ void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_
   pthread_mutex_unlock(&A_lock);
 }
 
-void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
+void MB_CORE_API(mb_core_send)(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
   if (!A.engine) return;
   static const uint8_t none = 0;
   sf_engine_receive(A.engine, json, len, bytes ? (blen ? bytes : &none) : NULL, blen);
@@ -581,7 +597,7 @@ static void core_stop(void) {
   CORE_LOG("core: stopped");
 }
 
-void mb_core_stop(void) {
+void MB_CORE_API(mb_core_stop)(void) {
   pthread_mutex_lock(&A_lock);
   if (A.engine) core_stop();
   A.alone = 0;
@@ -590,10 +606,14 @@ void mb_core_stop(void) {
 
 // A push's core (dev.mbui.Push, on FCM's thread): the one running, else one started here with no app's client yet (its
 // files where the app keeps them, still.fail cloud at `cloud`). True when one runs.
+#ifdef STILLFAIL_CORE_DUAL
+jboolean hermes_android_start_alone(JNIEnv *env, jstring cloud, jboolean beta) {
+#else
 JNIEXPORT jboolean JNICALL MB_CORE_JNI(startAlone)(JNIEnv *env, jclass c, jstring cloud, jboolean beta) {
+#endif
   pthread_mutex_lock(&A_lock);
   if (!A.engine) {
-    const char *dir = mb_core_data_dir();
+    const char *dir = MB_CORE_API(mb_core_data_dir)();
     const char *origin = (*env)->GetStringUTFChars(env, cloud, NULL);
     if (dir && origin) {
       core_start(dir, origin, beta ? 1 : 0, NULL, NULL);
@@ -607,7 +627,11 @@ JNIEXPORT jboolean JNICALL MB_CORE_JNI(startAlone)(JNIEnv *env, jclass c, jstrin
 }
 
 // The push handled: the core started for it stopped, unless the app has taken it.
+#ifdef STILLFAIL_CORE_DUAL
+void hermes_android_stop_alone(void) {
+#else
 JNIEXPORT void JNICALL MB_CORE_JNI(stopAlone)(JNIEnv *env, jclass c) {
+#endif
   pthread_mutex_lock(&A_lock);
   if (A.engine && A.alone && !atomic_load_explicit(&A.on_message, memory_order_acquire)) core_stop();
   A.alone = 0;
@@ -615,11 +639,18 @@ JNIEXPORT void JNICALL MB_CORE_JNI(stopAlone)(JNIEnv *env, jclass c) {
 }
 
 // Whether a core runs in this process (the app's, or one a push started).
+#ifdef STILLFAIL_CORE_DUAL
+jboolean hermes_android_running(void) { return A.engine != NULL; }
+
+// AdbCore.send, as the library's export hands it here (java_send, which the other build registers itself).
+void hermes_android_adb_send(JNIEnv *env, jstring json) { java_send(env, NULL, json); }
+#else
 JNIEXPORT jboolean JNICALL MB_CORE_JNI(running)(JNIEnv *env, jclass c) { return A.engine != NULL; }
+#endif
 
 /// secure.set/get/delete round-tripped through CoreHost's own answers (MBUI_SECURE_TEST=1 in src/coredemo); the
 /// outcome goes to the log (SECURE_TEST …). Returns at once: 0 when there is no CoreHost.
-int mb_core_secure_test(void) {
+int MB_CORE_API(mb_core_secure_test)(void) {
   JNIEnv *env = core_env();
   if (!core_init(env)) return 0;
   (*env)->CallStaticVoidMethod(env, A.core_host, A.secure_test);

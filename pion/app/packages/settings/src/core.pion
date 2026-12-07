@@ -85,6 +85,7 @@ pub struct Core {
   pub face_here : (String) -> Bool
   pub face_failed : (String) -> String
   pub own_code_face : () -> Int
+  pub own_ui_face : () -> Int
   pub now : () -> Double
   pub read_only : String
   pub devices_on : () -> Bool
@@ -556,6 +557,8 @@ pub fn reset() -> Unit {
   connects_mine.v = false
   chosen.clear(loc="src/sfapp/settings/core.pion@stillfail")
   chosen_seq.clear()
+  typo_chosen.clear()
+  typo_seq.clear()
   features_reset()
   builtin_open.clear()
   panels_core.v.set(Option::None)

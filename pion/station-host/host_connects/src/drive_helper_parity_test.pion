@@ -47,3 +47,69 @@ test "parity(drive-helper): non-helper OS permission errors and path_escape stay
   let _ = station_sys::rmdir(docs)
   let _ = station_sys::rmdir(base)
 }
+
+test "parity(drive-helper): HTTP 403 permission reply wording, drive_root_view grant transition, and protected watch refusal" {
+  if station_sys::os_name() == "win32" { return }
+  let base_raw = station_sys::tmpdir() + "/drive-helper-http-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(base_raw), "mkdir base")
+  let base = path_realpath_opt(base_raw).unwrap_or(base_raw)
+  let home = base + "/home"
+  let docs = home + "/Documents"
+  let project = docs + "/project"
+  let data = base + "/data"
+  debug_assert(station_sys::mkdir_p(project), "mkdir project")
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  write_test_roots_cfg(data, [project])
+  let app = make_release_bundle_fs(base + "/release", "bin-v1", "<plist/>", "sig-v1")
+  let helper = DesktopHelper::with_hooks(data, app, test_now=Some(1000000L))
+  let hf = HelperFiles::new(helper, home)
+  let rig = FakeHelperRig::new(home, helper)
+  rig.grants.set("documents", "unknown")
+  let backend = rig.backend()
+  let prot = protected_dirs_in_data(data, "")
+  let viewer = DriveViewer::member("ws1", true, true, true, "alice@example.com", "en")
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+
+  // 1. Before grant: drive_root_view reports unreadable.
+  let rv_before = drive_root_view(project, helper_files=Some(hf))
+  debug_assert(station_common::json_str_field(rv_before, "state") == Some("unreadable"), "protected root unreadable before grant")
+
+  // 2. Protected watch check refuses without showing helper permission window.
+  debug_assert(hf.protected_top_soon(project, []).is_some(), "project is under protected Documents")
+  debug_assert(rig.shown_count == 0, "watch check never pops permission window")
+
+  // 3. Missing-grant place/list error formats exact HTTP 403 reply wording (drive-helper.test.ts:508).
+  let rep_up = match helper_place_for(backend, data, prot, viewer, project, "", false, hf, words) {
+    Err(e) => reply_drive_err(e)
+    Ok(Some(p_proj)) => match helper_drive_list(backend, prot, project, false, p_proj, hf, words) {
+      Err(e) => reply_drive_err(e)
+      Ok(_) => panic("missing grant must fail")
+    }
+    Ok(None) => panic("protected project must route through helper")
+  }
+  debug_assert(rep_up.status == 403, "HTTP 403 on missing grant")
+  let body_up = match base_codec::json_parse(rep_up.body) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(station_common::json_str_field(body_up, "code") == Some("permission"), "code=permission")
+  debug_assert(
+    station_common::json_str_field(body_up, "error") == Some("This Mac hasn't let still.fail Helper open “Documents” yet. A window is up on that Mac: click Allow there and it opens."),
+    "exact 403 window-up message: " + rep_up.body,
+  )
+  debug_assert(rig.shown_count == 1, "window shown once")
+
+  // 4. Grant arrives via helper watch status update -> drive_root_view transitions to ok and place+list succeed.
+  rig.grants.set("documents", "granted")
+  rig.window_up = false
+  let st_granted = match base_codec::json_parse("{\"capture\":true,\"control\":true,\"files\":{\"documents\":\"granted\"}}") { Ok(j) => j; Err(e) => panic(e) }
+  hf.sync_from_status(st_granted, true)
+  let rv_after = drive_root_view(project, helper_files=Some(hf))
+  debug_assert(station_common::json_str_field(rv_after, "state") == Some("ok"), "protected root ok after grant watch update")
+  let p_after = match helper_place_for(backend, data, prot, viewer, project, "", false, hf, words) {
+    Ok(Some(p)) => p
+    Err(e) => panic("place after grant: " + e.message)
+    Ok(None) => panic("protected project must route through helper")
+  }
+  let listed = helper_drive_list(backend, prot, project, false, p_after, hf, words)
+  debug_assert(listed.is_ok(), "list succeeds immediately after grant")
+
+  helper_rm_tree(base)
+}

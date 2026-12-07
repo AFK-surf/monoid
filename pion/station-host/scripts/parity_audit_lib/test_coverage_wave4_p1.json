@@ -44,7 +44,7 @@
     },
     {
       "ts_file": "station/test/parts.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parts_parity_test.pion",
@@ -65,15 +65,17 @@
         {
           "file": "pion/station-host/host_http/src/http_test.pion",
           "test": "parity(parts): Routes dispatches dynamically added routes, 503 before ready, 404/405, and 200 after mount"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-parts.test.ts",
+          "test": "blackbox HTTP: POST /batch dispatches sub-requests, enforces RBAC, validation & cross-workspace isolation"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/mcp.pion: gated feedback_send/feedback_reply inside mcp_indirect_decl by remoting.feedback so disabled conditional tools cannot leak schemas via station_tool"
       ],
-      "missing_assertions": [
-        "station/test/parts.test.ts:21-43,69-79 (Node dynamic StationParts.overview duplicate-key throw and lazy Admin({ agents: () => side }) router; Pion wires subsystems statically)"
-      ],
-      "notes": "Verified read-only viewer gating (own_mark/reads_posted), subsystem tool visibility, conditional feedback_send/feedback_reply gating (including mcp_indirect_decl fix), unique overview fields, host_http::Routes dynamic mount/503/404/405/200 dispatch, and handover carry/takeUp/settle; Node dynamic StationParts plugin registry remains partial."
+      "missing_assertions": [],
+      "notes": "Covered by parts_parity_test.pion + http_test.pion (503 before ready -> 200 after mount) + real-binary blackbox HTTP tests: raw JSON GET /overview top-level key uniqueness (verifying both profiles and connects present with zero duplicates), POST /batch dispatch, viewer RBAC, and /mcp agents' door tools/list & unknown-tool refusal."
     },
     {
       "ts_file": "station/test/passwords.test.ts",

@@ -75,9 +75,10 @@ decide() {
   # twice a day (station/package.json's packages) without changing the core. One that does change it ships with the
   # next release, its core made anew because the key changed. pion/app and pion/ui (their packages, their invar pin)
   # and how its APK is made (android-pion.sh, pion/app/scripts, and the pionc it is built with: pion/app/TOOLCHAIN,
-  # bootstrapped by pion/station/scripts/ensure-pionc.sh) are what it is made of too.
+  # bootstrapped by pion/station/scripts/ensure-pionc.sh) are what it is made of too, and the Pion core it carries
+  # beside Hermes (android-pion.sh STILLFAIL_CORE=dual: pion/client-core and the workspaces it is built on).
   android_beta=false
-  if has '^(pion/app/(android|ios|native|assets|tools)/|pion/app/mbui\.json$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)'; then android_beta=true; fi
+  if has '^(pion/app/(android|ios|native|assets|tools)/|pion/app/mbui\.json$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)'; then android_beta=true; fi
   # The beta Mac app: pion/app's in the Electron one's place (scripts/release.sh --beta desktop), released, as the
   # Android one, for a change to what its Mac app is made of (its code, its Mac host, the client's, media's, vendor's)
   # or to how it is built and released, as Windows' below: pion/app and pion/ui, their invar pin and the pionc they are
@@ -123,9 +124,30 @@ decide() {
   # own files changed.
   check_mac=false
   if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-bundle\.sh)$|pion/app/native/apple_product\.h$|pion/app/ios/|pion/app/packages/stillfail_host/native/stillfail_reports_apple(_test)?\.m$)' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|main-natives-linux\.yml$|pion-(ui|station|station-main|updater|tui)\.yml$)'; then check_mac=true; fi
-  # Queue the Rust test shards when their sources, vendored crates or build setup changed.
-  check_rust=false
-  if has '^(station/native/(launcher|runner|mesh|rescue|screen|screen-linux)/|libs/mesh-transport/|client/(shell|iroh-wasm|pdf-wasm)/|client/Cargo\.(toml|lock)$|vendor/|\.github/actions/setup-(native-linux|linux|mac)/)'; then check_rust=true; fi
+  # Queue only the Rust test shards whose sources, vendored crates, or build setup changed
+  # (all 9 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
+  local rust_all=false
+  if [ "${range:-}" = all ] || has '^\.github/actions/setup-(native-linux|linux|mac)/'; then rust_all=true; fi
+  local rust_crates=()
+  if [ "$rust_all" = true ] || has '^station/native/launcher/'; then rust_crates+=('{"crate":"launcher","dir":"station/native/launcher"}'); fi
+  if [ "$rust_all" = true ] || has '^station/native/runner/'; then rust_crates+=('{"crate":"runner","dir":"station/native/runner"}'); fi
+  if [ "$rust_all" = true ] || has '^(station/native/mesh/|vendor/|client/shell/src/(mesh|screen_dgram)\.rs$|libs/mesh-transport/)'; then rust_crates+=('{"crate":"mesh","dir":"station/native/mesh"}'); fi
+  if [ "$rust_all" = true ] || has '^station/native/rescue/'; then rust_crates+=('{"crate":"rescue","dir":"station/native/rescue"}'); fi
+  if [ "$rust_all" = true ] || has '^station/native/screen/'; then rust_crates+=('{"crate":"screen","dir":"station/native/screen"}'); fi
+  if [ "$rust_all" = true ] || has '^station/native/screen-linux/'; then rust_crates+=('{"crate":"screen-linux","dir":"station/native/screen-linux"}'); fi
+  if [ "$rust_all" = true ] || has '^libs/mesh-transport/'; then rust_crates+=('{"crate":"mesh-transport","dir":"libs/mesh-transport"}'); fi
+  if [ "$rust_all" = true ] || has '^(client/(shell|iroh-wasm)/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/)'; then rust_crates+=('{"crate":"client","dir":"client"}'); fi
+  if [ "$rust_all" = true ] || has '^client/pdf-wasm/'; then rust_crates+=('{"crate":"pdf-wasm","dir":"client/pdf-wasm"}'); fi
+  if [ ${#rust_crates[@]} -gt 0 ]; then
+    check_rust=true
+    local _saved_ifs="$IFS"
+    IFS=,
+    check_rust_matrix="{\"include\":[${rust_crates[*]}]}"
+    IFS="$_saved_ifs"
+  else
+    check_rust=false
+    check_rust_matrix='{"include":[]}'
+  fi
   # Run the Windows on ARM64 PowerShell installer tests when the test file itself changes (without triggering a station release on main).
   win_installer_test=false
   if has '^cloud/test/install-windows\.test\.ts$'; then win_installer_test=true; fi
@@ -170,6 +192,7 @@ print() {
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"
     echo "check_rust=$check_rust"
+    echo "check_rust_matrix=$check_rust_matrix"
     echo "win_installer_test=$win_installer_test"
     echo "station_windows_test=$station_windows_test"
     echo "side_core=$side_core"

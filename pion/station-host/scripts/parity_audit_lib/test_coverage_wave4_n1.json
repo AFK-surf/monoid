@@ -126,9 +126,19 @@
         {
           "file": "pion/station-host/host_devices/src/devices_test.pion",
           "test": "2. jobs(session_key, pgid) gating, idle lastUsedAt refresh >1h vs silence expiry, and cross-ws phone_port_owner"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/device_registry_test.pion",
+          "test": "remove_device_credentials_nofollow succeeds when devices or credentials dir is absent, unlinks existing .enc, and fails closed on file or symlink ancestors"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-devices.test.ts",
+          "test": "blackbox HTTP: /devices CRUD, scan & pair routes enforce RBAC, validation, 404 & workspace isolation"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "Fixed DELETE /devices/:id in host_sessions/src/device_registry.pion returning 500 when devices/credentials does not exist yet (layer-by-layer non-symlink directory validation before unlink_under_nofollow; fail-closed 500 on file/symlink/IO errors)"
+      ],
       "missing_assertions": [
         "Multi-station AirPlay pairing/credentials mock server and Android TV multiplexed HTTP+ADB port forwarding E2E assertions"
       ],
@@ -257,11 +267,15 @@
         {
           "file": "pion/station-main/packages/mesh_door/src/door_test.pion",
           "test": "parity(door): renewal Ending closes after REFUSED_CLOSE_MS even under control-stream backpressure stall, resets late streams, and supports custom Ending line"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_door/src/door_test.pion",
+          "test": "parity(door): Ending timer closes connection even when prior WriteControl bytes remain unread (backpressured control stream)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/door.test.ts:254-273 Live backpressured QUIC control-stream write queue (16-byte unread window) stalling WriteControl while Ending timer still closes connection and peer reads prior renewal then EOF"
+        "station/test/door.test.ts:254-273 live backpressured QUIC control-stream write-queue stall and socket drain/waitIdle E2E"
       ],
       "notes": "Hello admission/refusal, soft-error renewals, Ending default and custom lines, REFUSED_CLOSE_MS delayed close state machine, late stream reset, parse-error terminal state, and ALPN accept loop verified in mesh_door and mesh_accept; live backpressured QUIC control-stream write queue stall (lines 254-273) remains partial."
     },
@@ -539,13 +553,23 @@
         {
           "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
           "test": "r3 coverage: FB-39 passive turn does not auto-retry on auth failure"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
+          "test": "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck+tried cap+accountKey spent, Codex modelWhy"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Real AccountPool auth_retry short-circuit on dead/pinned profile and unpinned healthy fallback switching"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{failover_state,failover,actor}.pion: wired production WaitPool on_recheck_profile hook, run.tried bounded rotation in auth_failure_plan, account_key-scoped spent cooldowns, passive-turn (nudge/title/refill) guard, and pinned dead short-circuit into actor_handle_ended_with."
       ],
-      "notes": "Passive turn suppression on auth failure verified in sessions_actors/src/actor_run_test.pion; real AccountPool failover/pinning checks remain deferred."
+      "missing_assertions": [
+        "Async WaitPool CheckAny completion callback deciding same-profile retry vs switch and live warm-runner auth concurrency E2E (passive-turn suppression, WaitPool on_recheck_profile enqueue, run.tried bounded rotation, and pinned short-circuit are covered)"
+      ],
+      "notes": "Passive turn suppression on auth failure, WaitPool on_recheck_profile enqueue, run.tried bounded rotation, pinned short-circuit, and unpinned healthy fallback verified through actor_handle_ended_with; async CheckAny completion callback and live warm-runner concurrency E2E remain partial."
     },
     {
       "ts_file": "station/test/fb66-tools-unreachable.test.ts",
@@ -554,16 +578,19 @@
         {
           "file": "pion/station-main/packages/station_tools/src/fb66_agy_budget_parity_test.pion",
           "test": "parity(fb66-agy-budget): 120 third-party MCP tools stay within AGY_TOOL_CEILING and every tool is reachable"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/fb66_agy_budget_parity_test.pion",
+          "test": "parity(fb66-agy-budget): McpServer tools/call dispatches station_tool list, describe, and run under AGY_TOOL_BUDGET"
         }
       ],
       "bugs_fixed": [
-        "pion/station-main/packages/station_tools/src/registry.pion + mcp_server.pion: fixed FB-66/#8727 compact station_tool fallback (named/countOnly + room accounting in fitted) so 120 third-party MCP tools stay within AGY_TOOL_BUDGET/AGY_TOOL_CEILING with chat_post declared while plain station_tools() keeps full enum."
+        "pion/station-main/packages/station_tools/src/registry.pion + mcp_server.pion: fixed FB-66/#8727 compact station_tool fallback (named/countOnly + room accounting in fitted) and aligned empty-name station_tool output 1:1 with Node mcp.ts:436 (exact complement of tools/list with first-sentence descriptions)."
       ],
       "missing_assertions": [
-        "Multi-turn FakeDriver tools-unreachable failover, 1h backoff/recovery, same-runtime profile switch, subscription-vs-API guard, and pinned-session notice (station/test/fb66-tools-unreachable.test.ts:53-204)",
-        "McpEndpoint tools/call RPC dispatch for agy budget case (station/test/fb66-tools-unreachable.test.ts:227-237); plain station_tools() full-enum schema check (station/test/fb66-tools-unreachable.test.ts:239-244) is covered in fb66_agy_budget_parity_test.pion"
+        "Live MCP heard-count tracking across real AgentsDoor/driver subprocess turns and FB-66 tools-unreachable 3-miss auto-retry/backoff/failover + 1h tools_out pass-over + pinned once-notice wiring (AGY 120-tool budget compaction and McpServer station_tool exact complement & first-sentence list/describe/run are covered)"
       ],
-      "notes": "AGY 120-tool budget compaction and plain station_tools() full-enum parity fixed and verified in station_tools; unwired failover helper removed and remaining FakeDriver/McpEndpoint RPC assertions tracked explicitly."
+      "notes": "AGY 120-tool budget compaction and McpServer station_tool exact complement & first-sentence list/describe/run verified; live MCP heard-count tracking and FB-66 tools-unreachable auto-retry/failover wiring remain partial."
     },
     {
       "ts_file": "station/test/fb68-account-restricted.test.ts",
@@ -576,11 +603,15 @@
         {
           "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
           "test": "accounts-quota: claude usage, scoped fable week, extraUsage, and juniper_tide/cedar_ember resets"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
+          "test": "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Local restricted subscription persistence across background quota rounds, explicit check/quota recovery, and cross-station borrower restriction propagation/older-host guard"
+        "Multi-station borrower-to-host share.status restriction propagation, older-host timestamp guard, and explicit askedCheck/askedQuota recovery across Accounts/Share actors (blocked quota exclusion and immediate auth failover are now covered)"
       ],
       "notes": "Verification Portal restriction detection in failure_of covered; stateful restriction persistence and cross-station propagation remain deferred."
     },

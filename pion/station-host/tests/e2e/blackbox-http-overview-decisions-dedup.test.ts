@@ -89,6 +89,34 @@ test("blackbox HTTP: concurrent GET /overview isolates roles & workspaces and in
     const ovAfter = await ask(w1Owner, "GET", "/overview");
     assert.equal(ovAfter.status, 200, ovAfter.text);
     assert.equal(ovAfter.json?.automaticDecisions?.settings?.completion?.enabled, false);
+
+    // 3. Policy update invalidates cached policy checks; burst of 6 concurrent manager/member/w2 requests stays consistent & isolated.
+    const putPol = await ask(w1Owner, "PUT", "/automatic-decisions/policy", {
+      policy: "Dedup coalescing rule",
+      options: [
+        { id: "keep", name: "Keep", rubric: "Active", archive: false },
+        { id: "done", name: "Done", rubric: "Finished", archive: true },
+      ],
+    });
+    assert.equal(putPol.status, 200, putPol.text);
+    const burst = await Promise.all([
+      ask(w1Owner, "GET", "/overview"),
+      ask(w1Owner, "GET", "/overview"),
+      ask(w1Owner, "GET", "/overview"),
+      ask(w1Owner, "GET", "/overview"),
+      ask(w1Member, "GET", "/overview"),
+      ask(w2Owner, "GET", "/overview"),
+    ]);
+    for (let i = 0; i < 4; i++) {
+      assert.equal(burst[i]!.status, 200, burst[i]!.text);
+      assert.equal(burst[i]!.json?.automaticDecisions?.policy?.text, "Dedup coalescing rule");
+      assert.equal(burst[i]!.json?.automaticDecisions?.canEdit, true);
+    }
+    assert.equal(burst[4]!.status, 200);
+    assert.equal(burst[4]!.json?.automaticDecisions?.policy, undefined, "member must not receive policy");
+    assert.equal(burst[4]!.json?.automaticDecisions?.canEdit, false);
+    assert.equal(burst[5]!.status, 200);
+    assert.notEqual(burst[5]!.json?.automaticDecisions?.policy?.text, "Dedup coalescing rule", "w2 must not receive w1 policy");
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

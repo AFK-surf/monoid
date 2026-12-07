@@ -1034,6 +1034,19 @@ final class CoreHost {
     }
 
     /**
+     * This build's number (the APK's versionCode), by which an app carrying both cores keeps which build fell back to
+     * Hermes (pion/app/native/core_mode_switch.h, read by stillfail_host_android.c); "" where it cannot be read.
+     */
+    static String build() {
+        try {
+            android.content.Context c = context();
+            return c == null ? "" : String.valueOf(c.getPackageManager().getPackageInfo(c.getPackageName(), 0).getLongVersionCode());
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
      * MBUI_SECURE_TEST=1 (src/coredemo): secure.set, secure.get, secure.delete and secure.get again of a value of its
      * own, through the very code that answers the core's calls, on their thread; what each answered is said in the log
      * (SECURE_TEST …, never the value). From the UI's thread: returns at once.

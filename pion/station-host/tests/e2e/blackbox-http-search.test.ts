@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -99,8 +100,127 @@ test("blackbox HTTP: GET /search & PUT /search/settings enforce RBAC, validation
     assert.equal(setOff.status, 200, setOff.text);
     const setOn = await ask(homeOwner, "PUT", "/search/settings", { personal: true });
     assert.equal(setOn.status, 200, setOn.text);
+
+    // 3. Incremental search updates: edit title -> searchable under new title; post message -> searchable via MCP `search` too.
+    assert.equal((await ask(homeOwner, "PUT", `/threads/${sTid}/title`, { title: "UpdatedZephyrTitle88" })).status, 200);
+    await given("renamed title indexed", async () => {
+      const r = await ask(homeOwner, "GET", "/search?q=UpdatedZephyrTitle88&kinds=chat");
+      return r.status === 200 && r.text.includes("UpdatedZephyrTitle88");
+    }, station.err);
+
+    // 4. Concurrent search burst returns consistent bounded hits without interference.
+    const burst = await Promise.all([
+      ask(homeOwner, "GET", "/search?q=UniqueZephyrToken99&kinds=message&limit=5"),
+      ask(homeOwner, "GET", "/search?q=UpdatedZephyrTitle88&kinds=chat&limit=5"),
+      ask(homeViewer, "GET", "/search?q=UniqueZephyrToken99&kinds=message&limit=5"),
+    ]);
+    for (const r of burst) assert.equal(r.status, 200, r.text);
+    assert.ok(burst[0]!.text.includes("UniqueZephyrToken99"));
+    assert.ok(burst[1]!.text.includes("UpdatedZephyrTitle88"));
+    assert.ok(burst[2]!.text.includes("UniqueZephyrToken99"));
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
+  }
+
+  // Part 2: Two-station mesh MCP search fanout across peer stations.
+  {
+    const { grantKeys: gk2, signMemberJwt: sign2 } = makeGrantKeysAndSigner();
+    const a2 = stationDir({
+      language: "en",
+      profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    });
+    const b2 = stationDir({
+      language: "en",
+      profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    });
+    let portA = 0;
+    let portB = 0;
+    const peersOf = () => [
+      { id: a2.id, name: "alpha", ips: portA ? [`127.0.0.1:${portA}`] : [] },
+      { id: b2.id, name: "beta", ips: portB ? [`127.0.0.1:${portB}`] : [] },
+    ];
+    const membership2 = (name: string) => ({
+      workspace: "w1",
+      workspace_name: "Home",
+      name,
+      peers: peersOf(),
+      grant_keys: gk2,
+      joined: [],
+    });
+    const p2 = await plane((id) => ({ ...membership2(id === a2.id ? "alpha" : "beta"), workspaces: [] }));
+    for (const [st, name] of [[a2, "alpha"], [b2, "beta"]] as const) {
+      mkdirSync(join(st.data, "mesh"), { recursive: true });
+      writeFileSync(join(st.data, "mesh", "cloud.json"), JSON.stringify({ ...membership2(name), station: st.id, origin: p2.origin, revocations: [] }));
+    }
+
+    const bin = binOf("search-fanout");
+    const stA = await launch(a2.data, a2.app, { PATH: bin, FAKE_OUT: fresh("out-a"), FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+    const stB = await launch(b2.data, b2.app, { PATH: bin, FAKE_OUT: fresh("out-b"), FAKE_STATION: "beta", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+    const epA = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+    const epB = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+    const a = a2;
+    const b = b2;
+    const signMemberJwt = sign2;
+    try {
+    portA = await given("mesh A listening", () => stA.meshPort(), stA.err);
+    portB = await given("mesh B listening", () => stB.meshPort(), stB.err);
+    await given("A online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, stA.err);
+    await given("B online", () => readJson(join(b.data, "run", "presence.json"))?.online === true, stB.err);
+    const mcpA = await given("mcp A", () => readJson(join(a.data, "run", "mcp.json")), stA.err);
+
+    const ownerA = await openAdminConn(epA, a.id, `127.0.0.1:${portA}`, signMemberJwt("w1", epA.id(), "owner", { sub: "u-1", email: "o@example.com" }));
+    const ownerB = await openAdminConn(epB, b.id, `127.0.0.1:${portB}`, signMemberJwt("w1", epB.id(), "owner", { sub: "u-1", email: "o@example.com" }));
+    assert.ok(ownerA.helloReply.ok && ownerB.helloReply.ok);
+
+    const ask = async (c: typeof ownerA, method: string, path: string, body?: unknown) => {
+      const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+      const r = await adminRaw(c.conn, method, path, {
+        "content-type": "application/json",
+        "stillfail-lang": "en",
+        ...(bytes ? { "content-length": String(bytes.length) } : {}),
+      }, bytes);
+      const text = r.body.toString("utf8");
+      let json: any = null;
+      try { json = JSON.parse(text); } catch {}
+      return { status: r.status, text, json };
+    };
+
+    const sA = await ask(ownerA, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "AlphaLocalChat" });
+    const sB = await ask(ownerB, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "BetaRemoteNeedle77" });
+    assert.equal(sA.status, 200, sA.text);
+    assert.equal(sB.status, 200, sB.text);
+    const tidB = sB.json.thread.id as number;
+    assert.equal((await ask(ownerB, "POST", `/threads/${tidB}/messages`, { text: "BetaRemoteNeedle77 message body" })).status, 200);
+
+    const dbA = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    let tokenA = "";
+    try {
+      tokenA = (dbA.prepare("SELECT token FROM sessions WHERE key = ?").get(sA.json.key as string) as { token: string }).token;
+    } finally {
+      dbA.close();
+    }
+
+    // Call MCP `search` on station A and wait until peer fanout returns station B's remote hit.
+    await given("cross-station search fanout finds BetaRemoteNeedle77", async () => {
+      const res = await fetch(`http://127.0.0.1:${mcpA.port}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${tokenA}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "search", arguments: { query: "BetaRemoteNeedle77", kinds: ["chat", "message"] } },
+        }),
+      });
+      if (res.status !== 200) return false;
+      const json: any = await res.json();
+      const text = String(json.result?.content?.[0]?.text ?? "");
+      return text.includes("BetaRemoteNeedle77");
+    }, () => `A:\n${stA.err()}\nB:\n${stB.err()}`);
+    } finally {
+      await Promise.all([epA.close(), epB.close()]);
+      await Promise.all([stA.stop(), stB.stop()]);
+    }
   }
 });

@@ -39,13 +39,18 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
   AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,station_drivers::runtime_kind_to_str(spec.runtime)),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None}
 }
 
+// Forward a live ACP step through `bridge_emit_live` with the current run's secret redaction list.
+fn acp_emit_live(input : RunnerInput, secrets : Array[String]) -> (String) -> Unit {
+  fn(ev : String) -> Unit { let _ = bridge_emit_live(input,ev,secrets) }
+}
+
 // One turn of an ACP runtime (acp.ts: Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build), its process started for
 // it: `initialize` (what the runtime asks then: acp_runtimes.pion `initialized`), `session/load` of the session it
 // keeps or `session/new`, what it runs with (`opened`), then the prompt, ended by its answer.
 fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?)
   let result = acp_exchange(Some(w),p,spec,prompt,input,stop)
-  match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop),e); Ok(_) => () }
+  match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop),e,on_live=acp_emit_live(input,AcpRun::of(spec,input).secrets)); Ok(_) => () }
   p.state.close(w)
   result
 }
@@ -116,7 +121,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   // (the prompt goes by its own id, `prompt:` and a fresh UUID, as acp.ts names it)
   self.prompt_id = "prompt:" + match w { Some(world) => new_id(world); None => fresh_id() }
   p.owner = self.prompt_id
-  p.kept.prompted(self.prompt_id,said)
+  p.kept.prompted(self.prompt_id,said,on_live=acp_emit_live(input,run.secrets))
   self.send(p.io,acp_ask(self.prompt_id,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(self.session)),("prompt",blocks)])))?
   p.opening = false
   if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,self.session)) { return Err("station stopped") }
@@ -210,7 +215,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           if method == "session/update" { run.updated(kept,prop(frame,"params"),o.session,o.prompt_id) }
           let pid = o.prompt_id
           let sid = o.session
-          kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) })
+          kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) },on_live=acp_emit_live(input,run.secrets))
           if p.proxied { state.reset_proxy_rearms() }
           acp_stall_on_frame(stall,frame,o.session,o.stage,o.waiting.id,clock_monotonic_us()/1000L)
           if method != "" {

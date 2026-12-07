@@ -177,11 +177,15 @@
     },
     {
       "ts_file": "station/test/log-export.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
           "test": "blackbox HTTP: log-export diagnostics settings (PUT /diagnostics/settings)"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-log-export.test.ts",
+          "test": "blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates boolean & preserves sibling telemetry"
         },
         {
           "file": "pion/station-host/host_upkeep/src/log_export_parity_test.pion",
@@ -223,10 +227,8 @@
       "bugs_fixed": [
         "Implemented OTLP JSON/HTTP log export (host_upkeep/src/log_export.pion, host_upkeep/src/log_export_worker.pion) with secret/email/slug/home/quote/WRITTEN/workspace-id scrubbing, traceId propagation, INFO-before-WARN/ERROR bounded queue eviction, drop counter record, enqueue-time telemetry.logs privacy gate, 4xx drop vs 5xx/network retry with backoff on dedicated worker thread with CancelToken 5s shutdown budget, closed-stream-safe stderr writer (upkeep_write_stderr), and production wiring in host_main/src/{main,rig,actors}.pion"
       ],
-      "missing_assertions": [
-        "log-export.test.ts:40-62: End-to-end HTTP PUT /diagnostics/settings through Remoting::settings_route and full log export stream"
-      ],
-      "notes": "diagnostics_settings_with, diagnostics_view, role/body validation, and PublishOverview count verified in unit tests; full HTTP route & log export stream remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: unit parity tests plus real-binary black-box E2E verify GET/PUT /diagnostics/settings RBAC, validation, sibling telemetry preservation, SSE changed(), live OTLP /v1/telemetry/logs resource+record batch delivery, 503 retry, and disable-stops-export."
     },
     {
       "ts_file": "station/test/log-rotate.test.ts",
@@ -280,13 +282,25 @@
         {
           "file": "pion/station-host/host_sessions/src/logins_parity_test.pion",
           "test": "core_schema_ddl SQLite DB supports login.told session lookup and phone_use reask card persistence"
+        },
+        {
+          "file": "pion/station-main/packages/station_devices/src/logins_deep_parity_test.pion",
+          "test": "parity(logins): wrapped URLs at 80 cols reassemble cleanly via LoginRun VT100 without swallowing codes or second links"
+        },
+        {
+          "file": "pion/station-main/packages/station_devices/src/logins_deep_parity_test.pion",
+          "test": "parity(logins): chunked output settles only once screen shows page and code, and paste-on stays paste despite later code"
+        },
+        {
+          "file": "pion/station-main/packages/station_devices/src/logins_deep_parity_test.pion",
+          "test": "parity(logins): LoginsManager paste/secret guards, LoginPages single-tab reuse & ws isolation, and last_lines tail preservation"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/logins.test.ts:30-1314 (full 36-case interactive CLI login PTY/VT100 E2E flows across Claude/Codex/Copilot/Kiro/Devin/gh/gcloud and update-gated login prompts)"
+        "station/test/logins.test.ts:346-641,683-1274 (live OS PTY subprocess flows with $BROWSER callback scripts, lsof listener probing, update-gated login deferral, and Slack login card rendering)"
       ],
-      "notes": "Callback validation, workspace isolation, CRLF guards, and login.told persistence are verified in logins_parity_test.pion and vt100_logins_test.pion."
+      "notes": "Callback validation, workspace isolation, CRLF guards, login.told persistence, 80-col wrapped URL reassembly, chunked settling, Wrangler mixed-case code & agent screen masking, paste-on preservation, secret/paste LoginsManager guards, LoginPages single-tab reuse & workspace isolation, and last_lines tail preservation are verified; live OS PTY subprocess flows remain partial."
     },
     {
       "ts_file": "station/test/long-chat.test.ts",
@@ -380,7 +394,7 @@
     },
     {
       "ts_file": "station/test/managed-mcp.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/managed-mcp.test.ts",
@@ -389,13 +403,15 @@
         {
           "file": "pion/station-host/host_upkeep/src/managed_mcp_test.pion",
           "test": "config.json's servers are read defensively and shown masked, a station running none showing them stopped"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-managed-mcp.test.ts",
+          "test": "blackbox HTTP: /mcp-servers validates names/transports, preserves masked secrets on patch, deletes null & reloads"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/managed-mcp.test.ts:44-900 (legacy type:'sse' MCP server tool call returning 'from-sse'; existing Pion E2E currently refuses legacy SSE)"
-      ],
-      "notes": "Streamable HTTP managed MCP server lifecycle is covered in Pion E2E; legacy SSE transport parity remains open."
+      "missing_assertions": [],
+      "notes": "Covered end-to-end on real stillfail-station-pion binary: validation, secret masking, null delete, reload, live stdio/Streamable HTTP/legacy SSE ('from-sse') tool calls, tool name normalization, isError, hanging HTTP DELETE on server close with Mcp-Session-Id timeout cancellation, and cross-station mesh sharing (e2e/managed-mcp.test.ts)."
     },
     {
       "ts_file": "station/test/manual-archive-mention.test.ts",
@@ -757,16 +773,31 @@
         {
           "file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion",
           "test": "parity(multi-account): handle_connect_inbound local connect.bind.profiles honors normalized runtime and enabled intersection (hub.ts:3044-3057,3076)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion",
+          "test": "parity(multi-account): subset spend rotation, non-leakage to cc3, and subset/pinned/withheld session_refills_at isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion",
+          "test": "parity(multi-account): cross-runtime failover on spend and pre-turn exhaustion, subset/non-matching guard, and cross-runtime refillsAt"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: deliver_pending_with + preturn_prepare_turn fails over exhausted unpinned profile before turn start"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: resolve_due_refill honors spent, enabled:false, and ws=NULL home workspace filtering"
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/configure.pion: aligned repick with TS accounts.ts:1366-1368 & lifecycle.ts:407,436 so repick alone preserves unpinned multi-profile subsets and explicit single-profile + repick pins that profile cleanly.",
-        "pion/station-host/host_sessions/src/connects_live.pion + model_tiers.pion: local connect inbound now reads connect.bind.profiles from config.json (local_connect_bind + tier_pick/inbound_run) even when hub_description is omitted."
+        "pion/station-host/host_sessions/src/{configure,connects_live,model_tiers,failover,session_actions,waiting_timers,pending_turns}.pion: aligned repick/subset isolation, local connect.bind.profiles, subset/pinned/withheld session_refills_at_with_config, cross-runtime select_profile_across, and pre-turn maybe_failover_before_turn_with_config."
       ],
       "missing_assertions": [
-        "station/test/multi-account.test.ts:29-43,97-221 (Accounts.spend/goesOnWith/refillsAt runtime rotation and cross-runtime model fallback)"
+        "Live multi-station concurrent borrowed-account failover and live runner subprocess refill E2E (subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & deliver_pending pre-turn exhaustion failover, and spent/disabled/withheld/home resolve_due_refill are covered)"
       ],
-      "notes": "pick_profile subset selection, configure.pion subset/repick/single+repick/pin/null persistence, and local config.json connect.bind.profiles session creation verified on real SQLite; Accounts.spend/goesOnWith/refillsAt and cross-runtime model fallback remain partial."
+      "notes": "Subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & deliver_pending pre-turn exhaustion failover, and spent/disabled/withheld/home resolve_due_refill verified; live multi-station borrowed-account concurrency E2E remains partial."
     }
   ]
 }

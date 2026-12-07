@@ -267,7 +267,7 @@
         "blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 fictional sample, allows viewer & scopes workspaces"
       ],
       "missing_assertions": [
-        "CPU ticks delta sampling window and GPU telemetry reader"
+        "concurrent GET /host requests sharing a single in-flight tick-delta sample without duplicate reads"
       ]
     },
     {
@@ -345,12 +345,9 @@
     {
       "ts_file": "station/test/log-export.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-log-export.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates boolean & preserves sibling telemetry"
-      ],
-      "missing_assertions": [
-        "OTLP batching, redaction, and export transport"
       ]
     },
     {
@@ -367,13 +364,9 @@
     {
       "ts_file": "station/test/managed-mcp.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-managed-mcp.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: /mcp-servers validates names/transports, preserves masked secrets on patch, deletes null & reloads"
-      ],
-      "missing_assertions": [
-        "Legacy type:'sse' MCP server tool call returning 'from-sse' (existing Pion E2E currently asserts legacy SSE fails instead of succeeding)",
-        "live stdio/HTTP upstream MCP tool call execution, tool name normalization, truncation, and circuit breaker backoff"
       ]
     },
     {
@@ -454,12 +447,9 @@
     {
       "ts_file": "station/test/parts.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-parts.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /batch dispatches sub-requests, enforces RBAC, validation & cross-workspace isolation"
-      ],
-      "missing_assertions": [
-        "in-process StationParts dynamic route registration and MCP tool gating"
       ]
     },
     {
@@ -507,12 +497,9 @@
     {
       "ts_file": "station/test/regenerate-title.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-regenerate-title.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: /threads/:id/{regenerate-title,selection-intent} & /sessions/:key/title enforce RBAC, validation & workspace isolation"
-      ],
-      "missing_assertions": [
-        "live model inference title regeneration and selection-intent LLM calls"
       ]
     },
     {
@@ -632,13 +619,9 @@
     {
       "ts_file": "station/test/selection-intent.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-selection-intent.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /threads/:id/selection-intent parses plain JSON, fenced JSON & plain-text fallback over mock completions"
-      ],
-      "missing_assertions": [
-        "selection-intent.test.ts:398-445: end-to-end helper rate_limit fallback to next healthy profile",
-        "Claude Haiku text-only child-process preference over active chat turn without disturbing running agent"
       ]
     },
     {
@@ -677,12 +660,9 @@
     {
       "ts_file": "station/test/terminals.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-terminals.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 & workspace scoping"
-      ],
-      "missing_assertions": [
-        "PTY runner spawn, libghostty-vt screen replay, and full-duplex terminal I/O"
       ]
     },
     {

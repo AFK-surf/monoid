@@ -544,20 +544,58 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
   }
 }
 
-// Why chat `key`'s newest hand-over toward `to` failed, as its record keeps it (chats.ts `state`: the hand-over's own
-// words, not the turn's sentence around them); None where the newest did not fail.
-pub fn failed_out(w : World, data : String, key : String, to : String) -> Option[String] {
+// Index newest hand-over failure per chat key toward `to` in a single scan of `<data>/replica/handover/out`,
+// avoiding O(chats * handovers) re-reads during `plan_for_ws`.
+fn failed_outs_by_key(data : String, to : String) -> Map[String, String] {
   let dir = handover_dir(data) + "/out"
-  let mut newest : Option[base_codec::Json] = None
-  let mut at = -1.0
-  for name in fs_list_dir(w,dir) {
+  let newest : Map[String, (Double, String, String)] = Map::new()
+  let names = match station_sys::read_dir(dir) { Some(xs) => xs; None => [] }
+  for name in names {
     if !name.ends_with(".json") { continue }
-    let meta = match fs_read(w,dir + "/" + name) { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => continue }; Err(_) => continue }
-    if jstr(meta,"to") != to || !strs(jget(meta,"keys")).contains(key) { continue }
-    let when = match base_codec::json_get(meta,"at") { Some(Num(n,_)) => n; _ => 0.0 }
-    if when > at { at = when; newest = Some(meta) }
+    let meta = match station_sys::read_file_strict(dir + "/" + name) {
+      Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => continue }
+      Err(_) => continue
+    }
+    if jstr(meta, "to") != to { continue }
+    let when = match base_codec::json_get(meta, "at") { Some(Num(n, _)) => n; _ => 0.0 }
+    let step = jstr(meta, "step")
+    let err = jstr(meta, "error")
+    for key in strs(jget(meta, "keys")) {
+      let replace = match newest.get(key) {
+        Some((prev_at, _, _)) => when > prev_at
+        None => true
+      }
+      if replace { newest.set(key, (when, step, err)) }
+    }
   }
-  match newest { Some(m) if jstr(m,"step") == "failed" && jstr(m,"error") != "" => Some(jstr(m,"error")); _ => None }
+  let out : Map[String, String] = Map::new()
+  for key in newest.keys() {
+    let (_, step, err) = newest[key]
+    if step == "failed" && err != "" { out.set(key, err) }
+  }
+  out
+}
+
+struct LazyFailedOuts {
+  data : String
+  to : String
+  mut loaded : Bool
+  mut index : Map[String, String]
+  mut scans : Int
+}
+
+fn LazyFailedOuts::new(data : String, to : String) -> LazyFailedOuts {
+  LazyFailedOuts::{ data: data, to: to, loaded: false, index: Map::new(), scans: 0 }
+}
+
+fn LazyFailedOuts::get(self : LazyFailedOuts, key : String) -> Option[String] {
+  if self.to == "" { return None }
+  if !self.loaded {
+    self.scans = self.scans + 1
+    self.index = failed_outs_by_key(self.data, self.to)
+    self.loaded = true
+  }
+  self.index.get(key)
 }
 
 fn count_handed(db : sql_db::Db, keys : Array[String], to : String) -> Result[Int,String] {
