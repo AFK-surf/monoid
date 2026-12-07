@@ -556,6 +556,13 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.equal(explained.trace.scored.length, 2);
     assert.equal(explained.job, undefined);
     assert.deepEqual([jobsNamed("Refused task"), jobsNamed("Explained task")], [[0, 0], [0, 0]]);
+    // (a task that takes the screen is named: no station says whether it has one)
+    for (const screen of [{ screen: true }, { require: { screen: true } }]) {
+      const unplaced = await auto({ action: "run", key: "auto-screen", name: "Screen task", command: "true", ...screen });
+      assert.equal(unplaced.isError, true);
+      assert.match(unplaced.content[0].text, /takes the screen/);
+    }
+    assert.deepEqual(jobsNamed("Screen task"), [0, 0]);
     const follow = await auto({ action: "get", key: "auto-placed" });
     assert.equal(follow.isError, true);
     assert.match(follow.content[0].text, /places run and prepare alone/);

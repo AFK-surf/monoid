@@ -19,7 +19,7 @@ through `Handler::Later`, never by blocking it.
 
 This file holds rules only. Which Node source (`station/src/…`) a package or file carries is said in that file's head
 comment and in `scripts/parity_audit_lib/part_a_map.py`; what this host still lacks is the parity audit's (below), never
-a list here.
+a list here. Never add a per-file inventory, a "not here yet" list or a wave's progress to this file.
 
 ## Actors and threads
 
@@ -78,10 +78,9 @@ a list here.
   widens them, and what it refuses is never done another way (no local fallback, no first account of the runtime). With
   none in force, or one off or shadowed, nothing changes. Each such judgment is `sched_core::decide_json`'s over the
   world `sched_core::project_world_json` makes: no reading of a pool, share scope, taint or egress group, and no world
-  of its own, is written in this host. A `station_task` naming no station (`auto`) is placed the same way
-  (`compute_task`; no policy in force: its built-in rule), never on a task-only station nor by a toleration of the
-  call's; the same key again goes where it was placed. A policy store that cannot be read is never read as no
-  policy: what was last read stands, and with nothing read the judgment is refused.
+  of its own, is written in this host. A `station_task` naming no station (`auto`) is placed so too: never on a
+  task-only station, by the call's tolerations or, taking the screen, at all. A policy store that cannot be read is
+  never read as no policy: what was last read stands, and with nothing read the judgment is refused.
 - A connect's new chat runs on the account `select_profile` gives on the station it begins on, whichever station its
   message came through, among the accounts its connect binds and never outside them (kept in the session's
   `profiles`), with the model and effort its connect binds (a group connect's too). The station's own cap of sessions

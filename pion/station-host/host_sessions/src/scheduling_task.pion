@@ -36,6 +36,18 @@ fn sched_task_request(args : base_codec::Json, session : String, requester : Str
   base_codec::json_obj(out)
 }
 
+// Why a call is not placed at all ("": it is): what follows a task names its station; a run wants its key and
+// command; `require` and `prefer` are objects; and a task that takes the screen is refused, since no station says
+// whether it has one (pion/sched's projection says none), so it would go to a station with none: it names its station.
+fn sched_task_unplaced(args : base_codec::Json) -> String {
+  let action = field(args,"action").trim()
+  if action != "run" && action != "prepare" { return "station \"auto\" places run and prepare alone: name the station the task was placed on (the station its answer said)" }
+  match station_tools::station_task_refusal(args) { Some(why) => return why; None => () }
+  for k in ["require","prefer"] { match prop(args,k) { Null | Obj(_) => (); _ => return k + ": an object, as station_task's schema says it" } }
+  if prop(args,"screen") is Bool(true) || prop(prop(args,"require"),"screen") is Bool(true) { return "station \"auto\" places no task that takes the screen: nothing was started. Name a station that has one (station_list)" }
+  ""
+}
+
 // The policy a task of workspace `ws` is placed by, and whose it is: the workspace's own in force ("workspace"), else
 // (none kept, off or shadowed) the one every station takes then ("builtin"). One that cannot be read places nothing.
 fn sched_task_policy(db : sql_db::Db, ws : String) -> Result[(base_codec::Json,String),String] {
@@ -129,16 +141,14 @@ fn Remoting::task_keep(self : Remoting, session : String, key : String, station 
 
 // station_task with no station named (`sched_task_auto`): refused, sent where its key was placed before, or placed.
 fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, session : String, workspace : Option[String], args : base_codec::Json, rid : String, done : host_http::Pending) -> Unit {
-  let action = field(args,"action").trim()
-  if action != "run" && action != "prepare" { answer(rid,Err("station \"auto\" places run and prepare alone: name the station the task was placed on (the station its answer said)"),done); return }
-  match station_tools::station_task_refusal(args) { Some(why) => { answer(rid,Err(why),done); return }; None => () }
-  for k in ["require","prefer"] { match prop(args,k) { Null | Obj(_) => (); _ => { answer(rid,Err(k + ": an object, as station_task's schema says it"),done); return } } }
+  let unplaced = sched_task_unplaced(args)
+  if unplaced != "" { answer(rid,Err(unplaced),done); return }
   let explain = prop(args,"explain") is Bool(true)
   match self.task_places.get(session + "\u{0}" + field(args,"key")) {
     Some(station) if !explain => { self.task_send(session,args,station,base_codec::json_obj([("action",base_codec::json_str("kept"))]),rid,done); return }
     _ => ()
   }
-  let ws = workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or(""))
+  let ws = match workspace { Some(v) if v != "" => v; _ => home_workspace(w,owner.data).unwrap_or("") }
   if ws == "" { answer(rid,Err("no station is picked outside a workspace: name one"),done); return }
   let (policy,source) = match sched_task_policy(self.db,ws) { Ok(p) => p; Err(e) => { answer(rid,Err(e + ": no station is picked without it. Name one"),done); return } }
   let requester = match self.db.first("SELECT created_by FROM sessions WHERE key=?1",[base_codec::json_str(session)]) { Ok(Some(row)) => text_column(row,"created_by"); _ => "" }
@@ -147,6 +157,7 @@ fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : Wai
     match rows {
       Err(e) => answer(rid,Err("the workspace's stations could not be listed: " + e + ". Name a station"),done)
       Ok(rs) => {
+        if !pool.has_room() { answer(rid,Err("the station is busy; ask again shortly"),done); return }
         // (the world /scheduling/place decides over, read on the actor that keeps it; projected and decided on the pool)
         let input = sched_live_input(w,self.db,owner,ws,sched_task_rows(rs))
         let job = SchedTaskJob::{box:self.box,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:host_shim::wall_ms(),done:done}

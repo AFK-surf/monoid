@@ -70,6 +70,12 @@ test "station_task auto: which calls are placed, and what of them pion/sched tak
   sched_must(request == "{\"kind\":\"compute_task\",\"key\":\"chat:c1/k1\",\"requester\":\"lin@example.com\",\"taskClass\":\"small\",\"require\":{\"os\":\"linux\",\"cpus\":2},\"prefer\":{\"stickyStation\":\"node-linux-a\"}}", "what pion/sched takes: " + request)
   let classed = base_codec::json_stringify(sched_task_request(task_call("\"small\":true,\"taskClass\":\"build\",\"require\":\"gpu\""), "chat:c1", ""))
   sched_must(classed == "{\"kind\":\"compute_task\",\"key\":\"chat:c1/k1\",\"taskClass\":\"build\"}", "its own class first, no requester unknown, no require not an object: " + classed)
+  // (what is not placed at all, and why: a task that takes the screen among them, by either way of saying it)
+  let unplaced = fn(more : String) -> String { sched_task_unplaced(task_call(more)) }
+  sched_must(unplaced("") == "" && unplaced("\"require\":{\"os\":\"linux\",\"screen\":false},\"screen\":false,\"small\":true") == "", "placed")
+  sched_must(unplaced("\"screen\":true").contains("takes the screen") && unplaced("\"require\":{\"screen\":true}").contains("takes the screen") && unplaced("\"screen\":true").contains("nothing was started"), "the screen: named, never placed")
+  sched_must(unplaced("\"require\":\"gpu\"").starts_with("require: an object") && unplaced("\"prefer\":[]").starts_with("prefer: an object"), "require and prefer are objects")
+  sched_must(sched_task_unplaced(sched_j("{\"station\":\"auto\",\"action\":\"get\",\"key\":\"k1\"}")).contains("run and prepare alone") && sched_task_unplaced(sched_j("{\"station\":\"auto\",\"action\":\"run\",\"key\":\"k1\"}")) == "command is required for run" && sched_task_unplaced(sched_j("{\"action\":\"prepare\",\"key\":\"k1\",\"screen\":true}")).contains("takes the screen"), "the rest names its station, a run its command, a prepare's screen too")
   let named = base_codec::json_stringify(sched_task_named(task_call("\"require\":{\"gpu\":true}"), "node-gpu-b"))
   sched_must(named == "{\"action\":\"run\",\"key\":\"k1\",\"command\":\"true\",\"require\":{\"gpu\":true},\"station\":\"node-gpu-b\"}", "sent as one named: " + named)
 }
