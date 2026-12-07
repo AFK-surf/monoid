@@ -14,6 +14,7 @@ pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
 pub let JOB_COMMAND_NAME : String = "stillfail-job"
+let WIN_RUNNER_DLL : String = "ghostty-vt.dll"
 let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
@@ -372,6 +373,87 @@ pub fn JobManager::new(
     next_seq: 1.to_int64(),
     next_event_id: 4294967296L,
   }
+}
+
+/// Replaces `dst` with `src_bytes` when different, tolerating a running executable or DLL on Windows by renaming the
+/// live file aside (`*.old`) before moving the staged `.tmp` copy into place.
+fn install_locked_bytes(fs : FsPort, src_bytes : Bytes, dst : String, tag : String) -> Bool {
+  match (fs.read_bytes)(dst) {
+    Some(cur) => if cur == src_bytes { return true }
+    None => ()
+  }
+  let tmp = dst + "." + tag + ".tmp"
+  if !(fs.write_bytes)(tmp, src_bytes) {
+    let _ = (fs.remove_file)(tmp)
+    return false
+  }
+  if (fs.rename)(tmp, dst) {
+    return true
+  }
+  let old = dst + "." + tag + ".old"
+  if (fs.rename)(dst, old) {
+    if (fs.rename)(tmp, dst) {
+      let _ = (fs.remove_file)(old)
+      return true
+    }
+    let _ = (fs.rename)(old, dst)
+  }
+  let _ = (fs.remove_file)(tmp)
+  false
+}
+
+let win_install_seq : Array[Int] = [0]
+
+/// Installs the native multi-call `stillfail-job.exe` (and `ghostty-vt.dll` beside it when present, e.g. Windows
+/// ARM64) into `<jobs_dir>/bin` from `stillfail-runner.exe`, removing the legacy `stillfail-job.cmd` wrapper while
+/// keeping the extensionless POSIX `stillfail-job` script for Git Bash (avoiding MSYS2 path rewriting).
+pub fn install_win_job_command(jobs_dir : String, fs : FsPort, runner_path : String) -> Bool {
+  let runner_bytes = match (fs.read_bytes)(runner_path) {
+    Some(b) => b
+    None => return false
+  }
+  let bin_dir = nodepath::join(fs.sep, [jobs_dir, "bin"])
+  let _ = (fs.mkdir_p)(bin_dir)
+  match (fs.read_dir)(bin_dir) {
+    Some(names) => {
+      for i in 0..<names.length() {
+        let name = names[i]
+        if station_common::str_has_suffix(name, ".old") || station_common::str_has_suffix(name, ".tmp") {
+          let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, name]))
+        }
+      }
+    }
+    None => ()
+  }
+  let seq = win_install_seq[0] + 1
+  win_install_seq[0] = seq
+  let tag = ((fs.now_ms)()).to_string() + "." + seq.to_string()
+  let src_dll = nodepath::join(fs.sep, [nodepath::dirname(fs.sep, runner_path), WIN_RUNNER_DLL])
+  let dst_dll = nodepath::join(fs.sep, [bin_dir, WIN_RUNNER_DLL])
+  let dll_bytes = (fs.read_bytes)(src_dll)
+  // Stage the companion DLL before replacing the exe so a concurrent spawn never sees a new exe without its DLL.
+  match dll_bytes {
+    Some(bytes) => {
+      if !install_locked_bytes(fs, bytes, dst_dll, tag) {
+        return false
+      }
+    }
+    None => ()
+  }
+  let dst_exe = nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".exe"])
+  if !install_locked_bytes(fs, runner_bytes, dst_exe, tag) {
+    return false
+  }
+  if dll_bytes is None && (fs.exists)(dst_dll) {
+    let _ = (fs.remove_file)(dst_dll)
+  }
+  // Remove only `.cmd`: keep extensionless POSIX `stillfail-job` for Git Bash (avoids MSYS2 path rewriting on args).
+  let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".cmd"]))
+  true
+}
+
+pub fn JobManager::install_win_command(self : JobManager, runner_path : String) -> Bool {
+  install_win_job_command(self.jobs_dir, self.fs, runner_path)
 }
 
 fn default_job_name(name : String, command : String) -> String {

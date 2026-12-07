@@ -52,6 +52,89 @@ export function keepRunnerIn(dir: string) {
   } catch {}
 }
 
+/// Replaces `dst` with `src` if their bytes differ, tolerating a running executable or DLL on Windows by renaming the
+/// live file aside (`*.old`) before moving the staged `.tmp` copy into place.
+function installLockedFile(src: string, dst: string) {
+  const srcBytes = readFileSync(src); // sync: once at Jobs startup, before the station serves
+  if (existsSync(dst)) { // sync: once at Jobs startup, before the station serves
+    try {
+      if (readFileSync(dst).equals(srcBytes)) return; // sync: once at Jobs startup, before the station serves
+    } catch {}
+  }
+  const tag = `${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  const tmp = `${dst}.${tag}.tmp`;
+  copyFileSync(src, tmp); // sync: once at Jobs startup, before the station serves
+  try {
+    try {
+      renameSync(tmp, dst); // sync: once at Jobs startup, before the station serves
+      return;
+    } catch {
+      const old = `${dst}.${tag}.old`;
+      renameSync(dst, old); // sync: once at Jobs startup, before the station serves
+      try {
+        renameSync(tmp, dst); // sync: once at Jobs startup, before the station serves
+      } catch (error) {
+        try {
+          renameSync(old, dst); // sync: once at Jobs startup, before the station serves
+        } catch {}
+        throw error;
+      }
+      try {
+        unlinkSync(old); // sync: once at Jobs startup, before the station serves
+      } catch {}
+    }
+  } catch (error) {
+    try {
+      unlinkSync(tmp); // sync: once at Jobs startup, before the station serves
+    } catch {}
+    throw error;
+  }
+}
+
+/// Installs the native multi-call `stillfail-job.exe` (and `ghostty-vt.dll` beside it when present, e.g. Windows
+/// ARM64) into `binDir` from `stillfail-runner.exe`, removing the legacy `stillfail-job.cmd` wrapper while keeping the
+/// extensionless POSIX `stillfail-job` script so Git Bash still avoids MSYS2 path rewriting and non-shell runtimes
+/// (`execFileSync`, Python, Go, Rust), `cmd`, and PowerShell invoke the native `.exe` directly. Returns `false` if no
+/// runner binary is available so the caller can fall back to the script wrapper.
+export function installWinJobCommand(binDir: string, source?: string): boolean {
+  let runner = source;
+  if (runner === undefined) {
+    try {
+      runner = runnerFound();
+    } catch {
+      return false;
+    }
+  }
+  if (!runner || !existsSync(runner)) return false; // sync: once at Jobs startup, before the station serves
+  mkdirSync(binDir, { recursive: true }); // sync: once at Jobs startup, before the station serves
+  try {
+    for (const name of readdirSync(binDir)) { // sync: once at Jobs startup, before the station serves
+      if (/\.(old|tmp)$/.test(name)) {
+        try {
+          unlinkSync(join(binDir, name)); // sync: once at Jobs startup, before the station serves
+        } catch {}
+      }
+    }
+  } catch {}
+  const dll = join(dirname(runner), RUNNER_DLL);
+  const dstDll = join(binDir, RUNNER_DLL);
+  const hasDll = existsSync(dll); // sync: once at Jobs startup, before the station serves
+  // Stage the companion DLL before replacing the exe so a concurrent spawn never sees a new exe without its DLL.
+  if (hasDll) installLockedFile(dll, dstDll);
+  installLockedFile(runner, join(binDir, "stillfail-job.exe"));
+  if (!hasDll && existsSync(dstDll)) { // sync: once at Jobs startup, before the station serves
+    try {
+      unlinkSync(dstDll); // sync: once at Jobs startup, before the station serves
+    } catch {}
+  }
+  // Remove only `.cmd`: keep extensionless POSIX `stillfail-job` for Git Bash (avoids MSYS2 path rewriting on args);
+  // CreateProcess, cmd.exe, and PowerShell ignore extensionless files and resolve `stillfail-job.exe` directly.
+  try {
+    rmSync(join(binDir, "stillfail-job.cmd"), { force: true }); // sync: once at Jobs startup, before the station serves
+  } catch {}
+  return true;
+}
+
 class RunnerCopies {
   private copies = new Map<string, string>();
   private dir: string;
