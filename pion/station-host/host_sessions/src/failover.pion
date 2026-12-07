@@ -146,6 +146,8 @@ fn select_profile_with_config(
   // (every account's sessions taken as none: asked by a pick that failed, to learn whether it failed for sessions
   // alone: connect_account_sched.pion)
   uncapped~ : Bool = false,
+  // (every account's circuit taken as closed: asked likewise)
+  unopened~ : Bool = false,
   // (a new chat's, which the policy's rule for its placement narrows the pick of: session_admit_sched.pion)
   admit~ : Option[SessionAdmit] = None,
 ) -> Result[station_drivers::Profile, String] {
@@ -193,7 +195,7 @@ fn select_profile_with_config(
       if unsupported { continue }
       // (one whose circuit is open is left to `pick_among`, where a policy in force reads why it is not taken)
       let circuit = account_circuit(owner, id, acc_key, health.quota, now_ms)
-      circuits.set(id, circuit)
+      circuits.set(id, if unopened { CIRCUIT_CLOSED } else { circuit })
       match health.check {
         Some(check) if check.state == "login" || check.state == "failed" => continue
         Some(check) if strict && check.models.length() > 0 && model.is_some() && !has_name(check.models, model.unwrap_or("")) => continue

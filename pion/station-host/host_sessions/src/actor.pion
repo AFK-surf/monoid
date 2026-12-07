@@ -509,7 +509,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let round_ms = profiles.round_delay(owner.wall_ms(w))
         if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
         let circuit_ms = owner.failover.circuits_delay(owner.wall_ms(w))
-        if circuit_ms >= 0L && circuit_ms < wait_ms { wait_ms = circuit_ms }
+        if circuit_ms >= 0L && (wait_ms < 0L || circuit_ms < wait_ms) { wait_ms = circuit_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
         if serving {

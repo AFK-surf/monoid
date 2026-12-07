@@ -15,4 +15,5 @@
   while opens it, and nothing keeps a second count of the same failures. It changes only as it is asked or told, at the
   actor's clock, never by a timer of its own, and fails open: a probe that is not under way, or is for too long, holds
   nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
-  alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`.
+  alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
+  refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.

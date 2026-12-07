@@ -83,7 +83,7 @@ fn FailoverState::note_turn_succeeded(self : FailoverState, profile_id : String)
 fn FailoverState::mark_spent(self : FailoverState, account_key : String, is_api : Bool, now_ms : Int64) -> Unit {
   self.spent_at.set(account_key, now_ms)
   self.spent_api.set(account_key, is_api)
-  self.breaker.trip(account_key, now_ms)
+  self.breaker.trip(account_key, now_ms, least=SUB_SPENT_COOLDOWN_MS + 1L)
 }
 
 fn FailoverState::reset_allowance(self : FailoverState, _db : sql_db::Db, profile_id : String, account_key~ : String = "") -> Unit {
