@@ -319,6 +319,18 @@ test("a station added by someone who reads English, Japanese or Korean gets an i
   }
 });
 
+test("monoid's Docker command keeps its station in a volume of monoid's name, its home and settings inside as before", async () => {
+  const h = await harness({ origin: "https://app.monoid.build" });
+  try {
+    const alice = h.as(await h.login("alice"));
+    const home = (await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as { id: string };
+    const made = (await (await alice("POST", `/v1/workspaces/${home.id}/enrollments`, { name: "willow" })).json()) as { token: string; installDocker: string };
+    assert.equal(made.installDocker, `docker run -d --restart unless-stopped -v monoid:/home/stillfail -e STILLFAIL_ORIGIN=https://app.monoid.build ghcr.io/afk-surf/stillfail-station ${made.token}`);
+  } finally {
+    await h.close();
+  }
+});
+
 test("without BETA_ORIGIN there is no test channel", () => {
   assert.equal(betaOrigin({}), null);
   assert.equal(betaOrigin({ BETA_ORIGIN: " " }), null);

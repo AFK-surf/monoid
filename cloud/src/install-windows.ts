@@ -531,7 +531,7 @@ while (-not $installLock) {
     $installLock.Flush()
   } catch [IO.IOException] {
     if ($installLock) { try { $installLock.Dispose() } catch {}; $installLock = $null }
-    if ((Get-Date) -ge $lockDeadline) { Fail 'another stillfail installer is still running for this data directory after 900 s' }
+    if ((Get-Date) -ge $lockDeadline) { Fail (__SAY(cloud.install.busyHere, product=$product)) }
     Start-Sleep 1
   }
 }

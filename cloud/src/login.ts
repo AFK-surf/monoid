@@ -676,11 +676,11 @@ export class LoginAttempt extends DurableObject<Env> {
         return send(email);
       }
       if (via === "password-page" && passwordAccounts(this.#env).length > 0) return this.passwordPage(lang, id, attempt, browser, (form.get("email") ?? "").trim().slice(0, 254));
-      if (via === "password") {
+      if (via === "password" && passwordAccounts(this.#env).length > 0) {
         const email = (form.get("email") ?? "").trim().toLowerCase();
         const password = form.get("password") ?? "";
         if (!(await consumeLoginRate(this.env, request))) return this.choosePage(lang, id, attempt, browser, "", tr(lang, "cloud.login.email.limited"));
-        const account = password.length <= 256 ? passwordAccounts(this.env).find((a) => a.email.trim().toLowerCase() === email) : undefined;
+        const account = password.length <= 256 ? passwordAccounts(this.#env).find((a) => a.email.trim().toLowerCase() === email) : undefined;
         // Digests compared, as password.ts does: the time it takes says nothing of how much of it was right.
         if (!account || (await digest(password)) !== (await digest(account.password))) return this.passwordPage(lang, id, attempt, browser, email, true);
         attempt.shared = true;

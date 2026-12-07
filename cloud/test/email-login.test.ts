@@ -115,8 +115,9 @@ test("a sign-in keeps the language it began in, its pages and mail; one that end
     assert.match(page, /Enter the code/);
     assert.match(h.mails.at(-1)!.text, /code/i);
     assert.doesNotMatch(h.mails.at(-1)!.subject + h.mails.at(-1)!.text, /验证码/, "the mail too");
-    // A password page asked for where there is none: the page that asks how, again.
+    // A password page asked for where there is none, or a password sent: the page that asks how, again.
     assert.doesNotMatch(await (await b.post({ via: "password-page" })).text(), /type="password"/);
+    assert.doesNotMatch(await (await b.post({ via: "password", email: "lin@example.test", password: "correct horse battery" })).text(), /type="password"|Wrong email or password/);
     const code = codeFor(h, "lin@example.test"), other = code === "999999" ? "888888" : "999999";
     for (let i = 0; i < 4; i++) await b.post({ via: "code", code: other });
     const ended = await (await b.post({ via: "code", code: other })).text();

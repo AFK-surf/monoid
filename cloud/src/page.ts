@@ -33,8 +33,8 @@ const STYLE = [
   // 重新发送 while another code may not be sent yet (login.ts codePage, `--w` the seconds left): dimmed, the seconds
   // counted down beside it, then as any other link (no script: the page's CSP runs none).
   '@property --s{syntax:"<integer>";inherits:false;initial-value:0}',
-  "button.link.wait{gap:3px;counter-reset:s var(--s);animation:wait calc(var(--w)*1s) linear forwards}",
-  'button.link.wait::after{content:"(" counter(s) "s)";animation:waited 0s calc(var(--w)*1s) forwards}',
+  "button.link.wait{gap:0;counter-reset:s var(--s);animation:wait calc(var(--w)*1s) linear forwards}",
+  'button.link.wait::after{content:"(" counter(s) "s)";margin-left:.25em;animation:waited 0s calc(var(--w)*1s) forwards}',
   "@keyframes wait{from{--s:var(--w);opacity:.5}99.9%{opacity:.5}to{--s:0;opacity:1}}",
   "@keyframes waited{to{font-size:0}}",
   ".links{display:flex;justify-content:center;gap:4px;margin:16px 0 0}",

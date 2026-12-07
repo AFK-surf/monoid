@@ -1508,7 +1508,7 @@ if [ -n "$token" ] || [ -n "$token_file" ]; then
     *)
       case "\${SHELL:-}" in */zsh) rc='~/.zshrc' ;; */bash) if [ "$os" = Darwin ]; then rc='~/.bash_profile'; else rc='~/.bashrc'; fi ;; *) rc='~/.profile' ;; esac
       echo "  ${say("cloud.install.where.path", { command: "\${product}", dir: "\${HOME}/.local/bin", rc: "\${rc}" })}"
-      echo "    echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> \${rc}"
+      echo "    echo 'export PATH=\\"\\$HOME/.local/bin:\\$PATH\\"' >> \${rc}"
       ;;
   esac
 fi

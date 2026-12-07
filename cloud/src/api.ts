@@ -74,7 +74,9 @@ function withCommands<T extends { token: string }>(env: Env, made: T, ofBeta: bo
   // still.fail's station container (station/docker): its entrypoint runs the installer of the cloud it is told, on the
   // channel and in the language it is told, with the same arguments after the image.
   const told = [`-e STILLFAIL_ORIGIN=${env.PUBLIC_ORIGIN}`, ...(ofBeta ? ["-e STILLFAIL_CHANNEL=beta"] : []), ...(lang !== "zh" ? [`-e STILLFAIL_LANG=${lang}`] : [])];
-  const installDocker = ["docker run -d --restart unless-stopped -v stillfail:/home/stillfail", ...told, DOCKER_IMAGE, made.token].join(" ");
+  // The volume is named for the product (monoid's `monoid`), so both products' containers on one machine keep their
+  // own homes; inside, the image's home and its STILLFAIL_* stay as they are.
+  const installDocker = [`docker run -d --restart unless-stopped -v ${productOf(env.PUBLIC_ORIGIN).id}:/home/stillfail`, ...told, DOCKER_IMAGE, made.token].join(" ");
   return { ...made, install: `curl -fsSL ${quoted("install.sh")} | sh -s -- ${made.token}`, installWindows: `& ([scriptblock]::Create((irm ${quoted("install.ps1")}))) ${made.token}`, installDocker, command: `${productOf(env.PUBLIC_ORIGIN).id} station enroll ${env.PUBLIC_ORIGIN} ${made.token}` };
 }
 
