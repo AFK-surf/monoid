@@ -134,6 +134,29 @@ test "reader-batch-perf: snapshot schema cache deduplicates sqlite_master and in
       if !db.has_schema("table", "via_all_table").unwrap_or(false) {
         return Err("expected via_all_table visible after db.all CREATE")
       }
+      // Rolling back a savepoint via prepared `db.all` (where sqlite3_stmt_readonly == 1) must still invalidate cached true.
+      match db.exec("SAVEPOINT rb_sp2") {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match db.exec("CREATE TABLE rolled_back_via_all(x INTEGER)") {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if !db.has_schema("table", "rolled_back_via_all").unwrap_or(false) {
+        return Err("expected rolled_back_via_all present before db.all ROLLBACK TO")
+      }
+      match db.all("ROLLBACK TO rb_sp2", []) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match db.exec("RELEASE rb_sp2") {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if db.has_schema("table", "rolled_back_via_all").unwrap_or(true) {
+        return Err("expected rolled_back_via_all absent after db.all ROLLBACK TO")
+      }
       Ok(())
     },
   )
@@ -193,17 +216,31 @@ test "reader-batch-perf: cc_missing_sessions matches cc_ready on bulk (>8) and o
   )
   debug_assert(bulk_missing.length() == 4, "expected exactly 4 missing sessions (6,7,8,9)")
 
-  // Overflow path: >64 cc_order_dispatch rows -> must still match cc_ready 1:1.
-  for tid in 300..<370 {
+  // Overflow path: large cc_order_dispatch backlog (500 rows > 64) -> probe must use PK index
+  // without temp B-tree sorting all 500 rows, and fallback must still match cc_ready 1:1.
+  for tid in 300..<800 {
     debug_assert(
       db.run("INSERT OR IGNORE INTO cc_order_dispatch(thread, after_session, through_session) VALUES(?1, NULL, 'z')", [base_codec::json_int(tid)]).is_ok(),
       "dispatch overflow",
     )
   }
+  let mut dispatch_probe_vm = 0
+  db.set_query_observer(
+    Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+      if sql.contains("FROM cc_order_dispatch ORDER BY cc_order_dispatch.thread LIMIT 65") {
+        dispatch_probe_vm = vm
+      }
+    }),
+  )
   let overflow_missing = match builders_requested::cc_missing_sessions(db, wanted) {
     Ok(ms) => ms
     Err(_) => panic("cc_missing_sessions overflow failed")
   }
+  db.set_query_observer(None)
+  debug_assert(
+    dispatch_probe_vm > 0 && dispatch_probe_vm < 1500,
+    "cc_order_dispatch probe must use PK index without full sort (expected <1500 VM steps, got " + dispatch_probe_vm.to_string() + ")",
+  )
   let ref_overflow : Array[base_codec::Json] = []
   for i in 0..<wanted.length() {
     if !builders_requested::cc_ready(db, wanted[i]).unwrap_or(true) {

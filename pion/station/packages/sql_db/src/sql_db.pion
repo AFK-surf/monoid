@@ -67,6 +67,32 @@ fn Db::leave_schema_snapshot(self : Db) -> Unit {
   }
 }
 
+fn is_pure_read_sql(sql : String) -> Bool {
+  if sql.contains(";") {
+    return false
+  }
+  if sql.starts_with("SELECT ") || sql.starts_with("WITH ") {
+    return true
+  }
+  let head = sql.trim()
+  head.starts_with("SELECT ") ||
+  head.starts_with("SELECT\n") ||
+  head.starts_with("SELECT\t") ||
+  head.starts_with("select ") ||
+  head.starts_with("WITH ") ||
+  head.starts_with("WITH\n") ||
+  head.starts_with("with ") ||
+  head.starts_with("VALUES ") ||
+  head.starts_with("VALUES(") ||
+  head.starts_with("EXPLAIN ")
+}
+
+fn Db::invalidate_schema_cache_for_prepared(self : Db, sql : String, reads_only : Bool) -> Unit {
+  if self.schema_cache is Some(_) && (!reads_only || !is_pure_read_sql(sql)) {
+    self.schema_cache = Some(Map::new())
+  }
+}
+
 fn Db::invalidate_schema_cache_if_needed(self : Db, sql : String) -> Unit {
   if self.schema_cache is Some(_) && !is_tx_control_sql(sql) {
     self.schema_cache = Some(Map::new())
@@ -688,8 +714,8 @@ pub fn Db::all(
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
-    self.invalidate_schema_cache_if_needed(sql)
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
@@ -764,8 +790,8 @@ pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], o
   let kept = match self.prepared(sql, params) { Ok(k) => k; Err(e) => return Err(e) }
   if !kept.reads_only {
     self.changed = self.changed + 1
-    self.invalidate_schema_cache_if_needed(sql)
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let cur = RowCursor::{ stmt: kept.stmt, len_buf: len_buf }
   while true {
@@ -805,8 +831,8 @@ pub fn Db::all_rows(
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
-    self.invalidate_schema_cache_if_needed(sql)
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
@@ -863,8 +889,8 @@ pub fn Db::all_ordered(
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
-    self.invalidate_schema_cache_if_needed(sql)
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }

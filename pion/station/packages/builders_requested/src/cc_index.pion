@@ -426,7 +426,7 @@ pub fn cc_missing_sessions(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let dispatch_rows = match db.all("SELECT CAST(thread AS TEXT) AS thread FROM cc_order_dispatch ORDER BY thread LIMIT 65", []) {
+  let dispatch_rows = match db.all("SELECT CAST(thread AS TEXT) AS thread FROM cc_order_dispatch ORDER BY cc_order_dispatch.thread LIMIT 65", []) {
     Ok(rs) => rs
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
