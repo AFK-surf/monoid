@@ -20,7 +20,8 @@
 ///| - `usage.cpu` from `load.cpuBusy` (a share, or `{share}`), `gpu` where `load.gpus` lists one; taints as given,
 ///|   but an `expiresAtMs` of 0 (in force for good) said as none.
 ///| - Accounts: those given (`accounts`: a station's own profiles and copies lent to it) are kept as they are, and the
-///|   stations named in `fullAccountStations` (whose every account is among them) are read no further. Every other
+///|   stations named in `fullAccountStations` (whose every account is among them) are read no further; one of them
+///|   hosted by a station not named is a copy lent to it (`borrowedCopy`), which never runs on its host. Every other
 ///|   station's `scheduling.accountSummary` buckets with a usable account become one account each, scoped to that
 ///|   station alone (`summary:<station>:<index>`, its egress group the bucket's alone; `[]`: it has none). A summary
 ///|   carries no profile, so the station folds the workspace's `accountPolicies` into its buckets before it says them. A station from before that says no summary
@@ -312,7 +313,13 @@ pub fn project_world_json(input : form::Json) -> form::Json {
   let accounts : Array[form::Json] = []
   let mut i = 0
   while i < given.length() {
-    accounts.push(given[i])
+    let host = jstr(given[i], "hostStationId", "")
+    // (another station's account held by a full one: a copy, never its host's own word on it)
+    if full.length() > 0 && host != "" && !has_str(full, host) {
+      accounts.push(with_fields(given[i], [("borrowedCopy", form::Json::Bool(true))]))
+    } else {
+      accounts.push(given[i])
+    }
     i = i + 1
   }
   i = 0

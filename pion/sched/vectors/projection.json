@@ -9192,7 +9192,8 @@
               "stations": [
                 "station-a"
               ]
-            }
+            },
+            "borrowedCopy": true
           },
           {
             "id": "summary:station-b:0",
@@ -9258,6 +9259,822 @@
               "totalScore": 238.8889,
               "breakdown": {
                 "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 8.8889
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "a-lent-copy-never-runs-on-a-host-without-accounts",
+      "description": "Station A holds a copy of station B's Codex account; B says it has no usable account ([]): the copy never runs on B, the chat is refused.",
+      "input": {
+        "stations": [
+          {
+            "id": "station-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 1
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8
+            }
+          },
+          {
+            "id": "station-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 1
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "a-copy",
+            "profileId": "a-copy",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-b",
+            "shareScope": {
+              "stations": [
+                "station-a"
+              ]
+            }
+          }
+        ],
+        "fullAccountStations": [
+          "station-a"
+        ],
+        "requestRuntime": "codex",
+        "allowLegacyFallback": true
+      },
+      "policy": {
+        "version": 1,
+        "pools": [
+          {
+            "name": "only",
+            "members": [
+              "station-b"
+            ]
+          }
+        ],
+        "rules": [
+          {
+            "id": "only",
+            "match": {
+              "kind": "chat_placement"
+            },
+            "tiers": [
+              {
+                "name": "only",
+                "pool": "only"
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "kind": "chat_placement",
+        "key": "thread-4",
+        "runtime": "codex"
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "world.accounts.0.borrowedCopy",
+          "eq": true
+        },
+        {
+          "path": "result.decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "has": "SHARE_SCOPE_DENIED"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "station-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 1,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "station-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 1,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "a-copy",
+            "profileId": "a-copy",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-b",
+            "shareScope": {
+              "stations": [
+                "station-a"
+              ]
+            },
+            "borrowedCopy": true
+          }
+        ]
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "only",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "only",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "station-b",
+              "accountId": "a-copy",
+              "tier": "only",
+              "code": "SHARE_SCOPE_DENIED",
+              "detail": "a-copy is a borrowed copy observed on another station"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "a-lent-copy-never-bypasses-a-full-host",
+      "description": "B's own Codex bucket holds 8 of 8 sessions: A's copy of it never runs on B in its place, the chat is refused.",
+      "input": {
+        "stations": [
+          {
+            "id": "station-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 1
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8
+            }
+          },
+          {
+            "id": "station-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 1
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8,
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "billing": "prepaid",
+                  "egressGroup": "general",
+                  "usableCount": 1,
+                  "maxConcurrent": 8,
+                  "activeSessions": 8
+                }
+              ]
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "a-copy",
+            "profileId": "a-copy",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-b",
+            "shareScope": {
+              "stations": [
+                "station-a"
+              ]
+            }
+          }
+        ],
+        "fullAccountStations": [
+          "station-a"
+        ],
+        "requestRuntime": "codex",
+        "allowLegacyFallback": true
+      },
+      "policy": {
+        "version": 1,
+        "pools": [
+          {
+            "name": "only",
+            "members": [
+              "station-b"
+            ]
+          }
+        ],
+        "rules": [
+          {
+            "id": "only",
+            "match": {
+              "kind": "chat_placement"
+            },
+            "tiers": [
+              {
+                "name": "only",
+                "pool": "only"
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "kind": "chat_placement",
+        "key": "thread-4",
+        "runtime": "codex"
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "result.decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "has": "GLOBAL_CAP_REACHED"
+        },
+        {
+          "path": "result.decision.candidates",
+          "count": 1
+        },
+        {
+          "path": "result.decision.candidates.*",
+          "count": 0
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "station-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 1,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "station-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 1,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "a-copy",
+            "profileId": "a-copy",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-b",
+            "shareScope": {
+              "stations": [
+                "station-a"
+              ]
+            },
+            "borrowedCopy": true
+          },
+          {
+            "id": "summary:station-b:0",
+            "profileId": "summary:station-b:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-b",
+            "shareScope": "host",
+            "egressGroup": "general",
+            "health": {
+              "globalActiveSessions": 8,
+              "maxConcurrentSessions": 8
+            }
+          }
+        ]
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "capacity"
+        },
+        "trace": {
+          "matchedRuleId": "only",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "only",
+              "outcome": "spilled",
+              "spilloverReason": "capacity"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "summary:station-b:0",
+              "tier": "only",
+              "code": "GLOBAL_CAP_REACHED",
+              "detail": "8/8 sessions across stations"
+            },
+            {
+              "targetId": "station-b",
+              "accountId": "a-copy",
+              "tier": "only",
+              "code": "SHARE_SCOPE_DENIED",
+              "detail": "a-copy is a borrowed copy observed on another station"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "a-lent-copy-runs-where-it-is-lent",
+      "description": "The same copy runs on station A, which it is lent to.",
+      "input": {
+        "stations": [
+          {
+            "id": "station-a",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 1
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8
+            }
+          },
+          {
+            "id": "station-b",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 1
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8,
+              "accountSummary": []
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "a-copy",
+            "profileId": "a-copy",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-b",
+            "shareScope": {
+              "stations": [
+                "station-a"
+              ]
+            }
+          }
+        ],
+        "fullAccountStations": [
+          "station-a"
+        ],
+        "requestRuntime": "codex",
+        "allowLegacyFallback": true
+      },
+      "policy": {
+        "version": 1,
+        "pools": [
+          {
+            "name": "only",
+            "members": [
+              "station-a"
+            ]
+          }
+        ],
+        "rules": [
+          {
+            "id": "only",
+            "match": {
+              "kind": "chat_placement"
+            },
+            "tiers": [
+              {
+                "name": "only",
+                "pool": "only"
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "kind": "chat_placement",
+        "key": "thread-4",
+        "runtime": "codex"
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "result.decision.selected.targetId",
+          "eq": "station-a"
+        },
+        {
+          "path": "result.decision.selected.accountId",
+          "eq": "a-copy"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "station-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 1,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "station-b",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 1,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "a-copy",
+            "profileId": "a-copy",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-b",
+            "shareScope": {
+              "stations": [
+                "station-a"
+              ]
+            },
+            "borrowedCopy": true
+          }
+        ]
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "station-a",
+            "accountId": "a-copy",
+            "tier": "only",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "station-a",
+              "accountId": "a-copy",
+              "tier": "only",
+              "score": 138.8889
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "only",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "only",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "station-a",
+              "accountId": "a-copy",
+              "tier": "only",
+              "totalScore": 138.8889,
+              "breakdown": {
+                "account_locality": 0,
                 "prefer_prepaid_over_metered": 60,
                 "quota_urgency_pace": 40,
                 "prefer_hot_over_sleeping": 30,

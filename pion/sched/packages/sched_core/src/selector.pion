@@ -17,7 +17,37 @@ fn label_of(labels : form::Json, key : String) -> Option[String] {
   }
 }
 
+///| Whether an object has no key but `allowed` (what is not an object has none).
+fn only_keys(v : form::Json, allowed : Array[String]) -> Bool {
+  match v {
+    form::Json::Obj(e) => {
+      let mut i = 0
+      while i < e.length() {
+        if !has_str(allowed, e[i].0) {
+          return false
+        }
+        i = i + 1
+      }
+      true
+    }
+    _ => true
+  }
+}
+
+pub let selector_keys : Array[String] = ["matchLabels", "matchExpressions", "egressGroup"]
+
+let expression_keys : Array[String] = ["key", "operator", "values"]
+
+///| The keys a `shareScope` with a share selector may have (`invalid`: one `share_selector_of` gave back).
+let share_scope_selector_keys : Array[String] = [
+  "all", "auto", "stations", "selector", "matchLabels", "matchExpressions", "egressGroup", "invalid",
+]
+
 fn expression_holds(e : form::Json, labels : form::Json) -> Bool {
+  // (a key validation would refuse, a misspelt one included, selects nothing)
+  if !only_keys(e, expression_keys) {
+    return false
+  }
   let key = jstr(e, "key", "")
   if key == "" {
     return false
@@ -69,6 +99,9 @@ pub fn label_selector_matches(selector : form::Json, labels : form::Json) -> Boo
     form::Json::Obj(_) => ()
     _ => return false
   }
+  if !only_keys(selector, selector_keys) {
+    return false
+  }
   match jget(selector, "matchLabels") {
     None | Some(form::Json::Null) => ()
     Some(form::Json::Obj(e)) => {
@@ -102,8 +135,9 @@ pub fn label_selector_matches(selector : form::Json, labels : form::Json) -> Boo
 ///| The share selector of a `shareScope` as one object `{matchLabels, matchExpressions, egressGroup?, invalid?}`, or
 ///| `Null` when it has none: `{selector: {...}}` (its `egressGroup` beside the wrapper or inside it), or
 ///| `matchLabels`, `matchExpressions` or `egressGroup` given directly. Parts of the wrong type are kept as they came
-///| and a shape that is not one (a wrapper not an object, a selector given both ways, two egress groups) is marked
-///| `invalid`, so matching refuses them; an object this gave back reads the same again.
+///| and a shape that is not one (a wrapper not an object, a selector given both ways, two egress groups, a key
+///| validation does not know) is marked `invalid`, so matching refuses them; an object this gave back reads the same
+///| again.
 pub fn share_selector_of(share_scope : form::Json) -> form::Json {
   match share_scope {
     form::Json::Obj(_) => ()
@@ -121,7 +155,9 @@ pub fn share_selector_of(share_scope : form::Json) -> form::Json {
     return form::Json::Null
   }
   let sel = if wrapped { jfield(share_scope, "selector") } else { share_scope }
-  let mut invalid = jbool(share_scope, "invalid", false) || (wrapped && direct)
+  let mut invalid = jbool(share_scope, "invalid", false) || (wrapped && direct) ||
+  !only_keys(share_scope, share_scope_selector_keys) ||
+  (wrapped && !only_keys(sel, selector_keys))
   match sel {
     form::Json::Obj(_) => ()
     _ => invalid = true

@@ -447,6 +447,9 @@ pub struct Account {
   share_stations : Array[String]
   ///| The share selector of its `shareScope` (`share_selector_of`), `Null` for none.
   share_selector : form::Json
+  ///| A copy of another station's account, as the station holding it says it (`borrowedCopy`): never its host's own
+  ///| word on it, so it never runs on its host (whose own accounts or summary say what it has there).
+  borrowed_copy : Bool
   taints : Array[Taint]
   circuit : String
   quota_exhausted : Bool
@@ -481,6 +484,7 @@ pub fn account_of(v : form::Json) -> Account {
     share_auto: auto,
     share_stations: stations,
     share_selector: selector,
+    borrowed_copy: jbool(v, "borrowedCopy", false),
     taints: taints,
     circuit: jstr(h, "circuit", "closed"),
     quota_exhausted: jbool(h, "quotaExhausted", false),
@@ -865,6 +869,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         share_auto: auto,
         share_stations: stations,
         share_selector: selector,
+        borrowed_copy: a.borrowed_copy,
         taints: taints,
         circuit: a.circuit,
         quota_exhausted: a.quota_exhausted,

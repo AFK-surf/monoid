@@ -665,3 +665,62 @@ test "a station that says no turns scores halfway, never as idle" {
   sched_must(path_str(out, "decision.selected.targetId") == "known", form::json_stringify(out))
   sched_must(path_str(out, "trace.scored.1.breakdown.least_turns_per_core") == "5", form::json_stringify(out))
 }
+
+test "a share selector with a key validation does not know selects nothing, as validation refuses it" {
+  let ops = ["In", "NotIn", "Exists", "DoesNotExist"]
+  let scopes : Array[String] = []
+  let mut i = 0
+  while i < ops.length() {
+    let values = if ops[i] == "In" || ops[i] == "NotIn" { ",\"values\":[\"spare\"]" } else { "" }
+    scopes.push("{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"" + ops[i] + "\"" + values + ",\"valus\":[]}]}")
+    i = i + 1
+  }
+  scopes.push("{\"matchLabels\":{\"pool\":\"gpu\"},\"extra\":1}")
+  scopes.push("{\"selector\":{\"matchLabels\":{\"pool\":\"gpu\"},\"labels\":{}}}")
+  let labels = parse("{\"pool\":\"gpu\"}")
+  // (each of them, with the unknown key taken out, would lend)
+  sched_must(matches_share_selector_json(parse("{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"NotIn\",\"values\":[\"spare\"]}]}"), labels, ""), "NotIn holds")
+  sched_must(!label_selector_matches(parse("{\"matchLabels\":{\"pool\":\"gpu\"},\"extra\":1}"), labels), "a label selector's unknown key")
+  i = 0
+  while i < scopes.length() {
+    sched_must(!matches_share_selector_json(parse(scopes[i]), labels, "gpu-net"), "the matcher refuses " + scopes[i])
+    let policy = parse("{\"version\":1,\"accountPolicies\":[{\"profileId\":\"lent\",\"shareScope\":" + scopes[i] + "}]}")
+    sched_must(jbool(validate_policy_json(policy), "ok", true) == false, "validation refuses " + scopes[i])
+    let world = parse(
+      "{\"targets\":[{\"id\":\"gpu-1\",\"labels\":{\"pool\":\"gpu\"},\"egressGroup\":\"gpu-net\"}],\"accounts\":[{\"id\":\"lent\",\"hostStationId\":\"node-a\",\"shareScope\":" +
+      scopes[i] +
+      "}]}",
+    )
+    let out = decide_json(form::Json::Obj([
+      ("policy", parse("{\"version\":1}")),
+      ("world", world),
+      ("request", parse("{\"kind\":\"chat_placement\"}")),
+    ]))
+    sched_must(path_str(out, "decision.action") == "reject", "the run refuses " + scopes[i])
+    i = i + 1
+  }
+}
+
+test "a borrowed copy never runs on its host, and runs where it is lent" {
+  let world = fn(host_summary : String) -> form::Json {
+    project_world_json(parse(
+      "{\"stations\":[{\"id\":\"a\",\"online\":true},{\"id\":\"b\",\"online\":true,\"scheduling\":{\"accountSummary\":" +
+      host_summary +
+      "}}],\"accounts\":[{\"id\":\"copy\",\"runtime\":\"codex\",\"hostStationId\":\"b\",\"shareScope\":{\"stations\":[\"a\"]}}],\"fullAccountStations\":[\"a\"]}",
+    ))
+  }
+  let decide_on = fn(w : form::Json, target : String) -> form::Json {
+    decide_json(form::Json::Obj([
+      ("policy", parse("{\"version\":1}")),
+      ("world", w),
+      ("request", parse("{\"kind\":\"chat_placement\",\"runtime\":\"codex\",\"explicitStation\":\"" + target + "\"}")),
+    ]))
+  }
+  let none = world("[]")
+  sched_must(path_str(none, "accounts.0.borrowedCopy") == "true", form::json_stringify(none))
+  sched_must(path_str(decide_on(none, "b"), "decision.action") == "reject", "never on its host")
+  sched_must(path_str(decide_on(none, "a"), "decision.selected.accountId") == "copy", "where it is lent")
+  // (without fullAccountStations nothing is taken for a copy)
+  let plain = project_world_json(parse("{\"stations\":[{\"id\":\"b\",\"online\":true}],\"accounts\":[{\"id\":\"own\",\"hostStationId\":\"b\"}]}"))
+  sched_must(json_path(plain, "accounts.0.borrowedCopy").length() == 0, form::json_stringify(plain))
+}

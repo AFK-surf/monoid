@@ -29,11 +29,12 @@ matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
   unsaid (never a 0 turns, sessions or cap, never the station's egress group for an account), a delivery in flight
   is a turn and only `inflightNewSessions` a session, and an account is never made up wider than its own station: a
   missing `accountSummary` gets a host-only `legacy:` account only where the caller allows it, `[]` gets none. Which
-  stations' accounts are all given is said (`fullAccountStations`), never guessed from a lent copy's host.
+  stations' accounts are all given is said (`fullAccountStations`), never guessed from a lent copy's host, and such a
+  copy (`borrowedCopy`) never runs on its host, whose own word says what it has.
 - An `accountSummary` carries no profile id, so `accountPolicies` cannot reach its buckets here: the station folds
   the workspace's policy into each account (`apply_account_policy`) before it sums them.
-- Selectors fail closed: a share selector that names no label, expression or egress group, an unknown operator or a
-  value not a string selects no station.
+- Selectors fail closed and run as validation reads them: a share selector that names no label, expression or egress
+  group, has a key validation does not know, an unknown operator or a value not a string selects no station.
 - A policy record's canonical bytes, SHA-256, size bound and which of two stands are
   `packages/sched_core/src/policy_wire.pion`'s alone: stations, the client core and the Hub call or match it, never a
   copy of their own.
