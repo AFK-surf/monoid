@@ -589,3 +589,26 @@ fn bump_sizes(b : Bytes) -> Unit {
   b[at + 1] = (b[at + 1].to_int() + 1).to_byte()
   b[at + 3] = (b[at + 3].to_int() + 1).to_byte()
 }
+
+test "units: arithmetic answers the canonical NaN; neg keeps the payload" {
+  both_fuel_modes(fn(cfg : WasmConfig) -> Unit {
+    let i = inst_of(unit("nan_bits", cfg), HostLinker::new(), cfg)
+    let neg_nan = SIGN64 | 0x7ff8000000000001L
+    let low = 0xffffffffL
+    let checks : Array[(String, Int64, Int64)] = [
+      ("f64 0/0", ret(i, "f64_div", [0L, 0L]), CANONICAL_NAN64),
+      ("f32 0/0", ret(i, "f32_div", [0L, 0L]) & low, CANONICAL_NAN32),
+      ("f64 sqrt(-1)", ret(i, "f64_sqrt", [(-1.0).to_bits()]), CANONICAL_NAN64),
+      ("f64 -nan + 1", ret(i, "f64_add", [neg_nan, (1.0).to_bits()]), CANONICAL_NAN64),
+      ("f64 promote -nan", ret(i, "f64_promote", [0xffc00001L]), CANONICAL_NAN64),
+      ("f32 demote -nan", ret(i, "f32_demote", [neg_nan]) & low, CANONICAL_NAN32),
+      ("f64 neg nan", ret(i, "f64_neg", [0x7ff8000000000001L]), neg_nan),
+      ("f64 6/3", ret(i, "f64_div", [(6.0).to_bits(), (3.0).to_bits()]), (2.0).to_bits()),
+    ]
+    for c in checks {
+      if c.1 != c.2 {
+        panic(c.0 + ": \{c.1} != \{c.2}")
+      }
+    }
+  })
+}

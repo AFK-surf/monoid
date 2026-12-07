@@ -39,8 +39,10 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 - `debug_assert` is stripped by `pionc test --release`: tests assert with a local `ck` that panics.
 - Example plugins are reproducible: their committed `manifest.json` carries the SHA-256 of the module built by the
   pinned toolchain and the pinned `wasm-opt` (`scripts/wasm-opt.sh`; pionc otherwise takes any it finds, or none). After changing the
-  SDK, an example or the toolchain pin, run `scripts/examples.sh --stamp <out>` and commit the manifests. Each
-  example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
+  SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
+  `scripts/examples.sh --stamp <out>`, commit the manifests and copy `<out>/sched_vn_affinity.wasm` over
+  `pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm` (the schedule host's fixture, held to the
+  manifest's hash). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
 
 ## Verification
 

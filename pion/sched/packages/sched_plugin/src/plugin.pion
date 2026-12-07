@@ -6,30 +6,15 @@
 ///| `plugin_proto::audit_wasm`, and any import but the one this host serves (`monoid.log`; every import is also held
 ///| to `plugin_proto::import_allowed_in` for `OpClass::Sched`, so nothing impure links). It then compiles the module
 ///| once (read-only, shared by every instance), and instantiates it once to check `monoid_plugin_abi() == 1` and a
-///| `done` answer from `monoid_plugin_init`. Each instance gets 4 MiB of memory at most (`WasmConfig::sandbox_4mib`,
-///| capped again by the manifest's `limits.maxMemoryPages`) and, per call, the smaller of the manifest's
-///| `limits.fuelPerCall` and the host's `host_max_fuel`.
+///| `done` answer from `monoid_plugin_init`. Every host (client, station, web) runs a schedule hook under the same
+///| protocol limits, so a plugin answers the same everywhere: 4 MiB of memory at most (`WasmConfig::sandbox_4mib`,
+///| `plugin_proto::SCHED_MAX_MEMORY_PAGES`, capped again by the manifest's `limits.maxMemoryPages`) and, per call, the
+///| smaller of the manifest's `limits.fuelPerCall` and `plugin_proto::SCHED_MAX_FUEL_PER_CALL`.
 
 import "form"
 import "wasm_vm"
 import "plugin_proto" as proto
 import "crypto"
-
-///| What a host allows any plugin: a client (`client()`) and a station (`station()`) differ only in the most fuel
-///| a call may have, and a plugin whose manifest asks for less runs identically on both.
-pub struct SchedPluginConfig {
-  name : String
-  host_max_fuel : Int64
-  max_pages : Int64
-}
-
-pub fn SchedPluginConfig::client() -> SchedPluginConfig {
-  SchedPluginConfig::{ name: "client", host_max_fuel: 5000000L, max_pages: 64L }
-}
-
-pub fn SchedPluginConfig::station() -> SchedPluginConfig {
-  SchedPluginConfig::{ name: "station", host_max_fuel: 100000000L, max_pages: 64L }
-}
 
 ///| The one host function a schedule hook may import.
 pub let SERVED_IMPORT : String = "log"
@@ -92,7 +77,7 @@ fn min64(a : Int64, b : Int64) -> Int64 {
 }
 
 ///| Checks, compiles and test-loads a schedule plugin (see the head of this file for what it refuses).
-pub fn compile_sched_plugin(manifest_text : String, wasm : Bytes, cfg : SchedPluginConfig) -> Result[CompiledSchedPlugin, String] {
+pub fn compile_sched_plugin(manifest_text : String, wasm : Bytes) -> Result[CompiledSchedPlugin, String] {
   let m = match proto::parse_manifest(manifest_text) {
     Ok(m) => m
     Err(issues) => return Err("manifest refused: " + issues_text(issues))
@@ -127,8 +112,8 @@ pub fn compile_sched_plugin(manifest_text : String, wasm : Bytes, cfg : SchedPlu
     }
     None => return Err("module refused: no module structure")
   }
-  let fuel = min64(m.limits.fuel_per_call, cfg.host_max_fuel)
-  let pages = min64(min64(m.limits.max_memory_pages, cfg.max_pages), wasm_vm::WasmConfig::sandbox_4mib().max_pages)
+  let fuel = min64(m.limits.fuel_per_call, proto::SCHED_MAX_FUEL_PER_CALL)
+  let pages = min64(min64(m.limits.max_memory_pages, proto::SCHED_MAX_MEMORY_PAGES), wasm_vm::WasmConfig::sandbox_4mib().max_pages)
   let wasm_cfg = wasm_vm::WasmConfig::{ ..wasm_vm::WasmConfig::sandbox_4mib(), initial_fuel: fuel, max_pages: pages }
   let module = match wasm_vm::compile(wasm, wasm_cfg) {
     Ok(md) => md
@@ -141,12 +126,16 @@ pub fn compile_sched_plugin(manifest_text : String, wasm : Bytes, cfg : SchedPlu
   }
 }
 
-///| One running instance of a plugin, with the log lines it handed over this decision.
+///| One running instance of a plugin, with the log lines it handed over this decision. `ran`: it has been called
+///| since it was last started (the next decision starts it again first); `dirty`: it is started again before its
+///| next call (it faulted, let its memory go, or a new decision began after it ran).
 pub struct SchedPluginInstance {
   plugin : CompiledSchedPlugin
   inst : wasm_vm::WasmInstance
   logs : Array[String]
   mut broken : Bool
+  mut ran : Bool
+  mut dirty : Bool
   mut faults_now : Int
 }
 
@@ -170,11 +159,13 @@ fn log_linker(logs : Array[String]) -> wasm_vm::HostLinker {
       if n < 0 || n > MAX_LOG_BYTES {
         return Err(wasm_vm::WasmTrap::host("a log line is at most " + MAX_LOG_BYTES.to_string() + " bytes"))
       }
+      // Lines past the decision's last kept one are not even copied.
+      if logs.length() >= MAX_LOGS {
+        return Ok([])
+      }
       match i.read_mem(a[1] & 0xffffffffL, n) {
         Ok(b) => {
-          if logs.length() < MAX_LOGS {
-            logs.push(b.to_string())
-          }
+          logs.push(b.to_string())
           Ok([])
         }
         Err(e) => Err(wasm_vm::WasmTrap::host("log: " + e))
@@ -259,7 +250,8 @@ fn start(inst : wasm_vm::WasmInstance, fuel : Int64) -> Result[Unit, String] {
   }
 }
 
-///| A fresh instance of the plugin, started (`monoid_plugin_abi`, `monoid_plugin_init`).
+///| A fresh instance of the plugin, started (`monoid_plugin_abi`, `monoid_plugin_init`) to prove it starts, and
+///| due to start again before its first call, so every decision (the first one too) pays the same start fuel.
 pub fn CompiledSchedPlugin::instantiate(self : CompiledSchedPlugin) -> Result[SchedPluginInstance, String] {
   let logs : Array[String] = []
   let inst = match wasm_vm::instantiate(self.module, log_linker(logs), self.wasm_cfg) {
@@ -267,16 +259,38 @@ pub fn CompiledSchedPlugin::instantiate(self : CompiledSchedPlugin) -> Result[Sc
     Err(e) => return Err("plugin refused: " + e)
   }
   start(inst, self.fuel_per_call)?
-  Ok(SchedPluginInstance::{ plugin: self, inst, logs, broken: false, faults_now: 0 })
+  Ok(SchedPluginInstance::{ plugin: self, inst, logs, broken: false, ran: false, dirty: true, faults_now: 0 })
 }
 
-///| Back to a clean state after a fault: memory, globals and tables rebuilt, the plugin started again.
-fn SchedPluginInstance::recover(self : SchedPluginInstance) -> Result[Unit, String] {
+///| Back to a clean state (memory, globals and tables rebuilt, the plugin started again) on at most `fuel`:
+///| the fuel it took (its start function's and `monoid_plugin_init`'s), or why it could not be.
+fn SchedPluginInstance::restart(self : SchedPluginInstance, fuel : Int64) -> Result[Int64, (String, Int64)] {
   match self.inst.reset() {
     Ok(_) => ()
-    Err(e) => return Err(e)
+    Err(e) => return Err((e, 0L))
   }
-  start(self.inst, self.plugin.fuel_per_call)
+  // `reset` ran the module's start function on the plugin's own fuel: it counts too.
+  let start_used = self.plugin.fuel_per_call - self.inst.fuel_remaining()
+  let left = fuel - start_used
+  if left <= 0L {
+    return Err(("the decision's fuel ran out restarting the plugin", start_used))
+  }
+  match start(self.inst, left) {
+    Ok(_) => {
+      self.ran = false
+      self.dirty = false
+      Ok(start_used + left - self.inst.fuel_remaining())
+    }
+    Err(e) => Err((e, start_used + left - self.inst.fuel_remaining()))
+  }
+}
+
+///| Lets the instance's memory go (an app sent to the background, a memory warning); it is started again before
+///| its next call.
+pub fn SchedPluginInstance::release_memory(self : SchedPluginInstance) -> Result[Unit, String] {
+  self.inst.release_memory()?
+  self.dirty = true
+  Ok(())
 }
 
 ///| The JSON a host hands a plugin: `form::Json` with every whole number an integer (the plugin wire is

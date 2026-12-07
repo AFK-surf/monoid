@@ -1,6 +1,6 @@
 ///| Tests of the schedule plugin host: the real `sched_vn_affinity` build and its golden vectors
 ///| (`pion/sched/vectors/plugin_conformance.json`), and the hand-assembled plugins of `testdata/` (`gen_plugins.py`)
-///| that loop, trap, grow, import what they may not or answer what no host should take.
+///| that loop, trap, grow, import what they may not, keep state, read a NaN's sign or answer what no host should take.
 
 import "form"
 import "sched_core"
@@ -38,19 +38,19 @@ fn must_bytes(path : String) -> Bytes {
   }
 }
 
-fn test_plugin_result(key : String, cfg : SchedPluginConfig) -> Result[CompiledSchedPlugin, String] {
-  load_plugin((TESTDATA + key + ".manifest.json", TESTDATA + key + ".wasm"), cfg, repo_file)
+fn test_plugin_result(key : String) -> Result[CompiledSchedPlugin, String] {
+  load_plugin((TESTDATA + key + ".manifest.json", TESTDATA + key + ".wasm"), repo_file)
 }
 
 fn test_plugin(key : String) -> CompiledSchedPlugin {
-  match test_plugin_result(key, SchedPluginConfig::station()) {
+  match test_plugin_result(key) {
     Ok(p) => p
     Err(e) => panic(key + ": " + e)
   }
 }
 
-fn vn_plugin(cfg : SchedPluginConfig) -> CompiledSchedPlugin {
-  match load_plugin((VN_MANIFEST, TESTDATA + "sched_vn_affinity.wasm"), cfg, repo_file) {
+fn vn_plugin() -> CompiledSchedPlugin {
+  match load_plugin((VN_MANIFEST, TESTDATA + "sched_vn_affinity.wasm"), repo_file) {
     Ok(p) => p
     Err(e) => panic(e)
   }
@@ -71,17 +71,46 @@ fn parse(s : String) -> form::Json {
 }
 
 fn refused(key : String, want : String) -> Unit {
-  match test_plugin_result(key, SchedPluginConfig::station()) {
+  match test_plugin_result(key) {
     Ok(_) => panic(key + " loaded; it must be refused (" + want + ")")
     Err(e) => plugin_must(e.index_of(want) >= 0, key + ": `" + e + "` does not say " + want)
   }
 }
 
-///| A hook context as `sched_core` hands it over.
-fn ctx(region : String, drain : Bool, req : String) -> form::Json {
+fn hook_context(req : String) -> form::Json {
+  parse("{\"workload\":\"chat_placement\",\"tier\":\"default\",\"req\":" + req + ",\"nowMs\":1796600000000}")
+}
+
+fn target(id : String, region : String, drain : Bool) -> form::Json {
   let labels = if drain { "{\"region\":\"" + region + "\",\"drain\":\"true\"}" } else { "{\"region\":\"" + region + "\"}" }
-  parse("{\"workload\":\"chat_placement\",\"tier\":\"default\",\"target\":{\"id\":\"t-1\",\"labels\":" + labels +
-    "},\"account\":{\"id\":\"acct-a\"},\"req\":" + req + ",\"nowMs\":1796600000000}")
+  parse("{\"id\":\"" + id + "\",\"labels\":" + labels + "}")
+}
+
+///| A batch of one pair as `sched_core` hands it over.
+fn ctx(region : String, drain : Bool, req : String) -> sched_core::HookBatch {
+  sched_core::hook_batch(hook_context(req), [target("t-1", region, drain)], [parse("{\"id\":\"acct-a\"}")], [(0, 0)])
+}
+
+fn kept(v : Array[Option[String]]) -> Bool {
+  v.length() == 1 && v[0] is None
+}
+
+fn refusal(v : Array[Option[String]]) -> String {
+  if v.length() != 1 {
+    panic("one verdict a pair")
+  }
+  match v[0] {
+    Some(why) => why
+    None => ""
+  }
+}
+
+///| The one pair's scores of a batch of one.
+fn one(s : Array[Array[(String, Double)]]) -> Array[(String, Double)] {
+  if s.length() != 1 {
+    panic("one list a pair")
+  }
+  s[0]
 }
 
 let VN_REQ : String = "{\"kind\":\"chat_placement\",\"connect\":\"Claude-Monoid\"}"
@@ -117,7 +146,7 @@ test "the sched_vn_affinity fixture is the build its manifest commits" {
   }
 }
 
-test "plugin golden vectors hold byte for byte on client and station" {
+test "plugin golden vectors hold byte for byte, twice on the same plugins" {
   let report = run_plugin_conformance(parse(must_bytes("pion/sched/vectors/plugin_conformance.json").to_string()), false, repo_file)
   let failures = sched_core::jarr(report, "failures")
   if failures.length() > 0 {
@@ -127,46 +156,184 @@ test "plugin golden vectors hold byte for byte on client and station" {
 }
 
 test "sched_vn_affinity filters and scores through the hooks" {
-  let rt = runtime([vn_plugin(SchedPluginConfig::station())])
+  let rt = runtime([vn_plugin()])
   rt.begin()
-  plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "a vn station passes")
-  match rt.filter(ctx("vn", true, VN_REQ)) {
-    Some(why) => plugin_must(why == "refused by " + VN, "the refusal names the plugin")
-    None => panic("a draining station is refused")
-  }
+  plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), "a vn station passes")
+  plugin_must(refusal(rt.filter(ctx("vn", true, VN_REQ))) == "refused by " + VN, "a draining station is refused, naming the plugin")
   let pinned = "{\"kind\":\"chat_placement\",\"labels\":{\"data_residency\":\"vn\"}}"
-  plugin_must(rt.filter(ctx("sg", false, pinned)) is Some(_), "a pinned request refuses sg")
-  let s = rt.score(ctx("vn", false, VN_REQ))
+  plugin_must(refusal(rt.filter(ctx("sg", false, pinned))) != "", "a pinned request refuses sg")
+  let s = one(rt.score(ctx("vn", false, VN_REQ)))
   plugin_must(s.length() == 1 && s[0].0 == VN + "/vn-connect-affinity" && s[0].1 == 80.0, "+80 for vn")
-  let near = rt.score(ctx("hk", false, VN_REQ))
+  let near = one(rt.score(ctx("hk", false, VN_REQ)))
   plugin_must(near.length() == 1 && near[0].1 == 20.0, "+20 nearby")
-  plugin_must(rt.score(ctx("us", false, VN_REQ)).length() == 0, "zero deltas add nothing")
-  plugin_must(rt.score(ctx("vn", false, PLAIN_REQ)).length() == 0, "no connect, no affinity")
+  plugin_must(one(rt.score(ctx("us", false, VN_REQ))).length() == 0, "zero deltas add nothing")
+  plugin_must(one(rt.score(ctx("vn", false, PLAIN_REQ))).length() == 0, "no connect, no affinity")
   plugin_must(rt.faults().length() == 0, "no faults")
 }
 
-test "client and station configs load the same plugin to the same fuel" {
-  let a = vn_plugin(SchedPluginConfig::client())
-  let b = vn_plugin(SchedPluginConfig::station())
-  plugin_must(a.fuel_per_call() == 2000000L && b.fuel_per_call() == 2000000L, "the manifest's fuelPerCall on both")
-  let tight = SchedPluginConfig::{ ..SchedPluginConfig::station(), host_max_fuel: 1000L }
-  match load_plugin((VN_MANIFEST, TESTDATA + "sched_vn_affinity.wasm"), tight, repo_file) {
+test "one call answers a whole batch, pair by pair" {
+  let rt = runtime([vn_plugin()])
+  rt.begin()
+  let b = sched_core::hook_batch(
+    hook_context(VN_REQ),
+    [target("vn-1", "vn", false), target("hk-1", "hk", false), target("vn-2", "vn", true)],
+    [parse("{\"id\":\"a\"}"), parse("{\"id\":\"b\"}")],
+    [(0, 0), (0, 1), (1, 0), (2, 1)],
+  )
+  let f = rt.filter(b)
+  plugin_must(f.length() == 4 && f[0] is None && f[1] is None && f[2] is None && f[3] is Some(_), "the draining one is refused")
+  let s = rt.score(b)
+  plugin_must(s.length() == 4 && s[0][0].1 == 80.0 && s[1][0].1 == 80.0 && s[2][0].1 == 20.0 && s[3][0].1 == 80.0, "each pair its points")
+  plugin_must(rt.faults().length() == 0, "no faults")
+}
+
+test "a large target pinned to vn is read without faults" {
+  let repos : Array[String] = []
+  let mut i = 0
+  while i < 60 {
+    repos.push("\"github.com/example-org/service-" + i.to_string() + "\"")
+    i = i + 1
+  }
+  let big = parse(
+    "{\"id\":\"vn-big\",\"labels\":{\"region\":\"vn\"},\"runtimes\":[\"claude\",\"codex\"],\"cacheRepos\":[" + repos.join(",") +
+    "],\"usage\":{\"turns\":3,\"cores\":16}}",
+  )
+  plugin_must(form::json_stringify(big).length() > 2048, "the target is over 2 KB")
+  let pinned = "{\"kind\":\"chat_placement\",\"connect\":\"Claude-Monoid\",\"labels\":{\"data_residency\":\"vn\"}}"
+  let accounts : Array[form::Json] = []
+  let pairs : Array[(Int, Int)] = []
+  i = 0
+  while i < 24 {
+    accounts.push(parse("{\"id\":\"acct-" + i.to_string() + "\"}"))
+    pairs.push((0, i))
+    i = i + 1
+  }
+  let b = sched_core::hook_batch(hook_context(pinned), [big], accounts, pairs)
+  let rt = runtime([vn_plugin()])
+  rt.begin()
+  let f = rt.filter(b)
+  let s = rt.score(b)
+  plugin_must(rt.faults().length() == 0, "no faults: " + form::json_stringify(rt.faults_json()))
+  plugin_must(f.length() == 24 && f[23] is None && s.length() == 24 && s[23][0].1 == 80.0, "every pair kept and scored")
+}
+
+test "fuel is the manifest's, at most the protocol's, on every host" {
+  plugin_must(vn_plugin().fuel_per_call() == 2000000L, "the manifest's fuelPerCall")
+  plugin_must(test_plugin("heavy").fuel_per_call() == proto::SCHED_MAX_FUEL_PER_CALL, "the protocol's most")
+  let manifest = must_bytes(VN_MANIFEST).to_string()
+  let over = manifest.replace("\"fuelPerCall\": 2000000", "\"fuelPerCall\": " + (proto::SCHED_MAX_FUEL_PER_CALL + 1L).to_string())
+  plugin_must(over != manifest, "the manifest names its fuel")
+  match compile_sched_plugin(over, must_bytes(TESTDATA + "sched_vn_affinity.wasm")) {
+    Ok(_) => panic("more fuel a call than the protocol allows is refused")
+    Err(e) => plugin_must(e.index_of("fuelPerCall") >= 0, e)
+  }
+  let tight = manifest.replace("\"fuelPerCall\": 2000000", "\"fuelPerCall\": 1000")
+  match compile_sched_plugin(tight, must_bytes(TESTDATA + "sched_vn_affinity.wasm")) {
     Ok(_) => panic("1000 fuel cannot start sched_vn_affinity")
-    Err(e) => plugin_must(e.index_of("out of fuel") >= 0, "a host cap below the manifest wins: " + e)
+    Err(e) => plugin_must(e.index_of("out of fuel") >= 0, e)
   }
 }
 
-test "the request a plugin reads carries the request and one candidate with its account" {
-  let text = plugin_request(ctx("vn", false, VN_REQ))
+test "a plugin may spend more than 5M fuel a call" {
+  let rt = runtime([test_plugin("heavy")])
+  rt.begin()
+  let s = one(rt.score(ctx("vn", false, VN_REQ)))
+  plugin_must(s.length() == 1 && s[0].1 == 9.0, "it answers: " + form::json_stringify(rt.faults_json()))
+  let spent = proto::SCHED_MAX_FUEL_PER_DECISION - rt.fuel_left()
+  plugin_must(spent > 5000000L && spent < proto::SCHED_MAX_FUEL_PER_CALL, "about 6M: " + spent.to_string())
+}
+
+test "a decision's plugins share one fuel budget" {
+  let rt = runtime([test_plugin("loop_max"), test_plugin("loop_max_b")])
+  rt.begin()
+  let mut i = 0
+  while i < 6 {
+    plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), "kept")
+    plugin_must(one(rt.score(ctx("vn", false, VN_REQ))).length() == 0, "no points")
+    i = i + 1
+  }
+  plugin_must(rt.fuel_left() == 0L, "the budget is spent")
+  let kinds = fault_kinds(rt)
+  plugin_must(kinds.index_of("decision_fuel") >= 0, kinds)
+  let n = rt.faults().length()
+  plugin_must(rt.faults()[n - 1].kind == "decision_fuel", "nothing runs after the budget: " + kinds)
+  let mut total = 0L
+  for f in rt.faults() {
+    total = total + f.fuel_used
+  }
+  plugin_must(total <= proto::SCHED_MAX_FUEL_PER_DECISION, "the faults' fuel is within the budget: " + total.to_string())
+  rt.begin()
+  plugin_must(rt.fuel_left() == proto::SCHED_MAX_FUEL_PER_DECISION, "a new decision has its budget back")
+}
+
+test "every decision starts from a clean instance, and so does the call after a fault" {
+  let rt = runtime([test_plugin("counter")])
+  let delta = fn() -> Double {
+    let s = one(rt.score(ctx("vn", false, VN_REQ)))
+    if s.length() == 1 { s[0].1 } else { 0.0 }
+  }
+  rt.begin()
+  let d1 = delta()
+  let d2 = delta()
+  let d3 = delta()
+  plugin_must(d1 == 1.0 && d2 == 2.0 && d3 == 3.0, "it counts its calls within a decision: " + d1.to_string() + " " + d2.to_string() + " " + d3.to_string() + " " + form::json_stringify(rt.faults_json()))
+  rt.begin()
+  plugin_must(delta() == 1.0, "a new decision starts it again")
+  let mut i = 2
+  while i <= 9 {
+    plugin_must(delta() == i.to_double(), "call " + i.to_string())
+    i = i + 1
+  }
+  // its tenth call writes ':' for the digit: not JSON
+  plugin_must(delta() == 0.0, "a bad answer adds nothing")
+  plugin_must(fault_kinds(rt) == "[\"bad_answer\"]", fault_kinds(rt))
+  plugin_must(delta() == 1.0, "the call after a fault starts it again")
+  rt.begin()
+  plugin_must(rt.release_memory() is Ok(_), "memory let go")
+  plugin_must(delta() == 1.0, "a released instance starts again before its next call")
+}
+
+test "a NaN reads the same on every host" {
+  let rt = runtime([test_plugin("nan_sign")])
+  rt.begin()
+  let s = one(rt.score(ctx("vn", false, VN_REQ)))
+  plugin_must(s.length() == 1 && s[0].1 == 1.0, "0/0 is the positive canonical NaN: " + form::json_stringify(rt.faults_json()) + " " + (if s.length() == 1 { s[0].1.to_string() } else { "none" }))
+}
+
+test "fault messages are cut to 256 bytes on a character boundary" {
+  plugin_must(cut_utf8("abc", 256) == "abc", "short text stays")
+  let sb = StringBuilder::new()
+  sb.write_string("x")
+  let mut i = 0
+  while i < 200 {
+    sb.write_string("é")
+    i = i + 1
+  }
+  let long = sb.to_string()
+  let cut = cut_utf8(long, MAX_FAULT_MESSAGE_BYTES)
+  // "x" then 127 two-byte characters: 255 bytes, not 256 (half a character)
+  plugin_must(cut.length() == 255, "cut before a split character: " + cut.length().to_string())
+  plugin_must(cut == long.slice(0, 255), "a prefix of the text")
+}
+
+test "the request a plugin reads carries its count, the request and each target and account once" {
+  let b = sched_core::hook_batch(
+    hook_context(VN_REQ),
+    [target("vn-1", "vn", false), target("hk-1", "hk", false)],
+    [parse("{\"id\":\"acct-a\"}")],
+    [(0, 0), (1, 0), (1, -1)],
+  )
+  let text = plugin_request(b)
+  plugin_must(text.starts_with("{\"count\":3,"), "the count first: " + text)
   let j = match proto::parse_json(text) {
     Ok(j) => j
     Err(e) => panic(e)
   }
   plugin_must(proto::jstr_or(proto::jget(j, "request").unwrap_or(proto::Json::Null), "connect", "") == "Claude-Monoid", "request.connect")
+  plugin_must(proto::jarr(j, "targets").length() == 2 && proto::jarr(j, "accounts").length() == 1, "each once")
   let cs = proto::jarr(j, "candidates")
-  plugin_must(cs.length() == 1, "one candidate")
-  plugin_must(proto::jstr_or(proto::jget(cs[0], "labels").unwrap_or(proto::Json::Null), "region", "") == "vn", "candidate labels")
-  plugin_must(proto::jstr_or(proto::jget(cs[0], "account").unwrap_or(proto::Json::Null), "id", "") == "acct-a", "candidate account")
+  plugin_must(cs.length() == 3, "three candidates")
+  plugin_must(proto::json_text(cs[2]) == "[1,-1]", "a pair with no account is [ti, -1]")
   match proto::jget(j, "nowMs") {
     Some(proto::Json::Int(n)) => plugin_must(n == 1796600000000L, "nowMs as an integer")
     _ => panic("nowMs is an integer on the wire")
@@ -194,7 +361,7 @@ test "no plugins decide exactly as decide_json" {
 }
 
 test "plugins run in id order and a set refuses the same plugin twice" {
-  let rt = runtime([test_plugin("flat_bonus"), vn_plugin(SchedPluginConfig::station())])
+  let rt = runtime([test_plugin("flat_bonus"), vn_plugin()])
   let ids = rt.ids()
   plugin_must(ids.length() == 2 && ids[0] == VN && ids[1] == "test.sched.flat-bonus", "sorted bytewise")
   match SchedPluginRuntime::new([test_plugin("flat_bonus"), test_plugin("flat_bonus")]) {
@@ -227,16 +394,16 @@ test "a manifest without schedule hooks or with a wrong hash is refused" {
   let wasm = must_bytes(TESTDATA + "flat_bonus.wasm")
   let tool = "{\"schema\":1,\"id\":\"test.tool\",\"version\":\"0.1.0\",\"name\":\"T\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"t.wasm\",\"sha256\":\"" +
   crypto::sha256_hex(wasm) + "\"},\"contributes\":{\"tools\":[{\"name\":\"t\",\"description\":\"d\",\"inputSchema\":{}}]}}"
-  match compile_sched_plugin(tool, wasm, SchedPluginConfig::station()) {
+  match compile_sched_plugin(tool, wasm) {
     Ok(_) => panic("a tool plugin is not a schedule plugin")
     Err(e) => plugin_must(e.index_of("no schedule hooks") >= 0, e)
   }
   let manifest = must_bytes(TESTDATA + "flat_bonus.manifest.json").to_string()
-  match compile_sched_plugin(manifest, must_bytes(TESTDATA + "deny_all.wasm"), SchedPluginConfig::station()) {
+  match compile_sched_plugin(manifest, must_bytes(TESTDATA + "deny_all.wasm")) {
     Ok(_) => panic("another module than the manifest's is refused")
     Err(e) => plugin_must(e.index_of("sha256_mismatch") >= 0, e)
   }
-  match compile_sched_plugin("{\"schema\":1}", wasm, SchedPluginConfig::station()) {
+  match compile_sched_plugin("{\"schema\":1}", wasm) {
     Ok(_) => panic("a bad manifest is refused")
     Err(e) => plugin_must(e.index_of("manifest refused") >= 0, e)
   }
@@ -249,25 +416,25 @@ test "a looping plugin runs out of fuel, fails open and is left out after its bu
   rt.begin()
   let mut i = 0
   while i < 10 {
-    plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "the candidate is kept")
-    plugin_must(rt.score(ctx("vn", false, VN_REQ)).length() == 0, "no points")
+    plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), "the candidate is kept")
+    plugin_must(one(rt.score(ctx("vn", false, VN_REQ))).length() == 0, "no points")
     i = i + 1
   }
   plugin_must(fault_kinds(rt) == "[\"out_of_fuel\",\"out_of_fuel\",\"out_of_fuel\",\"disabled\"]", fault_kinds(rt))
   plugin_must(rt.faults()[0].fuel_used == 100000L, "it used its whole fuel")
   // a new decision gives it its budget back
   rt.begin()
-  plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "kept")
+  plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), "kept")
   plugin_must(rt.faults().length() == 1, "one fault this decision")
 }
 
 test "a trap resets the instance and the next call answers" {
   let rt = runtime([test_plugin("trap_filter")])
   rt.begin()
-  plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "a trapping filter keeps the candidate")
+  plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), "a trapping filter keeps the candidate")
   plugin_must(fault_kinds(rt) == "[\"trap\"]", fault_kinds(rt))
   plugin_must(rt.faults()[0].message.index_of("unreachable") >= 0, rt.faults()[0].message)
-  let s = rt.score(ctx("vn", false, VN_REQ))
+  let s = one(rt.score(ctx("vn", false, VN_REQ)))
   plugin_must(s.length() == 1 && s[0].0 == "test.sched.trap-filter/after-reset" && s[0].1 == 7.0, "the reset instance scores")
 }
 
@@ -276,8 +443,8 @@ test "out-of-bounds memory and a division by zero trap and fail open" {
     let (key, word) = kw
     let rt = runtime([test_plugin(key)])
     rt.begin()
-    plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, key + " keeps")
-    plugin_must(rt.score(ctx("vn", false, VN_REQ)).length() == 0, key + " scores nothing")
+    plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), key + " keeps")
+    plugin_must(one(rt.score(ctx("vn", false, VN_REQ))).length() == 0, key + " scores nothing")
     plugin_must(fault_kinds(rt) == "[\"trap\",\"trap\"]", key + ": " + fault_kinds(rt))
     plugin_must(rt.faults()[0].message.index_of(word) >= 0, rt.faults()[0].message)
   }
@@ -286,7 +453,7 @@ test "out-of-bounds memory and a division by zero trap and fail open" {
 test "memory.grow past the 4 MiB sandbox is refused cleanly" {
   let rt = runtime([test_plugin("grow")])
   rt.begin()
-  plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, "kept")
+  plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), "kept")
   plugin_must(fault_kinds(rt) == "[\"trap\"]", fault_kinds(rt))
   match rt.instance("test.sched.grow") {
     Some(inst) => plugin_must(inst.memory_bytes() <= 4194304L, "memory stays within 4 MiB")
@@ -299,6 +466,9 @@ test "answers no host takes fail open" {
     ("inf_score", "score", "bad_answer"),
     ("float_score", "score", "bad_answer"),
     ("nan_text", "score", "bad_answer"),
+    ("no_reason", "score", "bad_answer"),
+    ("number_reason", "score", "bad_answer"),
+    ("object_reason", "score", "bad_answer"),
     ("malformed", "filter", "bad_answer"),
     ("malformed", "score", "bad_answer"),
     ("wrong_count", "filter", "bad_answer"),
@@ -313,11 +483,13 @@ test "answers no host takes fail open" {
     let rt = runtime([test_plugin(key)])
     rt.begin()
     if op == "filter" {
-      plugin_must(rt.filter(ctx("vn", false, VN_REQ)) is None, key + " keeps the candidate")
+      plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), key + " keeps the candidate")
     } else {
-      plugin_must(rt.score(ctx("vn", false, VN_REQ)).length() == 0, key + " adds nothing")
+      plugin_must(one(rt.score(ctx("vn", false, VN_REQ))).length() == 0, key + " adds nothing")
     }
     plugin_must(fault_kinds(rt) == "[\"" + kind + "\"]", key + " " + op + ": " + fault_kinds(rt))
+    // a fault for what the plugin answered says the fuel it took to answer it
+    plugin_must(kind == "answer_too_large" || kind == "plugin_error" || rt.faults()[0].fuel_used > 0L, key + " fuel used")
   }
 }
 
@@ -325,9 +497,9 @@ test "a decision with a faulty plugin is the decision without it" {
   let input = parse(
     "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"vn-1\",\"labels\":{\"region\":\"vn\"},\"runtimes\":[\"claude\"]},{\"id\":\"us-1\",\"labels\":{\"region\":\"us\"},\"runtimes\":[\"claude\"]}],\"accounts\":[{\"id\":\"a\",\"profileId\":\"a\",\"runtime\":\"claude\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"connect\":\"Claude-Monoid\"},\"nowMs\":1}",
   )
-  let alone = decide_json_with_plugins(input, runtime([vn_plugin(SchedPluginConfig::station())]))
+  let alone = decide_json_with_plugins(input, runtime([vn_plugin()]))
   for key in ["loop", "trap_filter", "oob", "grow", "malformed", "huge", "inf_score", "pending"] {
-    let both = decide_json_with_plugins(input, runtime([vn_plugin(SchedPluginConfig::station()), test_plugin(key)]))
+    let both = decide_json_with_plugins(input, runtime([vn_plugin(), test_plugin(key)]))
     plugin_must(
       form::json_stringify(sched_core::jfield(both, "decision")) == form::json_stringify(sched_core::jfield(alone, "decision")) ||
       key == "trap_filter",
@@ -340,10 +512,17 @@ test "a decision with a faulty plugin is the decision without it" {
 test "a plugin's log lines reach the host" {
   let rt = runtime([test_plugin("log")])
   rt.begin()
-  let s = rt.score(ctx("vn", false, VN_REQ))
+  let s = one(rt.score(ctx("vn", false, VN_REQ)))
   plugin_must(s.length() == 1 && s[0].1 == 3.0, "it scores")
   match rt.instance("test.sched.log") {
     Some(inst) => plugin_must(inst.logs().length() == 1 && inst.logs()[0] == "{\"st", "the four bytes it logged")
+    None => panic("no instance")
+  }
+  let flood = runtime([test_plugin("log_flood")])
+  flood.begin()
+  plugin_must(one(flood.score(ctx("vn", false, VN_REQ))).length() == 1, "a plugin that logs too much still scores")
+  match flood.instance("test.sched.log-flood") {
+    Some(inst) => plugin_must(inst.logs().length() == MAX_LOGS, "the host keeps " + MAX_LOGS.to_string() + " lines")
     None => panic("no instance")
   }
 }
@@ -352,9 +531,9 @@ test "shadow replay compares the two sets" {
   let input = parse(
     "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"vn-1\",\"labels\":{\"region\":\"vn\"},\"runtimes\":[\"claude\"],\"usage\":{\"turns\":4,\"cores\":8}},{\"id\":\"us-1\",\"labels\":{\"region\":\"us\"},\"runtimes\":[\"claude\"],\"usage\":{\"turns\":0,\"cores\":8}}],\"accounts\":[{\"id\":\"a\",\"profileId\":\"a\",\"runtime\":\"claude\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"connect\":\"Claude-Monoid\"},\"nowMs\":1}",
   )
-  let out = shadow_decide_json(input, SchedPluginRuntime::empty(), runtime([vn_plugin(SchedPluginConfig::station())]))
+  let out = shadow_decide_json(input, SchedPluginRuntime::empty(), runtime([vn_plugin()]))
   plugin_must(sched_core::jfield(out, "sameDecision") is form::Json::Bool(false), "vn moves the choice")
   plugin_must(sched_core::jstr(sched_core::jfield(sched_core::jfield(out, "diff"), "shadowChosen"), "targetId", "") == "vn-1", "to vn-1")
-  let same = shadow_decide_json(input, runtime([vn_plugin(SchedPluginConfig::station())]), runtime([vn_plugin(SchedPluginConfig::station()), test_plugin("loop")]))
+  let same = shadow_decide_json(input, runtime([vn_plugin()]), runtime([vn_plugin(), test_plugin("loop")]))
   plugin_must(sched_core::jfield(same, "sameDecision") is form::Json::Bool(true), "a faulty shadow plugin changes nothing")
 }

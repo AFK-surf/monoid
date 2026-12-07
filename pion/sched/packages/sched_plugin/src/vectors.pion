@@ -2,9 +2,11 @@
 ///| `{version: 1, plugins: {key: {manifest, wasm}}, worlds: {key: {policy, world}}, cases: [{name, world, request,
 ///| nowMs, seed?, policy?, plugins: [key], shadow?: [key], assert, expect}]}`. Paths are from the repository's root.
 ///| A case decides `{policy (its own, else its world's), world, request, nowMs, seed}` with its plugins
-///| (`decide_json_with_plugins`), or, with `shadow`, replays it against them (`shadow_decide_json`). It runs once
-///| under the client's config and once under the station's: the two outputs must be the same bytes, equal to
-///| `expect`, and satisfy every `assert` (as in `sched_core`'s vectors).
+///| (`decide_json_with_plugins`), or, with `shadow`, replays it against them (`shadow_decide_json`). It runs twice
+///| on the same plugins, the second time after the first has run: the two outputs must be the same bytes (every
+///| decision starts its plugins clean), equal to `expect`, and satisfy every `assert` (as in `sched_core`'s
+///| vectors). Every host runs plugins under the protocol's limits alone, so `expect` is what every client and
+///| station, on every CPU, prints for the case.
 
 import "form"
 import "sched_core"
@@ -76,7 +78,8 @@ pub fn PluginCase::input(self : PluginCase) -> form::Json {
   self.input
 }
 
-///| The command line `stillfail-sched decide` takes for this case (`--plugin` / `--shadow-plugin` pairs).
+///| The command line `stillfail-sched decide` takes for this case (`--plugin` / `--shadow-plugin` pairs,
+///| `--shadow-empty` for a replay against no plugins).
 pub fn PluginCase::cli_args(self : PluginCase) -> Array[String] {
   let out : Array[String] = ["decide"]
   let mut i = 0
@@ -88,6 +91,9 @@ pub fn PluginCase::cli_args(self : PluginCase) -> Array[String] {
   }
   match self.shadow {
     Some(xs) => {
+      if xs.length() == 0 {
+        out.push("--shadow-empty")
+      }
       i = 0
       while i < xs.length() {
         out.push("--shadow-plugin")
@@ -102,33 +108,46 @@ pub fn PluginCase::cli_args(self : PluginCase) -> Array[String] {
 }
 
 ///| Loads, checks and compiles the plugin at `(manifest, wasm)` through `load` (path to bytes).
-pub fn load_plugin(paths : (String, String), cfg : SchedPluginConfig, load : (String) -> Result[Bytes, String]) -> Result[CompiledSchedPlugin, String] {
+pub fn load_plugin(paths : (String, String), load : (String) -> Result[Bytes, String]) -> Result[CompiledSchedPlugin, String] {
   let (mpath, wpath) = paths
   let manifest = load(mpath)?
   let wasm = load(wpath)?
-  match compile_sched_plugin(manifest.to_string(), wasm, cfg) {
+  match compile_sched_plugin(manifest.to_string(), wasm) {
     Ok(p) => Ok(p)
     Err(e) => Err(wpath + ": " + e)
   }
 }
 
-fn runtime_of(paths : Array[(String, String)], cfg : SchedPluginConfig, load : (String) -> Result[Bytes, String]) -> Result[SchedPluginRuntime, String] {
+fn runtime_of(paths : Array[(String, String)], load : (String) -> Result[Bytes, String]) -> Result[SchedPluginRuntime, String] {
   let ps : Array[CompiledSchedPlugin] = []
   let mut i = 0
   while i < paths.length() {
-    ps.push(load_plugin(paths[i], cfg, load)?)
+    ps.push(load_plugin(paths[i], load)?)
     i = i + 1
   }
   SchedPluginRuntime::new(ps)
 }
 
-///| The case's output under `cfg`: what `stillfail-sched decide` with the case's `cli_args` prints.
-pub fn PluginCase::run(self : PluginCase, cfg : SchedPluginConfig, load : (String) -> Result[Bytes, String]) -> Result[form::Json, String] {
-  let rt = runtime_of(self.plugins, cfg, load)?
+///| The case's plugins, loaded: the baseline set and, for a shadow replay, the shadow one.
+pub fn PluginCase::runtimes(self : PluginCase, load : (String) -> Result[Bytes, String]) -> Result[(SchedPluginRuntime, Option[SchedPluginRuntime]), String] {
+  let rt = runtime_of(self.plugins, load)?
   match self.shadow {
-    Some(xs) => Ok(shadow_decide_json(self.input, rt, runtime_of(xs, cfg, load)?))
-    None => Ok(decide_json_with_plugins(self.input, rt))
+    Some(xs) => Ok((rt, Some(runtime_of(xs, load)?)))
+    None => Ok((rt, None))
   }
+}
+
+///| The case decided on loaded plugins: what `stillfail-sched decide` with the case's `cli_args` prints.
+pub fn PluginCase::decide(self : PluginCase, rts : (SchedPluginRuntime, Option[SchedPluginRuntime])) -> form::Json {
+  match rts {
+    (rt, Some(sh)) => shadow_decide_json(self.input, rt, sh)
+    (rt, None) => decide_json_with_plugins(self.input, rt)
+  }
+}
+
+///| The case's output on freshly loaded plugins.
+pub fn PluginCase::run(self : PluginCase, load : (String) -> Result[Bytes, String]) -> Result[form::Json, String] {
+  Ok(self.decide(self.runtimes(load)?))
 }
 
 fn problem(name : String, why : String) -> form::Json {
@@ -165,20 +184,17 @@ pub fn run_plugin_conformance(vectors : form::Json, update : Bool, load : (Strin
     let mut out = form::Json::Null
     match plugin_case(vectors, c) {
       Err(e) => problems.push(e)
-      Ok(pc) => {
-        let client = pc.run(SchedPluginConfig::client(), load)
-        let station = pc.run(SchedPluginConfig::station(), load)
-        match (client, station) {
-          (Ok(a), Ok(b)) => {
-            let at = form::json_stringify(a)
-            if at != form::json_stringify(b) {
-              problems.push("client and station outputs differ: " + at + " vs " + form::json_stringify(b))
-            }
-            out = a
+      Ok(pc) => match pc.runtimes(load) {
+        Ok(rts) => {
+          let a = pc.decide(rts)
+          let b = pc.decide(rts)
+          let at = form::json_stringify(a)
+          if at != form::json_stringify(b) {
+            problems.push("a second decision on the same plugins differs: " + at + " vs " + form::json_stringify(b))
           }
-          (Err(e), _) => problems.push("client: " + e)
-          (_, Err(e)) => problems.push("station: " + e)
+          out = a
         }
+        Err(e) => problems.push(e)
       }
     }
     let asserts = sched_core::jarr(c, "assert")

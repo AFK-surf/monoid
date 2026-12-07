@@ -2,9 +2,10 @@
 """Writes the hand-assembled schedule plugins `sched_plugin`'s tests and vectors load.
 
 Each is a tiny `monoid-plugin-v1` module (the canonical exports over a bump allocator) whose
-`monoid_plugin_invoke` answers a fixed envelope or misbehaves on purpose: loops forever, traps,
-reads out of bounds, grows memory past the sandbox, imports what a schedule hook may not, or
-answers bytes no host should accept. They are made here, not by pionc, so each misbehaviour is
+`monoid_plugin_invoke` answers an envelope with one item per candidate (it reads the batch's size
+from the request's leading `{"count":N`) or misbehaves on purpose: loops forever, traps, reads out
+of bounds, grows memory past the sandbox, imports what a schedule hook may not, keeps state from
+one call to the next, reads the sign of a NaN, or answers bytes no host should accept. They are made here, not by pionc, so each misbehaviour is
 exactly the instruction it names and nothing a compiler adds. The real plugin the vectors run,
 `sched_vn_affinity.wasm`, is pionc's build of `pion/plugin_sdk/examples/sched_vn_affinity` (its
 hash is the one that example's manifest commits; `sched_plugin`'s tests hold the copy to it).
@@ -93,15 +94,33 @@ def packed(ptr, n):
     return (ptr << 32) | n
 
 
-def build(answers, invoke_body=None, imports=(), abi=1, init=b'{"status":"done","data":null}', mem_min=1, start_loop=False):
-    """answers: {op: bytes}, the answer `monoid_plugin_invoke` gives for an op (else an error envelope)."""
+def memcpy(dst_local, src, n):
+    """memory.copy(local dst, src, n)"""
+    return lget(dst_local) + i32c(src) + i32c(n) + b"\xfc\x0a\x00\x00"
+
+
+def build(answers, invoke_body=None, imports=(), abi=1, init=b'{"status":"done","data":null}', mem_min=1, start_loop=False, pre=b"", globals_extra=0):
+    """answers: {op: bytes | Rep}, the answer `monoid_plugin_invoke` gives for an op (else an error envelope).
+
+    A `Rep` answer is built per call: its prefix, then its item once per candidate (comma-separated, `extra` more
+    than the request's count), then its suffix. `pre` runs first on every invoke (it may patch the items)."""
     data = {INIT_AT: init}
     at = DATA_AT
     packs = {}
+    reps = {}
     for op in sorted(answers):
-        data[at] = answers[op]
-        packs[op] = packed(at, len(answers[op]))
-        at += (len(answers[op]) + 7) & ~7
+        a = answers[op]
+        if isinstance(a, Rep):
+            locs = []
+            for part in (a.prefix, a.item, a.suffix):
+                data[at] = part
+                locs.append((at, len(part)))
+                at += (len(part) + 7) & ~7
+            reps[op] = (locs, a.extra)
+            continue
+        data[at] = a
+        packs[op] = packed(at, len(a))
+        at += (len(a) + 7) & ~7
     other = b'{"status":"error","code":"unsupported_op","message":"no such op"}'
     data[at] = other
     other_pack = packed(at, len(other))
@@ -140,17 +159,20 @@ def build(answers, invoke_body=None, imports=(), abi=1, init=b'{"status":"done",
     abi_body = b"\x00" + i32c(abi) + END
     init_body = b"\x00" + i64c(packed(INIT_AT, len(init))) + END
     if invoke_body is None:
-        # heap = HEAP0 (the request is never read); answer by op
+        # Fixed answers by op (heap back to HEAP0: the request is never read), or answers of the batch's size.
         chain = b""
         for op in sorted(packs):
-            chain += lget(0) + i32c(op) + b"\x46" + b"\x04\x40" + i64c(packs[op]) + b"\x0f" + END
-        invoke_body = b"\x00" + i32c(HEAP0) + gset(0) + chain + i64c(other_pack) + END
+            chain += lget(0) + i32c(op) + b"\x46" + b"\x04\x40" + i32c(HEAP0) + gset(0) + i64c(packs[op]) + b"\x0f" + END
+        for op in sorted(reps):
+            chain += lget(0) + i32c(op) + b"\x46" + b"\x04\x40" + rep_answer(reps[op], ni) + b"\x0f" + END
+        # locals: 3 count, 4 i, 5 out, 6 w
+        invoke_body = vec([b"\x04" + bytes([I32])]) + pre + chain + i32c(HEAP0) + gset(0) + i64c(other_pack) + END
     funcs = [(1, alloc), (2, free), (0, abi_body), (3, init_body), (4, invoke_body)]
     if start_loop:
         funcs.append((5, b"\x00\x03\x40\x0c\x00" + END + END))
     func_sec = vec([uleb(t) for t, _ in funcs])
     mem_sec = vec([b"\x00" + uleb(mem_min)])
-    glob_sec = vec([bytes([I32, 1]) + i32c(HEAP0) + END])
+    glob_sec = vec([bytes([I32, 1]) + i32c(HEAP0) + END] + [bytes([I32, 1]) + i32c(0) + END] * globals_extra)
     exports = [
         ("memory", 2, 0),
         ("pion_plugin_alloc", 0, ni + 0),
@@ -172,16 +194,80 @@ def build(answers, invoke_body=None, imports=(), abi=1, init=b'{"status":"done",
     return out
 
 
+class Rep:
+    def __init__(self, prefix, item, suffix, extra=0):
+        self.prefix, self.item, self.suffix, self.extra = prefix, item, suffix, extra
+
+
+def rep_answer(rep, ni):
+    """count = the digits after `{"count":` (9 bytes in); out = alloc(size); prefix, items, suffix; return (out, len)."""
+    (pre, item, suf), extra = rep
+    count = (
+        i32c(0) + b"\x21\x03"  # count = 0
+        + lget(1) + i32c(9) + b"\x6a" + b"\x21\x04"  # i = p + 9
+        + b"\x02\x40\x03\x40"  # block loop
+        + lget(4) + b"\x2d\x00\x00" + i32c(48) + b"\x6b" + b"\x21\x06"  # w = load8_u(i) - 48
+        + lget(6) + i32c(9) + b"\x4b" + b"\x0d\x01"  # (unsigned) w > 9 -> break
+        + lget(3) + i32c(10) + b"\x6c" + lget(6) + b"\x6a" + b"\x21\x03"  # count = count * 10 + w
+        + lget(4) + i32c(1) + b"\x6a" + b"\x21\x04"  # i++
+        + b"\x0c\x00" + END + END
+    )
+    if extra:
+        count += lget(3) + i32c(extra) + b"\x6a" + b"\x21\x03"
+    size = i32c(pre[1] + suf[1]) + lget(3) + i32c(item[1] + 1) + b"\x6c" + b"\x6a"
+    body = (
+        count
+        + size + b"\x10" + uleb(ni + 0) + b"\x22\x05" + b"\x21\x06"  # out = w = alloc(size)
+        + memcpy(6, pre[0], pre[1]) + lget(6) + i32c(pre[1]) + b"\x6a" + b"\x21\x06"
+        + i32c(0) + b"\x21\x04"  # i = 0
+        + b"\x02\x40\x03\x40"  # block loop
+        + lget(4) + lget(3) + b"\x4e" + b"\x0d\x01"  # i >= count -> break
+        + lget(4) + b"\x04\x40" + lget(6) + i32c(44) + b"\x3a\x00\x00" + lget(6) + i32c(1) + b"\x6a" + b"\x21\x06" + END
+        + memcpy(6, item[0], item[1]) + lget(6) + i32c(item[1]) + b"\x6a" + b"\x21\x06"
+        + lget(4) + i32c(1) + b"\x6a" + b"\x21\x04"
+        + b"\x0c\x00" + END + END
+        + memcpy(6, suf[0], suf[1]) + lget(6) + i32c(suf[1]) + b"\x6a" + b"\x21\x06"
+        + lget(5) + b"\xad" + i64c(32) + b"\x86"  # (u64 out) << 32
+        + lget(6) + lget(5) + b"\x6b" + b"\xad" + b"\x84"  # | (u64 (w - out))
+    )
+    return body
+
+
 def done(data):
     return json.dumps({"status": "done", "data": data}, separators=(",", ":")).encode()
 
 
-KEEP = done({"keep": [True]})
-DENY = done({"keep": [False]})
+def compact(v):
+    return json.dumps(v, separators=(",", ":")).encode()
+
+
+def each(key, item, extra=0):
+    """`{"status":"done","data":{key:[item, ...]}}`, one item per candidate (`extra` more)."""
+    return Rep(b'{"status":"done","data":{"' + key.encode() + b'":[', item, b"]}}", extra)
+
+
+KEEP = each("keep", b"true")
+DENY = each("keep", b"false")
 
 
 def score(delta, reason):
-    return done({"scores": [{"delta": delta, "reason": reason}]})
+    return each("scores", compact({"delta": delta, "reason": reason}))
+
+
+SCORES_PREFIX = b'{"status":"done","data":{"scores":['
+# Where a lone `Rep` answer's item lands in memory (its prefix first, 8-aligned): a plugin may patch it.
+SCORES_ITEM = DATA_AT + ((len(SCORES_PREFIX) + 7) & ~7)
+
+
+def spin(n):
+    """Counts global 1 down from n: about 4 fuel a turn."""
+    return (
+        i32c(n) + gset(1)
+        + b"\x02\x40\x03\x40"
+        + gget(1) + b"\x45" + b"\x0d\x01"
+        + gget(1) + i32c(1) + b"\x6b" + gset(1)
+        + b"\x0c\x00" + END + END
+    )
 
 
 def invoke_then(prefix):
@@ -197,22 +283,21 @@ def plugins():
     p["keep_all"] = (["filter", "score"], {}, build({OP_FILTER: KEEP, OP_SCORE: score(-5, "keep-all-tax")}))
     p["loop"] = (both, {"fuelPerCall": 100000}, build({}, invoke_body=b"\x00\x03\x40\x0c\x00" + END + i64c(0) + END))
     # traps on filter only: the next score call after the reset answers normally
-    trap_filter = (
-        b"\x00" + i32c(HEAP0) + gset(0)
-        + lget(0) + i32c(OP_FILTER) + b"\x46" + b"\x04\x40" + UNREACHABLE + END
-        + i64c(packed(DATA_AT, len(score(7, "after-reset")))) + END
-    )
-    p["trap_filter"] = (both, {}, build({OP_SCORE: score(7, "after-reset")}, invoke_body=trap_filter))
+    trap_on_filter = lget(0) + i32c(OP_FILTER) + b"\x46" + b"\x04\x40" + UNREACHABLE + END
+    p["trap_filter"] = (both, {}, build({OP_SCORE: score(7, "after-reset")}, pre=trap_on_filter))
     p["oob"] = (both, {}, build({}, invoke_body=invoke_then(i32c(-16) + b"\x28\x02\x00" + b"\x1a")))
     p["div_zero"] = (both, {}, build({}, invoke_body=invoke_then(i32c(1) + i32c(0) + b"\x6d" + b"\x1a")))
     # asks for 64 MiB more: the sandbox's memory.grow answers -1, and the plugin gives up as an allocator would
     grow = i32c(1024) + b"\x40\x00" + i32c(-1) + b"\x46" + b"\x04\x40" + UNREACHABLE + END
     p["grow"] = (both, {}, build({}, invoke_body=invoke_then(grow)))
-    p["inf_score"] = (["score"], {}, build({OP_SCORE: b'{"status":"done","data":{"scores":[{"delta":1e999,"reason":"inf"}]}}'}))
-    p["float_score"] = (["score"], {}, build({OP_SCORE: b'{"status":"done","data":{"scores":[{"delta":0.5,"reason":"half"}]}}'}))
+    p["inf_score"] = (["score"], {}, build({OP_SCORE: each("scores", b'{"delta":1e999,"reason":"inf"}')}))
+    p["float_score"] = (["score"], {}, build({OP_SCORE: each("scores", b'{"delta":0.5,"reason":"half"}')}))
     p["nan_text"] = (["score"], {}, build({OP_SCORE: b'{"status":"done","data":{"scores":[{"delta":NaN,"reason":"nan"}]}}'}))
+    p["no_reason"] = (["score"], {}, build({OP_SCORE: each("scores", b'{"delta":4}')}))
+    p["number_reason"] = (["score"], {}, build({OP_SCORE: each("scores", b'{"delta":4,"reason":7}')}))
+    p["object_reason"] = (["score"], {}, build({OP_SCORE: each("scores", b'{"delta":4,"reason":{"a":1}}')}))
     p["malformed"] = (both, {}, build({OP_FILTER: b'{"status":"done","data":{"keep":[tru', OP_SCORE: b'{"status":"done","data":{"scores":[{"delta":'}))
-    p["wrong_count"] = (both, {}, build({OP_FILTER: done({"keep": [True, False]}), OP_SCORE: done({"scores": []})}))
+    p["wrong_count"] = (both, {}, build({OP_FILTER: each("keep", b"true", extra=1), OP_SCORE: done({"scores": []})}))
     p["error_status"] = (both, {}, build({OP_FILTER: b'{"status":"error","code":"boom","message":"no"}', OP_SCORE: b'{"status":"error","code":"boom","message":"no"}'}))
     p["pending"] = (both, {}, build({OP_FILTER: b'{"status":"pending","effects":[{"id":1,"kind":"kv_get","key":"k"}],"state":"s"}'}))
     # answers (ptr 0, 2 MiB): over the envelope's 1 MiB before a byte is read
@@ -221,8 +306,30 @@ def plugins():
     p["wild_answer"] = (both, {}, build({}, invoke_body=b"\x00" + i64c(packed(0x7FFF0000, 64)) + END))
     log_call = i32c(0) + i32c(DATA_AT) + i32c(4) + b"\x10\x00"
     log_imp = [("monoid", "log", [I32, I32, I32], [])]
-    log_body = b"\x00" + i32c(HEAP0) + gset(0) + log_call + i64c(packed(DATA_AT, len(score(3, "logged")))) + END
-    p["log"] = (["score"], {}, build({OP_SCORE: score(3, "logged")}, invoke_body=log_body, imports=log_imp))
+    p["log"] = (["score"], {}, build({OP_SCORE: score(3, "logged")}, pre=log_call, imports=log_imp))
+    # logs 40 lines a call: the host keeps 32 a decision and copies none past them
+    log_many = b"".join([log_call] * 40)
+    p["log_flood"] = (["score"], {}, build({OP_SCORE: score(3, "logged")}, pre=log_many, imports=log_imp))
+    # keeps a count of its calls (global 1) in the delta it answers: a plugin that kept state from one decision to
+    # the next would answer another delta the second time
+    counter_item = b'{"delta":0,"reason":"call-count"}'
+    count_calls = gget(1) + i32c(1) + b"\x6a" + gset(1) + i32c(SCORES_ITEM + 9) + gget(1) + i32c(48) + b"\x6a" + b"\x3a\x00\x00"
+    p["counter"] = (["score"], {}, build({OP_SCORE: Rep(SCORES_PREFIX, counter_item, b"]}}")}, pre=count_calls, globals_extra=1))
+    # reads the sign bit of 0.0 / 0.0: 1 when the NaN is positive (the canonical one), 2 when it is negative (x86's)
+    nan_item = b'{"delta":0,"reason":"nan-sign"}'
+    nan_sign = (
+        i32c(SCORES_ITEM + 9)
+        + b"\x44" + (0).to_bytes(8, "little") + b"\x44" + (0).to_bytes(8, "little") + b"\xa3"  # f64.div 0 0
+        + b"\xbd" + i64c(63) + b"\x88" + b"\xa7"  # i32.wrap(i64.reinterpret >> 63 (unsigned))
+        + i32c(49) + b"\x6a" + b"\x3a\x00\x00"  # '1' + sign
+    )
+    p["nan_sign"] = (["score"], {}, build({OP_SCORE: Rep(SCORES_PREFIX, nan_item, b"]}}")}, pre=nan_sign))
+    # spends about 6M fuel a call, more than the 5M a client once allowed, then answers
+    p["heavy"] = (["score"], {"fuelPerCall": 10000000}, build({OP_SCORE: score(9, "heavy")}, pre=spin(750000), globals_extra=1))
+    # loops on the protocol's most fuel a call: two of them spend a decision's fuel
+    loop_body = b"\x00\x03\x40\x0c\x00" + END + i64c(0) + END
+    p["loop_max"] = (both, {"fuelPerCall": 10000000}, build({}, invoke_body=loop_body))
+    p["loop_max_b"] = (both, {"fuelPerCall": 10000000}, build({}, invoke_body=loop_body))
     p["bad_abi"] = (both, {}, build({OP_FILTER: KEEP}, abi=2))
     p["init_fails"] = (both, {}, build({OP_FILTER: KEEP}, init=b'{"status":"error","code":"bad_config","message":"no"}'))
     p["start_loop"] = (both, {"fuelPerCall": 100000}, build({OP_FILTER: KEEP}, start_loop=True))

@@ -170,6 +170,10 @@ test "manifest: namespaces, identities and limits" {
   // Schedule-only plugins are capped at 4 MiB.
   refused(sched_manifest(",\"limits\":{\"maxMemoryPages\":65}"), "limits.maxMemoryPages#range")
   ck(codes(sched_manifest(",\"limits\":{\"maxMemoryPages\":64}")).length() == 0, "64 pages ok for sched")
+  // ... and every host gives a schedule hook the same fuel at most.
+  refused(sched_manifest(",\"limits\":{\"fuelPerCall\":10000001}"), "limits.fuelPerCall#range")
+  ck(codes(sched_manifest(",\"limits\":{\"fuelPerCall\":10000000}")).length() == 0, "the protocol's most fuel ok for sched")
+  ck(codes(mut_full("\"fuelPerCall\":2000000", "\"fuelPerCall\":100000000")).length() == 0, "a mixed plugin may ask for more")
 }
 
 test "manifest: contributions are validated" {

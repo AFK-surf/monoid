@@ -136,14 +136,22 @@ test "plugin hooks filter and score without changing decide_json" {
   sched_must(form::json_stringify(plain) == form::json_stringify(decide_json_with_hooks(input, no_hooks())), "no hooks = decide_json")
   sched_must(path_str(plain, "decision.selected.targetId") == "s-a", "locality picks the host")
   let hooks = PluginHooks::{
-    custom_filter: Some(fn(ctx : form::Json) -> Option[String] {
-      if jstr(jfield(ctx, "target"), "id", "") == "s-a" {
-        Some("drained by plugin")
-      } else {
-        None
+    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+      let out : Array[Option[String]] = []
+      for p in b.pairs() {
+        let (ti, ai) = p
+        sched_must(ai >= 0, "a chat placement asks of pairs with their account")
+        out.push(if jstr(b.targets()[ti], "id", "") == "s-a" { Some("drained by plugin") } else { None })
       }
+      out
     }),
-    custom_scorer: Some(fn(ctx : form::Json) -> Array[(String, Double)] { [("bonus", 7.0), ("bad", 0.0 / 0.0)] }),
+    custom_scorer: Some(fn(b : HookBatch) -> Array[Array[(String, Double)]] {
+      let out : Array[Array[(String, Double)]] = []
+      for _ in b.pairs() {
+        out.push([("bonus", 7.0), ("bad", 0.0 / 0.0)])
+      }
+      out
+    }),
   }
   let out = decide_json_with_hooks(input, hooks)
   sched_must(path_str(out, "decision.selected.targetId") == "s-b", "the plugin filter moved it")
@@ -279,10 +287,88 @@ test "a plugin naming a score twice adds to one breakdown key" {
   let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"},\"nowMs\":5}")
   let hooks = PluginHooks::{
     custom_filter: None,
-    custom_scorer: Some(fn(ctx : form::Json) -> Array[(String, Double)] { [("x", 1.0), ("x", 2.0)] }),
+    custom_scorer: Some(fn(b : HookBatch) -> Array[Array[(String, Double)]] {
+      let out : Array[Array[(String, Double)]] = []
+      for _ in b.pairs() {
+        out.push([("x", 1.0), ("x", 2.0)])
+      }
+      out
+    }),
   }
   let out = decide_json_with_hooks(input, hooks)
   sched_must(path_str(out, "trace.scored.0.breakdown.plugin:x") == "3", "merged: " + path_str(out, "trace.scored.0.breakdown"))
+}
+
+fn batch_counter(sizes : Array[Int]) -> PluginHooks {
+  PluginHooks::{
+    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+      sizes.push(b.pairs().length())
+      []
+    }),
+    custom_scorer: None,
+  }
+}
+
+test "hooks are asked once a batch, each target and account said once, a wrong length no opinion" {
+  let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s-a\"},{\"id\":\"s-b\"},{\"id\":\"s-c\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s-a\",\"shareScope\":\"all\"},{\"id\":\"y\",\"runtime\":\"claude\",\"hostStationId\":\"s-b\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"},\"nowMs\":5}")
+  let sizes : Array[Int] = []
+  let out = decide_json_with_hooks(input, batch_counter(sizes))
+  sched_must(sizes.length() == 1 && sizes[0] == 6, "one batch of 3 x 2 pairs")
+  sched_must(form::json_stringify(out) == form::json_stringify(decide_json(input)), "an answer of the wrong length is no opinion")
+  let tables : Array[(Int, Int)] = []
+  let hooks = PluginHooks::{
+    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+      tables.push((b.targets().length(), b.accounts().length()))
+      sched_must(jstr(b.context(), "workload", "") == "chat_placement", "the context names the workload")
+      []
+    }),
+    custom_scorer: None,
+  }
+  let _ = decide_json_with_hooks(input, hooks)
+  sched_must(tables.length() == 1 && tables[0].0 == 3 && tables[0].1 == 2, "each target and account once")
+}
+
+test "a target's own account field never stands in for the pair's account" {
+  let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s-a\",\"account\":\"stale\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s-a\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"},\"nowMs\":5}")
+  let seen : Array[String] = []
+  let hooks = PluginHooks::{
+    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+      let out : Array[Option[String]] = []
+      for p in b.pairs() {
+        seen.push(jstr(b.accounts()[p.1], "id", ""))
+        out.push(None)
+      }
+      out
+    }),
+    custom_scorer: None,
+  }
+  let _ = decide_json_with_hooks(input, hooks)
+  sched_must(seen.length() == 1 && seen[0] == "x", "the pair's account: " + seen.length().to_string())
+}
+
+test "a compute task asks of targets with no account" {
+  let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"r-1\",\"kind\":\"rig\"},{\"id\":\"r-2\",\"kind\":\"rig\"}],\"accounts\":[]},\"request\":{\"kind\":\"compute_task\",\"cpus\":1},\"nowMs\":5}")
+  let pairs : Array[(Int, Int)] = []
+  let hooks = PluginHooks::{
+    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+      let out : Array[Option[String]] = []
+      for p in b.pairs() {
+        pairs.push(p)
+        out.push(if jstr(b.targets()[p.0], "id", "") == "r-1" { Some("no") } else { None })
+      }
+      out
+    }),
+    custom_scorer: None,
+  }
+  let out = decide_json_with_hooks(input, hooks)
+  let mut none = true
+  for p in pairs {
+    if p.1 != -1 {
+      none = false
+    }
+  }
+  sched_must(pairs.length() == 4 && none, "targets alone, once a tier: " + pairs.length().to_string())
+  sched_must(path_str(out, "decision.selected.targetId") == "r-2", "the refused rig is left out")
 }
 
 test "conformance refuses an empty or misshapen vectors file" {

@@ -119,12 +119,33 @@ fn short_score(r : SchedRequest) -> Array[ScoreDelta] {
 
 test "sdk: schedule hooks answer one verdict per candidate" {
   let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(keep_all), score: Some(short_score) })
-  let req = "{\"request\":{},\"candidates\":[{\"labels\":{\"ok\":\"1\"}},{\"labels\":{}}]}"
+  let req = "{\"request\":{},\"targets\":[{\"labels\":{\"ok\":\"1\"}},{\"labels\":{}}],\"accounts\":[{\"id\":\"a\"}],\"candidates\":[[0,0],[1,-1]]}"
   match answer(p, proto::OP_SCHED_FILTER, req) {
     proto::InvokeResult::Done(d) => ck(proto::json_text(d) == "{\"keep\":[true,false]}", proto::json_text(d))
     _ => ck(false, "done expected")
   }
   ck(err_code(answer(p, proto::OP_SCHED_SCORE, req)) == "bad_answer", "wrong count refused, so the host fails open")
+  for bad in ["[[2,0]]", "[[0,1]]", "[[0,-2]]", "[[0]]", "[0]", "[[\"0\",0]]"] {
+    let r = "{\"request\":{},\"targets\":[{}],\"accounts\":[{}],\"candidates\":" + bad + "}"
+    ck(err_code(answer(p, proto::OP_SCHED_FILTER, r)) == "bad_request", "an index that is not one: " + bad)
+  }
+}
+
+fn account_ids(r : SchedRequest) -> Array[Bool] {
+  let out : Array[Bool] = []
+  for c in r.candidates {
+    out.push(c.account_field("id") == "a" && c.field("id") == "t")
+  }
+  out
+}
+
+test "sdk: candidates share their target and account" {
+  let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(account_ids), score: None })
+  let req = "{\"request\":{},\"targets\":[{\"id\":\"t\",\"account\":\"stale\"}],\"accounts\":[{\"id\":\"a\"}],\"candidates\":[[0,0],[0,-1]]}"
+  match answer(p, proto::OP_SCHED_FILTER, req) {
+    proto::InvokeResult::Done(d) => ck(proto::json_text(d) == "{\"keep\":[true,false]}", proto::json_text(d))
+    _ => ck(false, "done expected")
+  }
 }
 
 test "sdk: init answers the configured handler or null" {
@@ -140,5 +161,28 @@ test "sdk: then with no effects is done, never an empty pending" {
   match effects().then("s") {
     proto::InvokeResult::Done(_) => ()
     _ => ck(false, "done expected")
+  }
+}
+
+fn quoted_score(r : SchedRequest) -> Array[ScoreDelta] {
+  let out : Array[ScoreDelta] = []
+  for c in r.candidates {
+    out.push(if c.label("ok") == "1" { ScoreDelta::add(-7L, "say \"hi\"\n") } else { ScoreDelta::zero() })
+  }
+  out
+}
+
+test "sdk: schedule answers are written straight, the bytes their Json gives" {
+  let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(keep_all), score: Some(quoted_score) })
+  let big = "{\"id\":\"t-big\",\"labels\":{\"ok\":\"1\"},\"cacheRepos\":[\"github.com/example-org/a\",\"github.com/example-org/b\",\"github.com/example-org/c\"]}"
+  let req = "{\"count\":3,\"request\":{},\"targets\":[" + big + ",{\"labels\":{}}],\"accounts\":[{\"id\":\"a\"}],\"candidates\":[[0,0],[1,-1],[0,-1]]}"
+  for op in [proto::OP_SCHED_FILTER, proto::OP_SCHED_SCORE] {
+    let parsed = match proto::parse_json(req) {
+      Ok(j) => j
+      Err(e) => panic(e)
+    }
+    let via_json = proto::result_text(p.dispatch(op, parsed))
+    // twice: the second parse takes the large target from the memo
+    ck(p.handle(op, req) == via_json && p.handle(op, req) == via_json, "op " + op.to_string() + ": " + p.handle(op, req) + " != " + via_json)
   }
 }

@@ -1,7 +1,8 @@
 ///| `pionc bench --package sched_plugin pion/sched` (from the repository's root): one decision of the vectors' case
 ///| `vn-connect-affinity-picks-vn` (24 station × account pairs, a filter and a score call each) with
-///| `sched_vn_affinity` on a cached module and a running instance, the same decision with no plugin, and one
-///| filter call. Builds are 0 bytes of this file.
+///| `sched_vn_affinity` on a cached module (a clean instance each decision), the same with a large target pinned to
+///| vn, the worst case (two plugins that loop until the decision's fuel is spent), the decision with no plugin, and
+///| one filter call of a single pair. Builds are 0 bytes of this file.
 
 import "form"
 import "sched_core"
@@ -37,7 +38,7 @@ fn bench_case(name : String) -> PluginCase {
 }
 
 fn bench_runtime(pc : PluginCase) -> SchedPluginRuntime {
-  match runtime_of(pc.plugins, SchedPluginConfig::station(), bench_load) {
+  match runtime_of(pc.plugins, bench_load) {
     Ok(rt) => rt
     Err(e) => panic(e)
   }
@@ -51,6 +52,22 @@ bench "decide with sched_vn_affinity (24 pairs)" {
   }
 }
 
+bench "decide with sched_vn_affinity, a 2.4 KB vn target pinned (24 pairs)" {
+  let pc = bench_case("large-vn-target-pinned-reads-without-faults")
+  let rt = bench_runtime(pc)
+  bench_loop {
+    decide_json_with_plugins(pc.input, rt)
+  }
+}
+
+bench "worst case: two looping plugins spend the decision's fuel" {
+  let pc = bench_case("plugins-share-one-decision-fuel-budget")
+  let rt = bench_runtime(pc)
+  bench_loop {
+    decide_json_with_plugins(pc.input, rt)
+  }
+}
+
 bench "decide with no plugin (24 pairs)" {
   let pc = bench_case("vn-connect-affinity-picks-vn")
   bench_loop {
@@ -58,16 +75,24 @@ bench "decide with no plugin (24 pairs)" {
   }
 }
 
-bench "one sched_vn_affinity filter call" {
-  let pc = bench_case("vn-connect-affinity-picks-vn")
-  let rt = bench_runtime(pc)
-  let ctx = match form::parse_json(
-    "{\"workload\":\"chat_placement\",\"tier\":\"default\",\"target\":{\"id\":\"vn-hcm-1\",\"labels\":{\"region\":\"vn\"}},\"account\":{\"id\":\"acct-v\"},\"req\":{\"kind\":\"chat_placement\",\"connect\":\"Claude-Monoid\"},\"nowMs\":1796600000000}",
-  ) {
+fn bench_json(text : String) -> form::Json {
+  match form::parse_json(text) {
     Ok(v) => v
     Err(e) => panic(e)
   }
+}
+
+bench "one sched_vn_affinity filter call (1 pair)" {
+  let pc = bench_case("vn-connect-affinity-picks-vn")
+  let rt = bench_runtime(pc)
+  let batch = sched_core::hook_batch(
+    bench_json("{\"workload\":\"chat_placement\",\"tier\":\"default\",\"req\":{\"kind\":\"chat_placement\",\"connect\":\"Claude-Monoid\"},\"nowMs\":1796600000000}"),
+    [bench_json("{\"id\":\"vn-hcm-1\",\"labels\":{\"region\":\"vn\"}}")],
+    [bench_json("{\"id\":\"acct-v\"}")],
+    [(0, 0)],
+  )
   bench_loop {
-    rt.filter(ctx)
+    rt.begin()
+    rt.filter(batch)
   }
 }

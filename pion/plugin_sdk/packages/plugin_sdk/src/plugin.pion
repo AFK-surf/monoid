@@ -34,24 +34,35 @@ pub fn Ctx::ws_conns(self : Ctx) -> Array[Int64] {
   out
 }
 
-/// One schedule candidate (a station/account pair) as the host describes it.
+/// One schedule candidate: a target (station or rig) and the account it would run on (`Null` for a compute task,
+/// which has none), each as the host describes it. Candidates of one request share their targets and accounts:
+/// the host says each once (`targets`, `accounts`) and a candidate names them by index.
 pub struct Candidate {
-  pub raw : proto::Json
+  pub target : proto::Json
+  pub account : proto::Json
 }
 
+/// A string field of the target.
 pub fn Candidate::field(self : Candidate, key : String) -> String {
-  proto::jstr_or(self.raw, key, "")
+  proto::jstr_or(self.target, key, "")
 }
 
+/// A label of the target.
 pub fn Candidate::label(self : Candidate, key : String) -> String {
-  match proto::jget(self.raw, "labels") {
+  match proto::jget(self.target, "labels") {
     Some(l) => proto::jstr_or(l, key, "")
     None => ""
   }
 }
 
+/// An integer field of the target.
 pub fn Candidate::num(self : Candidate, key : String) -> Int64 {
-  proto::jint_or(self.raw, key, 0L)
+  proto::jint_or(self.target, key, 0L)
+}
+
+/// A string field of the account ("" with none).
+pub fn Candidate::account_field(self : Candidate, key : String) -> String {
+  proto::jstr_or(self.account, key, "")
 }
 
 pub struct SchedRequest {
@@ -191,10 +202,64 @@ fn unsupported(op : Int) -> proto::InvokeResult {
   err("unsupported_op", "this plugin does not serve op 0x" + op.to_string(radix=16))
 }
 
-fn run_sched(h : SchedPlugin, op : Int, req : proto::Json) -> proto::InvokeResult {
+/// The candidates of a schedule request: `candidates` is `[[target, account], ...]`, indices into `targets` and
+/// `accounts` (`-1`: no account). `None` when an index is not one.
+fn sched_candidates(req : proto::Json) -> Option[Array[Candidate]] {
+  let targets = proto::jarr(req, "targets")
+  let accounts = proto::jarr(req, "accounts")
   let cands : Array[Candidate] = []
   for c in proto::jarr(req, "candidates") {
-    cands.push(Candidate::{ raw: c })
+    let (ti, ai) = match c {
+      proto::Json::Arr(xs) => if xs.length() == 2 {
+        match (xs[0], xs[1]) {
+          (proto::Json::Int(t), proto::Json::Int(a)) => (t, a)
+          _ => return None
+        }
+      } else {
+        return None
+      }
+      _ => return None
+    }
+    if ti < 0L || ti >= targets.length().to_int64() || ai < -1L || ai >= accounts.length().to_int64() {
+      return None
+    }
+    cands.push(Candidate::{
+      target: targets[ti.to_int()],
+      account: if ai < 0L { proto::Json::Null } else { accounts[ai.to_int()] },
+    })
+  }
+  Some(cands)
+}
+
+fn run_sched(h : SchedPlugin, op : Int, req : proto::Json) -> proto::InvokeResult {
+  match sched_answer(h, op, req) {
+    Ok(SchedAnswer::Keep(keep)) => {
+      let out : Array[proto::Json] = []
+      for k in keep {
+        out.push(proto::Json::Bool(k))
+      }
+      proto::InvokeResult::Done(proto::obj([("keep", proto::Json::Arr(out))]))
+    }
+    Ok(SchedAnswer::Scores(scores)) => {
+      let out : Array[proto::Json] = []
+      for s in scores {
+        out.push(proto::obj([("delta", proto::Json::Int(s.delta)), ("reason", proto::js(s.reason))]))
+      }
+      proto::InvokeResult::Done(proto::obj([("scores", proto::Json::Arr(out))]))
+    }
+    Err(r) => r
+  }
+}
+
+enum SchedAnswer {
+  Keep(Array[Bool])
+  Scores(Array[ScoreDelta])
+}
+
+fn sched_answer(h : SchedPlugin, op : Int, req : proto::Json) -> Result[SchedAnswer, proto::InvokeResult] {
+  let cands = match sched_candidates(req) {
+    Some(cs) => cs
+    None => return Err(err("bad_request", "candidates are [target, account] index pairs into targets and accounts"))
   }
   let sr = SchedRequest::{ request: proto::jget(req, "request").unwrap_or(proto::Json::Null), candidates: cands }
   if op == proto::OP_SCHED_FILTER {
@@ -202,31 +267,62 @@ fn run_sched(h : SchedPlugin, op : Int, req : proto::Json) -> proto::InvokeResul
       Some(f) => {
         let keep = f(sr)
         if keep.length() != cands.length() {
-          return err("bad_answer", "filter answered " + keep.length().to_string() + " verdicts for " + cands.length().to_string() + " candidates")
+          return Err(err("bad_answer", "filter answered " + keep.length().to_string() + " verdicts for " + cands.length().to_string() + " candidates"))
         }
-        let out : Array[proto::Json] = []
-        for k in keep {
-          out.push(proto::Json::Bool(k))
-        }
-        proto::InvokeResult::Done(proto::obj([("keep", proto::Json::Arr(out))]))
+        Ok(SchedAnswer::Keep(keep))
       }
-      None => unsupported(op)
+      None => Err(unsupported(op))
     }
   } else {
     match h.score {
       Some(f) => {
         let scores = f(sr)
         if scores.length() != cands.length() {
-          return err("bad_answer", "score answered " + scores.length().to_string() + " deltas for " + cands.length().to_string() + " candidates")
+          return Err(err("bad_answer", "score answered " + scores.length().to_string() + " deltas for " + cands.length().to_string() + " candidates"))
         }
-        let out : Array[proto::Json] = []
-        for s in scores {
-          out.push(proto::obj([("delta", proto::Json::Int(s.delta)), ("reason", proto::js(s.reason))]))
-        }
-        proto::InvokeResult::Done(proto::obj([("scores", proto::Json::Arr(out))]))
+        Ok(SchedAnswer::Scores(scores))
       }
-      None => unsupported(op)
+      None => Err(unsupported(op))
     }
+  }
+}
+
+/// A schedule answer's text, written straight from the verdicts (the same bytes `result_text` gives their `Json`).
+fn sched_answer_text(h : SchedPlugin, op : Int, req : proto::Json) -> String {
+  match sched_answer(h, op, req) {
+    Ok(SchedAnswer::Keep(keep)) => {
+      let sb = StringBuilder::new()
+      sb.write_string("{\"status\":\"done\",\"data\":{\"keep\":[")
+      let mut i = 0
+      while i < keep.length() {
+        if i > 0 {
+          sb.write_byte(44 as Byte)
+        }
+        sb.write_string(if keep[i] { "true" } else { "false" })
+        i = i + 1
+      }
+      sb.write_string("]}}")
+      sb.to_string()
+    }
+    Ok(SchedAnswer::Scores(scores)) => {
+      let sb = StringBuilder::new()
+      sb.write_string("{\"status\":\"done\",\"data\":{\"scores\":[")
+      let mut i = 0
+      while i < scores.length() {
+        if i > 0 {
+          sb.write_byte(44 as Byte)
+        }
+        sb.write_string("{\"delta\":")
+        sb.write_string(scores[i].delta.to_string())
+        sb.write_string(",\"reason\":")
+        proto::write_json_str(sb, scores[i].reason)
+        sb.write_byte(125 as Byte)
+        i = i + 1
+      }
+      sb.write_string("]}}")
+      sb.to_string()
+    }
+    Err(r) => proto::result_text(r)
   }
 }
 
@@ -340,12 +436,25 @@ pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::In
 }
 
 /// Decodes, routes and encodes one invocation.
+/// The targets and accounts of the schedule requests this instance has read: a decision asks the filter and the
+/// scorer about mostly the same ones, and each is parsed once (the host starts every decision on a clean instance).
+let SCHED_MEMO : proto::JsonMemo = proto::JsonMemo::new()
+
 pub fn Plugin::handle(self : Plugin, op : Int, req_text : String) -> String {
-  let req = match proto::parse_json(if req_text.length() == 0 { "{}" } else { req_text }) {
+  let text = if req_text.length() == 0 { "{}" } else { req_text }
+  let parsed = if proto::op_class(op) is proto::OpClass::Sched {
+    proto::parse_json_memo(text, SCHED_MEMO)
+  } else {
+    proto::parse_json(text)
+  }
+  let req = match parsed {
     Ok(j) => j
     Err(e) => return proto::result_text(err("bad_request", e))
   }
-  proto::result_text(self.dispatch(op, req))
+  match (proto::op_class(op), self.sched) {
+    (proto::OpClass::Sched, Some(h)) => sched_answer_text(h, op, req)
+    _ => proto::result_text(self.dispatch(op, req))
+  }
 }
 
 /// Serves `monoid_plugin_init`.

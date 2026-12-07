@@ -7,28 +7,10 @@
 ///| in `spilloverOn`) → Filter (hard constraints, taints, capacity, circuit) → Co-Score → AdmissionPlan → Output +
 ///| DecisionTrace. Nothing here reads a clock, draws a random number or does IO: the same input gives the same bytes.
 ///|
-///| `decide_json_with_hooks` takes `PluginHooks`: a runtime-independent pure filter and scorer a host may plug in
-///| (Monoid's own zero-JIT plugins); `decide_json` runs with none.
+///| `decide_json_with_hooks` takes `PluginHooks` (`hooks.pion`): a runtime-independent pure filter and scorer a host
+///| may plug in (Monoid's own zero-JIT plugins), asked once a batch; `decide_json` runs with none.
 
 import "form"
-
-///| Hooks run inside the decision, synchronously and in its order; a host that runs untrusted plugins bounds their
-///| time and treats a plugin's failure as no opinion (fail-open) before handing an answer back.
-pub struct PluginHooks {
-  ///| Given `{workload, tier, target, account, req, nowMs}`, `Some(why)` refuses the candidate (`PLUGIN_FILTER`).
-  custom_filter : Option[(form::Json) -> Option[String]]
-  ///| Given the same context, extra `(name, points)` added to the score as `plugin:<name>`.
-  custom_scorer : Option[(form::Json) -> Array[(String, Double)]]
-}
-
-///| Hooks from a host's filter and scorer (`None` for a hook it does not plug in).
-pub fn plugin_hooks(filter : Option[(form::Json) -> Option[String]], scorer : Option[(form::Json) -> Array[(String, Double)]]) -> PluginHooks {
-  PluginHooks::{ custom_filter: filter, custom_scorer: scorer }
-}
-
-pub fn no_hooks() -> PluginHooks {
-  PluginHooks::{ custom_filter: None, custom_scorer: None }
-}
 
 pub fn decide_json(input : form::Json) -> form::Json {
   decide_json_with_hooks(input, no_hooks())
@@ -584,6 +566,7 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
   stable_sort(homed, fn(x : Int, y : Int) -> Int { str_cmp(ok_accounts[x].host, ok_accounts[y].host) })
   let most = self.keep_most()
   let mut out : Array[Candidate] = []
+  let mut pending : Array[(Target, Option[Account])] = []
   i = 0
   while i < ok_targets.length() {
     let t = ok_targets[i]
@@ -595,12 +578,33 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
       let j = if own { homed[h] } else { lent[l] }
       if own { h = h + 1 } else { l = l + 1 }
       if self.pair_ok(t, ok_accounts[j], tier, cs) {
-        out.push(self.score(t, Some(ok_accounts[j]), tier, scorers, tols, fair_penalty))
-        if out.length() >= most * 2 {
-          out = keep_best(out, most, strict)
+        pending.push((t, Some(ok_accounts[j])))
+        if pending.length() >= most * 2 {
+          out = self.place_scored(out, pending, tier, scorers, tols, fair_penalty, most, strict)
+          pending = []
         }
       }
     }
+    i = i + 1
+  }
+  self.place_scored(out, pending, tier, scorers, tols, fair_penalty, most, strict)
+}
+
+///| `out` and the pairs of `pending` the plugin filter keeps, scored (plugin points included) and ranked, the best
+///| `most` kept.
+fn Ctx::place_scored(self : Ctx, out : Array[Candidate], pending : Array[(Target, Option[Account])], tier : Tier, scorers : Array[Scorer], tols : Array[Toleration], fair_penalty : Double, most : Int, strict : Bool) -> Array[Candidate] {
+  let kept = self.hook_kept(tier, pending)
+  let scored : Array[Candidate] = []
+  let mut i = 0
+  while i < kept.length() {
+    let (t, a) = kept[i]
+    scored.push(self.score(t, a, tier, scorers, tols, fair_penalty))
+    i = i + 1
+  }
+  let more = self.hook_scores(tier, scored)
+  i = 0
+  while i < more.length() {
+    out.push(more[i])
     i = i + 1
   }
   keep_best(out, most, strict)

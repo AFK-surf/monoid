@@ -15,6 +15,12 @@ pub let MAX_MEMORY_PAGES : Int64 = 256L
 pub let SCHED_MAX_MEMORY_PAGES : Int64 = 64L
 pub let DEFAULT_MEMORY_PAGES : Int64 = 64L
 pub let MAX_FUEL_PER_CALL : Int64 = 100000000L
+/// Every host runs a schedule hook under the same fuel, so a plugin answers the same on every client and station:
+/// a call has at most `SCHED_MAX_FUEL_PER_CALL` (a schedule-only manifest may not ask for more) and all the calls
+/// of one decision together at most `SCHED_MAX_FUEL_PER_DECISION`, which bounds what plugins add to a decision
+/// (about 40 ms when every unit of it is the cheapest, a one-instruction loop, on `pion/wasm_vm` on a laptop core).
+pub let SCHED_MAX_FUEL_PER_CALL : Int64 = 10000000L
+pub let SCHED_MAX_FUEL_PER_DECISION : Int64 = 16000000L
 pub let DEFAULT_FUEL_PER_CALL : Int64 = 2000000L
 pub let MAX_ASYNC_STEPS : Int64 = 16L
 pub let DEFAULT_ASYNC_STEPS : Int64 = 8L
@@ -910,6 +916,7 @@ fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
 
 fn parse_limits(v : V, j : Option[Json], sched_only : Bool) -> Limits {
   let mem_cap = if sched_only { SCHED_MAX_MEMORY_PAGES } else { MAX_MEMORY_PAGES }
+  let fuel_cap = if sched_only { SCHED_MAX_FUEL_PER_CALL } else { MAX_FUEL_PER_CALL }
   let dflt = Limits::{
     max_memory_pages: DEFAULT_MEMORY_PAGES,
     fuel_per_call: DEFAULT_FUEL_PER_CALL,
@@ -924,7 +931,7 @@ fn parse_limits(v : V, j : Option[Json], sched_only : Bool) -> Limits {
       }
       Limits::{
         max_memory_pages: opt_int(v, l, "maxMemoryPages", "limits", DEFAULT_MEMORY_PAGES, 1L, mem_cap),
-        fuel_per_call: opt_int(v, l, "fuelPerCall", "limits", DEFAULT_FUEL_PER_CALL, 1000L, MAX_FUEL_PER_CALL),
+        fuel_per_call: opt_int(v, l, "fuelPerCall", "limits", DEFAULT_FUEL_PER_CALL, 1000L, fuel_cap),
         max_async_steps: opt_int(v, l, "maxAsyncSteps", "limits", DEFAULT_ASYNC_STEPS, 0L, MAX_ASYNC_STEPS),
         max_concurrent_ops: opt_int(v, l, "maxConcurrentOps", "limits", DEFAULT_CONCURRENT_OPS, 1L, MAX_CONCURRENT_OPS),
       }

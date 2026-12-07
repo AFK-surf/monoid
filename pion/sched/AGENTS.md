@@ -15,15 +15,24 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
 - Only `sched_plugin` links `wasm_vm`; `sched_core` never imports it or `plugin_proto`. A schedule plugin is
   refused before it loads unless its manifest declares only hooks of the `sched` group, every import it makes is
   allowed there and served by this host (`monoid.log` alone: no network, store, secret, clock or random number), and
-  its Wasm hashes to the manifest's `sha256`. It runs in a 4 MiB sandbox with fuel the lower of its manifest's and the
-  host's (client and station configs differ only in fuel, never in answer).
+  its Wasm hashes to the manifest's `sha256`. Every host (station, client, web included) runs it on `pion/wasm_vm`,
+  never a platform's own Wasm engine, in a 4 MiB sandbox on the protocol's fuel (`plugin_proto`'s
+  `SCHED_MAX_FUEL_PER_CALL` and `SCHED_MAX_FUEL_PER_DECISION`, no host setting), and float ops answer canonical NaNs:
+  the same input gives the same bytes on every end and CPU.
+- Hooks are asked once a batch (a tier's pairs, each target and account said once); a pair is a real
+  `(target, account)` or a compute task's `(target, none)`, and the account is always the pair's own, never what a
+  target's fields say. Each decision starts every plugin from a clean instance, so no state of a plugin reaches
+  another decision.
 - Every plugin failure is fail-open: running out of fuel, a trap, an answer that is not the protocol's shape (a
   non-integer, non-finite or oversized number, the wrong count, a pending or error status) is no opinion (the
-  filter keeps, the scorer adds nothing) plus a `HookFault`, and the decision goes on as without it. A plugin is reset
-  after a trap and stops being asked for the rest of a decision after three faults. Plugins run in bytewise id order.
-  With no plugin a decision's bytes are `decide_json`'s.
-- `vectors/plugin_conformance.json` holds decisions made with plugins: each case runs under the client's and the
-  station's config and both must be the same bytes, and `scripts/plugin_cli_parity.py` holds the CLI to it.
+  filter keeps, the scorer adds nothing) plus a `HookFault`, and the decision goes on as without it. So a plugin
+  filter is a soft constraint: what must hold (data residency, a hard placement rule) goes in the policy's
+  constraints, never only in a plugin. A plugin is restarted after any fault and stops being asked for the rest of a
+  decision after three faults or once the decision's fuel is spent. Plugins run in bytewise id order (`str_cmp`, the
+  tie-break of every ranking). With no plugin a decision's bytes are `decide_json`'s.
+- `vectors/plugin_conformance.json` holds decisions made with plugins: each case runs twice on the same plugins and
+  both must be the same bytes (CI runs it on amd64 and arm64 too and compares), and `scripts/plugin_cli_parity.py`
+  holds the CLI to it.
   `--update` follows the rules of the core vectors above. The test plugins in `packages/sched_plugin/testdata` are
   written by `gen_plugins.py` there (never edited by hand; `--check` holds them); `sched_vn_affinity.wasm` is the build
   of `pion/plugin_sdk/examples/sched_vn_affinity` whose hash its manifest commits.
@@ -77,3 +86,5 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   `/tmp/stillfail-sched plugin-conformance pion/sched/vectors/plugin_conformance.json`,
   `python3 pion/sched/scripts/plugin_cli_parity.py /tmp/stillfail-sched` and
   `python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check`
+- `ZIG=<zig 0.16> QEMU=<qemu-aarch64> bash pion/sched/scripts/arm64-parity.sh <dir> /tmp/stillfail-sched` (the arm64 leg
+  of `pion-ui.yml`'s `pion-client-core-test`)
