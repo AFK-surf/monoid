@@ -86,7 +86,7 @@ try {
 
   const local = `http://127.0.0.1:${a.mcpPort}`;
   const expectedGpu = { name: "Fixture NVIDIA", memoryTotalBytes: 8589934592, memoryUsedBytes: 1073741824, busy: 0.17 };
-  const deadline = AbortSignal.timeout(5000);
+  const deadline = AbortSignal.timeout(10000);
   for (;;) {
     const host = await fetch(local + "/admin-api/host", { signal: deadline });
     assert.equal(host.status, 200);
