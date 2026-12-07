@@ -283,3 +283,29 @@ test "parity(cold-shared-transcripts): production pack_session_history_in packs 
   let _ = host_upkeep::remove_tree_under_root(del_dirname(outside), outside)
   let _ = host_upkeep::remove_tree_under_root(del_dirname(dir), dir)
 }
+
+test "parity(cold-hub): RoomUses serializes pack/restore/close races and settle_restore_state clears or records errors" {
+  let rooms = RoomUses::new()
+  // Exclusive pack lease blocks concurrent pack, shared command, restore, and close.
+  debug_assert(rooms.start("s1", true), "acquire exclusive pack lease")
+  debug_assert(!rooms.start("s1", true), "concurrent exclusive pack serialized")
+  debug_assert(!rooms.start("s1", false), "shared command blocked during exclusive pack")
+  debug_assert(!rooms.start_restore("s1"), "restore blocked during exclusive pack")
+  debug_assert(!rooms.try_begin_close("s1"), "close refused while pack active")
+  rooms.end("s1")
+
+  // Background restore lease blocks pack and close, then releases cleanly.
+  debug_assert(rooms.start_restore("s1"), "acquire restore lease")
+  debug_assert(!rooms.start("s1", true), "pack blocked while restore active")
+  debug_assert(!rooms.try_begin_close("s1"), "close waits while restore active")
+  rooms.end("s1")
+  debug_assert(rooms.try_begin_close("s1"), "close succeeds once restore releases")
+  debug_assert(!rooms.start("s1", true), "pack refused once closing")
+  debug_assert(!rooms.start_restore("s1"), "restore refused once closing")
+
+  // settle_restore_state records error once and clears on Ok.
+  let err_seen = settle_restore_state("s-settle", Err("corrupt archive"))
+  debug_assert(err_seen == Some("corrupt archive"), "settle_restore_state returns Err payload")
+  let ok_seen = settle_restore_state("s-settle", Ok(()))
+  debug_assert(ok_seen.is_none(), "settle_restore_state clears on Ok")
+}
