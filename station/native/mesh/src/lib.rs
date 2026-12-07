@@ -333,6 +333,7 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
         .alpns(options.alpns.iter().map(|a| a.to_vec()).collect())
         .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map) })
         .home_on_every_relay()
+        .net_report_config(iroh::NetReportConfig::minimal())
         .transport_config(transport);
     if let Some((keep_alive, idle)) = backup_timing {
         builder = builder.backup_path_timing(keep_alive, idle);
