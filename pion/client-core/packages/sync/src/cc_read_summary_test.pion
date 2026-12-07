@@ -236,3 +236,54 @@ test "an authoritative GET pushes unread changes to the active chat list" {
   b6c2a_cor_must(frames.contains("\"id\":88") && frames.contains("\"unread\"],\"set\":false"), "GET pushes the active list before a forced refresh: " + frames)
   b6c2a_cor_must(core.pending_dirty_rows.length() == 0, "the committed refresh takes all dirty rows")
 }
+
+test "a read event to a thread's middle (another device) reads its summary once and takes its unread count" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let summaries : Array[String] = []
+  let transport = StationTransport::{
+    request_k: fn(method_name, path, _headers, _body, k) -> Unit {
+      if method_name == "GET" && path == "/threads/7" {
+        summaries.push(path)
+        k(effect::Exit::Succeeded(read_summary_response(5, 5)))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_path, _headers, chunk, _done) -> Unit { chunk(": ready\n\n".to_bytes()) },
+  }
+  let (core, db, _) = b6c2a_cor_setup_core(rt, "event-read-summary", st, transport)
+  b6c2a_r3_seed_thread(db, st, 7, 10, 2, 8)
+  core.start()
+  let _ = rt.run_ready()
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("no events") }
+  match ev.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":7,\"n\":5}" }]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  let _ = rt.run_ready()
+  match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(row)) => b6c2a_cor_must(row.read == Some(5) && row.unread == Some(8), "read moved, its count held until the summary")
+    _ => panic("missing thread before the summary")
+  }
+  rt.advance(views::EVENTS_COALESCE_MS)
+  let _ = rt.run_ready()
+  b6c2a_cor_must(summaries == ["/threads/7"], "one GET of its summary: " + summaries.length().to_string())
+  match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(row)) => b6c2a_cor_must(row.read == Some(5) && row.unread == Some(5), "the station's unread count taken")
+    _ => panic("missing thread after the summary")
+  }
+  // read to its end: none left, nothing read
+  match ev.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":7,\"n\":10}" }]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  rt.advance(views::EVENTS_COALESCE_MS)
+  let _ = rt.run_ready()
+  b6c2a_cor_must(summaries.length() == 1, "read to its end: no GET")
+  match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(row)) => b6c2a_cor_must(row.unread == Some(0), "none unread")
+    _ => panic("missing thread at its end")
+  }
+  core.stop()
+}

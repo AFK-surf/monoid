@@ -876,7 +876,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   JobLog(id,lines) => match admin_job_log_async(jobs,waits,id,lines,done) { Some(r) => r; None => continue }
                   ListChats => {
                     record_owner_active(owner, "local", clock_now_ms(w))
-                    admin_list_chats(w,db,jobs)
+                    match admin_list_chats_async(db,jobs,waits,done) { Some(r) => r; None => continue }
                   }
                   PutArchiving(body) => admin_put_archiving(w,data,body)
                   PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)

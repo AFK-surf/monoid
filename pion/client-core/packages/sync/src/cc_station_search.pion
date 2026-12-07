@@ -122,7 +122,7 @@ fn ClientCore::search_station_attached(self : ClientCore, station : String) -> U
       if self.station_searches.held.get(protocol::topic_key(topic)).is_none() {
         self.search_shown(topic, false)
       }
-    } else if topic.name == "chatSubchats" && self.link_up(station) {
+    } else if (topic.name == "chatSubchats" || topic.name == "archive") && self.link_up(station) {
       for child in self.station_searches.subchats.get(protocol::topic_key(topic)).unwrap_or([]) {
         if topic_text(child, "station") == station && self.station_searches.held.get(protocol::topic_key(child)).is_none() {
           self.search_shown(child, false)
@@ -130,8 +130,10 @@ fn ClientCore::search_station_attached(self : ClientCore, station : String) -> U
       }
     }
   }
+  // (an archive shown with words asks a station reached since of its archive as it is made again: `archive_hits`)
   self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
-    topic.name == "search" && self.search_matches_station(topic, station)
+    (topic.name == "search" && self.search_matches_station(topic, station)) ||
+    (topic.name == "archive" && topic_text(topic, "q").length() > 0 && self.archive_names_station(topic, station))
   })
 }
 

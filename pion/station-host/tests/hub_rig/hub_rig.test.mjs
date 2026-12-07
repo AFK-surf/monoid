@@ -119,6 +119,8 @@ test("hub-rig(legacy-store-live-retry): live ReadIndexBuilder concurrent cancel,
 test("hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said", () => runSuite("messages-page-legacy-live"));
 test("hub-rig(notice-bounded-live): live concurrent turnNotices multi-chat batch and legacy-edits handover/cancel isolation", () => runSuite("notice-bounded-live"));
 test("hub-rig(wave6-memory-builder): live MemoryProgram missing-binary retry, subprocess spawn, IDLE_MS eviction, and restart", () => runSuite("wave6-memory-builder"));
+test("hub-rig(wave7-cold-hub-policy): ArchiveCadence oversize skip, rebuildable cleanup below threshold, and onlyIfUnarchived race", () => runSuite("wave7-cold-hub-policy"));
+test("hub-rig(wave7-cold-archive-cancel): mid-flight pack_workspace cancel cleans staging temp, unlocks worktrees, and preserves originals", () => runSuite("wave7-cold-archive-cancel"));
 test("hub-rig(wave6-card-posts-live): live multi-threaded ReadIndexBuilder batches chats and chatMarks without manual stepping", () => runSuite("wave6-card-posts-live"));
 test("hub-rig(wave6-reclaim-rebuildable-orphans): archive pack retry/cursor advance, orphan room + worktree prune, and >64 full orphan transcript reclaim", () => runSuite("wave6-reclaim-rebuildable-orphans"));
 test("hub-rig(wave6-reclaim-storage): exact worktree removal preserving sibling, locked worktree preservation, outside-data preservation, and OS flock contention", () => runSuite("wave6-reclaim-storage"));
@@ -135,3 +137,4 @@ test("hub-rig(wave7-archive-marks-async): live ReadIndexBuilder worker auto-retr
 test("hub-rig(wave7-recent-chat-worker): live ReadIndexBuilder worker defers RecentChat under handover & write lock then completes", () => runSuite("wave7-recent-chat-worker"));
 test("hub-rig(wave7-turn-counts-worker): live ReadIndexBuilder worker defers TurnCounts under handover & write lock then counts", () => runSuite("wave7-turn-counts-worker"));
 test("hub-rig(wave7-default-visibility-live): live actor + mock Jev HTTP server unholds auto+tiers and async-hides/surfaces auto-without-tiers", () => runSuite("wave7-default-visibility-live"));
+test("hub-rig(wave7-adb-ask-latest-bounded): live MCP device_use handover LatestThread prep, concurrent dedupe, archived guard, single-chat fast path, and failed prep", () => runSuite("wave7-adb-ask-latest-bounded"));
