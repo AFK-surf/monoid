@@ -209,11 +209,12 @@ fn Ctx::matched_rule(self : Ctx) -> Rule {
   builtin_rule(self.req.kind)
 }
 
-pub fn rule_scorers(rule : Rule, kind : String) -> Array[Scorer] {
+///| A rule's own scorers, else the workload's defaults (`default_scorers_for`).
+pub fn rule_scorers(rule : Rule, req : Request) -> Array[Scorer] {
   if rule.scorers.length() > 0 {
     rule.scorers
   } else {
-    default_scorers(kind)
+    default_scorers_for(req)
   }
 }
 
@@ -446,7 +447,7 @@ pub fn admit_action(c : Candidate) -> String {
 ///| is scored together, so locality, prepaid-first, quota pace and station load are weighed in one ranking.
 fn Ctx::place(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
   let tols = self.tolerations_for(rule)
-  let scorers = rule_scorers(rule, self.req.kind)
+  let scorers = rule_scorers(rule, self.req)
   if fair.limit {
     self.refuse("*", "", "fair-share", "FAIR_SHARE_LIMIT", self.req.requester + " is over its fair share")
     return self.result(rule.id, "reject", None, false, [], [], form::Json::Str("fair_share"), fair.trace)

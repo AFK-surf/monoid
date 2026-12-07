@@ -45,6 +45,23 @@ pub fn default_scorers(kind : String) -> Array[Scorer] {
   }
 }
 
+///| What a chat placement's `prefer.stickyStation` is worth by default: more than one turn's difference in
+///| `least_turns_per_core` on a station of 4 cores or more (at most 2 points), so a chat stays put through small swings
+///| of load, and less than a lead of 2.5 points or more (4 cores: 0 against 2 turns; 8 cores: 0 against 3), or than
+///| any difference of locality, billing or wakefulness, which move it.
+pub let chat_sticky_weight : Double = 2.5
+
+///| The default scorers of a request: its workload's, with `sticky_station` (`chat_sticky_weight`) added to a chat
+///| placement that names a sticky station (one that names none would only ever score it 0, so the trace stays as it
+///| was).
+pub fn default_scorers_for(req : Request) -> Array[Scorer] {
+  let out = default_scorers(req.kind)
+  if req.kind == "chat_placement" && req.sticky_station != "" {
+    out.push(Scorer::{ name: "sticky_station", weight: chat_sticky_weight })
+  }
+  out
+}
+
 fn swarm_count(swarm : form::Json, group : String, field : String, id : String) -> Double {
   if group == "" {
     return 0.0
@@ -78,7 +95,8 @@ fn Ctx::scorer_value(self : Ctx, name : String, t : Target, a : Option[Account])
     }
   }
   if name == "least_turns_per_core" {
-    return 1.0 / (1.0 + t.turns / t.cores)
+    // (a station that says no count is scored halfway: never above one it knows to be idle or lightly loaded)
+    return if t.has_turns { 1.0 / (1.0 + t.turns / t.cores) } else { 0.5 }
   }
   if name == "least_load5m_per_core" {
     return 1.0 / (1.0 + t.load5m / t.cores)
