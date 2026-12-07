@@ -114,7 +114,7 @@ fn parse_pending_prep_key(raw : String) -> Option[(String, Bool)] {
 }
 
 fn write_indexes(path : String, queue : Channel[String], done_box : host_runtime::Mailbox[PrepareDone], ready : Channel[Bool]) -> Unit {
-  let db = match sql_db::Db::create(path, wait_ms=2000) {
+  let db = match sql_db::Db::create(path, wait_ms=5000) {
     Ok(db) => db
     Err(_) => {
       let _ = ready.send(false)
@@ -346,7 +346,7 @@ fn VaultReader::drain_stopped(self : VaultReader) -> Unit {
 }
 
 fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box : host_runtime::Mailbox[PrepareDone], writer : Channel[String], stop : host_runtime::CancelToken, ready : Channel[Bool]) -> Unit {
-  let db = match sql_db::Db::attach(path) {
+  let db = match sql_db::Db::attach(path, wait_ms=5000) {
     Ok(db) => db
     Err(_) => {
       let _ = ready.send(false)
