@@ -815,8 +815,12 @@ fn read_pid_identity(pid: i32) -> Result<(Option<String>, Vec<String>), String> 
     let out = spawn_gate::spawn(|| {
         std::process::Command::new("ps")
             .args(["-ww", "-p", &pid.to_string(), "-o", "args="])
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
     })
+    .and_then(|child| child.wait_with_output())
     .map_err(|e| format!("ps failed for pid {pid}: {e}"))?;
     if !out.status.success() {
         return Err(format!("ps could not inspect pid {pid}"));
