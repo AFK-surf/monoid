@@ -270,6 +270,7 @@ export const TOPICS = {
   screenCard: { station: S, screen: S },
   terminalCard: { station: S, terminal: S },
   lockDraft: { workspace: S },
+  lockLive: { workspace: S },
   lockPrompts: {},
   vaults: { workspace: S },
   passwords: { workspace: S },

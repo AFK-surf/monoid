@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { Fibers, liveClock } from "../src/ops/fibers.ts";
 import { log } from "../src/ops/log.ts";
 import type { Connection, Traffic } from "../src/mesh/native.ts";
-import { STORM_CODE, STORM_SECONDS, Storms } from "../src/mesh/storms.ts";
+import { KeepaliveMinute, MINUTE_MS, STORM_CODE, STORM_SECONDS, Storms } from "../src/mesh/storms.ts";
 
 /// A part's clock that stands where it is set and never wakes a wait: each second is a `look()` of the test's.
 function standing() {
@@ -109,4 +109,60 @@ test("a busy connection carrying data, a short burst, and an addon without packe
     restore();
     await fibers.close();
   }
+});
+
+test("each minute the looks are summed into one line: packets of each kind, connections, and those that carried no data", async () => {
+  const { fibers, move } = standing();
+  const storms = new Storms(fibers);
+  const kept = connection();
+  const busy = connection();
+  const gone = connection();
+  for (const c of [kept, busy, gone]) storms.watch(c.conn);
+  const { lines, restore } = logged();
+  try {
+    for (let s = 1; s <= MINUTE_MS / 1000; s++) {
+      // Kept up by pings and ACKs alone.
+      kept.second(2, 1);
+      busy.second(50, 20, 30);
+      if (s === 10) gone.state.closed = [0, "done"];
+      move(1000);
+      storms.look();
+      if (s < MINUTE_MS / 1000) assert.equal(lines.filter((l) => l.msg === "mesh keepalive minute").length, 0, `not before the minute (${s} s)`);
+    }
+    const said = lines.filter((l) => l.msg === "mesh keepalive minute");
+    assert.equal(said.length, 1);
+    assert.deepEqual(said[0]!.fields, {
+      secs: 60, conns: 3, idle: 2,
+      rxPackets: 60 * 52, txPackets: 60 * 21, rxPings: 60 * 52, txPings: 0, rxAckRequests: 60 * 52, txAckRequests: 0,
+      rxAcks: 0, txAcks: 60 * 21, rxData: 60 * 30, txData: 0,
+    });
+    // Only what was counted: nothing closed, no storm said.
+    assert.equal(kept.state.closed, null);
+    assert.equal(busy.state.closed, null);
+    assert.equal(lines.filter((l) => /storm/.test(l.msg)).length, 0);
+    // The next minute starts from nothing.
+    for (let s = 0; s < MINUTE_MS / 1000; s++) {
+      kept.second(1, 1);
+      move(1000);
+      storms.look();
+    }
+    const next = lines.filter((l) => l.msg === "mesh keepalive minute");
+    assert.equal(next.length, 2);
+    assert.equal(next[1]!.fields.conns, 2);
+    assert.equal(next[1]!.fields.idle, 2);
+    assert.equal(next[1]!.fields.rxPackets, 60);
+  } finally {
+    restore();
+    await fibers.close();
+  }
+});
+
+test("a minute with no connection looked at says nothing", () => {
+  const m = new KeepaliveMinute(0);
+  assert.equal(m.due(MINUTE_MS - 1), false);
+  assert.equal(m.take(MINUTE_MS - 1), null);
+  assert.equal(m.take(MINUTE_MS), null);
+  m.ended(0);
+  assert.equal(m.take(MINUTE_MS + 1), null, "a new minute began at the take before");
+  assert.deepEqual(m.take(2 * MINUTE_MS), { secs: 60, conns: 1, idle: 1, rxPackets: 0, txPackets: 0, rxPings: 0, txPings: 0, rxAckRequests: 0, txAckRequests: 0, rxAcks: 0, txAcks: 0, rxData: 0, txData: 0 });
 });

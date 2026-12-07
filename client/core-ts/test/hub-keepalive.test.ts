@@ -130,3 +130,20 @@ test("no probe and no judgement before the welcome; the handshake alone is bound
   assert.equal(h.pings(), 0);
   assert.equal(h.wire.hubStatus(WS)?.reconnecting, false, "the handshake given up at its deadline");
 });
+
+test("the Hub is alive for a stream it carries (`hubAlive`) while heard or a probe is out, not once a probe went unanswered a whole wake; any frame heard brings it back", async (t) => {
+  const h = hub(t);
+  h.state.pongs = false;
+  assert.equal(h.wire.hubAlive(ST), false, "no socket yet");
+  await connected(h);
+  assert.equal(h.wire.hubAlive(ST), true, "welcomed, the station on its roster");
+  assert.equal(h.wire.hubAlive(new StationAddr(WS, "other")), false, "a station not on its roster");
+  await h.host.time.pass(HUB_PING_MS); // probe 1 out
+  assert.equal(h.wire.hubAlive(ST), true, "a probe out is no suspicion yet");
+  await h.host.time.pass(HUB_PING_MS); // probe 1 unanswered a whole wake: suspect
+  assert.equal(h.online(), true);
+  assert.equal(h.wire.hubAlive(ST), false, "under suspicion: what a stream it carries may have missed is read");
+  h.tell({ type: "client.life", workspace: WS, station: "station", status: "online", at: 1 });
+  await flush();
+  assert.equal(h.wire.hubAlive(ST), true, "heard again");
+});

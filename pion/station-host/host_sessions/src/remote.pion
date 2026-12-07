@@ -118,6 +118,8 @@ struct Remoting {
   sched : SchedSync
   // The plugins' event hooks a job's end is told to (the sessions engine's, plugin_hooks_door.pion).
   hooks : HookFeed
+  // Where the scheduler placed this process's tasks, by session and key (scheduling_task.pion).
+  task_places : Map[String,String]
 }
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
@@ -125,7 +127,7 @@ fn remote_now() -> Int64 { host_shim::wall_ms() }
 fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None, feedback : Bool = false, connects : Option[host_connects::ConnectsHandle] = None, rig_only : Bool = false) -> Remoting {
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,jobs_ends:RemoteJobsEndsDesk::new(),logins:open_logins(data,connects=connects),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),sched:SchedSync::new(),hooks:engine.hooks}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,jobs_ends:RemoteJobsEndsDesk::new(),logins:open_logins(data,connects=connects),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),sched:SchedSync::new(),hooks:engine.hooks,task_places:Map::new()}
   // Register both the bounded non-blocking member queue and remote peer RPC sinks with `Plane`
   // eagerly during startup (before `ready.send(true)` and before `host_main` starts `run_presence`
   // or writes `run/mcp.json`), so early member asks and mixed-role peer RPCs (`task.prepare`, etc.)
@@ -585,12 +587,14 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
 }
 
 // A tool of the remote tasks (station_task, station_file), answered on `done` once the program has. station_task's
-// run is the tool's own, as tools/remote.ts `run`: prepare, then start under the same key, each the program's.
-fn Remoting::tool(self : Remoting, name : String, session : String, args : base_codec::Json, done : (Result[base_codec::Json,String]) -> Unit) -> Unit {
+// run is the tool's own, as tools/remote.ts `run`: prepare, then start under the same key, each the program's
+// (`stepped`: told each as it is asked).
+fn Remoting::tool(self : Remoting, name : String, session : String, args : base_codec::Json, done : (Result[base_codec::Json,String]) -> Unit, stepped : Option[(String) -> Unit] = None) -> Unit {
   let h = match self.hosts { Some(h) => h; None => { done(Err("station stopping")); return } }
   let run = name == "station_task" && (match base_codec::json_get(args,"action") { Some(Str(a)) => a.trim() == "run"; _ => false })
   if !run { let _ = h.remote.tool(name,session,args,done); return }
   station_tools::run_station_task(args,fn(step : base_codec::Json, next : (Result[base_codec::Json,String]) -> Unit) -> Unit {
+    match stepped { Some(told) => told(field(step,"action")); None => () }
     match self.hosts { Some(now) => { let _ = now.remote.tool(name,session,step,next) }; None => next(Err("station stopping")) }
   },done)
 }
