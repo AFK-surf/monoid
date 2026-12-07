@@ -59,7 +59,8 @@ fn ClientCore::station_read_open(self : ClientCore, st : String) -> Bool {
 /// transport mounted (false returned, nothing sent, `k` never called, otherwise). `k` is
 /// called only while the account, the station's readability and its workspace's `authGen` are what they were as it
 /// was asked: an answer arriving after any of them changed is dropped (`on_drop` called then), and nothing is asked
-/// where `may` says no as its task runs (`on_drop` then too).
+/// where `may` says no as its task runs (`on_drop` then too). `most` (with `bounded`): the most of its body kept, in
+/// bytes; a longer one is `NotAnswered`, never parsed.
 fn ClientCore::station_get_k(
   self : ClientCore,
   st : String,
@@ -72,6 +73,7 @@ fn ClientCore::station_get_k(
   bounded : Bool = false,
   on_request : Option[(RequestHandle) -> Unit] = None,
   wake : Bool = false,
+  most : Int = 0,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -132,7 +134,7 @@ fn ClientCore::station_get_k(
     if bounded {
       let on_wire_bytes = fn(n : Int) -> Unit { self.status_receive(waiting, n.to_int64()) }
       let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
-      read_json_reply_k(streams, "GET", path, headers, Bytes::new(0), answer, may)
+      read_json_reply_k(streams, "GET", path, headers, Bytes::new(0), answer, may, most=most)
     } else {
       match on_request {
         Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", "GET", path, headers, Bytes::new(0), answer, before=may))

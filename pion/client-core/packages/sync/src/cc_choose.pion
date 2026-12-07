@@ -44,11 +44,12 @@ struct ChooseState {
   next : Map[String, ChooseNext]
   auto_recent : Map[String, String]
   auto_shown : Map[String, String]
-  /// Each workspace's scheduling policy as its stations keep it (`cc_sched_policy.pion`), the stations it was asked of
-  /// and those asked now (true: asked again meanwhile).
+  /// Each workspace's scheduling policy as its stations keep it (`cc_sched_policy.pion`), the stations it was asked of,
+  /// the read out at each (its number, and whether it was asked again meanwhile) and the last read's number.
   sched : Map[String, SchedKept]
   sched_asked : Map[String, Bool]
-  sched_reading : Map[String, Bool]
+  sched_reading : Map[String, SchedRead]
+  mut sched_seq : Int64
   /// The profiles asked to be checked this run (`profile.check`), by `<station>\u{1}<id>` (`choose-calls.ts` `checked`).
   checked : Map[String, Bool]
   /// The models each station runs for a workspace's chats as last made (`models.ts` `servingIn` / `stationModels`), by
@@ -104,6 +105,7 @@ fn ChooseState::new() -> ChooseState {
     sched: Map::new(),
     sched_asked: Map::new(),
     sched_reading: Map::new(),
+    sched_seq: 0L,
     checked: Map::new(),
     models_made: Map::new(),
     models_runs: 0,

@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.screen.codec" => Some(LangEntries::{ zh: CatalogEntry::Plain("该画面以 {codec} 格式发送，此 app 无法显示"), zh_tw: CatalogEntry::Plain("該畫面以 {codec} 格式傳送，此 app 無法顯示"), en: CatalogEntry::Plain("This screen is sent as {codec}, which this app can't show"), ja: CatalogEntry::Plain("この画面は {codec} 形式で送信されており、このアプリでは表示できません"), ko: CatalogEntry::Plain("이 화면은 {codec} 형식으로 전송되어 이 앱에서 표시할 수 없습니다") })
     "station.screen.controlOff" => Some(LangEntries::{ zh: CatalogEntry::Plain("这台 Mac 尚未允许 {app} 进行操作（辅助功能），只能查看，无法操作。"), zh_tw: CatalogEntry::Plain("這台 Mac 尚未允許 {app} 進行操作（輔助使用），只能檢視，無法操作。"), en: CatalogEntry::Plain("This Mac hasn't allowed {app} to control it yet (Accessibility), so the screen can be viewed but not controlled."), ja: CatalogEntry::Plain("この Mac ではまだ {app} による操作（アクセシビリティ）が許可されていないため、閲覧のみ可能で操作はできません。"), ko: CatalogEntry::Plain("이 Mac에서 아직 {app}의 제어 권한(손쉬운 사용)을 허용하지 않아 화면을 볼 수만 있고 조작할 수 없습니다.") })
     "station.screen.debugFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有成功：{said}"), zh_tw: CatalogEntry::Plain("沒有成功：{said}"), en: CatalogEntry::Plain("It didn't work: {said}"), ja: CatalogEntry::Plain("失敗しました：{said}"), ko: CatalogEntry::Plain("실패했습니다: {said}") })
     "station.screen.endedBy" => Some(LangEntries::{ zh: CatalogEntry::Plain("{by} 断开了这个连接"), zh_tw: CatalogEntry::Plain("{by} 中斷了這個連線"), en: CatalogEntry::Plain("{by} ended this connection"), ja: CatalogEntry::Plain("{by} がこの接続を終了しました"), ko: CatalogEntry::Plain("이 연결은 {by}에 의해 종료되었습니다") })

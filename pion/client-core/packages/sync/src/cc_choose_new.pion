@@ -131,8 +131,6 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
       list.push(pool[i])
     }
   }
-  // (the workspace's scheduling policy asked of them where it was not; one held in `enforce` mode places the chat)
-  self.sched_policy_wanted(scope_ws, pool)
   if list.length() == 0 {
     return None
   }
@@ -426,6 +424,8 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   let mut station : Option[base_codec::Json] = None
   let mut stations_shown : Array[base_codec::Json] = []
   if auto_mode {
+    // (the workspace's scheduling policy asked of its stations where it was not: `cc_sched_policy.pion`)
+    self.sched_policy_wanted(scope_ws, online)
     station = self.choose_pick_best(allowlisted, scope_ws, binds_model)
     set("down", base_codec::json_bool(false))
     stations_shown = online
@@ -787,6 +787,9 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
   }
   let picked = self.choose_picked_one(scope_ws)
   let auto = self.choose_is_auto_mode(scope_ws, online, picked)
+  if auto {
+    self.sched_policy_wanted(scope_ws, online)
+  }
   let current = if auto {
     self.choose_pick_auto(choose_allowlisted(online), scope_ws, match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None })
   } else {

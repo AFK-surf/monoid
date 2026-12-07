@@ -538,7 +538,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
 }
 
 /// `assertCreateStation`: in automatic assignment, a station no longer on the workspace's allowlist up now is refused,
-/// never silently swapped.
+/// never silently swapped; so is one its enforced scheduling policy no longer places the chat on.
 fn ClientCore::choose_assert_create_station(self : ClientCore, station : String, of_name : String) -> Result[Unit, protocol::CoreError] {
   if of_name != "new" {
     return Ok(())
@@ -554,12 +554,29 @@ fn ClientCore::choose_assert_create_station(self : ClientCore, station : String,
   }
   let sid = present::choose_station_id(station)
   let allowlisted = choose_allowlisted(online)
+  let mut listed = false
   for i in 0..<allowlisted.length() {
     if cj_string(allowlisted[i], "station") == Some(station) || cj_string(allowlisted[i], "id") == Some(sid) {
-      return Ok(())
+      listed = true
     }
   }
-  Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty")))
+  if !listed {
+    return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty")))
+  }
+  // (the workspace's scheduling policy enforced: the station it places the chat on now, never one a page showed
+  // before the policy changed; the page is told again)
+  if self.sched_enforced(scope_ws).is_some() {
+    let binds = match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None }
+    let placed = match self.choose_pick_auto(allowlisted, scope_ws, binds) {
+      Some(r) => cj_string(r, "id") == Some(sid)
+      None => false
+    }
+    if !placed {
+      self.choose_changed()
+      return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.sched_moved")))
+    }
+  }
+  Ok(())
 }
 
 /// `create` (`newChat.create`): what a new chat on `station` is asked to be made with, as picked in the new chat's own

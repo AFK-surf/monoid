@@ -3,12 +3,13 @@
 // `shadow`, the allowlisted station least busy is taken as before (`choose_pick_best`).
 //
 // What `sched_core` decides over is made of what the device knows of each allowlisted station, as the stations make
-// it of each other (`pion/station-host` `scheduling_world.pion` `sched_target`): whether it is up, its machine (its
-// readings' `os`, `arch`, CPUs, memory, disk, GPUs and load), how short of memory it says it is (`pressure`), the agents
-// running there, and what it says of itself to the scheduler (its overview's `scheduling.station`: labels, taints, egress
-// group, CPU slots). Which account a chat runs on is its station's to route (`turn_account_route`): the device places
-// the station alone, so each target is paired with one account of its own, hosted there, running what is asked, which
-// passes every account filter and scores the same on each, leaving the ranking to the stations.
+// it of each other (`pion/station-host` `scheduling_world.pion` `sched_target`): whether it is up; its machine as its
+// stream last said it (the raw reading `host_value` holds, never the row's shaped `host`: `os`, `arch`, CPUs, memory,
+// disk, GPUs, the five-minute load, how busy its CPUs are, how short of memory it says it is); the agents running there;
+// and what it says of itself to the scheduler (its overview's `scheduling.station`: labels, taints, egress group, CPU
+// slots). The device places the station alone: which account a chat runs on is its station's to route
+// (`turn_account_route`), so every target shares one account that passes every account filter and scores the same on
+// each (as the Hub places), leaving the ranking to the stations.
 
 import "base_codec"
 import "form"
@@ -34,8 +35,8 @@ fn sched_num(j : base_codec::Json) -> Option[Double] {
   }
 }
 
-/// How short of memory a station is, as `pion/sched` says it ("ok", "warn", "critical"): its own word (`pressure`,
-/// where it says one), else of what of its memory is free; none where neither is known.
+/// How short of memory a station is, as `pion/sched` says it ("ok", "warn", "critical"): its own word (`pressure`, of
+/// its row, else its reading), else of what of its memory is free; none where neither is known.
 fn sched_mem_pressure(row : base_codec::Json, host : base_codec::Json) -> Option[String] {
   let said = match present::cj_text(row, "pressure") {
     Some(p) => Some(p)
@@ -62,6 +63,20 @@ fn sched_mem_pressure(row : base_codec::Json, host : base_codec::Json) -> Option
   }
 }
 
+/// How busy a station's CPUs are (0 to 1): its reading's `cpuBusy` (a share, or `{share}`), else its row's CPU meter.
+fn sched_cpu_busy(row : base_codec::Json, host : base_codec::Json) -> Option[Double] {
+  match present::cj_get(host, "cpuBusy") {
+    Some(base_codec::Json::Num(n, _)) => return Some(n)
+    Some(b) =>
+    match present::cj_num(b, "share") {
+      Some(n) => return Some(n)
+      None => ()
+    }
+    None => ()
+  }
+  present::busy_of(row).1
+}
+
 /// What a station says of itself to the scheduler (`{labels, taints, egressGroup, taskCpuSlots}`): its overview's
 /// `scheduling.station`, else its row's `scheduling` (as a station's `describe` says it).
 fn sched_said(row : base_codec::Json, overview : base_codec::Json) -> base_codec::Json {
@@ -72,13 +87,33 @@ fn sched_said(row : base_codec::Json, overview : base_codec::Json) -> base_codec
   present::cj_at(row, "scheduling")
 }
 
-/// One allowlisted station (its row of the `stations` topic and its overview) as a `pion/sched` target.
-fn sched_target_of(row : base_codec::Json, overview : base_codec::Json) -> base_codec::Json {
+/// A station's taints as `pion/sched` takes them, an `expiresAtMs` of 0 (never set) left out, as the Hub reads them.
+fn sched_taints(xs : Array[base_codec::Json]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for t in xs {
+    match t {
+      base_codec::Json::Obj(fields) if present::cj_num(t, "expiresAtMs") == Some(0.0) => {
+        let kept : Array[(String, base_codec::Json)] = []
+        for f in fields {
+          if f.0 != "expiresAtMs" {
+            kept.push(f)
+          }
+        }
+        out.push(base_codec::json_obj(kept))
+      }
+      _ => out.push(t)
+    }
+  }
+  base_codec::json_arr(out)
+}
+
+/// One allowlisted station as a `pion/sched` target: its row of the `stations` topic, its reading as its stream said
+/// it (`host`, raw; null where none came) and its overview as kept.
+fn sched_target_of(row : base_codec::Json, host : base_codec::Json, overview : base_codec::Json) -> base_codec::Json {
   let id = match present::cj_text(row, "id") {
     Some(s) => s
     None => ""
   }
-  let host = present::cj_at(row, "host")
   let rig = present::cj_text(row, "mode") == Some("tasks")
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(id)),
@@ -90,17 +125,13 @@ fn sched_target_of(row : base_codec::Json, overview : base_codec::Json) -> base_
     _ => ()
   }
   for key in ["os", "arch"] {
-    match present::cj_text(row, key) {
+    match present::cj_text(host, key) {
       Some(s) => fields.push((key, base_codec::json_str(s)))
-      None => match present::cj_text(host, key) {
-        Some(s) => fields.push((key, base_codec::json_str(s)))
-        None => ()
-      }
+      None => ()
     }
   }
   let usage : Array[(String, base_codec::Json)] = []
-  let cpus = present::cj_num(host, "cpus")
-  match cpus {
+  match present::cj_num(host, "cpus") {
     Some(n) if n > 0.0 => {
       fields.push(("cpus", base_codec::json_num(n)))
       usage.push(("cores", base_codec::json_num(n)))
@@ -118,19 +149,26 @@ fn sched_target_of(row : base_codec::Json, overview : base_codec::Json) -> base_
   if present::cj_arr(host, "gpus").length() > 0 {
     fields.push(("gpu", base_codec::json_bool(true)))
   }
-  // (the five-minute load: as said, else the reading's load per CPU over its CPUs)
+  // (the five-minute load as said, never the minute's)
   let load_avg = present::cj_arr(host, "loadAvg")
-  match (if load_avg.length() > 1 { sched_num(load_avg[1]) } else { None }, present::cj_num(host, "load"), cpus) {
-    (Some(l), _, _) => usage.push(("load5m", base_codec::json_num(l)))
-    (None, Some(l), Some(n)) if n > 0.0 => usage.push(("load5m", base_codec::json_num(l * n)))
-    _ => ()
+  match if load_avg.length() > 1 { sched_num(load_avg[1]) } else { None } {
+    Some(l) => usage.push(("load5m", base_codec::json_num(l)))
+    None => ()
   }
-  match present::cj_num(present::cj_at(present::cj_at(row, "overview"), "counts"), "running") {
+  let running = match present::cj_num(present::cj_at(overview, "counts"), "running") {
+    Some(n) => Some(n)
+    None => present::cj_num(present::cj_at(present::cj_at(row, "overview"), "counts"), "running")
+  }
+  match running {
     Some(n) => usage.push(("turns", base_codec::json_num(n)))
     None => ()
   }
   match sched_mem_pressure(row, host) {
     Some(p) => usage.push(("memPressure", base_codec::json_str(p)))
+    None => ()
+  }
+  match sched_cpu_busy(row, host) {
+    Some(c) => usage.push(("cpu", base_codec::json_num(c)))
     None => ()
   }
   let said = sched_said(row, overview)
@@ -139,7 +177,7 @@ fn sched_target_of(row : base_codec::Json, overview : base_codec::Json) -> base_
     _ => ()
   }
   match present::cj_get(said, "taints") {
-    Some(base_codec::Json::Arr(t)) => fields.push(("taints", base_codec::json_arr(t)))
+    Some(base_codec::Json::Arr(t)) => fields.push(("taints", sched_taints(t)))
     _ => ()
   }
   match present::cj_text(said, "egressGroup") {
@@ -156,25 +194,29 @@ fn sched_target_of(row : base_codec::Json, overview : base_codec::Json) -> base_
   base_codec::json_obj(fields)
 }
 
-/// The account a target is paired with: its own, running what is asked (see the head of this file).
-fn sched_station_account(id : String, runtime : String) -> base_codec::Json {
+/// The one account every target shares (see the head of this file): lent to all, running what is asked.
+fn sched_station_account(runtime : String) -> base_codec::Json {
   base_codec::json_obj([
-    ("id", base_codec::json_str("station:" + id)),
-    ("profileId", base_codec::json_str("station:" + id)),
+    ("id", base_codec::json_str("station-routed")),
+    ("profileId", base_codec::json_str("station-routed")),
     ("runtime", base_codec::json_str(runtime)),
     ("billing", base_codec::json_str("prepaid")),
-    ("hostStationId", base_codec::json_str(id)),
+    ("shareScope", base_codec::json_str("all")),
   ])
 }
 
-/// What a new chat asks of its placement.
+/// What a new chat asks of its placement (each "" where none): the request `pion/sched` matches a rule by.
 struct SchedAsk {
   /// The pending chat's key (`#pending`): a weighted split hashes it, so one chat falls the same way however often
   /// its page is made.
   key : String
-  /// The runtime and model a preset binds ("" where none).
+  /// The preset picked for it, and the runtime and model it binds (a model picked by hand is a station's choice,
+  /// resolved only once its station is: never the placement's).
+  preset : String
   runtime : String
   model : String
+  /// Who asks (the account's address).
+  requester : String
   /// The station shown for it last (`auto_shown`, "" where none or the one just used).
   sticky : String
   now_ms : Double
@@ -182,22 +224,11 @@ struct SchedAsk {
 
 /// `policy`'s `chat_placement` among `targets` (`sched_target_of`): the station it places a chat on.
 fn sched_choose(policy : form::Json, targets : Array[base_codec::Json], ask : SchedAsk) -> SchedPick {
-  let accounts : Array[base_codec::Json] = []
-  for t in targets {
-    match present::cj_text(t, "id") {
-      Some(id) => accounts.push(sched_station_account(id, ask.runtime))
-      None => ()
-    }
-  }
   let req : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat_placement"))]
-  if ask.key != "" {
-    req.push(("key", base_codec::json_str(ask.key)))
-  }
-  if ask.runtime != "" {
-    req.push(("runtime", base_codec::json_str(ask.runtime)))
-  }
-  if ask.model != "" {
-    req.push(("model", base_codec::json_str(ask.model)))
+  for f in [("key", ask.key), ("presetId", ask.preset), ("requester", ask.requester), ("runtime", ask.runtime), ("model", ask.model)] {
+    if f.1 != "" {
+      req.push((f.0, base_codec::json_str(f.1)))
+    }
   }
   if ask.sticky != "" {
     req.push(("prefer", base_codec::json_obj([("stickyStation", base_codec::json_str(ask.sticky))])))
@@ -206,7 +237,7 @@ fn sched_choose(policy : form::Json, targets : Array[base_codec::Json], ask : Sc
     ("policy", policy),
     (
       "world",
-      codec_to_form(base_codec::json_obj([("targets", base_codec::json_arr(targets)), ("accounts", base_codec::json_arr(accounts))])),
+      codec_to_form(base_codec::json_obj([("targets", base_codec::json_arr(targets)), ("accounts", base_codec::json_arr([sched_station_account(ask.runtime)]))])),
     ),
     ("request", codec_to_form(base_codec::json_obj(req))),
     ("nowMs", form::Json::Num(ask.now_ms)),
@@ -231,11 +262,11 @@ fn ClientCore::choose_pick_sched(self : ClientCore, list : Array[base_codec::Jso
   }
   let targets : Array[base_codec::Json] = []
   for r in list {
-    let overview = match cj_string(r, "station") {
-      Some(st) => self.overview_raw_cached(st).unwrap_or(base_codec::Json::Null)
-      None => base_codec::Json::Null
+    let (host, overview) = match cj_string(r, "station") {
+      Some(st) => (self.host_value(st).unwrap_or(base_codec::Json::Null), self.overview_raw_cached(st).unwrap_or(base_codec::Json::Null))
+      None => (base_codec::Json::Null, base_codec::Json::Null)
     }
-    targets.push(sched_target_of(r, overview))
+    targets.push(sched_target_of(r, host, overview))
   }
   let recent = self.choose.auto_recent.get(scope_ws)
   let sticky = match self.choose.auto_shown.get(scope_ws) {
@@ -246,5 +277,17 @@ fn ClientCore::choose_pick_sched(self : ClientCore, list : Array[base_codec::Jso
     Some(m) => (present::cj_text(m, "runtime").unwrap_or(""), present::cj_text(m, "model").unwrap_or(""))
     None => ("", "")
   }
-  sched_choose(policy, targets, SchedAsk::{ key: match self.choose.next.get(scope_ws) { Some(p) => p.key; None => "" }, runtime, model, sticky, now_ms: self.choose_now().to_double() })
+  let preset = match self.choose_picked_one(scope_ws) {
+    Some((p, _, _)) => present::cj_text(p, "id").unwrap_or("")
+    None => ""
+  }
+  sched_choose(policy, targets, SchedAsk::{
+    key: match self.choose.next.get(scope_ws) { Some(p) => p.key; None => "" },
+    preset,
+    runtime,
+    model,
+    requester: self.viewer_marks.me,
+    sticky,
+    now_ms: self.choose_now().to_double(),
+  })
 }

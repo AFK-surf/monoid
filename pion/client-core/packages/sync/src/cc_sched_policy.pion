@@ -3,9 +3,11 @@
 // `GET /scheduling/policy`, held here in memory, the account's alone (`ChooseState`), and what automatic assignment of
 // a new chat obeys where its mode is `enforce` (`cc_choose_sched.pion`).
 //
-// Read only as something asks for it, never on a timer: a workspace's new chat page assigning automatically asks its
-// allowlisted stations once (`sched_policy_wanted`), a station of such a workspace whose stream opens again is asked
-// again, and a `schedulingPolicy` event that tells of one past what is held asks the station that told it. A station
+// Read only as something asks for it, never on a timer: a workspace's new chat page assigning automatically asks each
+// of its full stations up once (`sched_policy_wanted`), a station asked whose stream opens again is asked again, and a
+// `schedulingPolicy` event that tells of one past what is held asks the station that told it. One read at a time a
+// station, each numbered: what answers or drops a read no longer out (an account switch, a station let go of) touches
+// nothing. An answer is kept to 384 KiB, never parsed past it. A station
 // from before the endpoint (404, any refusal, no answer) says nothing: none is taken from it, and nothing else waits.
 // What two stations say settles as the stations settle it, without a clock: the higher epoch, then the larger hash
 // (bytewise), so the order answers come in never matters. A policy whose epoch is not a whole number from 1, which
@@ -114,12 +116,14 @@ fn ClientCore::sched_enforced(self : ClientCore, ws : String) -> Option[form::Js
   }
 }
 
-/// The new chat page of `ws` assigns among `rows` (its allowlisted stations, `choose_allowlisted`): each not asked
-/// yet is asked for its workspace's policy, once (asked again only as its stream opens again).
-fn ClientCore::sched_policy_wanted(self : ClientCore, ws : String, rows : Array[base_codec::Json]) -> Unit {
-  for r in rows {
+/// The new chat page of `ws` assigns automatically: each of its full stations up now (`online`, as `#online` lists them;
+/// not only those taking automatic chats, which may all be from before the endpoint) not asked yet is asked for the
+/// workspace's policy, once (asked again only as its stream opens again).
+fn ClientCore::sched_policy_wanted(self : ClientCore, ws : String, online : Array[base_codec::Json]) -> Unit {
+  for r in online {
     match cj_string(r, "station") {
-      Some(st) if choose_scope_of(st) == ws && !self.choose.sched_asked.contains(st) => self.sched_policy_read(st)
+      Some(st) if choose_scope_of(st) == ws && cj_string(r, "mode") != Some("tasks") && !self.choose.sched_asked.contains(st) =>
+      self.sched_policy_read(st)
       _ => ()
     }
   }
@@ -149,44 +153,82 @@ fn ClientCore::sched_policy_told(self : ClientCore, st : String, data : base_cod
   }
 }
 
+/// One read of a station's policy: its number (a read's answer or drop counts only while it is the one out) and
+/// whether the station was asked again while it was out.
+struct SchedRead {
+  seq : Int64
+  mut again : Bool
+}
+
+/// The most of `GET /scheduling/policy`'s answer kept: a 192 KiB policy and its envelope, with room.
+let SCHED_POLICY_REPLY_MOST : Int = 393216
+
 /// `GET /scheduling/policy` of station `st`, one at a time (one asked while another is out is asked once it is in).
 fn ClientCore::sched_policy_read(self : ClientCore, st : String) -> Unit {
   match self.choose.sched_reading.get(st) {
-    Some(_) => {
-      self.choose.sched_reading.set(st, true)
+    Some(r) => {
+      r.again = true
       return
     }
     None => ()
   }
+  self.choose.sched_seq = self.choose.sched_seq + 1L
+  let seq = self.choose.sched_seq
+  let account = self.account_epoch
   // (marked before it is sent: a transport may answer before the call returns)
-  self.choose.sched_reading.set(st, false)
+  self.choose.sched_reading.set(st, SchedRead::{ seq, again: false })
   self.choose.sched_asked.set(st, true)
   let sent = self.station_get_k(
     st,
     "/scheduling/policy",
     "scheduling-policy",
     fn(got : StationGot) -> Unit {
-      self.sched_policy_answered(st, got)
+      self.sched_policy_answered(st, seq, got)
     },
-    on_drop=fn() -> Unit { self.choose.sched_reading.remove(st) },
+    on_drop=fn() -> Unit { self.sched_read_ended(st, seq) },
+    may=fn() -> Bool { self.account_epoch == account && self.sched_read_out(st, seq) },
+    bounded=true,
+    most=SCHED_POLICY_REPLY_MOST,
   )
-  if !sent {
+  if !sent && self.sched_read_out(st, seq) {
     // (not readable or not mounted now: asked again as it is shown or its stream opens)
     self.choose.sched_reading.remove(st)
     self.choose.sched_asked.remove(st)
   }
 }
 
-fn ClientCore::sched_policy_answered(self : ClientCore, st : String, got : StationGot) -> Unit {
-  let again = self.choose.sched_reading.get(st).unwrap_or(false)
-  self.choose.sched_reading.remove(st)
+/// Whether read `seq` is the one out at `st`.
+fn ClientCore::sched_read_out(self : ClientCore, st : String, seq : Int64) -> Bool {
+  match self.choose.sched_reading.get(st) {
+    Some(r) => r.seq == seq
+    None => false
+  }
+}
+
+/// Read `seq` of `st` ended (answered or dropped): whether it was the one out, and whether it was asked again meanwhile.
+fn ClientCore::sched_read_ended(self : ClientCore, st : String, seq : Int64) -> (Bool, Bool) {
+  match self.choose.sched_reading.get(st) {
+    Some(r) if r.seq == seq => {
+      self.choose.sched_reading.remove(st)
+      (true, r.again)
+    }
+    _ => (false, false)
+  }
+}
+
+fn ClientCore::sched_policy_answered(self : ClientCore, st : String, seq : Int64, got : StationGot) -> Unit {
+  let (ours, again) = self.sched_read_ended(st, seq)
+  // (one from before an account switch or a workspace let go of, or overtaken: none of what is held now)
+  if !ours {
+    return
+  }
   match got {
     StationGot::Answered(200, body) =>
     match sched_kept_of_wire(body) {
       Some(k) => self.sched_policy_keep(choose_scope_of(st), k)
       None => ()
     }
-    // (a station from before the endpoint, or one that refused: it says nothing of the policy)
+    // (a station from before the endpoint, one that refused, or an answer past its size: no policy of it)
     _ => ()
   }
   if again {
@@ -201,6 +243,8 @@ fn ClientCore::sched_policy_keep(self : ClientCore, ws : String, k : SchedKept) 
     return
   }
   self.choose.sched.set(ws, k)
+  // (an enforced one reads the stations' machines: their streams asked for them while its page shows)
+  self.host_wants_again_of(ws)
   self.router.invalidate_first_reads(fn(t) { t.name == "newChat" || t.name == "pick" })
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "newChat" || t.name == "pick" })
 }

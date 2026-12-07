@@ -124,7 +124,8 @@ fn ClientCore::host_topic_names(self : ClientCore, topic : protocol::Topic, st :
 
 /// `topics.ts` `#wanted`'s `host`: a direct `host` subscriber, the views that keep `hostLive` in use (a station's page,
 /// the fleet; `hostLive` is their source alone, no topic a page asks for) or `net` (its connection's page, its
-/// diagnostics) in use, or a passive reader (the stations' list) with no readable reading held.
+/// diagnostics) in use, or a passive reader (the stations' list) with no readable reading held; and here alone, a new
+/// chat's page placing by its workspace's enforced scheduling policy (`cc_choose_sched.pion`).
 pub fn ClientCore::host_wanted(self : ClientCore, st : String) -> Bool {
   let topics = self.all_active_topics()
   let mut passive = false
@@ -135,6 +136,10 @@ pub fn ClientCore::host_wanted(self : ClientCore, st : String) -> Bool {
       return true
     }
     if n == "fleet" && self.host_topic_names(t, st) {
+      return true
+    }
+    // (a new chat's page assigning by an enforced scheduling policy, which reads each station's machine)
+    if n == "newChat" && self.host_topic_names(t, st) && self.sched_enforced(present::choose_scope_of(st)).is_some() {
       return true
     }
     if (n == "stations" || n == "stationsWhole") && self.host_topic_names(t, st) {
@@ -191,6 +196,25 @@ pub fn host_moving_topic(name : String) -> Bool {
 pub fn ClientCore::host_topics_moved(self : ClientCore, topic : protocol::Topic) -> Unit {
   if host_moving_topic(topic.name) {
     self.host_wants_again_all()
+  } else if topic.name == "newChat" {
+    // (its workspace's stations' machines, where an enforced scheduling policy places its chat by them)
+    let ws = match topic.param("scope") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => self.workspace
+    }
+    if self.sched_enforced(ws).is_some() {
+      self.host_wants_again_of(ws)
+    }
+  }
+}
+
+/// Every attached station of workspace `ws`'s stream asks as the views shown want now.
+pub fn ClientCore::host_wants_again_of(self : ClientCore, ws : String) -> Unit {
+  let sts = self.host_stations()
+  for i in 0..<sts.length() {
+    if present::choose_scope_of(sts[i]) == ws {
+      self.host_wants_again(sts[i])
+    }
   }
 }
 

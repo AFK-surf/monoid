@@ -141,6 +141,9 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
     self.station_presets_refused.remove(st)
     self.station_presets_seqs.remove(st)
     self.chat_peeks.invalidate_station(st)
+    // (what was asked of it of its workspace's scheduling policy; the policy it said stays the workspace's)
+    self.choose.sched_asked.remove(st)
+    self.choose.sched_reading.remove(st)
   }
   self.drop_station_searches(owns)
 }

@@ -7,6 +7,7 @@ import "base_codec"
 import "crypto"
 import "effect"
 import "form"
+import "i18n"
 import "sched_core"
 
 let SQ_POLICY_PATH : String = "/scheduling/policy"
@@ -159,7 +160,7 @@ test "sched policy: what two stations say settles by epoch, then by the larger h
 
 // ── when the device asks ──
 
-test "sched policy: asked of the allowlisted stations as automatic assignment is first shown, once; a station from before says nothing" {
+test "sched policy: asked of the workspace's full stations up as automatic assignment is first shown, once; a station from before says nothing" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let st2 = ChStation::new()
@@ -169,10 +170,10 @@ test "sched policy: asked of the allowlisted stations as automatic assignment is
   // no policy yet: the least busy, Elm
   sq_must(sq_shown(core, 1) == "st2", "Elm, the least busy")
   sq_must(st2.count("GET", SQ_POLICY_PATH) == 1 && st3.count("GET", SQ_POLICY_PATH) == 1, "each allowlisted station asked")
-  sq_must(st1.count("GET", SQ_POLICY_PATH) == 0, "Maple, off the list, never asked")
+  sq_must(st1.count("GET", SQ_POLICY_PATH) == 1, "Maple, up though off the list, asked too")
   // shown again: not asked again (nothing polls)
   let _ = sq_shown(core, 2)
-  sq_must(st2.count("GET", SQ_POLICY_PATH) == 1 && st3.count("GET", SQ_POLICY_PATH) == 1, "asked once")
+  sq_must(st1.count("GET", SQ_POLICY_PATH) == 1 && st2.count("GET", SQ_POLICY_PATH) == 1 && st3.count("GET", SQ_POLICY_PATH) == 1, "asked once")
   // Elm is from before the endpoint: its 404 says nothing, and nothing waits on it
   st2.answer("GET", SQ_POLICY_PATH, 404, "{\"error\":\"not_found\"}")
   sq_must(sq_shown(core, 3) == "st2" && core.choose.sched.get(CH_WS).is_none(), "a 404: no policy, the least busy still")
@@ -229,7 +230,9 @@ test "sched policy: a schedulingPolicy event past what is held is read of its st
   core.sched_stream_opened(ch_st("st2"))
   core.sched_stream_opened(ch_st("st1"))
   let _ = rt.run_ready()
-  sq_must(st2.count("GET", SQ_POLICY_PATH) == 2 && st1.count("GET", SQ_POLICY_PATH) == 0, "read again of Elm, never of Maple")
+  core.sched_stream_opened(ch_st("st9"))
+  let _ = rt.run_ready()
+  sq_must(st2.count("GET", SQ_POLICY_PATH) == 2 && st1.count("GET", SQ_POLICY_PATH) == 1, "read again of Elm; Maple, asked once and answered never, not again")
 }
 
 // ── what a policy decides ──
@@ -245,6 +248,7 @@ test "sched policy: shadow and off leave the least-busy pick and its hold as the
   let shadow = SQ_EDGE_OAK.replace("\"enforce\"", "\"shadow\"")
   st2.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, shadow))
   st3.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  let _ = rt.run_ready()
   sq_must(core.choose.sched.get(CH_WS).is_some() && core.sched_enforced(CH_WS).is_none(), "held, not enforced")
   sq_must(sq_shown(core, 2) == legacy, "shadow: the least busy still")
   core.sched_policy_keep(CH_WS, sq_some(sq_kept(sq_answer(2, SQ_EDGE_OAK.replace("\"enforce\"", "\"off\"")))))
@@ -253,18 +257,27 @@ test "sched policy: shadow and off leave the least-busy pick and its hold as the
   sq_must(sq_shown(core, 4) == "st3", "enforce: Oak")
 }
 
-/// Stations `a`, `b` and `c` as their rows and overviews say them, placed by `policy` at 1 000 000 ms.
-fn sq_place(policy : String, rows : Array[(String, String)]) -> SchedPick {
+/// Stations as their rows, readings and overviews say them (JSON text, "" for none), placed by `policy` at 1 000 000 ms.
+fn sq_place(policy : String, rows : Array[(String, String, String)], preset : String = "") -> SchedPick {
   let targets : Array[base_codec::Json] = []
+  let or_null = fn(t : String) -> base_codec::Json { if t == "" { base_codec::Json::Null } else { sq_json(t) } }
   for r in rows {
-    targets.push(sched_target_of(sq_json(r.0), sq_json(r.1)))
+    targets.push(sched_target_of(sq_json(r.0), or_null(r.1), or_null(r.2)))
   }
-  sched_choose(sq_some(sq_kept(sq_answer(1, policy))).policy, targets, SchedAsk::{ key: "new:chat-1", runtime: "claude", model: "", sticky: "", now_ms: 1000000.0 })
+  sched_choose(sq_some(sq_kept(sq_answer(1, policy))).policy, targets, SchedAsk::{
+    key: "new:chat-1",
+    preset,
+    runtime: "claude",
+    model: "",
+    requester: "lin@example.com",
+    sticky: "",
+    now_ms: 1000000.0,
+  })
 }
 
-fn sq_row(id : String, online : Bool, running : Int, host : String) -> String {
+fn sq_row(id : String, online : Bool, running : Int) -> String {
   "{\"id\":\"" + id + "\",\"station\":\"ws/" + id + "\",\"online\":" + (if online { "true" } else { "false" }) +
-  ",\"acceptAutoChats\":true,\"overview\":{\"counts\":{\"running\":" + running.to_string() + "}}" + (if host == "" { "" } else { ",\"host\":" + host }) + "}"
+  ",\"acceptAutoChats\":true,\"overview\":{\"counts\":{\"running\":" + running.to_string() + "}}}"
 }
 
 fn sq_sched_ov(sched : String) -> String {
@@ -285,48 +298,193 @@ let SQ_EDGE_LADDER : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\
 
 test "sched placement: the edge station first, spilling past it full, short of memory or offline" {
   let edge = sq_sched_ov("{\"labels\":{\"role\":\"edge\"}}")
-  let plain = "{}"
-  let host_ok = "{\"cpus\":8,\"load\":0.25,\"memory\":{\"totalBytes\":1000,\"usedBytes\":200}}"
-  let host_short = "{\"cpus\":8,\"load\":0.25,\"memory\":{\"totalBytes\":1000,\"usedBytes\":990}}"
+  let host_ok = "{\"cpus\":8,\"memory\":{\"totalBytes\":1000,\"usedBytes\":200}}"
+  let host_short = "{\"cpus\":8,\"memory\":{\"totalBytes\":1000,\"availableBytes\":10}}"
   // the edge, though it runs more than the others
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, host_ok), plain), (sq_row("e", true, 3, host_ok), edge)])) == "e", "the edge first")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0), host_ok, ""), (sq_row("e", true, 3), host_ok, edge)])) == "e", "the edge first")
   // full (four agents): the next tier, the least loaded of the rest
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, host_ok), plain), (sq_row("e", true, 4, host_ok), edge)])) == "a", "full: spilled")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0), host_ok, ""), (sq_row("e", true, 4), host_ok, edge)])) == "a", "full: spilled")
+  // the agents its overview as kept counts, before its row's
+  let busy_ov = "{\"counts\":{\"running\":5}," + edge.slice(1, edge.length())
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0), "", ""), (sq_row("e", true, 0), host_ok, busy_ov)])) == "a", "its overview's count: full")
   // short of memory, said by the station or seen in its readings: spilled
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, ""), plain), (sq_row("e", true, 0, host_short), edge)])) == "a", "memory short: spilled")
-  let said = sq_row("e", true, 0, host_ok).replace("\"online\":true", "\"online\":true,\"pressure\":\"critical\"")
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, ""), plain), (said, edge)])) == "a", "pressure critical: spilled")
-  let warn = sq_row("e", true, 0, host_ok).replace("\"online\":true", "\"online\":true,\"pressure\":\"high\"")
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, ""), plain), (warn, edge)])) == "e", "high is only a warning")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0), "", ""), (sq_row("e", true, 0), host_short, edge)])) == "a", "memory short: spilled")
+  let said = sq_row("e", true, 0).replace("\"online\":true", "\"online\":true,\"pressure\":\"critical\"")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0), "", ""), (said, host_ok, edge)])) == "a", "pressure critical: spilled")
+  let warn = sq_row("e", true, 0).replace("\"online\":true", "\"online\":true,\"pressure\":\"high\"")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0), "", ""), (warn, host_ok, edge)])) == "e", "high is only a warning")
   // offline: spilled
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, ""), plain), (sq_row("e", false, 0, host_ok), edge)])) == "a", "offline: spilled")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0), "", ""), (sq_row("e", false, 0), host_ok, edge)])) == "a", "offline: spilled")
   // nothing left anywhere: refused, never a station the policy did not place
   let edge_only = SQ_EDGE_LADDER.replace(",{\"name\":\"rest\",\"pool\":\"\"}", "")
-  sq_must(sq_picked(sq_place(edge_only, [(sq_row("a", true, 0, ""), plain), (sq_row("e", false, 0, host_ok), edge)])) == "refused", "edge alone, offline: refused")
+  sq_must(sq_picked(sq_place(edge_only, [(sq_row("a", true, 0), "", ""), (sq_row("e", false, 0), host_ok, edge)])) == "refused", "edge alone, offline: refused")
 }
 
 test "sched placement: a NoSchedule taint keeps a station out until it expires; labels pick the pool" {
   let tainted = fn(expires : String) -> String {
     sq_sched_ov("{\"labels\":{\"role\":\"edge\"},\"taints\":[{\"key\":\"maintenance\",\"effect\":\"NoSchedule\"" + expires + "}]}")
   }
-  let plain = "{}"
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, ""), plain), (sq_row("e", true, 0, ""), tainted(""))])) == "a", "tainted for good: out")
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, ""), plain), (sq_row("e", true, 0, ""), tainted(",\"expiresAtMs\":2000000"))])) == "a", "tainted till later: out")
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, ""), plain), (sq_row("e", true, 0, ""), tainted(",\"expiresAtMs\":500000"))])) == "e", "its taint expired: in")
+  let a = (sq_row("a", true, 0), "", "")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [a, (sq_row("e", true, 0), "", tainted(""))])) == "a", "tainted for good: out")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [a, (sq_row("e", true, 0), "", tainted(",\"expiresAtMs\":2000000"))])) == "a", "tainted till later: out")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [a, (sq_row("e", true, 0), "", tainted(",\"expiresAtMs\":500000"))])) == "e", "its taint expired: in")
+  // (an expiry of 0 was never set: the taint stands, as the Hub reads it)
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [a, (sq_row("e", true, 0), "", tainted(",\"expiresAtMs\":0"))])) == "a", "expiry 0: in force")
   // a label of another value is not the pool
   let other = sq_sched_ov("{\"labels\":{\"role\":\"core\"}}")
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, ""), plain), (sq_row("b", true, 1, ""), other)])) == "a", "no edge: the least loaded of the rest")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [a, (sq_row("b", true, 1), "", other)])) == "a", "no edge: the least loaded of the rest")
   // what a station's row says of itself (a station's `describe`) where its overview says nothing
-  let row_said = sq_row("e", true, 0, "").replace("\"online\":true", "\"online\":true,\"scheduling\":{\"labels\":{\"role\":\"edge\"}}")
-  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0, ""), plain), (row_said, "{}")])) == "e", "its row's labels")
+  let row_said = sq_row("e", true, 0).replace("\"online\":true", "\"online\":true,\"scheduling\":{\"labels\":{\"role\":\"edge\"}}")
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [a, (row_said, "", "")])) == "e", "its row's labels")
 }
 
-test "sched placement: a station's facts as pion/sched reads them" {
-  let host = "{\"os\":\"linux\",\"arch\":\"x64\",\"cpus\":8,\"load\":0.5,\"memory\":{\"totalBytes\":17179869184,\"usedBytes\":1073741824},\"disk\":{\"totalBytes\":1,\"freeBytes\":107374182400},\"gpus\":[{\"model\":\"g\"}]}"
-  let row = sq_row("e", true, 2, host).replace("\"acceptAutoChats\":true", "\"acceptAutoChats\":true,\"mode\":\"tasks\"")
-  let t = sched_target_of(sq_json(row), sq_json(sq_sched_ov("{\"labels\":{\"zone\":\"z1\"},\"egressGroup\":\"g1\",\"taskCpuSlots\":6}")))
+test "sched placement: a rule matches the preset picked and who asks" {
+  let by_preset = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"b\",\"members\":[\"b\"]}],\"rules\":[{\"id\":\"review\",\"match\":{\"kind\":\"chat_placement\",\"presetId\":\"p-review\",\"requester\":\"lin@example.com\"},\"tiers\":[{\"name\":\"b\",\"pool\":\"b\"}]}]}"
+  let rows = [(sq_row("a", true, 0), "", ""), (sq_row("b", true, 3), "", "")]
+  sq_must(sq_picked(sq_place(by_preset, rows, preset="p-review")) == "b", "the preset's rule: b")
+  sq_must(sq_picked(sq_place(by_preset, rows)) == "a", "no preset: the built-in rule, the least loaded")
+}
+
+test "sched placement: a station's facts as pion/sched reads them, of its raw reading" {
+  // (the station's own sampler's words: `cpuBusy` a share, `loadAvg`, memory available, GPUs)
+  let host = "{\"os\":\"linux\",\"arch\":\"x64\",\"cpus\":16,\"cpuBusy\":{\"seconds\":61,\"share\":0.79},\"loadAvg\":[9,6.5,4],\"memory\":{\"totalBytes\":17179869184,\"availableBytes\":8589934592},\"disk\":{\"totalBytes\":1,\"freeBytes\":107374182400},\"gpus\":[{\"model\":\"g\"}]}"
+  let row = sq_row("e", true, 2).replace("\"acceptAutoChats\":true", "\"acceptAutoChats\":true,\"mode\":\"tasks\"")
+  let t = sched_target_of(sq_json(row), sq_json(host), sq_json(sq_sched_ov("{\"labels\":{\"zone\":\"z1\"},\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\",\"expiresAtMs\":0}],\"egressGroup\":\"g1\",\"taskCpuSlots\":6}")))
   let s = base_codec::json_stringify(t)
-  sq_must(s == "{\"id\":\"e\",\"kind\":\"rig\",\"wakeState\":\"hot\",\"acceptAutoChats\":true,\"os\":\"linux\",\"arch\":\"x64\",\"cpus\":8,\"memGiB\":16,\"diskGiB\":100,\"gpu\":true,\"labels\":{\"zone\":\"z1\"},\"egressGroup\":\"g1\",\"capacity\":{\"cpuSlots\":6},\"usage\":{\"cores\":8,\"load5m\":4,\"turns\":2,\"memPressure\":\"ok\"}}", s)
+  sq_must(s == "{\"id\":\"e\",\"kind\":\"rig\",\"wakeState\":\"hot\",\"acceptAutoChats\":true,\"os\":\"linux\",\"arch\":\"x64\",\"cpus\":16,\"memGiB\":16,\"diskGiB\":100,\"gpu\":true,\"labels\":{\"zone\":\"z1\"},\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"g1\",\"capacity\":{\"cpuSlots\":6},\"usage\":{\"cores\":16,\"load5m\":6.5,\"turns\":2,\"memPressure\":\"ok\",\"cpu\":0.79}}", s)
+  // (the minute's load is never taken for five minutes'; a share said plain is its busy share)
+  let node = "{\"cpus\":8,\"load\":0.5,\"cpuBusy\":0.25,\"memory\":{\"totalBytes\":1000,\"usedBytes\":900}}"
+  let u = base_codec::json_stringify(sched_target_of(sq_json(sq_row("n", true, 0)), sq_json(node), base_codec::Json::Null))
+  sq_must(u.contains("\"usage\":{\"cores\":8,\"turns\":0,\"memPressure\":\"warn\",\"cpu\":0.25}"), u)
   // a station that says nothing of itself: its id, kind and whether it is up alone
-  sq_must(base_codec::json_stringify(sched_target_of(sq_json("{\"id\":\"x\",\"online\":false}"), base_codec::Json::Null)) == "{\"id\":\"x\",\"kind\":\"station\",\"wakeState\":\"offline\"}", "bare")
+  sq_must(base_codec::json_stringify(sched_target_of(sq_json("{\"id\":\"x\",\"online\":false}"), base_codec::Json::Null, base_codec::Json::Null)) == "{\"id\":\"x\",\"kind\":\"station\",\"wakeState\":\"offline\"}", "bare")
+}
+
+// ── through the core, as a station tells it ──
+
+/// Oak (`st3`) placed only where it has 16 CPUs, a GPU, CPUs not busy and memory not short: what its stream's
+/// reading says.
+let SQ_BIG_OAK : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"big\",\"expr\":\"target.cpus >= 16 && target.gpu && target.usage.cpu < 0.5 && target.usage.memPressure == \\\"ok\\\"\"}],\"rules\":[{\"id\":\"big\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"big\",\"pool\":\"big\"},{\"name\":\"rest\",\"pool\":\"\"}],\"spilloverOn\":[\"any\"]}]}"
+
+fn sq_host(core : ClientCore, sid : String, cpus : Int, busy : String, free : String) -> Unit {
+  core.station_memory_told(ch_st(sid), "host", sq_json("{\"os\":\"linux\",\"arch\":\"x64\",\"cpus\":" + cpus.to_string() +
+    ",\"cpuBusy\":{\"seconds\":1,\"share\":" + busy + "},\"loadAvg\":[1,1,1],\"memory\":{\"totalBytes\":1000,\"availableBytes\":" + free +
+    "},\"disk\":{\"totalBytes\":10,\"freeBytes\":5},\"gpus\":[{\"model\":\"g\"}]}"))
+  let _ = core.rt.run_ready()
+  // (what the runtime tells again as a reading came, `drain.pion`: the new chat's page among them)
+  let names = core.host_touched_refresh()
+  sq_must(names.contains("newChat"), "a reading tells the new chat's page again")
+  core.router.invalidate_first_reads(fn(t) { names.contains(t.name) })
+}
+
+test "sched placement through the core: the reading a station's stream said, not its row, places the chat" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  let _ = sq_shown(core, 1)
+  st1.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  st2.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  st3.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, SQ_BIG_OAK))
+  // no reading yet: no big station, the rest's least loaded, Elm
+  sq_must(sq_shown(core, 2) == "st2", "no reading: Elm")
+  // Oak says 16 CPUs, idle, a GPU, memory free: Oak
+  sq_host(core, "st2", 8, "0.1", "900")
+  sq_host(core, "st3", 16, "0.1", "900")
+  sq_must(sq_shown(core, 3) == "st3", "Oak, by its reading")
+  // its CPUs busy, then its memory short: not big any more
+  sq_host(core, "st3", 16, "0.9", "900")
+  sq_must(sq_shown(core, 4) == "st2", "busy: Elm")
+  sq_host(core, "st3", 16, "0.1", "10")
+  sq_must(sq_shown(core, 5) == "st2", "memory short: Elm")
+  sq_host(core, "st3", 16, "0.1", "900")
+  sq_must(sq_shown(core, 6) == "st3", "Oak again")
+}
+
+test "sched policy: one only a station off the allowlist keeps is found, those on it all from before" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  sq_must(sq_shown(core, 1) == "st2", "Elm before")
+  st2.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  st3.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  // Maple takes no automatic chats but keeps the workspace's policy
+  st1.answer("GET", SQ_POLICY_PATH, 200, sq_answer(4, SQ_EDGE_OAK))
+  sq_must(sq_shown(core, 2) == "st3" && sq_held(core).epoch == 4L, "found of Maple: Oak")
+}
+
+test "sched policy: a page shown before the policy changed starts nothing where the policy now places none" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  let _ = sq_shown(core, 1)
+  st1.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  st2.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  st3.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, SQ_EDGE_OAK))
+  sq_must(sq_shown(core, 2) == "st3", "Oak shown")
+  // the policy moves to Elm alone while the page still shows Oak
+  let elm = SQ_EDGE_OAK.replace("[\"st3\"]", "[\"st2\"]")
+  core.sched_policy_keep(CH_WS, sq_some(sq_kept(sq_answer(2, elm))))
+  let (code, words) = ch_refused(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\"}")
+  sq_must(code == "invalid_params" && words == i18n::tr("zh", "core-logic.choose.error.sched_moved"), "refused: " + words)
+  sq_must(st3.count("POST", "/sessions") == 0, "nothing asked of Oak")
+  sq_must(sq_shown(core, 4) == "st2", "the page says Elm now")
+  let made = ch_ok(core, 5, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\"}")
+  sq_must(ch_s(made, "station") == ch_st("st2"), "made on Elm")
+}
+
+test "sched policy: a read let go of or overtaken never clears the one out now nor its read again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  let _ = sq_shown(core, 1)
+  sq_must(st2.count("GET", SQ_POLICY_PATH) == 1, "one out")
+  // the account's state let go of (as a switch does), the station read anew, asked again while that one is out
+  core.choose.clear()
+  core.sched_policy_read(ch_st("st2"))
+  let _ = rt.run_ready()
+  sq_must(st2.count("GET", SQ_POLICY_PATH) == 2, "a second read")
+  core.sched_policy_read(ch_st("st2"))
+  // the first read's answer comes late: it is not the one out, nothing of it kept, the second's mark stands
+  st2.answer("GET", SQ_POLICY_PATH, 200, sq_answer(5, SQ_EDGE_OAK))
+  let _ = rt.run_ready()
+  sq_must(core.choose.sched.get(CH_WS).is_none(), "the old read's answer dropped")
+  sq_must(core.choose.sched_reading.get(ch_st("st2")).is_some(), "the second still out")
+  // the second answers: kept, and its read again sent
+  st2.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, SQ_EDGE_OAK))
+  let _ = rt.run_ready()
+  sq_must(sq_held(core).epoch == 1L && st2.count("GET", SQ_POLICY_PATH) == 3, "kept, then read again")
+  // the station let go of: what was asked of it goes, the workspace's policy stays
+  let _ = core.forget_station_memory([ch_st("st2")])
+  sq_must(!core.choose.sched_asked.contains(ch_st("st2")) && core.choose.sched_reading.get(ch_st("st2")).is_none(), "its marks gone")
+  sq_must(sq_held(core).epoch == 1L, "the workspace's policy kept")
+}
+
+test "sched policy: an answer past its size is never parsed" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  let _ = sq_shown(core, 1)
+  let pad : Array[String] = []
+  for _ in 0..<5000 {
+    pad.push("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789")
+  }
+  // (a well-hashed policy with a padding field past 384 KiB)
+  let body = sq_answer(1, SQ_EDGE_OAK).replace("{\"ok\":true,", "{\"ok\":true,\"pad\":\"" + pad.join("") + "\",")
+  st3.answer("GET", SQ_POLICY_PATH, 200, body)
+  let _ = rt.run_ready()
+  sq_must(core.choose.sched.get(CH_WS).is_none(), "past its size: dropped")
+  // the same, within it: kept
+  st2.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, SQ_EDGE_OAK))
+  let _ = rt.run_ready()
+  sq_must(sq_held(core).epoch == 1L, "within it: kept")
 }
