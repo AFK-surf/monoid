@@ -335,3 +335,81 @@ test(
     await assert.rejects(preP, (err: any) => err?.name === "AbortError");
   },
 );
+
+function loadPionMultilineConst(relPath: string, constName: string): string {
+  const src = readFileSync(resolve(HERE, relPath), "utf8");
+  const lines = src.split("\n");
+  const out: string[] = [];
+  let capturing = false;
+  for (const line of lines) {
+    if (!capturing) {
+      if (line.includes(`let ${constName} : String =`)) capturing = true;
+      continue;
+    }
+    if (line.startsWith("#|")) out.push(line.slice(2));
+    else if (out.length > 0) break;
+  }
+  assert.ok(out.length > 5, `extracted ${constName} from ${relPath}`);
+  return out.join("\n");
+}
+
+test(
+  "parity(browser-security-boundaries): SIGNIN_ATOMIC_TYPE rejects origin mismatch and falls back to native value setter when execCommand returns false",
+  { timeout: 10_000 },
+  () => {
+    const finder = loadPionMultilineConst("../../host_connects/src/browser_signin_form.pion", "SIGNIN_FORM_FINDER");
+    const atomicFn = loadPionMultilineConst("../../host_connects/src/browser_signin_drive.pion", "SIGNIN_ATOMIC_TYPE");
+    const build = (kind: string, value: string, expectedOrigin: string, focusField: boolean) =>
+      `${atomicFn.replace("/*finder*/", finder)}(${JSON.stringify(kind)}, ${JSON.stringify(value)}, ${JSON.stringify(expectedOrigin)}, ${focusField})`;
+
+    // 1. Origin mismatch returns "mismatch" synchronously before touching DOM.
+    const mismatch = vm.runInNewContext(build("password", "s3cr3t", "https://github.com", true), {
+      location: { protocol: "https:", hostname: "evil.test", origin: "https://evil.test" },
+    });
+    assert.equal(mismatch, "mismatch");
+
+    // 2. Plaintext http (non-loopback) returns "mismatch" even if expectedOrigin matches.
+    const insecure = vm.runInNewContext(build("password", "s3cr3t", "http://github.com", true), {
+      location: { protocol: "http:", hostname: "github.com", origin: "http://github.com" },
+    });
+    assert.equal(insecure, "mismatch");
+
+    // 3. When document.execCommand returns false, falls back to HTMLInputElement.prototype.value setter and dispatches input + change.
+    let setterVal = "";
+    const events: string[] = [];
+    class FakeInput {
+      tagName = "INPUT";
+      type = "password";
+      disabled = false;
+      readOnly = false;
+      value = "";
+      getClientRects() { return [{}]; }
+      getAttribute() { return null; }
+      focus() { fakeDoc.activeElement = this; }
+      select() {}
+      getRootNode() { return fakeDoc; }
+      dispatchEvent(e: any) { events.push(e.type); }
+    }
+    Object.defineProperty(FakeInput.prototype, "value", {
+      get() { return setterVal; },
+      set(v: string) { setterVal = v; },
+      configurable: true,
+    });
+    const input = new FakeInput();
+    const fakeDoc: any = {
+      activeElement: null,
+      querySelectorAll: (sel: string) => (sel === "*" ? [input] : []),
+      execCommand: () => false,
+    };
+    const fallbackRes = vm.runInNewContext(build("password", "s3cr3t", "https://github.com", true), {
+      location: { protocol: "https:", hostname: "github.com", origin: "https://github.com" },
+      document: fakeDoc,
+      getComputedStyle: () => ({ visibility: "visible" }),
+      HTMLInputElement: FakeInput,
+      Event: class { type: string; constructor(t: string) { this.type = t; } },
+    });
+    assert.equal(fallbackRes, "done");
+    assert.equal(setterVal, "s3cr3t");
+    assert.deepEqual(events, ["input", "change"]);
+  },
+);
