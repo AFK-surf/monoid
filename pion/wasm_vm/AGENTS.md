@@ -5,8 +5,9 @@ Pure-Pion WebAssembly interpreter (Core 1.0 + sign-ext + sat-ftoi + bulk-memory)
 ## Boundaries
 
 - Production code (`packages/wasm_vm`) is pure Pion: no `extern "C"`, no Node/JS, no Rust, no JIT or `PROT_EXEC`. `wasmi` lives only in `bench/wasmi_ref` as a same-machine reference and never becomes a dependency.
-- Do not change `pion/app/`, `pion/station-host/` or `cloud/` from here; the app switches to this VM in its own change.
-- `bench/viz_baseline` copies `pion/app/packages/sfbase/src/viz_wasm_vm.pion` byte for byte (its own workspace on the app's invar pin); refresh it by copying again, never by editing the copy. CI does not build it.
+- It is the one Wasm interpreter of the repository: the app runs mini-programs on it (`pion/app/packages/sfbase/src/viz_wasm_vm.pion`, a host over `packages/wasm_vm`'s API and nothing more), and no other decoder, validator or executor of Wasm is written beside it. `packages/wasm_vm` builds with the app's pionc (`pion/app/TOOLCHAIN`) as with this workspace's (`pion/station/TOOLCHAIN`), natively and for `wasm32`, and depends on nothing; a change to it runs `pion-ui.yml` too and goes out with every app.
+- Do not change `pion/station-host/` or `cloud/` from here.
+- `tests/plugin_examples` (a package of its own, outside the workspace: it depends on `pion/plugin_sdk`'s harness, which depends on no engine) runs `pion/plugin_sdk`'s example plugins as their real modules on this VM; `pion-plugin-sdk.yml` runs it for a change to either side.
 
 ## Rules the code relies on
 
@@ -30,4 +31,5 @@ Pure-Pion WebAssembly interpreter (Core 1.0 + sign-ext + sat-ftoi + bulk-memory)
 - `pionc fmt --check pion/wasm_vm`
 - `pionc check --json pion/wasm_vm`
 - `pionc test --release pion/wasm_vm` (iterate with `--filter <name>`)
-- `bench/README.md` for the three-way benchmark
+- `bash pion/wasm_vm/tests/plugin_examples/run.sh [<out>]` (the example plugins as modules)
+- `bench/README.md` for the benchmark against `wasmi`

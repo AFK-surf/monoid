@@ -133,9 +133,10 @@ A `.mbui` file is a UTF-8 JSON object with optional initial `state` and a `body`
 ## Sandboxed Wasm 1.0 Mini-Programs (`.wasm` & `"wasm"`)
 
 When a widget needs custom computation (simulations, live aggregations, pricing/capacity calculators, or dynamic view
-generation), use the built-in sandboxed Wasm 1.0 bytecode runtime (`viz_wasm_vm.mbt`):
-- **Cross-platform & iOS-ready**: interpreted in pure MoonBit at ~880 MIPS (~0.02 ms for 20k instructions; 0 ms during
-  list scrolling/animations) with zero JIT requirement.
+generation), use the built-in sandboxed Wasm runtime (`pion/wasm_vm`: Wasm 1.0 with sign-extension, saturating
+conversions and bulk memory, each module validated before it runs):
+- **Cross-platform & iOS-ready**: interpreted in pure Pion (0 ms during list scrolling/animations) with zero JIT
+  requirement.
 - **Deterministic sandbox**:
   - Capability-based host import allowlist (`mbui` / `env` only; WASI, filesystem, and network imports are rejected at
     instantiation).
