@@ -6,17 +6,18 @@ import "host_http"
 import "net"
 import "host_runtime"
 import "json"
+import "host_mesh"
 
 enum Control { Signal; ChannelReady; Directory; Previous }
 
-fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
+fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
-  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events)
+  let res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=plane)
   r.close(w)
   res
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None) -> Result[Unit, String] {
   if !r.add(w,watch,Directory,net::EV_READ) || !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
@@ -25,7 +26,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
   control.ports_id = file_id(dir + "/ports.json")
   fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
-  match host_upkeep::write_private_retrying(w, dir + "/health.json", health(w, pid, ver), getpid(), 0) {
+  match host_upkeep::write_private_retrying(w, dir + "/health.json", health(w, pid, ver, plane=plane), getpid(), 0) {
     Ok(_) => ()
     Err(e) => io_eprintln(w, "health write failed: " + e)
   }
@@ -44,7 +45,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   while true {
     let left = next_heartbeat - clock_monotonic_us()
     if left <= 0L {
-      let update = health(w, pid,ver)
+      let update = health(w, pid, ver, plane=plane)
       match host_upkeep::write_private_retrying(w, dir + "/health.json", update, getpid(), health_seq) {
         Ok(_) => ()
         Err(e) => io_eprintln(w, "health write failed: " + e)
