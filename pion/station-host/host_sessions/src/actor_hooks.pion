@@ -94,6 +94,19 @@ fn TurnOwner::wall_ms(self : TurnOwner, w : World) -> Int64 {
   hooks_wall_ms(w, self.hooks)
 }
 
+fn TurnOwner::wall_ms_opt(self : TurnOwner, w : Option[World]) -> Int64 {
+  match w {
+    Some(world) => self.wall_ms(world)
+    None => match self.hooks {
+      Some(h) => match h.clock {
+        Some(c) => c.now_wall()
+        None => host_shim::wall_ms()
+      }
+      None => host_shim::wall_ms()
+    }
+  }
+}
+
 fn TurnOwner::mono_ms(self : TurnOwner) -> Int64 {
   hooks_mono_ms(self.hooks)
 }
