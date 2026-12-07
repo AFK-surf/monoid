@@ -261,7 +261,7 @@ fn history_parts(out : Array[HistoryLine], parts : codec::Json) -> Unit {
 fn History::detail(self : History, item : HistoryRow) -> Array[HistoryLine] {
   let out : Array[HistoryLine] = []
   if self.requested_detail {
-    add_history_lines(out, "Loading transcript entry…", muted)
+    add_history_lines(out, "正在加载执行记录…", muted)
   } else if item.kind == "step" || item.kind == "result" {
     let field_name = if item.kind == "result" { "result" } else { "call" }
     if self.details is codec::Json::Null { history_text(out, field(item.data, field_name)) }
@@ -294,7 +294,7 @@ pub fn History::render(self : History, buf : cellbuf::ScreenBuf, area : cellbuf:
     let item = visible[i]
     let active = i == self.at
     let label = (if active { "› " } else { "  " }) + "#" + words(item.entry) + "  " + history_kind(item) + (if item.title != "" { "  " + item.title } else { "" })
-    row(buf, body, y, label, if active { selected } else if flag(item.data, "failed") { danger } else { cellbuf::Style::plain() }, light=light, embedded=embedded)
+    row(buf, body, y, label, if active { selected } else if flag(item.data, "failed") { danger } else { cellbuf::Style::plain() }, light=light, embedded=embedded, fill_row=active)
     y = y + 1
     if item.id == self.expanded {
       let lines = self.detail(item)

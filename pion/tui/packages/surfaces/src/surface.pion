@@ -166,10 +166,10 @@ fn clipped(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect) -> cellbuf::Rect {
   cellbuf::Rect::new(x, y, clamp(rect.right(), x, buf.cols) - x, clamp(rect.bottom(), y, buf.rows) - y)
 }
 
-fn row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, style : cellbuf::Style, light : Bool = false, embedded : Bool = false) -> Unit {
+fn row(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, y : Int, value : String, style : cellbuf::Style, light : Bool = false, embedded : Bool = false, fill_row : Bool = false) -> Unit {
   if y >= 0 && y < rect.h && rect.w > 0 {
     let ink = surface_style(style, light, embedded=embedded)
-    if style.bg >= 0 {
+    if fill_row {
       buf.fill(cellbuf::Rect::new(rect.x, rect.y + y, rect.w, 1), ink)
     }
     let shown = widgets::truncate(clean_display(value), rect.w)

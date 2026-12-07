@@ -277,7 +277,7 @@ pub fn Surface::render(self : Surface, buf : cellbuf::ScreenBuf, rect : cellbuf:
     Surface::Reader(view) => view.render(buf, rect, light=light)
     Surface::Peek(view) => view.render(buf, rect, light=light)
     Surface::Media(view) => view.render(buf, rect, light=light)
-    Surface::Terminal(view) => view.render(buf, rect, light=light)
+    Surface::Terminal(view) => view.render(buf, rect, light=light, embedded=embedded)
   }
 }
 
