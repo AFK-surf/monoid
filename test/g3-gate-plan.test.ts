@@ -460,3 +460,53 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
   const allSkipped = Object.fromEntries(allJobs.map((k) => [k, { result: "skipped" }]));
   assert.equal(runGate(allSkipped, "false", "false").status, 0, "unplanned station-host shards skipped must pass gate");
 });
+
+test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml skips cached desktop-updater-win", () => {
+  const runPlan = (paths: string[], extraEnv: Record<string, string> = {}) => {
+    const r = spawnSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      encoding: "utf8",
+      input: `${paths.join("\n")}\n`,
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "push", ...extraEnv },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return Object.fromEntries(
+      r.stdout
+        .trim()
+        .split("\n")
+        .map((l) => {
+          const i = l.indexOf("=");
+          return [l.slice(0, i), l.slice(i + 1)] as [string, string];
+        }),
+    );
+  };
+  const cratesOf = (paths: string[], extraEnv: Record<string, string> = {}) => {
+    const out = runPlan(paths, extraEnv);
+    const parsed = JSON.parse(out.check_rust_matrix!) as { include: { crate: string; dir: string }[] };
+    assert.equal(out.check_rust, String(parsed.include.length > 0), `check_rust agrees with matrix for ${paths.join(",")}`);
+    return parsed.include.map((e) => e.crate);
+  };
+
+  assert.deepEqual(cratesOf(["docs/development.md"]), []);
+  assert.deepEqual(cratesOf(["station/native/launcher/AGENTS.md"]), []);
+  assert.deepEqual(cratesOf(["station/native/launcher/src/run.rs"]), ["launcher"]);
+  assert.deepEqual(cratesOf(["station/native/runner/src/main.rs"]), ["runner"]);
+  assert.deepEqual(cratesOf(["station/native/rescue/src/main.rs"]), ["rescue"]);
+  assert.deepEqual(cratesOf(["station/native/screen/src/lib.rs"]), ["screen"]);
+  assert.deepEqual(cratesOf(["station/native/screen-linux/src/lib.rs"]), ["screen-linux"]);
+  assert.deepEqual(cratesOf(["client/pdf-wasm/src/lib.rs"]), ["pdf-wasm"]);
+  assert.deepEqual(cratesOf(["client/shell/src/lib.rs"]), ["client"]);
+  assert.deepEqual(cratesOf(["client/shell/src/mesh.rs"]), ["mesh", "client"]);
+  assert.deepEqual(cratesOf(["client/shell/src/screen_dgram.rs"]), ["mesh", "client"]);
+  assert.deepEqual(cratesOf(["libs/mesh-transport/src/lib.rs"]), ["mesh", "mesh-transport", "client"]);
+  assert.deepEqual(cratesOf(["vendor/noq-udp/src/lib.rs"]), ["mesh", "client"]);
+  const allNine = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client", "pdf-wasm"];
+  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allNine);
+  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allNine);
+
+  // pipeline.yml wires check_rust_matrix into check-rust and skips desktop-updater-win when plan cached & uploaded it.
+  assert.match(pipeline, /check_rust_matrix: \$\{\{ steps\.plan\.outputs\.check_rust_matrix \}\}/);
+  assert.match(pipeline, /matrix: \$\{\{ fromJSON\(needs\.plan\.outputs\.check_rust_matrix\) \}\}/);
+  assert.match(pipeline, /win_updater_cached: \$\{\{ steps\.win-updater-ready\.outputs\.ready \}\}/);
+  assert.match(pipeline, /needs\.plan\.outputs\.win_updater_cached != 'true'/);
+});
