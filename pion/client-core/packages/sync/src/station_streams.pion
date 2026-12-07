@@ -317,11 +317,20 @@ pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStre
       path : String,
       headers : Array[(String, String)],
       body : Bytes,
-      on_head : (Int, Array[(String, String)]) -> Unit,
+      on_head0 : (Int, Array[(String, String)]) -> Unit,
       on_piece : (Bytes) -> Unit,
-      k : (effect::Exit[Unit]) -> Unit,
+      k0 : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
       self.note_request(method_name, headers)
+      let release = self.hold_transfer(method_name, headers)
+      let k = released_k(release, k0)
+      // (answered as an event stream, a preview page's to `accept: */*`: let go of as its head comes, `mesh-wire.ts`)
+      let on_head = fn(status : Int, hs : Array[(String, String)]) -> Unit {
+        if reply_is_event_stream(hs) {
+          release()
+        }
+        on_head0(status, hs)
+      }
       if header_said(headers, BULK_HEADER).is_some() {
         self.read_bulk_k(method_name, path, headers, body, on_head, on_piece, k, trace=self.trace_fence(headers))
         return
