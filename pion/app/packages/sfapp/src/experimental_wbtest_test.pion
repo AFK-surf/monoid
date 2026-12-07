@@ -102,7 +102,7 @@ test "实验性功能's page: its switches, each off by default and on and off a
     if !(t.all(.Switch).length() == 3) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
     if !(t.query(.Switch, label="试用新对话页") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:84: \{at}: no 试用新对话页") }
     if !(t.query(.Switch, label="试用新输入框") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:85: \{at}: no 试用新输入框") }
-    if !(!kept("board") && !kept("selectionIntent") && !kept("cmdQuote")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }
+    if !(!kept("board") && !kept("selectionIntent") && !kept("cmdQuote") && !kept("plugins")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }
     // (but the wide frame's own: the sidebar's edge over what its pane shows by 6, sfdesk/pane_view.mbt's, as
     // station_move_wbtest's move_audit has it)
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })

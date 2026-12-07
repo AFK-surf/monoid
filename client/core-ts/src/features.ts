@@ -25,6 +25,7 @@ export const FEATURES = {
   board: { stage: "experimental" },
   selectionIntent: { stage: "experimental" },
   cmdQuote: { stage: "experimental" },
+  plugins: { stage: "experimental" },
 } as const satisfies Record<string, FeatureSpec>;
 
 export type FeatureId = keyof typeof FEATURES;

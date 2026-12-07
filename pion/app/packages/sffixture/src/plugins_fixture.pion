@@ -51,6 +51,13 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
 }
 
 ///|
+/// Whether fixture `mode` begins with the workspace's plugins' switch on (实验性功能 `plugins`): their pages', but
+/// settings-plugins-off's and Bitwarden's own.
+fn fix_plugins_on(mode : String) -> Bool {
+  mode.starts_with("settings-plugin") && mode != "settings-plugins-off" && mode != "settings-plugins-off-dark" && !mode.starts_with("settings-plugin-bitwarden")
+}
+
+///|
 /// Whether the core holds nothing of the plugins in fixture `mode` (their station away since it was opened).
 fn fix_plugins_away(mode : String) -> Bool {
   mode.starts_with("settings-plugins-offline") || mode.starts_with("settings-plugin-offline")

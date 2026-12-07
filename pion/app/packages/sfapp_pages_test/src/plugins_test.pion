@@ -309,3 +309,26 @@ test "plugins: more than a page of plugins asks the next page once, each plugin 
   if collections::arr_filter(t.words(), fn(w) { w.0 == "Tool 01" }).length() != 1 { panic("each plugin once") }
   if !(t.audit() == []) { panic("many audit: " + said()) }
 }
+
+///|
+test "plugins: with 实验性功能's plugins off (by default) the page is the built-in ones alone and reads nothing of the workspace's" {
+  let asked : Array[String] = []
+  let base = sffixture::fixture("settings-plugins-off")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    asked.push(name)
+    (base.topic_read)(name, params)
+  } }
+  sfapp::new_run()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:330@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins-off", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let said = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+  if t.find("Bitwarden") is Option::None || t.find("按需开启内置插件，扩展工作区能力。") is Option::None { panic("the built-in ones as before, got: " + said) }
+  for w in ["内置插件", "工作区插件", "在 Willow 上的状态", "Linear 同步"] {
+    if collections::arr_iter(t.words()).any(fn(x) { x.0 == w }) { panic("nothing of the workspace's plugins: " + w + " in " + said) }
+  }
+  if asked.contains("plugins") || asked.contains("plugin") { panic("no plugins topic read: " + asked.join(", ")) }
+  if !(t.audit() == []) { panic("off audit: " + said) }
+}

@@ -2230,6 +2230,9 @@ fn fixture_experimental_items_json(test_channel : Bool, on : collections::Ordere
 fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
     ({ let pairs : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(pairs) })
+  } else if fix_plugins_on(mode) {
+    // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
+    ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
   } else {
     collections::ordered_map_new()
   }

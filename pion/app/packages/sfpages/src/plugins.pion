@@ -67,25 +67,35 @@ fn bw_display_host(url : String) -> String {
 }
 
 ///|
-/// Built-in plugins list page (`设置 › 插件`).
+/// The plugins' page (`设置 › 插件`): the built-in ones, and the workspace's own under them while 实验性功能's
+/// `plugins` is on (off by default: then this page is the built-in ones alone, as it was, and reads nothing of the
+/// workspace's plugins).
 pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
   let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
   let theirs = workspace_plugins(core, here)
-  sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.lead") }, fn() { ["builtin", "ws-group"] }, fn(b, key) {
+  let on = fn() { settings::experimental_on(core, "plugins") }
+  let bitwarden_row = fn(g : view::View) {
+    sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.name") }, press=fn() { (core.push)(.Plugin("bitwarden")) }, fn(r) {
+      r.icon("shield-check")
+      r.title()
+      r.note(fn() { sf::t("web-pages.plugins.bitwarden.summary") })
+      r.value(fn() { bitwarden_plugin_status(view()) })
+      r.chevron()
+    }, loc="src/sfpages/plugins.pion@stillfail")
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() {
+    if on() {
+      sf::t("web-pages.plugins.leadWorkspace")
+    } else {
+      sf::t("web-pages.plugins.lead")
+    }
+  }, fn() { if on() { ["builtin", "ws-group"] } else { ["bitwarden"] } }, fn(b, key) {
     match key {
+      // (the built-in ones alone, the switch off)
+      "bitwarden" => sf::group_node(b, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail")
       "builtin" =>
-      sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) {
-        sf::group_node(s, fn(g) {
-          sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.name") }, press=fn() { (core.push)(.Plugin("bitwarden")) }, fn(r) {
-            r.icon("shield-check")
-            r.title()
-            r.note(fn() { sf::t("web-pages.plugins.bitwarden.summary") })
-            r.value(fn() { bitwarden_plugin_status(view()) })
-            r.chevron()
-          }, loc="src/sfpages/plugins.pion@stillfail")
-        }, loc="src/sfpages/plugins.pion@stillfail")
-      }, loc="src/sfpages/plugins.pion@stillfail")
+      sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) { sf::group_node(s, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
       _ => workspace_plugins_block_node(b, core, here, theirs, key)
     }
   })
