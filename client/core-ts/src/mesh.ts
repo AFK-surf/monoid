@@ -2438,11 +2438,11 @@ export class Mesh {
       if (curOff && this.current(addr) === cur && this.#idleOnDemand(addr)) {
         // None left to go on, and none waits on it (`#idleOnDemand`): let go of quietly into standby, dialled again on
         // the ways it may go by the next to ask.
-        this.#env.runner.fork(this.release(addr));
+        this.#env.runner.fork(this.#releaseLost(addr, cur, () => this.#again(addr, cur.credentials)));
       } else if (curOff && this.current(addr) === cur) {
         // None left to go on: dialled again now on the ways it may go, not as the next request finds it gone; the relay
         // endpoints none goes on then let go.
-        this.#env.runner.fork(Effect.andThen(Effect.ignore(this.link(addr, cur.credentials, undefined, undefined, "again"), { log: "Unhandled", message: "link opened" }), this.#letGo()));
+        this.#env.runner.fork(this.#again(addr, cur.credentials));
       } else if (this.#links.get(addr)?.result === null) {
         // Being opened on the ways of before: tried beside on the ways it may go now (the first through on a way it may
         // not go is let go: `link`).
@@ -3212,6 +3212,11 @@ export class Mesh {
     return state !== undefined && (state.holds > 0 || state.activeStreams > 0);
   }
 
+  /// Dialled again at once (`again`) on the ways it may go, the relay endpoints none goes on then let go.
+  #again(addr: string, credentials: CredentialSource): Effect.Effect<void> {
+    return Effect.andThen(Effect.ignore(this.link(addr, credentials, undefined, undefined, "again"), { log: "Unhandled", message: "link opened" }), this.#letGo());
+  }
+
   /// On demand (`setOnDemand`: reached another way meanwhile) with nothing holding it and no stream open on it: a link
   /// of it that is lost is let go of into standby rather than dialled again (`again`) for no one; the next to ask
   /// dials it. Off demand, held or streaming, it is dialled again at once as before.
@@ -3309,10 +3314,19 @@ export class Mesh {
 
   /// Close transport ways without reporting a logical station outage.
   release(addr: string): Effect.Effect<void> {
-    return this.#release(addr, this.#leaseState(addr));
+    return Effect.asVoid(this.#release(addr, this.#leaseState(addr)));
   }
 
-  #release(addr: string, state: ReclaimState, timer?: NonNullable<ReclaimState["timer"]>): Effect.Effect<void> {
+  /// A lost link of a place idle on demand let go of into standby (`#idleOnDemand`), looked at again under its lease's
+  /// lock (`#release`, as `lease.pion` `release` answers at once): one held or streaming meanwhile is not let go of, but
+  /// goes the way of any other (`otherwise`), never left on the dead link with no one dialling it.
+  #releaseLost(addr: string, cur: Link, otherwise: () => Effect.Effect<void>): Effect.Effect<void> {
+    return Effect.flatMap(this.#release(addr, this.#leaseState(addr)), (released) =>
+      released || this.#closed || this.current(addr) !== cur ? Effect.void : otherwise());
+  }
+
+  /// Whether it was let go of.
+  #release(addr: string, state: ReclaimState, timer?: NonNullable<ReclaimState["timer"]>): Effect.Effect<boolean> {
     return Effect.andThen(state.lock.withPermits(1)(Effect.sync(() => {
       if ((timer !== undefined && state.timer !== timer) || !this.#canRelease(addr, state)) return false;
       const opening = this.#links.get(addr);
@@ -3349,7 +3363,7 @@ export class Mesh {
       this.#keepDays();
       this.#keepQuality();
       return true;
-    })), (released) => released ? this.#letGo() : Effect.void);
+    })), (released) => released ? Effect.as(this.#letGo(), true) : Effect.succeed(false));
   }
 
   /// `said`: what else its asker says of why it is dialled (a fallback's reason: `hub_fallback_code`), owned on the
@@ -4622,12 +4636,15 @@ export class Mesh {
         this.#lostMain.add(addr);
         // On demand with nothing on it (reached another way meanwhile, no hold, no stream open): let go of quietly
         // into standby, dialled again by the next to ask, never at once for no one (`#idleOnDemand`).
+        const redial = () => {
+          this.dropLink(addr);
+          return Effect.ignore(this.link(addr, credentials, undefined, undefined, "again"), { log: "Unhandled", message: "link opened" });
+        };
         if (this.#idleOnDemand(addr)) {
-          this.#env.runner.fork(this.release(addr));
+          this.#env.runner.fork(this.#releaseLost(addr, cur, () => Effect.suspend(redial)));
           return;
         }
-        this.dropLink(addr);
-        this.#env.runner.fork(Effect.ignore(this.link(addr, credentials, undefined, undefined, "again"), { log: "Unhandled", message: "link opened" }));
+        this.#env.runner.fork(redial());
       }
       return;
     }

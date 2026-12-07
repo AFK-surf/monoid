@@ -1561,6 +1561,35 @@ for (const mode of ["idle on demand", "held on demand", "off demand"] as const) 
   });
 }
 
+/// A lost idle on-demand link's release is decided under its lease's lock (`#releaseLost`, as `lease.pion` `release`
+/// answers at once): one that asks for the station in the same turn (a hold, a request) never gets the dead link; it
+/// finds the place standing by and dials it, or, held before the release took the lock, has it dialled again.
+sim("a_caller_in_the_same_turn_as_a_lost_idle_on_demand_link_never_gets_the_dead_link", async (s) => {
+  const ours = s.relay("https://a.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const own = s.relay("https://own.relay.test/", { device: { ms: 30 }, station: { ms: 30 } });
+  const station = await s.stationOn(ours, [own]);
+  const mesh = await s.run(Mesh.make({ ...env(s), onDemandIdleFgMs: 60 * 60_000 }, [ours]));
+  const id = `w/${station.id()}`;
+  const scope = s.runner.child();
+  try {
+    mesh.setOnDemand(id, true);
+    const first = await s.run(mesh.link(id, grants("ok", { n: 0 }), [], []));
+    await s.time.pass(TICK_MS);
+    mesh.setWays(id, [own], ["ours"]);
+    // (in the same turn: a page holds it and a request asks for it)
+    s.runner.fork(Effect.scoped(Effect.andThen(mesh.hold(id, "detail-view"), Effect.never)), scope);
+    const asked = s.runner.run(mesh.link(id, grants("ok", { n: 0 }), [own], ["ours"]));
+    const next = await s.settle(asked);
+    assert.notEqual(next, first);
+    assert.equal(next.usable(), true, "a live link, never the dead one");
+    assert.equal((await request(s, next, head("/admin/api/overview"))).status, 200);
+    assert.equal(mesh.isStandby(id), false);
+  } finally {
+    s.runner.close(scope);
+    await close(s, station, mesh);
+  }
+});
+
 /// The core closed while a link is dialled beside one gone quiet: the link that opens after it is let go, not left
 /// open (the dial is the core's fiber, not the race's, so it goes on past the race; mesh.ts `#race`).
 sim("a_link_dialled_beside_one_gone_quiet_as_the_core_closes_is_let_go", async (s) => {
