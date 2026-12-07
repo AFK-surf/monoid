@@ -13465,6 +13465,371 @@
           "fairShare": null
         }
       }
+    },
+    {
+      "id": "open-models-bucket-that-disabled-the-model-never-spills-capacity",
+      "description": "The edge station's one bucket lists no models and says disabledModels (given out of order, one twice): the world says them in order, once each. Full at 8 of 8, it is refused for the model asked (MODEL_UNSUPPORTED), never for its sessions, so a rule that spills over on capacity alone refuses the chat.",
+      "input": {
+        "stations": [
+          {
+            "id": "station-edge-1",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 1
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "edge"
+              },
+              "egressGroup": "edge-a",
+              "taskCpuSlots": 8,
+              "taints": [
+                {
+                  "key": "egress",
+                  "value": "edge-only",
+                  "effect": "NoSchedule"
+                }
+              ],
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "billing": "prepaid",
+                  "egressGroup": "edge-a",
+                  "usableCount": 1,
+                  "maxConcurrent": 8,
+                  "activeSessions": 8,
+                  "disabledModels": [
+                    "gpt-6.2-astra",
+                    "gpt-6.1-mini",
+                    "gpt-6.2-astra"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "station-gen-1",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 2
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8,
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "billing": "prepaid",
+                  "egressGroup": "general",
+                  "usableCount": 1,
+                  "maxConcurrent": 8,
+                  "activeSessions": 0,
+                  "models": [
+                    "gpt-6.2-astra"
+                  ],
+                  "labels": {
+                    "pool": "general"
+                  },
+                  "taints": [],
+                  "priority": 100
+                }
+              ]
+            }
+          }
+        ],
+        "accounts": [],
+        "requestRuntime": "codex",
+        "allowLegacyFallback": true
+      },
+      "policy": {
+        "version": 1,
+        "pools": [
+          {
+            "name": "edge",
+            "labels": {
+              "pool": "edge"
+            }
+          },
+          {
+            "name": "general",
+            "labels": {
+              "pool": "general"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "id": "edge-connect",
+            "match": {
+              "kind": "chat_placement",
+              "connectId": "edge-connect"
+            },
+            "tolerations": [
+              "egress=edge-only"
+            ],
+            "tiers": [
+              {
+                "name": "primary",
+                "pool": "edge"
+              },
+              {
+                "name": "general",
+                "pool": "general"
+              }
+            ],
+            "spilloverOn": [
+              "capacity"
+            ]
+          }
+        ]
+      },
+      "request": {
+        "kind": "chat_placement",
+        "source": "connect",
+        "connectId": "edge-connect",
+        "key": "thread-1",
+        "channel": "room-1",
+        "runtime": "codex",
+        "model": "gpt-6.2-astra"
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "world.accounts.0.disabledModels.0",
+          "eq": "gpt-6.1-mini"
+        },
+        {
+          "path": "world.accounts.0.disabledModels.1",
+          "eq": "gpt-6.2-astra"
+        },
+        {
+          "path": "world.accounts.0.disabledModels.*",
+          "count": 2
+        },
+        {
+          "path": "world.accounts.1.disabledModels",
+          "count": 0
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "has": "MODEL_UNSUPPORTED"
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "lacks": "GLOBAL_CAP_REACHED"
+        },
+        {
+          "path": "result.decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "result.decision.why",
+          "eq": "no_candidate"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "station-edge-1",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "edge"
+            },
+            "taints": [
+              {
+                "key": "egress",
+                "value": "edge-only",
+                "effect": "NoSchedule"
+              }
+            ],
+            "egressGroup": "edge-a",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 1,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "station-gen-1",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 2,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "summary:station-edge-1:0",
+            "profileId": "summary:station-edge-1:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-edge-1",
+            "shareScope": "host",
+            "summary": true,
+            "egressGroup": "edge-a",
+            "disabledModels": [
+              "gpt-6.1-mini",
+              "gpt-6.2-astra"
+            ],
+            "health": {
+              "globalActiveSessions": 8,
+              "maxConcurrentSessions": 8
+            }
+          },
+          {
+            "id": "summary:station-gen-1:0",
+            "profileId": "summary:station-gen-1:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-gen-1",
+            "shareScope": "host",
+            "summary": true,
+            "egressGroup": "general",
+            "models": [
+              "gpt-6.2-astra"
+            ],
+            "labels": {
+              "pool": "general"
+            },
+            "taints": [],
+            "priority": 100,
+            "health": {
+              "globalActiveSessions": 0,
+              "maxConcurrentSessions": 8
+            }
+          }
+        ]
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "edge-connect",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "primary",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            },
+            {
+              "name": "general",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "summary:station-edge-1:0",
+              "tier": "primary",
+              "code": "MODEL_UNSUPPORTED",
+              "detail": "summary:station-edge-1:0 does not serve gpt-6.2-astra"
+            },
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "primary",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
     }
   ]
 }

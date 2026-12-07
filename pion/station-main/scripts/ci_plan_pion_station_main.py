@@ -82,6 +82,7 @@ WORKFLOW_WIDE_EXACT = frozenset({
 SHARED_STATION_PREFIXES = (
     "pion/station/packages/",
     "pion/rules/packages/",
+    "pion/sched/packages/sched_core/",
     "pion/base/packages/base_codec/",
 )
 

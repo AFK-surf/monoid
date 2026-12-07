@@ -111,6 +111,10 @@
       {
         "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
         "test": "rihc parity(legacy-decision-session-dropped, legacy-decision-session-store & legacy-decision-time-store): startup pre-enqueue completes pending decision backfills after handover"
+      },
+      {
+        "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+        "test": "hub-rig(wave3-legacy-decision-session-dropped): live ReadIndexBuilder Scope worker drains complete=2 stale decision_session after handover"
       }
     ],
     "bugs_fixed": [
@@ -132,6 +136,10 @@
       {
         "file": "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion",
         "test": "rihc parity(legacy-decision-session-dropped, legacy-decision-session-store & legacy-decision-time-store): startup pre-enqueue completes pending decision backfills after handover"
+      },
+      {
+        "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+        "test": "hub-rig(wave3-legacy-decision-session-store): live ReadIndexBuilder Scope worker completes 80-row decision_session backfill after handover"
       }
     ],
     "bugs_fixed": [

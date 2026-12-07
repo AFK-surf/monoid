@@ -444,6 +444,9 @@ pub struct Account {
   profile_id : String
   runtime : String
   models : Array[String]
+  ///| The models it runs none of (`disabledModels`): what an account with no `models` list says where it takes any
+  ///| model but these.
+  disabled_models : Array[String]
   billing : String
   priority : Double
   host : String
@@ -486,6 +489,7 @@ pub fn account_of(v : form::Json) -> Account {
     profile_id: jstr(v, "profileId", id),
     runtime: jstr(v, "runtime", ""),
     models: jstrs(v, "models"),
+    disabled_models: jstrs(v, "disabledModels"),
     billing: billing,
     priority: if priority >= 0.0 { priority } else { -1.0 },
     host: jstr(v, "hostStationId", ""),
@@ -887,6 +891,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         profile_id: a.profile_id,
         runtime: a.runtime,
         models: a.models,
+        disabled_models: a.disabled_models,
         billing: billing,
         priority: priority,
         host: a.host,

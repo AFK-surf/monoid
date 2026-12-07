@@ -38,7 +38,10 @@ fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, poo
     ("GET","/scheduling/policy") => SettingsAnswered(sched_policy_get(self.db,a))
     ("PUT","/scheduling/policy") => {
       let (r,changed) = sched_policy_put(self.db,self.events,a)
-      if changed { self.sched_sync(Some(a.viewer.workspace)) }
+      if changed {
+        match sched_policy_read(self.db,a.viewer.workspace) { Ok(p) => self.sched_stands(a.viewer.workspace,p); Err(_) => () }
+        self.sched_sync(Some(a.viewer.workspace))
+      }
       SettingsAnswered(r)
     }
     ("PUT","/scheduling/station") => {
@@ -99,7 +102,7 @@ fn sched_policy_put(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -
     Ok((was,now)) => {
       if stale(was) { return (sched_reply(409,[("ok",base_codec::json_bool(false)),("error",base_codec::json_str("the scheduling policy was changed meanwhile: read it again")),("epoch",base_codec::json_int64(was.epoch)),("policyHash",base_codec::json_str(was.hash))]),false) }
       let changed = !now.same(was)
-      if changed { sched_policy_told(events,ws,now) }
+      if changed { sched_policy_kept(ws,now); sched_policy_told(events,ws,now) }
       (sched_reply(200,now.fields(before=[("ok",base_codec::json_bool(true))])),changed)
     }
   }
@@ -142,18 +145,18 @@ fn Remoting::sched_evaluate(self : Remoting, w : World, owner : TurnOwner, pool 
   let policy = match sched_eval_policy(self.db,v.workspace,body) { Ok(p) => p; Err(e) => return SettingsAnswered(said(500,e)) }
   match sched_eval_refused(policy,body,simulate) { Some(r) => return SettingsAnswered(r); None => () }
   let now_ms = match prop(body,"nowMs") { Num(_,_) => prop(body,"nowMs"); _ => base_codec::json_int64(host_shim::wall_ms()) }
-  let job = fn(world : base_codec::Json) -> SchedEvalJob {
-    SchedEvalJob::{ask:ask,plugins:self.plugins,ws:v.workspace,simulate:simulate,policy:base_codec::json_stringify(policy),world:base_codec::json_stringify(world),body:base_codec::json_stringify(body),now_ms:base_codec::json_stringify(now_ms)}
+  // (`live`: the world is the stations' as they are now, projected for each request on the pool)
+  let job = fn(world : base_codec::Json, live : Bool) -> SchedEvalJob {
+    SchedEvalJob::{ask:ask,plugins:self.plugins,ws:v.workspace,simulate:simulate,policy:base_codec::json_stringify(policy),world:base_codec::json_stringify(world),live:live,body:base_codec::json_stringify(body),now_ms:base_codec::json_stringify(now_ms)}
   }
   match prop(body,"world") {
-    Obj(_) => if pool.submit(SchedEvaluate(job(prop(body,"world")))) { SettingsLater } else { SettingsAnswered(said(503,"the station is busy; try again shortly")) }
+    Obj(_) => if pool.submit(SchedEvaluate(job(prop(body,"world"),false))) { SettingsLater } else { SettingsAnswered(said(503,"the station is busy; try again shortly")) }
     _ => {
-      let data = owner.data
       let ws = v.workspace
       self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
         match rows {
           Err(e) => { let r = sched_reply(503,[("ok",base_codec::json_bool(false)),("error",base_codec::json_str("the workspace's stations could not be listed: " + e))]); ask.answer(r.status,"application/json",r.body) }
-          Ok(rs) => if !pool.submit(SchedEvaluate(job(sched_world(w,data,ws,rs)))) { ask.answer(503,"application/json",said(503,"the station is busy; try again shortly").body) }
+          Ok(rs) => if !pool.submit(SchedEvaluate(job(sched_live_input(w,self.db,owner,ws,rs),true))) { ask.answer(503,"application/json",said(503,"the station is busy; try again shortly").body) }
         }
       })
       SettingsLater
@@ -168,7 +171,9 @@ struct SchedEvalJob {
   ws : String
   simulate : Bool
   policy : String
+  // The world given, or (`live`) what pion/sched projects the stations' own world of (scheduling_world.pion).
   world : String
+  live : Bool
   body : String
   now_ms : String
 }
@@ -178,7 +183,7 @@ fn SchedEvalJob::run(self : SchedEvalJob, w : World) -> Unit {
   // (the plugins loaded for this evaluation alone, on this thread, and let go once it is answered)
   let plugins = match self.plugins { Some(p) => Some(p.sched_plugins(w,self.ws)); None => None }
   let decide = fn(input : form::Json) -> form::Json { match plugins { Some(p) => p.decide(input); None => sched_core::decide_json(input) } }
-  let r = sched_answer_with(decide,self.simulate,j(self.policy),j(self.world),j(self.body),j(self.now_ms))
+  let r = sched_answer_with(decide,self.simulate,j(self.policy),j(self.world),j(self.body),j(self.now_ms),live=self.live)
   match plugins {
     Some(p) => { for id in p.done() { io_eprintln(w,"plugins: " + id + " still holds memory after an evaluation") } }
     None => ()
@@ -214,24 +219,37 @@ fn sched_eval_refused(policy : base_codec::Json, body : base_codec::Json, simula
 }
 
 // One decision; the policy, the world, the time and the seed as sched_core takes them, made once for every request.
-fn sched_decide(decide : (form::Json) -> form::Json, given : Array[(String,form::Json)], request : base_codec::Json) -> base_codec::Json {
+fn sched_decide(given : Array[(String,form::Json)], request : base_codec::Json) -> base_codec::Json {
+  sched_decide_with(fn(input : form::Json) -> form::Json { sched_core::decide_json(input) },given,request)
+}
+
+// `sched_decide`, made by `decide`.
+fn sched_decide_with(decide : (form::Json) -> form::Json, given : Array[(String,form::Json)], request : base_codec::Json) -> base_codec::Json {
   let input : Array[(String,form::Json)] = [("request",station_rules_bridge::base_to_form(request))]
   for kv in given { input.push(kv) }
   station_rules_bridge::form_to_base(decide(form::Json::Obj(input)))
 }
 
-fn sched_answer(simulate : Bool, policy : base_codec::Json, world : base_codec::Json, body : base_codec::Json, now_ms : base_codec::Json) -> host_http::Reply {
-  sched_answer_with(fn(input : form::Json) -> form::Json { sched_core::decide_json(input) },simulate,policy,world,body,now_ms)
+// (`live`: `world` is a projection's input, projected for each request's runtime: a station from before, which says
+// no account summary, is taken to have one account of the runtime asked for)
+fn sched_answer(simulate : Bool, policy : base_codec::Json, world : base_codec::Json, body : base_codec::Json, now_ms : base_codec::Json, live : Bool = false) -> host_http::Reply {
+  sched_answer_with(fn(input : form::Json) -> form::Json { sched_core::decide_json(input) },simulate,policy,world,body,now_ms,live=live)
 }
 
-fn sched_answer_with(decide : (form::Json) -> form::Json, simulate : Bool, policy : base_codec::Json, world : base_codec::Json, body : base_codec::Json, now_ms : base_codec::Json) -> host_http::Reply {
+// `sched_answer`, each decision made by `decide` (`decide_json`, or with the workspace's schedule plugins).
+fn sched_answer_with(decide : (form::Json) -> form::Json, simulate : Bool, policy : base_codec::Json, world : base_codec::Json, body : base_codec::Json, now_ms : base_codec::Json, live : Bool = false) -> host_http::Reply {
   match canonical_policy(policy) { Err(errors) => return sched_refused(400,errors); Ok(_) => () }
-  let given : Array[(String,form::Json)] = [
-    ("policy",station_rules_bridge::base_to_form(policy)),("world",station_rules_bridge::base_to_form(world)),("nowMs",station_rules_bridge::base_to_form(now_ms)),
-  ]
-  match prop(body,"seed") { Null => (); seed => given.push(("seed",station_rules_bridge::base_to_form(seed))) }
+  let base : Array[(String,form::Json)] = [("policy",station_rules_bridge::base_to_form(policy)),("nowMs",station_rules_bridge::base_to_form(now_ms))]
+  match prop(body,"seed") { Null => (); seed => base.push(("seed",station_rules_bridge::base_to_form(seed))) }
+  let fixed = if live { form::Json::Null } else { station_rules_bridge::base_to_form(world) }
+  let decide_one = fn(request : base_codec::Json) -> base_codec::Json {
+    let given : Array[(String,form::Json)] = []
+    for kv in base { given.push(kv) }
+    given.push(("world",if live { station_rules_bridge::base_to_form(sched_projected(world,runtime=field(request,"runtime"))) } else { fixed }))
+    sched_decide_with(decide,given,request)
+  }
   if !simulate {
-    let out = sched_decide(decide,given,prop(body,"request"))
+    let out = decide_one(prop(body,"request"))
     let lines : Array[base_codec::Json] = []
     for l in sched_core::explain_lines(station_rules_bridge::base_to_form(out)) { lines.push(base_codec::json_str(l)) }
     let ok = prop(out,"ok") is Bool(true)
@@ -251,7 +269,7 @@ fn sched_answer_with(decide : (form::Json) -> form::Json, simulate : Bool, polic
   let mut spilled_n = 0
   let requests = values(prop(body,"requests"))
   for i in 0..<requests.length() {
-    let out = sched_decide(decide,given,requests[i])
+    let out = decide_one(requests[i])
     let decision = prop(out,"decision")
     let trace = prop(out,"trace")
     let ok = prop(out,"ok") is Bool(true)

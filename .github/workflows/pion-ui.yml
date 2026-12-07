@@ -3459,6 +3459,9 @@ jobs:
             "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
             "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
               --check pion/sched/packages/sched_core/conformance_vectors_test.pion
+            "$RUNNER_TEMP/stillfail-sched" projection pion/sched/vectors/projection.json
+            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/projection.json \
+              --check pion/sched/packages/sched_core/projection_vectors_test.pion
             # (schedule plugins on pion/wasm_vm: each vector twice on the same plugins, the CLI as its own
             # process held to sched_plugin in process byte for byte, the hand-assembled test plugins to their generator)
             "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json

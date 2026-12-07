@@ -178,6 +178,28 @@ test("a_prompt_is_the_messages_it_carried_and_embers_words_around_them", () => {
   assert.equal(old[0].agent, true);
 });
 
+test("workspace_projects_is_stripped_only_as_the_station_writes_it", () => {
+  const note = (text: string) => parsePrompt(text)[1];
+  // Prose that names the tag, not at a line start or not closed, is kept whole.
+  assert.equal(note("Why does <workspace-projects> leak in history?"), "Why does <workspace-projects> leak in history?");
+  assert.equal(note("Look at <workspace-projects>\nIt leaks.\nFix it."), "Look at <workspace-projects>\nIt leaks.\nFix it.");
+  assert.equal(note("<workspace-projects>\nIt leaks.\nFix it."), "<workspace-projects>\nIt leaks.\nFix it.");
+  assert.equal(note('Keep going.\n<workspace-projects>Projects: "alpha"'), 'Keep going.\n<workspace-projects>Projects: "alpha"');
+  // An empty block is taken alone, the words after it kept.
+  assert.equal(note("<workspace-projects>\n</workspace-projects>\n\nKeep going."), "Keep going.");
+  // A block between lines leaves the lines around it apart.
+  assert.equal(note('Before.\n<workspace-projects>\nTags: "ops"\n</workspace-projects>\nAfter.'), "Before.\nAfter.");
+  // A block the station cut short runs to the end only when the text is clipped.
+  assert.equal(note('Heads up.\n<workspace-projects>\nProjects: "alpha", "long-name\n… (40 more characters)'), "Heads up.");
+  // A person's own message that mentions the tag keeps its words.
+  const body = "Why does <workspace-projects> show?\n<workspace-projects>\nTags: \"x\"\n</workspace-projects>";
+  const [messages, rest] = parsePrompt(
+    '<workspace-projects>\nTags: "ops"\n</workspace-projects>\n\n' + `<message via="web" connect="chat" thread="CHT/1.0" from="Ada (ada@x)" ts="1.0">\n${body}\n</message>`,
+  );
+  assert.equal(rest, "");
+  assert.deepEqual(messages.map((m) => m.text), [body]);
+});
+
 test("another_chats_letter_goes_by_that_chats_name_without_its_heading", () => {
   // station instructions.ts: a letter from a chat of another station is told `from="another agent"`; its heading names
   // the chat (Slack's form in a Slack thread, Markdown's in a chat), as the chat's page reads it (views.ts `sentFrom`).
@@ -1044,6 +1066,53 @@ test("codex_exec_wrappers_and_multi_runtime_tools_are_unwrapped_and_labeled", ()
     rec.messages[0].text,
     "> 根因找到了。不是 Remotion 渲染慢，是 **Claude Code 的 Bash 工具把后台进程 stdout 管道握住了 12 分钟**。 …\n\n那现在怎么修？\n[附件: shot.png]",
   );
+
+  // 6b. <workspace-projects> header (including adversarial names containing closing tag, clipped blocks, and single-line form) is stripped from note
+  const withWorkspaceProjects = presentHistory(
+    {
+      timeline: [
+        {
+          kind: "user",
+          text:
+            "[Delivered at 2026-12-06T10:00:00.000Z (UTC)]\n" +
+            "<workspace-projects>\n" +
+            'Tags: "ops", "backend"\n' +
+            "</workspace-projects>\n\n" +
+            '<message via="web" connect="chat" thread="CHAT/1.0" from="Ada (ada@x)" ts="1.0">check status</message>',
+        },
+        {
+          kind: "user",
+          text:
+            "[Delivered at 2026-12-06T10:01:00.000Z (UTC)]\n" +
+            "<workspace-projects>\n" +
+            'Projects: "alpha", "x</workspace-projects>y"\n' +
+            'Tags: "ops"\n' +
+            "</workspace-projects>\n\n" +
+            "Keep going.\n" +
+            '<message via="web" connect="chat" thread="CHAT/1.0" from="Ada (ada@x)" ts="2.0">next</message>',
+        },
+        {
+          kind: "user",
+          text:
+            '<workspace-projects>Projects: "alpha"</workspace-projects>\n' +
+            '<message via="web" connect="chat" thread="CHAT/1.0" from="Ada (ada@x)" ts="3.0">single</message>',
+        },
+        {
+          kind: "user",
+          text:
+            '<message via="web" connect="chat" thread="CHAT/1.0" from="Ada (ada@x)" ts="4.0">clipped</message>\n' +
+            "<workspace-projects>\n" +
+            'Projects: "alpha", "long-name\n' +
+            "… (40 more characters)",
+        },
+      ],
+    },
+    cx([], [], []),
+  );
+  assert.equal(withWorkspaceProjects.items[0].body.content.note, null, "<workspace-projects> must not leak as a still.fail reminder note");
+  assert.equal(withWorkspaceProjects.items[1].body.content.note, "Keep going.", "real reminder survives while adversarial <workspace-projects> is stripped whole");
+  assert.equal(withWorkspaceProjects.items[2].body.content.note, null, "single-line <workspace-projects> is stripped");
+  assert.equal(withWorkspaceProjects.items[3].body.content.note, null, "clipped <workspace-projects> is stripped");
 
   // 7. Turn-state marks preserve full multi-line / >200-char reasons uncut so the UI can fold to one line and expand the whole text
   const longDoneReason =

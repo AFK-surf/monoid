@@ -752,5 +752,9 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: r2_parity_e2e_all")
     Err(e) => return fail(w, e)
   }
+  match test_agent_env_connect_proxy_e2e(w) {
+    Ok(_) => io_println(w, "PASS: agent_env_connect_proxy_e2e")
+    Err(e) => return fail(w, e)
+  }
   0
 }

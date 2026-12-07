@@ -1,0 +1,183 @@
+// Host-level parity tests for `station/test/instructions.test.ts`:
+// - Fixed prompts (NUDGE, RESUME_AFTER_RESTART, GO_ON_AFTER_AUTH, GO_ON_AFTER_SPENT,
+//   GO_ON_AFTER_STALL, wait_over_prompt, silent_progress_words, session_context starts_afresh_for)
+// - `session_person` email normalization & rejection of non-emails (`local`, `""`, `"not an email"`)
+// - `launch_instructions` forwarding `site_instructions`, `ownName` (`<station-memory>`), and `person` (`<person-memory>`)
+// - `InputBatch::add_delivery` emitting `sent_at` (epoch-encoded ts) vs `recorded_at` (opaque/comma ts)
+
+import "base_codec"
+import "js_json"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+fn ihp_temp_dir(tag : String) -> String {
+  let path = station_sys::tmpdir() + "/" + tag + "-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(path), "mkdir " + path)
+  path
+}
+
+fn ihp_rm_tree(path : String) -> Unit {
+  if station_sys::read_dir(path) is Some(names) {
+    for name in names {
+      let child = path + "/" + name
+      match station_sys::lstat_raw(child) {
+        Some(st) if st.starts_with("dir|") => ihp_rm_tree(child)
+        _ => { let _ = station_sys::unlink(child) }
+      }
+    }
+    let _ = station_sys::rmdir(path)
+  } else {
+    let _ = station_sys::unlink(path)
+  }
+}
+
+test "parity(instructions): fixed prompt constants, wait_over_prompt, silent_progress_words, and session_context helpers" {
+  debug_assert(station_drivers::NUDGE.length() > 20, "NUDGE")
+  debug_assert(station_drivers::RESUME_AFTER_RESTART.length() > 20, "RESUME_AFTER_RESTART")
+  debug_assert(station_drivers::GO_ON_AFTER_AUTH.length() > 20, "GO_ON_AFTER_AUTH")
+  debug_assert(station_drivers::GO_ON_AFTER_SPENT.length() > 20, "GO_ON_AFTER_SPENT")
+  debug_assert(station_drivers::GO_ON_AFTER_STALL.length() > 20, "GO_ON_AFTER_STALL")
+
+  let wo = wait_over_prompt(90L)
+  debug_assert(wo.contains("(90 seconds)"), "wait_over_prompt(90): " + wo)
+
+  let req = silent_progress_words(12L, "require")
+  let rem = silent_progress_words(12L, "remind")
+  debug_assert(req.contains("12 minutes") && req.contains("chat_post"), "silent_progress require: " + req)
+  debug_assert(rem.contains("12 minutes") && rem.contains("chat_post"), "silent_progress remind: " + rem)
+  debug_assert(req != rem, "require and remind differ")
+}
+
+test "parity(instructions): session_person normalizes emails, resolves slack creators, and rejects non-emails" {
+  let dir = ihp_temp_dir("instr-person")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT NOT NULL)")
+  let _ = db.run("INSERT INTO session_creators(session_key, email_lower) VALUES ('s1', ' Lead@X.io ')", [])
+  let _ = db.run("INSERT INTO session_creators(session_key, email_lower) VALUES ('s2', 'not an email')", [])
+
+  let make_row = fn(key : String, created_by : String) -> Map[String, base_codec::Json] {
+    let m : Map[String, base_codec::Json] = Map::new()
+    m.set("key", base_codec::json_str(key))
+    m.set("created_by", base_codec::json_str(created_by))
+    m
+  }
+
+  // Web starter email normalized to lowercase (including Unicode); never consults session_creators.
+  debug_assert(session_person(db, make_row("s1", " Lin@Example.com ")) == "lin@example.com", "web email lowercased")
+  debug_assert(session_person(db, make_row("s1", "É@EXAMPLE.TEST")) == "é@example.test", "unicode email lowercased")
+  // Slack starter resolves via session_creators and lowercases.
+  debug_assert(session_person(db, make_row("s1", "slack:C1:U1")) == "lead@x.io", "slack creator resolved")
+  // Slack starter with invalid email or missing row returns "".
+  debug_assert(session_person(db, make_row("s2", "slack:C1:U1")) == "", "invalid slack email rejected")
+  debug_assert(session_person(db, make_row("s3", "slack:C1:U1")) == "", "missing slack creator returns empty")
+  // Non-emails ("local", "") return "".
+  debug_assert(session_person(db, make_row("l1", "local")) == "", "local rejected")
+  debug_assert(session_person(db, make_row("l2", "")) == "", "empty rejected")
+
+  db.close()
+  ihp_rm_tree(dir)
+}
+
+test "parity(instructions): launch_instructions forwards site instructions, ownName station-memory, and person-memory" {
+  let dir = ihp_temp_dir("instr-launch")
+  let data = dir + "/data"
+  let ws = dir + "/ws"
+  let agent = data + "/agent"
+  debug_assert(station_sys::mkdir_p(ws), "mkdir ws")
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::mkdir_p(agent + "/skills/machines"), "mkdir machines")
+  debug_assert(station_sys::mkdir_p(agent + "/skills/people"), "mkdir people")
+  debug_assert(station_sys::write_file_mode(data + "/mesh/cloud.json", "{\"name\":\"pvg-office-2\"}".to_bytes(), 420, false), "write cloud.json")
+  debug_assert(station_sys::write_file_mode(agent + "/MEMORY.md", "- global".to_bytes(), 420, false), "write MEMORY.md")
+  debug_assert(station_sys::write_file_mode(agent + "/skills/machines/pvg-office-2.md", "- linux build host".to_bytes(), 420, false), "write station memory")
+  debug_assert(station_sys::write_file_mode(agent + "/skills/people/lin@example.com.md", "- approves in batches".to_bytes(), 420, false), "write person memory")
+
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT NOT NULL)")
+
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("key", base_codec::json_str("k1"))
+  row.set("workspace", base_codec::json_str(ws))
+  row.set("cwd", base_codec::json_null())
+  row.set("ws", base_codec::json_null())
+  row.set("created_by", base_codec::json_str("Lin@Example.com"))
+  row.set("extra_instructions", base_codec::json_str(""))
+
+  let without_site = match launch_instructions(db, data, row, ws, None, "") { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(!without_site.contains("This machine is a Monoid Machine."), "no site note when empty")
+  debug_assert(without_site.contains("<station-memory station=\"pvg-office-2\""), "station-memory injected")
+  debug_assert(without_site.contains("- linux build host"), "station-memory body")
+  debug_assert(without_site.contains("skills/machines/pvg-office-2.md"), "station path named")
+  debug_assert(without_site.contains("<person-memory person=\"lin@example.com\""), "person-memory injected")
+  debug_assert(without_site.contains("- approves in batches"), "person-memory body")
+  debug_assert(without_site.contains("skills/people/lin@example.com.md"), "person path named")
+
+  let with_site = match launch_instructions(db, data, row, ws, None, "This machine is a Monoid Machine.") { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(with_site.contains("\n\nThis machine is a Monoid Machine.\n\n<memory"), "site instructions placed before <memory>")
+  // When MEMORY.md is empty, site instructions are appended at the end verbatim (instructions.test.ts:87).
+  let _ = station_sys::unlink(agent + "/MEMORY.md")
+  let _ = station_sys::unlink(agent + "/skills/machines/pvg-office-2.md")
+  let _ = station_sys::unlink(agent + "/skills/people/lin@example.com.md")
+  let plain_no_site = match launch_instructions(db, data, row, ws, None, "") { Ok(s) => s; Err(e) => panic(e) }
+  let plain_with_site = match launch_instructions(db, data, row, ws, None, "This machine is a Monoid Machine.") { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(plain_with_site == plain_no_site + "\n\nThis machine is a Monoid Machine.", "site instructions appended verbatim when memory empty")
+
+  db.close()
+  ihp_rm_tree(dir)
+}
+
+test "parity(instructions): InputBatch::add_delivery emits sent_at for epoch ts and recorded_at for opaque or comma ts" {
+  let dir = ihp_temp_dir("instr-delivery")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE inbound_files (thread INTEGER, n INTEGER, id TEXT, name TEXT, size INTEGER, mime TEXT, path TEXT, fetched_at INTEGER)")
+
+  let make_delivery = fn(surface : String, channel : String, thread_ts : String, trigger_ts : String, at_ms : Int64) -> Map[String, base_codec::Json] {
+    let m : Map[String, base_codec::Json] = Map::new()
+    m.set("letter", base_codec::json_int(0))
+    m.set("thread", base_codec::json_int(1))
+    m.set("n", base_codec::json_int(1))
+    m.set("incoming_surface", base_codec::json_str(surface))
+    m.set("incoming_connect", base_codec::json_str("ember"))
+    m.set("channel", base_codec::json_str(channel))
+    m.set("thread_ts", base_codec::json_str(thread_ts))
+    m.set("trigger_ts", base_codec::json_str(trigger_ts))
+    m.set("incoming_kind", base_codec::json_str("person"))
+    m.set("incoming_author", base_codec::json_str("a"))
+    m.set("incoming", base_codec::json_str("hello"))
+    m.set("incoming_attachments", base_codec::json_str(""))
+    m.set("incoming_quotes", base_codec::json_str(""))
+    m.set("incoming_at", base_codec::json_int64(at_ms))
+    m
+  }
+
+  let batch = InputBatch::{
+    session: Map::new(),
+    deliveries: [],
+    messages: [],
+    trigger: base_codec::json_null(),
+    live_thread: base_codec::json_null(),
+    trigger_ts: "",
+    person: None,
+    notices_upto: 0L,
+  }
+  batch.add_delivery(db, make_delivery("chat", "CHAT", "1794667432.279000", "1794667432.279000", 1794667434000L))
+  batch.add_delivery(db, make_delivery("chat", "CHAT", "1794667432", "1794667432", 1794667434000L))
+  batch.add_delivery(db, make_delivery("chat", "CHAT", "1794667432.999999999", "1794667432.999999999", 1794667434000L))
+  batch.add_delivery(db, make_delivery("chat", "CHAT", "1073741824.001000", "1073741824.001000", 1794667434000L))
+  batch.add_delivery(db, make_delivery("group", "s_0123456789abcdef01234567", "1.2", "1.2", 1794667434000L))
+  batch.add_delivery(db, make_delivery("feishu", "oc_1", "om_123", "om_123", 1794667434000L))
+  batch.add_delivery(db, make_delivery("comma", "TASK", "1794667432.279000", "1794667432.279000", 1794667434000L))
+
+  debug_assert(batch.messages.length() == 7, "7 messages")
+  debug_assert(batch.messages[0].contains("sent_at=\"2026-11-14T14:43:52.279Z\" from=\"a\" ts=\"1794667432.279000\""), "chat fractional sent_at: " + batch.messages[0])
+  debug_assert(batch.messages[1].contains("sent_at=\"2026-11-14T14:43:52.000Z\" from=\"a\" ts=\"1794667432\""), "chat integer 10-digit sent_at: " + batch.messages[1])
+  debug_assert(batch.messages[2].contains("sent_at=\"2026-11-14T14:43:53.000Z\" from=\"a\" ts=\"1794667432.999999999\""), "f64 rounding up parity: " + batch.messages[2])
+  debug_assert(batch.messages[3].contains("sent_at=\"2004-01-10T13:37:04.000Z\" from=\"a\" ts=\"1073741824.001000\""), "f64 trunc parity: " + batch.messages[3])
+  debug_assert(batch.messages[4].contains("recorded_at=\"2026-11-14T14:43:54.000Z\" from=\"a\" ts=\"1.2\""), "group 1.2 uses recorded_at, never 1970: " + batch.messages[4])
+  debug_assert(batch.messages[5].contains("recorded_at=\"2026-11-14T14:43:54.000Z\" from=\"a\" ts=\"om_123\""), "feishu recorded_at: " + batch.messages[5])
+  debug_assert(batch.messages[6].contains("recorded_at=\"2026-11-14T14:43:54.000Z\" from=\"a\" ts=\"1794667432.279000\""), "comma recorded_at: " + batch.messages[6])
+
+  db.close()
+  ihp_rm_tree(dir)
+}

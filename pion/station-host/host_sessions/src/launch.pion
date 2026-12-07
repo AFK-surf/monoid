@@ -508,11 +508,15 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
 // Whom a session works for (actor.ts `personOf`): its starter's email, a platform starter's as the station knows it.
 fn session_person(db : sql_db::Db, row : Map[String, base_codec::Json]) -> String {
   let creator = text_column(row, "created_by").trim()
-  if !creator.starts_with("slack:") { return creator }
-  match db.first("SELECT email_lower FROM session_creators WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
-    Ok(Some(r)) => text_column(r, "email_lower")
-    _ => ""
+  let candidate = if !creator.starts_with("slack:") {
+    creator
+  } else {
+    match db.first("SELECT email_lower FROM session_creators WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
+      Ok(Some(r)) => text_column(r, "email_lower").trim()
+      _ => ""
+    }
   }
+  if station_drivers::person_tag(candidate) == "" { "" } else { jscase::lower(candidate) }
 }
 
 // The Git commit identity the session's member set for its workspace (ops/git-identity.ts
