@@ -21,34 +21,32 @@ fn kv_path(data : String, ws : String, id : String) -> Option[String] {
 }
 
 fn kv_load(data : String, ws : String, id : String) -> Result[Map[String, String], String] {
-  Ok(kv_read(data, ws, id)?.1)
-}
-
-// The store's size on disk and what it holds (none yet: 0 and empty).
-fn kv_read(data : String, ws : String, id : String) -> Result[(Int64, Map[String, String]), String] {
-  let out : Map[String, String] = Map::new()
   let path = match kv_path(data, ws, id) {
     Some(p) => p
     None => return Err("not a workspace id")
   }
   match station_sys::read_file_strict_capped(path, KV_FILE_MOST) {
-    Ok(b) => {
-      match proto::parse_json_limited(b.to_string(), KV_NODES_MOST) {
-        Ok(proto::Json::Obj(fs)) => {
-          for f in fs {
-            match f.1 {
-              proto::Json::Str(v) => out.set(f.0, v)
-              _ => return Err("the plugin's store is damaged")
-            }
-          }
-        }
-        _ => return Err("the plugin's store is damaged")
-      }
-      Ok((b.length().to_int64(), out))
-    }
-    Err(station_sys::StrictReadErr::NotFound) => Ok((0L, out))
+    Ok(b) => kv_parse(b)
+    Err(station_sys::StrictReadErr::NotFound) => Ok(Map::new())
     Err(_) => Err("the plugin's store cannot be read")
   }
+}
+
+// A store's bytes as `kv_save` writes them: one JSON object of strings.
+fn kv_parse(b : Bytes) -> Result[Map[String, String], String] {
+  let out : Map[String, String] = Map::new()
+  match proto::parse_json_limited(b.to_string(), KV_NODES_MOST) {
+    Ok(proto::Json::Obj(fs)) => {
+      for f in fs {
+        match f.1 {
+          proto::Json::Str(v) => out.set(f.0, v)
+          _ => return Err("the plugin's store is damaged")
+        }
+      }
+    }
+    _ => return Err("the plugin's store is damaged")
+  }
+  Ok(out)
 }
 
 fn kv_save(data : String, ws : String, id : String, kv : Map[String, String]) -> Result[Unit, (String, String)] {

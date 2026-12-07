@@ -52,6 +52,8 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   each export it calls on a full tank of `min(fuelPerCall, HOST_FUEL_MOST)`: the ABI check, init, the call and each
   continuation. A call may burn `initial_fuel + (3 + steps) × min(fuelPerCall, HOST_FUEL_MOST)` (19 tanks under the
   host's 16 steps); that and its deadline bound its work, never `fuelPerCall` alone.
-- `GET /plugins` says each plugin's diagnostics from the one reckoning it reads its states from (no module read):
-  what the effective manifest grants, the secrets' keys and the KV store's size alone, never a secret's value or a
-  KV key or value, and a store that cannot be read is said for that plugin, never failing the whole answer.
+- `GET /plugins` says each plugin's diagnostics, to every member of the workspace, from the one reckoning it reads
+  its states from (no module read): what the effective manifest grants, the secrets' keys, the KV store's size and
+  the traps `local-state.json` keeps now, never a secret's value or a KV key or value. It runs on the syncing thread,
+  so a KV store is `lstat`ed and read only when small, within a budget for the answer; one that cannot be read is said
+  for that plugin, never failing the whole answer.
