@@ -26,18 +26,20 @@
     },
     {
       "ts_file": "station/test/chat-handover-cards.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/system_cards_test.pion",
           "test": "a chat handed here: its cards whose request is not here closed before it wakes, those of other chats left"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-chat-handover-cards): live Request::Moved settles stranded cards before waking chat while preserving kept cards and other chats"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "full replica handover.ts #show import wiring end-to-end across two stations"
-      ],
-      "notes": "Covers settle_moved_cards closing stranded cards for handed-in chats without touching other chats."
+      "missing_assertions": [],
+      "notes": "Covers settle_moved_cards unit behavior and live host_sessions::run Request::Moved (actor.pion:660 replica handover #show entrypoint) closing stranded vault cards and notifying the agent before waking while keeping present requests and leaving other chats untouched."
     },
     {
       "ts_file": "station/test/login-card-post.test.ts",
@@ -60,7 +62,7 @@
     },
     {
       "ts_file": "station/test/login-card-sync.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/logins_cards_test.pion",
@@ -73,13 +75,15 @@
         {
           "file": "pion/station-host/host_sessions/src/logins_cards_test.pion",
           "test": "login cards waiting on a station gone from every workspace here: closed; this station's own and those named, never"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/logins_cards_test.pion",
+          "test": "parity(login-card-sync): login.told exponential backoff, heard immediate retry, Refused non-retry, duplicate-end seq replacement, and 10m ask throttle"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "login.told backoff retry loop and duplicate-end idempotency over live peer transport"
-      ],
-      "notes": "Covers login.state, cross-station waiting login card lookup, and closing cards for stations gone from workspace rosters."
+      "missing_assertions": [],
+      "notes": "Covers login.state, cross-station waiting login card lookup, closing cards for stations gone from workspace rosters, and production login_tell_with/login_told_try_with/login_owed_tick_with/login_heard_with exponential backoff, heard immediate retry, Refused non-retry, duplicate-end seq replacement, and 10m card-ask throttle."
     },
     {
       "ts_file": "station/test/password-card-deadline.test.ts",
@@ -181,7 +185,7 @@
     },
     {
       "ts_file": "station/test/system-cards-e2e.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/system_cards_parity_test.pion",
@@ -194,13 +198,15 @@
         {
           "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
           "test": "parity(system-cards-e2e): full 5-kind matrix (adb, password, rig, vault, signin) x 4 cases through CardOutcomeWorker"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-system-cards-live): live 5-kind system cards expiry through DevicesService/PasswordsService/VaultDoor + LOST_SAVE startup expiry"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "driving adb, password, and rig expiry through live Remoting::system_cards -> DevicesService::expire_pending / PasswordsService::expire_due (current matrix test exercises real vault/signin expiry and CardOutcomeWorker replay, with synthetic expire callbacks for adb/password/rig)"
-      ],
-      "notes": "Covers 5-kind x 4-case matrix through SystemCardsClock and CardOutcomeWorker with real vault/signin expiry; kept partial honestly until adb/password/rig expiry is driven through live Remoting::system_cards + DevicesService/PasswordsService."
+      "missing_assertions": [],
+      "notes": "Covers full 5-kind (adb, password, rig, vault, signin) x 4-case matrix through live host_sessions::run -> SystemCardsClock -> Remoting::system_cards -> real DevicesService::expire_pending, PasswordsService::expire_due, VaultDoor::expire_pending_request, signin_expire_due, and CardOutcomeWorker."
     },
     {
       "ts_file": "station/test/system-cards-start.test.ts",
@@ -225,7 +231,7 @@
     },
     {
       "ts_file": "station/test/vault-card-deadline.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_vault/src/vault_expiry_test.pion",
@@ -236,19 +242,31 @@
           "test": "a vault request let go as it is read, or as its chat ends, closes its card too"
         },
         {
+          "file": "pion/station-host/host_vault/src/vault_expiry_test.pion",
+          "test": "parity(vault-card-deadline): LOST_SAVE expires <24h lost save with always_notify=true, respects coming() window, typed, sealed, and staged unsaved"
+        },
+        {
           "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
           "test": "parity(adb-rig-signin-vault-stranded): stranded cards and quiet start vs live expiry"
         },
         {
           "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
           "test": "parity(system-cards-e2e): full 5-kind matrix (adb, password, rig, vault, signin) x 4 cases through CardOutcomeWorker"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-system-cards-live): live 5-kind system cards expiry through DevicesService/PasswordsService/VaultDoor + LOST_SAVE startup expiry"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-handover-late-carried): live Request::Serving preserves <24h saves while expecting carried then late carried + RecheckSystemCards settles LOST_SAVE"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "startup expiry of <24h save request whose in-memory secret was lost across restart (LOST_SAVE, respecting handover coming() window and typed exception)"
+      "bugs_fixed": [
+        "pion/station-host/host_vault/src/pending.pion, host_sessions/src/{system_cards,system_cards_clock,actor,routes}.pion & host_main/src/{lifecycle,actors,main}.pion: implemented LOST_SAVE startup expiry (save_request_needs_held, VaultDoor::is_save_lost, VaultDoor::expire_pending_request) wired into card_standing, Remoting::system_cards, and takeover Launcher expecting_carried() -> RecheckSystemCards so <24h saves survive the handover coming() window when carried arrives after Serving and genuinely lost saves expire immediately with always_notify."
       ],
-      "notes": "Covers 24h vault request deadline expiry, startup quiet expiry vs post-start notification, stranded card cleanup, card_outbox queueing + CardOutcomeWorker replay, and read/archive expiry. Kept partial honestly because LOST_SAVE startup expiry is not yet implemented in host_vault."
+      "missing_assertions": [],
+      "notes": "Covers 24h vault request deadline expiry, startup quiet expiry vs post-start notification, stranded card cleanup, card_outbox queueing + CardOutcomeWorker replay, read/archive expiry, <24h LOST_SAVE startup expiry with always_notify override, and late carried handover window. Note: pending_request_live in host_vault/src/pending.pion does not yet check #recoverable (difference from Node #requestLive, outside vault-card-deadline.test.ts assertions)."
     }
   ]
 }

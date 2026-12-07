@@ -138,8 +138,17 @@ fn request_row(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) ->
 }
 
 /// Where the request of `card` stands here, read from its part's table by its key. `login_runs`: whether this station
-/// runs the login `id`; `station`: this station's id.
-fn card_standing(db : sql_db::Db, home : String, station : String, card : WaitingCard, now_ms : Int64, login_runs : (String) -> Bool) -> CardStanding {
+/// runs the login `id`; `station`: this station's id; `vault_save_lost`: whether a pending vault save lost its
+/// in-memory secret across a restart.
+fn card_standing(
+  db : sql_db::Db,
+  home : String,
+  station : String,
+  card : WaitingCard,
+  now_ms : Int64,
+  login_runs : (String) -> Bool,
+  vault_save_lost : (String, String, base_codec::Json) -> Bool,
+) -> CardStanding {
   let id = card.request.id
   let kind = card.request.kind
   if kind == "login" {
@@ -156,9 +165,13 @@ fn card_standing(db : sql_db::Db, home : String, station : String, card : Waitin
       Err(_) => Unknown
     }
   }
+  let mut vault_ws = ""
   let read = match kind {
     "vault" => match session_ws(db, home, card.author) {
-      Ok(ws) => request_row(db, "SELECT status, body FROM vault_requests WHERE ws = ?1 AND id = ?2", [base_codec::json_str(ws), key])
+      Ok(ws) => {
+        vault_ws = ws
+        request_row(db, "SELECT status, body FROM vault_requests WHERE ws = ?1 AND id = ?2", [base_codec::json_str(ws), key])
+      }
       Err(e) => Err(e)
     }
     "password" => request_row(db, "SELECT status, body FROM password_requests WHERE id = ?1", [key])
@@ -171,6 +184,11 @@ fn card_standing(db : sql_db::Db, home : String, station : String, card : Waitin
   match (kind, status) {
     // (password: let go once more than its day old, passwords.ts `#expired`; sign-in: signin_expired)
     ("password", "pending") | ("signin", "pending") => pending_standing(body_at_secs(body), now_ms, true)
+    ("vault", "pending") => match pending_standing(body_at_secs(body), now_ms, false) {
+      Due => Due
+      Waits(until) => if vault_save_lost(vault_ws, id, body) { Due } else { Waits(until) }
+      other => other
+    }
     (_, "pending") => pending_standing(body_at_secs(body), now_ms, false)
     // (a rig approved and not yet brought to it: `decide` before `deliver` settles it)
     ("rig", "granted") => if !(prop(body, "delivered") is Bool(true)) && !(prop(body, "toldAway") is Bool(true)) { Waits(-1L) } else { Gone }

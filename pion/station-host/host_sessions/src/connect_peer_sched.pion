@@ -34,7 +34,7 @@ let CONNECT_LAST_SAID_MOST : Int = 4096
 fn connect_said_keep(ws : String, station : String, described : base_codec::Json) -> Unit {
   let kept : Array[(String, base_codec::Json)] = []
   match prop(described, "scheduling") {
-    Obj(fields) => { for kv in fields { if kv.0 != "accountSummary" && kv.0 != "activeSessions" { kept.push(kv) } } }
+    Obj(fields) => { for kv in fields { if kv.0 != "accountSummary" && kv.0 != "activeSessions" && kv.0 != "activeInWorkspace" && kv.0 != "activeByRequesterHash" { kept.push(kv) } } }
     _ => ()
   }
   let key = ws + "\n" + station

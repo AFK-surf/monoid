@@ -33,12 +33,14 @@ fn SchedRoutePolicy::of_accounts(self : SchedRoutePolicy, request : base_codec::
 
 // A workspace's policy as last read: which one it was (`SchedPolicy::mark`), what it came to where it is in force,
 // and the account policies it names where it is not off (in force or only shadowed: what a station says of its
-// accounts is the same either way, so turning a shadowed policy on changes no summary). Read again only once the
+// accounts is the same either way, so turning a shadowed policy on changes no summary), and whether it holds a
+// requester to less than all of the workspace's work (`fair`: scheduling_fair_share.pion). Read again only once the
 // policy changed.
 struct SchedRouteKept {
   mark : String
   enforced : Option[SchedRoutePolicy]
   said : Array[sched_core::AccountPolicy]
+  fair : Bool
 }
 
 let SCHED_ROUTE_POLICIES : Mutex[Map[String,SchedRouteKept]] = Mutex::new(Map::new())
@@ -74,6 +76,7 @@ fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKep
       SchedRouteKept::{
         mark:mark,enforced:match p.enforced() { Some(e) => Some(sched_route_policy_of(e)); None => None },
         said:if live { sched_core::policy_of(station_rules_bridge::base_to_form(policy)).account_policies } else { [] },
+        fair:live && (match prop(prop(policy,"fairShare"),"perRequesterMaxShare") { Num(n,_) => n < 1.0; _ => false }),
       }
     }
     // (another policy stands now than the one read before: what that one said is no word of this one)
