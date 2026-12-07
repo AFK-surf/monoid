@@ -1,0 +1,71 @@
+// A chat's agents' Markdown as drawn again (`views.ts` `drawn`, #10788): a tree read as words are read now is the
+// message's for good, never asked of the store again after the store let it go; a tree of an older reading is asked
+// for again till the one read anew in the background is there.
+
+import "base_codec"
+import "sql"
+import "store"
+
+fn mk_message(n : Int, text : String) -> (Int, base_codec::Json) {
+  (n, base_codec::json_obj([
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("a1")),
+    ("ts", base_codec::json_str("1.00000" + n.to_string())),
+    ("text", base_codec::json_str(text)),
+  ]))
+}
+
+fn mk_md_of(v : base_codec::Json, i : Int) -> String {
+  base_codec::json_stringify(base_codec::json_get(j_arr(v, "messages")[i], "md").unwrap_or(base_codec::Json::Null))
+}
+
+fn mk_md_one_reads(fake : ViewsFakeDb, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<fake.ran.length() {
+    if fake.ran[i] == store::sql_md_one() { n += 1 }
+  }
+  n
+}
+
+test "chat-md: a current tree is drawn again without the store after it let it go; an older reading's is taken anew once read" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let st = "ws/a"
+  let current = "**Current** message kept in what was drawn"
+  let provisional = "**Provisional** message awaiting background refresh"
+  let older = store::older_md_keys(store::md_key(provisional))[0]
+  fake.md.set(st + ":" + older, (1000L, base_codec::json_stringify(parse_md_ast("older reading"))))
+  let refreshed : Array[String] = []
+  let md = store::MdStore::new(db, st, on_stale=Some(fn(_st : String, _th : Int, text : String, _key : String, _old : String) -> Unit {
+    refreshed.push(text)
+  }))
+  let memo = ChatMessages::new()
+  let entries = [mk_message(1, current), mk_message(2, provisional)]
+  let shown = fn(page : Array[(Int, base_codec::Json)]) -> base_codec::Json {
+    match project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(page), message_memo=Some(memo)) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let first = shown(entries)
+  if j_arr(first, "messages").length() != 2 { panic("both drawn: " + base_codec::json_stringify(first)) }
+  let current_tree = base_codec::json_stringify(parse_md_ast(current))
+  if mk_md_of(first, 0) != current_tree { panic("the current message read now") }
+  if mk_md_of(first, 1) != base_codec::json_stringify(parse_md_ast("older reading")) { panic("the provisional one drawn of its older reading") }
+  if !refreshed.contains(provisional) { panic("its reading anew asked for") }
+  // The store lets go of what it held (room, an LRU, a rebuild): the drawn message is redrawn as a new one comes.
+  md.clear()
+  let mark = fake.ran.length()
+  let second = shown([entries[0], entries[1], (3, base_codec::json_obj([("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("third"))]))])
+  if j_arr(second, "messages").length() != 3 { panic("three drawn") }
+  if mk_md_of(second, 0) != current_tree { panic("the current tree stands") }
+  if md.pending() { panic("the current tree neither read nor kept again after the store let it go") }
+  if mk_md_one_reads(fake, mark) != 1 { panic("md_kept asked of the provisional message alone: " + mk_md_one_reads(fake, mark).to_string()) }
+  // Its reading anew comes in: the provisional message takes it.
+  md.put_prepared(store::md_key(provisional), base_codec::json_stringify(parse_md_ast(provisional)), "t:7", 2000L)
+  let third = shown(entries)
+  if mk_md_of(third, 1) != base_codec::json_stringify(parse_md_ast(provisional)) { panic("the refreshed tree drawn: " + mk_md_of(third, 1)) }
+  if mk_md_of(third, 0) != current_tree { panic("the current tree still stands") }
+}

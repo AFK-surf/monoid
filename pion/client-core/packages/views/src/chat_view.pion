@@ -417,14 +417,6 @@ fn message_agent_by(
   base_codec::json_obj(by)
 }
 
-fn opt_str_same(a : Option[String], b : Option[String]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
-    (None, None) => true
-    _ => false
-  }
-}
-
 fn is_system_author(author_kind : String) -> Bool {
   author_kind == "system" || author_kind == "station" || author_kind == "ember" || author_kind == "stillfail"
 }
@@ -955,7 +947,7 @@ pub fn project_chat(
           old.text == text && old.legacy_sender == legacy_sender && old.lang == lang && old.offset == utc_offset_min && old.ago == ago && old.mine == mine &&
           old.waiting == waiting && old.outgoing == outgoing_ck && old.agent == message_agent &&
           base_codec::json_eq(base_codec::json_get(old.value, "by").unwrap_or(base_codec::Json::Null), by) &&
-          (old.md_key.length() == 0 || (old.markdown.is_some() && opt_str_same(md_store.get(old.md_key, now_ms), old.markdown))) => {
+          (old.md_key.length() == 0 || old.markdown.is_some()) => {
             kept.set(n, old)
             messages.push(old.value)
             continue
@@ -997,10 +989,12 @@ pub fn project_chat(
     // The edit timestamp stays with the core entry. The page receives its current text.
     if author_kind == "agent" && text.length() > 0 {
       let old = match message_memo { Some(m) => m.items.get(n); None => None }
-      // Rewording a timestamp or applying a reaction makes a new message. Its tree still
-      // belongs to the same prepared Markdown, unless the store replaced or let go of it.
+      // Rewording a timestamp or applying a reaction makes a new message. Its tree read as the words are read now is
+      // theirs for good, whether or not the store still keeps it (`views.ts` `drawn`: never asked of the store again,
+      // which would read `md_kept` once more after it let it go); only a tree of an older reading (`markdown` none: its
+      // own was not kept yet) is asked for again, to take the one read anew in the background.
       let tree = match old {
-        Some(was) if was.text == text && was.markdown.is_some() && opt_str_same(md_store.get(was.md_key, now_ms), was.markdown) =>
+        Some(was) if was.text == text && was.markdown.is_some() =>
         base_codec::json_get(was.value, "md")
         _ => None
       }

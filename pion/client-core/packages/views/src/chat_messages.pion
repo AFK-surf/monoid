@@ -14,6 +14,8 @@ struct ShownMessage {
   outgoing : Option[String]
   agent : Option[(String, String, Option[String])]
   md_key : String
+  // its tree as kept when made, which stands while its words do (`markdown.ts`: read as words are read now, it never
+  // changes); none where it was drawn of an older reading (`isProvisionalMarkdown`), asked for again till its own is
   markdown : Option[String]
   value : base_codec::Json
 }
