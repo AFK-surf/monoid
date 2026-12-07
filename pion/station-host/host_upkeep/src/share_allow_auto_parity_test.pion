@@ -93,7 +93,7 @@ fn ShareMesh::add_station(self : ShareMesh, id : String, home : String, profiles
     slots_view: slots_view,
     slot_freed: slot_freed,
     skill_watch: None,
-    watched: Map::new(),
+    watched: Map::new(),sel:ShareSelectors::new(),
   }
   let handle = ShareHandle::{
     input: Channel::new(16),
@@ -203,10 +203,15 @@ fn ShareMesh::pump(self : ShareMesh) -> Unit {
                             ("sessions", base_codec::json_bool(target.sessions)),
                           ]
                           if target.mode != "" { dfields.push(("mode", base_codec::json_str(target.mode))) }
+                          // (its labels and egress group, as a station's `describe` says its scheduling)
+                          match read_json_disk(target.data + "/config.json") { Some(cfg) => dfields.push(("scheduling", scheduling_said(cfg))); None => () }
                           reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(dfields), None)))
                         } else if method == "share.autoChats" && target.legacy_auto {
                           target.auto_chats_told += 1
                           reply.tell(Err("this station does not share that"))
+                        } else if method == TAKE_SELECTOR && target.legacy_auto {
+                          // (a station from before knows no such request, as share_serve.pion answers one unknown)
+                          reply.tell(Err("unknown share request " + method))
                         } else {
                           self.next_tok += 1L
                           let tok = self.next_tok

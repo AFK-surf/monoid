@@ -49,6 +49,7 @@ pub enum Route {
   About
   Shortcuts
   LocalStation
+  General
   Network
   Notifications
   Permissions
@@ -107,6 +108,7 @@ pub fn Route::name(self : Route) -> String {
     Route::About => "About"
     Route::Shortcuts => "Shortcuts"
     Route::LocalStation => "LocalStation"
+    Route::General => "General"
     Route::Network => "Network"
     Route::Notifications => "Notifications"
     Route::Permissions => "Permissions"
@@ -177,6 +179,7 @@ pub fn Route::title(self : Route) -> String {
     Route::About => "About Monoid"
     Route::Shortcuts => "Terminal shortcuts"
     Route::LocalStation => "Local station"
+    Route::General => "General"
     Route::Network => "Network"
     Route::Notifications => "Terminal notifications"
     Route::Permissions => "Operating system permissions"
@@ -197,7 +200,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::StationArchiving(_) | Route::StationBackup(_) | Route::StationMove(_) => SettingsPrototype::Form
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::Permissions => SettingsPrototype::Doc
+    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::Permissions | Route::General => SettingsPrototype::Doc
     Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
@@ -322,7 +325,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("stationMove", [("station", str(station)), ("to", str("")), ("module", str(""))]),
       area_topic("stations", ws),
     ]
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::Permissions => []
+    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::Permissions | Route::General => []
   }
 }
 
@@ -695,6 +698,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "Network" => Some(Route::Network)
     "Notifications" => Some(Route::Notifications)
     "Permissions" => Some(Route::Permissions)
+    "General" => Some(Route::General)
     "Archiving" => Some(Route::Archiving)
     "StationArchiving" => Some(Route::StationArchiving(station))
     "Backup" => Some(Route::Backup)

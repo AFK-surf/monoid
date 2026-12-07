@@ -21,6 +21,7 @@ import {
   type PasswordKind,
   type PasswordMode,
   type PasswordRequest,
+  type PasswordScope,
   type PasswordTimeout,
   type PasswordUseEntry,
   foldNoticeValue,
@@ -457,7 +458,10 @@ export class Passwords {
       committed = prepared();
       if (committed.error !== null || !committed.held) return;
       updated = { ...committed.held.request, decidedAt: nowSec };
-      this.#closeCard(updated, true, () => this.#save(updated));
+      this.#closeCard(updated, true, () => this.#save(updated), {
+        scope: committed.held.grant.scope,
+        timeout: committed.held.grant.timeout,
+      });
     });
     if (committed.error !== null || !committed.held) return committed.error ?? "failed to hold grant";
     this.#emit(updated);
@@ -562,7 +566,12 @@ export class Passwords {
     return s !== null && (s.archivedAt === null || s.archivedAt === undefined);
   }
 
-  #closeCard(req: PasswordRequest, close: boolean, save?: () => void): void {
+  #closeCard(
+    req: PasswordRequest,
+    close: boolean,
+    save?: () => void,
+    granted?: { scope?: PasswordScope; timeout?: PasswordTimeout },
+  ): void {
     if (req.thread === undefined || req.cardTs === undefined) {
       save?.();
       return;
@@ -570,6 +579,8 @@ export class Passwords {
     const outcome: Record<string, unknown> = {
       status: req.status,
       ...(req.matched ? { matched: req.matched } : {}),
+      ...(req.status === "granted" && granted?.scope ? { scope: granted.scope } : {}),
+      ...(req.status === "granted" && granted?.timeout ? { timeout: granted.timeout } : {}),
     };
     if (this.#d.cardOutcomes) {
       this.#d.cardOutcomes.save({ thread: req.thread, ts: req.cardTs, agent: req.session, field: "password", close, outcome }, () => {

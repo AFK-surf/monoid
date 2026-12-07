@@ -251,7 +251,9 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
             const wsMatch = /^\/v1\/workspaces\/([^/]+)/.exec(op.path.split("?")[0]!);
             const wsId = wsMatch ? decodeURIComponent(wsMatch[1]!) : null;
             const preReadGen = wsId !== null ? inner.store.authGen.workspaceAuthGen(wsId) : undefined;
-            const asked = inner.provider.request(sub, op.method, op.path, op.body, ctx);
+            const asked = op.path === "/v1/admin/me" && op.method === "GET"
+              ? inner.cloudSync.adminMe(sub, ctx)
+              : inner.provider.request(sub, op.method, op.path, op.body, ctx);
             const bounded = roster || adding || enrolling
               ? Effect.flatMap(Effect.timeoutOption(asked, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.succeed(o.value) : Effect.fail(cloudSilent()))) // timer: a deadline on what a call waits for
               : asked;

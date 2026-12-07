@@ -12607,7 +12607,7 @@ function _M0FP39stillfail5rules4lock7own__of(s, sub, by, was, key) {
   } else {
     const _Some = was;
     const _w = _Some;
-    kept = _w.own && _M0IPC16option6OptionPB2Eq5equalGsE(_w.sign_key, key);
+    kept = _w.own && (_w.sub === sub && _M0IPC16option6OptionPB2Eq5equalGsE(_w.sign_key, key));
   }
   return _M0FP39stillfail5rules4role11own__device(by.sub === sub, kept, _M0FP39stillfail5rules4lock11role__named(by.role), _M0MPB3Map8containsGsuE(s.signed, sub));
 }

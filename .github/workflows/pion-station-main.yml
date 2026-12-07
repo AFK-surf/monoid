@@ -16,6 +16,8 @@ on:
       - "pion/base/packages/base_codec/**"
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/packages/plugin_proto/**"
+      - "pion/sched/packages/sched_core/**"
+      - "pion/sched/packages/sched_plugin/**"
       - "pion/plugin_sdk/examples/tool_linear_demo/manifest.json"
       - "pion/wasm_vm/packages/wasm_vm/**"
       - "client/shell/**"
@@ -477,7 +479,7 @@ jobs:
       matrix:
         include:
           - shard: faults-0
-            pass: 17
+            pass: 18
             files: >-
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
               pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/managed-mcp.test.ts
@@ -505,10 +507,10 @@ jobs:
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
           - shard: copies
-            pass: 6
+            pass: 7
             files: >-
               pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
-              pion/station-host/tests/e2e/plugins-hub-sync.test.ts
+              pion/station-host/tests/e2e/plugins-hub-sync.test.ts pion/station-host/tests/e2e/plugins-install-sched.test.ts
           # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
