@@ -310,6 +310,7 @@ fn XShares::title(self : XShares, chat : String, thread : Option[Int64]) -> Stri
 }
 
 fn XShares::shares(self : XShares) -> Array[(String, station_store::ChatShare)] {
+  prepare_chat_share_index(self.data)
   match station_store::chat_shares(self.db, self.now()) { Ok(s) => s; Err(e) => { self.log("xshare: shares not read: " + e.message); [] } }
 }
 
@@ -431,6 +432,7 @@ fn XShares::store_said(self : XShares, rows : String) -> Unit {
 
 // Once the next share lapses (unused too long), its chat's views change and its stations are told (index.ts `lapseLater`).
 fn XShares::lapse_later(self : XShares) -> Unit {
+  prepare_chat_share_index(self.data)
   let now = self.now()
   match station_store::lapse_chat_shares(self.db, self.lapsed, now) {
     Ok((gone, next)) => {

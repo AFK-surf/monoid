@@ -5,11 +5,17 @@ version = "0.1.0"
 [dependencies]
 base_codec = { path = "../../../base/packages/base_codec" }
 builders_core = { path = "../../../station/packages/builders_core" }
+builders_legacy = { path = "../../../station/packages/builders_legacy" }
 host_http = { path = "../../host_http" }
 host_runtime = { path = "../../host_runtime" }
 host_sessions = { path = "../../host_sessions" }
+host_upkeep = { path = "../../host_upkeep" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/proc" }
+readops_chats = { path = "../../../station/packages/readops_chats" }
+readops_core = { path = "../../../station/packages/readops_core" }
 readops_views = { path = "../../../station/packages/readops_views" }
 sql_db = { path = "../../../station/packages/sql_db" }
+station_cli = { path = "../../../station-main/packages/station_cli" }
 station_jobs = { path = "../../../station-main/packages/station_jobs" }
 station_store = { path = "../../../station-main/packages/station_store" }
 station_sys = { path = "../../../station-main/packages/station_sys" }
