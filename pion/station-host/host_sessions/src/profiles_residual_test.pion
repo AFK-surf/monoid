@@ -355,3 +355,52 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
   debug_assert(base_codec::json_stringify(prop(d3, "cacheHours")) == base_codec::json_stringify(prop(v1(1L, 4442L), "cacheHours")), "the delta's sections are the whole's")
   debug_assert(prop(pace_v2_answer(v1(1L, 1L), "not-a-rev"), "delta") is Null, "a rev not ours: whole")
 }
+
+test "keep_check_and_quota_at merges check+quota into one write and skips unchanged columns" {
+  let dir = "/tmp/sf-profile-status-batch-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) {
+    Ok(_) => ()
+    Err(e) => panic("ddl failed: " + e.message)
+  }
+  let check_v1 = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("ready")),
+    ("checkedAt", sql_db::int64_to_json(100L)),
+  ])
+  let check_v1_later_at = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("ready")),
+    ("checkedAt", sql_db::int64_to_json(999L)),
+  ])
+  let quota_v1 = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", sql_db::int64_to_json(100L)),
+    ("windows", base_codec::json_arr([])),
+  ])
+  let quota_v2 = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", sql_db::int64_to_json(200L)),
+    ("windows", base_codec::json_arr([])),
+  ])
+  // First write stores both columns together.
+  debug_assert(keep_check_and_quota_at(db, "b1", Some(check_v1), Some(quota_v1), 1000L), "first write changes row")
+  match db.first("SELECT checked_at, quota_at FROM profile_status WHERE profile = 'b1'", []) {
+    Ok(Some(r)) => debug_assert(sql_int64_col(r, "checked_at") == 1000L && sql_int64_col(r, "quota_at") == 1000L, "both timestamps written together")
+    _ => panic("missing b1 row")
+  }
+  // Same check (ignoring checkedAt) and same quota: returns false and does not touch timestamps.
+  debug_assert(!keep_check_and_quota_at(db, "b1", Some(check_v1_later_at), Some(quota_v1), 2000L), "unchanged check+quota returns false")
+  match db.first("SELECT checked_at, quota_at FROM profile_status WHERE profile = 'b1'", []) {
+    Ok(Some(r)) => debug_assert(sql_int64_col(r, "checked_at") == 1000L && sql_int64_col(r, "quota_at") == 1000L, "timestamps preserved when unchanged")
+    _ => panic("missing b1 row after noop")
+  }
+  // Quota changed while check stayed identical: updates quota_at alone, leaving checked_at untouched.
+  debug_assert(keep_check_and_quota_at(db, "b1", Some(check_v1_later_at), Some(quota_v2), 3000L), "quota update returns true")
+  match db.first("SELECT checked_at, quota_at FROM profile_status WHERE profile = 'b1'", []) {
+    Ok(Some(r)) => debug_assert(sql_int64_col(r, "checked_at") == 1000L && sql_int64_col(r, "quota_at") == 3000L, "only quota_at advanced")
+    _ => panic("missing b1 row after quota update")
+  }
+  db.close()
+}

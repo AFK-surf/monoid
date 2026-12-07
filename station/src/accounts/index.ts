@@ -41,7 +41,7 @@ import { log } from "../ops/log.ts";
 import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
-import type { Store } from "../store/store.ts";
+import { profileQuotaHour, type Store } from "../store/store.ts";
 import { cacheSees, hashPaceV2, paceView, paceViewV2, sameCacheBuckets, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
 import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type CacheBucket, type ProfileHoursReadRequest, type ProfileHoursReadResult, type QuotaHour, type SpeedQuarter, type SpendHour } from "../store/profile-hours.ts";
 import { joinPath } from "../ops/paths.ts";
@@ -142,6 +142,15 @@ const PROBE_AGAIN_MS = 60_000;
 /// last less than this, so it is not swapped soon after.
 const HANDED_MARGIN_MS = 3600_000;
 const CHECK_ON_START_MS = 3_000;
+/// How long background profile check/quota DB writes coalesce into one SQLite transaction (burst debouncing).
+const STATUS_WRITE_BATCH_MS = 250;
+/// Whether two profile checks carry identical content apart from their `checkedAt` stamp (and `before` was already
+/// stamped and kept), so unchanged background rechecks skip redundant SQLite commits and overview pushes.
+function sameProfileCheck(before: ProfileCheck | undefined, next: ProfileCheck): boolean {
+  if (before === undefined || before.checkedAt <= 0) return false;
+  return JSON.stringify({ ...before, checkedAt: 0 }) === JSON.stringify({ ...next, checkedAt: 0 });
+}
+
 /// How many `share.status` asks go to one host at once: a round over a large pool asked every borrowed account at once,
 /// and on a slow relay the host's answers ran past the mesh's 30 s deadline, marking the whole host unreachable.
 const BORROWED_ASKS_PER_HOST = 4;
@@ -446,6 +455,9 @@ export class Accounts {
   private readonly homeReads = new Map<string, { since: number; tell: boolean; read: Promise<void> }>();
   /// Closed: nothing read after is told.
   private closed = false;
+  /// Coalesced profile_status / profile_quota_hours DB writes waiting for their single-transaction flush.
+  #pendingStatusWrites = new Map<string, { check?: ProfileCheck; quota?: Json }>();
+  #flushStatusStop: (() => void) | null = null;
   /// Per-profile counter bumped when a sign-in or check changes what that profile's home says, so a reading of that
   /// profile begun before is not kept without invalidating concurrent reads of other profiles.
   private readonly homesChanged = new Map<string, number>();
@@ -510,6 +522,9 @@ export class Accounts {
         this.checksChanged++;
       }
       if (isObject(status.quota)) this.quotas.set(id, status.quota as ProfileQuota);
+    }
+    if (typeof deps.store.onBeforeProfileStatusRead === "function") {
+      this.stops.push(deps.store.onBeforeProfileStatusRead(() => this.flushStatusWrites()));
     }
   }
 
@@ -595,9 +610,13 @@ export class Accounts {
     this.closed = true;
     this.#paceAbort.abort();
     for (const stop of this.stops.splice(0)) stop();
-    await this.logins.close();
-    await this.background.close();
-    await this.#unchecking;
+    try {
+      await this.logins.close();
+      await this.background.close();
+      await this.#unchecking;
+    } finally {
+      this.flushStatusWrites();
+    }
   }
 
   /// Hears each change the overview shows of the accounts; gives the function that stops it.
@@ -1111,10 +1130,49 @@ export class Accounts {
     });
   }
 
-  /// An allowance read kept, and as its hour's (store.ts setProfileQuota).
-  #keepQuota(id: string, quota: Json): void {
-    const written = this.deps.store.setProfileQuota(id, quota);
+  /// Flushes any coalesced profile check/quota writes in a single SQLite transaction.
+  flushStatusWrites(): void {
+    const stop = this.#flushStatusStop;
+    this.#flushStatusStop = null;
+    stop?.();
+    if (this.#pendingStatusWrites.size === 0) return;
+    const writes = [...this.#pendingStatusWrites.entries()].map(([profile, entry]) => ({ profile, ...entry }));
+    try {
+      if (typeof this.deps.store.setProfileStatuses === "function") {
+        this.deps.store.setProfileStatuses(writes);
+      } else {
+        for (const w of writes) {
+          if (w.check !== undefined) this.deps.store.setProfileCheck(w.profile, w.check);
+          if (w.quota !== undefined) this.deps.store.setProfileQuota(w.profile, w.quota);
+        }
+      }
+      this.#pendingStatusWrites.clear();
+    } catch (e) {
+      log.warn("accounts", "persisting profile status batch failed", { count: writes.length, error: (e as Error).message });
+    }
+  }
+
+  #queueStatusWrite(id: string, patch: { check?: ProfileCheck; quota?: Json }, immediate: boolean): void {
+    const prev = this.#pendingStatusWrites.get(id);
+    this.#pendingStatusWrites.set(id, prev ? { ...prev, ...patch } : { ...patch });
+    if (immediate || this.closed) {
+      this.flushStatusWrites();
+      return;
+    }
+    if (this.#flushStatusStop === null) {
+      // timer: burst debouncing of profile_status/profile_quota_hours SQLite commits
+      this.#flushStatusStop = this.background.after(STATUS_WRITE_BATCH_MS, () => {
+        this.#flushStatusStop = null;
+        this.flushStatusWrites();
+      });
+    }
+  }
+
+  /// An allowance read kept, and as its hour's (store.ts setProfileQuota / setProfileStatuses).
+  #keepQuota(id: string, quota: Json, immediate = true): void {
+    const written = profileQuotaHour(id, quota);
     if (written !== null) this.#applyQuotaMutation({ kind: "upsert", row: written });
+    this.#queueStatusWrite(id, { quota }, immediate);
     this.deps.hub?.quotaUpdated?.(id);
   }
 
@@ -1132,6 +1190,7 @@ export class Accounts {
       const home = joinPath(this.deps.data, gone.home);
       void rm(kiroMacSessionHome(this.deps.data, home), { recursive: true, force: true }).catch(() => {});
     }
+    this.#pendingStatusWrites.delete(id);
     this.deps.store.forgetProfileHours(id);
     this.#applyQuotaMutation({ kind: "delete", profile: id });
     this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a deleted profile failed", { profile: id, error: (error as Error).message }));
@@ -1886,8 +1945,9 @@ export class Accounts {
   // ── checks and allowances ──
 
   /// `forced`: a login found over here whatever its check says (`revoke`).
-  private keepCheck(id: string, check: ProfileCheck, forced = false) {
-    check.checkedAt = this.background.now();
+  /// `immediate`: flush to SQLite synchronously (false coalesces background waves into one transaction).
+  /// Returns true when the kept check changed; unchanged rechecks skip redundant SQLite commits and overview pushes.
+  private keepCheck(id: string, check: ProfileCheck, forced = false, immediate = true): boolean {
     const before = this.checks.get(id);
     const revoked = this.authRevoked.get(id);
     if (revoked !== undefined && check.state !== "login" && check.state !== "failed") {
@@ -1902,6 +1962,11 @@ export class Accounts {
         forced = true;
       }
     }
+    if (sameProfileCheck(before, check)) {
+      check.checkedAt = before!.checkedAt;
+      return false;
+    }
+    check.checkedAt = this.background.now();
     if (check.state === "login" && before?.state !== "login") this.lost(id, before, forced);
     else if (check.state === "ok" && before?.state !== "ok") this.deps.loginBack?.(id);
     const foundBefore = this.found(id);
@@ -1911,7 +1976,7 @@ export class Accounts {
     // found the same keeps it, as one stamped anew on every round made every profile's config again for each overview
     // and pick (0.1.11070).
     if (!sameModels(foundBefore, this.found(id)) || !sameModels(allowedBefore, this.allowedModels(id))) this.checksChanged++;
-    this.deps.store.setProfileCheck(id, check);
+    this.#queueStatusWrite(id, { check }, immediate);
     // Other models found: one may now replace one the profile names.
     if (
       JSON.stringify(before?.models ?? null) !== JSON.stringify(check.models) ||
@@ -1920,6 +1985,7 @@ export class Accounts {
       this.#unchecking = this.uncheckOutdated().catch(() => {});
     }
     this.changed();
+    return true;
   }
 
   /// A subscription's login newly over, told to the managers where it had signed in (or was found over here): a profile
@@ -2296,7 +2362,7 @@ export class Accounts {
     }
     if (this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
-    this.keepCheck(id, check);
+    this.keepCheck(id, check, false, !stands);
     // Checks for Kiro, Devin and Agy note `<home>/<runtime>/account.json`: refresh the cached home email now
     // (and upgrade an untouched default placeholder name to that email) instead of waiting for HOMES_EVERY_MS.
     if (kind === "subscription" && !borrowed(profile) && (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy")) {
@@ -2331,6 +2397,7 @@ export class Accounts {
   /// ok check when the host does not answer; real lend failures mark it unavailable via `markBorrowUnavailable`).
   private async checkBorrowed(profile: Profile, lang: Lang, stands = false): Promise<ProfileCheck> {
     let check: ProfileCheck;
+    let quotaUpdated = false;
     const order = this.checkOrder(profile.id);
     // (an answer of its host after a later one was kept is older news: nothing of it is kept, quota or check)
     const older = () => this.checks.get(profile.id) ?? { state: "unknown", detail: "", models: null, checkedAt: 0 };
@@ -2357,7 +2424,8 @@ export class Accounts {
       const locallyRestricted = stands && mine?.state === "blocked" && mine?.restricted === true && !hostBlocked;
       if (isObject(got.quota) && !local?.codexRevoked && !completeHere && !same && !locallyRestricted && (hostBlocked || !(mine !== undefined && Number(got.quota.checkedAt ?? 0) < mine.checkedAt))) {
         this.quotas.set(profile.id, got.quota as ProfileQuota);
-        this.#keepQuota(profile.id, got.quota);
+        this.#keepQuota(profile.id, got.quota, false);
+        quotaUpdated = true;
         if (mine?.state === "blocked" && got.quota.state === "ok") this.deps.loginBack?.(profile.id);
       }
       this.refreshMissingBorrowedResetDetails(profile);
@@ -2395,7 +2463,11 @@ export class Accounts {
         ? { ...check, codexRevoked: true }
         : { ...check, state: "login", detail: local.detail, codexRevoked: true };
     }
-    this.keepCheck(profile.id, check);
+    const checkChanged = this.keepCheck(profile.id, check, false, !stands);
+    if (quotaUpdated && !checkChanged) {
+      if (!stands) this.flushStatusWrites();
+      this.changed();
+    }
     return check;
   }
 
@@ -2613,7 +2685,7 @@ export class Accounts {
         const { signedOut: _, ...asked } = own;
         const read = { ...asked, checkedAt: now };
         this.quotas.set(id, read);
-        this.#keepQuota(id, read);
+        this.#keepQuota(id, read, !stands);
         if (profile.runtime === "codex") this.codexLogin(id, false);
         this.changed();
         // A plan its lent login reads otherwise: its host's check is asked again for the tier's models.
@@ -2624,7 +2696,7 @@ export class Accounts {
         const { signedOut: _, ...asked } = own;
         const read = { ...asked, checkedAt: this.background.now() };
         this.quotas.set(id, read);
-        this.#keepQuota(id, read);
+        this.#keepQuota(id, read, !stands);
         this.codexLogin(id, true);
         this.changed();
         return read;
@@ -2674,7 +2746,7 @@ export class Accounts {
     }
     const read = { ...current, checkedAt: this.background.now() };
     this.quotas.set(id, read);
-    this.#keepQuota(id, read);
+    this.#keepQuota(id, read, !stands);
     if ((read.state === "unavailable" || read.state === "blocked") && (before?.state !== read.state || before?.detail !== read.detail)) {
       log.warn("accounts", "allowance read failed", { profile: id, runtime: profile.runtime, state: read.state, detail: read.detail ?? "" });
     }
@@ -3377,6 +3449,7 @@ export class Accounts {
   #refreshPaceRead(): void {
     const now = this.deps.store.now();
     const plan = this.#pacePlan(now);
+    if (plan.initial || plan.readQuotas) this.flushStatusWrites();
     if (plan.initial) {
       this.#paceCommit(now, plan, this.deps.store.profileHours(plan.nowHour), []);
       return;
@@ -3407,6 +3480,7 @@ export class Accounts {
         if (plan.trimQuotasToWindow) this.#paceCommit(now, plan, {}, []);
         return;
       }
+      if (plan.initial || plan.readQuotas) this.flushStatusWrites();
       const req: ProfileHoursReadRequest = {
         ...(plan.readQuotas ? { quotaFromHour: plan.fromHour } : {}),
         ...(plan.readSpendFrom !== null ? { spendFromHour: plan.readSpendFrom } : {}),

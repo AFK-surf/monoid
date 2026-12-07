@@ -733,4 +733,134 @@ describe("an account's last hours", () => {
       store.close();
     }
   });
+
+  test("setProfileStatuses commits a multi-profile check+quota batch in a single transaction", () => {
+    const start = 830_000 * HOUR_MS;
+    const { store } = storeAt(start);
+    store.setProfileQuota("p0", quota(start - PACE_HOURS * HOUR_MS - HOUR_MS, 5));
+    const said: string[] = [];
+    const exec = DatabaseSync.prototype.exec;
+    store.db.exec = function (this: DatabaseSync, sql: string) { said.push(sql); return exec.call(this, sql); };
+    store.setProfileStatuses([
+      { profile: "p0", check: { state: "ok", detail: "a", models: ["m1"], checkedAt: start + 1 }, quota: quota(start + 1_000, 20) },
+      { profile: "p1", check: { state: "ok", detail: "b", models: ["m2"], checkedAt: start + 2 }, quota: quota(start + 2_000, 40) },
+      { profile: "p2", check: { state: "ok", detail: "c", models: null, checkedAt: start + 3 } },
+      { profile: "p3", quota: { state: "unavailable", windows: [], checkedAt: start + 4 } },
+    ]);
+    assert.deepEqual(said, ["BEGIN IMMEDIATE", "COMMIT"], "all 4 profiles and quota-hour prunes commit in one transaction");
+    const st = store.profileStatus();
+    assert.equal((st.get("p0")!.check as any).detail, "a");
+    assert.equal((st.get("p0")!.quota as any).windows[1].usedPercent, 20);
+    assert.equal((st.get("p1")!.quota as any).windows[1].usedPercent, 40);
+    assert.equal((st.get("p2")!.check as any).detail, "c");
+    assert.equal((st.get("p3")!.quota as any).state, "unavailable");
+    const p0Hours = store.db.prepare("SELECT hour FROM profile_quota_hours WHERE profile = 'p0'").all() as { hour: number }[];
+    assert.deepEqual(p0Hours.map((r) => r.hour), [start / HOUR_MS], "old quota hour pruned inside the same batch tx");
+    store.close();
+  });
+
+  test("background borrowed refresh wave coalesces DB commits, skips unchanged check writes, and flushes on pace/close/delete", async () => {
+    const data = temp("profile-status-batch");
+    const ids = Array.from({ length: 8 }, (_, i) => `b${i}`);
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: ids.map((id) => ({
+        id, runtime: "claude", home: `homes/${id}`,
+        access: { kind: "subscription" },
+        share: { borrowed: true, host: "host-a" },
+      })),
+      connects: [],
+    }));
+    const config = new ConfigFile(data);
+    config.check = checkConfig;
+    const H = 831_000;
+    const t0 = H * HOUR_MS + 10 * 60_000;
+    const tc = testClock();
+    const time = { now: t0 };
+    const clock = { ...tc.clock, currentTimeMillisUnsafe: () => time.now };
+    const store = Store.open(":memory:", null, clock);
+
+    let wave = 1;
+    let checkDetail = "ready";
+    const shared = {
+      status: async (profile: any) => ({
+        check: { state: "ok", detail: checkDetail, models: ["claude-sonnet-4-5"], checkedAt: t0 },
+        quota: quota(time.now, wave * 10 + Number(profile.id.slice(1))),
+      }),
+    };
+    const accounts = new Accounts({
+      data, store, config, shared: shared as never,
+      loginCommands: { claude: "/bin/false", codex: "/bin/false" } as never,
+      machine: null, checkOnStart: false, clock,
+      quota: async () => quota(time.now, 1),
+    });
+    const txs: string[] = [];
+    const exec = DatabaseSync.prototype.exec;
+    store.db.exec = function (this: DatabaseSync, sql: string) {
+      if (sql === "BEGIN IMMEDIATE" || sql === "COMMIT") txs.push(sql);
+      return exec.call(this, sql);
+    };
+    let batchCalls = 0;
+    const origBatch = store.setProfileStatuses.bind(store);
+    store.setProfileStatuses = (writes) => {
+      batchCalls++;
+      return origBatch(writes);
+    };
+    let singleCheckCalls = 0;
+    const origCheck = store.setProfileCheck.bind(store);
+    store.setProfileCheck = (id, c) => {
+      singleCheckCalls++;
+      return origCheck(id, c);
+    };
+    let changes = 0;
+    accounts.onChange(() => { changes++; });
+
+    try {
+      // Wave 1: all 8 borrowed profiles refresh in background (stands=true).
+      await Promise.all(ids.map((id) => accounts.refreshQuota(id)));
+      assert.equal(batchCalls, 0, "background wave writes are coalesced until batch window elapses");
+      assert.equal(singleCheckCalls, 0, "background wave never falls back to per-profile setProfileCheck");
+      // In-memory state is immediately visible before the DB batch flushes.
+      assert.equal(accounts.health("b0").quota?.windows[1]?.usedPercent, 10);
+      assert.equal(accounts.health("b7").quota?.windows[1]?.usedPercent, 17);
+
+      // Advancing test clock flushes all 8 profiles (check + quota + quota_hours) in ONE SQLite transaction.
+      await tc.adjust(250);
+      assert.equal(batchCalls, 1, "all 8 profiles flushed in a single batch call");
+      assert.deepEqual(txs, ["BEGIN IMMEDIATE", "COMMIT"], "all 8 profiles committed in one SQLite transaction");
+      assert.equal(store.profileStatus().size, 8);
+
+      // Wave 2: host returns identical check + identical quota -> zero DB writes and zero onChange broadcasts.
+      txs.length = 0;
+      batchCalls = 0;
+      changes = 0;
+      await Promise.all(ids.map((id) => accounts.refreshQuota(id)));
+      await tc.adjust(250);
+      assert.equal(batchCalls, 0, "unchanged check+quota recheck skips DB writes entirely");
+      assert.equal(txs.length, 0);
+      assert.equal(changes, 0, "unchanged check+quota recheck emits zero overview changes");
+
+      // Wave 3: quota changes while check stays identical -> onChange fires, check is not rewritten, and
+      // accounts.close() flushes pending writes synchronously even before the 250ms timer elapses.
+      wave = 2;
+      time.now += 60_000;
+      const recordedBatches: any[][] = [];
+      store.setProfileStatuses = (writes) => {
+        batchCalls++;
+        recordedBatches.push([...writes]);
+        return origBatch(writes);
+      };
+      await Promise.all(ids.map((id) => accounts.refreshQuota(id)));
+      assert.equal(changes, 8, "quota-only update still notifies listeners even when check was unchanged");
+      assert.equal(batchCalls, 0, "pending quota wave waits for coalescing window");
+      // Explicit close flushes synchronously before timer fires.
+      await accounts.close();
+      assert.equal(batchCalls, 1, "close() flushes pending batch synchronously");
+      assert.equal(recordedBatches[0]!.length, 8);
+      assert.ok(recordedBatches[0]!.every((w) => w.check === undefined && w.quota !== undefined), "unchanged checks omitted from quota-only batch");
+      assert.equal((store.profileStatus().get("b3")!.quota as any).windows[1].usedPercent, 23);
+    } finally {
+      await accounts.close();
+      store.close();
+    }
+  });
 });
