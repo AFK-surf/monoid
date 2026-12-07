@@ -606,7 +606,8 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
   await new Promise((ok) => slow.listen(0, "127.0.0.1", ok));
   port.slow = slow.address().port;
   t.after(() => slow.close());
-  const closed = await new Promise((ok) => { const s = tcpServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => ok(p)); }); });
+  // Reserved privileged port 1 on 127.0.0.1 always refuses without TOCTOU ephemeral-port reuse under concurrent tests.
+  const closed = 1;
   const fetch = async (direct, entry, ms = 5000) => {
     heard.length = 0;
     const url = `https://localhost:${direct}/releases/station.json`;

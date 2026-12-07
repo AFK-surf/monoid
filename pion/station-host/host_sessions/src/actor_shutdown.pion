@@ -20,7 +20,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     remoting.archived(key)
     release_archived_passwords(passwords,key,clock_now_ms(w))
     // (its plugin asks withdrawn with their cards: host_plugins asks.pion)
-    match host_plugins::withdraw_asks(db,owner.data,key,clock_now_ms(w)) { Ok(_) => (); Err(e) => io_eprintln(w,"plugins: " + e) }
+    match host_plugins::withdraw_asks(db,owner.data,key,clock_now_ms(w)) { Ok(settled) => plugin_asks_settled(remoting.box,settled); Err(e) => io_eprintln(w,"plugins: " + e) }
     match devices { Some(d) => d.notify_session_archived(key); None => () }
   }
   owner.archived.clear()

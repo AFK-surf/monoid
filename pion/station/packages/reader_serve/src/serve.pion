@@ -44,6 +44,7 @@ let PHASE_WRITING_CLOSE : Int = 10
 
 enum Done {
   Text(Int, String)
+  Tagged(Int, String, String)
   Give
 }
 
@@ -552,6 +553,7 @@ fn ServeRunner::send_whole_and_close(
   req_headers : base_codec::Json,
   status : Int,
   body : Bytes,
+  etag : Option[String] = None,
 ) -> Unit {
   let st = match self.streams.get(stream_id) {
     Some(s) => s
@@ -561,14 +563,26 @@ fn ServeRunner::send_whole_and_close(
     Some(v) => v
     None => base_codec::json_str("")
   }
-  let headers : Array[(String, base_codec::Json)] = [
-    ("content-type", base_codec::json_str("application/json")),
-    ("cache-control", base_codec::json_str("no-store")),
-    ("stillfail-idempotent", base_codec::json_str("1")),
-    ("stillfail-build", build_val),
-  ]
+  let headers : Array[(String, base_codec::Json)] = if status == 304 {
+    [
+      ("cache-control", base_codec::json_str("no-store")),
+      ("stillfail-idempotent", base_codec::json_str("1")),
+      ("stillfail-build", build_val),
+    ]
+  } else {
+    [
+      ("content-type", base_codec::json_str("application/json")),
+      ("cache-control", base_codec::json_str("no-store")),
+      ("stillfail-idempotent", base_codec::json_str("1")),
+      ("stillfail-build", build_val),
+    ]
+  }
+  match etag {
+    Some(tag) => headers.push(("etag", base_codec::json_str(tag)))
+    None => ()
+  }
   let status_j = base_codec::json_int(status)
-  if accepts_zstd(req_headers) && body.length() >= 512 {
+  if status != 304 && accepts_zstd(req_headers) && body.length() >= 512 {
     st.phase = PHASE_COMPRESS_WHOLE
     st.pending_status = status_j
     st.pending_headers = headers
@@ -1264,7 +1278,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
           self.start_fallback(stream_id)
           return
         }
-        Ok(Done::Text(status, text)) => {
+        Ok(Done::Text(status, text)) | Ok(Done::Tagged(status, text, _)) => {
           if i > 0 {
             answers.write_string(",")
           }
@@ -1289,6 +1303,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
   if is_mark {
     match self.mark(who, method, path, body, words, lang) {
       Ok(Done::Text(status, text)) => self.send_whole_and_close(stream_id, headers, status, text.to_bytes())
+      Ok(Done::Tagged(status, text, etag)) => self.send_whole_and_close(stream_id, headers, status, text.to_bytes(), etag=if etag.length() > 0 { Some(etag) } else { None })
       Ok(Done::Give) => self.start_fallback(stream_id)
       Err(err) => {
         (self.note)("serve: a request failed: " + err)
@@ -1332,8 +1347,9 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
   }
   // 8. GET reads or POST /changed/* (`serve.mbt:501-505`).
   let posted = if method == "POST" { Some((body, runtimes)) } else { None }
-  match self.read_path(who, lang, words, path, posted) {
+  match self.read_path(who, lang, words, path, posted, req_headers=headers, runtimes=runtimes) {
     Ok(Done::Text(status, text)) => self.send_whole_and_close(stream_id, headers, status, text.to_bytes())
+    Ok(Done::Tagged(status, tag, text)) => self.send_whole_and_close(stream_id, headers, status, text.to_bytes(), etag=Some(tag))
     Ok(Done::Give) => self.start_fallback(stream_id)
     Err(err) => {
       (self.note)("serve: a request failed: " + err)
@@ -1778,6 +1794,16 @@ fn ServeRunner::elsewhere(
 
 // ── Local Read Path (`serve.mbt:528-599`) ──
 
+fn has_chat_scope_param(pairs : Array[(String, String)]) -> Bool {
+  for i in 0..<pairs.length() {
+    let k = pairs[i].0
+    if k == "session" || k == "thread" {
+      return true
+    }
+  }
+  false
+}
+
 fn ServeRunner::read_path(
   self : ServeRunner,
   who : Member,
@@ -1785,6 +1811,8 @@ fn ServeRunner::read_path(
   words : base_codec::Json,
   path : String,
   posted : Option[(Bytes, Array[String])],
+  req_headers : base_codec::Json = base_codec::json_null(),
+  runtimes : Array[String] = [],
 ) -> Result[Done, String] {
   let (route, query) = split_query(path)
   let pairs = query_pairs(query)
@@ -1837,8 +1865,41 @@ fn ServeRunner::read_path(
     ("processes", base_codec::json_arr([])),
     ("clientKeys", base_codec::json_arr([])),
   ])
-  match self.reader.read_text_for_serve(op, ask) {
-    Ok(text) => Ok(Done::Text(200, text))
+  let signals = readops_core::ReadSignals::new()
+  match self.reader.read_text(op, ask, signals) {
+    Ok(text) => {
+      if posted.is_none() && route == "/admin/api/chats" && !has_chat_scope_param(pairs) && !param_is(pairs, "archived", "1") {
+        let inm = match req_headers {
+          base_codec::Json::Obj(_) => header_ci(req_headers, "if-none-match")
+          _ => None
+        }
+        if param_is(pairs, "marks", "1") && param_is(pairs, "own", "1") {
+          let tag = readops_core::s1a_etag("marks", who.viewer, lang, text)
+          if readops_core::if_none_match_hit(inm, tag) {
+            return Ok(Done::Tagged(304, tag, ""))
+          }
+          return Ok(Done::Tagged(200, tag, text))
+        }
+        if param_is(pairs, "shared", "1") {
+          let rt_csv = readops_core::sorted_runtimes_csv(runtimes)
+          let tag = readops_core::s1a_etag("shared", who.viewer, lang + "\u{0}" + rt_csv, text)
+          if readops_core::if_none_match_hit(inm, tag) {
+            return Ok(Done::Tagged(304, tag, ""))
+          }
+          if param_is(pairs, "check", "1") {
+            return Ok(Done::Tagged(200, tag, "{\"changed\":true}"))
+          }
+          return Ok(Done::Tagged(200, tag, text))
+        }
+      }
+      if posted.is_some() && route == "/admin/api/changed/shared" {
+        match signals.shared_etag {
+          Some(tag) => return Ok(Done::Tagged(200, tag, text))
+          None => ()
+        }
+      }
+      Ok(Done::Text(200, text))
+    }
     // (a refusal whose words a pending read gives, coded or not, is Node's to answer: `Done::Give`)
     Err(e) => {
       let m = readops_core::read_error_message(e)
