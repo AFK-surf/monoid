@@ -38,6 +38,7 @@ struct IndexWaiter {
 }
 
 pub struct ReadIndexBuilder {
+  instance_id : Int
   db_path : String
   // Lock order: pending -> bg_keys -> waiters -> session_up_queue -> said_queue -> said_cancelled
   pending : Mutex[Map[String, Bool]]
@@ -58,6 +59,7 @@ pub struct ReadIndexBuilder {
 }
 
 let READ_INDEX_BUILDER_SLOT : Mutex[Array[ReadIndexBuilder]] = Mutex::new([])
+let NEXT_READ_INDEX_BUILDER_ID : AtomicInt = AtomicInt::new(1)
 let AUTOARCHIVE_BINDINGS_GEN : AtomicInt = AtomicInt::new(0)
 let AUTOARCHIVE_BINDINGS_FAIL_GEN : AtomicInt = AtomicInt::new(0)
 
@@ -75,6 +77,14 @@ fn set_active_read_index_builder(next : Option[ReadIndexBuilder]) -> Unit {
   match next {
     Some(b) => cur.push(b)
     None => ()
+  }
+  READ_INDEX_BUILDER_SLOT.unlock()
+}
+
+fn ReadIndexBuilder::clear_active_if_self(self : ReadIndexBuilder) -> Unit {
+  let cur = READ_INDEX_BUILDER_SLOT.lock()
+  if cur.length() > 0 && cur[0].instance_id == self.instance_id {
+    cur.clear()
   }
   READ_INDEX_BUILDER_SLOT.unlock()
 }
@@ -142,6 +152,7 @@ pub fn ReadIndexBuilder::new(
   init.set(KEY_JOB_ENDS, true)
   bg.set(KEY_JOB_ENDS, true)
   ReadIndexBuilder::{
+    instance_id: NEXT_READ_INDEX_BUILDER_ID.fetch_add(1),
     db_path: canonical_db_path(db_path),
     pending: Mutex::new(init),
     bg_keys: Mutex::new(bg),
@@ -241,7 +252,7 @@ pub fn ReadIndexBuilder::start_with_gate(
 }
 
 pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
-  clear_active_read_index_builder(self.db_path)
+  self.clear_active_if_self()
   unregister_search_index_enqueuer_for(self.db_path)
   host_runtime::cancel(self.stop)
   let p = self.pending.lock()
@@ -889,5 +900,5 @@ fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {
     Some(d) => d.close()
     None => ()
   }
-  clear_active_read_index_builder(self.db_path)
+  self.clear_active_if_self()
 }

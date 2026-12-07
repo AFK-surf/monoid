@@ -3,8 +3,8 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "ported_new": 15,
-    "partial": 10,
+    "ported_new": 14,
+    "partial": 11,
     "deferred_gap": 0
   },
   "entries": [
@@ -303,12 +303,13 @@
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/{read_index_builder,read_index_helpers,policy_awake,actor}.pion: added ReadIndexWork::ArchiveMarks, prepare_archive_marks, enqueue_archive_marks_with_cancel, and handover gating in AutoArchiveTimer / autoarchive_pass_core (zero synchronous DB writes while handover is closed)"
+        "host_sessions/src/{read_index_builder,read_index_helpers,policy_awake,actor}.pion: added ReadIndexWork::ArchiveMarks, prepare_archive_marks, enqueue_archive_marks_with_cancel, and handover gating in AutoArchiveTimer / autoarchive_pass_core (zero synchronous DB writes while handover is closed)",
+        "host_sessions/src/read_index_builder.pion: guard clear_active_if_self by instance_id so a stopped worker thread exiting late never clears its successor ReadIndexBuilder from READ_INDEX_BUILDER_SLOT"
       ],
       "missing_assertions": [
-        "lines 54-65: single in-flight prepareArchiveMarks/readyIndex promise automatically resuming across worker exit and successor worker respawn without a second caller"
+        "station/test/archive-mark-reader.test.ts:54-65: single in-flight waiter transparently auto-resuming across worker exit/respawn without returning station stopping (ArchiveMarkBuilder subprocess respawn semantics)"
       ],
-      "notes": "Handover deferral, shared preparation, per-caller cancellation, and abandoned-check skip covered; true worker exit and automatic successor worker respawn for a single in-flight waiter remains partial."
+      "notes": "Handover gating, shared preparation, abandoned cancel, and instance_id slot protection on worker stop/respawn verified; single-request transparent worker respawn remains partial."
     },
     {
       "ts_file": "station/test/archive-policy-current-bounded.test.ts",
