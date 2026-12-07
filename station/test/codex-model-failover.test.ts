@@ -180,6 +180,16 @@ test("modelUnsupported keys negative cache by accountKey (P2-1) and handles unli
   const c2 = makeProfile("c2", "Custom 2", ["gpt-5.4"]);
   const hCustom = makeHarness([c1, c2], "c1", "gpt-custom-preview");
   assert.deepEqual(hCustom.accounts.modelUnsupported(hCustom.row.key, "c1", []), ["Custom 1", "Custom 2"]);
+
+  // FB-121: when every other profile already has a live provider check.models catalog omitting the model, fail fast
+  // instead of spawning doomed processes on every account.
+  const agy1 = { ...makeProfile("agy-1", "Agy 1", ["gemini-4-neon"]), runtime: "agy" as const, runtimes: ["agy" as const] };
+  const agy2 = { ...makeProfile("agy-2", "Agy 2", ["gemini-4-neon"]), runtime: "agy" as const, runtimes: ["agy" as const] };
+  const hAgy = makeHarness([agy1, agy2], "agy-1", "gemini-4-argon");
+  hAgy.row.runtime = "agy";
+  hAgy.healthMap.set("agy-1", { account: "acct-a1", check: { state: "ok", checkedAt: hAgy.clk.now() - 1000, models: ["gemini-4-neon"] }, quota: { state: "ok", windows: [{ usedPercent: 10 }] } });
+  hAgy.healthMap.set("agy-2", { account: "acct-a2", check: { state: "ok", checkedAt: hAgy.clk.now() - 1000, models: ["gemini-4-neon"] }, quota: { state: "ok", windows: [{ usedPercent: 10 }] } });
+  assert.equal(hAgy.accounts.modelUnsupported(hAgy.row.key, "agy-1", []), null, "skips account whose live check.models omits requested model");
 });
 
 test("modelUnsupported never loops back to already-tried profiles and fails fast when exhausted or capped", () => {

@@ -134,7 +134,7 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
   }
 }
 
-fn failed_turn_notice_payload(msg : String) -> (String, station_store::EntryNotice) {
+fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None) -> (String, station_store::EntryNotice) {
   let trimmed = msg.trim()
   let why = first_line_trimmed(trimmed)
   let cls = parse_claude::classify_result(trimmed)
@@ -150,6 +150,13 @@ fn failed_turn_notice_payload(msg : String) -> (String, station_store::EntryNoti
   if trimmed == "auth" || trimmed.starts_with("auth:") || cls == "auth" {
     let text = if trimmed.starts_with("⚠️") { trimmed } else { "⚠️ Authentication failed: " + why }
     let code = station_ops::notice_code("station.notice.auth", failed=true)
+    return (text, station_store::EntryNotice::coded(code))
+  }
+  if trimmed == "model_unsupported" {
+    let w_lang = match words { Some(ws) => ws; None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }
+    let why_text = w_lang.tr("station.failure.modelUnsupported", [])
+    let text = "⚠️ " + w_lang.tr("station.notice.cannotStartWhy", [("why", why_text)])
+    let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code("station.failure.modelUnsupported"))], failed=true)
     return (text, station_store::EntryNotice::coded(code))
   }
   if trimmed.starts_with("API Error") || trimmed.starts_with("model:") || trimmed == "model_unsupported" || trimmed.starts_with("model_unsupported:") || cls == "model_unsupported" || trimmed.contains("model is not supported") {
@@ -241,7 +248,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
             let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))
           }
           TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::Other => {
-            let (text, coded) = failed_turn_notice_payload(msg)
+            let (text, coded) = failed_turn_notice_payload(msg, words=words)
             let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(coded))
           }
         }

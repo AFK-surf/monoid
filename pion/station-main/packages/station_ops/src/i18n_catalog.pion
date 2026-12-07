@@ -50,7 +50,7 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1177
+pub let CATALOG_COUNT : Int = 1178
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -383,6 +383,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "station.failure.denied" => Some(LangEntries::{ zh: CatalogEntry::Plain("模型服务拒绝了请求"), zh_tw: CatalogEntry::Plain("模型服務拒絕了請求"), en: CatalogEntry::Plain("The provider refused the request"), ja: CatalogEntry::Plain("モデルプロバイダーがリクエストを拒否しました"), ko: CatalogEntry::Plain("모델 제공자가 요청을 거부함") })
     "station.failure.exited" => Some(LangEntries::{ zh: CatalogEntry::Plain("agent 进程意外退出"), zh_tw: CatalogEntry::Plain("agent 處理程序意外結束"), en: CatalogEntry::Plain("The agent process exited unexpectedly"), ja: CatalogEntry::Plain("agent プロセスが予期せず終了しました"), ko: CatalogEntry::Plain("agent 프로세스가 예기치 않게 종료됨") })
     "station.failure.model" => Some(LangEntries::{ zh: CatalogEntry::Plain("模型服务出错"), zh_tw: CatalogEntry::Plain("模型服務發生錯誤"), en: CatalogEntry::Plain("The model failed"), ja: CatalogEntry::Plain("モデルサービスでエラーが発生しました"), ko: CatalogEntry::Plain("모델 서비스 오류") })
+    "station.failure.modelUnsupported" => Some(LangEntries::{ zh: CatalogEntry::Plain("当前账号均不支持该模型，请切换其他可用模型"), zh_tw: CatalogEntry::Plain("目前帳號均不支援此模型，請切換其他可用模型"), en: CatalogEntry::Plain("None of the accounts support this model; switch to an available model"), ja: CatalogEntry::Plain("現在のアカウントはいずれもこのモデルに対応していません。利用可能なモデルに切り替えてください"), ko: CatalogEntry::Plain("현재 계정 모두 이 모델을 지원하지 않습니다. 사용 가능한 모델로 전환해 주세요") })
     "station.failure.network" => Some(LangEntries::{ zh: CatalogEntry::Plain("与模型服务的连接中断"), zh_tw: CatalogEntry::Plain("與模型服務的連線中斷"), en: CatalogEntry::Plain("Lost the connection to the model provider"), ja: CatalogEntry::Plain("モデルプロバイダーとの接続が切断されました"), ko: CatalogEntry::Plain("모델 제공자와의 연결이 끊김") })
     "station.failure.other" => Some(LangEntries::{ zh: CatalogEntry::Plain("未知错误"), zh_tw: CatalogEntry::Plain("未知錯誤"), en: CatalogEntry::Plain("Unknown error"), ja: CatalogEntry::Plain("不明なエラー"), ko: CatalogEntry::Plain("알 수 없는 오류") })
     "station.failure.overloaded" => Some(LangEntries::{ zh: CatalogEntry::Plain("模型繁忙"), zh_tw: CatalogEntry::Plain("模型忙碌中"), en: CatalogEntry::Plain("The model is busy"), ja: CatalogEntry::Plain("モデルが混雑しています"), ko: CatalogEntry::Plain("모델이 혼잡합니다") })
