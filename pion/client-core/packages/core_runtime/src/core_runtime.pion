@@ -42,6 +42,15 @@ fn ptr_to_string(p : Ptr, n : Int64) -> String {
 }
 
 fn emit_wire(json_text : String, payload : Option[Bytes] = None) -> Unit {
+  // (what another account's slot says to its shadow of a topic of every account's is never the app's: the primary's
+  // subscriptions to it said again whole, `slot_peers.pion`)
+  match shadow_frame(json_text) {
+    Some(name) => {
+      shadow_said(name)
+      return
+    }
+    None => ()
+  }
   let jb = json_text.to_bytes()
   let jptr = bytes_data_ptr(jb)
   let jlen = jb.length().to_int64()
