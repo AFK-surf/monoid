@@ -59,7 +59,7 @@ function makeFakeStation(ws: string) {
   const denials: unknown[] = [];
   const crossUses: unknown[] = [];
   const keepers = new Map<string, Uint8Array>();
-  const down = { on: false, crossUses: false };
+  const down = { on: false, crossUses: false, crossShapeless: false };
   const counts = { vaults: 0 };
 
   const reply = (req: HttpRequest): unknown => {
@@ -79,7 +79,7 @@ function makeFakeStation(ws: string) {
       case "PUT /vault/boxes": boxes.set(body.device, body); return { box: body };
       case "GET /vault/requests": return { requests };
       case "GET /vault/uses": return { uses: [] };
-      case "GET /vault/cross-uses": return down.crossUses ? status(503, { error: "busy", code: "unavailable" }) : { uses: crossUses };
+      case "GET /vault/cross-uses": return down.crossUses ? status(503, { error: "busy", code: "unavailable" }) : down.crossShapeless ? {} : { uses: crossUses };
       case "POST /vault/browses":
         browses.push(body);
         for (const q of requests) if (q.id === body.request) q.status = "granted";
@@ -331,6 +331,13 @@ test("browseCandidates excludes team vaults & unlisted items; offline cross-work
     await Effect.runPromise(readStation(r.core.inner, "wsB/stB"));
     await r.host.time.pass(100);
     assert.equal((usesSub() as { uses: unknown[] }).uses.length, 1, "kept across a failed read");
+    // An answer with no list of uses: not none either.
+    r.stB.down.crossUses = false;
+    r.stB.down.crossShapeless = true;
+    await Effect.runPromise(readStation(r.core.inner, "wsB/stB"));
+    await r.host.time.pass(100);
+    assert.equal((usesSub() as { uses: unknown[] }).uses.length, 1, "kept across an answer of no list");
+    r.stB.down.crossShapeless = false;
     // Read again, its station saying none: none.
     r.stB.down.crossUses = false;
     r.stB.crossUses.length = 0;

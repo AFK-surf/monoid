@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
+import { Core } from "../src/core.ts";
 import { CoreError } from "../src/error.ts";
 import type { HttpRequest } from "../src/host.ts";
 import type { StationAddr } from "../src/station/addr.ts";
@@ -378,6 +379,66 @@ test("what_a_message_refers_to_is_shared_by_the_core_those_the_viewer_may_and_no
     assert.deepEqual(answerOf(host, values, 4).ok, { shared: 0 });
     core.close();
   }
+});
+
+test("a_referred_chat_shared_already_but_its_workspace_not_told_yet_is_shared_again_from_the_editor", async () => {
+  // 丙's chat says W is shared with already, but W was not told to trust 丙's station yet (kept from before).
+  const { host, core, wire } = await setUp("admin", threadView(7, 3), [row({ xshare: { to: ["ws"], write: false } })], "admin");
+  wire.served.add("wc/c1").add("wc/c2");
+  const trusted: J[] = [];
+  const bodies = shareAnswers(host, undefined, trusted);
+  core.inner.data.put("xshareOwed", "wc", { owed: { "wc/c1\tk1": ["ws"] } });
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(core, ui, 1, { topic: "chatSearch", scope: "ws", query: "部署", elsewhere: true, limit: 8 });
+  await host.settle();
+  await host.time.pass(2000);
+  await host.settle();
+  apply(host, values);
+  const item = v(values, 1).items.find((i: J) => i.station === "wc/c1");
+  call(core, ui, 2, "chat.ref", { station: item.station, id: item.id, title: item.title, base: ORIGIN, into: "ws" });
+  await host.settle();
+  const mark = answerOf(host, values, 2).ok.mark;
+  call(core, ui, 3, "chat.outsideRefs", { station: "ws/st", text: mark });
+  await host.settle();
+  assert.deepEqual(answerOf(host, values, 3).ok.chats.map((c: J) => c.station), ["wc/c1"], "still to share: W not told yet");
+  call(core, ui, 4, "chat.outsideShare", { station: "ws/st", text: mark });
+  await host.settle();
+  assert.deepEqual(answerOf(host, values, 4).ok, { shared: 1 });
+  assert.deepEqual(bodies.map((b) => b.add?.workspace), ["ws"]);
+  assert.deepEqual(trusted.map((t) => [t.workspace, t.station]), [["wc", "c1"]], "W told to trust 丙's station");
+  assert.equal(core.inner.data.record("xshareOwed", "wc"), undefined, "owed nothing once told");
+  // Told: nothing left to share.
+  call(core, ui, 5, "chat.outsideRefs", { station: "ws/st", text: mark });
+  await host.settle();
+  assert.deepEqual(answerOf(host, values, 5).ok.chats, []);
+  core.close();
+});
+
+test("a_share_whose_new_workspace_was_not_told_is_finished_after_a_restart", async () => {
+  const thread: J = threadView(7, 3);
+  const s = await setUp("admin", thread);
+  shareAnswers(s.host);
+  s.wire.down.add("wc/c1");
+  s.wire.down.add("wc/c2");
+  const ui = s.core.connect();
+  const values = new Map<number, unknown>();
+  call(s.core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await s.host.settle();
+  assert.equal(answerOf(s.host, values, 1).error.code, "unreached");
+  // (its station keeps it shared with 丙 now, and says so of its thread as it is read again)
+  thread.xshare = { to: [{ workspace: "wc", name: "丙" }], write: false };
+  // Kept before its station was asked: there after the app starts again.
+  s.core.close();
+  const again = await Core.create(s.host, { clock: s.host.time.clock, sample: 0, wire: () => s.wire });
+  await s.host.time.pass(500);
+  s.wire.down.clear();
+  const ui2 = again.connect();
+  call(again, ui2, 2, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await s.host.settle();
+  assert.ok("ok" in answerOf(s.host, values, 2));
+  assert.deepEqual(s.wire.asked.slice(2).map((a) => a.station), ["wc/c1"], "丙 told after the restart");
+  again.close();
 });
 
 test("a_row_offers_in_its_menu_what_its_page_does_sharing_it_and_a_picture_of_it", async () => {

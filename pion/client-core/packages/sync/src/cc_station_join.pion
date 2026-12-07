@@ -122,12 +122,36 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
   let epoch = self.account_epoch
   let fail = fn(e : protocol::CoreError) -> Unit { self.reply_later(protocol::CoreEvent::Err(id, e)) }
   let tasks = mode == "tasks"
+  // (what it is asked under on both sides: the account joined and its workspace, the account that reaches the station
+  // and its home, which may be another account signed in here; every step after a wait goes on only while both stand)
+  let src_epoch = src.account_epoch
+  let src_gen = src.auth.workspace_auth_gen(home)
+  let ws_gen = self.auth.workspace_auth_gen(ws)
+  let signed_in = fn() -> Option[protocol::CoreError] {
+    if self.account_epoch != epoch || src.account_epoch != src_epoch { Some(signed_out_error(self.lang)) } else { None }
+  }
+  let stands = fn() -> Option[protocol::CoreError] {
+    match signed_in() {
+      Some(e) => return Some(e)
+      None => ()
+    }
+    if self.membership.has_pending_auth_confirm(ws) || src.membership.has_pending_auth_confirm(home) {
+      return Some(ClientCore::pending_confirm_err())
+    }
+    if self.auth.workspace_auth_gen(ws) != ws_gen || src.auth.workspace_auth_gen(home) != src_gen {
+      return Some(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
+    }
+    None
+  }
   let enroll = fn(person : Option[String]) -> Unit {
     let path = "/v1/workspaces/" + present::encode_uri_component(ws) + (if tasks { "/rigs/enrollments" } else { "/enrollments" })
-    exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), false, fn() -> Bool { self.account_epoch == epoch }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      if self.account_epoch != epoch {
-        fail(signed_out_error(self.lang))
-        return
+    exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), false, fn() -> Bool { signed_in().is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match signed_in() {
+        Some(e) => {
+          fail(e)
+          return
+        }
+        None => ()
       }
       let made = match r {
         Ok(m) => self.enrolled_with_head(ws, m, rig=tasks)
@@ -153,12 +177,23 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
         }
         None => ()
       }
-      // (the workspace joined being confirmed again meanwhile: nothing sent)
-      if self.membership.has_pending_auth_confirm(ws) {
-        fail(ClientCore::pending_confirm_err())
-        return
+      // (either side signed out or confirmed again meanwhile: nothing sent)
+      match stands() {
+        Some(e) => {
+          fail(e)
+          return
+        }
+        None => ()
       }
       let sent = src.station_send_k(st, "POST", "/workspaces/join", base_codec::json_obj(body), "station-join", fn(got : StationGot) -> Unit {
+        // (an answer after either side moved on: nothing of it taken)
+        match signed_in() {
+          Some(e) => {
+            fail(e)
+            return
+          }
+          None => ()
+        }
         match got {
           StationGot::NotAnswered(why) => fail(self.join_error(protocol::CoreError::{ code: "offline", message: why }, 0))
           StationGot::Answered(status, said) =>
@@ -167,19 +202,31 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
           } else {
             // (taken into that lock where this device may sign it in; else that workspace's owner confirms it by its code)
             if lock_head.is_some() && !tasks {
+              match stands() {
+                Some(e) => {
+                  fail(e)
+                  return
+                }
+                None => ()
+              }
               self.join_take_in(ws, sub, sid, fn() -> Unit {
-                if self.account_epoch != epoch {
-                  fail(signed_out_error(self.lang))
-                } else {
-                  self.joined(id, src, st, home, ws, said, epoch)
+                match signed_in() {
+                  Some(e) => fail(e)
+                  None => self.joined(id, src, st, home, ws, said, epoch, src_epoch)
                 }
               })
             } else {
-              self.joined(id, src, st, home, ws, said, epoch)
+              self.joined(id, src, st, home, ws, said, epoch, src_epoch)
             }
           }
         }
-      }, on_drop=fn() -> Unit { fail(self.gate_err()) })
+      }, may=fn() -> Bool { stands().is_none() }, on_drop=fn() -> Unit {
+        // (said as the side that moved on says it: the station's own gate where neither did)
+        fail(match stands() {
+          Some(e) => e
+          None => src.gate_err()
+        })
+      })
       if !sent {
         fail(match src.write_refused(st) {
           Some(e) => e
@@ -255,7 +302,12 @@ fn ClientCore::join_take_in(self : ClientCore, ws : String, sub : String, sid : 
 
 /// What a station that joined says of its workspaces kept (by `src`, the account that reaches its home workspace), the
 /// workspaces read again and its memberships read anew; answered `{joined}`.
-fn ClientCore::joined(self : ClientCore, id : Int64, src : ClientCore, st : String, home : String, ws : String, said : base_codec::Json, epoch : Int64) -> Unit {
+fn ClientCore::joined(self : ClientCore, id : Int64, src : ClientCore, st : String, home : String, ws : String, said : base_codec::Json, epoch : Int64, src_epoch : Int64) -> Unit {
+  // (the account that reaches the station signed out meanwhile: nothing written of it)
+  if self.account_epoch != epoch || src.account_epoch != src_epoch {
+    self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+    return
+  }
   let held = base_codec::json_obj([
     ("workspaces", base_codec::json_arr(present::cj_arr(said, "workspaces"))),
     ("canJoin", base_codec::json_bool(present::cj_true(said, "canJoin"))),
@@ -267,7 +319,7 @@ fn ClientCore::joined(self : ClientCore, id : Int64, src : ClientCore, st : Stri
   let joined = match present::cj_get(said, "joined") { Some(j) => j; None => base_codec::Json::Null }
   self.join_refresh_k(src, ws, home, fn() -> Unit {
     // (the account it was asked under gone while they were read: nothing of it said under the next)
-    if self.account_epoch != epoch {
+    if self.account_epoch != epoch || src.account_epoch != src_epoch {
       self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
       return
     }
@@ -289,14 +341,10 @@ fn ClientCore::join_rig(self : ClientCore, id : Int64, src : ClientCore, home : 
   // signed in here: enrolled as the account that reaches the workspace joined, which signs nothing, and signed and
   // carried as the rig's own account, each standing on its own: `rigs.join`'s `#mine`/`#sub` of the source workspace)
   let same = physical_equal(src, self)
-  let f = if same { self.rig_fence_with(home, ws) } else { src.rig_fence(home) }
   let tf = self.rig_fence_unsigned(ws)
-  let stands = fn() -> Option[protocol::CoreError] {
-    match src.rig_fence_err(f) {
-      Some(e) => Some(e)
-      None => if same { None } else { self.rig_fence_err(tf) }
-    }
-  }
+  // (the target account's fence looked at with the rig's own at every step of the signing and the carrying too)
+  let f = if same { self.rig_fence_with(home, ws) } else { RigFence::{ ..src.rig_fence(home), also: fn() -> Option[protocol::CoreError] { self.rig_fence_err(tf) } } }
+  let stands = fn() -> Option[protocol::CoreError] { src.rig_fence_err(f) }
   let fail = fn(e : protocol::CoreError) -> Unit { self.reply_later(protocol::CoreEvent::Err(id, e)) }
   let path = "/v1/workspaces/" + present::encode_uri_component(ws) + "/rigs/enrollments"
   exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), false, fn() -> Bool { stands().is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {

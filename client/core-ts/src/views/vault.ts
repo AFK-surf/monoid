@@ -3347,11 +3347,12 @@ function fetchUses(inner: Inner, address: string, vault: string): Effect.Effect<
   return Effect.orElseSucceed(Effect.map(ask(inner, address, "GET", `/vault/uses?vault=${encodeURIComponent(vault)}`), (r) => arr(get(r, "uses")) as Use[]), () => null);
 }
 
-/// A station's cross-workspace uses: none where it is from before them (404), null where it could not be read (kept as
-/// last read, never taken as none).
+/// A station's cross-workspace uses: none where it is from before them (404), null where it could not be read or its
+/// answer is not a list (kept as last read, never taken as none).
 function fetchCrossUses(inner: Inner, address: string): Effect.Effect<CrossUse[] | null> {
   return Effect.catch(
-    Effect.map(ask(inner, address, "GET", "/vault/cross-uses"), (r) => arr(get(r, "uses")) as CrossUse[]),
+    // (an answer not of the shape asked is not none either)
+    Effect.map(ask(inner, address, "GET", "/vault/cross-uses"), (r) => (Array.isArray(get(r, "uses")) ? (get(r, "uses") as CrossUse[]) : null)),
     (e: CoreError) => Effect.succeed(e.status === 404 ? ([] as CrossUse[]) : null),
   );
 }

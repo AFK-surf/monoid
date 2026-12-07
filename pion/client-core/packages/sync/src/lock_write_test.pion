@@ -337,18 +337,43 @@ test "security page: a device of the viewer's own put on in the last 7 days is s
     Err(e) => panic("chain: " + e)
   }
   let recent : Map[String, Bool] = Map::new()
+  let meta : Map[String, String] = Map::new()
   for m in core.safe_mode_view_for(LW_WS).members_json {
     for grp in vj_arr(base_codec::json_get(m, "groups")) {
       for d in vj_arr(base_codec::json_get(grp, "devices")) {
         recent.set(vj_text(d, "id"), vj_true(d, "recent"))
+        meta.set(vj_text(d, "id"), vj_text(d, "metaText"))
       }
     }
   }
+  let said = i18n::tr("zh", "web-pages.security.recent")
+  lw_must(meta.get(new_id).unwrap_or("").contains(said), "said new in its line: " + meta.get(new_id).unwrap_or(""))
+  lw_must(!meta.get(old_id).unwrap_or("").contains(said), "not said of the old one: " + meta.get(old_id).unwrap_or(""))
   lw_must(recent.get(new_id) == Some(true), "put on yesterday: recent")
   lw_must(recent.get(old_id) == Some(false), "put on eight days ago: not")
   lw_must(recent.get(lw_pub_hex(k.a1_base)) == Some(false), "this device: never")
   lw_must(recent.get(lw_pub_hex(lw_seed(29))) == Some(false), "one of the genesis: not")
   lw_must(recent.get(lw_pub_hex(lw_seed(59))) == Some(false), "another person's: never")
+  core.stop()
+}
+
+test "security page rows: a workspace with no safe mode lists its stations, none protected" {
+  let rt = effect::Runtime::new()
+  LW_NOW.clear()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "lw-rows-off") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, LwStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.membership.set_role(LW_WS, "owner")
+  let raw = "{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"emoji\":\"🍁\",\"version\":\"0.1.7142\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1L)])
+  let view = core.safe_mode_view_for(LW_WS)
+  lw_must(!view.locked && view.stations_json.length() == 1, "listed: " + view.stations_json.length().to_string())
+  lw_must(base_codec::json_stringify(view.stations_json[0]) == "{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"version\":\"0.1.7142\",\"online\":true,\"protected\":false,\"emoji\":\"🍁\"}", "row: " + base_codec::json_stringify(view.stations_json[0]))
   core.stop()
 }
 

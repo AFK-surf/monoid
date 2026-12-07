@@ -669,3 +669,120 @@ test "chat.xshare: a workspace of another account signed in here is told by that
   let _ = rt.run_ready()
   xs_must(ok_value(xs_answer_of(a, 1)).is_some(), "answered: " + base_codec::json_stringify(xs_answer_of(a, 1).unwrap_or(base_codec::json_null())))
 }
+
+/// Alice's account (A) and her other account (B, `Beta`), each told of the other; `owner_b` says whether B's
+/// workspace still has its account here. A's thread 7 kept.
+fn xs_two_accounts(rt : effect::Runtime, st : XsStation, sb2 : XsStation, owner_b : Array[Bool]) -> (ClientCore, ClientCore) {
+  let a = xs_account(rt, st, OPS_WS + "/st1", "u-alice", "lin@example.com", [(OPS_WS, "Core", "owner", "[{\"id\":\"st1\",\"name\":\"Maple\"}]")])
+  let b = xs_account(rt, sb2, XS_B + "/sb2", "u-lin-work", "lin.work@example.com", [(XS_B, "Beta", "member", "[{\"id\":\"sb2\",\"name\":\"Elm\"}]")])
+  let owner = fn(ws : String) -> Option[ClientCore] { if ws == OPS_WS { Some(a) } else if ws == XS_B && owner_b[0] { Some(b) } else { None } }
+  a.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { true } }))
+  b.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { false } }))
+  xs_put_thread(a, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+  (a, b)
+}
+
+test "chat.xshare: the other account signed out while its workspace is told, or gone before: said so, never unreached or told by this one" {
+  let shared = "{\"xshare\":{\"to\":[{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\"}],\"write\":false}}"
+  let params = "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}"
+  // signed out while B is told
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let sb2 = XsStation::new()
+  let (a, b) = xs_two_accounts(rt, st, sb2, [true])
+  let _ = xs_call(a, 1, "chat.xshare", params)
+  let _ = rt.run_ready()
+  st.answer("PUT", "/sessions/s-1/xshare", 200, shared)
+  let _ = rt.run_ready()
+  xs_must(sb2.count("PUT", "/xshare/hosts") == 1, "B told")
+  b.account_epoch = b.account_epoch + 1L
+  sb2.answer("PUT", "/xshare/hosts", 200, "{}")
+  let _ = rt.run_ready()
+  xs_must(err_code(xs_answer_of(a, 1)) == "signed_out", "B's account gone: " + base_codec::json_stringify(xs_answer_of(a, 1).unwrap_or(base_codec::json_null())))
+  // B's account no longer signed in here: A never asks its station in its place
+  let rt2 = effect::Runtime::new()
+  let st2 = XsStation::new()
+  let sb2b = XsStation::new()
+  let owned = [true]
+  let (a2, _b2) = xs_two_accounts(rt2, st2, sb2b, owned)
+  a2.attach_station_transport(XS_B + "/sb2", sb2b.transport(), workspace=XS_B)
+  let _ = xs_call(a2, 2, "chat.xshare", params)
+  let _ = rt2.run_ready()
+  owned[0] = false
+  st2.answer("PUT", "/sessions/s-1/xshare", 200, shared)
+  let _ = rt2.run_ready()
+  xs_must(sb2b.count("PUT", "/xshare/hosts") == 0 && err_code(xs_answer_of(a2, 2)) == "unreached", "none asked in its place")
+}
+
+test "chat.outsideRefs and chat.outsideShare: a chat shared with the workspace written in, its trust not told yet, is shared again and tells it" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st, b_role="admin")
+  let sb1 = XsStation::new()
+  core.attach_station_transport(XS_B + "/sb1", sb1.transport(), workspace=XS_B)
+  let marked = xs_call(core, 1, "chat.ref", "{\"station\":\"" + XS_B + "/sb1\",\"id\":\"c b\",\"title\":\"Beta plan\",\"base\":\"https://example.com/\",\"into\":\"" + OPS_WS + "\"}")
+  let mark = match ok_value(marked) { Some(v) => xs_s(v, "mark"); None => panic("no mark") }
+  // shared with A already, but A not told to trust B's station yet (kept from before)
+  sc_put_chat(core, XS_B + "/sb1", "c b", 1.0, "s-b", "{\"id\":\"c b\",\"session\":\"s-b\",\"thread\":3,\"title\":\"Beta plan\",\"xshare\":{\"to\":[\"" + OPS_WS + "\"],\"write\":false}}")
+  let _ = store::put_workspace_pref(core.db, XS_B, "xshareOwed", "{\"owed\":{\"" + XS_B + "/sb1\\ts-b\":[\"" + OPS_WS + "\"]}}")
+  let text = "{\"station\":\"" + OPS_WS + "/st1\",\"text\":\"see " + mark + "\"}"
+  match ok_value(xs_call(core, 2, "chat.outsideRefs", text)) {
+    Some(v) => xs_must(xs_s(v, "chats").contains("\"station\":\"" + XS_B + "/sb1\""), "still to share: " + xs_s(v, "chats"))
+    None => xs_must(false, "answered")
+  }
+  let _ = xs_call(core, 3, "chat.outsideShare", text)
+  let _ = rt.run_ready()
+  sb1.answer("PUT", "/sessions/s-b/xshare", 200, "{\"xshare\":{\"to\":[{\"workspace\":\"" + OPS_WS + "\",\"name\":\"Core\"}],\"write\":false}}")
+  let _ = rt.run_ready()
+  xs_must(st.count("PUT", "/xshare/hosts") == 1, "A told to trust B's station")
+  st.answer("PUT", "/xshare/hosts", 200, "{}")
+  let _ = rt.run_ready()
+  match ok_value(xs_answer_of(core, 3)) {
+    Some(v) => xs_must(base_codec::json_stringify(v) == "{\"shared\":1}", "shared: " + base_codec::json_stringify(v))
+    None => xs_must(false, "answered")
+  }
+  xs_must(match store::get_workspace_pref(core.db, XS_B, "xshareOwed") { sql::SqlResult::Ok(None) => true; _ => false }, "owed nothing once told")
+  match ok_value(xs_call(core, 4, "chat.outsideRefs", text)) {
+    Some(v) => xs_must(xs_s(v, "chats") == "[]", "nothing left: " + xs_s(v, "chats"))
+    None => xs_must(false, "answered")
+  }
+}
+
+test "chat.xshare: what is owed is kept before its station is asked, and told by a core started again on the same account" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let sb2 = XsStation::new()
+  core.attach_station_transport(XS_B + "/sb2", sb2.transport(), workspace=XS_B)
+  xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+  let params = "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}"
+  let _ = xs_call(core, 1, "chat.xshare", params)
+  let _ = rt.run_ready()
+  // written down before its station answers (it may take it and its answer never come)
+  match store::get_workspace_pref(core.db, OPS_WS, "xshareOwed") {
+    sql::SqlResult::Ok(Some(t)) => xs_must(t == "{\"owed\":{\"" + OPS_WS + "/st1\\ts-1\":[\"" + XS_B + "\"]}}", "kept: " + t)
+    _ => xs_must(false, "kept before asked")
+  }
+  // (its station took it, its answer never came; the app started again on the same account)
+  st.fail("PUT", "/sessions/s-1/xshare", "offline")
+  let _ = rt.run_ready()
+  let core2 = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, core.db, st.transport(), fn() -> Unit {})
+  let _ = core2.set_db_account_sub("u-alice")
+  match core2.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(OPS_WS, "Core", "owner"), (XS_B, "Beta", "member")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => xs_must(false, "me committed")
+  }
+  core2.set_online(true)
+  let sb2b = XsStation::new()
+  core2.attach_station_transport(XS_B + "/sb2", sb2b.transport(), workspace=XS_B)
+  xs_put_thread(core2, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\",\"xshare\":{\"to\":[{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\"}],\"write\":false}}")
+  let _ = xs_call(core2, 2, "chat.xshare", params)
+  let _ = rt.run_ready()
+  st.answer("PUT", "/sessions/s-1/xshare", 200, "{\"xshare\":{\"to\":[{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\"}],\"write\":false}}")
+  let _ = rt.run_ready()
+  xs_must(sb2b.count("PUT", "/xshare/hosts") == 1, "B told after the restart")
+  sb2b.answer("PUT", "/xshare/hosts", 200, "{}")
+  let _ = rt.run_ready()
+  xs_must(ok_value(xs_answer_of(core2, 2)).is_some(), "answered")
+  xs_must(match store::get_workspace_pref(core2.db, OPS_WS, "xshareOwed") { sql::SqlResult::Ok(None) => true; _ => false }, "owed nothing once told")
+}

@@ -406,7 +406,9 @@ fn ClientCore::project_lock_with_refusals(
   // and marked as the workspace's summary of it says where it says (`marks`, `inp`), its version what says it too old.
   let versions : Map[String, String] = Map::new()
   let rows : Array[views::LockStationOf] = []
-  for station in list_workspace_stations(self.db, ws) {
+  // (a workspace not to be read here lists none)
+  let listed = if self.can_read_workspace(ws) { list_workspace_stations(self.db, ws) } else { [] }
+  for station in listed {
     match station.version {
       Some(v) => versions.set(station.id, v)
       None => ()

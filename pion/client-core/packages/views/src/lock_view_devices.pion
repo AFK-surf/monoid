@@ -176,6 +176,11 @@ fn lock_device_row(
     }
   }
   let renew_soon = match d.exp { Some(exp) => exp - now < 432000.0; None => false }
+  // (a device of the viewer's own put on lately, shown on their other devices; one not known to be put on, never)
+  let recent = d.sub == inp.viewer_sub && d.id != inp.device_id && match added.get(d.id) {
+    Some(at) => now - at < LOCK_RECENT_SECS
+    None => false
+  }
   let meta : Array[String] = []
   let note : Array[String] = []
   match used {
@@ -204,6 +209,9 @@ fn lock_device_row(
     }
     None => ()
   }
+  if recent {
+    meta.push(i18n::tr(lang, "web-pages.security.recent"))
+  }
   match used {
     Some(text) => optional.push(("usedText", base_codec::json_str(text)))
     None => ()
@@ -229,7 +237,7 @@ fn lock_device_row(
     ("id", base_codec::json_str(d.id)), ("sub", base_codec::json_str(d.sub)), ("kind", base_codec::json_str(d.kind)),
     ("label", base_codec::json_str(label)), ("signs", base_codec::json_bool(trusted)), ("older", base_codec::json_bool(older)),
     ("mine", base_codec::json_bool(mine)), ("renewSoon", base_codec::json_bool(renew_soon)),
-    ("recent", base_codec::json_bool(d.sub == inp.viewer_sub && d.id != inp.device_id && now - added.get(d.id).unwrap_or(0.0) < LOCK_RECENT_SECS)),
+    ("recent", base_codec::json_bool(recent)),
     ("removable", base_codec::json_bool(signs && !mine && d.sub == inp.viewer_sub)), ("own", base_codec::json_bool(d.own)),
     ("nameText", base_codec::json_str(name)), ("fullText", base_codec::json_str(if app.length() > 0 { name + " · " + app } else { name })),
     ("metaText", base_codec::json_str(device_line(meta))), ("noteText", base_codec::json_str(details)),

@@ -233,3 +233,27 @@ test "core-flows: a lending refused for good, refused for now or run out says wh
   let expired = phone_topic(core, 7)
   ad_must(adb_str(expired, "phase") == Some("off") && adb_str(expired, "message") == Some(i18n::tr("zh", "core-misc.adb.expired")), "run out: " + base_codec::json_stringify(expired))
 }
+
+test "core-flows: a manual lending found run out before its deadline fires says so too" {
+  let rt = effect::Runtime::new()
+  let st = ad_station()
+  let (core, _) = ad_core(rt, "phone-run-out", lw_seed(243), LwStation::new(rt), AdKept::new())
+  let offers : Array[HeldPhoneOffer] = []
+  core.set_adb_lend_host(phone_lend_host(offers))
+  phone_device(core, 1)
+  let _ = ch_ok(core, 2, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234}")
+  let _ = rt.run_ready()
+  // (its time run out as the lendings are looked at again, before its deadline's timer)
+  match core.adb.manual_offer {
+    Some(o) => {
+      // (the same lending, its deadline now: the one it stands in for let go of)
+      core.adb.manual_offer = Some(AdbOffer::{ ..o, until: rt.now() })
+      o.live = false
+    }
+    None => ad_must(false, "lent")
+  }
+  core.adb_sync()
+  let _ = rt.run_ready()
+  let off = phone_topic(core, 3)
+  ad_must(adb_str(off, "phase") == Some("off") && adb_str(off, "message") == Some(i18n::tr("zh", "core-misc.adb.expired")), "run out: " + base_codec::json_stringify(off))
+}

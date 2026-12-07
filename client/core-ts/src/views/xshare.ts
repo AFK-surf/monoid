@@ -47,24 +47,27 @@ const askedKey = (station: string, session: string) => `${station}\t${session}`;
 
 const OWED = "xshareOwed";
 
-/// The workspaces a chat's station shares it with that were not told yet to trust that station, by station and
-/// session: told again as the same sharing is asked again.
-function owedOf(inner: Inner, station: string): Map<string, Set<string>> {
-  return inner.workspaces.ofStation(station).part(OWED, () => new Map<string, Set<string>>());
+/// The workspaces a chat's station was asked to share it with that were not told yet to trust that station, by
+/// `<station>\t<session>`: kept in the chat's workspace's record (`xshareOwed`, `{ owed: { [key]: [workspace] } }`,
+/// the Pion core's alike) before its station is asked, so a sharing asked again finishes what one before left, across
+/// a restart or an answer that never came too.
+function owedHeld(inner: Inner, station: string): Record<string, string[]> {
+  const o = get(inner.data.record(OWED, ofAddress(station)), "owed");
+  return isObject(o) ? (o as Record<string, string[]>) : {};
 }
 
 /// Whether workspace `ws` is still to be told to trust the station of the chat kept by `key`.
 function owes(inner: Inner, station: string, key: string, ws: string): boolean {
-  return inner.workspaces.get(ofAddress(station)) !== undefined && owedOf(inner, station).get(key)?.has(ws) === true;
+  return arr(owedHeld(inner, station)[key]).includes(ws);
 }
 
-/// Workspace `ws` told (`told`) or still to be told to trust the station of the chat kept by `key`.
-function owe(inner: Inner, station: string, key: string, ws: string, told: boolean): void {
-  const owed = owedOf(inner, station);
-  const now = new Set([...(owed.get(key) ?? [])].filter((w) => w !== ws));
-  if (!told) now.add(ws);
-  if (now.size === 0) owed.delete(key);
-  else owed.set(key, now);
+/// What is still to be told of the chat kept by `key`, written down (none: nothing).
+function owe(inner: Inner, station: string, key: string, wss: string[]): void {
+  const all: Record<string, string[]> = { ...owedHeld(inner, station) };
+  const now = [...new Set(wss)];
+  if (now.length === 0) delete all[key];
+  else all[key] = now;
+  inner.data.put(OWED, ofAddress(station), Object.keys(all).length === 0 ? undefined : { owed: all });
 }
 
 /// A chat's sharing asked here and not answered yet.
@@ -174,6 +177,12 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
       targets.push({ workspace: id, name: place.name, stations });
     }
     askedOf(inner, station).set(key, { to, write: a.write });
+    // Each workspace newly given it trusts the chat's station, told through one of its own that answers (and each its
+    // station shares it with that was not told yet: a sharing asked again finishes what one before left). Written down
+    // before its station is asked: it may take it and its answer never come.
+    const tell = targets.filter((t) => (!before.to.some((w) => w.workspace === t.workspace) || owes(inner, station, key, t.workspace)) && t.stations.length > 0);
+    const willAdd = a.add === undefined || targets.some((t) => t.workspace === a.add);
+    if (willAdd && tell.length > 0) owe(inner, station, key, [...arr(owedHeld(inner, station)[key]), ...tell.map((t) => t.workspace)]);
     const done = yield* Effect.result(
       Effect.gen(function* () {
         // (the conversation shared, so a station refuses where the session's key would give another: 409)
@@ -197,11 +206,9 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
           const now = inner.data.thread(station, thread);
           if (isObject(now)) inner.stations.putThread(station, { ...now, xshare: get(answer, "xshare") ?? null });
         }
-        // Each workspace newly given it trusts the chat's station, told through one of its own that answers (and each
-        // its station shares it with that was not told yet: a sharing asked again finishes what one before left).
+        // (its station answered: what it no longer shares it with is owed nothing)
+        owe(inner, station, key, arr(owedHeld(inner, station)[key]).filter((w: string) => targets.some((t) => t.workspace === w)));
         const stationName = inner.views.stationName(station);
-        const tell = targets.filter((t) => (!before.to.some((w) => w.workspace === t.workspace) || owes(inner, station, key, t.workspace)) && t.stations.length > 0);
-        for (const target of tell) owe(inner, station, key, target.workspace, false);
         for (const target of tell) {
           const body = { workspace: addr.workspace, name: here?.name ?? addr.workspace, station: addr.station, stationName };
           const rank = (s: { id: string }) => (`${target.workspace}/${s.id}` === a.prefer ? 0 : inner.stations.reachable(`${target.workspace}/${s.id}`) ? 1 : 2);
@@ -216,7 +223,7 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
             if (!unreached(r.failure)) return yield* Effect.fail(r.failure);
           }
           if (!told) return yield* Effect.fail(new CoreError("unreached", t("core-misc.xshare.noStation", { name: target.name })));
-          owe(inner, station, key, target.workspace, true);
+          owe(inner, station, key, arr(owedHeld(inner, station)[key]).filter((w: string) => w !== target.workspace));
         }
         return answer;
       }),
@@ -249,7 +256,8 @@ export function outsideRefs(inner: Inner, station: string, text: string): J[] {
     const chat = refs.linkedChat(l);
     if (chat === null || ofAddress(chat.station) === here) continue;
     const row = rowOf(inner, chat.station, chat.id);
-    if (rowShare(row).to.includes(here)) continue;
+    // (shared with it already, but its trust of the chat's station not told yet: to be shared again, which tells it)
+    if (rowShare(row).to.includes(here) && !owes(inner, chat.station, askedKey(chat.station, str(get(row, "session")) ?? chat.id), here)) continue;
     const place = all.find((p) => p.id === ofAddress(chat.station));
     const me = place ? str(get(inner.views.me(place.id), "email")) : null;
     const starter = me !== null && str(get(get(row, "creator"), "id")) === me;

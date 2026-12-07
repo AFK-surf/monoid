@@ -148,9 +148,15 @@ fn ClientCore::adb_focus_in(self : ClientCore, cores : Array[ClientCore]) -> Opt
 /// The lending the app's switch made stopped in every other account's core (`#share` to another station: one lending).
 fn ClientCore::adb_stop_manual_elsewhere(self : ClientCore) -> Unit {
   for c in self.adb_all_cores() {
-    if !physical_equal(c, self) && c.adb.manual_offer.is_some() {
-      c.adb_stop_manual()
-      c.adb_sync()
+    if !physical_equal(c, self) {
+      if c.adb.manual_offer.is_some() {
+        c.adb_stop_manual()
+        c.adb_sync()
+      } else if c.adb.problem.is_some() {
+        // (why another account's last lending ended is of that one, not of the one begun now)
+        c.adb.problem = None
+        c.adb.touched = true
+      }
     }
   }
 }
