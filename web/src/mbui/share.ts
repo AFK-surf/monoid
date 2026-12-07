@@ -11,12 +11,16 @@ export interface Shared { source: string; title: string | null; popup: boolean; 
 /// What may follow a link said whole: a sentence's stops or closing marks, then the words' end or a character no link
 /// has (a space, a CJK character); never more of a link (`https://example.org/a` then `bc`, `/b` or `?q=1`).
 const LINK_ENDS = /^[.,;:!?'")\]}>]*(?:[^A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]|$)/u;
+/// What may not come just before a link said whole: what goes on a link before it (`…/web/2026/` of an archive's,
+/// `?next=` of a redirect's), so one inside another is not it; an opening bracket or quote may (`(https://…`).
+const LINK_BEFORE = /[A-Za-z0-9\-._~:/?#[\]@!$&*+,;=%]/u;
 
-/// Whether `text` already says the link `url` whole, never as the start of a longer one (`https://example.org/a` is
-/// not said by `https://example.org/abc`).
+/// Whether `text` already says the link `url` whole, never as part of a longer one (`https://example.org/a` is not
+/// said by `https://example.org/abc`, nor by `https://web.archive.org/web/2026/https://example.org/a`).
 export function linkSaid(text: string, url: string): boolean {
+  if (!url) return false;
   for (let at = text.indexOf(url); at >= 0; at = text.indexOf(url, at + 1)) {
-    if (LINK_ENDS.test(text.slice(at + url.length))) return true;
+    if ((at === 0 || !LINK_BEFORE.test(text[at - 1]!)) && LINK_ENDS.test(text.slice(at + url.length))) return true;
   }
   return false;
 }

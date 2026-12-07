@@ -201,7 +201,8 @@ fn share_in_frame(c : ui::Ctx) -> Unit {
       }
     }
     match got {
-      Some((words, title)) if words.trim() != "" || files.length() > 0 => {
+      // (nothing come of it but what did not: put up all the same, naming it, never let go of without a word)
+      Some((words, title)) if words.trim() != "" || files.length() > 0 || !missing.is_empty() => {
         hostapi::log("share in: \{utf16::len(words)} characters, \{files.length()} files")
         share_in.shared.set(Some((words, title)))
         share_in.files.set(files)

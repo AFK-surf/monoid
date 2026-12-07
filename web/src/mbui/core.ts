@@ -10,7 +10,7 @@ import { takeShare } from "./share.ts";
 import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
 import { planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { installWebReports } from "./reports.ts";
-import { HANDOVER, Handover } from "./handover.ts";
+import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
@@ -28,8 +28,8 @@ interface MbHost {
 
 const host = (): MbHost | undefined => (globalThis as { __mbhost?: MbHost }).__mbhost;
 
-/// The accounts signed in on the sign-in page since, handed to each worker as it starts (handover.ts).
-const handover = new Handover();
+/// The core's worker, one at a time, each handed the accounts signed in on the sign-in page since (core-worker.ts).
+const cores = new CoreWorker<Worker>();
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
 /// not the app's.
@@ -41,6 +41,7 @@ const gate = new ErrorGate();
 /// An error of the page's or of its core's worker, sent to the core as the app's are (its `client.error` span, mbui's
 /// reports.mbt), only while the worker runs.
 function reportClientError(source: string, message: string): void {
+  const worker = cores.current;
   if (!worker) return;
   const summary = gate.pass(source, message, Date.now());
   if (summary === null) return;
@@ -65,15 +66,11 @@ function hearErrors(): void {
   });
 }
 
-/// What the worker says, to the app: its JSON without the bytes, and those beside it.
-function toApp(data: unknown): void {
+/// What worker `from` says, to the app: its JSON without the bytes, and those beside it.
+function toApp(data: unknown, from: Worker): void {
   if (typeof data !== "object" || data === null) return;
-  if ((data as { id?: unknown }).id === HANDOVER) {
-    handover.answered((data as { error?: unknown }).error !== undefined);
-    return;
-  }
-  // (the worker ended: no answer to the handover will come, src/core/worker.ts `fatal`)
-  if ((data as { fatal?: unknown }).fatal !== undefined) handover.gone();
+  // (the handover's answer; a `fatal` ends the worker, a `rejoin` hands the accounts again: then the app's, as all)
+  if (cores.heard(data, from)) return;
   const id = (data as { id?: unknown }).id;
   // (the reports' and the screens' devices' own calls, screen-peripherals.ts: past REPORT_FIRST too)
   if (typeof id === "number" && id >= REPORT_FIRST) return;
@@ -97,32 +94,28 @@ function toApp(data: unknown): void {
   } else host()?.post("core", JSON.stringify(message));
 }
 
-let worker: Worker | null = null;
-/// The handover to the worker last started, answered or not.
-let handOver: Promise<void> = Promise.resolve();
-
 /// What a screen's view takes of this browser's devices while the app drives it (its microphone, controllers, the
 /// pointer held, the keys in full screen), following what the app and the core say of the views.
 const peripherals = new ScreenPeripherals({
-  post: (message) => worker?.postMessage(message),
+  post: (message) => cores.current?.postMessage(message),
   canvas: () => document.getElementById("c") as HTMLCanvasElement | null,
 });
 
 /// The core's worker, started as the page loads: its databases and the station links come up while the app's script is
 /// still on its way (the app's `start` takes the one there is).
 function startWorker(): void {
-  if (worker) return;
-  void navigator.storage?.persist?.().catch(() => false);
-  // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
-  worker = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
-  worker.onmessage = (event: MessageEvent) => toApp(event.data);
-  worker.onerror = (event) => {
-    handover.gone();
-    host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
-  };
-  hearErrors();
-  const started = worker;
-  handOver = handover.start((message) => started.postMessage(message));
+  cores.start(() => {
+    void navigator.storage?.persist?.().catch(() => false);
+    // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
+    const started = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
+    started.onmessage = (event: MessageEvent) => toApp(event.data, started);
+    started.onerror = (event) => {
+      cores.ended(started);
+      host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
+    };
+    hearErrors();
+    return started;
+  });
 }
 
 function start(): boolean {
@@ -131,6 +124,7 @@ function start(): boolean {
 }
 
 function send(json: string, bytes: Uint8Array | null): void {
+  const worker = cores.current;
   if (!worker) return;
   let message: unknown;
   try {
@@ -175,10 +169,7 @@ function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
 
 function stop(): void {
   peripherals.stop();
-  worker?.postMessage({ bye: true });
-  worker?.terminate();
-  worker = null;
-  handover.gone();
+  cores.stop();
 }
 
 installWebReports(String(BUILT_AT));
@@ -199,11 +190,16 @@ installWebReports(String(BUILT_AT));
 pageLife(globalThis, {
   bye: () => {
     peripherals.stop();
+    const worker = cores.current;
     if (!worker) return false;
     worker.postMessage({ bye: true });
     return true;
   },
-  rejoin: () => host()?.post("core", JSON.stringify({ rejoin: true })),
+  rejoin: () => {
+    // (the accounts still waiting handed again: the core let go of the page's asks as it was hidden)
+    cores.rejoined();
+    host()?.post("core", JSON.stringify({ rejoin: true }));
+  },
 });
 
 /// The host, then the app: each a classic script, in order (the app runs as it loads, and finds both).
@@ -248,7 +244,7 @@ takeShare((channel, json) => host()?.post(channel, json), (open) => {
   if (h) h.openUrl = open;
 });
 await starting;
-await handOver;
+await cores.handOver;
 await appFetched;
 await bootMarkOut();
 await load(appScript);
@@ -301,7 +297,8 @@ void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
 // The service worker's asks of a notice (public/sw.js), answered once the app runs (a page that has not answered is
-// not taken for the app's): whether this page shows them itself, and a notice tapped opened here.
+// not taken for the app's): whether this page shows them itself (any answer: its app runs), and a notice tapped opened
+// here.
 navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
   const data = event.data as { stillfailNavigate?: unknown; stillfailShowing?: unknown } | null;
   if (data?.stillfailShowing) {
@@ -313,7 +310,6 @@ navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
   const h = host() as (MbHost & MbHostPush) | undefined;
   if (!h) return;
   h.noticeTapped(opens);
-  event.ports[0]?.postMessage({ opened: true });
 });
 
 /// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's

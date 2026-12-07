@@ -407,6 +407,18 @@ static int secure_set(const char *key, int user, const uint8_t *bytes, size_t bl
   return ok;
 }
 
+// A key cleared from its slot (core_secure_hermes_clear): the Pion build's for this directory, else the shared items.
+struct hermes_clear {
+  const char *key;
+  int user;
+  GError **err;
+};
+static int hermes_clear_at(const char *slot, void *ctx) {
+  struct hermes_clear *c = ctx;
+  if (slot) return secret_password_clear_sync(dir_schema(), NULL, c->err, "dir", slot, "key", c->key, "user", c->user ? TRUE : FALSE, NULL);
+  return secret_password_clear_sync(schema(), NULL, c->err, "key", c->key, "user", c->user ? TRUE : FALSE, NULL);
+}
+
 // Both values under `key`, whichever there is. Missing entries are idempotent; real deletion failures or an
 // unavailable Secret Service when a `.kr` marker records a keyring-stored value propagate as errors.
 static int secure_delete(const char *key, char *why, size_t wl) {
@@ -420,18 +432,15 @@ static int secure_delete(const char *key, char *why, size_t wl) {
     }
     if (keyring()) {
       GError *err = NULL;
-      // (the Pion build's item for this directory too, where its marker says it kept one)
-      char *slot = NULL;
-      if (core_secure_hermes_slot(W.secure_dir, kr, &slot) < 0) {
+      // (where its marker says the key is: the Pion build's item for this directory, else the shared one, never both)
+      struct hermes_clear c = {key, user, &err};
+      if (core_secure_hermes_clear(W.secure_dir, kr, hermes_clear_at, &c) < 0) {
         if (ok && why && wl) snprintf(why, wl, "secure.delete: marker not read (%s)", strerror(errno));
         g_free(kr);
         g_free(path);
         ok = 0;
         continue;
       }
-      if (slot) secret_password_clear_sync(dir_schema(), NULL, &err, "dir", slot, "key", key, "user", user ? TRUE : FALSE, NULL);
-      free(slot);
-      if (!err) secret_password_clear_sync(schema(), NULL, &err, "key", key, "user", user ? TRUE : FALSE, NULL);
       if (err) {
         if (ok && why && wl) snprintf(why, wl, "secure.delete: %s", err->message ? err->message : "keyring error");
         g_error_free(err);

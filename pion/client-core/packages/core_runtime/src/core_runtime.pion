@@ -179,10 +179,13 @@ pub extern "C" fn pion_core_runtime_send(
     }
   }
   let json_text = ptr_to_string(json, len)
-  let payload = if !ptr_is_null(bytes) && blen > 0.to_int64() {
+  // (bytes beside it, none of them too: an empty file's, `hostBytes: [0, 0]`; NULL alone is none)
+  let payload = if ptr_is_null(bytes) {
+    None
+  } else if blen > 0.to_int64() {
     Some(bytes_from_ptr(bytes, blen.to_int()))
   } else {
-    None
+    Some(Bytes::new(0))
   }
   let raw = match base_codec::json_parse(json_text) {
     base_codec::JsonParseResult::Err(_) => return

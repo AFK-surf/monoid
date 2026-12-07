@@ -46,11 +46,13 @@ self.addEventListener("notificationclick", (event) => {
   const path = event.notification.data?.url ?? "/";
   event.waitUntil((async () => {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    // (the focused page first; one that does not say it opened the chat, the sign-in page among them, is passed by)
-    const ordered = [...pages.filter((p) => p.focused), ...pages.filter((p) => !p.focused)];
-    for (const page of ordered) {
-      const answer = await noticeAsk(page, { stillfailNavigate: path });
-      if (answer?.opened !== true) continue;
+    // (the pages whose app runs, asked all at once, so the click's moment to open a window is not spent waiting on
+    // pages that never answer, the sign-in page among them; the focused one first, it is told to open the chat)
+    const answers = await Promise.all(pages.map((page) => noticeAsk(page, { stillfailShowing: 1 })));
+    const ready = pages.filter((_, i) => answers[i] !== null);
+    const page = ready.find((p) => p.focused) ?? ready[0];
+    if (page) {
+      page.postMessage({ stillfailNavigate: path });
       await page.focus().catch(() => undefined);
       return;
     }

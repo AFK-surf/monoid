@@ -67,3 +67,74 @@ test("nothing handed: no call, no wait", async () => {
   await new Handover().start((m) => posted.push(m));
   assert.equal(posted.length, 0);
 });
+
+const { CoreWorker } = await import("../web/src/mbui/core-worker.ts");
+
+class FakeWorker {
+  posted: unknown[] = [];
+  terminated = false;
+  postMessage(m: unknown) { this.posted.push(m); }
+  terminate() { this.terminated = true; }
+}
+
+test("another tab's worker taking the core over while the accounts wait: handed again, and kept once it answers", async () => {
+  put([lin]);
+  const cores = new CoreWorker<FakeWorker>();
+  const w = cores.start(() => new FakeWorker())!;
+  assert.equal(w.posted.length, 1);
+  let done = false;
+  const wait = cores.handOver.then(() => { done = true; });
+  assert.equal(cores.heard({ rejoin: true }, w), false, "the app hears the rejoin too");
+  assert.deepEqual(w.posted, [{ id: HANDOVER, call: "migrate", params: { accounts: [lin] } }, { id: HANDOVER, call: "migrate", params: { accounts: [lin] } }]);
+  await Promise.resolve();
+  assert.equal(done, false);
+  assert.equal(cores.heard({ id: HANDOVER, result: null }, w), true);
+  await wait;
+  assert.deepEqual(handedOn(), []);
+  // (answered: a later rejoin hands nothing)
+  cores.heard({ rejoin: true }, w);
+  assert.equal(w.posted.length, 2);
+});
+
+test("a page shown again from the back/forward cache with the accounts still waiting hands them again", () => {
+  put([lin]);
+  const cores = new CoreWorker<FakeWorker>();
+  const w = cores.start(() => new FakeWorker())!;
+  cores.rejoined();
+  assert.equal(w.posted.length, 2);
+  cores.stop();
+  assert.deepEqual(w.posted.at(-1), { bye: true });
+  put([]);
+});
+
+test("a worker that ends before the host is there is let go of: the next start makes another, handed the accounts again", async () => {
+  put([lin]);
+  const cores = new CoreWorker<FakeWorker>();
+  const first = cores.start(() => new FakeWorker())!;
+  const wait = cores.handOver;
+  assert.equal(cores.start(() => new FakeWorker()), null, "one runs: none made");
+  cores.heard({ fatal: "core failed to start" }, first);
+  await wait;
+  assert.equal(first.terminated, true);
+  assert.equal(cores.current, null);
+  const next = cores.start(() => new FakeWorker())!;
+  assert.notEqual(next, first);
+  assert.deepEqual(next.posted, [{ id: HANDOVER, call: "migrate", params: { accounts: [lin] } }]);
+  // (a worker that failed to load, its error event: the same)
+  const pending = cores.handOver;
+  cores.ended(next);
+  await pending;
+  assert.equal(cores.current, null);
+  assert.deepEqual(handedOn(), [lin]);
+  // (a fatal from a worker let go of before changes nothing of the one now)
+  const third = cores.start(() => new FakeWorker())!;
+  let thirdDone = false;
+  void cores.handOver.then(() => { thirdDone = true; });
+  cores.heard({ fatal: "late" }, first);
+  await Promise.resolve();
+  assert.equal(cores.current, third);
+  assert.equal(third.terminated, false);
+  assert.equal(thirdDone, false, "the wait for the one now ended by another's fatal");
+  cores.stop();
+  put([]);
+});

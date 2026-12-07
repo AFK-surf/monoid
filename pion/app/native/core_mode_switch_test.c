@@ -278,6 +278,24 @@ static void test_watchdog(void) {
   s = kept(d);
   assert(s.pending == 0 && s.fallback_reason == CORE_REASON_NONE);
 
+  /* behind with 50 ms of the budget left: looked at again at the pace for behind, never every few ms */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(1);
+  for (g_now = 1000; g_now < 7950; g_now += 1000) assert(core_mode_rt_tick(g_now) == g_now + 1000);
+  assert(core_mode_rt_tick(7950) == 7950 + 50);
+  g_front = 0;
+  assert(core_mode_rt_tick(8000) == 8000 + CORE_MODE_BEHIND_LOOK_MS);
+  assert(core_mode_rt_tick(12000) == 12000 + CORE_MODE_BEHIND_LOOK_MS);
+  g_front = 1;
+  assert(core_mode_rt_tick(16000) == 16050);
+  assert(kept(d).pending == 1);
+  assert(core_mode_rt_tick(16050) == -1);
+  assert(kept(d).fallback_reason == CORE_REASON_HANG);
+  g_front = 1;
+
   /* ...and with nothing said, 8 s in front all told is a hang (1 s, then 7 more after the time behind) */
   new_process();
   d = fresh_dir();

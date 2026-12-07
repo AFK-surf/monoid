@@ -21,3 +21,19 @@ test("a longer link, a path or a query after it is not the link said", () => {
   }
   assert.equal(linkSaid("anything", "https://example.org/a"), false);
 });
+
+test("a link inside another (an archive's, a redirect's) is not the link said; one after a bracket, a quote or words is", () => {
+  const url = "https://example.org/a";
+  for (const text of ["https://web.archive.org/web/2026/https://example.org/a", "https://proxy.example/?next=https://example.org/a"]) {
+    assert.equal(linkSaid(text, url), false, text);
+    assert.equal(sharedOf(q({ url, text }))?.source, `${text}\n${url}`);
+  }
+  for (const text of ["(https://example.org/a)", "\"https://example.org/a\"", "'https://example.org/a'", "看这里https://example.org/a", "see https://example.org/a"]) {
+    assert.equal(linkSaid(text, url), true, text);
+  }
+});
+
+test("no link: never said", () => {
+  assert.equal(linkSaid("anything", ""), false);
+  assert.equal(linkSaid("", ""), false);
+});

@@ -395,9 +395,10 @@ static int64_t core_mode_rt_tick_locked(int64_t now) {
       core_mode_rt_fall(CORE_REASON_HANG);
       return -1;
     }
+    /* (behind, its time not counted: looked at again at its own pace, however little is left) */
+    if (!front) return now + CORE_MODE_BEHIND_LOOK_MS;
     int64_t left = CORE_MODE_HANG_MS - R.front_ms;
-    int64_t look = front ? CORE_MODE_FRONT_LOOK_MS : CORE_MODE_BEHIND_LOOK_MS;
-    return now + (left < look ? left : look);
+    return now + (left < CORE_MODE_FRONT_LOOK_MS ? left : CORE_MODE_FRONT_LOOK_MS);
   }
   int64_t due = R.ready_at + CORE_MODE_HEALTHY_MS;
   if (now < due) return due;

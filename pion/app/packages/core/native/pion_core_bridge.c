@@ -121,10 +121,14 @@ void pion_mbc_send_bytes(
     if (bytes_len < 0 || bytes == NULL) {
         bytes_len = 0;
     }
+    /* Bytes beside the message, none of them (an empty file shared or attached) included: never NULL, which every core
+     * reads as no bytes at all (apple_core.mm's `has`, sf_engine_receive, core_pion.c), so the file would go without
+     * its blob. A Pion `Bytes` of none has no data pointer. */
+    static const uint8_t no_bytes = 0;
     g_engine->send(
         json ? (const char *)json : "",
         (size_t)json_len,
-        bytes ? (const uint8_t *)bytes : NULL,
+        bytes_len > 0 ? (const uint8_t *)bytes : &no_bytes,
         (size_t)bytes_len);
 }
 

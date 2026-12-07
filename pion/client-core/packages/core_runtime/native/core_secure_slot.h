@@ -80,4 +80,17 @@ static inline int core_secure_hermes_slot(const char *secure, const char *kr_pat
   return 0;
 }
 
+// A key of linux_core.c's cleared where it is kept: `clear(slot, ctx)` once, `slot` the data directory's for a
+// "dir\n"-marked key (the Pion build kept it there), else NULL (the shared items, linux_core.c's own), never both: a
+// directory's delete never takes the shared `lock-signer` another directory's app keeps. `clear`'s answer, or -1 where
+// the marker is not read (nothing cleared).
+typedef int (*core_secure_clear_fn)(const char *slot, void *ctx);
+static inline int core_secure_hermes_clear(const char *secure, const char *kr_path, core_secure_clear_fn clear, void *ctx) {
+  char *slot = NULL;
+  if (core_secure_hermes_slot(secure, kr_path, &slot) < 0) return -1;
+  int r = clear(slot, ctx);
+  free(slot);
+  return r;
+}
+
 #endif

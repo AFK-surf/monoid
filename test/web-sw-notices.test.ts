@@ -13,10 +13,11 @@ interface Page { visibilityState: string; focused: boolean; url: string; posted:
 function page(url: string, visible: boolean, focused: boolean, answers: Page["answers"] = () => null): Page {
   return { url, visibilityState: visible ? "visible" : "hidden", focused, posted: [], focuses: 0, answers };
 }
-const app = (visible = true, focused = false) => page("https://app.example/w/a/chats", visible, focused, (m) => (m.stillfailShowing ? { showing: visible } : m.stillfailNavigate ? { opened: true } : null));
+const app = (visible = true, focused = false) => page("https://app.example/w/a/chats", visible, focused, (m) => (m.stillfailShowing ? { showing: visible } : null));
 const signIn = (visible = true, focused = false) => page("https://app.example/login", visible, focused);
 
-function worker(pages: Page[]) {
+function worker(pages: Page[], hold = false) {
+  const timers: (() => void)[] = [];
   const handlers = new Map<string, (e: unknown) => void>();
   const shown: unknown[] = [];
   const opened: string[] = [];
@@ -31,7 +32,7 @@ function worker(pages: Page[]) {
     postMessage: (m: Record<string, unknown>, ports: { postMessage(d: unknown): void }[]) => {
       p.posted.push(m);
       const a = p.answers(m);
-      if (a) ports[0]!.postMessage(a);
+      if (a && ports?.[0]) ports[0].postMessage(a);
     },
   });
   const self = {
@@ -41,14 +42,14 @@ function worker(pages: Page[]) {
     skipWaiting: () => undefined,
     location: { origin: "https://app.example" },
   };
-  vm.runInNewContext(SW, { self, MessageChannel, setTimeout: (f: () => void) => setImmediate(f), clearTimeout: () => undefined, URL, Response, ReadableStream });
-  const run = async (name: string, e: Record<string, unknown>) => {
+  vm.runInNewContext(SW, { self, MessageChannel, setTimeout: (f: () => void) => (hold ? timers.push(f) : setImmediate(f)), clearTimeout: () => undefined, URL, Response, ReadableStream });
+  const run = (name: string, e: Record<string, unknown>) => {
     let waited: Promise<unknown> = Promise.resolve();
     handlers.get(name)!({ ...e, waitUntil: (p: Promise<unknown>) => { waited = p; } });
-    await waited;
+    return waited;
   };
   return {
-    shown, opened,
+    shown, opened, timers,
     push: () => run("push", { data: { json: () => ({ type: "notice", title: "Lin", body: "hi", tag: "t", url: "/w/a/chats/c1" }) } }),
     click: () => run("notificationclick", { notification: { close: () => undefined, data: { url: "/w/a/chats/c1" } } }),
   };
@@ -85,5 +86,22 @@ test("a notice clicked goes to the app's page that says it opened the chat, focu
   assert.deepEqual(w.opened, []);
   assert.equal(a.focuses, 1);
   assert.equal(login.focuses, 0);
-  assert.deepEqual(JSON.parse(JSON.stringify(a.posted)), [{ stillfailNavigate: "/w/a/chats/c1" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(a.posted)), [{ stillfailShowing: 1 }, { stillfailNavigate: "/w/a/chats/c1" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(login.posted)), [{ stillfailShowing: 1 }], "the sign-in page told to open the chat");
+});
+
+test("pages that never answer are asked together with the app's, not waited on one by one", async () => {
+  const logins = [signIn(true, true), signIn(false), signIn(false)];
+  const a = app(false, false);
+  const w = worker([...logins, a], true);
+  const clicked = w.click();
+  await new Promise((done) => setImmediate(done));
+  // (every page asked, and the deadlines of the three that never answer all running at once, before any has passed)
+  for (const p of [...logins, a]) assert.deepEqual(JSON.parse(JSON.stringify(p.posted))[0], { stillfailShowing: 1 });
+  assert.equal(w.timers.length, 4);
+  for (const t of w.timers) t();
+  await clicked;
+  assert.equal(a.focuses, 1);
+  assert.deepEqual(w.opened, []);
+  for (const l of logins) assert.equal(l.posted.length, 1);
 });

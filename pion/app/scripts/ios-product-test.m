@@ -29,6 +29,9 @@ int main(int argc, const char **argv) {
     if (!mb_share_link_said(@"(https://example.org/a).", a)) return 10;
     if (!mb_share_link_said(@"https://example.org/abc, then https://example.org/a", a)) return 11;
     if (mb_share_link_said(@"anything", @"")) return 12;
+    if (mb_share_link_said(@"https://web.archive.org/web/2026/https://example.org/a", a)) return 13;
+    if (mb_share_link_said(@"https://proxy.example/?next=https://example.org/a", a)) return 14;
+    if (!mb_share_link_said(@"\"https://example.org/a\"", a)) return 15;
   }
   puts("iOS bundle product environment: passed");
   return 0;

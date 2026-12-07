@@ -26,6 +26,16 @@ export class Handover {
     });
   }
 
+  /**
+   * The core this page's worker talked to is another now (another tab's worker took it over, or the page came back
+   * from the browser's back/forward cache, having let go of it): what was asked of the one before is lost, so the
+   * accounts still waiting are handed again (`post` the worker's `postMessage`). Nothing where none wait.
+   */
+  rejoin(post: (message: unknown) => void): void {
+    if (this.#waiting === null) return;
+    post({ id: HANDOVER, call: "migrate", params: { accounts: this.#handing } });
+  }
+
   /** The core's answer to HANDOVER: kept unless it is an error. */
   answered(error: boolean): void {
     if (!error) kept(this.#handing);
