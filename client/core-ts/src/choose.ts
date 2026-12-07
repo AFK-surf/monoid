@@ -1618,6 +1618,7 @@ export class Choose implements Owner {
     else if (profiles !== null && profiles.length > 1) ask.profiles = profiles;
     if (fast !== null) ask.fast = fast;
     if (context !== null) ask.context = context;
+    if (text(get(carry, "placedTier")) !== null) ask.placedTier = carry.placedTier;
     // The preset picked: all of it as the device holds it (`presetCopy`: each folder of this station's as it is, another
     // station's said to be there by its name), with what it binds for the station to hold the chat to, so the chat is
     // opened with the newest whether or not this station was brought it yet; by its id only on a station from before
