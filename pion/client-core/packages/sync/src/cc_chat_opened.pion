@@ -253,16 +253,22 @@ fn ClientCore::opened_chats_committed(
     }
     entry.chat_gen = gen_after
   }
+  let touched_pages : Map[String, Bool] = Map::new()
   for pkey in self.chat_pages.keys() {
     let page = match self.chat_pages.get(pkey) { Some(p) => p; None => continue }
     if page.draw.opened_chat_gen != gen_before {
       continue
     }
-    for hit in opened_touched_target_keys(page.draw.opened, prefix, touched_keys) {
-      page.draw.opened.remove(hit)
+    let hits = opened_touched_target_keys(page.draw.opened, prefix, touched_keys)
+    if hits.length() > 0 {
+      for hit in hits {
+        page.draw.opened.remove(hit)
+      }
+      touched_pages.set(pkey, true)
     }
     page.draw.opened_chat_gen = gen_after
   }
+  self.stash_pending_drawn_pages(station, touched_pages)
 }
 
 fn ClientCore::opened_entry_valid(

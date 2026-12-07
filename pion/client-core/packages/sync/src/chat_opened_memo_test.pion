@@ -593,3 +593,115 @@ test "chat_opened_memo_incremental_patch_queries_only_dirty_subchat_with_zero_mo
     None => panic("sub-1 missing after recovery")
   }
 }
+
+test "chat_opened_memo_subchat_snapshot_refreshes_open_parent_page_subscription" {
+  let (_, _, core, _, _) = com_setup()
+  let st = "ws/a"
+  let now = 1_790_000_000_000L
+  let _ = com_answer_chat(core, st, "zh")
+  let pk = chat_page_key(st, 7)
+  let page = match core.chat_pages.get(pk) {
+    Some(p) => p
+    None => panic("no parent page")
+  }
+  com_must(page.draw.opened.contains("ws/a\u{1}sub-2"), "parent page draws sub-2")
+  core.pending_chats_changed_scopes.clear()
+  // Production row shape: opener carries {session, title, led} without parent thread id.
+  let row = base_codec::json_obj([
+    ("id", base_codec::json_str("sub-2")),
+    ("session", base_codec::json_str("sub-2")),
+    ("thread", base_codec::json_int(102)),
+    ("title", base_codec::json_str("renamed sub-2")),
+    ("lastActiveAt", base_codec::json_int64(now + 5_000L)),
+    ("opener", base_codec::json_obj([
+      ("session", base_codec::json_str("parent-0")),
+      ("title", base_codec::json_str("主控会话")),
+      ("led", base_codec::json_bool(true)),
+    ])),
+    ("agents", base_codec::json_arr([com_agent("sub-2", true)])),
+  ])
+  let _ = core.events.apply_snapshot(base_codec::json_arr([row]))
+  com_must(core.pending_chats_changed_scopes.length() > 0, "a changed scope was staged")
+  let sc = core.pending_chats_changed_scopes[core.pending_chats_changed_scopes.length() - 1].1
+  let topic = protocol::Topic::{
+    name: "chat",
+    params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))],
+  }
+  let sid = 1L
+  core.chat_sub_targets.set(sid, (st, Some(7)))
+  com_must(sc.drawn_pages.contains(pk), "same-station sub-chat update must include parent page in drawn_pages")
+  com_must(
+    core.chat_sub_matches_changed_scope(sid, topic, sc),
+    "open parent chat subscription must refresh on same-station sub-chat update",
+  )
+}
+
+test "chat_opened_memo_cross_station_subchat_snapshot_refreshes_open_parent_page_subscription" {
+  let (rt, _, core, _, _) = com_setup()
+  let st_a = "ws/a"
+  let st_b = "ws/b"
+  let now = 1_790_000_000_000L
+  core.attach_station_transport(st_b, SimStation::new(rt).transport(), workspace="ws")
+  let ev_b = match core.station_events(st_b) {
+    Some(ev) => ev
+    None => panic("no station_events for ws/b")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_arr([
+    base_codec::json_obj([
+      ("id", base_codec::json_str("parent-0")),
+      ("session", base_codec::json_str("parent-0")),
+      ("thread", base_codec::json_int(7)),
+      ("title", base_codec::json_str("主控会话")),
+      ("lastActiveAt", base_codec::json_int64(now + 1_000L)),
+      ("opened", base_codec::json_arr([
+        base_codec::json_obj([
+          ("station", base_codec::json_str("b")),
+          ("session", base_codec::json_str("sub-remote")),
+          ("title", base_codec::json_str("远端初始标题")),
+          ("led", base_codec::json_bool(true)),
+        ]),
+      ])),
+    ]),
+  ]))
+  let _ = ev_b.apply_snapshot(base_codec::json_arr([
+    base_codec::json_obj([
+      ("id", base_codec::json_str("sub-remote")),
+      ("session", base_codec::json_str("sub-remote")),
+      ("thread", base_codec::json_int(301)),
+      ("title", base_codec::json_str("远端子会话")),
+      ("lastActiveAt", base_codec::json_int64(now)),
+      ("agents", base_codec::json_arr([com_agent("sub-remote", false)])),
+    ]),
+  ]))
+  let _ = com_answer_chat(core, st_a, "zh")
+  let pk = chat_page_key(st_a, 7)
+  let page = match core.chat_pages.get(pk) {
+    Some(p) => p
+    None => panic("no parent page")
+  }
+  com_must(page.draw.opened.contains("ws/b\u{1}sub-remote"), "parent page on ws/a draws sub-remote on ws/b")
+  core.pending_chats_changed_scopes.clear()
+  let _ = ev_b.apply_snapshot(base_codec::json_arr([
+    base_codec::json_obj([
+      ("id", base_codec::json_str("sub-remote")),
+      ("session", base_codec::json_str("sub-remote")),
+      ("thread", base_codec::json_int(301)),
+      ("title", base_codec::json_str("远端子会话运行中")),
+      ("lastActiveAt", base_codec::json_int64(now + 9_000L)),
+      ("agents", base_codec::json_arr([com_agent("sub-remote", true)])),
+    ]),
+  ]))
+  com_must(core.pending_chats_changed_scopes.length() > 0, "cross-station changed scope was staged")
+  let sc = core.pending_chats_changed_scopes[core.pending_chats_changed_scopes.length() - 1].1
+  let topic = protocol::Topic::{
+    name: "chat",
+    params: [("station", base_codec::json_str(st_a)), ("thread", base_codec::json_int(7))],
+  }
+  let sid = 2L
+  core.chat_sub_targets.set(sid, (st_a, Some(7)))
+  com_must(sc.drawn_pages.contains(pk), "cross-station sub-chat update must include ws/a parent page in drawn_pages")
+  com_must(
+    core.chat_sub_matches_changed_scope(sid, topic, sc),
+    "open ws/a parent chat subscription must refresh on ws/b sub-chat update",
+  )
+}

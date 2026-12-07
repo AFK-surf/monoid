@@ -4480,6 +4480,49 @@ export class Views implements Owner {
   /// of its columns, its record not read (Data.chatNamedMany): what is shown of it is its title and that it is archived.
   /// `places` false: no station's name nor mark (#chatSubchats': the workspace's record read for them alone weighed more
   /// than a search's few hits; the app takes them of the chat's own `opened`).
+  #openedItem(
+    at: string,
+    session: string,
+    row: J | undefined,
+    foundTitle: string | null,
+    fallbackTitle: string | null,
+    place: { name: string; emoji: string | null; icon: string | null; several: boolean } | null,
+    archived: boolean,
+    led: boolean,
+    fallbackNew: string,
+    archivedNote: string,
+  ): J {
+    const title = (isObject(row) ? str(get(row, "title")) : null) || (foundTitle ? foundTitle : null) || fallbackTitle || fallbackNew;
+    const out: J = { station: at, session, title };
+    if (place !== null) {
+      out.stationName = place.name;
+      if (place.several && place.emoji) out.stationEmoji = place.emoji;
+      if (place.several && place.icon) out.stationIcon = place.icon;
+    }
+    if (isObject(row)) {
+      // (its row's mark, tone, line, last words and agents, as the chats' list's row says them)
+      const state = this.#openedState(row);
+      if (state.mark !== null) out.mark = state.mark;
+      if (state.tone !== null) out.tone = state.tone;
+      if (state.text !== null) {
+        out.stateText = state.text;
+        if (state.lead !== null) {
+          out.stateLead = state.lead;
+          if (state.leadText !== null) out.stateLeadText = state.leadText;
+          if (state.rest !== null) out.stateRest = state.rest;
+        }
+      }
+      if (state.last !== null) out.last = state.last;
+      if (state.agents.length > 0) out.agents = state.agents;
+    }
+    if (archived) {
+      out.archived = true;
+      out.note = archivedNote;
+    }
+    if (led) out.led = true;
+    return out;
+  }
+
   #openedEntries(station: string, raw: J, opts?: { archivedRecords?: boolean; places?: boolean }): { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] {
     const items: { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] = [];
     const rawOpened = arr(get(raw, "opened"));
@@ -4493,8 +4536,8 @@ export class Views implements Owner {
     // (each one's station by name and, its workspace having several, by its mark, as a list's row has it (#placeOf):
     // reads `#stationsPlacedOf` without `link.online` so mobile/P2P link flaps never invalidate `#opened`)
     const stationsIn = new Map<string, { address: string; name: string; emoji: string | null; icon: string | null }[] | null>();
-    const stationCache = new Map<string, { s: { address: string; name: string; emoji: string | null; icon: string | null }; several: boolean } | null>();
-    const stationOf = (at: string): { s: { address: string; name: string; emoji: string | null; icon: string | null }; several: boolean } | null => {
+    const stationCache = new Map<string, { name: string; emoji: string | null; icon: string | null; several: boolean } | null>();
+    const stationOf = (at: string): { name: string; emoji: string | null; icon: string | null; several: boolean } | null => {
       const hit = stationCache.get(at);
       if (hit !== undefined) return hit;
       const scope = ofAddress(at);
@@ -4504,45 +4547,20 @@ export class Views implements Owner {
         stationsIn.set(scope, list);
       }
       const s = list?.find((x) => x.address === at);
-      const res = s === undefined || list === null ? null : { s, several: list.length > 1 };
+      const res = s === undefined || list === null ? null : { name: s.name, emoji: s.emoji, icon: s.icon, several: list.length > 1 };
       stationCache.set(at, res);
       return res;
     };
+    const fallbackNew = t("core-views.new_chat");
+    const archivedNote = t("core-views.search.archived");
     for (let idx = 0; idx < asked.length; idx++) {
       const a = asked[idx];
       if (a === null) continue;
       const { o, at, session } = a;
       const found = named.get(`${at}\u0001${session}`);
       const row = found?.row as J | undefined;
-      const title = str(get(row, "title")) || (found?.title ? found.title : null) || str(get(o, "title")) || t("core-views.new_chat");
-      const out: J = { station: at, session, title };
       const place = opts?.places === false ? null : stationOf(at);
-      if (place !== null) {
-        out.stationName = place.s.name;
-        if (place.several && place.s.emoji) out.stationEmoji = place.s.emoji;
-        if (place.several && place.s.icon) out.stationIcon = place.s.icon;
-      }
-      if (isObject(row)) {
-        // (its row's mark, tone, line, last words and agents, as the chats' list's row says them)
-        const state = this.#openedState(row);
-        if (state.mark !== null) out.mark = state.mark;
-        if (state.tone !== null) out.tone = state.tone;
-        if (state.text !== null) {
-          out.stateText = state.text;
-          if (state.lead !== null) {
-            out.stateLead = state.lead;
-            if (state.leadText !== null) out.stateLeadText = state.leadText;
-            if (state.rest !== null) out.stateRest = state.rest;
-          }
-        }
-        if (state.last !== null) out.last = state.last;
-        if (state.agents.length > 0) out.agents = state.agents;
-      }
-      if (found?.archived === true) {
-        out.archived = true;
-        out.note = t("core-views.search.archived");
-      }
-      if (get(o, "led") === true) out.led = true;
+      const out = this.#openedItem(at, session, row, found?.title ?? null, str(get(o, "title")), place, found?.archived === true, get(o, "led") === true, fallbackNew, archivedNote);
       items.push({ item: out, at, row, thread: u64(get(row, "thread")) ?? found?.thread ?? null, idx });
     }
     return items;
@@ -4658,28 +4676,14 @@ export class Views implements Owner {
           const led = get(o, "led") === true;
           const fallbackTitle = str(get(o, "title"));
           if (found === undefined) {
-            const out: J = { station: at, session, title: fallbackTitle || fallbackNew };
-            if (place !== null) {
-              out.stationName = place.name;
-              if (place.several && place.emoji) out.stationEmoji = place.emoji;
-              if (place.several && place.icon) out.stationIcon = place.icon;
-            }
-            if (led) out.led = true;
+            const out = this.#openedItem(at, session, undefined, null, fallbackTitle, place, false, led, fallbackNew, archivedNote);
             const shapedItem = asShaped("OpenedChat", out) ?? sharedValue(out);
             const old = prevUnfoundByIdx.get(idx);
             const item = old !== undefined && equal(old, shapedItem) ? old : shapedItem;
             nextUnfoundByIdx.set(idx, item);
             unfound.push({ idx, item });
           } else if (found.archived === true) {
-            const out: J = { station: at, session, title: (found.title ? found.title : null) || fallbackTitle || fallbackNew };
-            if (place !== null) {
-              out.stationName = place.name;
-              if (place.several && place.emoji) out.stationEmoji = place.emoji;
-              if (place.several && place.icon) out.stationIcon = place.icon;
-            }
-            out.archived = true;
-            out.note = archivedNote;
-            if (led) out.led = true;
+            const out = this.#openedItem(at, session, undefined, found.title, fallbackTitle, place, true, led, fallbackNew, archivedNote);
             const shapedItem = asShaped("OpenedChat", out) ?? sharedValue(out);
             const old = prevArchivedByIdx.get(idx);
             const item = old !== undefined && equal(old, shapedItem) ? old : shapedItem;
@@ -4729,6 +4733,7 @@ export class Views implements Owner {
             const b2: J[] = [];
             const b3: { idx: number; item: J }[] = [];
             const fallbackNew = t("core-views.new_chat");
+            const archivedNote = t("core-views.search.archived");
             for (let i = 0; i < r.active.length; i++) {
               const a = r.active[i]!;
               const row = byKey.get(`${a.at}\u0001${a.id}`)?.record;
@@ -4740,31 +4745,7 @@ export class Views implements Owner {
                 rank = cached.rank;
                 if (!sameResolved) nextCache.set(a.idx, { desc: a, row, item, rank });
               } else {
-                const title = isObject(row)
-                  ? str(get(row, "title")) || (a.foundTitle ? a.foundTitle : null) || a.fallbackTitle || fallbackNew
-                  : a.fallbackTitle || fallbackNew;
-                const out: J = { station: a.at, session: a.session, title };
-                if (a.place !== null) {
-                  out.stationName = a.place.name;
-                  if (a.place.several && a.place.emoji) out.stationEmoji = a.place.emoji;
-                  if (a.place.several && a.place.icon) out.stationIcon = a.place.icon;
-                }
-                if (isObject(row)) {
-                  const state = this.#openedState(row);
-                  if (state.mark !== null) out.mark = state.mark;
-                  if (state.tone !== null) out.tone = state.tone;
-                  if (state.text !== null) {
-                    out.stateText = state.text;
-                    if (state.lead !== null) {
-                      out.stateLead = state.lead;
-                      if (state.leadText !== null) out.stateLeadText = state.leadText;
-                      if (state.rest !== null) out.stateRest = state.rest;
-                    }
-                  }
-                  if (state.last !== null) out.last = state.last;
-                  if (state.agents.length > 0) out.agents = state.agents;
-                }
-                if (a.led) out.led = true;
+                const out = this.#openedItem(a.at, a.session, row, isObject(row) ? a.foundTitle : null, a.fallbackTitle, a.place, false, a.led, fallbackNew, archivedNote);
                 const shapedItem = asShaped("OpenedChat", out) ?? sharedValue(out);
                 item = cached !== undefined && equal(cached.item, shapedItem) ? cached.item : shapedItem;
                 rank = this.#openedRank(item);
