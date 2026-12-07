@@ -34,7 +34,7 @@ fn Pen::of(v : view::View) -> Pen {
 /// as what it reads changes, what reads it told only where it comes out otherwise, so a change of one figure runs only
 /// what shows that figure.
 fn by_value[T : Eq](f : () -> T) -> () -> T {
-  let c = signals::computed(fn(_) { f() }, loc="src/sfpages/share_pen.mbt:29:11-29:43@stillfail")
+  let c = signals::computed(fn(_) { f() }, loc="src/sfpages/share_pen.pion@stillfail")
   fn() { c.get() }
 }
 
@@ -43,7 +43,7 @@ fn by_value[T : Eq](f : () -> T) -> () -> T {
 /// where it chooses another.
 fn by_choice[T](f : () -> T) -> () -> T {
   // (a style of the look's has no equality of its own: the look's few are told apart by which object each is)
-  let c = signals::computed_ref(fn(_) { f() }, loc="src/sfpages/share_pen.mbt:38:11-38:47@stillfail")
+  let c = signals::computed_ref(fn(_) { f() }, loc="src/sfpages/share_pen.pion@stillfail")
   fn() { c.get() }
 }
 
@@ -66,7 +66,7 @@ fn Pen::box(self : Pen, style? : ui::Style, style_by? : () -> ui::Style, left? :
     let p = self.dress(b, pen_style(style, style_by), left?=left, top?=top, right?=right, bottom?=bottom, edges_by?=edges_by, tx=tx, ty=ty, flow=flow, line_gap=line_gap)
     inner(p)
     made.v = Some(p)
-  }, loc="src/sfpages/share_pen.mbt:66:3-70:5@stillfail")
+  }, loc="src/sfpages/share_pen.pion@stillfail")
   |> ignore
   collections::opt_unwrap(made.v)
 }
@@ -84,7 +84,7 @@ fn Pen::show(self : Pen, when : () -> Bool, style? : ui::Style, style_by? : () -
   let when = by_value(when)
   self.v.show(at_once=true, when, fn(b) {
     inner(self.dress(b, style, left?=left, top?=top, right?=right, bottom?=bottom, tx=tx, ty=ty, flow=flow, line_gap=line_gap))
-  }, loc="src/sfpages/share_pen.mbt:95:3-97:5@stillfail")
+  }, loc="src/sfpages/share_pen.pion@stillfail")
 }
 
 ///|
@@ -105,7 +105,7 @@ fn Pen::each[T : Eq, K : collections::Hash + Eq + collections::MapKey](self : Pe
       Option::None => None
     }
     row(self.dress(b, style, edges_by?=edges_by), it)
-  }, loc="src/sfpages/share_pen.mbt:114:3-125:5@stillfail")
+  }, loc="src/sfpages/share_pen.pion@stillfail")
 }
 
 ///|
@@ -148,16 +148,16 @@ fn Pen::dress(self : Pen, b : view::View, style : Option[() -> ui::Style], left?
         let s = f()
         ui::Style::{ ..s, base: ui::Patch::{ ..s.base, w: Option::None } }
       }
-      sf::style_node(b, rest, in_row=self.row, loc="src/sfpages/share_pen.mbt:175:7-175:47@stillfail")
+      sf::style_node(b, rest, in_row=self.row, loc="src/sfpages/share_pen.pion@stillfail")
       b.width_share(view::Live::By(fn() {
         match f().base.w {
           Some(ui::Len::Pct(p)) => p / 100.0
           _ => 1.0
         }
-      }), loc="src/sfpages/share_pen.mbt:176:7-181:10@stillfail")
+      }), loc="src/sfpages/share_pen.pion@stillfail")
       |> ignore
     }
-    (Some(f), _) => sf::style_node(b, f, in_row=self.row, loc="src/sfpages/share_pen.mbt:184:21-184:58@stillfail")
+    (Some(f), _) => sf::style_node(b, f, in_row=self.row, loc="src/sfpages/share_pen.pion@stillfail")
     (None, _) => ()
     _ => panic("unreachable")
   }
@@ -177,7 +177,7 @@ fn Pen::dress(self : Pen, b : view::View, style : Option[() -> ui::Style], left?
         }
         Option::None => (0.0, 0.0, 0L)
       }
-    }), loc="src/sfpages/share_pen.mbt:191:7-203:10@stillfail")
+    }), loc="src/sfpages/share_pen.pion@stillfail")
     |> ignore
     _ => ()
   }
@@ -189,22 +189,22 @@ fn Pen::dress(self : Pen, b : view::View, style : Option[() -> ui::Style], left?
         Some(o) => o.value()
         Option::None => 1.0
       }
-    }), loc="src/sfpages/share_pen.mbt:210:7-215:10@stillfail")
+    }), loc="src/sfpages/share_pen.pion@stillfail")
     |> ignore
     _ => ()
   }
   match edges_by {
-    Some(f) => b.over_at(.By(by_value(f)), loc="src/sfpages/share_pen.mbt:220:16-220:42@stillfail") |> ignore
+    Some(f) => b.over_at(.By(by_value(f)), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
     Option::None =>
     if left is Some(_) || top is Some(_) || right is Some(_) || bottom is Some(_) {
-      b.over(.Is(true), edges=(left, top, right, bottom), loc="src/sfpages/share_pen.mbt:223:9-223:59@stillfail") |> ignore
+      b.over(.Is(true), edges=(left, top, right, bottom), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
     }
   }
   if tx != 0.0 || ty != 0.0 {
-    b.offset(.Is((tx, ty)), loc="src/sfpages/share_pen.mbt:227:5-227:27@stillfail") |> ignore
+    b.offset(.Is((tx, ty)), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
   }
   if flow {
-    b.wraps(.Is(Some(line_gap)), loc="src/sfpages/share_pen.mbt:230:5-230:32@stillfail") |> ignore
+    b.wraps(.Is(Some(line_gap)), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
   }
   Pen::{ v: b, row: row }
 }
@@ -234,7 +234,7 @@ fn pen_gives(b : view::View, in_row : Bool, base : Option[ui::Patch]) -> Unit {
     (match h { Some(.Full) | Some(.Grow(_)) => true, _ => false })
   }
   if gives {
-    b.shrink(.Is(1.0), loc="src/sfpages/share_pen.mbt:260:5-260:22@stillfail") |> ignore
+    b.shrink(.Is(1.0), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
   }
 }
 
@@ -244,11 +244,11 @@ fn pen_gives(b : view::View, in_row : Bool, base : Option[ui::Patch]) -> Unit {
 fn Pen::layer(self : Pen, inner : (Pen) -> Unit) -> Pen {
   let made : signals::Ref[Option[Pen]] = signals::ref_new(Option::None)
   self.v.box(fn(b) {
-    b.over(.Is(true), loc="src/sfpages/share_pen.mbt:270:5-270:21@stillfail") |> ignore
+    b.over(.Is(true), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
     let p = Pen::{ v: b, row: false }
     inner(p)
     made.v = Some(p)
-  }, loc="src/sfpages/share_pen.mbt:269:3-274:5@stillfail")
+  }, loc="src/sfpages/share_pen.pion@stillfail")
   |> ignore
   collections::opt_unwrap(made.v)
 }
@@ -256,7 +256,7 @@ fn Pen::layer(self : Pen, inner : (Pen) -> Unit) -> Pen {
 ///|
 /// What is left of it along its row or column, and all of it across.
 fn Pen::spacer(self : Pen) -> Unit {
-  self.v.box(fn(b) { b.grow(.Is(1.0), loc="src/sfpages/share_pen.mbt:282:22-282:37@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/share_pen.mbt:282:22-282:58@stillfail").shrink(.Is(1.0), loc="src/sfpages/share_pen.mbt:282:22-282:74@stillfail").fills_across(.Is(true), loc="src/sfpages/share_pen.mbt:282:22-282:97@stillfail") |> ignore }, loc="src/sfpages/share_pen.mbt:282:3-282:110@stillfail") |> ignore
+  self.v.box(fn(b) { b.grow(.Is(1.0), loc="src/sfpages/share_pen.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/share_pen.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/share_pen.pion@stillfail").fills_across(.Is(true), loc="src/sfpages/share_pen.pion@stillfail") |> ignore }, loc="src/sfpages/share_pen.pion@stillfail") |> ignore
 }
 
 ///|
@@ -267,7 +267,7 @@ fn Pen::spacer(self : Pen) -> Unit {
 fn Pen::rich_by(self : Pen, runs : () -> Array[text::Run], style~ : ui::TextStyle, style_by? : () -> ui::TextStyle, face? : Int) -> Unit {
   let face = match face { Some(x) => x, None => 0 }
 
-  self.v.box(fn(w) { pen_words(w, self.row, runs, style, style_by, face) }, loc="src/sfpages/share_pen.mbt:297:3-297:76@stillfail") |> ignore
+  self.v.box(fn(w) { pen_words(w, self.row, runs, style, style_by, face) }, loc="src/sfpages/share_pen.pion@stillfail") |> ignore
 }
 
 ///|
@@ -276,7 +276,7 @@ fn Pen::rich_by(self : Pen, runs : () -> Array[text::Run], style~ : ui::TextStyl
 fn Pen::show_rich(self : Pen, when : () -> Bool, runs : () -> Array[text::Run], style~ : ui::TextStyle, style_by? : () -> ui::TextStyle, face? : Int) -> Unit {
   let face = match face { Some(x) => x, None => 0 }
 
-  self.v.show(at_once=true, by_value(when), fn(w) { pen_words(w, self.row, runs, style, style_by, face) }, loc="src/sfpages/share_pen.mbt:311:3-311:107@stillfail")
+  self.v.show(at_once=true, by_value(when), fn(w) { pen_words(w, self.row, runs, style, style_by, face) }, loc="src/sfpages/share_pen.pion@stillfail")
 }
 
 ///|
@@ -291,7 +291,7 @@ fn Pen::each_rich[T : Eq, K : collections::Hash + Eq + collections::MapKey](self
       Option::None => style
     }
     pen_words(w, self.row, fn() { runs(fn() { item.get() }) }, style, Option::None, face)
-  }, loc="src/sfpages/share_pen.mbt:326:3-332:5@stillfail")
+  }, loc="src/sfpages/share_pen.pion@stillfail")
 }
 
 ///|
@@ -307,13 +307,13 @@ fn pen_words(w : view::View, in_row : Bool, runs : () -> Array[text::Run], style
   })
   let look = ui::style_words(style)
   let said = style.base
-  w.words_runs(.By(runs), loc="src/sfpages/share_pen.mbt:355:3-355:25@stillfail") |> ignore
+  w.words_runs(.By(runs), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
   match style_by {
     Some(f) => {
       let st = by_choice(f)
-      w.words_look(view::Live::By(fn() { ui::style_words(st()) }), loc="src/sfpages/share_pen.mbt:359:7-359:55@stillfail").ink(view::Live::By(fn() { ui::style_ink(st()) }), loc="src/sfpages/share_pen.mbt:359:7-359:93@stillfail") |> ignore
+      w.words_look(view::Live::By(fn() { ui::style_words(st()) }), loc="src/sfpages/share_pen.pion@stillfail").ink(view::Live::By(fn() { ui::style_ink(st()) }), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
     }
-    Option::None => w.words_look(view::Live::Is(look), loc="src/sfpages/share_pen.mbt:361:13-361:35@stillfail").ink(view::Live::Is(ui::style_ink(style)), loc="src/sfpages/share_pen.mbt:361:13-361:65@stillfail") |> ignore
+    Option::None => w.words_look(view::Live::Is(look), loc="src/sfpages/share_pen.pion@stillfail").ink(view::Live::Is(ui::style_ink(style)), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
   }
   match said.w {
     Some(ui::Len::Full) | Some(.Grow(_)) => {
@@ -322,17 +322,17 @@ fn pen_words(w : view::View, in_row : Bool, runs : () -> Array[text::Run], style
         _ => 1.0
       }
       if in_row {
-        w.grow(.Is(k), loc="src/sfpages/share_pen.mbt:370:9-370:22@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/share_pen.mbt:370:9-370:43@stillfail").shrink(.Is(1.0), loc="src/sfpages/share_pen.mbt:370:9-370:59@stillfail") |> ignore
+        w.grow(.Is(k), loc="src/sfpages/share_pen.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/share_pen.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
       } else {
-        w.fills_across(.Is(true), loc="src/sfpages/share_pen.mbt:372:9-372:33@stillfail") |> ignore
+        w.fills_across(.Is(true), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
       }
       if !look.wrap {
-        w.allow_ellipsis(.Is(true), loc="src/sfpages/share_pen.mbt:375:9-375:35@stillfail") |> ignore
+        w.allow_ellipsis(.Is(true), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
       }
     }
-    Some(ui::Len::Cut) => w.cuts(.Is(true), loc="src/sfpages/share_pen.mbt:378:18-378:34@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/share_pen.mbt:378:18-378:59@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/share_pen.mbt:378:18-378:84@stillfail") |> ignore
-    Some(.Fixed(px)) => w.width(.Is(Some(px)), loc="src/sfpages/share_pen.mbt:379:24-379:45@stillfail") |> ignore
-    _ => if in_row && look.wrap { w.shrink(.Is(1.0), loc="src/sfpages/share_pen.mbt:380:35-380:52@stillfail") |> ignore }
+    Some(ui::Len::Cut) => w.cuts(.Is(true), loc="src/sfpages/share_pen.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/share_pen.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
+    Some(.Fixed(px)) => w.width(.Is(Some(px)), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
+    _ => if in_row && look.wrap { w.shrink(.Is(1.0), loc="src/sfpages/share_pen.pion@stillfail") |> ignore }
   }
 }
 
@@ -368,16 +368,16 @@ fn Pen::text(self : Pen, words : String, style~ : ui::TextStyle, face? : Int) ->
 fn Pen::image(self : Pen, key : String, w : Double, h : Double, at? : Double) -> Unit {
   self.v.box(fn(i) {
     i
-    .width(.Is(Some(w)), loc="src/sfpages/share_pen.mbt:415:5-416:24@stillfail")
-    .height(.Is(Some(h)), loc="src/sfpages/share_pen.mbt:415:5-417:25@stillfail")
-    .image(.Is(Some((key, "", pen_image_most))), loc="src/sfpages/share_pen.mbt:415:5-418:48@stillfail")
-    .image_fades(.Is(false), loc="src/sfpages/share_pen.mbt:415:5-419:28@stillfail")
+    .width(.Is(Some(w)), loc="src/sfpages/share_pen.pion@stillfail")
+    .height(.Is(Some(h)), loc="src/sfpages/share_pen.pion@stillfail")
+    .image(.Is(Some((key, "", pen_image_most))), loc="src/sfpages/share_pen.pion@stillfail")
+    .image_fades(.Is(false), loc="src/sfpages/share_pen.pion@stillfail")
     |> ignore
     match at {
-      Some(a) => i.image_covers_at(.Is(Some((0.5, a))), loc="src/sfpages/share_pen.mbt:422:18-422:55@stillfail") |> ignore
+      Some(a) => i.image_covers_at(.Is(Some((0.5, a))), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
       Option::None => ()
     }
-  }, loc="src/sfpages/share_pen.mbt:414:3-425:5@stillfail")
+  }, loc="src/sfpages/share_pen.pion@stillfail")
   |> ignore
 }
 
@@ -387,16 +387,16 @@ fn Pen::image_by(self : Pen, key : () -> String, w : Double, h : Double, at? : D
   let key = by_value(key)
   self.v.box(fn(i) {
     i
-    .width(.Is(Some(w)), loc="src/sfpages/share_pen.mbt:434:5-435:24@stillfail")
-    .height(.Is(Some(h)), loc="src/sfpages/share_pen.mbt:434:5-436:25@stillfail")
-    .image(.By(fn() { Some((key(), "", pen_image_most)) }), loc="src/sfpages/share_pen.mbt:434:5-437:59@stillfail")
-    .image_fades(.Is(false), loc="src/sfpages/share_pen.mbt:434:5-438:28@stillfail")
+    .width(.Is(Some(w)), loc="src/sfpages/share_pen.pion@stillfail")
+    .height(.Is(Some(h)), loc="src/sfpages/share_pen.pion@stillfail")
+    .image(.By(fn() { Some((key(), "", pen_image_most)) }), loc="src/sfpages/share_pen.pion@stillfail")
+    .image_fades(.Is(false), loc="src/sfpages/share_pen.pion@stillfail")
     |> ignore
     match at {
-      Some(a) => i.image_covers_at(.Is(Some((0.5, a))), loc="src/sfpages/share_pen.mbt:441:18-441:55@stillfail") |> ignore
+      Some(a) => i.image_covers_at(.Is(Some((0.5, a))), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
       Option::None => ()
     }
-  }, loc="src/sfpages/share_pen.mbt:433:3-444:5@stillfail")
+  }, loc="src/sfpages/share_pen.pion@stillfail")
   |> ignore
 }
 
@@ -408,19 +408,19 @@ fn Pen::image_by(self : Pen, key : () -> String, w : Double, h : Double, at? : D
 ///|
 /// Shapes `w` by `h` points (@paint's outlines, filled and stroked), in their own terms from its top left.
 fn Pen::shapes(self : Pen, shapes : Array[paint::Shape], w : Double, h : Double) -> Unit {
-  self.v.box(fn(s) { s.width(.Is(Some(w)), loc="src/sfpages/share_pen.mbt:456:22-456:42@stillfail").height(.Is(Some(h)), loc="src/sfpages/share_pen.mbt:456:22-456:62@stillfail").shapes(.Is(shapes), loc="src/sfpages/share_pen.mbt:456:22-456:81@stillfail") |> ignore }, loc="src/sfpages/share_pen.mbt:456:3-456:94@stillfail") |> ignore
+  self.v.box(fn(s) { s.width(.Is(Some(w)), loc="src/sfpages/share_pen.pion@stillfail").height(.Is(Some(h)), loc="src/sfpages/share_pen.pion@stillfail").shapes(.Is(shapes), loc="src/sfpages/share_pen.pion@stillfail") |> ignore }, loc="src/sfpages/share_pen.pion@stillfail") |> ignore
 }
 
 ///|
 /// Shapes as `shapes` works them out of what the card says, `w` by `h` points: Pen::shapes'.
 fn Pen::shapes_by(self : Pen, shapes : () -> Array[paint::Shape], w : Double, h : Double) -> Unit {
   let shapes = by_value(shapes)
-  self.v.box(fn(s) { s.width(.Is(Some(w)), loc="src/sfpages/share_pen.mbt:463:22-463:42@stillfail").height(.Is(Some(h)), loc="src/sfpages/share_pen.mbt:463:22-463:62@stillfail").shapes(.By(shapes), loc="src/sfpages/share_pen.mbt:463:22-463:81@stillfail") |> ignore }, loc="src/sfpages/share_pen.mbt:463:3-463:94@stillfail") |> ignore
+  self.v.box(fn(s) { s.width(.Is(Some(w)), loc="src/sfpages/share_pen.pion@stillfail").height(.Is(Some(h)), loc="src/sfpages/share_pen.pion@stillfail").shapes(.By(shapes), loc="src/sfpages/share_pen.pion@stillfail") |> ignore }, loc="src/sfpages/share_pen.pion@stillfail") |> ignore
 }
 
 ///|
 /// It read out as `role` named as `label` works it out (a look's card: a picture, named by its look and its figures).
 fn Pen::says(self : Pen, role : view::Role, label : () -> String) -> Unit {
   let label = by_value(label)
-  self.v.says(.By(fn() { Some(view::said(role, label=label())) }), loc="src/sfpages/share_pen.mbt:470:3-470:66@stillfail") |> ignore
+  self.v.says(.By(fn() { Some(view::said(role, label=label())) }), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
 }

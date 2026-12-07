@@ -63,7 +63,7 @@ fn made_words_at(t : ui::Tester, s : String) -> Option[(Double, Double)] {
 /// what hosts it, not by the tree: Tester::sources_of).
 fn made_by_nodes(t : ui::Tester, s : String) -> Bool {
   let said = t.sources_of(s)
-  said.contains("sfpages/chat_page_node.mbt") || said.contains("sfpages/chat_body_node.mbt")
+  said.contains("sfpages/chat_page_node.pion") || said.contains("sfpages/chat_body_node.pion")
 }
 
 ///|

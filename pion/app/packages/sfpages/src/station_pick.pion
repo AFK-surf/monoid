@@ -54,7 +54,7 @@ pub fn station_files_pick(src : sfbase::Source, key : String) -> Unit {
   station_pick_reset()
   let ws = draft_workspace(key)
   sf::panel_nodes(sf::t("web-pages.chat.files"), fn(v, _) { station_pick(v, src, ws) }, from=.Unanchored, live=fn() { (sf::t("web-pages.chat.files"), "", "") }, tall=station_pick_tall, foot=fn(v, close) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, fn() { close() }, tone=.Ghost, loc="src/sfpages/station_pick.mbt:54:7-54:88@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, fn() { close() }, tone=.Ghost, loc="src/sfpages/station_pick.pion@stillfail") |> ignore
     station_pick_add(v, key, then=close)
   })
 }
@@ -93,7 +93,7 @@ fn station_pick_add(v : view::View, key : String, then~ : () -> Unit) -> Unit {
     }
     spick.ticked.set([])
     then()
-  }, tone=.Primary, disabled=fn() { n() == 0 }, loc="src/sfpages/station_pick.mbt:82:3-100:4@stillfail")
+  }, tone=.Primary, disabled=fn() { n() == 0 }, loc="src/sfpages/station_pick.pion@stillfail")
   |> ignore
 }
 
@@ -104,15 +104,15 @@ fn station_pick_add(v : view::View, key : String, then~ : () -> Unit) -> Unit {
 fn station_pick(v : view::View, src : sfbase::Source, ws : String) -> Unit {
   station_pick_way(v)
   v.box(fn(main) {
-    main.grow(.Is(1.0), loc="src/sfpages/station_pick.mbt:111:5-111:23@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_pick.mbt:111:5-111:44@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/station_pick.mbt:111:5-111:70@stillfail") |> ignore
+    main.grow(.Is(1.0), loc="src/sfpages/station_pick.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_pick.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/station_pick.pion@stillfail") |> ignore
     main.pick(fn() { spick.at.get() }, fn(b, at) {
-      b.grow(.Is(1.0), loc="src/sfpages/station_pick.mbt:113:7-113:22@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_pick.mbt:113:7-113:43@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/station_pick.mbt:113:7-113:69@stillfail") |> ignore
+      b.grow(.Is(1.0), loc="src/sfpages/station_pick.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_pick.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/station_pick.pion@stillfail") |> ignore
       match at {
         None => station_pick_places(b, src, ws)
         Some(at) => station_pick_folder(b, src, at)
       }
-    }, loc="src/sfpages/station_pick.mbt:112:5-118:7@stillfail")
-  }, loc="src/sfpages/station_pick.mbt:110:3-119:5@stillfail")
+    }, loc="src/sfpages/station_pick.pion@stillfail")
+  }, loc="src/sfpages/station_pick.pion@stillfail")
   |> ignore
 }
 
@@ -145,7 +145,7 @@ fn station_pick_way(v : view::View) -> Unit {
     if i < steps.length() {
       spick.at.set(steps[i].1)
     }
-  }, loc="src/sfpages/station_pick.mbt:147:3-152:5@stillfail")
+  }, loc="src/sfpages/station_pick.pion@stillfail")
   |> ignore
 }
 
@@ -218,7 +218,7 @@ fn station_pick_places(v : view::View, src : sfbase::Source, ws : String) -> Uni
   }, fn(b, shows) {
     match shows {
       PlacesReading =>
-      sf::waiting_node(b, fn(w) { places_pick_sample(w) }, error=fn() { drive_pick_stations(src, ws).1.unwrap_or("") }, loc="src/sfpages/station_pick.mbt:226:11-226:124@stillfail")
+      sf::waiting_node(b, fn(w) { places_pick_sample(w) }, error=fn() { drive_pick_stations(src, ws).1.unwrap_or("") }, loc="src/sfpages/station_pick.pion@stillfail")
       PlacesNone => narrow_empty_node(b, fn() { sf::t("web-main.rail.filesNone") }, Option::None)
       PlacesListed => {
         let lines = fn() { place_lines(src, ws, drive_pick_stations(src, ws).0.unwrap_or([])) }
@@ -229,11 +229,11 @@ fn station_pick_places(v : view::View, src : sfbase::Source, ws : String) -> Uni
           guard collections::arr_iter(made).find_first(fn(l) { pick_place_key(l) == k }) is Some(was) else { return }
           let line = fn() { collections::arr_iter(lines()).find_first(fn(l) { pick_place_key(l) == k }).unwrap_or(was) }
           place_line(r, first, line)
-        }, est=pick_row_est, fills=true, loc="src/sfpages/station_pick.mbt:230:11-243:12@stillfail")
+        }, est=pick_row_est, fills=true, loc="src/sfpages/station_pick.pion@stillfail")
         |> ignore
       }
     }
-  }, loc="src/sfpages/station_pick.mbt:216:3-248:4@stillfail")
+  }, loc="src/sfpages/station_pick.pion@stillfail")
 }
 
 ///|
@@ -244,7 +244,7 @@ fn place_line(v : view::View, first : Bool, line : () -> (sfbase::DvStation, Str
   if root == "" && name == "" {
     let words_in = sf::panel_words_in_node(v)
     v.box(fn(h) {
-      sf::style_node(h, fn() { words_in.then(if first { pick_head_first } else { pick_head }) }, loc="src/sfpages/station_pick.mbt:259:7-259:97@stillfail")
+      sf::style_node(h, fn() { words_in.then(if first { pick_head_first } else { pick_head }) }, loc="src/sfpages/station_pick.pion@stillfail")
       sf::words_node(h, fn() {
         let s = line().0
         if s.online {
@@ -252,9 +252,9 @@ fn place_line(v : view::View, first : Bool, line : () -> (sfbase::DvStation, Str
         } else {
           s.name + " · " + sf::t("web-pages.stations.offline")
         }
-      }, fn() { pick_head_words }, loc="src/sfpages/station_pick.mbt:260:7-271:8@stillfail")
+      }, fn() { pick_head_words }, loc="src/sfpages/station_pick.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/station_pick.mbt:258:5-273:7@stillfail")
+    }, loc="src/sfpages/station_pick.pion@stillfail")
     |> ignore
   } else {
     sf::link_row_node(v, fn() { line().3 }, fn() {
@@ -264,14 +264,14 @@ fn place_line(v : view::View, first : Bool, line : () -> (sfbase::DvStation, Str
     }, note=fn() {
       let l = line()
       sfbase::dv_absolute(l.1, l.2)
-    }, lead=sf::RowLead::LeadLine(fn(l) { pick_mark_node(l, fn() { if home { "server" } else { "folder" } }) }), loc="src/sfpages/station_pick.mbt:276:5-289:6@stillfail")
+    }, lead=sf::RowLead::LeadLine(fn(l) { pick_mark_node(l, fn() { if home { "server" } else { "folder" } }) }), loc="src/sfpages/station_pick.pion@stillfail")
   }
 }
 
 ///|
 /// A place's or an entry's mark (`icon`), in node `v`.
 fn pick_mark_node(v : view::View, icon : () -> String) -> Unit {
-  sf::icon_node(v, "", pick_mark, .By(fn() { sf::theme().p.muted }), name_now=icon, loc="src/sfpages/station_pick.mbt:296:3-296:83@stillfail") |> ignore
+  sf::icon_node(v, "", pick_mark, .By(fn() { sf::theme().p.muted }), name_now=icon, loc="src/sfpages/station_pick.pion@stillfail") |> ignore
 }
 
 ///|
@@ -333,7 +333,7 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
   let mark = fn(icon : () -> String) { fn(l : view::View) { pick_mark_node(l, icon) } }
   // a row ticked (✓ at its end while it is): its name and what is under it; pressed, ticked or not
   let tick_row = fn(r : view::View, icon : () -> String, name : () -> String, sub : () -> String, d : () -> sfbase::Dragged) {
-    sf::choice_row_node(r, name, fn() { ticked(d()) }, press=fn() { toggle(d()) }, note=sub, lead=mark(icon), loc="src/sfpages/station_pick.mbt:361:5-361:110@stillfail")
+    sf::choice_row_node(r, name, fn() { ticked(d()) }, press=fn() { toggle(d()) }, note=sub, lead=mark(icon), loc="src/sfpages/station_pick.pion@stillfail")
   }
   v.pick(fn() {
     let t = topic.get().snapshot()
@@ -374,9 +374,9 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
             } else {
               "file"
             }
-          }), loc="src/sfpages/station_pick.mbt:400:15-406:18@stillfail")
-        }, loc="src/sfpages/station_pick.mbt:397:13-407:15@stillfail")
-      }, loc="src/sfpages/station_pick.mbt:395:11-408:13@stillfail")
+          }), loc="src/sfpages/station_pick.pion@stillfail")
+        }, loc="src/sfpages/station_pick.pion@stillfail")
+      }, loc="src/sfpages/station_pick.pion@stillfail")
       FolderRead =>
       sf::panel_list_node(b, fn() { collections::arr_concat([""], collections::arr_map(shown(), fn(e) { e.name })) }, fn(r, k) {
         if k == "" {
@@ -395,7 +395,7 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
         }
         if was.dir {
           // (a folder: entered)
-          sf::link_row_node(r, fn() { k }, fn() { spick.at.set(Some(PickAt::{ ..at, path: path })) }, note=fn() { e().time_text }, lead=sf::RowLead::LeadLine(mark(icon)), loc="src/sfpages/station_pick.mbt:430:17-432:19@stillfail")
+          sf::link_row_node(r, fn() { k }, fn() { spick.at.set(Some(PickAt::{ ..at, path: path })) }, note=fn() { e().time_text }, lead=sf::RowLead::LeadLine(mark(icon)), loc="src/sfpages/station_pick.pion@stillfail")
         } else {
           let d = fn() -> sfbase::Dragged {
             let e = e()
@@ -416,11 +416,11 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
           }
           tick_row(r, icon, fn() { k }, sub, d)
         }
-      }, est=pick_row_est, fills=true, loc="src/sfpages/station_pick.mbt:410:11-456:12@stillfail")
+      }, est=pick_row_est, fills=true, loc="src/sfpages/station_pick.pion@stillfail")
 
       |> ignore
     }
-  }, loc="src/sfpages/station_pick.mbt:363:3-460:4@stillfail")
+  }, loc="src/sfpages/station_pick.pion@stillfail")
 }
 
 ///|

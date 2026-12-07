@@ -25,7 +25,7 @@ test "stale build prompt appears on Small and Large with zero new audit faults a
     // by file, not line, so edits above it in bar.mbt do not break this test)
     let added = fn(faults : Array[String]) {
       collections::arr_filter(faults, fn(f) {
-        !known.contains(f) && !(f.contains("sfapp/bar.mbt:") && f.contains("drawn over each other"))
+        !known.contains(f) && !(f.contains("sfapp/bar.pion") && f.contains("drawn over each other"))
       })
     }
 
@@ -166,7 +166,7 @@ test "monoid migration hint card appears on Small and Large with zero new audit 
     let known = base.audit()
     let added = fn(faults : Array[String]) {
       collections::arr_filter(faults, fn(f) {
-        !known.contains(f) && !(f.contains("sfapp/bar.mbt:") && f.contains("drawn over each other"))
+        !known.contains(f) && !(f.contains("sfapp/bar.pion") && f.contains("drawn over each other"))
       })
     }
 
@@ -208,7 +208,7 @@ test "monoid mixed-brand hint card stays non-dismissible on still.fail and is su
     let known = base.audit()
     let added = fn(faults : Array[String]) {
       collections::arr_filter(faults, fn(f) {
-        !known.contains(f) && !(f.contains("sfapp/bar.mbt:") && f.contains("drawn over each other"))
+        !known.contains(f) && !(f.contains("sfapp/bar.pion") && f.contains("drawn over each other"))
       })
     }
 

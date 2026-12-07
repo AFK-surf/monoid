@@ -848,7 +848,7 @@ test "Comma: a connect's Workers on the Router's model, said so; their own picke
     let cross = fn() { t.query(.Button, label="恢复使用 Router 模型") }
     // (the page's own rules for what this row draws: none broken; another part's aside)
     let row_faults = fn() {
-      collections::arr_filter(t.audit(), fn(f) { f.contains("Worker") || f.contains("Router") || f.contains("GPT-6.2") || f.contains("sfpages/connect.mbt") || f.contains("sfpages/model_triple.mbt") })
+      collections::arr_filter(t.audit(), fn(f) { f.contains("Worker") || f.contains("Router") || f.contains("GPT-6.2") || f.contains("sfpages/connect.pion") || f.contains("sfpages/model_triple.pion") })
     }
     // by default: the Router's, said so, no ×
     if !(worker_value("使用 Router 模型") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:861: the Router's at \{dmath::format_double_shortest(w)}: " + said()) }

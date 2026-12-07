@@ -114,16 +114,16 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
   }
   // (while the app's first page waits for what it shows: drawn at none, the splash in its place, as the old views are)
   s
-  .grow(.Is(1.0), loc="src/sfdesk/settings_frame.mbt:115:3-116:17@stillfail")
-  .min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.mbt:115:3-117:29@stillfail")
-  .alpha(.By(fn() { if sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfdesk/settings_frame.mbt:115:3-118:78@stillfail")
+  .grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.pion@stillfail")
+  .alpha(.By(fn() { if sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfdesk/settings_frame.pion@stillfail")
   .takes_unseen(.Is(true))
   |> ignore
   let in_settings = fn() { collections::arr_iter(sfbase::app.nav.pages()).any(fn(p) { (match p { .Settings | .Setting(_) => true, _ => false }) }) }
   s.reacts(in_settings, fn(on) { if !on { sfpages::settings_search_reset() } })
   s.owns(fn() { if !signals::untracked(in_settings) { sfpages::settings_search_reset() } }) |> ignore
   s.switch_by(fn() { collections::opt_map(workspace(), fn(w) { w.id }) }, fn(q, id) {
-    q.grow(.Is(1.0), loc="src/sfdesk/settings_frame.mbt:125:5-125:20@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.mbt:125:5-125:46@stillfail") |> ignore
+    q.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
     // (let go for another workspace in view, or for none of the settings' pages left)
     q.owns(fn() {
       let now = signals::untracked(fn() { collections::opt_map(workspace(), fn(w) { w.id }) })
@@ -142,15 +142,15 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       if mode == 1 {
         // Alongside the system's bars (where there is no rail), keep the update key in the band.
         b.box(fn(band) {
-          sf::style_node(band, fn() { update_band(at=band_at()) }, loc="src/sfdesk/settings_frame.mbt:144:11-144:67@stillfail")
-          band.box(fn(full) { sf::style_node(full, fn() { side_full }, in_row=true, loc="src/sfdesk/settings_frame.mbt:145:31-145:84@stillfail") }, loc="src/sfdesk/settings_frame.mbt:145:11-145:87@stillfail") |> ignore
+          sf::style_node(band, fn() { update_band(at=band_at()) }, loc="src/sfdesk/settings_frame.pion@stillfail")
+          band.box(fn(full) { sf::style_node(full, fn() { side_full }, in_row=true, loc="src/sfdesk/settings_frame.pion@stillfail") }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
           sf::update_key_node(band, tips, update_key_side, update_key_mark, fn() { update_said().0 }, fn() { update_said().1 }, fn() { update_said().2 }, fn() {
             match sfbase::update_now() {
               .Coming(_, part) => Some(part)
               _ => Option::None
             }
-          }, fn() { update_pressed(src) }, loc="src/sfdesk/settings_frame.mbt:146:11-161:12@stillfail")
-        }, loc="src/sfdesk/settings_frame.mbt:143:9-162:11@stillfail")
+          }, fn() { update_pressed(src) }, loc="src/sfdesk/settings_frame.pion@stillfail")
+        }, loc="src/sfdesk/settings_frame.pion@stillfail")
         |> ignore
       } else if mode == 0 {
         // (on the tape, keep the row clear of the panel's 42pt top-right corner; beside the page, the list's own row)
@@ -161,23 +161,23 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           } else {
             sf::side_list().then(settings_back_band)
           }
-        }, loc="src/sfdesk/settings_frame.mbt:167:9-173:11@stillfail")
+        }, loc="src/sfdesk/settings_frame.pion@stillfail")
         if tape {
           // (trailing clearance keeps the back row off the floating tape panel's 42pt top-right corner)
           b.box(fn(full) {
-            sf::style_node(full, fn() { side_full }, in_row=true, loc="src/sfdesk/settings_frame.mbt:177:13-177:66@stillfail")
+            sf::style_node(full, fn() { side_full }, in_row=true, loc="src/sfdesk/settings_frame.pion@stillfail")
             full.box(fn(kept) {
-              kept.margin(.Is((0.0, 0.0, update_key_side, 0.0)), loc="src/sfdesk/settings_frame.mbt:179:15-179:64@stillfail") |> ignore
+              kept.margin(.Is((0.0, 0.0, update_key_side, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
               settings_back_node(kept, true, list_at)
-            }, loc="src/sfdesk/settings_frame.mbt:178:13-181:15@stillfail")
+            }, loc="src/sfdesk/settings_frame.pion@stillfail")
             |> ignore
-          }, loc="src/sfdesk/settings_frame.mbt:176:11-183:13@stillfail")
+          }, loc="src/sfdesk/settings_frame.pion@stillfail")
           |> ignore
         } else {
           settings_back_node(b, false, list_at)
         }
       }
-    }, loc="src/sfdesk/settings_frame.mbt:140:5-189:7@stillfail")
+    }, loc="src/sfdesk/settings_frame.pion@stillfail")
     // (a row pressed or Enter's result: its page in place of the one open; on the tape brought over to show it)
     let open = fn(r : settings::Route) {
       sfbase::history_push()
@@ -188,37 +188,37 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     let found : signals::Ref[() -> Array[sfpages::SettingsRow]] = signals::ref_new(fn() { [] })
     // Without the back row, keep the field below the sidebar's upper corners.
     q.box(fn(k) {
-      sf::style_node(k, fn() { sf::side_list().then(if sf::native_on() { settings_search_native_band } else { settings_search_band }) }, loc="src/sfdesk/settings_frame.mbt:200:7-200:137@stillfail")
+      sf::style_node(k, fn() { sf::side_list().then(if sf::native_on() { settings_search_native_band } else { settings_search_band }) }, loc="src/sfdesk/settings_frame.pion@stillfail")
       sfpages::settings_search_node(k, at=list_at, page=false, results=fn() { (found.v)() }, choose=fn(r) { sfpages::settings_search_chose(r, open) }, steps=true)
-    }, loc="src/sfdesk/settings_frame.mbt:199:5-209:7@stillfail")
+    }, loc="src/sfdesk/settings_frame.pion@stillfail")
     |> ignore
     // the list under the band (side_scroll's): the rows keep their inset; the scroll track belongs to the whole sidebar.
     // What scrolls, and takes the hand, starts at the rail's edge: the sidebar's first 8 reach over the rail's empty
     // side, which its places' keys take; its rows where they were, in from the sidebar's edge
     q.box(fn(from) {
-      from.grow(.Is(1.0), loc="src/sfdesk/settings_frame.mbt:215:7-215:25@stillfail").shrink(.Is(1.0), loc="src/sfdesk/settings_frame.mbt:215:7-215:41@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.mbt:215:7-215:62@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.mbt:215:7-215:88@stillfail").margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/settings_frame.mbt:215:7-215:132@stillfail") |> ignore
+      from.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.pion@stillfail").margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
       from.box(fn(l) {
-        sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S0)) }, loc="src/sfdesk/settings_frame.mbt:217:9-217:75@stillfail")
-        l.grow(.Is(1.0), loc="src/sfdesk/settings_frame.mbt:218:9-218:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.mbt:218:9-218:50@stillfail") |> ignore
+        sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S0)) }, loc="src/sfdesk/settings_frame.pion@stillfail")
+        l.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
         l.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
           col.box(fn(back) {
-            back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/settings_frame.mbt:221:13-221:62@stillfail") |> ignore
+            back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
             back.box(fn(rows) {
-              sf::style_node(rows, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/settings_frame.mbt:223:15-223:100@stillfail")
+              sf::style_node(rows, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/settings_frame.pion@stillfail")
               found.v = sfpages::settings_side_rows_node(rows, core, here, lit, open, list_at)
               // (the room under its last)
-              rows.box(fn(foot) { foot.height(.Is(Some(sf::list_foot_in(sf::ListAt::Side))), loc="src/sfdesk/settings_frame.mbt:226:35-226:80@stillfail") |> ignore }, loc="src/sfdesk/settings_frame.mbt:226:15-226:93@stillfail") |> ignore
-            }, loc="src/sfdesk/settings_frame.mbt:222:13-227:15@stillfail")
+              rows.box(fn(foot) { foot.height(.Is(Some(sf::list_foot_in(sf::ListAt::Side))), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+            }, loc="src/sfdesk/settings_frame.pion@stillfail")
             |> ignore
-          }, loc="src/sfdesk/settings_frame.mbt:220:11-229:13@stillfail")
+          }, loc="src/sfdesk/settings_frame.pion@stillfail")
           |> ignore
         })
         |> ignore
-      }, loc="src/sfdesk/settings_frame.mbt:216:7-233:9@stillfail")
+      }, loc="src/sfdesk/settings_frame.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/settings_frame.mbt:214:5-235:7@stillfail")
+    }, loc="src/sfdesk/settings_frame.pion@stillfail")
     |> ignore
-  }, loc="src/sfdesk/settings_frame.mbt:124:3-237:5@stillfail")
+  }, loc="src/sfdesk/settings_frame.pion@stillfail")
 }
 
 ///|
@@ -233,17 +233,17 @@ fn settings_back_node(parent : view::View, band : Bool, at : sf::ListAt) -> Unit
     wide.landed.set("")
   }
   let body = fn(r : view::View) {
-    sf::icon_node(r, "arrow-left", settings_nav_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/settings_frame.mbt:252:5-252:88@stillfail") |> ignore
-    sf::nav_words_node(r, label, loc="src/sfdesk/settings_frame.mbt:253:5-253:33@stillfail")
+    sf::icon_node(r, "arrow-left", settings_nav_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+    sf::nav_words_node(r, label, loc="src/sfdesk/settings_frame.pion@stillfail")
   }
   if band {
-    sf::band_row_node(parent, fn() { false }, label, back, at, body, loc="src/sfdesk/settings_frame.mbt:256:5-256:69@stillfail")
+    sf::band_row_node(parent, fn() { false }, label, back, at, body, loc="src/sfdesk/settings_frame.pion@stillfail")
   } else {
     sf::action_box_node(parent, label, fn(_) { back() }, fn(r) {
-      sf::style_node(r, fn() { sf::side_row_at(at).then(settings_back_row).then(sf::row_least_h()) }, loc="src/sfdesk/settings_frame.mbt:259:7-259:102@stillfail")
+      sf::style_node(r, fn() { sf::side_row_at(at).then(settings_back_row).then(sf::row_least_h()) }, loc="src/sfdesk/settings_frame.pion@stillfail")
       sf::nav_ground_node(r, fn() { false })
       body(r)
-    }, loc="src/sfdesk/settings_frame.mbt:258:5-262:7@stillfail")
+    }, loc="src/sfdesk/settings_frame.pion@stillfail")
     |> ignore
   }
 }

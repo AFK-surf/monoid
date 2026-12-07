@@ -104,7 +104,7 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
     }, fn(i) {
       let by = settings::text(collections::arr_get(signals::untracked(fn() { settings::items(send(), "choices") }), i), "by")
       settings::set_pref(core, "sendKey", if by == "mod" { "mod" } else { "" })
-    }, note=fn() { settings::text(send(), "text") }, alone=true, loc="src/sfpages/shortcuts.mbt:95:5-114:6@stillfail")
+    }, note=fn() { settings::text(send(), "text") }, alone=true, loc="src/sfpages/shortcuts.pion@stillfail")
   }
   // (the next key press, while one records: none of it anything else's (pressed, window_zoom's stand aside))
   v.on_key(fn(k) {
@@ -188,8 +188,8 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
       }
       "none" => {
         sf::empty_node(b, fn(e) {
-          sf::words_node(e, fn() { sf::t("web-main.shortcuts.searchNone") }, fn() { shortcuts_none }, loc="src/sfpages/shortcuts.mbt:201:13-201:104@stillfail") |> ignore
-        }, loc="src/sfpages/shortcuts.mbt:200:11-202:13@stillfail")
+          sf::words_node(e, fn() { sf::t("web-main.shortcuts.searchNone") }, fn() { shortcuts_none }, loc="src/sfpages/shortcuts.pion@stillfail") |> ignore
+        }, loc="src/sfpages/shortcuts.pion@stillfail")
         return
       }
       _ => ()
@@ -207,14 +207,14 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
             } else {
               record(action)
             }
-          }, fn() { settings::flag(Some(a.get()), "changed") }, fn() { set_keys(core, Some(action), codec::Json::Null) }, fn() { sf::t("web-main.shortcuts.reset") }, fn() { sf::t("web-main.shortcuts.recording") }, loc="src/sfpages/shortcuts.mbt:220:15-237:16@stillfail")
-        }, loc="src/sfpages/shortcuts.mbt:215:13-238:15@stillfail")
-      }, loc="src/sfpages/shortcuts.mbt:214:11-239:13@stillfail")
+          }, fn() { settings::flag(Some(a.get()), "changed") }, fn() { set_keys(core, Some(action), codec::Json::Null) }, fn() { sf::t("web-main.shortcuts.reset") }, fn() { sf::t("web-main.shortcuts.recording") }, loc="src/sfpages/shortcuts.pion@stillfail")
+        }, loc="src/sfpages/shortcuts.pion@stillfail")
+      }, loc="src/sfpages/shortcuts.pion@stillfail")
     }, about=fn() { if first { sf::t("web-main.shortcuts.hint") } else { "" } }, actions?=if first {
-      Some((any, fn(a) { sf::text_toggle_node(a, fn() { sf::t("web-main.shortcuts.resetAll") }, fn() { set_keys(core, Option::None, codec::Json::Null) }, loc="src/sfpages/shortcuts.mbt:243:30-243:145@stillfail") }))
+      Some((any, fn(a) { sf::text_toggle_node(a, fn() { sf::t("web-main.shortcuts.resetAll") }, fn() { set_keys(core, Option::None, codec::Json::Null) }, loc="src/sfpages/shortcuts.pion@stillfail") }))
     } else {
       Option::None
-    }, loc="src/sfpages/shortcuts.mbt:210:7-247:8@stillfail")
+    }, loc="src/sfpages/shortcuts.pion@stillfail")
   }, on_back=on_back, frame=frame, said?=said, width?=width)
 }
 
@@ -226,10 +226,10 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
 /// for: that `stop`s, the field's to type in again. Escape in it: the keys' search stopped, else its words emptied.
 fn shortcuts_search_node(parent : view::View, query : ui::Field, cleared : () -> Unit, searching : () -> Bool, stop : () -> Unit, press : () -> Unit) -> Unit {
   parent.box(fn(page) {
-    sf::style_node(page, fn() { shortcuts_search_page }, loc="src/sfpages/shortcuts.mbt:271:5-271:57@stillfail")
+    sf::style_node(page, fn() { shortcuts_search_page }, loc="src/sfpages/shortcuts.pion@stillfail")
     page.box(fn(f) {
       // (the row's room but the key's, as narrow as that leaves it)
-      f.grow(.Is(1.0), loc="src/sfpages/shortcuts.mbt:274:7-274:22@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/shortcuts.mbt:274:7-274:43@stillfail").shrink(.Is(1.0), loc="src/sfpages/shortcuts.mbt:274:7-274:59@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/shortcuts.mbt:274:7-274:84@stillfail") |> ignore
+      f.grow(.Is(1.0), loc="src/sfpages/shortcuts.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/shortcuts.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/shortcuts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/shortcuts.pion@stillfail") |> ignore
       // (while the keys pressed are what is looked for, it says so in its own place: the field takes no typing then)
       let words = fn() {
         cleared()
@@ -254,7 +254,7 @@ fn shortcuts_search_node(parent : view::View, query : ui::Field, cleared : () ->
         } else {
           false
         }
-      }, loc="src/sfpages/shortcuts.mbt:282:19-306:8@stillfail")
+      }, loc="src/sfpages/shortcuts.pion@stillfail")
       // (the field come to again, by a press or Tab: the keys pressed no longer what is looked for)
       typed.reacts(fn() { typed.focused() }, fn(on) {
         if on && signals::untracked(searching) {
@@ -262,7 +262,7 @@ fn shortcuts_search_node(parent : view::View, query : ui::Field, cleared : () ->
         }
       })
       |> ignore
-    }, loc="src/sfpages/shortcuts.mbt:272:5-314:7@stillfail")
+    }, loc="src/sfpages/shortcuts.pion@stillfail")
     |> ignore
     // (its sizes the native input's, the same all the run: read once, as the field's own clear key takes them)
     let l = signals::untracked(fn() { sf::theme().chat_list })
@@ -279,8 +279,8 @@ fn shortcuts_search_node(parent : view::View, query : ui::Field, cleared : () ->
       if searching() {
         collections::opt_map(key.v, fn(k) { k.ask_focus() }) |> ignore
       }
-    }, size=l.band_h, icon_size=l.band_icon, on=searching, loc="src/sfpages/shortcuts.mbt:319:20-339:6@stillfail"))
-  }, loc="src/sfpages/shortcuts.mbt:270:3-340:5@stillfail")
+    }, size=l.band_h, icon_size=l.band_icon, on=searching, loc="src/sfpages/shortcuts.pion@stillfail"))
+  }, loc="src/sfpages/shortcuts.pion@stillfail")
   |> ignore
 }
 

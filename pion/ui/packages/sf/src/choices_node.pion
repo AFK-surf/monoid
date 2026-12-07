@@ -40,27 +40,27 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
     card.reacts(on, at_start=false, fn(v) {
       let to = if v { 1.0 } else { 0.0 }
       if view::answering_now() {
-        on_w.put(to, loc="src/controls/choices_node.mbt:44:5-57:7@ui")
+        on_w.put(to, loc="src/controls/choices_node.pion@ui")
       } else {
-        on_w.go_ms(card, to, dur_ms, loc="src/controls/choices_node.mbt:44:5-57:7@ui")
+        on_w.go_ms(card, to, dur_ms, loc="src/controls/choices_node.pion@ui")
       }
     })
     let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
     card.reacts(hot, at_start=false, fn(v) {
       let to = if v { 1.0 } else { 0.0 }
       if view::answering_now() {
-        hot_w.put(to, loc="src/controls/choices_node.mbt:44:5-57:7@ui")
+        hot_w.put(to, loc="src/controls/choices_node.pion@ui")
       } else {
-        hot_w.go_ms(card, to, dur_ms, loc="src/controls/choices_node.mbt:44:5-57:7@ui")
+        hot_w.go_ms(card, to, dur_ms, loc="src/controls/choices_node.pion@ui")
       }
     })
     let off_w = motion::NodeWay::new(if signals::untracked(fn() { item.disabled() }) { choice_disabled_alpha } else { 1.0 })
     card.reacts(fn() { item.disabled() }, at_start=false, fn(off) {
       let to = if off { choice_disabled_alpha } else { 1.0 }
       if view::answering_now() {
-        off_w.put(to, loc="src/controls/choices_node.mbt:58:5-58:87@ui")
+        off_w.put(to, loc="src/controls/choices_node.pion@ui")
       } else {
-        off_w.go_ms(card, to, dur_ms, loc="src/controls/choices_node.mbt:58:5-58:87@ui")
+        off_w.go_ms(card, to, dur_ms, loc="src/controls/choices_node.pion@ui")
       }
     })
     style_node(card, fn() {
@@ -69,7 +69,7 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
       } else {
         choice_card
       }
-    }, loc="src/controls/choices_node.mbt:44:5-57:7@ui")
+    }, loc="src/controls/choices_node.pion@ui")
     card
     .edge(.By(fn() {
       let p = theme().p
@@ -91,13 +91,13 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
         mix(ink, o, rest_c)
       }
       (0.5 + 1.5 * o, border_c)
-    }), loc="src/controls/choices_node.mbt:44:5-57:7@ui")
-    .alpha(.By(fn() { off_w.shown(card) }), loc="src/controls/choices_node.mbt:58:5-58:87@ui")
+    }), loc="src/controls/choices_node.pion@ui")
+    .alpha(.By(fn() { off_w.shown(card) }), loc="src/controls/choices_node.pion@ui")
     |> ignore
-    motion::press_feel(card, live=fn() { !item.disabled() }, hovers=false, loc="src/controls/choices_node.mbt:44:5-57:7@ui") |> ignore
+    motion::press_feel(card, live=fn() { !item.disabled() }, hovers=false, loc="src/controls/choices_node.pion@ui") |> ignore
     // (what stands beside its words stands across its title's line's middle: choice_title's)
     let on_first_line = fn(row : view::View, make : (view::View) -> Unit) {
-      first_line_node(row, .Ui, leading=.L6, make, loc="src/controls/choices_node.mbt:61:7-61:49@ui") |> ignore
+      first_line_node(row, .Ui, leading=.L6, make, loc="src/controls/choices_node.pion@ui") |> ignore
     }
     card.box(fn(hit) {
       let lone = note_made is Option::None
@@ -108,27 +108,27 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
         } else {
           h
         }
-      }, loc="src/controls/choices_node.mbt:65:7-75:8@ui")
+      }, loc="src/controls/choices_node.pion@ui")
       match icon {
         Some(f) => on_first_line(hit, f)
         Option::None => ()
       }
       hit.box(fn(w) {
-        style_node(w, fn() { choice_words }, in_row=true, loc="src/controls/choices_node.mbt:81:9-81:58@ui")
+        style_node(w, fn() { choice_words }, in_row=true, loc="src/controls/choices_node.pion@ui")
         // (title and radio share the first line so a description below spans the full width without narrowing for the radio)
         w.box(fn(head) {
-          style_node(head, fn() { choice_head }, loc="src/controls/choices_node.mbt:84:11-84:49@ui")
-          words_node(head, title, fn() { choice_title }, loc="src/controls/choices_node.mbt:85:11-85:57@ui")
-          .grow(.Is(1.0), loc="src/controls/choices_node.mbt:85:11-86:25@ui")
-          .shrink(.Is(1.0), loc="src/controls/choices_node.mbt:85:11-87:27@ui")
-          .basis(.Is(Some(0.0)), loc="src/controls/choices_node.mbt:85:11-88:32@ui")
-          .min_width(.Is(Some(0.0)), loc="src/controls/choices_node.mbt:85:11-89:36@ui")
+          style_node(head, fn() { choice_head }, loc="src/controls/choices_node.pion@ui")
+          words_node(head, title, fn() { choice_title }, loc="src/controls/choices_node.pion@ui")
+          .grow(.Is(1.0), loc="src/controls/choices_node.pion@ui")
+          .shrink(.Is(1.0), loc="src/controls/choices_node.pion@ui")
+          .basis(.Is(Some(0.0)), loc="src/controls/choices_node.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/choices_node.pion@ui")
           |> ignore
           // (its radio at its end, on its title's line, clear of the card's round corner: a circle by a corner's arc
           // stands concentric with it or clear of it, and this one's corner is too square for a circle 14 in to follow it)
           on_first_line(head, fn(m) {
             m.box(fn(r) {
-              style_node(r, fn() { radio_mark }, loc="src/controls/choices_node.mbt:95:15-95:84@ui")
+              style_node(r, fn() { radio_mark }, loc="src/controls/choices_node.pion@ui")
               r
               .edge(.By(fn() {
                 let o = dclamp(on_w.shown(r), 0.0, 1.0)
@@ -143,35 +143,35 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
                   mix(ink, o, rest_c)
                 }
                 (1.0, c)
-              }), loc="src/controls/choices_node.mbt:95:15-95:84@ui")
-              .margin(.Is((0.0, 0.0, choice_mark_clear(in_panel), 0.0)), loc="src/controls/choices_node.mbt:96:15-96:73@ui")
+              }), loc="src/controls/choices_node.pion@ui")
+              .margin(.Is((0.0, 0.0, choice_mark_clear(in_panel), 0.0)), loc="src/controls/choices_node.pion@ui")
               |> ignore
               let dot_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
               r.reacts(on, at_start=false, fn(v) {
                 if view::answering_now() {
-                  dot_w.put(if v { 1.0 } else { 0.0 }, loc="src/controls/choices_node.mbt:97:15-97:88@ui")
+                  dot_w.put(if v { 1.0 } else { 0.0 }, loc="src/controls/choices_node.pion@ui")
                 } else if v {
-                  dot_w.go_from(r, 0.0, 1.0, motion::snappy_damped, loc="src/controls/choices_node.mbt:97:15-97:88@ui")
+                  dot_w.go_from(r, 0.0, 1.0, motion::snappy_damped, loc="src/controls/choices_node.pion@ui")
                 } else {
-                  dot_w.go_ms(r, 0.0, 110.0, loc="src/controls/choices_node.mbt:97:15-97:88@ui")
+                  dot_w.go_ms(r, 0.0, 110.0, loc="src/controls/choices_node.pion@ui")
                 }
               })
               r.show(fn() { on() || dot_w.shown(r) > 0.005 }, at_once=true, fn(dot) {
-                style_node(dot, fn() { radio_dot }, loc="src/controls/choices_node.mbt:97:50-97:85@ui")
-                dot.scale(.By(fn() { dmax(0.0, dot_w.shown(dot)) }), moves_besides=false, loc="src/controls/choices_node.mbt:97:50-97:85@ui") |> ignore
-              }, loc="src/controls/choices_node.mbt:97:15-97:88@ui")
-            }, loc="src/controls/choices_node.mbt:94:13-98:15@ui")
+                style_node(dot, fn() { radio_dot }, loc="src/controls/choices_node.pion@ui")
+                dot.scale(.By(fn() { dmax(0.0, dot_w.shown(dot)) }), moves_besides=false, loc="src/controls/choices_node.pion@ui") |> ignore
+              }, loc="src/controls/choices_node.pion@ui")
+            }, loc="src/controls/choices_node.pion@ui")
             |> ignore
           })
-        }, loc="src/controls/choices_node.mbt:83:9-101:11@ui")
+        }, loc="src/controls/choices_node.pion@ui")
         |> ignore
         match note_made {
           Some(f) => f(w)
-          Option::None => w.show(fn() { note() != "" }, at_once=true, fn(n) { words_node(n, note, fn() { choice_note }, loc="src/controls/choices_node.mbt:105:71-105:112@ui") |> ignore }, loc="src/controls/choices_node.mbt:105:19-105:125@ui")
+          Option::None => w.show(fn() { note() != "" }, at_once=true, fn(n) { words_node(n, note, fn() { choice_note }, loc="src/controls/choices_node.pion@ui") |> ignore }, loc="src/controls/choices_node.pion@ui")
         }
-      }, loc="src/controls/choices_node.mbt:80:7-107:9@ui")
+      }, loc="src/controls/choices_node.pion@ui")
       |> ignore
-    }, loc="src/controls/choices_node.mbt:63:5-109:7@ui")
+    }, loc="src/controls/choices_node.pion@ui")
     |> ignore
     // (parts.css.ts choiceExtra: under its words while it is chosen; words aligned with the card's header unless
     // `extra_capsule` holds a full-width capsule field concentric with the card's bottom corners)
@@ -190,7 +190,7 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
           } else {
             choice_extra
           }
-        }, loc="src/controls/choices_node.mbt:115:11-121:13@ui")
+        }, loc="src/controls/choices_node.pion@ui")
         o.box(fn(i) {
           style_node(i, fn() {
             if extra_capsule {
@@ -204,18 +204,18 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
             } else {
               choice_extra_in
             }
-          }, loc="src/controls/choices_node.mbt:123:13-129:15@ui")
+          }, loc="src/controls/choices_node.pion@ui")
           f(i)
-        }, loc="src/controls/choices_node.mbt:122:11-131:13@ui")
+        }, loc="src/controls/choices_node.pion@ui")
         |> ignore
-      }, loc="src/controls/choices_node.mbt:114:9-133:11@ui")
+      }, loc="src/controls/choices_node.pion@ui")
       Option::None => ()
     }
   }
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { choices_list }, loc="src/controls/choices_node.mbt:138:5-138:41@ui")
+    style_node(b, fn() { choices_list }, loc="src/controls/choices_node.pion@ui")
     headless::radio_group(b, label, value, fn(v) { if v != signals::untracked(value) { view::transition(within=b.transitions_root(), fn() { choose(v) }) } }, axis=.Vertical, fn(g, rg) {
-      style_node(g, fn() { choices_list.then(ui::style(gap=room(choice_gap))) }, loc="src/controls/choices_node.mbt:146:9-146:83@ui")
+      style_node(g, fn() { choices_list.then(ui::style(gap=room(choice_gap))) }, loc="src/controls/choices_node.pion@ui")
       // (by value once: each choice reads its own option, told only as that one changes)
       let by_value = g.keyed_by(options, fn(o) { o.0 })
       g.each(fn() { by_value.keys() }, fn(v) { v }, fn(slot, v) {
@@ -227,12 +227,12 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
           choice_card(card, item, title, note, collections::opt_map(icon, fn(f) { fn(m : view::View) { f(m, v) } }), collections::opt_map(note_made, fn(f) {
             fn(m : view::View) { f(m, v) }
           }), collections::opt_bind(extra, fn(f) { f(v) }))
-        }, loc="src/controls/choices_node.mbt:154:11-158:13@ui")
+        }, loc="src/controls/choices_node.pion@ui")
         |> ignore
-      }, loc="src/controls/choices_node.mbt:149:9-160:11@ui")
-    }, loc="src/controls/choices_node.mbt:139:5-162:6@ui")
+      }, loc="src/controls/choices_node.pion@ui")
+    }, loc="src/controls/choices_node.pion@ui")
     |> ignore
-  }, loc="src/controls/choices_node.mbt:137:3-164:5@ui")
+  }, loc="src/controls/choices_node.pion@ui")
   |> ignore
 }
 

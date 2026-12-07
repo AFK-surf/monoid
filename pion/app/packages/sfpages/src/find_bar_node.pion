@@ -33,12 +33,12 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
   let bringing = signals::signal(finding.bringing.untracked(), same=fn(a, b) { a == b })
   parent.box(fn(bar) {
     made.v = Some(bar)
-    sf::style_node(bar, fn() { find_bar_style }, in_row=true, loc="src/sfpages/find_bar_node.mbt:36:5-36:62@stillfail")
+    sf::style_node(bar, fn() { find_bar_style }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
     // (giving way along the row as an old view's box does, its field first down to its least)
-    bar.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.mbt:38:5-38:24@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/find_bar_node.mbt:38:5-38:49@stillfail") |> ignore
+    bar.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/find_bar_node.pion@stillfail") |> ignore
     // (as it comes: faded in from its making, its cause's moment; out as what holds it lets it go, back in as it is
     // shown again on its way out: a fade, carrying nothing)
-    bar.alpha(.By(motion::presence_in(bar, motion::tween(find_in_ms, ease=.Out))), loc="src/sfpages/find_bar_node.mbt:41:5-41:81@stillfail") |> ignore
+    bar.alpha(.By(motion::presence_in(bar, motion::tween(find_in_ms, ease=.Out))), loc="src/sfpages/find_bar_node.pion@stillfail") |> ignore
     bar.reacts(fn() {
       if open_here() {
         Some((finding.found.get(), find_position(), finding.bringing.get()))
@@ -62,8 +62,8 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
         Option::None => false
       }
     }, fn(n) {
-      sf::style_node(n, fn() { find_note_box }, in_row=true, loc="src/sfpages/find_bar_node.mbt:70:9-70:63@stillfail")
-      n.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.mbt:71:9-71:26@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/find_bar_node.mbt:71:9-71:51@stillfail") |> ignore
+      sf::style_node(n, fn() { find_note_box }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
+      n.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/find_bar_node.pion@stillfail") |> ignore
       sf::words_node(n, fn() {
         let (held, of) = match found.get() {
           Some(f) => (f.held, f.of)
@@ -74,9 +74,9 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
         } else {
           sf::t("web-main.find.partial", args=[("held", held.to_string()), ("of", of.to_string())])
         }
-      }, fn() { find_meta }, loc="src/sfpages/find_bar_node.mbt:72:9-86:10@stillfail")
+      }, fn() { find_meta }, loc="src/sfpages/find_bar_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/find_bar_node.mbt:62:5-89:6@stillfail")
+    }, loc="src/sfpages/find_bar_node.pion@stillfail")
     // (what is typed as it stands as the bar is made: looked for that much later, as an edit's is)
     finding.query = signals::untracked(fn() { finding.field.text() }).replace("\n", "")
     let due = signals::ref_new(fn() { })
@@ -96,7 +96,7 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
       if utf16::str_is_empty(utf16::trim(typed, chars=" ")) {
         now()
       } else {
-        due.v = bar.at_moment(bar.cause_at() + find_typing_ms, now, loc="src/sfpages/find_bar_node.mbt:109:19-109:70@stillfail")
+        due.v = bar.at_moment(bar.cause_at() + find_typing_ms, now, loc="src/sfpages/find_bar_node.pion@stillfail")
       }
     }
     ask(finding.query)
@@ -126,12 +126,12 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
       finding.query = typed
       ask(typed)
     }, frame=fn(f) {
-      sf::style_node(f, fn() { find_field_style }, in_row=true, loc="src/sfpages/find_bar_node.mbt:148:9-148:66@stillfail")
-      f.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.mbt:149:9-149:26@stillfail").ground(.Is(0L), loc="src/sfpages/find_bar_node.mbt:149:9-149:41@stillfail") |> ignore
+      sf::style_node(f, fn() { find_field_style }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
+      f.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.pion@stillfail").ground(.Is(0L), loc="src/sfpages/find_bar_node.pion@stillfail") |> ignore
       sf::panel_surface_decorate(f) |> ignore
-    }, said_look=fn() { find_meta }, tips=tips, field_in=ui::Space::px(.S3) - paint::capsule_in(find_field_h / 2.0, find_button_w), loc="src/sfpages/find_bar_node.mbt:129:5-155:6@stillfail")
+    }, said_look=fn() { find_meta }, tips=tips, field_in=ui::Space::px(.S3) - paint::capsule_in(find_field_h / 2.0, find_button_w), loc="src/sfpages/find_bar_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/find_bar_node.mbt:34:3-157:5@stillfail")
+  }, loc="src/sfpages/find_bar_node.pion@stillfail")
   |> ignore
   collections::opt_unwrap(made.v)
 }

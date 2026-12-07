@@ -140,7 +140,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
       } else {
         settings::set_pref(core, pref, options[i].0)
       }
-    }, note=fn() { if note == "" { "" } else { sf::t(note) } }, loc="src/sfpages/appearance.mbt:98:5-126:6@stillfail")
+    }, note=fn() { if note == "" { "" } else { sf::t(note) } }, loc="src/sfpages/appearance.pion@stillfail")
   }
   match key {
     "theme" =>
@@ -163,19 +163,19 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
           if picked != signals::untracked(shown) {
             settings::set_pref(core, "accent", picked)
           }
-        }, preview=fn(k) { sfbase::accent_preview_by(me, k) }, loc="src/sfpages/appearance.mbt:151:11-167:12@stillfail")
-      }, loc="src/sfpages/appearance.mbt:146:7-169:8@stillfail")
+        }, preview=fn(k) { sfbase::accent_preview_by(me, k) }, loc="src/sfpages/appearance.pion@stillfail")
+      }, loc="src/sfpages/appearance.pion@stillfail")
     }
     // the grounds in the colour theme's hue (on unless turned off: @sf.set_ground_tint, app_frame.mbt), or in none:
     // white and greys, the accent as chosen
     // the grounds in the colour theme's hue (on unless turned off: @sf.set_ground_tint, app_frame.mbt), or in none:
     // white and greys, the accent as chosen
     "tint" =>
-    sf::card_switch_node(v, fn() { sf::t("web-pages.appearance.tint.title") }, fn() { settings::pref(core, "groundTint") != "off" }, fn(on) { settings::set_pref(core, "groundTint", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.appearance.tint.description") }, loc="src/sfpages/appearance.mbt:174:7-180:8@stillfail")
+    sf::card_switch_node(v, fn() { sf::t("web-pages.appearance.tint.title") }, fn() { settings::pref(core, "groundTint") != "off" }, fn(on) { settings::set_pref(core, "groundTint", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.appearance.tint.description") }, loc="src/sfpages/appearance.pion@stillfail")
     // the faces chosen, opening their page (a chat as they set it and their list are a page's own, on every screen)
     // the faces chosen, opening their page (a chat as they set it and their list are a page's own, on every screen)
     "fonts" =>
-    sf::card_link_node(v, fn() { sf::t("web-pages.appearance.fonts.title") }, fn() { fonts_said(prefs()) }, fn() { (core.push)(.Fonts) }, note=fn() { sf::t("web-pages.appearance.fonts.description") }, loc="src/sfpages/appearance.mbt:183:7-189:8@stillfail")
+    sf::card_link_node(v, fn() { sf::t("web-pages.appearance.fonts.title") }, fn() { fonts_said(prefs()) }, fn() { (core.push)(.Fonts) }, note=fn() { sf::t("web-pages.appearance.fonts.description") }, loc="src/sfpages/appearance.pion@stillfail")
     // what every glass surface is made of (@ui.GlassMaterial, drawn so by mbui): liquid glass, frosted glass, solid
     // what every glass surface is made of (@ui.GlassMaterial, drawn so by mbui): liquid glass, frosted glass, solid
     "glass" =>
@@ -185,7 +185,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
     // haptics, all of them (on unless turned off: @ui.set_haptics, app_frame.mbt)
     // haptics, all of them (on unless turned off: @ui.set_haptics, app_frame.mbt)
     "haptics" =>
-    sf::card_switch_node(v, fn() { sf::t("web-pages.appearance.haptics.title") }, fn() { settings::pref(core, "haptics") != "off" }, fn(on) { settings::set_pref(core, "haptics", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.appearance.haptics.description") }, loc="src/sfpages/appearance.mbt:207:7-213:8@stillfail")
+    sf::card_switch_node(v, fn() { sf::t("web-pages.appearance.haptics.title") }, fn() { settings::pref(core, "haptics") != "off" }, fn(on) { settings::set_pref(core, "haptics", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.appearance.haptics.description") }, loc="src/sfpages/appearance.pion@stillfail")
     "language" => {
       let lang_options = [
         ("", "common.language.system"),
@@ -246,8 +246,8 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
     // the rail, changed where it is (rail.mbt): laid out wide, where the rail is beside the page (the web's wideOnly)
     "rail" =>
     sf::setting_node(v, fn() { sf::t("web-main.rail.title") }, note=fn() { sf::t("web-main.rail.lead") }, fn(r) {
-      sf::button_node(r, fn() { sf::t("web-main.rail.customize") }, fn() { sfbase::edit_rail() }, loc="src/sfpages/appearance.mbt:287:9-287:100@stillfail") |> ignore
-    }, loc="src/sfpages/appearance.mbt:286:7-288:9@stillfail")
+      sf::button_node(r, fn() { sf::t("web-main.rail.customize") }, fn() { sfbase::edit_rail() }, loc="src/sfpages/appearance.pion@stillfail") |> ignore
+    }, loc="src/sfpages/appearance.pion@stillfail")
     _ => ()
   }
 }

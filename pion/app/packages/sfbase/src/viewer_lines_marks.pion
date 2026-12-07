@@ -416,7 +416,7 @@ fn Viewer::lines_doc_notes(self : Viewer) -> DocNotes {
 fn lines_pick_bar_node(stage : view::View, vw : Viewer, notes_side : () -> Bool) -> Unit {
   ui::picked_bar(stage) |> ignore
   let host = match (sf::window_tips().layer)() {
-    Some(l) => l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfbase/viewer_lines_marks.mbt:430:30-430:46@stillfail") |> ignore }, loc="src/sfbase/viewer_lines_marks.mbt:430:16-430:59@stillfail").lives_with(stage)
+    Some(l) => l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfbase/viewer_lines_marks.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_lines_marks.pion@stillfail").lives_with(stage)
     None => stage
   }
   // (what is picked in this stage's words alone: another document's picked whole is not this one's)
@@ -463,10 +463,10 @@ fn lines_pick_bar_node(stage : view::View, vw : Viewer, notes_side : () -> Bool)
             0.0
         }), piece=if p.finger && !ui::picked_is_all() { ui::picked_box_piece(p) } else { ui::picked_end_piece(p) }, while_seen=true)
       |> ignore
-      sf::pick_bar_node(b, items, loc="src/sfbase/viewer_lines_marks.mbt:483:7-483:34@stillfail") |> ignore
-    }, loc="src/sfbase/viewer_lines_marks.mbt:464:5-484:7@stillfail")
+      sf::pick_bar_node(b, items, loc="src/sfbase/viewer_lines_marks.pion@stillfail") |> ignore
+    }, loc="src/sfbase/viewer_lines_marks.pion@stillfail")
     |> ignore
-  }, loc="src/sfbase/viewer_lines_marks.mbt:435:3-486:5@stillfail")
+  }, loc="src/sfbase/viewer_lines_marks.pion@stillfail")
 }
 
 ///|

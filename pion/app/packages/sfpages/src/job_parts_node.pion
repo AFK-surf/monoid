@@ -42,23 +42,23 @@ pub fn job_notices_node(body : view::View, job : () -> Option[codec::Json], most
   }
   body.pick(fn() { notices().length() == 0 }, fn(p, none) {
     if none {
-      p.box(fn(w) { job_notices_none_node(w) }, loc="src/sfpages/job_parts_node.mbt:34:7-34:48@stillfail") |> ignore
+      p.box(fn(w) { job_notices_none_node(w) }, loc="src/sfpages/job_parts_node.pion@stillfail") |> ignore
       return
     }
     p.box(fn(list) {
-      sf::style_node(list, fn() { job_notices_list }, loc="src/sfpages/job_parts_node.mbt:38:7-38:54@stillfail")
+      sf::style_node(list, fn() { job_notices_list }, loc="src/sfpages/job_parts_node.pion@stillfail")
       list.each(fn() { collections::arr_makei(notices().length(), fn(i) { i }) }, fn(i) { i }, fn(n, at) {
         let i = at.untracked()
         let nv = fn() { collections::arr_get(notices(), i) }
         n.box(fn(line) {
-          sf::style_node(line, fn() { job_notice_row }, loc="src/sfpages/job_parts_node.mbt:43:11-43:56@stillfail")
+          sf::style_node(line, fn() { job_notice_row }, loc="src/sfpages/job_parts_node.pion@stillfail")
           job_notice_node(line, fn() { settings::text(nv(), "ago") }, fn() { settings::text(nv(), "text") }, false)
-        }, loc="src/sfpages/job_parts_node.mbt:42:9-45:11@stillfail")
+        }, loc="src/sfpages/job_parts_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/job_parts_node.mbt:39:7-47:9@stillfail")
-    }, loc="src/sfpages/job_parts_node.mbt:37:5-48:7@stillfail")
+      }, loc="src/sfpages/job_parts_node.pion@stillfail")
+    }, loc="src/sfpages/job_parts_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/job_parts_node.mbt:32:3-50:5@stillfail")
+  }, loc="src/sfpages/job_parts_node.pion@stillfail")
 }
 
 ///|
@@ -81,7 +81,7 @@ pub fn job_notices_list_node(v : view::View, job : () -> Option[codec::Json]) ->
       return
     }
     let nv = fn() { collections::arr_get(notices(), i()) }
-    sf::style_node(row, fn() { if i() > 0 { job_notice_after } else { job_notice_row } }, loc="src/sfpages/job_parts_node.mbt:77:7-77:92@stillfail")
+    sf::style_node(row, fn() { if i() > 0 { job_notice_after } else { job_notice_row } }, loc="src/sfpages/job_parts_node.pion@stillfail")
     job_notice_node(row, fn() { settings::text(nv(), "clock") }, fn() { settings::text(nv(), "text") }, true)
   }, est=job_notice_est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
   |> ignore
@@ -91,9 +91,9 @@ pub fn job_notices_list_node(v : view::View, job : () -> Option[codec::Json]) ->
 /// Words in `w` saying a job has said nothing yet, and how it says something (`stillfail-job notify`, in mono).
 fn job_notices_none_node(w : view::View) -> Unit {
   w
-  .words_runs(.Is([text::span(sf::t("web-main.jobs.noNotices.before")), text::span("stillfail-job notify", mono=true), text::span(sf::t("web-main.jobs.noNotices.after"))]), loc="src/sfpages/job_parts_node.mbt:90:3-95:6@stillfail")
-  .words_look(.By(fn() { ui::style_words(job_quiet_words) }), loc="src/sfpages/job_parts_node.mbt:90:3-96:61@stillfail")
-  .ink(.By(fn() { ui::style_ink(job_quiet_words) }), loc="src/sfpages/job_parts_node.mbt:90:3-97:52@stillfail")
+  .words_runs(.Is([text::span(sf::t("web-main.jobs.noNotices.before")), text::span("stillfail-job notify", mono=true), text::span(sf::t("web-main.jobs.noNotices.after"))]), loc="src/sfpages/job_parts_node.pion@stillfail")
+  .words_look(.By(fn() { ui::style_words(job_quiet_words) }), loc="src/sfpages/job_parts_node.pion@stillfail")
+  .ink(.By(fn() { ui::style_ink(job_quiet_words) }), loc="src/sfpages/job_parts_node.pion@stillfail")
   |> ignore
 }
 
@@ -105,18 +105,18 @@ fn job_notices_none_node(w : view::View) -> Unit {
 fn job_notice_node(line : view::View, time : () -> String, words : () -> String, clock : Bool) -> Unit {
   line.box(fn(a) {
     if clock {
-      sf::style_node(a, fn() { job_notice_clock_col }, in_row=true, loc="src/sfpages/job_parts_node.mbt:109:7-109:68@stillfail")
+      sf::style_node(a, fn() { job_notice_clock_col }, in_row=true, loc="src/sfpages/job_parts_node.pion@stillfail")
     } else {
-      a.width(.Is(Option::None), loc="src/sfpages/job_parts_node.mbt:111:7-111:24@stillfail").min_width(.Is(Some(job_notice_ago_w)), loc="src/sfpages/job_parts_node.mbt:111:7-111:62@stillfail") |> ignore
+      a.width(.Is(Option::None), loc="src/sfpages/job_parts_node.pion@stillfail").min_width(.Is(Some(job_notice_ago_w)), loc="src/sfpages/job_parts_node.pion@stillfail") |> ignore
     }
-    a.shrink(.Is(0.0), loc="src/sfpages/job_parts_node.mbt:113:5-113:22@stillfail") |> ignore
-    sf::words_node(a, time, fn() { job_notice_time_words }, loc="src/sfpages/job_parts_node.mbt:114:5-114:60@stillfail") |> ignore
-  }, loc="src/sfpages/job_parts_node.mbt:107:3-115:5@stillfail")
+    a.shrink(.Is(0.0), loc="src/sfpages/job_parts_node.pion@stillfail") |> ignore
+    sf::words_node(a, time, fn() { job_notice_time_words }, loc="src/sfpages/job_parts_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_parts_node.pion@stillfail")
   |> ignore
-  sf::words_node(line, words, fn() { if clock { job_notice_ui_words } else { job_notice_meta_words } }, loc="src/sfpages/job_parts_node.mbt:117:3-117:104@stillfail")
-  .grow(.Is(1.0), loc="src/sfpages/job_parts_node.mbt:117:3-118:17@stillfail")
-  .basis(.Is(Some(0.0)), loc="src/sfpages/job_parts_node.mbt:117:3-119:24@stillfail")
-  .min_width(.Is(Some(0.0)), loc="src/sfpages/job_parts_node.mbt:117:3-120:28@stillfail")
+  sf::words_node(line, words, fn() { if clock { job_notice_ui_words } else { job_notice_meta_words } }, loc="src/sfpages/job_parts_node.pion@stillfail")
+  .grow(.Is(1.0), loc="src/sfpages/job_parts_node.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfpages/job_parts_node.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfpages/job_parts_node.pion@stillfail")
   |> ignore
 }
 

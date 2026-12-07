@@ -179,7 +179,7 @@ pub fn view_press(src : sfbase::Source, b : Browse, v : String, others? : Array[
 pub fn view_switch_node(parent : view::View, ways : () -> Array[String], value : () -> String, on_change : (String) -> Unit, tips? : sf::TipLayer) -> Unit {
   sf::seg_icons_node(parent, fn() {
     collections::arr_map(collections::arr_filter(view_icons, fn(w) { ways().contains(w.0) }), fn(w) { (w.0, w.1, sf::t("web-pages.drive.view." + w.0)) })
-  }, value, on_change, said=sf::t("web-pages.drive.view.label"), tips?=tips, loc="src/sfpages/drive_views_node.mbt:180:3-189:4@stillfail")
+  }, value, on_change, said=sf::t("web-pages.drive.view.label"), tips?=tips, loc="src/sfpages/drive_views_node.pion@stillfail")
   |> ignore
 }
 
@@ -298,9 +298,9 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
     out
   }
   parent.box(fn(l) {
-    l.transitions_only().grow(.Is(1.0), loc="src/sfpages/drive_views_node.mbt:304:5-304:39@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_views_node.mbt:304:5-304:65@stillfail") |> ignore
+    l.transitions_only().grow(.Is(1.0), loc="src/sfpages/drive_views_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
     match pad {
-      Some(p) => l.padding(.Is(p), loc="src/sfpages/drive_views_node.mbt:306:18-306:34@stillfail") |> ignore
+      Some(p) => l.padding(.Is(p), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
       Option::None => ()
     }
     let folder_loaded = fn() {
@@ -339,7 +339,7 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
         Some(w) => {
           place.bring("r/" + w, glide=true)
           // (and once the room it is given is laid out as it changed: what covers it come, the list shorter)
-          l.at_moment(l.cause_at() + 1.0, fn() { if s.b.renaming_now() == Some(w) { place.centre("r/" + w) } }, loc="src/sfpages/drive_views_node.mbt:349:11-349:112@stillfail") |> ignore
+          l.at_moment(l.cause_at() + 1.0, fn() { if s.b.renaming_now() == Some(w) { place.centre("r/" + w) } }, loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
           s.b.shown_done()
         }
         None => ()
@@ -348,7 +348,7 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
     l.scrolls_window(view::Scroll::list(), fn() { keyed.keys() }, est=if compact { row_compact_est } else { row_est }, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, head?=match head {
       Some(h) => Some(fn(hv : view::View) { h(hv) })
       Option::None => Option::None
-    }, foot=fn(f) { f.height(.By(fn() { Some(rows_foot + foot()) }), loc="src/sfpages/drive_views_node.mbt:366:20-366:67@stillfail") |> ignore }, fn(b, k) {
+    }, foot=fn(f) { f.height(.By(fn() { Some(rows_foot + foot()) }), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore }, fn(b, k) {
       guard signals::untracked(fn() { keyed.get(k) }) is Some(first) else { return }
       let now = fn() { keyed.get(k).unwrap_or(first) }
       { let m = first.line; match m {
@@ -359,7 +359,7 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
         _ => {
           let on = fn(make : (view::View) -> Unit) {
             if card {
-              sf::card_piece_node(b, fn() { now().piece }, make, loc="src/sfpages/drive_views_node.mbt:379:17-379:67@stillfail")
+              sf::card_piece_node(b, fn() { now().piece }, make, loc="src/sfpages/drive_views_node.pion@stillfail")
             } else {
               make(b)
             }
@@ -382,10 +382,10 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
               }
               Line::Note(words, depth) =>
               r.box(fn(n) {
-                sf::style_node(n, fn() { tree_note }, loc="src/sfpages/drive_views_node.mbt:411:21-411:58@stillfail")
-                n.box(fn(i) { i.width(.Is(Some(tree_note_in + tree_step * depth.to_double())), loc="src/sfpages/drive_views_node.mbt:412:35-412:98@stillfail").shrink(.Is(0.0), loc="src/sfpages/drive_views_node.mbt:412:35-412:114@stillfail") |> ignore }, loc="src/sfpages/drive_views_node.mbt:412:21-412:127@stillfail") |> ignore
-                sf::words_node(n, fn() { words }, fn() { tree_words }, loc="src/sfpages/drive_views_node.mbt:413:21-413:75@stillfail") |> ignore
-              }, loc="src/sfpages/drive_views_node.mbt:410:19-414:21@stillfail")
+                sf::style_node(n, fn() { tree_note }, loc="src/sfpages/drive_views_node.pion@stillfail")
+                n.box(fn(i) { i.width(.Is(Some(tree_note_in + tree_step * depth.to_double())), loc="src/sfpages/drive_views_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore }, loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
+                sf::words_node(n, fn() { words }, fn() { tree_words }, loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
+              }, loc="src/sfpages/drive_views_node.pion@stillfail")
               |> ignore
               Line::Failed(fat, words0, depth) => {
                 let words = fn() {
@@ -395,28 +395,28 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
                   }
                 }
                 r.box(fn(n) {
-                  sf::style_node(n, fn() { tree_failed }, loc="src/sfpages/drive_views_node.mbt:424:21-424:60@stillfail")
-                  n.box(fn(i) { i.width(.Is(Some(tree_note_in + tree_step * depth.to_double())), loc="src/sfpages/drive_views_node.mbt:425:35-425:98@stillfail").shrink(.Is(0.0), loc="src/sfpages/drive_views_node.mbt:425:35-425:114@stillfail") |> ignore }, loc="src/sfpages/drive_views_node.mbt:425:21-425:127@stillfail") |> ignore
+                  sf::style_node(n, fn() { tree_failed }, loc="src/sfpages/drive_views_node.pion@stillfail")
+                  n.box(fn(i) { i.width(.Is(Some(tree_note_in + tree_step * depth.to_double())), loc="src/sfpages/drive_views_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore }, loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
                   n.box(fn(col) {
-                    sf::style_node(col, fn() { tree_failed_body }, in_row=true, loc="src/sfpages/drive_views_node.mbt:427:23-427:82@stillfail")
+                    sf::style_node(col, fn() { tree_failed_body }, in_row=true, loc="src/sfpages/drive_views_node.pion@stillfail")
                     drive_err_lines_node(col, fn() { "" }, words)
                     col.box(fn(act) {
-                      sf::style_node(act, fn() { drive_panel_err_act }, loc="src/sfpages/drive_views_node.mbt:430:25-430:74@stillfail")
-                      sf::button_node(act, fn() { sf::t("web-pages.drive.retry") }, fn() { refresh_folder(src, fat) }, tone=.Plain, icon="retry", busy=fn() { refreshing(fat) }, loc="src/sfpages/drive_views_node.mbt:431:25-438:26@stillfail")
+                      sf::style_node(act, fn() { drive_panel_err_act }, loc="src/sfpages/drive_views_node.pion@stillfail")
+                      sf::button_node(act, fn() { sf::t("web-pages.drive.retry") }, fn() { refresh_folder(src, fat) }, tone=.Plain, icon="retry", busy=fn() { refreshing(fat) }, loc="src/sfpages/drive_views_node.pion@stillfail")
                       |> ignore
-                    }, loc="src/sfpages/drive_views_node.mbt:429:23-440:25@stillfail")
+                    }, loc="src/sfpages/drive_views_node.pion@stillfail")
                     |> ignore
-                  }, loc="src/sfpages/drive_views_node.mbt:426:21-442:23@stillfail")
+                  }, loc="src/sfpages/drive_views_node.pion@stillfail")
                   |> ignore
-                }, loc="src/sfpages/drive_views_node.mbt:423:19-444:21@stillfail")
+                }, loc="src/sfpages/drive_views_node.pion@stillfail")
                 |> ignore
               }
               Line::Reading(depth) =>
               r.box(fn(n) {
-                sf::style_node(n, fn() { tree_note }, loc="src/sfpages/drive_views_node.mbt:449:21-449:58@stillfail")
-                n.box(fn(i) { i.width(.Is(Some(tree_note_in + tree_step * depth.to_double())), loc="src/sfpages/drive_views_node.mbt:450:35-450:98@stillfail").shrink(.Is(0.0), loc="src/sfpages/drive_views_node.mbt:450:35-450:114@stillfail") |> ignore }, loc="src/sfpages/drive_views_node.mbt:450:21-450:127@stillfail") |> ignore
-                sf::wait_line_node(n, fn() { "" }, loc="src/sfpages/drive_views_node.mbt:451:21-451:55@stillfail") |> ignore
-              }, loc="src/sfpages/drive_views_node.mbt:448:19-452:21@stillfail")
+                sf::style_node(n, fn() { tree_note }, loc="src/sfpages/drive_views_node.pion@stillfail")
+                n.box(fn(i) { i.width(.Is(Some(tree_note_in + tree_step * depth.to_double())), loc="src/sfpages/drive_views_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore }, loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
+                sf::wait_line_node(n, fn() { "" }, loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
+              }, loc="src/sfpages/drive_views_node.pion@stillfail")
               |> ignore
               Line::Empty => ()
             }
@@ -425,7 +425,7 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
       } }
     })
     |> ignore
-  }, loc="src/sfpages/drive_views_node.mbt:303:3-462:5@stillfail")
+  }, loc="src/sfpages/drive_views_node.pion@stillfail")
   |> ignore
 }
 
@@ -447,12 +447,12 @@ pub fn rows_sample_node(parent : view::View, s : Shown, at : sfbase::DriveAt, co
         drive_row_node(r, Shown::{ ..s, src: sfbase::sample_source, row_of: fn(_, _) { rows_sample_props } }, at, fn() { e }, compact=compact)
       }
       if card {
-        sf::card_piece_node(w, fn() { sf::card_piece_of(i, count) }, row, loc="src/sfpages/drive_views_node.mbt:486:9-486:74@stillfail")
+        sf::card_piece_node(w, fn() { sf::card_piece_of(i, count) }, row, loc="src/sfpages/drive_views_node.pion@stillfail")
       } else {
         row(w)
       }
     }
-  }, loc="src/sfpages/drive_views_node.mbt:470:3-491:5@stillfail")
+  }, loc="src/sfpages/drive_views_node.pion@stillfail")
 }
 
 ///|
@@ -593,9 +593,9 @@ pub fn columns_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, o
     }
   }
   parent.box(fn(strip) {
-    sf::style_node(strip, fn() { columns_strip }, loc="src/sfpages/drive_views_node.mbt:647:5-647:50@stillfail")
+    sf::style_node(strip, fn() { columns_strip }, loc="src/sfpages/drive_views_node.pion@stillfail")
     strip.by_room(fn(held, room) {
-      held.row(.Is(true), loc="src/sfpages/drive_views_node.mbt:649:7-649:25@stillfail").height(.By(fn() { room.height() }), loc="src/sfpages/drive_views_node.mbt:649:7-649:60@stillfail") |> ignore
+      held.row(.Is(true), loc="src/sfpages/drive_views_node.pion@stillfail").height(.By(fn() { room.height() }), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
       // (the first of them shown: as many of the last as its room holds)
       let from = fn() {
         let ps = paths()
@@ -611,7 +611,7 @@ pub fn columns_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, o
       held.each(fn() { paths() }, fn(p) { p }, fn(c, p) {
         let path = p.untracked()
         let index = fn() { collections::arr_search(paths(), path).unwrap_or(0) }
-        c.row(.Is(true), loc="src/sfpages/drive_views_node.mbt:665:9-665:24@stillfail").height(.Is(Option::None), loc="src/sfpages/drive_views_node.mbt:665:9-665:41@stillfail").laid_nowhere(.By(fn() { index() < from() }), loc="src/sfpages/drive_views_node.mbt:665:9-665:85@stillfail") |> ignore
+        c.row(.Is(true), loc="src/sfpages/drive_views_node.pion@stillfail").height(.Is(Option::None), loc="src/sfpages/drive_views_node.pion@stillfail").laid_nowhere(.By(fn() { index() < from() }), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
         let next = fn() {
           let ps = paths()
           let i = index()
@@ -619,10 +619,10 @@ pub fn columns_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, o
         }
         let last = fn() { index() == paths().length() - 1 }
         column_node(c, s, sfbase::DriveAt::{ ..at, path, }, next, fn() { width_of(path) }, last, empty)
-      }, loc="src/sfpages/drive_views_node.mbt:662:7-673:9@stillfail")
-    }, loc="src/sfpages/drive_views_node.mbt:648:5-674:7@stillfail")
+      }, loc="src/sfpages/drive_views_node.pion@stillfail")
+    }, loc="src/sfpages/drive_views_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/drive_views_node.mbt:646:3-676:5@stillfail")
+  }, loc="src/sfpages/drive_views_node.pion@stillfail")
   |> ignore
 }
 
@@ -633,16 +633,16 @@ fn column_node(parent : view::View, s : Shown, at : sfbase::DriveAt, next : () -
   let root = at.root.unwrap_or("")
   let ckey = "files/column/" + s.b.key + "/" + at.station + "/" + root + "/" + at.path
   parent.box(fn(col) {
-    sf::style_node(col, fn() { column_box }, loc="src/sfpages/drive_views_node.mbt:695:5-695:45@stillfail")
-    col.width(.By(fn() { Some(width()) }), loc="src/sfpages/drive_views_node.mbt:696:5-696:42@stillfail") |> ignore
+    sf::style_node(col, fn() { column_box }, loc="src/sfpages/drive_views_node.pion@stillfail")
+    col.width(.By(fn() { Some(width()) }), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
     let lit = match (s.drop_on)(at) {
       Some(into) => drop_target_node(col, src, ckey, Some(into), sfbase::dv_name(sfbase::dv_absolute(root, at.path)), s.write, s.transfers, 1)
       Option::None => fn() { Option::None }
     }
-    col.ground(.By(fn() { if lit() is Some(_) { ui::tree_theme().color(.AccentBg) } else { 0L } }), loc="src/sfpages/drive_views_node.mbt:701:5-701:98@stillfail") |> ignore
+    col.ground(.By(fn() { if lit() is Some(_) { ui::tree_theme().color(.AccentBg) } else { 0L } }), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
     // (round at its top only while something is held over it: at rest it is no box of its own, flush with its card's
     // foot without a corner to stand in its card's)
-    col.corners(.By(fn() { if lit() is Some(_) { Some((column_top, column_top, column_foot, column_foot)) } else { Option::None } }), loc="src/sfpages/drive_views_node.mbt:704:5-704:125@stillfail") |> ignore
+    col.corners(.By(fn() { if lit() is Some(_) { Some((column_top, column_top, column_foot, column_foot)) } else { Option::None } }), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
     // a press in it where there is no row: nothing chosen
     col.presses(.Is(true)).on_press(s.clear) |> ignore
     let shows = fn() {
@@ -663,27 +663,27 @@ fn column_node(parent : view::View, s : Shown, at : sfbase::DriveAt, next : () -
       let (value, error) = s.b.folder(src, at)
       value is Some(_) && error is Some(_)
     }, at_once=true, fn(st) {
-      sf::style_node(st, fn() { column_error_box }, loc="src/sfpages/drive_views_node.mbt:724:7-724:52@stillfail")
+      sf::style_node(st, fn() { column_error_box }, loc="src/sfpages/drive_views_node.pion@stillfail")
       drive_error_card_node(st, fn() {
         match drive_folder(src, at.station, root, at.path).1 {
           Some(e) => sf::t("android-misc.drive.stale", args=[("error", e)])
           Option::None => ""
         }
       }, fn() { refresh_folder(src, at) }, title=fn() { "" }, busy=fn() { refreshing(at) }, tone=.Plain)
-    }, loc="src/sfpages/drive_views_node.mbt:720:5-738:7@stillfail")
+    }, loc="src/sfpages/drive_views_node.pion@stillfail")
     col.pick(shows, fn(b, k) {
       match k {
         1 =>
         b.box(fn(n) {
-          sf::style_node(n, fn() { column_error_box }, loc="src/sfpages/drive_views_node.mbt:743:13-743:57@stillfail")
+          sf::style_node(n, fn() { column_error_box }, loc="src/sfpages/drive_views_node.pion@stillfail")
           drive_error_card_node(n, fn() { drive_folder(src, at.station, root, at.path).1.unwrap_or("") }, fn() { refresh_folder(src, at) }, busy=fn() { refreshing(at) })
-        }, loc="src/sfpages/drive_views_node.mbt:742:11-750:13@stillfail")
+        }, loc="src/sfpages/drive_views_node.pion@stillfail")
         |> ignore
         2 =>
         b.box(fn(n) {
-          sf::style_node(n, fn() { column_note }, loc="src/sfpages/drive_views_node.mbt:754:13-754:52@stillfail")
-          sf::wait_line_node(n, fn() { "" }, loc="src/sfpages/drive_views_node.mbt:755:13-755:47@stillfail") |> ignore
-        }, loc="src/sfpages/drive_views_node.mbt:753:11-756:13@stillfail")
+          sf::style_node(n, fn() { column_note }, loc="src/sfpages/drive_views_node.pion@stillfail")
+          sf::wait_line_node(n, fn() { "" }, loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/drive_views_node.pion@stillfail")
         |> ignore
         3 =>
         b.pick(last, fn(e, is_last) {
@@ -691,15 +691,15 @@ fn column_node(parent : view::View, s : Shown, at : sfbase::DriveAt, next : () -
             Some(f) if is_last => f(e)
             _ =>
             e.box(fn(n) {
-              sf::style_node(n, fn() { column_note }, loc="src/sfpages/drive_views_node.mbt:764:19-764:58@stillfail")
-              sf::words_node(n, fn() { sf::t("web-pages.drive.emptyFolder") }, fn() { tree_words }, loc="src/sfpages/drive_views_node.mbt:765:19-765:104@stillfail") |> ignore
-            }, loc="src/sfpages/drive_views_node.mbt:763:17-766:19@stillfail")
+              sf::style_node(n, fn() { column_note }, loc="src/sfpages/drive_views_node.pion@stillfail")
+              sf::words_node(n, fn() { sf::t("web-pages.drive.emptyFolder") }, fn() { tree_words }, loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/drive_views_node.pion@stillfail")
             |> ignore
           }
-        }, loc="src/sfpages/drive_views_node.mbt:759:11-769:13@stillfail")
+        }, loc="src/sfpages/drive_views_node.pion@stillfail")
         _ => {
           let list = fn() { s.b.arranged(src, at.path).unwrap_or([]) }
-          b.transitions_only().grow(.Is(1.0), loc="src/sfpages/drive_views_node.mbt:772:11-772:45@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_views_node.mbt:772:11-772:71@stillfail") |> ignore
+          b.transitions_only().grow(.Is(1.0), loc="src/sfpages/drive_views_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/drive_views_node.pion@stillfail") |> ignore
           let shown_list = signals::signal(signals::untracked(list))
           b.reacts(list, fn(next) {
             let was_keys = collections::arr_map(shown_list.untracked(), fn(e) { e.name })
@@ -729,8 +729,8 @@ fn column_node(parent : view::View, s : Shown, at : sfbase::DriveAt, next : () -
           |> ignore
         }
       }
-    }, loc="src/sfpages/drive_views_node.mbt:739:5-814:7@stillfail")
-  }, loc="src/sfpages/drive_views_node.mbt:694:3-815:5@stillfail")
+    }, loc="src/sfpages/drive_views_node.pion@stillfail")
+  }, loc="src/sfpages/drive_views_node.pion@stillfail")
   |> ignore
   column_edge_node(parent, s, at.path, width, fn() {
     collections::arr_map(s.b.arranged(src, at.path).unwrap_or([]), fn(e) { e.name })
@@ -744,7 +744,7 @@ fn column_node(parent : view::View, s : Shown, at : sfbase::DriveAt, next : () -
 fn column_edge_node(parent : view::View, s : Shown, path : String, width : () -> Double, names : () -> Array[String]) -> Unit {
   let src = s.src
   parent.box(fn(room) {
-    sf::style_node(room, fn() { column_edge_room }, in_row=true, loc="src/sfpages/drive_views_node.mbt:829:5-829:65@stillfail")
+    sf::style_node(room, fn() { column_edge_room }, in_row=true, loc="src/sfpages/drive_views_node.pion@stillfail")
     sf::edge_node(room, fn() { sf::t("web-pages.drive.resizeColumn") }, width, fn() { column_least }, fn() { column_most }, .Right, fn(said, _at) {
       let every = (ui::mods_held() & ui::mod_alt) != 0
       match said {
@@ -773,9 +773,9 @@ fn column_edge_node(parent : view::View, s : Shown, path : String, width : () ->
         }
         _ => ()
       }
-    }, fn(_) { }, loc="src/sfpages/drive_views_node.mbt:830:5-867:6@stillfail")
+    }, fn(_) { }, loc="src/sfpages/drive_views_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/drive_views_node.mbt:828:3-869:5@stillfail")
+  }, loc="src/sfpages/drive_views_node.pion@stillfail")
   |> ignore
 }
 

@@ -86,7 +86,7 @@ fn sheet_body_node(v : view::View, kind : SheetKind, close : () -> Unit) -> Unit
     v.pick(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }, fn(p, id) {
       guard id is Some(_) && signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(w) else { return }
       login_node(p, src, w)
-    }, loc="src/sfapp/sheet.mbt:98:7-101:9@stillfail")
+    }, loc="src/sfapp/sheet.pion@stillfail")
     .NoSheet => ()
   }
 }

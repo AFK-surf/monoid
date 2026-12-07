@@ -210,7 +210,7 @@ fn invalidate_vault_instance(inst : VaultInstance) -> Unit {
     inst.plain.set(Option::None)
     inst.fields.set([])
     inst.reveal_field.set(Option::None)
-    inst.shown.clear(loc="src/sfapp/settings/vault_more.mbt:222:5-222:23@stillfail")
+    inst.shown.clear(loc="src/sfapp/settings/vault_more.pion@stillfail")
   })
   (inst.on_invalidate)()
 }
@@ -405,7 +405,7 @@ pub fn open_item(instance_id : Int, core : Core, scope_now : () -> VaultScope, a
           cur.opening.set(false)
           cur.reveal_field.set(Option::None)
           if reveal != "" {
-            cur.shown.remove(reveal, loc="src/sfapp/settings/vault_more.mbt:419:13-419:37@stillfail")
+            cur.shown.remove(reveal, loc="src/sfapp/settings/vault_more.pion@stillfail")
           }
         })
         match vault_said(e) {

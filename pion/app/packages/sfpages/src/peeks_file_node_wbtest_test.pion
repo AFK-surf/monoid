@@ -162,7 +162,7 @@ fn pf_drawn(t : ui::Tester) -> String {
 /// What `t.audit()` says of the nodes' card, excluding known syntax-color contrast and marked-line spacing notes.
 fn pf_audit(t : ui::Tester) -> Array[String] {
   let all = t.audit()
-  let known = collections::arr_filter(all, fn(f) { f.contains(":1, under 4.5") && f.contains("sfpages/peeks_file_node.mbt") })
+  let known = collections::arr_filter(all, fn(f) { f.contains(":1, under 4.5") && f.contains("sfpages/peeks_file_node.pion") })
   let marked = fn(f : String) {
     (f.starts_with("rule 9: 「12 ") && f.ends_with(" meet")) ||
     (f.starts_with("rule 4: what 「12 ") && f.contains("stands 0 in from its left"))

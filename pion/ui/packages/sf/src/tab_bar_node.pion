@@ -68,8 +68,8 @@ pub fn tab_words_node(parent : view::View, words : () -> String, shown : TabShow
       tab_words
     }
   })
-  .shrink(.Is(1.0), loc="src/controls/tab_bar_node.mbt:53:3-62:19@ui")
-  .min_width(.Is(Some(0.0)), loc="src/controls/tab_bar_node.mbt:53:3-63:28@ui")
+  .shrink(.Is(1.0), loc="src/controls/tab_bar_node.pion@ui")
+  .min_width(.Is(Some(0.0)), loc="src/controls/tab_bar_node.pion@ui")
 }
 
 ///|
@@ -98,13 +98,13 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
   let tabs_in = fn(row : view::View, made_for : Option[String]) {
     row.reacts(front_given, fn(k) { front_key.set(k) }, at_start=false)
     headless::radio_group(row, label, front, show, kind=headless::GroupKind::Tab, made_for?=made_for, fn(g, rg) {
-      style_node(g, fn() { tab_list_look(look) }, in_row=true, loc="src/controls/tab_bar_node.mbt:104:7-104:63@ui")
-      g.shrink(.Is(1.0), loc="src/controls/tab_bar_node.mbt:105:7-105:24@ui").min_width(.Is(Some(0.0)), loc="src/controls/tab_bar_node.mbt:105:7-105:49@ui") |> ignore
+      style_node(g, fn() { tab_list_look(look) }, in_row=true, loc="src/controls/tab_bar_node.pion@ui")
+      g.shrink(.Is(1.0), loc="src/controls/tab_bar_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/tab_bar_node.pion@ui") |> ignore
       // (short of room, every tab's words come down to four of their size before any gives way further, and then
       // each gives way past that alike, its mark and × whole, never over the next tab: View::fits, flex's
       // fit_soft_held; the pills wrap instead)
       if !(look is .Chip) {
-        g.fits(.Is(true), loc="src/controls/tab_bar_node.mbt:110:9-110:25@ui") |> ignore
+        g.fits(.Is(true), loc="src/controls/tab_bar_node.pion@ui") |> ignore
       }
       // (which tab is in front read by each by its own key: a tab is told only as it comes in front or leaves it)
       let front_of = g.selected(fn() { Some(front()) })
@@ -113,7 +113,7 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
         .Chip => Option::None
       }
       if look is .Chip {
-        g.wraps(.Is(Some(tab_chip_gap)), loc="src/controls/tab_bar_node.mbt:119:9-119:40@ui") |> ignore
+        g.wraps(.Is(Some(tab_chip_gap)), loc="src/controls/tab_bar_node.pion@ui") |> ignore
       }
       g.each(at_once=at_once, keys, fn(k) { k }, fn(slot, k) {
         let key = k.untracked()
@@ -143,9 +143,9 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
           })
         }
         // (short of room a tab gives way, its words cut short, its mark and × whole)
-        slot.shrink(.Is(1.0), loc="src/controls/tab_bar_node.mbt:149:9-149:29@ui").min_width(.Is(Some(0.0)), loc="src/controls/tab_bar_node.mbt:149:9-149:54@ui") |> ignore
+        slot.shrink(.Is(1.0), loc="src/controls/tab_bar_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/tab_bar_node.pion@ui") |> ignore
         if !(look is .Chip) {
-          slot.fits(.Is(true), loc="src/controls/tab_bar_node.mbt:151:11-151:30@ui") |> ignore
+          slot.fits(.Is(true), loc="src/controls/tab_bar_node.pion@ui") |> ignore
         }
         match hands {
           Some(h) => {
@@ -159,8 +159,8 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
             part_ref.v = Some(part)
             slot.box(fn(pill) {
               pill
-              .over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/tab_bar_node.mbt:157:15-158:82@ui")
-              .radius(view::Live::Is(1.0e6), loc="src/controls/tab_bar_node.mbt:157:15-159:33@ui")
+              .over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/tab_bar_node.pion@ui")
+              .radius(view::Live::Is(1.0e6), loc="src/controls/tab_bar_node.pion@ui")
               .ground(view::Live::By(fn() {
                 if is_front() {
                   match look {
@@ -171,14 +171,14 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
                 } else {
                   0L
                 }
-              }), loc="src/controls/tab_bar_node.mbt:157:15-170:18@ui")
+              }), loc="src/controls/tab_bar_node.pion@ui")
               |> ignore
               if look is .Groove {
-                pill.shadow(view::Live::By(fn() { if is_front() { (2.0, 1.0, ui::tree_theme().shadow) } else { (0.0, 0.0, 0L) } }), loc="src/controls/tab_bar_node.mbt:173:17-173:120@ui")
+                pill.shadow(view::Live::By(fn() { if is_front() { (2.0, 1.0, ui::tree_theme().shadow) } else { (0.0, 0.0, 0L) } }), loc="src/controls/tab_bar_node.pion@ui")
                 |> ignore
               }
               part.draws(pill)
-            }, loc="src/controls/tab_bar_node.mbt:156:13-177:15@ui")
+            }, loc="src/controls/tab_bar_node.pion@ui")
             |> ignore
             if signals::untracked(is_front) {
               part.came(0.0, motion::snappy_damped, takes=false) |> ignore
@@ -208,32 +208,32 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
           if scrolls {
             v.reacts(is_front, fn(f) { if f { v.tree.show_in_sight(v.id()) } }, at_start=false)
           }
-          style_node(v, fn() { tab_body_look(look, can_close()) }, in_row=true, loc="src/controls/tab_bar_node.mbt:208:11-208:80@ui")
+          style_node(v, fn() { tab_body_look(look, can_close()) }, in_row=true, loc="src/controls/tab_bar_node.pion@ui")
           // (its words cut short as its row keeps them, its least never more than its tab's: View::fits)
-          v.shrink(view::Live::Is(1.0), loc="src/controls/tab_bar_node.mbt:210:11-210:28@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/tab_bar_node.mbt:210:11-210:53@ui") |> ignore
+          v.shrink(view::Live::Is(1.0), loc="src/controls/tab_bar_node.pion@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/tab_bar_node.pion@ui") |> ignore
           if look is .Chip {
-            v.focus_ring_theme(loc="src/controls/tab_bar_node.mbt:212:13-212:33@ui") |> ignore
+            v.focus_ring_theme(loc="src/controls/tab_bar_node.pion@ui") |> ignore
           } else {
-            v.fits(view::Live::Is(true), loc="src/controls/tab_bar_node.mbt:214:13-214:29@ui") |> ignore
+            v.fits(view::Live::Is(true), loc="src/controls/tab_bar_node.pion@ui") |> ignore
           }
           // (in the groove, its words in its middle: as wide a room before them as its × takes after them)
           if look is .Groove {
-            let room = fn(r : view::View) { r.box(fn(b) { style_node(b, fn() { tab_close_room(look) }, in_row=true, loc="src/controls/tab_bar_node.mbt:218:59-218:116@ui") }, loc="src/controls/tab_bar_node.mbt:218:45-218:119@ui") |> ignore }
+            let room = fn(r : view::View) { r.box(fn(b) { style_node(b, fn() { tab_close_room(look) }, in_row=true, loc="src/controls/tab_bar_node.pion@ui") }, loc="src/controls/tab_bar_node.pion@ui") |> ignore }
             match (close, closes) {
               (Some(_), None) => room(v)
-              (Some(_), Some(_)) => v.show(at_once=true, can_close, room, loc="src/controls/tab_bar_node.mbt:221:37-221:74@ui")
+              (Some(_), Some(_)) => v.show(at_once=true, can_close, room, loc="src/controls/tab_bar_node.pion@ui")
               _ => ()
             }
           }
           body(v, key, shown)
-        }, loc="src/controls/tab_bar_node.mbt:201:20-226:11@ui")
+        }, loc="src/controls/tab_bar_node.pion@ui")
         // (its ground the one in front's, or the pointer's under the hand, and the keyboard's ring round the whole
         // capsule, its × too, concentric with it, one binding: what brings the tab in front is no rounded box of its
         // own beside its ×, pressed one height with it, heights.mbt; the pills' ring their own)
         if look is .Chip {
-          style_node(slot, fn() { tab_look(look, is_front(), lit()) }, in_row=true, loc="src/controls/tab_bar_node.mbt:231:11-231:84@ui")
+          style_node(slot, fn() { tab_look(look, is_front(), lit()) }, in_row=true, loc="src/controls/tab_bar_node.pion@ui")
         } else {
-          style_node_ring(slot, fn() { tab_look(look, is_front(), lit()) }, fn() { if item.focus_shown() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }, in_row=true, loc="src/controls/tab_bar_node.mbt:233:11-238:12@ui")
+          style_node_ring(slot, fn() { tab_look(look, is_front(), lit()) }, fn() { if item.focus_shown() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }, in_row=true, loc="src/controls/tab_bar_node.pion@ui")
         }
         match tips {
           Some(tl) if tip(key) => tip_node(tl, item, fn() { title(key) }, repeats=true) |> ignore
@@ -246,30 +246,30 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
             if item_said.v is Some(s) {
               s.close()
             }
-          }, size=side, icon_size=icon, loc="src/controls/tab_bar_node.mbt:247:19-251:40@ui")
+          }, size=side, icon_size=icon, loc="src/controls/tab_bar_node.pion@ui")
           // (no stop of Tab's: the tab list is one, Delete on a tab closing it as its × does)
-          x.focusable(.Is(false)).shrink(.Is(0.0), loc="src/controls/tab_bar_node.mbt:253:11-253:49@ui") |> ignore
+          x.focusable(.Is(false)).shrink(.Is(0.0), loc="src/controls/tab_bar_node.pion@ui") |> ignore
           shut.v = Some(x)
           x.owns(fn() { shut.v = Option::None }) |> ignore
           if close_shows is .Lit {
-            x.alpha(.By(fn() { if more_held() || lit_within_node(slot) { 1.0 } else { 0.0 } }), loc="src/controls/tab_bar_node.mbt:257:13-257:95@ui") |> ignore
+            x.alpha(.By(fn() { if more_held() || lit_within_node(slot) { 1.0 } else { 0.0 } }), loc="src/controls/tab_bar_node.pion@ui") |> ignore
           }
         }
         match (close, closes) {
           (Some(_), None) => shut_node(slot)
-          (Some(_), Some(_)) => slot.show(at_once=true, can_close, shut_node, loc="src/controls/tab_bar_node.mbt:262:33-262:78@ui") |> ignore
+          (Some(_), Some(_)) => slot.show(at_once=true, can_close, shut_node, loc="src/controls/tab_bar_node.pion@ui") |> ignore
           _ => ()
         }
-      }, loc="src/controls/tab_bar_node.mbt:121:7-265:9@ui")
-    }, loc="src/controls/tab_bar_node.mbt:103:5-266:7@ui")
+      }, loc="src/controls/tab_bar_node.pion@ui")
+    }, loc="src/controls/tab_bar_node.pion@ui")
   }
   let trail_in = fn(row : view::View) {
     match trail {
       Some(f) =>
       row.box(fn(e) {
-        e.shrink(.Is(0.0), loc="src/controls/tab_bar_node.mbt:272:11-272:28@ui").row(.Is(true), loc="src/controls/tab_bar_node.mbt:272:11-272:42@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/tab_bar_node.mbt:272:11-272:69@ui").gap(.Is(ui::Space::S1.px()), loc="src/controls/tab_bar_node.mbt:272:11-272:97@ui") |> ignore
+        e.shrink(.Is(0.0), loc="src/controls/tab_bar_node.pion@ui").row(.Is(true), loc="src/controls/tab_bar_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/tab_bar_node.pion@ui").gap(.Is(ui::Space::S1.px()), loc="src/controls/tab_bar_node.pion@ui") |> ignore
         f(e)
-      }, loc="src/controls/tab_bar_node.mbt:271:9-274:11@ui")
+      }, loc="src/controls/tab_bar_node.pion@ui")
       |> ignore
       Option::None => ()
     }
@@ -279,11 +279,11 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
     return tabs_in(parent, Some(loc))
   }
   parent.box(made_for=loc, fn(bar) {
-    style_node(bar, fn() { tab_bar_look(look) }, in_row=true, loc="src/controls/tab_bar_node.mbt:284:5-284:62@ui")
-    bar.shrink(.Is(1.0), loc="src/controls/tab_bar_node.mbt:285:5-285:24@ui") |> ignore
+    style_node(bar, fn() { tab_bar_look(look) }, in_row=true, loc="src/controls/tab_bar_node.pion@ui")
+    bar.shrink(.Is(1.0), loc="src/controls/tab_bar_node.pion@ui") |> ignore
     if scrolls {
       bar.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(held) {
-        held.row(.Is(true), loc="src/controls/tab_bar_node.mbt:288:9-288:27@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/tab_bar_node.mbt:288:9-288:54@ui").gap(.Is(ui::Space::S1.px()), loc="src/controls/tab_bar_node.mbt:288:9-288:82@ui") |> ignore
+        held.row(.Is(true), loc="src/controls/tab_bar_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/tab_bar_node.pion@ui").gap(.Is(ui::Space::S1.px()), loc="src/controls/tab_bar_node.pion@ui") |> ignore
         tabs_in(held, Option::None) |> ignore
         trail_in(held)
       })
@@ -292,7 +292,7 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
       tabs_in(bar, Option::None) |> ignore
       trail_in(bar)
     }
-  }, loc="src/controls/tab_bar_node.mbt:283:3-297:5@ui")
+  }, loc="src/controls/tab_bar_node.pion@ui")
 }
 
 ///|

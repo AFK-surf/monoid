@@ -37,8 +37,8 @@ fn invite_reset() -> Unit {
   invite.token.set(Option::None)
   invite.given.set(Option::None)
   invite.chosen.set("")
-  invite.read.clear(loc="src/sfapp/links_sheet.mbt:42:3-42:22@stillfail")
-  invite.asked.clear(loc="src/sfapp/links_sheet.mbt:43:3-43:23@stillfail")
+  invite.read.clear(loc="src/sfapp/links_sheet.pion@stillfail")
+  invite.asked.clear(loc="src/sfapp/links_sheet.pion@stillfail")
   invite.accepting.set(false)
   invite.error.set("")
   invite.field.set("")
@@ -216,24 +216,24 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
     }
   }
   v.pick(stands, fn(p, at) {
-    sf::style_node(p, fn() { sf::panel_words_in_node(p).then(invite_column) }, loc="src/sfapp/links_sheet.mbt:220:5-220:79@stillfail")
-    let lead = fn(words : () -> String) { sf::words_node(p, words, fn() { invite_lead }, loc="src/sfapp/links_sheet.mbt:221:43-221:89@stillfail") |> ignore }
+    sf::style_node(p, fn() { sf::panel_words_in_node(p).then(invite_column) }, loc="src/sfapp/links_sheet.pion@stillfail")
+    let lead = fn(words : () -> String) { sf::words_node(p, words, fn() { invite_lead }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore }
     let buttons = fn(make : (view::View) -> Unit) {
       p.box(fn(b) {
         // (24 under them on a sheet; in a dialog its own room under what it holds is that already)
-        sf::style_node(b, fn() { if sf::in_dialog_node(b) { invite_buttons_in_dialog } else { invite_buttons } }, loc="src/sfapp/links_sheet.mbt:225:9-225:114@stillfail")
+        sf::style_node(b, fn() { if sf::in_dialog_node(b) { invite_buttons_in_dialog } else { invite_buttons } }, loc="src/sfapp/links_sheet.pion@stillfail")
         make(b)
-      }, loc="src/sfapp/links_sheet.mbt:223:7-227:9@stillfail")
+      }, loc="src/sfapp/links_sheet.pion@stillfail")
       |> ignore
     }
     match at {
       InviteSignIn => {
         lead(fn() { sfbase::fill("android-misc.signIn.invited", [("app", sf::product())]) })
         buttons(fn(b) {
-          sf::button_node(b, fn() { sfbase::tr("common.cancel") }, lower_sheet, loc="src/sfapp/links_sheet.mbt:234:11-234:72@stillfail") |> ignore
+          sf::button_node(b, fn() { sfbase::tr("common.cancel") }, lower_sheet, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
           sf::button_node(b, fn() { sfbase::tr("android-misc.signIn.google") }, fn() { (src.sign_in)() }, tone=.Primary, busy=fn() {
             (src.signing_in)()
-          }, loc="src/sfapp/links_sheet.mbt:235:11-237:13@stillfail")
+          }, loc="src/sfapp/links_sheet.pion@stillfail")
           |> ignore
         })
       }
@@ -246,12 +246,12 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
           sf::button_node(b, fn() { sfbase::tr("common.cancel") }, fn() {
             invite.field.take() |> ignore
             lower_sheet()
-          }, loc="src/sfapp/links_sheet.mbt:247:11-250:13@stillfail")
+          }, loc="src/sfapp/links_sheet.pion@stillfail")
           |> ignore
           sf::button_node(b, fn() { sfbase::tr("android-misc.invite.view") }, fn() {
             let token = invitation_token(invite.field.take())
             invite.token.set(token)
-          }, tone=.Primary, disabled=fn() { invitation_token(invite.field.composed_said()) is Option::None }, loc="src/sfapp/links_sheet.mbt:252:11-261:12@stillfail")
+          }, tone=.Primary, disabled=fn() { invitation_token(invite.field.composed_said()) is Option::None }, loc="src/sfapp/links_sheet.pion@stillfail")
           |> ignore
         })
       }
@@ -259,12 +259,12 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
         lead(fn() { why })
         buttons(fn(b) {
           if signals::untracked(fn() { invite.given.get() }) is Option::None {
-            sf::button_node(b, fn() { sfbase::tr("android-misc.invite.otherLink") }, fn() { invite.token.set(Option::None) }, loc="src/sfapp/links_sheet.mbt:269:13-269:110@stillfail") |> ignore
+            sf::button_node(b, fn() { sfbase::tr("android-misc.invite.otherLink") }, fn() { invite.token.set(Option::None) }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
           }
-          sf::button_node(b, fn() { sfbase::tr("common.close") }, lower_sheet, tone=.Primary, loc="src/sfapp/links_sheet.mbt:271:11-271:85@stillfail") |> ignore
+          sf::button_node(b, fn() { sfbase::tr("common.close") }, lower_sheet, tone=.Primary, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
         })
       }
-      InviteReading => sf::wait_line_node(p, fn() { sfbase::tr("common.reading") }, loc="src/sfapp/links_sheet.mbt:274:24-274:76@stillfail") |> ignore
+      InviteReading => sf::wait_line_node(p, fn() { sfbase::tr("common.reading") }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
       InviteShown(tok) => {
         let preview = fn() {
           match invite_read(src) {
@@ -284,21 +284,21 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
         // (which account, where more than one is signed in)
         p.pick(fn() { collections::arr_map(invite_accounts(src), fn(a) { (settings::text(Some(a), "sub"), settings::text(Some(a), "email")) }) }, fn(w, list) {
           guard list.length() > 1 else { return }
-          sf::words_node(w, fn() { sfbase::tr("android-misc.invite.whichAccount") }, fn() { invite_label }, loc="src/sfapp/links_sheet.mbt:298:11-298:100@stillfail") |> ignore
+          sf::words_node(w, fn() { sfbase::tr("android-misc.invite.whichAccount") }, fn() { invite_label }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
           w.box(fn(rows) {
-            sf::style_node(rows, fn() { sf::full_width }, loc="src/sfapp/links_sheet.mbt:300:13-300:58@stillfail")
+            sf::style_node(rows, fn() { sf::full_width }, loc="src/sfapp/links_sheet.pion@stillfail")
             rows.each_of(fn() { list }, at_once=true, fn(row, a) {
               let (sub, email) = a
-              sf::choice_row_node(row, fn() { email }, fn() { invite_sub(src) == sub }, press=fn() { invite.chosen.set(sub) }, loc="src/sfapp/links_sheet.mbt:303:15-303:127@stillfail")
-            }, loc="src/sfapp/links_sheet.mbt:301:13-304:15@stillfail")
-          }, loc="src/sfapp/links_sheet.mbt:299:11-305:13@stillfail")
+              sf::choice_row_node(row, fn() { email }, fn() { invite_sub(src) == sub }, press=fn() { invite.chosen.set(sub) }, loc="src/sfapp/links_sheet.pion@stillfail")
+            }, loc="src/sfapp/links_sheet.pion@stillfail")
+          }, loc="src/sfapp/links_sheet.pion@stillfail")
           |> ignore
-        }, loc="src/sfapp/links_sheet.mbt:296:9-307:11@stillfail")
+        }, loc="src/sfapp/links_sheet.pion@stillfail")
         p.show(at_once=true, fn() { invite.error.get() != "" }, fn(e) {
-          sf::words_node(e, fn() { invite.error.get() }, fn() { invite_error }, loc="src/sfapp/links_sheet.mbt:309:11-309:80@stillfail") |> ignore
-        }, loc="src/sfapp/links_sheet.mbt:308:9-310:11@stillfail")
+          sf::words_node(e, fn() { invite.error.get() }, fn() { invite_error }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
+        }, loc="src/sfapp/links_sheet.pion@stillfail")
         buttons(fn(b) {
-          sf::button_node(b, fn() { sfbase::tr("common.cancel") }, lower_sheet, loc="src/sfapp/links_sheet.mbt:312:11-312:72@stillfail") |> ignore
+          sf::button_node(b, fn() { sfbase::tr("common.cancel") }, lower_sheet, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
           sf::button_node(b, fn() {
             let sub = invite_sub(src)
             let email = match collections::arr_iter(invite_accounts(src)).find_first(fn(a) { settings::text(Some(a), "sub") == sub }) {
@@ -309,12 +309,12 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
           }, fn() {
             let sub = invite_sub(src)
             accept_invite(src, tok, sub, settings::text(signals::untracked(preview), "name"))
-          }, tone=.Primary, busy=fn() { invite.accepting.get() }, disabled=fn() { invite_sub(src) == "" }, loc="src/sfapp/links_sheet.mbt:313:11-330:12@stillfail")
+          }, tone=.Primary, busy=fn() { invite.accepting.get() }, disabled=fn() { invite_sub(src) == "" }, loc="src/sfapp/links_sheet.pion@stillfail")
           |> ignore
         })
       }
     }
-  }, loc="src/sfapp/links_sheet.mbt:219:3-335:5@stillfail")
+  }, loc="src/sfapp/links_sheet.pion@stillfail")
 }
 
 ///|
@@ -349,13 +349,13 @@ fn login_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Un
       }
     }, fn(b, what) {
       match what {
-        0 => sf::wait_line_node(b, fn() { sfbase::tr("common.reading") }, loc="src/sfapp/links_sheet.mbt:372:16-372:68@stillfail") |> ignore
-        1 => sf::words_node(b, fn() { collections::opt_map_or(topic().error, "", sfbase::error_words) }, fn() { invite_error }, loc="src/sfapp/links_sheet.mbt:373:16-373:104@stillfail") |> ignore
+        0 => sf::wait_line_node(b, fn() { sfbase::tr("common.reading") }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
+        1 => sf::words_node(b, fn() { collections::opt_map_or(topic().error, "", sfbase::error_words) }, fn() { invite_error }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
         2 => sfpages::login_card_node(b, core, station, id, place="sheet")
-        _ => sf::words_node(b, fn() { sfbase::tr("web-main.logins.ended") }, fn() { invite_lead }, loc="src/sfapp/links_sheet.mbt:375:16-375:93@stillfail") |> ignore
+        _ => sf::words_node(b, fn() { sfbase::tr("web-main.logins.ended") }, fn() { invite_lead }, loc="src/sfapp/links_sheet.pion@stillfail") |> ignore
       }
-    }, loc="src/sfapp/links_sheet.mbt:361:5-378:6@stillfail")
-  }, loc="src/sfapp/links_sheet.mbt:349:3-379:5@stillfail")
+    }, loc="src/sfapp/links_sheet.pion@stillfail")
+  }, loc="src/sfapp/links_sheet.pion@stillfail")
 }
 
 ///|

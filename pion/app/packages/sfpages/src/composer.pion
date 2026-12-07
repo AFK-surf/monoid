@@ -68,7 +68,7 @@ struct Composing {
 /// before to come back from: composer_hint), and as at rest: the box it kept a moment after the cursor left let go of
 /// (the cursor went with the page; no box held for it on a page with none, to fold to a capsule later on the next).
 pub fn composer_page_left() -> Unit {
-  composing.let_go.clear(loc="src/sfpages/composer.mbt:113:3-113:27@stillfail")
+  composing.let_go.clear(loc="src/sfpages/composer.pion@stillfail")
   composing.had_focus.clear()
 }
 
@@ -124,7 +124,7 @@ fn composing_reset() -> Unit {
   comment_rows_live.clear()
   composer_foot_way.v = Option::None
   composer_width_last.v = ("", "", 0.0, 0.0)
-  composing.let_go.clear(loc="src/sfpages/composer.mbt:190:3-190:27@stillfail")
+  composing.let_go.clear(loc="src/sfpages/composer.pion@stillfail")
   composing.had_focus.clear()
   composing.let_go_at.clear()
   composing.warmed.clear()
@@ -132,15 +132,15 @@ fn composing_reset() -> Unit {
   composing.grounds.clear()
   composing.took.clear()
   composing.notices_said.clear()
-  composing.restoring.clear(loc="src/sfpages/composer.mbt:198:3-198:30@stillfail")
-  composing.restore_errors.clear(loc="src/sfpages/composer.mbt:199:3-199:35@stillfail")
+  composing.restoring.clear(loc="src/sfpages/composer.pion@stillfail")
+  composing.restore_errors.clear(loc="src/sfpages/composer.pion@stillfail")
   ref_keyed.v = ""
   composing.cc_open = false
   composing.cold_open.set("")
   composing.wanted = false
   composing.hint_shown.set("")
   composing.taking.set(false)
-  composing.corners.clear(loc="src/sfpages/composer.mbt:206:3-206:28@stillfail")
+  composing.corners.clear(loc="src/sfpages/composer.pion@stillfail")
   composing_node_reset()
 }
 

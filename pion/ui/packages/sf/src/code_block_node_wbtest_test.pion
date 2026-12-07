@@ -40,7 +40,7 @@ fn cb_tester(w? : Double, platform? : Int, scale? : Double, code? : String) -> u
 /// Its keys (换行, 复制) have theirs as the hit test reaches them, over what scrolls too (the test below).
 fn cb_audit(t : ui::Tester, known : Int) -> Array[String] {
   let all = t.audit()
-  let room = collections::arr_filter(all, fn(f) { f.starts_with("room: ") && f.contains("ui/src/controls/markdown_node.mbt") })
+  let room = collections::arr_filter(all, fn(f) { f.starts_with("room: ") && f.contains("ui/src/controls/markdown_node.pion") })
   let faults = collections::arr_filter(all, fn(f) { !room.contains(f) })
   if room.length() != known {
     faults.push("a code block's rooms short \{room.length()} times, \{known} known: " + room.join(" | "))

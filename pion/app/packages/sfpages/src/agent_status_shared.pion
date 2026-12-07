@@ -53,19 +53,19 @@ pub fn agent_since_node(v : view::View, src : sfbase::Source, a : () -> Option[c
 pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[codec::Json]) -> Unit {
   let s = fn() { settings::field(a(), "session") }
   v.box(fn(row) {
-    row.row(.Is(true), loc="src/sfpages/agent_status_shared.mbt:48:5-48:22@stillfail").gap(.Is(6.0), loc="src/sfpages/agent_status_shared.mbt:48:5-48:35@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/agent_status_shared.mbt:48:5-48:61@stillfail") |> ignore
+    row.row(.Is(true), loc="src/sfpages/agent_status_shared.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/agent_status_shared.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/agent_status_shared.pion@stillfail") |> ignore
     row.box(fn(d) {
       d
-      .height(.By(fn() { Some(sf::node_sp(d, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/agent_status_shared.mbt:50:7-51:85@stillfail")
-      .row(.Is(true), loc="src/sfpages/agent_status_shared.mbt:50:7-52:21@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_status_shared.mbt:50:7-53:34@stillfail")
-      .shrink(.Is(0.0), loc="src/sfpages/agent_status_shared.mbt:50:7-54:23@stillfail")
+      .height(.By(fn() { Some(sf::node_sp(d, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/agent_status_shared.pion@stillfail")
+      .row(.Is(true), loc="src/sfpages/agent_status_shared.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_status_shared.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/agent_status_shared.pion@stillfail")
       |> ignore
-      sf::state_dot_node(d, fn() { agent_tone_state(settings::text(s(), "tone")) }, loc="src/sfpages/agent_status_shared.mbt:56:7-56:74@stillfail")
-    }, loc="src/sfpages/agent_status_shared.mbt:49:5-57:7@stillfail")
+      sf::state_dot_node(d, fn() { agent_tone_state(settings::text(s(), "tone")) }, loc="src/sfpages/agent_status_shared.pion@stillfail")
+    }, loc="src/sfpages/agent_status_shared.pion@stillfail")
     |> ignore
     row.box(fn(w) {
-      w.grow(.Is(1.0), loc="src/sfpages/agent_status_shared.mbt:60:7-60:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/agent_status_shared.mbt:60:7-60:38@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/agent_status_shared.mbt:60:7-60:59@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/agent_status_shared.mbt:60:7-60:84@stillfail") |> ignore
+      w.grow(.Is(1.0), loc="src/sfpages/agent_status_shared.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/agent_status_shared.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/agent_status_shared.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/agent_status_shared.pion@stillfail") |> ignore
       let since = agent_since_node(w, src, a)
       w
       .words_runs(.By(fn() {
@@ -75,13 +75,13 @@ pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[
           runs.push(text::span(" · " + said, color=ui::style_ink(agent_since_ink_style)))
         }
         runs
-      }), loc="src/sfpages/agent_status_shared.mbt:62:7-70:10@stillfail")
-      .words_look(.By(fn() { ui::style_words(agent_status_words) }), loc="src/sfpages/agent_status_shared.mbt:62:7-71:68@stillfail")
-      .ink(.By(fn() { ui::style_ink(agent_status_words) }), loc="src/sfpages/agent_status_shared.mbt:62:7-72:59@stillfail")
+      }), loc="src/sfpages/agent_status_shared.pion@stillfail")
+      .words_look(.By(fn() { ui::style_words(agent_status_words) }), loc="src/sfpages/agent_status_shared.pion@stillfail")
+      .ink(.By(fn() { ui::style_ink(agent_status_words) }), loc="src/sfpages/agent_status_shared.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/agent_status_shared.mbt:59:5-74:7@stillfail")
+    }, loc="src/sfpages/agent_status_shared.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/agent_status_shared.mbt:47:3-76:5@stillfail")
+  }, loc="src/sfpages/agent_status_shared.pion@stillfail")
   |> ignore
 }
 

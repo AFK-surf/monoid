@@ -1893,7 +1893,7 @@ test "D3b: others badge overlays workspace pill with zero horizontal shift to pi
     if !(pill1.2 == pill0.2) { panic("assert_eq failed at home_wbtest.mbt:1960: pill w must not shift at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
     if !(title1.0 == title0.0) { panic("assert_eq failed at home_wbtest.mbt:1961: title x must not shift at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
     if !(title1.2 == title0.2) { panic("assert_eq failed at home_wbtest.mbt:1962: title w must not shift at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
-    if !(collections::arr_filter(t.audit(), fn(f) { f.contains("sfapp/home_node.mbt") }) == []) { panic("assert_eq failed at home_wbtest.mbt:1963: no home_node audit faults") }
+    if !(collections::arr_filter(t.audit(), fn(f) { f.contains("sfapp/home_node.pion") }) == []) { panic("assert_eq failed at home_wbtest.mbt:1963: no home_node audit faults") }
     others_on.set(false)
     t.run_for(ui::move_most_ms)
     let pill2 = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect

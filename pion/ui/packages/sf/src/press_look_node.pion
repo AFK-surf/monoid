@@ -45,8 +45,8 @@ pub fn pressed_box_node(v : view::View, press : () -> Unit, corner : view::Live[
   v
   .presses(.Is(true))
   .focusable(.Is(true))
-  .focus_ring_theme(loc="src/controls/press_look_node.mbt:47:3-50:22@ui")
-  .says(.By(fn() { Some(view::said(role, label=label(), selected?=selected())) }), loc="src/controls/press_look_node.mbt:47:3-51:82@ui")
+  .focus_ring_theme(loc="src/controls/press_look_node.pion@ui")
+  .says(.By(fn() { Some(view::said(role, label=label(), selected?=selected())) }), loc="src/controls/press_look_node.pion@ui")
   .on_press(press)
   |> ignore
   rippled_look(loc=loc, v, corner, press)
@@ -80,7 +80,7 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
   v.scale(.By(fn() {
     let s = sink.shown_on(v)
     1.0 - sink_most.v * s
-  }), moves_besides=false, loc="src/controls/press_look_node.mbt:86:3-92:4@ui")
+  }), moves_besides=false, loc="src/controls/press_look_node.pion@ui")
   |> ignore
   // (a pointer's press, @motion.ripple's: no disc, the ink over the whole of it, evenly, while `veil` has it; when the
   // button went down while it is, and its way out due)
@@ -98,11 +98,11 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
         pointer_due.v = v.at_moment(out_at, fn() {
           pointer_due.v = fn() { }
           let out = motion::tween(motion::pointer_exit_ms, ease=ui::Ease::Out)
-          veil.go(0.0, out, at=out_at, loc="src/controls/press_look_node.mbt:110:11-110:39@ui")
-          sink.go(0.0, out, at=out_at, loc="src/controls/press_look_node.mbt:111:11-111:39@ui")
-        }, loc="src/controls/press_look_node.mbt:107:27-112:11@ui")
+          veil.go(0.0, out, at=out_at, loc="src/controls/press_look_node.pion@ui")
+          sink.go(0.0, out, at=out_at, loc="src/controls/press_look_node.pion@ui")
+        }, loc="src/controls/press_look_node.pion@ui")
       }
-      Option::None => sink.go(0.0, motion::tactile_bounce, at=at, loc="src/controls/press_look_node.mbt:114:15-114:56@ui")
+      Option::None => sink.go(0.0, motion::tactile_bounce, at=at, loc="src/controls/press_look_node.pion@ui")
     }
     for n in ripples.untracked() {
       guard collections::ordered_map_get_mapkey(made, n) is Some((slot, ver)) else { continue }
@@ -110,11 +110,11 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
       if r.lifted is None {
         r.lifted = Some(at)
         let out_at = dmax(at, r.at + motion::ripple_enter_ms)
-        r.exit_way.go(0.5, motion::tween(motion::ripple_exit_ms, ease=.Leave), at=out_at, loc="src/controls/press_look_node.mbt:122:9-122:89@ui")
+        r.exit_way.go(0.5, motion::tween(motion::ripple_exit_ms, ease=.Leave), at=out_at, loc="src/controls/press_look_node.pion@ui")
         // (its disc told at the ripple's end, its binding drawn once more and the clock followed no more: nothing laid
         // out, no node made or let go, no hand worked out again)
         if r.exit_way.goes_at(at) {
-          r.due.push(v.at_moment(r.exit_way.end(), fn() { ver.set(ver.untracked() + 1, loc="src/controls/press_look_node.mbt:126:59-126:87@ui") }, loc="src/controls/press_look_node.mbt:126:22-126:90@ui"))
+          r.due.push(v.at_moment(r.exit_way.end(), fn() { ver.set(ver.untracked() + 1, loc="src/controls/press_look_node.pion@ui") }, loc="src/controls/press_look_node.pion@ui"))
         }
       }
     }
@@ -140,22 +140,22 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
   // a key that is never pressed holds none; over what it holds, no room of the column's to come into: at once)
   let pressed_once : signals::Signal[Bool] = signals::signal(false)
   v.show(fn() { pressed_once.get() }, at_once=true, fn(over) {
-    over.made_for(loc).over(.Is(true), loc="src/controls/press_look_node.mbt:152:5-152:38@ui").radius(corner, loc="src/controls/press_look_node.mbt:152:5-152:53@ui").clips(.Is(true), loc="src/controls/press_look_node.mbt:152:5-152:69@ui") |> ignore
+    over.made_for(loc).over(.Is(true), loc="src/controls/press_look_node.pion@ui").radius(corner, loc="src/controls/press_look_node.pion@ui").clips(.Is(true), loc="src/controls/press_look_node.pion@ui") |> ignore
     // (a pointer's veil over all of it, evenly: made as its first pointer's press shows)
     over.show(fn() { pointer_once.get() }, at_once=true, fn(ink_over) {
       ink_over
-      .over(.Is(true), loc="src/controls/press_look_node.mbt:155:7-156:22@ui")
-      .ground(.By(fn() { motion::pointer_veil(ink()) }), loc="src/controls/press_look_node.mbt:155:7-157:56@ui")
-      .alpha(.By(fn() { veil.shown_on(ink_over) }), loc="src/controls/press_look_node.mbt:155:7-158:51@ui")
+      .over(.Is(true), loc="src/controls/press_look_node.pion@ui")
+      .ground(.By(fn() { motion::pointer_veil(ink()) }), loc="src/controls/press_look_node.pion@ui")
+      .alpha(.By(fn() { veil.shown_on(ink_over) }), loc="src/controls/press_look_node.pion@ui")
       |> ignore
-    }, loc="src/controls/press_look_node.mbt:154:5-160:7@ui")
+    }, loc="src/controls/press_look_node.pion@ui")
     over.each(fn() { ripples.get() }, fn(n) { n }, fn(d, n) {
       match collections::ordered_map_get_mapkey(made, n.untracked()) {
         Some((slot, ver)) => ripple_disc(d, slot, ver, ink)
         Option::None => ()
       }
-    }, loc="src/controls/press_look_node.mbt:161:5-166:7@ui")
-  }, loc="src/controls/press_look_node.mbt:151:3-167:5@ui")
+    }, loc="src/controls/press_look_node.pion@ui")
+  }, loc="src/controls/press_look_node.pion@ui")
   v.owns(fn() {
     (pointer_due.v)()
     { let it = collections::ordered_map_iter_lazy(made); while true { match (it.next)() { Some((_, place)) => {
@@ -178,19 +178,19 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
       let in_ = motion::tween(motion::pointer_enter_ms, ease=.Out)
       if signals::untracked(grounded) {
         sink_most.v = motion::pointer_sink(d.w, d.h)
-        sink.go(1.0, in_, at=at, loc="src/controls/press_look_node.mbt:190:9-190:31@ui")
+        sink.go(1.0, in_, at=at, loc="src/controls/press_look_node.pion@ui")
       }
-      veil.go(1.0, in_, at=at, loc="src/controls/press_look_node.mbt:192:7-192:29@ui")
+      veil.go(1.0, in_, at=at, loc="src/controls/press_look_node.pion@ui")
       pointer_once.set(true)
       pressed_once.set(true)
       return
     }
     if signals::untracked(grounded) {
       sink_most.v = dmin(press_sink_most, motion::press_sink / dmax(dmax(d.w, d.h), 1.0))
-      sink.go(1.0, motion::tactile_bounce, at=at, loc="src/controls/press_look_node.mbt:199:7-199:48@ui")
+      sink.go(1.0, motion::tactile_bounce, at=at, loc="src/controls/press_look_node.pion@ui")
     }
     let enter_way = motion::Way::new(0.0)
-    enter_way.go(0.5, motion::tween(motion::ripple_enter_ms, ease=.Out), at=at, loc="src/controls/press_look_node.mbt:202:5-202:77@ui")
+    enter_way.go(0.5, motion::tween(motion::ripple_enter_ms, ease=.Out), at=at, loc="src/controls/press_look_node.pion@ui")
     let exit_way = motion::Way::new(0.0)
     let ripple = PressRipple::{ x: d.x, y: d.y, w: d.w, h: d.h, enter_way: enter_way, exit_way: exit_way, at: at, lifted: Option::None, due: [] }
     pressed_once.set(true)
@@ -203,7 +203,7 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
           f()
         }
         slot.v = ripple
-        ver.set(ver.untracked() + 1, loc="src/controls/press_look_node.mbt:215:9-215:37@ui")
+        ver.set(ver.untracked() + 1, loc="src/controls/press_look_node.pion@ui")
         return
       }
     }
@@ -270,19 +270,19 @@ fn ripple_disc(d : view::View, slot : signals::Ref[PressRipple], ver : signals::
     (cx, cy, radius, k)
   }
   d
-  .over(.Is(true), loc="src/controls/press_look_node.mbt:286:3-287:18@ui")
+  .over(.Is(true), loc="src/controls/press_look_node.pion@ui")
   .offset(.By(fn() {
     let (cx, cy, radius, _) = geom()
     (cx - radius, cy - radius)
-  }), loc="src/controls/press_look_node.mbt:286:3-291:6@ui")
+  }), loc="src/controls/press_look_node.pion@ui")
   // (laid out once, as nothing: as big as it goes drawn so, its ground's, not laid out again each frame it grows)
-  .width(.Is(Some(0.0)), loc="src/controls/press_look_node.mbt:286:3-293:24@ui")
-  .height(.Is(Some(0.0)), loc="src/controls/press_look_node.mbt:286:3-294:25@ui")
+  .width(.Is(Some(0.0)), loc="src/controls/press_look_node.pion@ui")
+  .height(.Is(Some(0.0)), loc="src/controls/press_look_node.pion@ui")
   .ground_drawn(.By(fn() {
     let radius = geom().2
     view::GroundShape::{ dx: 0.0, dy: 0.0, dw: radius * 2.0, dh: radius * 2.0, corners: Some((radius, radius, radius, radius)) }
-  }), loc="src/controls/press_look_node.mbt:286:3-298:6@ui")
-  .radius(.By(fn() { geom().2 }), loc="src/controls/press_look_node.mbt:286:3-299:33@ui")
+  }), loc="src/controls/press_look_node.pion@ui")
+  .radius(.By(fn() { geom().2 }), loc="src/controls/press_look_node.pion@ui")
   .shadow(.By(fn() {
     let (_, _, radius, k) = geom()
     let sub = fn(a : Double, b : Double) { (dmin(dmax(k, a), b) - a) / (b - a) }
@@ -295,7 +295,7 @@ fn ripple_disc(d : view::View, slot : signals::Ref[PressRipple], ver : signals::
     } else {
       (radius * 0.27, 0.0, (ink & 0xFFFFFF00L) | alpha)
     }
-  }), loc="src/controls/press_look_node.mbt:286:3-312:6@ui")
+  }), loc="src/controls/press_look_node.pion@ui")
   |> ignore
 }
 
@@ -312,7 +312,7 @@ fn ripple_disc(d : view::View, slot : signals::Ref[PressRipple], ver : signals::
 pub fn row_presses_node(v : view::View, corner : view::Live[Double], key_press : () -> Unit, pressed : (view::Drag) -> Unit, held : (view::Drag) -> Unit, menu : (Double, Double) -> Unit, held_ms? : Double, loc~ : String = "") -> Unit {
   let held_ms = match held_ms { Some(x) => x, None => ui::long_press_ms }
 
-  v.presses(.Is(true)).focusable(.Is(true)).focus_ring_theme(loc="src/controls/press_look_node.mbt:336:3-336:61@ui").on_press(key_press).on_menu(fn(m) { menu(m.wx, m.wy) }) |> ignore
+  v.presses(.Is(true)).focusable(.Is(true)).focus_ring_theme(loc="src/controls/press_look_node.pion@ui").on_press(key_press).on_menu(fn(m) { menu(m.wx, m.wy) }) |> ignore
   let rippled = press_look(loc=loc, v, corner, fn() { false }, pointer=false)
   let on_it = fn(d : view::Drag) { v.finger_target(d.wx, d.wy) }
   v.gesture(ui::touch_slop(), press=rippled.down, tap=fn(d) {
