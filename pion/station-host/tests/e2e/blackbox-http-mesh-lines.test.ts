@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
-import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
+import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
@@ -52,11 +52,54 @@ test("blackbox HTTP: mesh member-door hello admits valid JWT and refuses wrong w
     assert.ok(!badTok.helloReply.ok, `malformed token must be refused: ${JSON.stringify(badTok.helloReply)}`);
     assert.ok(typeof badTok.helloReply.error === "string" && badTok.helloReply.error.length > 0);
 
-    // 4. Valid JWT still admitted and serves HTTP routes cleanly after refusals.
-    const ok = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w1", eps[3]!.id(), "owner", { sub: "u-ok", email: "ok@example.com" }));
-    assert.equal(ok.helloReply.ok, true, JSON.stringify(ok.helloReply));
-    const st = await adminRaw(ok.conn, "GET", "/status", { "stillfail-lang": "en" });
+    // 4. Untrusted signing key refusal: control stream gives error & closes, connection closes with credential_refused, logged once without client connected.
+    const untrusted = makeGrantKeysAndSigner();
+    const epUntrusted = await bound();
+    try {
+      const uConn = await epUntrusted.connect({ id: a.id, relays: [], ips: [at] }, Buffer.from("stillfail/admin/1"));
+      const uCtrl = await uConn.openBi();
+      await writeLine(uCtrl, { credential: untrusted.signMemberJwt("w1", epUntrusted.id(), "owner", { sub: "u-bad", email: "bad@example.com" }), protocol: 2 });
+      const uReader = new LineReader(uCtrl);
+      const refusal = await uReader.line();
+      assert.equal(typeof refusal.error, "string", `untrusted refusal must carry error string: ${JSON.stringify(refusal)}`);
+      assert.equal(await uReader.chunk(), null, "control stream must finish after refusal line");
+      const closedReason = await uConn.closed();
+      assert.match(String(closedReason), /credential_refused/, `expected credential_refused close reason, got ${closedReason}`);
+      await given("refusal connection ended logged", () => station.err().includes("connection ended reason=credential_refused"), station.err, 5000);
+      assert.ok(!station.err().includes(`client connected device=${epUntrusted.id().slice(0, 12)}`), "refused device must not log client connected");
+    } finally {
+      await epUntrusted.close();
+    }
+
+    // 5. Valid JWT with traceparent: admitted, logs client connected with device/trace/via=direct, serves HTTP, and logs ended with why & lasted on close.
+    const TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const okDev = eps[3]!;
+    const okConn = await okDev.connect({ id: a.id, relays: [], ips: [at] }, Buffer.from("stillfail/admin/1"));
+    const okCtrl = await okConn.openBi();
+    await writeLine(okCtrl, {
+      credential: signMemberJwt("w1", okDev.id(), "owner", { sub: "u-ok", email: "ok@example.com" }),
+      protocol: 2,
+      traceparent: `00-${TRACE}-00f067aa0ba902b7-01`,
+    });
+    const okHello = await new LineReader(okCtrl).line();
+    assert.equal(okHello.ok, true, JSON.stringify(okHello));
+    const shortDev = okDev.id().slice(0, 12);
+    await given(
+      "client connected line with device, trace, via=direct",
+      () => station.err().includes(`client connected device=${shortDev} trace=${TRACE} via=direct`),
+      station.err,
+      5000,
+    );
+    const st = await adminRaw(okConn, "GET", "/status", { "stillfail-lang": "en" });
     assert.equal(st.status, 200, st.body.toString("utf8"));
+
+    okConn.close(0, "gone to the background");
+    await given(
+      "a device's connection ended line with device, trace, why, lasted",
+      () => new RegExp(`a device's connection ended device=${shortDev} trace=${TRACE} why=(?:gone to the background|closed) lasted=\\d+ms`).test(station.err()),
+      station.err,
+      5000,
+    );
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

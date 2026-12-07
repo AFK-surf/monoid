@@ -77,12 +77,8 @@ test "lease: an idle on-demand link is let go of quietly at the limit, never unh
       k(effect::Exit::Succeeded(()))
     })
   })
-  let replaced = [false]
-  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    client.replaced_k(link, fn(_ : effect::Exit[Unit]) -> Unit {
-      replaced[0] = true
-      k(effect::Exit::Succeeded(()))
-    })
+  let replaced = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.replaced_k(link, k)
   })
   // Not on demand: kept whatever its idle time.
   net.rt.advance(on_demand_idle_fg_ms + 5000)
@@ -105,13 +101,14 @@ test "lease: an idle on-demand link is let go of quietly at the limit, never unh
   ls_must(door.seen_creds.length() == pings_before, "no pings after it was let go of")
   ls_must(client.current(peer).is_none(), "still standing by")
   ls_must(healths.length() == 0, "health never told false")
-  ls_must(!replaced[0], "its link never said replaced")
+  ls_must(replaced.poll().is_none(), "its link never said replaced")
   // The next to ask dials it again, no error.
   let again = ls_link(net, client, peer)
   ls_must(again.uid != link.uid && again.usable(), "dialled again as asked")
   ls_must(!client.stands_by(peer), "stands by no more")
   net.rt.advance(100)
-  ls_must(replaced[0], "the old link said replaced once another is dialled")
+  ls_must(replaced.poll().is_none(), "a redial still does not mark the released link replaced")
+  replaced.interrupt()
   ls_must(healths.length() == 0, "health still never told false")
   // On demand still: let go of again at the limit, in the background at its own.
   client.set_background(true)

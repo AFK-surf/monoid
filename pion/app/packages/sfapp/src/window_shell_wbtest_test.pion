@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "codec"
+import "collections"
 import "settings"
 import "signals"
 import "sf"
@@ -17,8 +18,8 @@ import "ui"
 /// What a source's calls were (their names and what they said), the made-up core answering each as before but
 /// `later`'s, held in `held` till the test answers them; each answer in the shell that asked it, as the app's own
 /// source has them (sfbase's shell_answers).
-fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_compat::MbtJson, held? : Array[() -> Unit]) -> sfbase::Source {
-  let said = said.unwrap_or(mbt_compat::MbtJson::Null)
+fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : codec::Json, held? : Array[() -> Unit]) -> sfbase::Source {
+  let said = said.unwrap_or(codec::Json::Null)
   let held = held.unwrap_or([])
   sfbase::shell_answers(sfbase::Source::{
     ..base,
@@ -27,8 +28,8 @@ fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_
       match (name, got.value, said) {
         ("prefs", Some(.Object(m)), .Object(more)) => {
           let m = m.copy()
-          { let it = mbt_compat::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => m.set(k, v), None => break } } }
-          sfbase::Topic::{ ..got, value: Some(mbt_compat::MbtJson::Object(m)) }
+          { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => m.set(k, v), None => break } } }
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
         }
         _ => got
       }
@@ -36,7 +37,7 @@ fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_
     call: fn(name, params, done) {
       calls.push((name, params.stringify()))
       if name == "later" {
-        held.push(fn() { done(Ok(mbt_compat::MbtJson::Null)) })
+        held.push(fn() { done(Ok(codec::Json::Null)) })
       } else {
         (base.call)(name, params, done)
       }
@@ -47,7 +48,7 @@ fn ws_calls(base : sfbase::Source, calls : Array[(String, String)], said? : mbt_
 ///|
 /// The made-up core's home at 1280 × 800 on a Mac whose app opens windows of its run, frames `fps` a second.
 fn ws_tester(src : sfbase::Source, fps : Double) -> ui::Tester {
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, windows_beside=true)
   t.set_frame_period(1000.0 / fps)
   t.set_window_opens(true)
   t.set_windows_in_process(true)
@@ -60,7 +61,7 @@ fn ws_tester(src : sfbase::Source, fps : Double) -> ui::Tester {
 /// What the shell of window `wid` holds: the workspace in view, its stack, whether its sidebar is folded, what its
 /// archive's list looks for.
 fn ws_seen(t : ui::Tester, src : sfbase::Source, wid : Int) -> (String, Array[sfbase::Page], Bool, String) {
-  let seen = mbt_compat::ref_new(("", [], false, ""))
+  let seen = signals::ref_new(("", [], false, ""))
   t.in_window(wid, fn() {
     let ws = match sfbase::workspace_in_view(src).0 {
       Some(w) => w.id
@@ -74,7 +75,7 @@ fn ws_seen(t : ui::Tester, src : sfbase::Source, wid : Int) -> (String, Array[sf
 ///|
 /// The calls that said the prefs' `workspace`.
 fn ws_pref_writes(calls : Array[(String, String)]) -> Int {
-  mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("\"workspace\"") }).length()
+  collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" && c.1.contains("\"workspace\"") }).length()
 }
 
 ///|
@@ -90,7 +91,8 @@ test "大屏, at 60 and 120 frames a second: two windows each the app whole, one
     let other = if first.0 == "ws1" { "ws2" } else { "ws1" }
     let cached = sfbase::cached_workspace.v
     // a workspace's own window, the app whole for the other workspace
-    let wid = sfbase::open_workspace_window(other)
+    sfbase::workspace_window_open(other) |> ignore
+    let wid = sfbase::workspace_window_of(other).unwrap_or(0)
     if wid <= 0 { panic("\{at}: no window opened") }
     t.run_for(ui::move_most_ms)
     { let n = t.windows_beside().length(); if n != 1 { panic("\{at}: \{n} windows") } }
@@ -120,7 +122,7 @@ test "大屏, at 60 and 120 frames a second: two windows each the app whole, one
     let told = signals::signal(0)
     let read_in = fn(wid : Int) {
       let got : Array[(String, Int, Bool)] = []
-      let stop = mbt_compat::ref_new(fn() { })
+      let stop = signals::ref_new(fn() { })
       t.in_window(wid, fn() {
         stop.v = signals::effect(fn() {
           told.get() |> ignore
@@ -145,40 +147,37 @@ test "大屏, at 60 and 120 frames a second: two windows each the app whole, one
     if in_first != [own_first, own_first, own_first] { panic("\{at}: the first's binding read another shell (\{in_first.length()} reads)") }
     // each window tells the core its own attention, settled: the first's without a window, the second's by its id, no
     // frame telling it again once nothing changes
-    let focus = fn() { mbt_compat::arr_filter(calls, fn(c) { c.0 == "client.focus" }) }
+    let focus = fn() { collections::arr_filter(calls, fn(c) { c.0 == "client.focus" }) }
     t.run_for(ui::move_most_ms)
     let settled = focus().length()
     t.run_for(1000.0)
     if focus().length() != settled { panic("\{at}: client.focus told \{focus().length() - settled} times more in a second at rest") }
-    let firsts = mbt_compat::arr_filter(focus(), fn(c) { !c.1.contains("\"window\"") })
-    let seconds = mbt_compat::arr_filter(focus(), fn(c) { c.1.contains("\"window\"") })
-    if seconds.length() == 0 || !mbt_compat::arr_iter(seconds).all(fn(c) { c.1.contains("\"workspace\":\"" + other + "\"") }) { panic("\{at}: the second's attention not told by its id and its workspace") }
-    match mbt_compat::arr_last(firsts) {
+    let firsts = collections::arr_filter(focus(), fn(c) { !c.1.contains("\"window\"") })
+    let seconds = collections::arr_filter(focus(), fn(c) { c.1.contains("\"window\"") })
+    if seconds.length() == 0 || !collections::arr_iter(seconds).all(fn(c) { c.1.contains("\"workspace\":\"" + other + "\"") }) { panic("\{at}: the second's attention not told by its id and its workspace") }
+    match collections::arr_last(firsts) {
       Some(c) => if !c.1.contains("\"workspace\":\"" + first.0 + "\"") { panic("\{at}: the first's attention told another workspace: \{c.1}") }
       None => panic("\{at}: the first told no attention")
     }
-    // the second switches its workspace: the first's untouched through its wait and after, the prefs and the host's
-    // cold start told nothing
+    // the second asks the workspace the first shows: one live view of each workspace (sfbase's window_workspace.pion),
+    // the first window brought to the front, nothing switched in either, through the wait and after; the prefs and the
+    // host's cold start told nothing
     t.in_window(wid, fn() { sfbase::switch_workspace_to(src, first.0) })
     t.run_for(100.0)
-    if ws_seen(t, src, 0) != first { panic("\{at}: the second's switch waiting moved the first") }
+    if ws_seen(t, src, 0) != first { panic("\{at}: the second's ask moved the first") }
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
-    let switched = ws_seen(t, src, wid)
-    if switched.0 != first.0 || switched.1 == second.1 { panic("\{at}: the second did not switch (\{switched.0})") }
-    if ws_seen(t, src, 0) != first { panic("\{at}: the second's switch moved the first") }
+    if ws_seen(t, src, wid).0 != other { panic("\{at}: the second switched to the first's workspace") }
+    if ws_seen(t, src, 0) != first { panic("\{at}: the second's ask moved the first") }
     if ws_pref_writes(calls) != writes { panic("\{at}: the second wrote the prefs' workspace") }
     if sfbase::cached_workspace.v != cached { panic("\{at}: the second wrote the host's cold start") }
-    // the first switches: it writes the prefs; the second, pinned, follows none of them
-    t.in_window(wid, fn() { sfbase::switch_workspace_to(src, other) })
-    t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+    // the first asks the second's: that window to the front, the first's prefs not written, the second pinned as it was
+    let fronted = t.window_ids_fronted().length()
     sfbase::switch_workspace_to(src, other)
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
-    if ws_seen(t, src, 0).0 != other { panic("\{at}: the first did not switch") }
-    if ws_pref_writes(calls) != writes + 1 { panic("\{at}: the first's switch not written to the prefs") }
-    sfbase::switch_workspace_to(src, first.0)
-    t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
-    if ws_seen(t, src, wid).0 != other { panic("\{at}: the first's prefs moved the pinned second") }
-    if ws_seen(t, src, 0).0 != first.0 { panic("\{at}: the first did not switch back") }
+    if t.window_ids_fronted().length() == fronted { panic("\{at}: the second not brought to the front") }
+    if ws_seen(t, src, 0).0 != first.0 { panic("\{at}: the first switched to the second's workspace") }
+    if ws_pref_writes(calls) != writes { panic("\{at}: the first's ask written to the prefs") }
+    if ws_seen(t, src, wid).0 != other { panic("\{at}: the second moved") }
     // closed, the first goes on as it was
     t.close_window_beside(wid)
     t.run_for(ui::move_most_ms)
@@ -196,10 +195,10 @@ test "大屏: a second window the app whole tells the core nothing the first tel
     let at = "\{fps} fps"
     new_run()
     let calls : Array[(String, String)] = []
-    let said = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("counted", mbt_compat::MbtJson::True), ("traced", mbt_compat::MbtJson::True)]))
+    let said = codec::Json::Object(collections::ordered_map_from_array([("counted", codec::Json::True), ("traced", codec::Json::True)]))
     let src = ws_calls(sffixture::fixture("home"), calls, said=said)
     let t = ws_tester(src, fps)
-    let told = fn(name : String) { mbt_compat::arr_filter(calls, fn(c) { c.0 == name }).length() }
+    let told = fn(name : String) { collections::arr_filter(calls, fn(c) { c.0 == name }).length() }
     if told("client.reports") == 0 || told("client.shown") == 0 { panic("\{at}: the first told the core nothing") }
     let (reports, shown) = (told("client.reports"), told("client.shown"))
     let wid = sfbase::open_workspace_window("ws2")
@@ -234,7 +233,7 @@ test "大屏 on Windows: a chat's picture sent to a window of its own from the w
     t.set_window_inset_of(wid, true)
     t.run_for(ui::move_most_ms)
     let docks = fn() {
-      let n = mbt_compat::ref_new(0)
+      let n = signals::ref_new(0)
       t.in_window(wid, fn() { n.v = t.all(.Button, label=sf::t("web-pages.window.backToMain")).length() })
       n.v
     }
@@ -243,7 +242,7 @@ test "大屏 on Windows: a chat's picture sent to a window of its own from the w
     sfbase::accounts_subs_sync(["bob@example.com", "alice@example.com"])
     t.run_for(ui::move_most_ms)
     if docks() != 1 { panic("\{at}: \{docks()} 移回主窗口 after switching accounts") }
-    let pressed = mbt_compat::ref_new(false)
+    let pressed = signals::ref_new(false)
     t.in_window(wid, fn() {
       match t.query(.Button, label=sf::t("web-pages.window.backToMain")) {
         Some(b) => {
@@ -277,7 +276,7 @@ test "大屏, at 60 and 120 frames a second: what the core answers later comes i
     let first = ws_seen(t, src, 0)
     let second = ws_seen(t, src, wid)
     // asked in the second, answered between frames with the first window in place, as the core's answers come
-    t.in_window(wid, fn() { (src.call)("later", mbt_compat::MbtJson::Null, fn(_) { sfbase::open_setting("about") }) })
+    t.in_window(wid, fn() { (src.call)("later", codec::Json::Null, fn(_) { sfbase::open_setting("about") }) })
     if held.length() != 1 { panic("\{at}: not held") }
     (held[0])()
     t.run_for(ui::move_most_ms)
@@ -293,13 +292,13 @@ test "大屏, at 60 and 120 frames a second: what the core answers later comes i
         _ => "other"
       }
     }
-    let kinds = mbt_compat::arr_map(now0.1, kind).join(",")
-    let kinds0 = mbt_compat::arr_map(first.1, kind).join(",")
+    let kinds = collections::arr_map(now0.1, kind).join(",")
+    let kinds0 = collections::arr_map(first.1, kind).join(",")
     if now0 != first { panic("\{at}: the second's answer opened its page in the first (\{kinds0} -> \{kinds}, ws \{first.0}->\{now0.0}, pages \{first.1.length()}->\{now0.1.length()}, settings \{now0.1.contains(.Settings)}, folded \{first.2}->\{now0.2}, second pages \{ws_seen(t, src, wid).1.length()})") }
     if ws_seen(t, src, wid).1 == second.1 { panic("\{at}: the second's answer opened nothing there") }
     // asked in the first, answered with the second in place: the first's
     held.clear()
-    (src.call)("later", mbt_compat::MbtJson::Null, fn(_) { sfbase::open_setting("about") })
+    (src.call)("later", codec::Json::Null, fn(_) { sfbase::open_setting("about") })
     let opened = ws_seen(t, src, wid)
     t.in_window(wid, fn() { (held[0])() })
     t.run_for(ui::move_most_ms)
@@ -314,7 +313,7 @@ test "大屏, at 60 and 120 frames a second: what the core answers later comes i
 test "大屏: a page alone opened from a workspace's own window is of that window's shell, the first's once that window closes; the first window gone, the process's loops go on in the other" {
   new_run()
   let calls : Array[(String, String)] = []
-  let said = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("counted", mbt_compat::MbtJson::True), ("traced", mbt_compat::MbtJson::True)]))
+  let said = codec::Json::Object(collections::ordered_map_from_array([("counted", codec::Json::True), ("traced", codec::Json::True)]))
   let src = ws_calls(sffixture::fixture("home"), calls, said=said)
   let t = ws_tester(src, 60.0)
   t.set_window_beside_size(2, 880.0, 580.0)
@@ -322,11 +321,11 @@ test "大屏: a page alone opened from a workspace's own window is of that windo
   if wid <= 0 { panic("no window opened") }
   t.run_for(ui::move_most_ms)
   let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws2/st1", terminal: "term-1", watch: false, cwd: "" })
-  let opened = mbt_compat::ref_new(false)
+  let opened = signals::ref_new(false)
   t.in_window(wid, fn() { opened.v = sfbase::open_window(term) })
   t.run_for(ui::move_most_ms)
   if !opened.v { panic("no window for the terminal") }
-  let alone = match mbt_compat::arr_iter(t.windows_beside()).find_first(fn(w) { w.0 != wid }) {
+  let alone = match collections::arr_iter(t.windows_beside()).find_first(fn(w) { w.0 != wid }) {
     Some(w) => w.0
     None => panic("the terminal's window not open")
   }
@@ -335,10 +334,10 @@ test "大屏: a page alone opened from a workspace's own window is of that windo
   if !sfbase::process_host_is(0) || sfbase::process_host_is(wid) { panic("the host not the first") }
   sfbase::window_shell_first_closed()
   if sfbase::process_host_is(0) || !sfbase::process_host_is(wid) { panic("the host not handed to the second") }
-  let shown = mbt_compat::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length()
+  let shown = collections::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length()
   t.in_window(wid, fn() { sfbase::open_setting("about") })
   t.run_for(ui::move_most_ms)
-  if mbt_compat::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length() == shown { panic("the second, the host now, tells nothing of what it shows") }
+  if collections::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length() == shown { panic("the second, the host now, tells nothing of what it shows") }
   // the workspace's own window closed: the terminal's window the first's from now on, never a shell let go of
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)

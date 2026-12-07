@@ -22,7 +22,21 @@ struct SearchPeerEntry {
 enum SearchPeerOutcome {
   Found(String)
   Refused(String)
+  Transient(String)
   Failed(String)
+}
+
+fn peer_reply_to_search_outcome(response : host_mesh::PeerReply) -> SearchPeerOutcome {
+  match response.result {
+    Ok(answer) => SearchPeerOutcome::Found(answer.result)
+    Err(e) => if response.unreached && !response.stopped {
+      SearchPeerOutcome::Failed(e)
+    } else if response.unreached && response.stopped {
+      SearchPeerOutcome::Transient(e)
+    } else {
+      SearchPeerOutcome::Refused(e)
+    }
+  }
 }
 
 struct SearchCooldownState {
@@ -79,6 +93,7 @@ fn SearchCooldownState::on_outcome(
 ) -> Unit {
   match outcome {
     Found(_) | Refused(_) => self.clear(peer)
+    Transient(_) => ()
     Failed(_) => {
       if fanout && cooldown_ms > 0L && !is_connected(peer) {
         let m = self.until.lock()
@@ -213,6 +228,7 @@ fn peer_search_with(
           let res = match outcome {
             Found(raw) => Ok(raw)
             Refused(e) => Err(e)
+            Transient(e) => Err(e)
             Failed(e) => Err(e)
           }
           sections[idx] = search_section(s.name, s.id, res)
@@ -232,6 +248,30 @@ fn peer_search_with(
   }
   for section in sections { lines.push(section) }
   Ok(lines.join("\n\n"))
+}
+
+fn collect_peer_search_replies(
+  ids : Array[String],
+  replies : host_mesh::ReplyQueue,
+  deadline : Int64,
+  miss : String,
+) -> Array[SearchPeerOutcome] {
+  let out : Array[SearchPeerOutcome] = []
+  for _ in ids { out.push(SearchPeerOutcome::Failed(miss)) }
+  for _ in ids {
+    let left = deadline - clock_monotonic_us() / 1000L
+    if left <= 0L { break }
+    match replies.recv_timeout(left) {
+      Ok(Some(response)) => {
+        let i = response.token.to_int()
+        if i >= 0 && i < out.length() {
+          out[i] = peer_reply_to_search_outcome(response)
+        }
+      }
+      _ => break
+    }
+  }
+  out
 }
 
 fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[String], ws : String, args : base_codec::Json) -> Result[String,String] {
@@ -261,31 +301,19 @@ fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[Strin
     },
     fn(ids : Array[String], req : base_codec::Json, fanout : Bool) -> Array[SearchPeerOutcome] {
       let miss = if fanout { miss_fanout } else { miss_single }
-      let out : Array[SearchPeerOutcome] = []
-      for _ in ids { out.push(SearchPeerOutcome::Failed(miss)) }
       match call.plane {
         Some(plane) => {
           let replies = host_mesh::ReplyQueue::new(ids.length())
           let deadline = clock_monotonic_us() / 1000L + (if fanout { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS })
           plane.ask_batch(Some(ws), ids, req, replies)
-          for _ in ids {
-            let left = deadline - clock_monotonic_us() / 1000L
-            if left <= 0L { break }
-            match replies.recv_timeout(left) {
-              Ok(Some(response)) => {
-                let i = response.token.to_int()
-                out[i] = match response.result {
-                  Ok(answer) => SearchPeerOutcome::Found(answer.result)
-                  Err(e) => if response.unreached { SearchPeerOutcome::Failed(e) } else { SearchPeerOutcome::Refused(e) }
-                }
-              }
-              _ => break
-            }
-          }
+          collect_peer_search_replies(ids, replies, deadline, miss)
         }
-        None => ()
+        None => {
+          let out : Array[SearchPeerOutcome] = []
+          for _ in ids { out.push(SearchPeerOutcome::Failed(miss)) }
+          out
+        }
       }
-      out
     },
   )
 }

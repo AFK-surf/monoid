@@ -490,6 +490,28 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
 
   // Direct DISK_LOW_REFUSAL on primary0 (without prior replica.hello) marks accepts=false,
   // drops retry scheduling on primary0, and immediately triggers failover via on_relevel to [primary1, standin].
+  let standin_root = data + "/standin-replicas"
+  let put_log : Map[String, Int] = Map::new()
+  let write_head_to = fn(peer : String, to_seq : Int64) -> Unit {
+    put_log.set(peer, put_log.get(peer).unwrap_or(0) + 1)
+    if peer == standin {
+      let gen = "1000-aaaaaaaa"
+      let batch = "0000000001-000000000" + to_seq.to_string() + "-11111111.ndjson.zst"
+      debug_assert(kept_put(standin_root, ws, origin, gen, "batch", batch, "batch-bytes".to_bytes()).is_ok(), "standin put batch")
+      let head_json = base_codec::json_stringify(base_codec::json_obj([
+        ("v", base_codec::json_int(1)),
+        ("workspace", base_codec::json_str(ws)),
+        ("origin", base_codec::json_str(origin)),
+        ("gen", base_codec::json_str(gen)),
+        ("made", base_codec::json_int64(1000L + to_seq)),
+        ("to", base_codec::json_int64(to_seq)),
+        ("batches", base_codec::json_arr([base_codec::json_str(batch)])),
+        ("runs", base_codec::json_arr([base_codec::json_obj([("run", base_codec::json_str("r1")), ("from", base_codec::json_int(1))])])),
+        ("files", base_codec::json_obj([])),
+      ]))
+      debug_assert(kept_put(standin_root, ws, origin, gen, "head", "head.json", head_json.to_bytes()).is_ok(), "standin put head")
+    }
+  }
   let k0 = c.keeping_of(ws + "\n" + primary0)
   let mut relevel_count = 0
   let mut failover_targets : Array[String] = []
@@ -508,6 +530,7 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
     fn() -> Unit {
       relevel_count += 1
       failover_targets = c.targets(ws)
+      for p in failover_targets { write_head_to(p, 2L) }
     },
   )
 
@@ -515,9 +538,24 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
   debug_assert(k0.again_at == -1L, "low-disk peer is NOT scheduled for retry")
   debug_assert(relevel_count == 1, "on_relevel fired immediately on direct DISK_LOW_REFUSAL")
   debug_assert(failover_targets.length() == 2 && failover_targets[0] == primary1 && failover_targets[1] == standin, "failover immediately switches to [primary1, standin]")
+  let standin_held = kept_held(standin_root, ws, origin)
+  debug_assert(standin_held.gens.length() == 1, "stand-in peer received 1 generation")
+  match standin_held.gens[0].head {
+    Some(h) => debug_assert(h.to == 2L, "stand-in peer head.to > 0: " + h.to.to_string())
+    None => panic("stand-in peer must hold non-empty head")
+  }
 
-  // Subsequent target calculations keep skipping primary0 (no hammering).
+  // Subsequent writes level only current targets: low-disk primary0 receives 0 replica.put calls.
+  put_log.clear()
   let t1 = c.targets(ws)
+  for p in t1 { write_head_to(p, 4L) }
+  debug_assert(put_log.get(primary0).unwrap_or(0) == 0, "low-disk peer receives 0 replica.put calls on subsequent writes")
+  debug_assert(put_log.get(standin).unwrap_or(0) == 1, "stand-in peer receives subsequent write")
+  let standin_held2 = kept_held(standin_root, ws, origin)
+  match standin_held2.gens[0].head {
+    Some(h) => debug_assert(h.to == 4L, "stand-in peer advanced to head.to=4")
+    None => panic("stand-in peer head missing after second write")
+  }
   debug_assert(t1.length() == 2 && t1[0] == primary1 && t1[1] == standin, "subsequent targets keep skipping primary0")
 
   // Post-probe clock regression guard: if probe_peer takes 6000ms, retry backoff again_at must be based on post-probe clock (7000 + RETRY_MS), never pre-probe (1000 + RETRY_MS).

@@ -320,7 +320,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     }
     None => present::cj_at(value, "model")
   }
-  let overview = self.choose_overview_or_null(station)
+  let overview = self.choose_model_overview_or_null(station)
   let overview_profiles = present::cj_arr(overview, "profiles")
   let allowed_ids : Option[Array[String]] = match profiles {
     Some(ps) => Some(ps)

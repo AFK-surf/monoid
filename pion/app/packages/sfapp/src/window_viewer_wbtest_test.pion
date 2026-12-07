@@ -1,6 +1,7 @@
-import "mbt_compat"
+import "collections"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 
 // The whole window's viewer in a window of this run beside the first (sfbase's viewer_tab.pion: Viewer::to_window): a
@@ -25,7 +26,7 @@ fn wv_tester(fps : Double, platform? : Int) -> ui::Tester {
 ///|
 /// Whether window `wid` has a button `label`.
 fn wv_has(t : ui::Tester, wid : Int, label : String) -> Bool {
-  let has = mbt_compat::ref_new(false)
+  let has = signals::ref_new(false)
   t.in_window(wid, fn() { has.v = t.query(.Button, label=label) is Some(_) })
   has.v
 }
@@ -39,13 +40,13 @@ test "大屏, at 60, 120, 24 and 7 frames a second: the whole window's film sent
     t.tap(x, y)
     t.run_for(ui::move_most_ms)
     if !viewer_of(beside_film) { panic("\{at}: not in the whole window's viewer") }
-    let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
+    let v = collections::opt_unwrap(sfbase::viewer.get())
     let tab = v.view_tab()
     let media = match v.media {
       Some(m) => m
       None => panic("\{at}: no player")
     }
-    let closes = fn() { mbt_compat::arr_filter(t.views(), fn(l) { l.starts_with("close ") }).length() }
+    let closes = fn() { collections::arr_filter(t.views(), fn(l) { l.starts_with("close ") }).length() }
     let closed = closes()
     t.click(.Button, label=sf::t("web-pages.screen.window"))
     t.run_for(ui::move_most_ms)
@@ -71,7 +72,7 @@ test "大屏, at 60, 120, 24 and 7 frames a second: the whole window's film sent
     t.run_for(ui::move_most_ms)
     if sfbase::viewer.get() is Some(_) || t.windows_beside().length() != 1 || t.window_ids_fronted() != [wid] { panic("\{at}: opened again") }
     // 移回主窗口: the whole window's viewer again, the same player, the window closed
-    let pressed = mbt_compat::ref_new(false)
+    let pressed = signals::ref_new(false)
     t.in_window(wid, fn() {
       match t.query(.Button, label=sf::t("web-pages.window.backToMain")) {
         Some(b) => {
@@ -145,7 +146,7 @@ test "大屏: a picture of the chat's from the whole window's viewer in a window
   if !v.to_window() { panic("not sent to a window") }
   t.run_for(ui::move_most_ms)
   let wid = t.windows_beside()[0].0
-  let hits = mbt_compat::ref_new(0)
+  let hits = signals::ref_new(0)
   for label in [sf::t("web-main.preview.nextKey"), sf::t("web-main.preview.prevKey")] {
     t.in_window(wid, fn() {
       t.move_to(560.0, 400.0)
@@ -188,13 +189,13 @@ test "大屏: a station's screen and a terminal in a window of their own come ba
     t.run_for(ui::move_most_ms)
     nav_rested(t)
     let wid = t.windows_beside()[0].0
-    let closes = fn() { mbt_compat::arr_filter(t.views(), fn(l) { l.starts_with("close ") }).length() }
+    let closes = fn() { collections::arr_filter(t.views(), fn(l) { l.starts_with("close ") }).length() }
     let closed = closes()
     // (on Windows, its own buttons in its top row: one 移回主窗口, first of them ([移回主窗口 | − | □ | ×]), no way back at
     // the bar's start)
     t.set_window_inset_of(wid, true)
     t.run_for(ui::move_most_ms)
-    let faults = mbt_compat::ref_new(([], false, 0, -1.0))
+    let faults = signals::ref_new(([], false, 0, -1.0))
     t.in_window(wid, fn() {
       let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
       let before_min = match t.query(.Button, label=sf::t("desktop.menu.minimize")) {
@@ -207,7 +208,7 @@ test "大屏: a station's screen and a terminal in a window of their own come ba
     if faults.v.1 { panic("\{mode}: a way back in a window of its own") }
     if faults.v.2 != 1 { panic("\{mode}: \{faults.v.2} 移回主窗口") }
     if faults.v.3 != sf::bar_key_side + 2.0 { panic("\{mode}: 移回主窗口 not first of the window's own buttons (\{faults.v.3})") }
-    let pressed = mbt_compat::ref_new(false)
+    let pressed = signals::ref_new(false)
     t.in_window(wid, fn() {
       t.move_to(600.0, 300.0)
       t.run_for(ui::move_most_ms)
@@ -239,7 +240,7 @@ test "大屏 on Windows: the whole window's picture in a window of its own has o
   let wid = t.windows_beside()[0].0
   t.set_window_inset_of(wid, true)
   t.run_for(ui::move_most_ms)
-  let got = mbt_compat::ref_new((0, -1.0, []))
+  let got = signals::ref_new((0, -1.0, []))
   t.in_window(wid, fn() {
     let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain"))
     let before_min = match t.query(.Button, label=sf::t("desktop.menu.minimize")) {
@@ -252,7 +253,7 @@ test "大屏 on Windows: the whole window's picture in a window of its own has o
   if got.v.1 != sf::bar_key_side + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
   if got.v.2 != [] { panic("window keys faults") }
   if !wv_has(t, wid, sf::t("web-pages.window.backToMain")) { panic("none") }
-  let pressed = mbt_compat::ref_new(false)
+  let pressed = signals::ref_new(false)
   t.in_window(wid, fn() {
     match t.query(.Button, label=sf::t("web-pages.window.backToMain")) {
       Some(b) => {

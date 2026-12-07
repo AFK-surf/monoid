@@ -62,9 +62,15 @@ test("blackbox HTTP: GET /threads/:id/entries projects pending options card & wo
 
     const created = await ask(w1, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Card Chat" });
     assert.equal(created.status, 200, created.text);
+    const sKey = created.json.key as string;
     const tid = (created.json.thread?.id ?? created.json.threadId) as number;
+    const th = await ask(w1, "GET", `/threads/${tid}`);
+    assert.equal(th.status, 200, th.text);
+    const threadAddr = `${th.json.channel}/${th.json.threadTs}`;
+    const mcpInfo = await given("mcp.json written", () => readJson(join(a.data, "run", "mcp.json")), station.err);
+    const mcpUrl = `http://127.0.0.1:${mcpInfo.port}/mcp`;
 
-    // Seed an agent message with a pending options card.
+    // Seed an agent message with a pending options card + earlier messages for pagination.
     const cardPayload = {
       type: "options",
       assignee: "w1@example.com",
@@ -74,13 +80,30 @@ test("blackbox HTTP: GET /threads/:id/entries projects pending options card & wo
       ],
     };
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    let token = "";
     try {
+      token = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(sKey) as { token: string }).token;
       const m = Number((db.prepare("SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread = ?").get(tid) as { m: number }).m);
+      db.prepare("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (?, ?, 'message', ?, 'person', 'w1@example.com', ?, ?)")
+        .run(tid, m + 1, "4.1", "Earlier prompt before card", Date.now() - 2000);
       db.prepare("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at, card) VALUES (?, ?, 'message', ?, 'agent', 'claude', ?, ?, ?)")
-        .run(tid, m + 1, "5.1", "Deploy to staging?", Date.now(), JSON.stringify(cardPayload));
+        .run(tid, m + 2, "5.1", "Deploy to staging?", Date.now() - 1000, JSON.stringify(cardPayload));
     } finally {
       db.close();
     }
+
+    const callHistory = async (args: Record<string, unknown>, signal?: AbortSignal) => {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "chat_history", arguments: args } }),
+        signal,
+      });
+      assert.equal(res.status, 200);
+      const json: any = await res.json();
+      assert.ok(!json.error, JSON.stringify(json));
+      return String(json.result?.content?.[0]?.text ?? "");
+    };
 
     // 1. GET /threads/:id/entries returns the card with assignee and options intact.
     const ent = await ask(w1, "GET", `/threads/${tid}/entries`);
@@ -91,7 +114,33 @@ test("blackbox HTTP: GET /threads/:id/entries projects pending options card & wo
     assert.equal(cardEntry.card.assignee, "w1@example.com");
     assert.equal(cardEntry.card.options?.length, 2);
 
-    // 2. Cross-workspace w2 cannot read w1's thread entries (404).
+    // 2. MCP chat_history strictly annotates pending card status (NOT "no longer pending") and supports `before` pagination.
+    const histPending = await callHistory({ to: threadAddr, limit: 10 });
+    assert.ok(histPending.includes("Deploy to staging?"), histPending);
+    assert.match(histPending, /Answer card: pending \(Ship it, Skip deploy\)/, `expected exact pending card annotation: ${histPending}`);
+    assert.doesNotMatch(histPending, /no longer pending/, `pending card must not be marked no longer pending: ${histPending}`);
+    const histBefore = await callHistory({ to: threadAddr, before: "5.1", limit: 10 });
+    assert.ok(histBefore.includes("Earlier prompt before card"), histBefore);
+    assert.ok(!histBefore.includes("Deploy to staging?"), `before=5.1 must exclude 5.1: ${histBefore}`);
+
+    // 3. Concurrent chat_history calls: start both in flight, abort ONLY the first, verify AbortError on first and intact pending card on second.
+    const ac = new AbortController();
+    const p1 = callHistory({ to: threadAddr, limit: 10 }, ac.signal);
+    const p2 = callHistory({ to: threadAddr, limit: 10 });
+    ac.abort();
+    await assert.rejects(p1, (err: any) => err?.name === "AbortError", "aborted concurrent chat_history call must reject with AbortError");
+    const survivingRes = await p2;
+    assert.match(survivingRes, /Answer card: pending \(Ship it, Skip deploy\)/, survivingRes);
+
+    // 4. Person answering closes the card so chat_history strictly transitions from pending -> no longer pending.
+    const reply = await ask(w1, "POST", `/threads/${tid}/messages`, { text: "Ship it" });
+    assert.equal(reply.status, 200, reply.text);
+    const histClosed = await callHistory({ to: threadAddr, limit: 10 });
+    assert.ok(histClosed.includes("Ship it"), histClosed);
+    assert.match(histClosed, /Answer card: no longer pending \(Ship it, Skip deploy\)/, `answered card must be annotated no longer pending: ${histClosed}`);
+    assert.doesNotMatch(histClosed, /Answer card: pending\b/, `answered card must no longer say pending: ${histClosed}`);
+
+    // 5. Cross-workspace w2 cannot read w1's thread entries (404).
     assert.equal((await ask(w2, "GET", `/threads/${tid}/entries`)).status, 404);
   } finally {
     await Promise.all(eps.map((e) => e.close()));

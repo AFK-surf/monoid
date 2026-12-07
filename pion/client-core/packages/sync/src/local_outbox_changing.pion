@@ -750,7 +750,7 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
       self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, "slackApp"))
     }
   } else {
-    let (code, recovery) = parse_station_error(reply.body, reply.status)
+    let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
     self.rollback_overlay(rt, ov, code, recovery, refused=reply.status >= 400 && reply.status < 500)
   }
 }
@@ -810,7 +810,7 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
         k(effect::Exit::Succeeded(()))
         return
       }
-      match ex {
+      match station_http_outcome(ex) {
         effect::Exit::Interrupted => {
           if self.release_overlay_lane(lane_key, send_epoch, ov.op_id) && restore_message_key(ov).is_some() {
             self.finish_overlay_network_error(rt, ov)
@@ -842,7 +842,7 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
                     k(effect::Exit::Succeeded(()))
                     return
                   }
-                  match fex {
+                  match station_http_outcome(fex) {
                     effect::Exit::Interrupted => {
                       if restore_message_key(ov).is_some() {
                         self.finish_overlay_network_error(rt, ov)

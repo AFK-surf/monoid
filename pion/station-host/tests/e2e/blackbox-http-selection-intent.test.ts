@@ -5,7 +5,7 @@
 // 404 unknown thread & workspace isolation) against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -127,5 +127,187 @@ test("blackbox HTTP: POST /threads/:id/selection-intent parses plain JSON, fence
     await station.stop();
     llmServer.closeAllConnections();
     await new Promise<void>((r) => llmServer.close(() => r()));
+  }
+
+  // Part 2: Unreachable borrowed profile skip (ShareHandle::is_host_unreachable -> member_infer.pion:247)
+  // + live Claude Haiku rate_limit failover (c1 rate_limit -> c2 success).
+  const fakeOut = fresh("out");
+  const binDir = binOf("intent-base");
+  const fakeClaude = `#!/bin/sh
+case " $* " in *" --version "*) echo "2.1.0"; exit 0 ;; esac
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id|--resume) sid="$2"; shift ;;
+  esac
+  shift
+done
+tag="unknown"
+case "$CLAUDE_CONFIG_DIR" in
+  *homes/c1*) tag="c1" ;;
+  *homes/c2*) tag="c2" ;;
+  *homes/cd*) tag="cd" ;;
+esac
+[ -z "$sid" ] && exit 0
+if [ "$tag" = "c1" ]; then
+  printf '%s' "$$" > "$FAKE_OUT/last-c1-pid"
+elif [ "$tag" = "c2" ] && [ -f "$FAKE_OUT/last-c1-pid" ]; then
+  c1_pid=$(/bin/cat "$FAKE_OUT/last-c1-pid")
+  if [ -n "$c1_pid" ] && kill -0 "$c1_pid" 2>/dev/null; then
+    printf 'c1_still_alive:%s\\n' "$c1_pid" >> "$FAKE_OUT/overlap-error"
+    exit 1
+  fi
+fi
+printf '%s\\n' "$tag" >> "$FAKE_OUT/attempts"
+printf '%s:%s\\n' "$tag" "$$" >> "$FAKE_OUT/pids"
+say() { printf '%s\\n' "$1"; }
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  say '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"claude-haiku-5-5","tools":[],"mcp_servers":[]}'
+  if [ "$tag" = "c1" ]; then
+    say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"429 rate_limit_error: hit limit"}'
+  else
+    say '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+    say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Recovered on c2"}}}'
+    say '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+    say '{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Recovered on c2"}]},"session_id":"'"$sid"'"}'
+    say '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"Recovered on c2"}'
+  fi
+  # Stay alive after emitting result so the test proves the host actively disposes each helper on failover and completion.
+  while IFS= read -r _hold; do :; done
+  /bin/sleep 30
+  exit 0
+done
+`;
+  writeFileSync(join(binDir, "claude"), fakeClaude);
+  chmodSync(join(binDir, "claude"), 0o755);
+
+  const { grantKeys: gk2, signMemberJwt: sign2 } = makeGrantKeysAndSigner();
+  // Start a real peer station `b2` hosting `remote-p1`, let `a2` complete its initial `share.version`
+  // check against `b2` (marking `b2` reachable with zero startup race), then stop `b2` before `r1`
+  // so `r1` deterministically attempts `c-borrowed` once, marks `b2` unreachable, and `r2` skips it.
+  const b2 = stationDir({
+    language: "en",
+    profiles: [
+      { id: "remote-p1", name: "Hosted Sub", runtime: "claude", home: "homes/rp1", access: { kind: "subscription" }, models: ["claude-haiku-5-5"], share: { id: "remote-p1", allow: "all", workspaces: ["w1"] } },
+    ],
+  });
+  const a2 = stationDir({
+    language: "en",
+    profiles: [
+      { id: "c-disabled", name: "Disabled", runtime: "claude", home: "homes/cd", enabled: false, access: { kind: "anthropic-api", key: "sk-ant-cd" }, models: ["claude-haiku-5-5"] },
+      { id: "c-borrowed", name: "Borrowed Down", runtime: "claude", home: "homes/cb", access: { kind: "subscription" }, models: ["claude-haiku-5-5"], share: { borrowed: true, host: b2.id, id: "remote-p1", workspaces: ["w1"] } },
+      { id: "c1", name: "Claude 1", runtime: "claude", home: "homes/c1", access: { kind: "anthropic-api", key: "sk-ant-c1" }, models: ["claude-haiku-5-5"] },
+      { id: "c2", name: "Claude 2", runtime: "claude", home: "homes/c2", access: { kind: "anthropic-api", key: "sk-ant-c2" }, models: ["claude-haiku-5-5"] },
+    ],
+  });
+  const peers2 = [
+    { id: a2.id, name: "a2", ips: [] as string[] },
+    { id: b2.id, name: "b2", ips: [] as string[] },
+  ];
+  const p2 = await plane(() => ({ workspace: "w1", workspace_name: "Home", name: "a2", peers: peers2, grant_keys: gk2, joined: [], workspaces: [] }));
+  mkdirSync(join(b2.data, "mesh"), { recursive: true });
+  writeFileSync(join(b2.data, "mesh", "cloud.json"), JSON.stringify({ workspace: "w1", workspace_name: "Home", name: "b2", peers: peers2, grant_keys: gk2, joined: [], station: b2.id, origin: p2.origin, revocations: [] }));
+  mkdirSync(join(b2.data, "share"), { recursive: true });
+  writeFileSync(join(b2.data, "share", "state.json"), JSON.stringify({ hosted: { "remote-p1": { profile: "remote-p1", name: "Hosted Sub", version: 1, told: {} } }, borrowed: {} }));
+
+  const envB2 = { PATH: binDir, FAKE_OUT: fakeOut, FAKE_STATION: "b2", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
+  const hostStation = await launch(b2.data, b2.app, envB2);
+  let hostStopped = false;
+  const ep2 = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  let station2: Awaited<ReturnType<typeof launch>> | null = null;
+  try {
+    const b2Port = await given("b2 mesh listening", () => hostStation.meshPort(), hostStation.err);
+    await given("b2 online", () => readJson(join(b2.data, "run", "presence.json"))?.online === true, hostStation.err);
+    peers2[1]!.ips = [`127.0.0.1:${b2Port}`];
+
+    mkdirSync(join(a2.data, "mesh"), { recursive: true });
+    writeFileSync(join(a2.data, "mesh", "cloud.json"), JSON.stringify({ workspace: "w1", workspace_name: "Home", name: "a2", peers: peers2, grant_keys: gk2, joined: [], station: a2.id, origin: p2.origin, revocations: [] }));
+    mkdirSync(join(a2.data, "share"), { recursive: true });
+    writeFileSync(join(a2.data, "share", "state.json"), JSON.stringify({ hosted: {}, borrowed: { "remote-p1": { host: b2.id, profile: "c-borrowed", version: 1 } } }));
+
+    const env2 = { PATH: binDir, FAKE_OUT: fakeOut, FAKE_STATION: "a2", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
+    station2 = await launch(a2.data, a2.app, env2);
+    const port2 = await given("mesh listening 2", () => station2!.meshPort(), station2!.err);
+    await given("online 2", () => readJson(join(a2.data, "run", "presence.json"))?.online === true, station2!.err);
+    // Stop b2 so it becomes unreachable only when `r1` actively tries `c-borrowed`.
+    await hostStation.stop();
+    hostStopped = true;
+    const owner2 = await openAdminConn(ep2, a2.id, `127.0.0.1:${port2}`, sign2("w1", ep2.id(), "owner", { sub: "u-o", email: "o@example.com" }));
+    assert.ok(owner2.helloReply.ok);
+
+    const ask2 = async (method: string, path: string, body?: unknown) => {
+      const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+      const r = await adminRaw(owner2.conn, method, path, {
+        "content-type": "application/json",
+        "stillfail-lang": "en",
+        ...(bytes ? { "content-length": String(bytes.length) } : {}),
+      }, bytes);
+      const text = r.body.toString("utf8");
+      let json: any = null;
+      try { json = JSON.parse(text); } catch {}
+      return { status: r.status, text, json };
+    };
+
+    const created2 = await ask2("POST", "/sessions", { runtime: "claude", profile: "c1", model: "claude-haiku-5-5", title: "Failover Chat" });
+    assert.equal(created2.status, 200, created2.text);
+    const tid2 = (created2.json.thread?.id ?? created2.json.threadId) as number;
+
+    const pidDead = (pid: number) => {
+      try { process.kill(pid, 0); return false; } catch (e: any) { return e?.code === "ESRCH"; }
+    };
+    const readPids = () =>
+      readFileSync(join(fakeOut, "pids"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => {
+          const [tag, pidStr] = line.split(":");
+          return { tag, pid: Number(pidStr) };
+        });
+
+    // 1st call: triggers borrowed host reachability failure (marking offlinePeerId unreachable), then fails over c1 (rate_limit) -> c2 (success).
+    const r1 = await ask2("POST", `/threads/${tid2}/selection-intent`, { selection: "rate limit failover 1" });
+    assert.equal(r1.status, 200, `${r1.text}\nstation.err:\n${station2.err()}`);
+    assert.equal(r1.json?.reply, "Recovered on c2");
+    assert.equal(r1.json?.model, "claude-haiku-5-5");
+
+    const pidsAfter1 = readPids();
+    assert.equal(pidsAfter1.length, 2, `expected c1 and c2 helper PIDs after 1st call: ${JSON.stringify(pidsAfter1)}`);
+    assert.deepEqual(pidsAfter1.map((p) => p.tag), ["c1", "c2"]);
+    assert.equal(existsSync(join(fakeOut, "overlap-error")), false, "c1 must be disposed before c2 starts");
+    for (const p of pidsAfter1) {
+      assert.equal(pidDead(p.pid), true, `helper ${p.tag} (pid ${p.pid}) must already be disposed when HTTP response returns`);
+    }
+
+    const borrowedFailsAfter1 = (station2.err().match(/selection intent attempt failed:.*c-borrowed/g) ?? []).length;
+    assert.equal(
+      borrowedFailsAfter1,
+      1,
+      `1st call must actually attempt unreachable borrowed profile c-borrowed once before demoting it (got=${borrowedFailsAfter1})\n${station2.err()}`,
+    );
+
+    // 2nd call: now that offlinePeerId is marked unreachable in ShareHandle, c-borrowed MUST be demoted behind c1/c2 (zero additional c-borrowed attempts!).
+    const r2 = await ask2("POST", `/threads/${tid2}/selection-intent`, { selection: "rate limit failover 2" });
+    assert.equal(r2.status, 200, `${r2.text}\nstation.err:\n${station2.err()}`);
+    assert.equal(r2.json?.reply, "Recovered on c2");
+    const pidsAfter2 = readPids();
+    assert.equal(pidsAfter2.length, 4, `expected 4 helper PIDs after 2nd call: ${JSON.stringify(pidsAfter2)}`);
+    assert.equal(existsSync(join(fakeOut, "overlap-error")), false, "c1 must be disposed before c2 starts on 2nd call");
+    for (const p of pidsAfter2) {
+      assert.equal(pidDead(p.pid), true, `helper ${p.tag} (pid ${p.pid}) must already be disposed when 2nd HTTP response returns`);
+    }
+    const borrowedFailsAfter2 = (station2.err().match(/selection intent attempt failed:.*c-borrowed/g) ?? []).length;
+    assert.equal(
+      borrowedFailsAfter2,
+      borrowedFailsAfter1,
+      `unreachable borrowed profile c-borrowed must be skipped on 2nd call (before=${borrowedFailsAfter1}, after=${borrowedFailsAfter2})\n${station2.err()}`,
+    );
+
+    const attempts = readFileSync(join(fakeOut, "attempts"), "utf8").trim().split("\n");
+    assert.deepEqual(attempts, ["c1", "c2", "c1", "c2"], `expected disabled skipped, c1 rate-limited, c2 succeeded twice; got ${JSON.stringify(attempts)}`);
+  } finally {
+    await ep2.close();
+    if (station2) await station2.stop();
+    if (!hostStopped) await hostStation.stop();
   }
 });

@@ -297,15 +297,65 @@ test "parity(rig-requests): decide/revoke refusals, ended_there, agent release, 
   assert_int_eq(notified.length(), told_before, "agent release sends no extra notify")
   assert_true(released.length() == 2 && !released[1].1, "agent release has revoked=false")
 
-  // Archived chat cannot ask or approve pending request (TS line 199).
+  // Its chat archived: a grant is given back (ended + release_remote revoked=false), a pending request is denied (TS lines 189-199).
+  let rd = match reqs.ask("s1", rig_target, ws, "four", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let gd = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", rd.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
+  assert_true(is_none(reqs.decide("pat", rd.id, ws, Some(gd), None)), "approve rd")
   let re = match reqs.ask("s2", rig_target, ws, "five", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let rel_before_arch = released.length()
+  let told_before_arch = notified.length()
+  archived.set("s1", true)
+  let ended_s1 = reqs.on_session_archived("s1")
+  assert_int_eq(ended_s1.length(), 1, "on_session_archived ends 1 granted request for s1")
+  match reqs.get(rd.id) {
+    Some(r) => {
+      assert_true(r.status is RequestStatus::Ended, "archived granted request becomes Ended")
+      assert_true(opt_eq(r.why, "对话已归档"), "archived granted request why is 对话已归档")
+    }
+    None => panic("missing rd")
+  }
+  assert_int_eq(released.length(), rel_before_arch + 1, "archived granted request releases remote")
+  assert_true(released[released.length() - 1].0 == rd.id && !released[released.length() - 1].1, "archived remote release has revoked=false")
   archived.set("s2", true)
   let ge = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s2", re.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
   assert_true(opt_eq(reqs.decide("pat", re.id, ws, Some(ge), None), "the chat is archived"), "archived chat cannot be approved")
+  let ended_s2 = reqs.on_session_archived("s2")
+  assert_int_eq(ended_s2.length(), 1, "on_session_archived drops 1 pending request for s2")
+  match reqs.get(re.id) {
+    Some(r) => {
+      assert_true(r.status is RequestStatus::Denied, "archived pending request becomes Denied")
+      assert_true(opt_eq(r.why, "对话已归档"), "archived pending request why is 对话已归档")
+    }
+    None => panic("missing re")
+  }
+  assert_int_eq(released.length(), rel_before_arch + 1, "archived pending request does not release remote")
+  assert_int_eq(notified.length(), told_before_arch, "on_session_archived sends no agent notification")
   match reqs.ask("s2", rig_target, ws, "six", None, None) {
     Err(e) => assert_true(e.contains("archived or gone"), "archived chat cannot ask: " + e)
     Ok(_) => panic("archived chat must not ask")
   }
+
+  // Expired-but-unsettled Granted request (now > until, so !live(r)) MUST still be ended + released on on_session_archived.
+  let rf = match reqs.ask("s3", rig_target, ws, "expiring grant", Some(Timeout::{ kind: TimeoutKind::Fixed, seconds: 60L }), None) {
+    Ok(r) => r
+    Err(e) => panic("ask s3 failed: " + e)
+  }
+  let gf = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s3", rf.id, Timeout::{ kind: TimeoutKind::Fixed, seconds: 60L }, now_s, now_s + 60L, None), owner_key)
+  assert_true(reqs.decide("pat", rf.id, ws, Some(gf), None) is None, "grant s3")
+  // Advance clock past expiry without running expiry sweep.
+  now_box[0] = (now_s + 120L) * 1000L
+  let rel_before_exp = released.length()
+  let ended_s3 = reqs.on_session_archived("s3")
+  assert_int_eq(ended_s3.length(), 1, "expired-but-unsettled Granted request still ended by on_session_archived")
+  match reqs.get(rf.id) {
+    Some(r) => {
+      assert_true(r.status is RequestStatus::Ended, "expired-but-unsettled Granted becomes Ended on archive")
+      assert_true(opt_eq(r.why, "对话已归档"), "archived expired Granted why is 对话已归档")
+    }
+    None => panic("missing rf")
+  }
+  assert_int_eq(released.length(), rel_before_exp + 1, "expired-but-unsettled Granted still triggers release_remote")
+  assert_true(released[released.length() - 1].0 == rf.id && !released[released.length() - 1].1, "release_remote carries rf.id with revoked=false")
 
   // Full add_refusal negative matrix (TS lines 234-245): stranger, wrong rig/ws/sub, bad sig, unbound personal key.
   let rc = default_rig_crypto()

@@ -242,6 +242,8 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.output_at = 0
   h.output_bytes = 0
   h.machine.lost()
+  self.rosters_changed()
+  self.reset_marks_sync_on_hub_change()
   self.hub_answers_lost(why)
   self.hub_connector_streams_lost(why)
   self.hub_close_members()
@@ -474,7 +476,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
 fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, secs : Int64) -> Unit {
   match input {
     Challenge(nonce) => self.hub_challenge(nonce, now, secs)
-    Welcome => { self.inbox.hub_connectors_available.store(if self.hub.machine.connectors { 1 } else { 0 }); self.hub.backoff = 0L; self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
+    Welcome => { self.inbox.hub_connectors_available.store(if self.hub.machine.connectors { 1 } else { 0 }); self.hub.backoff = 0L; self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
     Send(json) => self.hub_send_text(json)
     Control(json) => self.hub_peer_frame(json, now, secs)
     Stream(frame) if frame.id >= station_mesh::HUB_CONNECTOR_STREAM_START => self.hub_connector_frame(frame, now, secs)

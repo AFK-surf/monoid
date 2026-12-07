@@ -1,24 +1,24 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "diff"
 import "input"
 
 struct HistoryRow {
   id : String
-  entry : base_codec::Json
+  entry : codec::Json
   kind : String
   title : String
-  data : base_codec::Json
+  data : codec::Json
 }
 
 pub struct History {
   station : String
   session : String
-  mut value : base_codec::Json
+  mut value : codec::Json
   mut rows : Array[HistoryRow]
   mut at : Int
   mut expanded : String
-  mut details : base_codec::Json
+  mut details : codec::Json
   mut detail_offset : Int
   mut errors : Bool
   mut jump : Option[String]
@@ -27,13 +27,13 @@ pub struct History {
 
 pub fn History::new(station : String, session : String, entry? : Int64) -> History {
   History::{
-    station, session, value: base_codec::Json::Null, rows: [], at: 0,
-    expanded: "", details: base_codec::Json::Null, detail_offset: 0, errors: false,
+    station, session, value: codec::Json::Null, rows: [], at: 0,
+    expanded: "", details: codec::Json::Null, detail_offset: 0, errors: false,
     jump: match entry { Some(n) => Some(n.to_string()); None => None }, requested_detail: false,
   }
 }
 
-fn History::params(self : History) -> Array[(String, base_codec::Json)] {
+fn History::params(self : History) -> Array[(String, codec::Json)] {
   [("station", str(self.station)), ("key", str(self.session))]
 }
 
@@ -41,8 +41,8 @@ pub fn History::subscription(self : History) -> SurfaceEffect {
   SurfaceEffect::Subscribe("history", obj(self.params()))
 }
 
-fn append_history(rows : Array[HistoryRow], prefix : String, kind : String, data : base_codec::Json, entries : Array[base_codec::Json]) -> Unit {
-  let entry = if entries.is_empty() { base_codec::Json::Null } else { entries[0] }
+fn append_history(rows : Array[HistoryRow], prefix : String, kind : String, data : codec::Json, entries : Array[codec::Json]) -> Unit {
+  let entry = if entries.is_empty() { codec::Json::Null } else { entries[0] }
   let caption = first(data, ["first", "hint", "text", "title", "summary", "name", "said"])
   let title = if kind == "step" {
     let name = field(data, "name")
@@ -50,7 +50,7 @@ fn append_history(rows : Array[HistoryRow], prefix : String, kind : String, data
   } else { caption }
   let id = prefix + "/" + words(entry)
   rows.push(HistoryRow::{ id, entry, kind, title, data })
-  if kind == "step" && !(get(data, "result") is base_codec::Json::Null) {
+  if kind == "step" && !(get(data, "result") is codec::Json::Null) {
     let result_entry = if entries.length() > 1 { entries[entries.length() - 1] } else { entry }
     rows.push(HistoryRow::{
       id: id + "/result", entry: result_entry, kind: "result",
@@ -59,7 +59,7 @@ fn append_history(rows : Array[HistoryRow], prefix : String, kind : String, data
   }
 }
 
-pub fn History::receive(self : History, value : base_codec::Json) -> Array[SurfaceEffect] {
+pub fn History::receive(self : History, value : codec::Json) -> Array[SurfaceEffect] {
   let shown = self.visible()
   let previous = if self.at < shown.length() { shown[self.at].id } else { "" }
   self.value = value
@@ -112,19 +112,19 @@ fn tool_request(item : HistoryRow) -> Array[SurfaceEffect] {
   ]))]
 }
 
-pub fn History::receive_tool(self : History, id : String, answer : base_codec::Json) -> Unit {
+pub fn History::receive_tool(self : History, id : String, answer : codec::Json) -> Unit {
   if self.expanded == id { self.details = answer }
 }
 
 fn History::toggle(self : History, item : HistoryRow) -> Array[SurfaceEffect] {
   if self.expanded == item.id {
     self.expanded = ""
-    self.details = base_codec::Json::Null
+    self.details = codec::Json::Null
     self.requested_detail = false
     return []
   }
   self.expanded = item.id
-  self.details = base_codec::Json::Null
+  self.details = codec::Json::Null
   self.detail_offset = 0
   let entries = array(get(item.data, "entries"))
   self.requested_detail = flag(item.data, "brief") && !entries.is_empty()
@@ -170,14 +170,14 @@ pub fn History::handle(self : History, event : input::Event, height : Int) -> Ar
 
 fn history_kind(item : HistoryRow) -> String {
   match item.kind {
-    "step" if flag(item.data, "failed") => "Error"
-    "step" => "Tool call"
-    "result" if flag(item.data, "failed") => "Error result"
-    "result" => "Tool result"
-    "thought" => "Thought"
-    "received" => "Received"
-    "post" => "Posted"
-    _ => "Note"
+    "step" if flag(item.data, "failed") => "失败"
+    "step" => "工具"
+    "result" if flag(item.data, "failed") => "报错"
+    "result" => "结果"
+    "thought" => "思考"
+    "received" => "收到"
+    "post" => "已发"
+    _ => "记录"
   }
 }
 
@@ -193,30 +193,30 @@ fn add_history_lines(out : Array[HistoryLine], value : String, style : cellbuf::
   }
 }
 
-fn json_pretty_lines(out : Array[HistoryLine], value : base_codec::Json, indent : String, label : String, depth : Int) -> Unit {
+fn json_pretty_lines(out : Array[HistoryLine], value : codec::Json, indent : String, label : String, depth : Int) -> Unit {
   if out.length() >= 4000 { return }
-  if depth >= 12 { add_history_lines(out, indent + label + base_codec::json_stringify(value), muted); return }
+  if depth >= 12 { add_history_lines(out, indent + label + value.stringify(), muted); return }
   match value {
-    base_codec::Json::Obj(fields) if !fields.is_empty() => {
+    codec::Json::Object(fields) if !fields.is_empty() => {
       add_history_lines(out, indent + label + "{", muted)
-      for entry in fields {
+      for entry in fields.to_array() {
         let (name, next) = entry
-        json_pretty_lines(out, next, indent + "  ", base_codec::json_stringify(str(name)) + ": ", depth + 1)
+        json_pretty_lines(out, next, indent + "  ", str(name).stringify() + ": ", depth + 1)
       }
       add_history_lines(out, indent + "}", muted)
     }
-    base_codec::Json::Arr(items) if !items.is_empty() => {
+    codec::Json::Array(items) if !items.is_empty() => {
       add_history_lines(out, indent + label + "[", muted)
       for item in items { json_pretty_lines(out, item, indent + "  ", "", depth + 1) }
       add_history_lines(out, indent + "]", muted)
     }
-    _ => add_history_lines(out, indent + label + base_codec::json_stringify(value), cellbuf::Style::plain())
+    _ => add_history_lines(out, indent + label + value.stringify(), cellbuf::Style::plain())
   }
 }
 
 fn history_text(out : Array[HistoryLine], raw : String) -> Unit {
-  match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(value) => json_pretty_lines(out, value, "", "", 0)
+  match codec::parse_json(raw) {
+    Ok(value) => json_pretty_lines(out, value, "", "", 0)
     _ => add_history_lines(out, raw, cellbuf::Style::plain())
   }
 }
@@ -237,7 +237,7 @@ pub fn myers_lines(before : String, after : String) -> Array[(String, String)] {
   out
 }
 
-fn history_parts(out : Array[HistoryLine], parts : base_codec::Json) -> Unit {
+fn history_parts(out : Array[HistoryLine], parts : codec::Json) -> Unit {
   for part in array(parts) {
     match field(part, "kind") {
       "diff" => { for row_value in array(get(part, "rows")) {
@@ -261,10 +261,10 @@ fn history_parts(out : Array[HistoryLine], parts : base_codec::Json) -> Unit {
 fn History::detail(self : History, item : HistoryRow) -> Array[HistoryLine] {
   let out : Array[HistoryLine] = []
   if self.requested_detail {
-    add_history_lines(out, "Loading transcript entry…", muted)
+    add_history_lines(out, "正在加载执行记录…", muted)
   } else if item.kind == "step" || item.kind == "result" {
     let field_name = if item.kind == "result" { "result" } else { "call" }
-    if self.details is base_codec::Json::Null { history_text(out, field(item.data, field_name)) }
+    if self.details is codec::Json::Null { history_text(out, field(item.data, field_name)) }
     else { history_parts(out, get(self.details, field_name)) }
   } else {
     history_text(out, first(item.data, ["text", "first", "words", "summary"]))
@@ -272,19 +272,19 @@ fn History::detail(self : History, item : HistoryRow) -> Array[HistoryLine] {
   out
 }
 
-pub fn History::render(self : History, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
-  let title = "Execution history" + (if self.errors { "  /  errors" } else { "" })
+pub fn History::render(self : History, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
+  let title = "执行历史" + (if self.errors { "  /  仅错误" } else { "" })
   let help = match self.jump {
-    Some(value) => "Jump to transcript entry #" + value + "▏"
-    None => if area.w < 60 { "j/k move  Enter expand" } else {
-      "j/k move   g/G first/last   Enter expand   # jump   e errors" + (if flag(self.value, "more") { "   o older" } else { "" })
+    Some(value) => "跳转到记录 #" + value + "▏"
+    None => if area.w < 60 { "j/k 移动  Enter 展开" } else {
+      "j/k 移动   g/G 首尾   Enter 展开   # 跳转   e 仅错误" + (if flag(self.value, "more") { "   o 更早" } else { "" })
     }
   }
-  let body = panel(buf, area, title, help, light=light)
+  let body = panel(buf, area, title, help, light=light, embedded=embedded)
   let visible = self.visible()
   if visible.is_empty() {
     let edge = first(self.value, ["failed", "edge"])
-    row(buf, body, 0, if edge == "" { "No transcript entries" } else { edge }, muted, light=light)
+    row(buf, body, 0, if edge == "" { "暂无执行记录" } else { edge }, muted, light=light, embedded=embedded)
     return
   }
   let start = if self.expanded != "" { self.at } else { max(0, self.at - max(0, body.h - 2)) }
@@ -293,15 +293,15 @@ pub fn History::render(self : History, buf : cellbuf::ScreenBuf, area : cellbuf:
     if y >= body.h { break }
     let item = visible[i]
     let active = i == self.at
-    let label = (if active { "› " } else { "  " }) + "#" + words(item.entry) + "  " + history_kind(item) + "  " + item.title
-    row(buf, body, y, label, if active { selected } else if flag(item.data, "failed") { danger } else { cellbuf::Style::plain() }, light=light)
+    let label = (if active { "› " } else { "  " }) + "#" + words(item.entry) + "  " + history_kind(item) + (if item.title != "" { "  " + item.title } else { "" })
+    row(buf, body, y, label, if active { selected } else if flag(item.data, "failed") { danger } else { cellbuf::Style::plain() }, light=light, embedded=embedded, fill_row=active)
     y = y + 1
     if item.id == self.expanded {
       let lines = self.detail(item)
       let offset = min(self.detail_offset, max(0, lines.length() - 1))
       for k in offset..<lines.length() {
         if y >= body.h { break }
-        row(buf, body, y, "    " + lines[k].text, lines[k].style, light=light)
+        row(buf, body, y, "    " + lines[k].text, lines[k].style, light=light, embedded=embedded)
         y = y + 1
       }
     }
@@ -316,16 +316,16 @@ pub struct Inspector {
   thread : Int64
   tab : InspectorTab
   list : ListDetail
-  mut value : base_codec::Json
-  mut agent : base_codec::Json
+  mut value : codec::Json
+  mut agent : codec::Json
 }
 
 pub fn Inspector::new(station : String, session : String, thread : Int64, tab : InspectorTab) -> Inspector {
-  Inspector::{ station, session, thread, tab, list: ListDetail::new(), value: base_codec::Json::Null, agent: base_codec::Json::Null }
+  Inspector::{ station, session, thread, tab, list: ListDetail::new(), value: codec::Json::Null, agent: codec::Json::Null }
 }
 
 pub fn Inspector::subscriptions(self : Inspector) -> Array[SurfaceEffect] {
-  let args = [("station", str(self.station)), ("thread", base_codec::json_int64(self.thread))]
+  let args = [("station", str(self.station)), ("thread", num64(self.thread))]
   match self.tab {
     InspectorTab::Subchats => {
       args.push(("q", str("")))
@@ -341,7 +341,7 @@ pub fn Inspector::subscriptions(self : Inspector) -> Array[SurfaceEffect] {
   }
 }
 
-pub fn Inspector::receive(self : Inspector, topic : String, value : base_codec::Json) -> Array[SurfaceEffect] {
+pub fn Inspector::receive(self : Inspector, topic : String, value : codec::Json) -> Array[SurfaceEffect] {
   let rows : Array[DetailRow] = []
   if topic == "chat" {
     for agent in array(get(value, "agents")) {
@@ -378,7 +378,7 @@ pub fn Inspector::receive(self : Inspector, topic : String, value : base_codec::
     }
     InspectorTab::Outline => {
       let days = array(get(value, "days"))
-      let seqs : Array[base_codec::Json] = []
+      let seqs : Array[codec::Json] = []
       for day in days {
         for seq in array(get(day, "seqs")) {
           if seqs.length() < 100 { seqs.push(seq) }
@@ -386,7 +386,7 @@ pub fn Inspector::receive(self : Inspector, topic : String, value : base_codec::
       }
       if !seqs.is_empty() {
         return [SurfaceEffect::Request("outline", "chat.outline.rows", obj([
-          ("station", str(self.station)), ("thread", base_codec::json_int64(self.thread)), ("seqs", base_codec::Json::Arr(seqs)),
+          ("station", str(self.station)), ("thread", num64(self.thread)), ("seqs", codec::Json::Array(seqs)),
         ]))]
       }
     }
@@ -396,14 +396,14 @@ pub fn Inspector::receive(self : Inspector, topic : String, value : base_codec::
   []
 }
 
-pub fn Inspector::receive_outline(self : Inspector, value : base_codec::Json) -> Unit {
+pub fn Inspector::receive_outline(self : Inspector, value : codec::Json) -> Unit {
   let out : Array[DetailRow] = []
-  let items = if value is base_codec::Json::Arr(_) { value } else { get(value, "items") }
+  let items = if value is codec::Json::Array(_) { value } else { get(value, "items") }
   for item in array(items) {
     let seq = get(item, "seq")
     out.push(DetailRow::{
       id: words(seq), label: field(item, "words"), note: field(item, "author") + "  " + field(item, "clock"), lines: [field(item, "words")],
-      open: Some(SurfaceEffect::Navigate("Chat", obj([("station", str(self.station)), ("thread", base_codec::json_int64(self.thread)), ("seq", seq)]))),
+      open: Some(SurfaceEffect::Navigate("Chat", obj([("station", str(self.station)), ("thread", num64(self.thread)), ("seq", seq)]))),
     })
   }
   self.list.replace(out)
@@ -417,33 +417,33 @@ pub fn Inspector::handle(self : Inspector, event : input::Event, cols : Int, row
   self.list.handle(event, rows, cols < 85)
 }
 
-pub fn Inspector::render(self : Inspector, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
+pub fn Inspector::render(self : Inspector, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
   let title = match self.tab {
-    InspectorTab::Subchats => "Subchats"
-    InspectorTab::Outline => "Chat outline"
-    InspectorTab::Letters => "Letters"
-    InspectorTab::Agent => "Agent"
+    InspectorTab::Subchats => "子对话"
+    InspectorTab::Outline => "对话大纲"
+    InspectorTab::Letters => "来信"
+    InspectorTab::Agent => "代理"
   }
   if !(self.tab is InspectorTab::Agent) {
-    self.list.render(buf, area, title, "↑↓ select   Enter open   Esc back", "No items", light=light)
+    self.list.render(buf, area, title, "↑↓ 选择   Enter 打开   Esc 返回", "暂无内容", light=light, embedded=embedded)
     return
   }
-  let body = panel(buf, area, title, "c configure a new chat   Esc back", light=light)
+  let body = panel(buf, area, title, "c 新建对话   Esc 返回", light=light, embedded=embedded)
   let config = get(self.agent, "agent")
-  let agent = if config is base_codec::Json::Null { self.agent } else { config }
-  row(buf, body, 0, [field(agent, "runtime"), field(agent, "model"), field(agent, "effort"), field(agent, "speed")].join("  "), heading, light=light)
-  row(buf, body, 1, [field(self.value, "work"), field(self.value, "tokens"), field(self.value, "cost")].join("  "), muted, light=light)
+  let agent = if config is codec::Json::Null { self.agent } else { config }
+  row(buf, body, 0, [field(agent, "runtime"), field(agent, "model"), field(agent, "effort"), field(agent, "speed")].join("  "), heading, light=light, embedded=embedded)
+  row(buf, body, 1, [field(self.value, "work"), field(self.value, "tokens"), field(self.value, "cost")].join("  "), muted, light=light, embedded=embedded)
   let mut y = 3
   for label in ["context", "cache"] {
     let part = get(self.value, label)
-    if !(part is base_codec::Json::Null) {
+    if !(part is codec::Json::Null) {
       let percent = number(get(part, "percent"), 0.0)
-      row(buf, body, y, label + "  " + (if flag(part, "unknown") { "" } else { meter(percent / 100.0, 18) + "  " }) + field(part, "text"), good, light=light)
+      row(buf, body, y, label + "  " + (if flag(part, "unknown") { "" } else { meter(percent / 100.0, 18) + "  " }) + field(part, "text"), good, light=light, embedded=embedded)
       y = y + 1
     }
   }
   for item in array(get(self.value, "latest")) {
-    row(buf, body, y + 1, field(item, "text"), cellbuf::Style::plain(), light=light)
+    row(buf, body, y + 1, field(item, "text"), cellbuf::Style::plain(), light=light, embedded=embedded)
     y = y + 1
   }
 }

@@ -26,10 +26,22 @@ struct AcpProcess {
   mut owner : String
   // Whether a turn is opening its session or setting it up, its prompt not written yet: no next process could follow it.
   mut opening : Bool
+  // Whether this process was launched under `stillfail-station-pion agy-upstream-proxy` (never allowed to fall back to HTTP MCP).
+  mut proxied : Bool
+  // True when an adopted process's launched transport could not be confirmed from runner metadata (refuses HTTP MCP reopen).
+  mut transport_unknown : Bool
+  // Effective opt-in `agyFastReset` flag for this process (`Some(v)` from handover snapshot or first resolved launch).
+  mut fast_reset : Option[Bool]
 }
 
 fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input : RunnerInput, state : AgyState) -> AcpProcess {
-  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,station_drivers::runtime_kind_to_str(spec.runtime)),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false}
+  let proxied = (spec.runtime is Agy) && spec.bridge_script.is_some()
+  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,station_drivers::runtime_kind_to_str(spec.runtime)),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None}
+}
+
+// Forward a live ACP step through `bridge_emit_live` with the current run's secret redaction list.
+fn acp_emit_live(input : RunnerInput, secrets : Array[String]) -> (String) -> Unit {
+  fn(ev : String) -> Unit { let _ = bridge_emit_live(input,ev,secrets) }
 }
 
 // One turn of an ACP runtime (acp.ts: Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build), its process started for
@@ -38,7 +50,7 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
 fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?)
   let result = acp_exchange(Some(w),p,spec,prompt,input,stop)
-  match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop),e); Ok(_) => () }
+  match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop),e,on_live=acp_emit_live(input,AcpRun::of(spec,input).secrets)); Ok(_) => () }
   p.state.close(w)
   result
 }
@@ -92,6 +104,9 @@ fn AcpOpening::send(self : AcpOpening, io : AgentIo, ask : AcpAsk) -> Result[Uni
 fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, run : AcpRun, input : RunnerInput, said : String) -> Result[Unit,String] {
   if self.sent < self.asks.length() { self.sent = self.sent + 1; return self.send(p.io,self.asks[self.sent-1]) }
   if self.stage == 1 {
+    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !spec.mcp_config_json.unwrap_or("").contains("unix://")) {
+      return Err("proxied Antigravity process cannot fall back to HTTP MCP")
+    }
     self.stage = 2
     let can_resume = match w { Some(world) => run.resumable(world,input,self.session); None => false }
     if !can_resume { self.session = "" }
@@ -106,7 +121,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   // (the prompt goes by its own id, `prompt:` and a fresh UUID, as acp.ts names it)
   self.prompt_id = "prompt:" + match w { Some(world) => new_id(world); None => fresh_id() }
   p.owner = self.prompt_id
-  p.kept.prompted(self.prompt_id,said)
+  p.kept.prompted(self.prompt_id,said,on_live=acp_emit_live(input,run.secrets))
   self.send(p.io,acp_ask(self.prompt_id,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(self.session)),("prompt",blocks)])))?
   p.opening = false
   if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,self.session)) { return Err("station stopped") }
@@ -116,8 +131,9 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
 
 // A turn on `p`: its session opened first where none is open on it, then the prompt given (`prompt` "" for a turn already
 // under way on a process taken up, adopt_turn.pion: nothing written, its answer read as whatever prompt's it is).
-fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
+fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false) -> Result[Unit,String] {
   let run = AcpRun::of(spec,input)
+  run.agy_retry_experiments = retry_open && p.session == ""
   let said = if prompt == "" { "" } else { prompt_text(UserInput::from_json(prompt)?.message) }
   let state = p.state
   let kept = p.kept
@@ -129,7 +145,11 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.send(p.io,o.waiting)?
   } else if prompt != "" && p.tools != "" && p.tools != input.mcp_url {
     // (the station's tools told elsewhere since it opened, a station of another port taking it up: its session opened
-    // again on this process with the tools as they are now, a new one where it will not load)
+    // again on this process with the tools as they are now, a new one where it will not load; never hand an HTTP URL
+    // to a proxied or unknown-transport Antigravity process)
+    if (p.proxied || p.transport_unknown) && (spec.bridge_script.is_none() || !spec.mcp_config_json.unwrap_or("").contains("unix://")) {
+      return Err("proxied Antigravity process cannot fall back to HTTP MCP")
+    }
     o.stage = 1
     o.session = p.session
     o.next(w,p,spec,run,input,said)?
@@ -146,13 +166,44 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.waiting = acp_ask(p.owner,"session/prompt",base_codec::json_null())
     kept.session.turn.busy = true
   }
-  // host_sessions has no stall reopen loop yet; keep the 15-minute ceiling here until it does.
-  let stall = station_drivers::AcpTurnGuard::with_stall_ms(spec.runtime, station_drivers::ACP_STALL_MS)
+  // host_sessions has no stall reopen loop yet; keep the 15-minute ceiling here until it does, and gate
+  // backgrounded-call stall re-arming behind the profile's opt-in `agyFastReset` toggle (off by default).
+  let agy_fast_reset = if spec.runtime is Agy {
+    match p.fast_reset {
+      Some(v) => v
+      None => {
+        let resolved = match w {
+          Some(world) => {
+            let cfg = disk_json(world, input.data + "/config.json").unwrap_or(base_codec::json_null())
+            agy_fast_reset_for_home(cfg, input.data, input.profile_home).unwrap_or(p.proxied)
+          }
+          None => p.proxied
+        }
+        p.fast_reset = Some(resolved)
+        resolved
+      }
+    }
+  } else {
+    false
+  }
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(
+    spec.runtime,
+    station_drivers::ACP_STALL_MS,
+    background_calls_rearm_stall=agy_fast_reset,
+  )
   stall.stop.busy = true
+  if p.proxied { state.seed_proxy_reset() }
   let _ = stall.arm_stall(clock_monotonic_us()/1000L)
   while true {
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
+      if p.proxied {
+        if stall.is_passive_bg_wait() {
+          state.seed_proxy_reset()
+        } else if state.check_proxy_reset() {
+          let _ = stall.arm_stall(clock_monotonic_us()/1000L)
+        }
+      }
     }
     if stall.tick(clock_monotonic_us()/1000L).is_some() { return Err("agent stalled while waiting for model output") }
     match (p.io.read)()? {
@@ -164,7 +215,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           if method == "session/update" { run.updated(kept,prop(frame,"params"),o.session,o.prompt_id) }
           let pid = o.prompt_id
           let sid = o.session
-          kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) })
+          kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) },on_live=acp_emit_live(input,run.secrets))
+          if p.proxied { state.reset_proxy_rearms() }
           acp_stall_on_frame(stall,frame,o.session,o.stage,o.waiting.id,clock_monotonic_us()/1000L)
           if method != "" {
             if method == "session/update" {
@@ -240,6 +292,27 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   Err("agent stopped")
 }
 
+// Resolve a profile's opt-in `agyFastReset` setting from `config.json` by its resolved `profile_home`.
+fn agy_fast_reset_for_home(cfg : base_codec::Json, data : String, profile_home : String) -> Option[Bool] {
+  if profile_home == "" { return None }
+  match prop(cfg, "profiles") {
+    Arr(xs) => {
+      for j in xs {
+        let rt = field(j, "runtime")
+        if rt != "" && rt != "agy" { continue }
+        let raw_home = field(j, "home")
+        if raw_home == "" { continue }
+        let resolved = if raw_home.starts_with("/") || data == "" { raw_home } else { data + "/" + raw_home }
+        if resolved == profile_home {
+          return Some(prop(j, "agyFastReset") is Bool(true))
+        }
+      }
+    }
+    _ => ()
+  }
+  None
+}
+
 // Whether an ACP content block carries non-empty text (parse_acp `acp_text`).
 fn acp_content_has_text(content : base_codec::Json) -> Bool {
   if field(content,"text") != "" { return true }
@@ -266,19 +339,21 @@ fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec:
       if event == "tool_call" {
         let call = field(update,"toolCallId")
         if call != "" {
+          let cid = prefix + call
+          stall.on_tool_call_start(cid)
           let status = field(update,"status")
-          if status == "completed" || status == "failed" { stall.on_tool_call_end(prefix + call) } else { stall.on_tool_call_start(prefix + call) }
+          if status == "completed" || status == "failed" { stall.on_tool_call_end(cid) }
         }
       } else if event == "tool_call_update" {
         let call = field(update,"toolCallId")
         let status = field(update,"status")
         if call != "" && (status == "completed" || status == "failed") { stall.on_tool_call_end(prefix + call) }
       } else if (event == "agent_message_chunk" || event == "agent_thought_chunk") && acp_content_has_text(prop(update,"content")) {
-        stall.background_open_calls(prefix)
+        stall.on_model_output(prefix, event == "agent_message_chunk")
       }
     } else if method == "" {
       match prop(frame,"id") {
-        Str(id) if (id.starts_with("prompt:") || id.starts_with("steer:")) && waiting_id != "" && id != waiting_id => stall.background_open_calls("call:")
+        Str(id) if (id.starts_with("prompt:") || id.starts_with("steer:")) && waiting_id != "" && id != waiting_id => stall.on_steer()
         _ => ()
       }
     }

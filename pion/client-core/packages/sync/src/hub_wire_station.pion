@@ -315,6 +315,28 @@ fn HubRequest::headers_now(req : HubRequest) -> Array[(String, String)] {
   }
 }
 
+// why the Hub could not carry a request, as the TypeScript core's `HUB_FALLBACK` codes say it (`hub-wire.ts`)
+let HUB_FALLBACK_DOWN : String = "hub_down"
+let HUB_FALLBACK_OFFLINE : String = "station_offline"
+
+/// The code of why the Hub could not carry a request (`hub_can_fallback`'s failure), as the TypeScript core's
+/// `CoreError` code of it: the socket gone `hub_down`, a stream reset by its RST code.
+fn hub_fallback_code(ex : effect::Exit[Unit]) -> String {
+  match ex {
+    effect::Exit::Failed(effect::EffectError::Custom("hub_rst:1")) => HUB_FALLBACK_OFFLINE
+    effect::Exit::Failed(effect::EffectError::Custom("hub_rst:4")) => "workspace_locked"
+    effect::Exit::Failed(effect::EffectError::Custom("hub_rst:6")) => "unsupported"
+    _ => HUB_FALLBACK_DOWN
+  }
+}
+
+/// `headers` saying why the Hub handed the request to the P2P link (`HUB_FALLBACK_HEADER`, the wire's alone).
+fn hub_fell_back(headers : Array[(String, String)], code : String) -> Array[(String, String)] {
+  let out = hub_fallback_stripped(headers)
+  out.push((HUB_FALLBACK_HEADER, code))
+  out
+}
+
 fn hub_can_fallback(ex : effect::Exit[Unit], started : Bool, exposed : Bool, req : HubRequest) -> Bool {
   if exposed {
     return false
@@ -388,25 +410,28 @@ fn HubWrappedStation::route_k(
   fallback_to_mesh : (Array[(String, String)]) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
-  let fallback = fn() -> Unit { fallback_to_mesh(req.headers_now()) }
+  // (on the P2P link as the Hub is not asked: its workspace not routed, or a route that goes on P2P alone)
+  let on_p2p = fn() -> Unit { fallback_to_mesh(req.headers_now()) }
+  // (the Hub could not carry it: why, said on the P2P dial's span, `hub_fell_back`)
+  let fallback = fn(code : String) -> Unit { fallback_to_mesh(hub_fell_back(req.headers_now(), code)) }
   let key = req.workspace + "/" + req.station
   let direct = hub_iroh_only(req.path, req.headers)
   let known = self.pool.station_sleeping(req.workspace, req.station)
   if !self.eligible() || (direct && !known) {
-    fallback()
+    on_p2p()
     return
   }
   let link = match self.pool.link(req.workspace) {
     Some(l) => l
     None => {
-      fallback()
+      fallback(HUB_FALLBACK_DOWN)
       return
     }
   }
   let ready = match link.rosters.get(req.workspace) {
     Some(roster) => roster
     None => {
-      fallback()
+      fallback(HUB_FALLBACK_DOWN)
       return
     }
   }
@@ -422,23 +447,23 @@ fn HubWrappedStation::route_k(
           link.wake_k(req.workspace, req.station, self.eligible, fn(woke : effect::Exit[Unit]) -> Unit {
             match woke {
               effect::Exit::Succeeded(_) if !self.eligible() => k(effect::Exit::Interrupted)
-              effect::Exit::Succeeded(_) if direct => fallback()
+              effect::Exit::Succeeded(_) if direct => on_p2p()
               effect::Exit::Succeeded(_) => self.routed_k(link, req, on_head, on_piece, fallback, k, None, may_fallback=false)
               effect::Exit::Failed(effect::EffectError::Custom("station_wake_forbidden")) => {
                 let why = i18n::tr(self.lang(), "station.core.wakeForbidden")
-                let body = base_codec::json_stringify(base_codec::json_obj([
-                  ("code", base_codec::json_str("forbidden")), ("error", base_codec::json_str(why)),
-                ])).to_bytes()
-                if on_head(403, [("content-type", "application/json")]) { let _ = on_piece(body) }
-                k(effect::Exit::Succeeded(()))
+                k(effect::Exit::Failed(mesh::MeshError::new("forbidden", why, cause=HUB_WAKE_FORBIDDEN).to_effect_error()))
               }
               other => k(other)
             }
           })
           return
         }
-        if link.closed || !link.is_online(key) || direct {
-          fallback()
+        if direct {
+          on_p2p()
+          return
+        }
+        if link.closed || !link.is_online(key) {
+          fallback(if link.closed { HUB_FALLBACK_DOWN } else { HUB_FALLBACK_OFFLINE })
           return
         }
         let cold = req.sse && hub_route(req.path) == "/events" && !hub_query_has(req.path, "since")
@@ -455,7 +480,7 @@ fn HubWrappedStation::route_k(
         }
       }
       effect::Exit::Failed(_) if known || link.is_sleeping(key) => k(effect::Exit::Failed(hub_error("station_sleeping")))
-      effect::Exit::Failed(_) => fallback()
+      effect::Exit::Failed(_) => fallback(HUB_FALLBACK_DOWN)
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
   })
@@ -467,7 +492,7 @@ fn HubWrappedStation::routed_k(
   req : HubRequest,
   on_head : (Int, Array[(String, String)]) -> Bool,
   on_piece : (Bytes) -> Bool,
-  fallback : () -> Unit,
+  fallback : (String) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
   gate : Option[effect::Semaphore],
   may_fallback : Bool = true,
@@ -508,7 +533,7 @@ fn HubWrappedStation::routed_k(
   }, fn(end : effect::Exit[Unit]) -> Unit {
     give_back()
     if may_fallback && !link.is_sleeping(req.workspace + "/" + req.station) && hub_can_fallback(end, started[0], exposed, req) {
-      fallback()
+      fallback(hub_fallback_code(end))
     } else {
       k(end)
     }

@@ -325,6 +325,20 @@ fn handle_chat_looks_op(op : String, args : base_codec::Json) -> Option[String] 
     let out = if present::cj_true(args, "offline") { views::outbox_held(shown, none, lang) } else { shown }
     return Some(ok_resp(base_codec::json_arr(out)))
   }
+  if op == "looks.outgoing" {
+    // (an outbox entry as the chat shows it: a failure kept as its station's code said in `lang`, `errorSaid`)
+    return Some(ok_resp(views::outgoing_shown(get_json(args, "item"), "ck", 1000L, 0, lang)))
+  }
+  if op == "looks.pending" {
+    // (a chat asked for here and not made: its queue as its outbox and why it failed, said in `lang` by its code)
+    let failed = present::cj_text(args, "failed")
+    let code = match base_codec::json_get(args, "failedCode") {
+      Some(base_codec::Json::Null) => None
+      other => other
+    }
+    let view = views::project_pending_chat(present::cj_arr_of(get_json(args, "queue")), failed, code, "a@b.c", 1000L, lang=lang)
+    return Some(ok_resp(view))
+  }
   if op == "looks.moving" {
     return Some(ok_resp(pcl_opt(views::moving_of(get_json(args, "chats"), pcl_strs(get_json(args, "keys")), pcl_named(args), lang))))
   }

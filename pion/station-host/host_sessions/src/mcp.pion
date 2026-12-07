@@ -338,7 +338,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
       }
       "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
-      "job_start" | "job_list" | "job_log" | "job_stop" => match job_tool(w,db,jobs,schedule,owner.rooms,session,call_name,coerced,id,done) { Some(v) => v; None => return None }
+      "job_start" | "job_list" | "job_log" | "job_stop" => match mcp_dispatch_job_tool(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, jobs, schedule, owner.rooms, session, call_name, coerced, id, done) { Some(v) => v; None => return None }
       "search" => {
         let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
         if waits.submit(Tool(call)) { return None }
@@ -346,7 +346,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       }
       "secret_list" | "secret_use" | "secret_run" | "secret_save" | "secret_describe" | "secret_delete" | "secret_cancel" | "secret_reask" => {
         if vault.is_none() { return Some(failure(id,-32601,"vault unavailable")) }
-        let result = vault_command(w,waits,grants,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done,connects=connects)
+        let result = vault_command(w,waits,grants,owner.box,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done,connects=connects)
         match result { Ok(_) => return None; Err(e) => text_result(e,true) }
       }
       "mcp_servers" => match owner.mcp {
@@ -355,7 +355,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       }
       "password_use" | "password_run" | "password_cancel" => {
         let svc = match passwords { Some(p) => p; None => return Some(failure(id,-32601,"password manager unavailable")) }
-        let result = password_command(svc,waits,grants,owner.rooms,call_name,db,session,coerced,id,done)
+        let result = password_command(svc,waits,grants,owner.box,owner.rooms,call_name,db,session,coerced,id,done)
         match result { Ok(_) => return None; Err(e) => text_result(e,true) }
       }
       "feedback_send" | "feedback_reply" if !remoting.feedback => return Some(failure(id, -32602, "unknown tool: " + call_name))
@@ -431,7 +431,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         if waits.submit(ProjectManage(job)) { return None }
         text_result("the station is busy; ask again shortly",true)
       }
-      "chat_post" => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done,plane=plane) {
+      "chat_post" => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done,plane=plane,stands=Some(remoting.connect_stands)) {
         Some(Some(res)) => res
         Some(None) => return None
         None => guarded_post(w,db,owner,session,coerced)
@@ -511,6 +511,13 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
     }
   }
   Some(reply(200, RpcResult::{jsonrpc: "2.0", id: id, result: tool_out}.to_json()))
+}
+
+fn mcp_dispatch_job_tool(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, call_name : String, coerced : base_codec::Json, id : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
+  match call_name {
+    "job_start" | "job_list" | "job_log" | "job_stop" => job_tool_with(now, probe_ready, db, jobs, schedule, rooms, session, call_name, coerced, id, done)
+    _ => Some(text_result("unknown job tool: " + call_name, true))
+  }
 }
 
 // A chat as its messages are headed (messages.ts `senderTitle`): its thread's name, its own title, else its key.

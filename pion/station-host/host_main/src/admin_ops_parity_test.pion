@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_upkeep"
+import "station_sys"
 
 test "parity(egress): admin_ops host_sample_cached refreshes egress and slow host sample off-thread without blocking" {
   let replies : Array[Result[String, String]] = [
@@ -74,4 +75,117 @@ test "parity(egress): admin_ops host_sample_cached refreshes egress and slow hos
     None => panic("expected retained egress after failed recheck")
   }
   debug_assert(base_codec::json_stringify(eg3) == "{\"country\":\"JP\",\"colo\":\"NRT\"}", "JP/NRT retained")
+}
+
+// Mirrors `station/test/profiles-service.test.ts:29-47`.
+test "parity(profiles-service): validate_config_put validates service registry, service id, and forbids runtime" {
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      Ok(v) => v
+      Err(e) => panic("json parse failed: " + e)
+    }
+  }
+  let base = parse("{\"profiles\":[{\"id\":\"gpu-1\",\"home\":\"homes/gpu-1\",\"access\":{\"kind\":\"service\",\"service\":\"fake-gpu\"}}]}")
+  debug_assert(validate_config_put_with_services(base, ["fake-gpu"]).is_ok(), "registered service passes")
+
+  // Unregistered service is rejected.
+  match validate_config_put_with_services(base, []) {
+    Err(e) => debug_assert(e.contains("unknown service fake-gpu"), "expected unknown service error, got: " + e)
+    Ok(_) => panic("unregistered service must fail")
+  }
+  match validate_config_put(base) {
+    Err(e) => debug_assert(e.contains("unknown service fake-gpu"), "default registry rejects fake-gpu: " + e)
+    Ok(_) => panic("default registry must reject fake-gpu")
+  }
+  let colab = parse("{\"profiles\":[{\"id\":\"gpu-1\",\"home\":\"homes/gpu-1\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}]}")
+  debug_assert(validate_config_put(colab).is_ok(), "default registry accepts colab")
+
+  // Invalid service id is rejected (both custom registry and production validate_config_put).
+  let bad_id = parse("{\"profiles\":[{\"id\":\"gpu-1\",\"home\":\"homes/gpu-1\",\"access\":{\"kind\":\"service\",\"service\":\"BAD_ID\"}}]}")
+  match validate_config_put_with_services(bad_id, ["fake-gpu", "BAD_ID"]) {
+    Err(e) => debug_assert(e.contains("valid service id"), "expected valid service id error, got: " + e)
+    Ok(_) => panic("invalid service id must fail")
+  }
+  match validate_config_put(bad_id) {
+    Err(e) => debug_assert(e.contains("valid service id"), "validate_config_put rejects BAD_ID: " + e)
+    Ok(_) => panic("validate_config_put must reject BAD_ID")
+  }
+
+  // Setting runtime on a service profile is rejected (both custom registry and production validate_config_put).
+  let with_rt = parse("{\"profiles\":[{\"id\":\"gpu-1\",\"home\":\"homes/gpu-1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"service\",\"service\":\"fake-gpu\"}}]}")
+  match validate_config_put_with_services(with_rt, ["fake-gpu"]) {
+    Err(e) => debug_assert(e.contains("cannot specify a runtime"), "expected runtime-forbid error, got: " + e)
+    Ok(_) => panic("service profile with runtime must fail")
+  }
+  let colab_rt = parse("{\"profiles\":[{\"id\":\"gpu-1\",\"home\":\"homes/gpu-1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}]}")
+  match validate_config_put(colab_rt) {
+    Err(e) => debug_assert(e.contains("cannot specify a runtime"), "validate_config_put rejects runtime on colab: " + e)
+    Ok(_) => panic("validate_config_put must reject runtime on colab")
+  }
+
+  // Real POST /parts/ask/config.put route handler: invalid profiles return 400 and leave config.json untouched;
+  // valid colab service profile returns 200 and persists to config.json.
+  let dir = station_sys::tmpdir() + "/config-put-svc-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir config-put")
+  let cfg_path = dir + "/config.json"
+  let initial_cfg = "{\"profiles\":[{\"id\":\"orig\",\"home\":\"homes/orig\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}]}"
+  debug_assert(station_sys::write_file_atomic(cfg_path, initial_cfg.to_bytes(), 384), "write initial config.json")
+  let mut notify_count = 0
+  let write_disk = fn(whole : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+    let text = base_codec::json_stringify(base_codec::json_obj(whole))
+    if station_sys::write_file_atomic(cfg_path, text.to_bytes(), 384) { Ok(()) } else { Err("write failed") }
+  }
+  let on_written = fn() -> Unit { notify_count += 1 }
+
+  for bad_raw in [
+    "{\"profiles\":[{\"id\":\"gpu-1\",\"home\":\"homes/gpu-1\",\"access\":{\"kind\":\"service\",\"service\":\"fake-gpu\"}}]}",
+    "{\"profiles\":[{\"id\":\"gpu-1\",\"home\":\"homes/gpu-1\",\"access\":{\"kind\":\"service\",\"service\":\"BAD_ID\"}}]}",
+    "{\"profiles\":[{\"id\":\"gpu-1\",\"home\":\"homes/gpu-1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}]}",
+  ] {
+    let reply = handle_config_put_request(bad_raw, write_disk, on_written)
+    debug_assert(reply.status == 400, "POST /parts/ask/config.put must return 400 for invalid service profile, got " + reply.status.to_string())
+    debug_assert(notify_count == 0, "invalid config.put must not notify share actor")
+    let on_disk = match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => panic("read config.json") }
+    debug_assert(on_disk == initial_cfg, "config.json must stay unchanged after rejected config.put")
+  }
+
+  let ok_raw = "{\"profiles\":[{\"id\":\"gpu-2\",\"home\":\"homes/gpu-2\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}]}"
+  let ok_reply = handle_config_put_request(ok_raw, write_disk, on_written)
+  debug_assert(ok_reply.status == 200 && notify_count == 1, "valid colab config.put returns 200 and notifies share")
+  let updated = match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => panic("read updated config.json") }
+  debug_assert(updated.contains("\"gpu-2\""), "config.json updated with valid colab profile")
+  let _ = station_sys::unlink(cfg_path)
+  let _ = station_sys::rmdir(dir)
+}
+
+test "parity(accounts-config): /parts/ask/config.put validates via validate_config_put before writing" {
+  let writes : Array[Int] = [0]
+  let writer = fn(_whole : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+    writes[0] = writes[0] + 1
+    Ok(())
+  }
+  let noop = fn() -> Unit { () }
+  // 1. Valid config with dsh effort=max, grok effort=high, devin effort=high, and colab service passes 200 and writes.
+  let ok_rep = handle_config_put_request(
+    "{\"profiles\":[{\"id\":\"cb\",\"home\":\"homes/cb\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}],\"connects\":[{\"id\":\"a\",\"bind\":{\"runtime\":\"dsh\",\"effort\":\"max\"}},{\"id\":\"b\",\"bind\":{\"runtime\":\"grok\",\"effort\":\"high\"}},{\"id\":\"c\",\"bind\":{\"runtime\":\"devin\",\"effort\":\"high\"}}]}",
+    writer,
+    noop,
+  )
+  debug_assert(ok_rep.status == 200, "valid config.put returns 200: " + ok_rep.body)
+  debug_assert(writes[0] == 1, "valid config.put calls writer once")
+
+  // 2. Invalid drive.roots=4 -> 400, writer NOT called.
+  let bad_drive = handle_config_put_request("{\"drive\":{\"roots\":4}}", writer, noop)
+  debug_assert(bad_drive.status == 400 && bad_drive.body.contains("drive.roots"), "bad drive.roots rejected 400: " + bad_drive.body)
+  debug_assert(writes[0] == 1, "bad drive.roots does not write")
+
+  // 3. Unknown service -> 400, writer NOT called.
+  let bad_svc = handle_config_put_request("{\"profiles\":[{\"id\":\"s\",\"home\":\"homes/s\",\"access\":{\"kind\":\"service\",\"service\":\"unknown-svc\"}}]}", writer, noop)
+  debug_assert(bad_svc.status == 400 && bad_svc.body.contains("unknown service"), "unknown service rejected 400: " + bad_svc.body)
+  debug_assert(writes[0] == 1, "unknown service does not write")
+
+  // 4. Unknown field in automaticDecisions.completion -> 400, writer NOT called.
+  let bad_dec = handle_config_put_request("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"extra\":1}}}", writer, noop)
+  debug_assert(bad_dec.status == 400 && bad_dec.body.contains("unknown field"), "bad automaticDecisions rejected 400: " + bad_dec.body)
+  debug_assert(writes[0] == 1, "bad automaticDecisions does not write")
 }

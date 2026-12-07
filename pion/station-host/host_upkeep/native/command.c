@@ -181,6 +181,25 @@ int upkeep_program_on(const char *path, const char *name) {
     return path && name && cmd_find_on(path, name, found, sizeof found);
 }
 
+/* The directory this program's executable is in, UTF-8, through the wide API (NULL: not told): where a release keeps
+   stillfail-runner.exe beside it (process_watch_win.pion). */
+char *upkeep_exe_dir(int *length) {
+    wchar_t *path = (wchar_t *)malloc(32768 * sizeof(wchar_t));
+    if (!path) return NULL;
+    DWORD n = GetModuleFileNameW(NULL, path, 32768);
+    wchar_t *slash = n > 0 && n < 32768 ? wcsrchr(path, L'\\') : NULL;
+    char *out = NULL;
+    if (slash) {
+        *slash = 0;
+        int need = WideCharToMultiByte(CP_UTF8, 0, path, -1, NULL, 0, NULL, NULL);
+        out = need > 0 ? (char *)malloc((size_t)need) : NULL;
+        if (out && WideCharToMultiByte(CP_UTF8, 0, path, -1, out, need, NULL, NULL) <= 0) { free(out); out = NULL; }
+        if (out && length) *length = (int)strlen(out);
+    }
+    free(path);
+    return out;
+}
+
 /* POSIX env(1)'s front as the callers write it, Windows having no env program:
    `env [-i] [-u NAME]... [NAME=VALUE]... program args... [2>&1]`, the last word a shell's merging of errors. The
    program is found on the PATH it is given (else this process's) as an .exe, else an npm shim (.cmd, .bat), which
@@ -719,7 +738,8 @@ done:
     return out;
 }
 
-/* (Windows' alone: machine_logins.pion reads the C runtime's environment and the file system here) */
+/* (Windows' alone: machine_logins.pion reads the C runtime's environment and the file system here, process_watch_win.pion
+   the directory of the executable) */
 char *upkeep_env(const char *name, int *length) {
     (void)name;
     (void)length;
@@ -730,6 +750,11 @@ int upkeep_program_on(const char *path, const char *name) {
     (void)path;
     (void)name;
     return 0;
+}
+
+char *upkeep_exe_dir(int *length) {
+    (void)length;
+    return NULL;
 }
 
 /* Non-blocking, non-reaping check via waitid(WNOWAIT): returns 1 if pid exited/terminated

@@ -40,3 +40,21 @@ test "a chat's platform files go once in the first pass, to a station keeping sh
   ho_check(now.get("deferred_files").unwrap_or(0) == 1 && now.get("shown_chats").unwrap_or(0) == 1, "files once and the showing")
   db.close()
 }
+
+test "connects_there leaves internal chat/ember/stillfail connects unmapped while mapping platform connects" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+  ho_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s-int','ember','s-int','claude','cc','/w1','t1',1,1),('s-chat','chat','s-chat','claude','cc','/w2','t2',1,1),('s-sf','stillfail','s-sf','claude','cc','/w3','t3',1,1)", []).is_ok(), "internal sessions")
+  ho_check(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(10,'chat','CHAT','10',1,'s-int'),(11,'slack','C1','11',1,NULL),(12,'feishu','F1','12',1,NULL)", []).is_ok(), "threads")
+  ho_check(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s-int','chat',1),(10,'s-chat','chat',1)", []).is_ok(), "internal joins")
+  let internal_only = match connects_there(db, ["s-int", "s-chat", "s-sf"], "st-here", "st-to") { Ok(j) => j; Err(e) => panic(e) }
+  ho_check(base_codec::json_stringify(internal_only) == "{}", "internal connects must not map: " + base_codec::json_stringify(internal_only))
+
+  ho_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s-ext','slack-1','s-ext','claude','cc','/w4','t4',1,1)", []).is_ok(), "external session")
+  ho_check(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(11,'s-ext','slack-1',1),(12,'s-ext','feishu-1@st-to',1)", []).is_ok(), "external joins")
+  let mixed = match connects_there(db, ["s-int", "s-ext"], "st-here", "st-to") { Ok(j) => j; Err(e) => panic(e) }
+  ho_check(jget(mixed, "chat") is Null && jget(mixed, "ember") is Null, "chat/ember never mapped in mixed handover")
+  ho_check(match jget(mixed, "slack-1") { Str(s) => s == "slack-1@st-here"; _ => false }, "local platform connect maps to @here")
+  ho_check(match jget(mixed, "feishu-1@st-to") { Str(s) => s == "feishu-1"; _ => false }, "destination platform connect unwraps to local id")
+  db.close()
+}

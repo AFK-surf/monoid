@@ -234,7 +234,7 @@ const moved = (path: unknown, from: string, to: string): unknown => {
 
 /// A connect as it is here: one the move maps, the station's own chats' as named now.
 export function connectHere(connect: string, connects: Record<string, string>): string {
-  if (FORMER_OWN_NAMES.includes(connect)) return STILLFAIL_CONNECT;
+  if (connect === STILLFAIL_CONNECT || FORMER_OWN_NAMES.includes(connect)) return STILLFAIL_CONNECT;
   return connects[connect] ?? connect;
 }
 

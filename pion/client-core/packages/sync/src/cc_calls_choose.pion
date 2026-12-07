@@ -104,7 +104,6 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
   let headers : Array[(String, String)] = [
     ("accept", "application/json"),
     ("content-type", "application/json"),
-    ("stillfail-runtimes", "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro"),
   ]
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still() {
@@ -156,6 +155,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
             match inline_ov {
               Some(ov) => {
                 let _ = store::upsert_station_doc(self.db, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now()))
+                self.clear_station_overview_baselines(canon)
                 self.choose_overview_came(canon)
                 self.read_profile_pace_if_shown(canon)
                 self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
@@ -176,7 +176,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
         if req.method != "GET" && req.effect.changes_archive() { self.archive_changed(canon) }
         k(Ok(parsed))
       } else {
-        k(Err(station_http_error(lang, reply.status, reply.body)))
+        k(Err(station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)))
       }
     }
     fk(effect::Exit::Succeeded(()))
@@ -207,7 +207,10 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
 }
 
 /// Someone else's preset of a workspace as last read (`views/presets.ts` `othersFound`), as a record.
-fn ClientCore::choose_others_found(self : ClientCore, id : String) -> Option[base_codec::Json] {
+fn ClientCore::choose_others_found(self : ClientCore, ws : String, id : String) -> Option[base_codec::Json] {
+  let (records, _) = self.other_presets_all(ws, self.choose_listed(ws))
+  if let Some(r) = records.get(id) { return Some(r) }
+  if ws != self.workspace { return None }
   for i in 0..<self.other_presets_held.length() {
     let r = self.other_presets_held[i]
     if r.id != id || r.gone {
@@ -308,7 +311,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       // (someone else's: kept with its content as read now, so that the page and what it binds hold with its station
       // away)
       let (records, _) = self.choose_presets_held(scope_ws)
-      let other = if preset.length() > 0 && held_record(records, preset).is_none() { self.choose_others_found(preset) } else { None }
+      let other = if preset.length() > 0 && held_record(records, preset).is_none() { self.choose_others_found(scope_ws, preset) } else { None }
       let kept : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(preset)), ("station", base_codec::json_str(preset_station))]
       match other {
         Some(o) => kept.push(("record", o))
@@ -911,8 +914,8 @@ fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_
     Some(h) => present::cj_arr_of(h)
     None => []
   }
-  let opts = match self.choose_overview(station) {
-    Some(o) => present::station_models(o, self.choose_now(), lang)
+  let opts = match self.choose_model_overview(station) {
+    Some(o) => self.choose_models_of(station, o, choose_scope_of(station), None)
     None => []
   }
   let norm_entry = fn(v : base_codec::Json) -> base_codec::Json {

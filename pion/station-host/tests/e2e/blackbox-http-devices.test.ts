@@ -5,7 +5,10 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -95,6 +98,85 @@ test("blackbox HTTP: /devices CRUD, scan & pair routes enforce RBAC, validation,
     assert.equal(rCancel.status, 200, rCancel.text);
     const pairOne = await ask(homeOwner, "POST", "/devices/no-such/pair", {});
     assert.ok(pairOne.status === 404 || pairOne.status === 400 || pairOne.status === 422, pairOne.text);
+
+    // 4. Non-empty device CRUD, validation, duplicate-name rejection, cross-workspace isolation & MCP device_list/device_use.
+    const camSrv = createServer((sock) => sock.on("data", (c) => sock.write(c.toString().toUpperCase())));
+    await new Promise<void>((r) => camSrv.listen(0, "127.0.0.1", r));
+    const camPort = (camSrv.address() as AddressInfo).port;
+    try {
+      const addCam = await ask(homeOwner, "POST", "/devices", { name: "cam", kind: "tcp", target: `127.0.0.1:${camPort}` });
+      assert.equal(addCam.status, 200, addCam.text);
+      const camId = addCam.json?.id ?? addCam.json?.device?.id;
+      assert.match(String(camId), /^[0-9a-f]{16}$/, addCam.text);
+
+      // Case-insensitive duplicate name & invalid kinds/targets rejected.
+      const dup = await ask(homeOwner, "POST", "/devices", { name: "CAM", kind: "tcp", target: "10.0.0.1:80" });
+      assert.ok(dup.status >= 400 && dup.status < 500, dup.text);
+      assert.match(dup.text, /named CAM is attached here already/);
+      for (const bad of [
+        { name: "bad1", kind: "tcp", target: "nohost" },
+        { name: "bad2", kind: "usb", target: "a" },
+        { name: "bad3", kind: "serial", target: "ttyUSB0" },
+        { name: "bad4", kind: "serial", target: "/dev/ttyUSB0", baud: 7 },
+      ]) {
+        const rb = await ask(homeOwner, "POST", "/devices", bad);
+        assert.ok(rb.status === 400 || rb.status === 422, `${bad.name}: ${rb.status} ${rb.text}`);
+      }
+
+      const addBoard = await ask(homeOwner, "POST", "/devices", { name: "board", kind: "serial", target: "/dev/ttyUSB0", baud: 9600 });
+      assert.equal(addBoard.status, 200, addBoard.text);
+      const addPixel = await ask(homeOwner, "POST", "/devices", { name: "pixel", kind: "adb", target: "R5CT1234" });
+      assert.equal(addPixel.status, 200, addPixel.text);
+
+      // Non-empty cross-workspace isolation: w1 owner & viewer see 3 devices; w2 sees 0 and cannot delete w1's device.
+      const listW1 = await ask(homeOwner, "GET", "/devices");
+      assert.deepEqual(listW1.json.devices.map((d: any) => d.name).sort(), ["board", "cam", "pixel"]);
+      const listW1V = await ask(homeViewer, "GET", "/devices");
+      assert.deepEqual(listW1V.json.devices.map((d: any) => d.name).sort(), ["board", "cam", "pixel"]);
+      const listW2 = await ask(joinedOwner, "GET", "/devices");
+      assert.deepEqual(listW2.json.devices, [], listW2.text);
+      assert.equal((await ask(joinedOwner, "DELETE", `/devices/${camId}`)).status, 404);
+
+      // Live MCP device_list & device_use on w1 session.
+      const made = await ask(homeOwner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Devices Chat" });
+      assert.equal(made.status, 200, made.text);
+      const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+      const tok = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(made.json.key) as { token: string }).token;
+      db.close();
+      const mcpPort = await given("mcp port", () => readJson(join(a.data, "run", "mcp.json"))?.port ?? readJson(join(a.data, "run", "ports.json"))?.mcp ?? null, station.err) as number;
+      const mcpCall = (id: number, method: string, params: Record<string, unknown> = {}) =>
+        new Promise<any>((resolve, reject) => {
+          const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+          const req = httpRequest({ host: "127.0.0.1", port: mcpPort, path: "/mcp", method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${tok}`, "content-length": Buffer.byteLength(payload) } }, (res) => {
+            let out = "";
+            res.on("data", (d) => (out += d));
+            res.on("end", () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(out)); } });
+          });
+          req.on("error", reject);
+          req.end(payload);
+        });
+      const listed = await mcpCall(1, "tools/call", { name: "device_list", arguments: {} });
+      const listJson = JSON.parse(listed.result?.content?.[0]?.text ?? "{}");
+      assert.deepEqual((listJson.devices ?? []).map((d: any) => d.name).sort(), ["board", "cam", "pixel"], JSON.stringify(listed));
+      assert.ok(Array.isArray(listJson.phones), JSON.stringify(listed));
+
+      // Owner deletes cam -> 200 and removed from both GET /devices and MCP device_list.
+      const delCam = await ask(homeOwner, "DELETE", `/devices/${camId}`);
+      assert.equal(delCam.status, 200, delCam.text);
+      const listAfter = await ask(homeOwner, "GET", "/devices");
+      assert.deepEqual(listAfter.json.devices.map((d: any) => d.name).sort(), ["board", "pixel"]);
+      const listedAfter = await mcpCall(2, "tools/call", { name: "device_list", arguments: {} });
+      const listAfterJson = JSON.parse(listedAfter.result?.content?.[0]?.text ?? "{}");
+      assert.deepEqual((listAfterJson.devices ?? []).map((d: any) => d.name).sort(), ["board", "pixel"], JSON.stringify(listedAfter));
+
+      // Fail-closed ancestor validation: if <data>/devices is a regular file (ENOTDIR), DELETE /devices/:id must return 500.
+      const boardId = addBoard.json?.id ?? addBoard.json?.device?.id;
+      writeFileSync(join(a.data, "devices"), "not-a-directory");
+      const delBadAncestor = await ask(homeOwner, "DELETE", `/devices/${boardId}`);
+      assert.equal(delBadAncestor.status, 500, `regular file at <data>/devices must fail closed 500: ${delBadAncestor.text}`);
+    } finally {
+      camSrv.close();
+    }
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

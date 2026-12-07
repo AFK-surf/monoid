@@ -51,6 +51,7 @@ import {
   BOX_KEY,
   BOX_PUB,
 } from "../src/views/vault.ts";
+import { passwordCardAnswer } from "../src/views/passwords.ts";
 import {
   TAG,
   boxPublic,
@@ -4807,6 +4808,256 @@ test("single-flight cold-start loadConfig cannot overwrite newer committed setSe
     core.close();
   }
 });
+
+test("password reconciliation: terminal history settles cards, deny/approve recover from cache miss, 409 conflict, and gone requests without false settling", async () => {
+  const email = "reconcile@example.com";
+  const masterPassword = "reconcile-master-pw";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const mk = deriveMasterKey(masterPassword, email, kdf);
+  const pwHash = deriveMasterPasswordHash(mk, masterPassword);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 11 + 3) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretchMasterKey(mk), new Uint8Array(16).fill(0x41));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x42));
+
+  const stationPriv = new Uint8Array(32).fill(0x55);
+  const stationPub = x25519.getPublicKey(stationPriv);
+  const box = `x25519:${hex(stationPub)}`;
+
+  let requestsReply: () => unknown = () => ({
+    requests: [],
+    history: [{ id: "pw-hist-exp", status: "expired" }],
+  });
+  let denyStatus = 200;
+  let grantStatus = 200;
+  const postedDenials: Record<string, unknown>[] = [];
+  const postedGrants: Record<string, unknown>[] = [];
+  const secureStore = new Map<string, Uint8Array>();
+
+  const { host, core, push } = await started(
+    {},
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.void;
+      stationReplies(h, (req) => {
+        const path = req.url.replace("https://stillfail.test/admin/api", "");
+        if (req.method === "GET" && path === "/passwords/requests") {
+          return requestsReply();
+        }
+        if (req.method === "POST" && path === "/passwords/denials") {
+          const body = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as Record<string, unknown>;
+          postedDenials.push(body);
+          return denyStatus === 200 ? { ok: true } : status(denyStatus, { error: "already decided" });
+        }
+        if (req.method === "POST" && path === "/passwords/grants") {
+          const body = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as Record<string, unknown>;
+          postedGrants.push(body);
+          return grantStatus === 200 ? { ok: true } : status(grantStatus, { error: "already decided" });
+        }
+        return undefined;
+      });
+    },
+  );
+  const signer = await Effect.runPromise(Signer.make(host));
+  const deviceId = "ef".repeat(32);
+  const genesisRaw = next("ws", null, 1000, "genesis", {
+    owner: "me",
+    origins: ["https://stillfail.test"],
+    rp_id: "stillfail.test",
+    cloud_keys: {},
+    members: [{ sub: "me", email, role: "owner" }],
+    devices: [{ id: deviceId, sub: "me", kind: "app", label: "this", sign_key: signer.id }],
+    passkeys: [],
+    stations: [],
+    gateways: [],
+  });
+  const genesis: Entry = {
+    ...genesisRaw,
+    sig: {
+      key: signer.id,
+      alg: "Ed25519",
+      sig: signer.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...fromHex(entryHash(genesisRaw))])),
+    },
+  };
+  await Effect.runPromise(
+    host.storageSet("lock/ws", utf8(JSON.stringify({ entries: [genesis], head: { hash: entryHash(genesisRaw), seq: 1 } }))),
+  );
+
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw-rec.test/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
+    if (req.url.startsWith("https://bw-rec.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes(encodeURIComponent(pwHash))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-rec", refresh_token: "rt-rec", expires_in: 3600, Key: protectedKey, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-rec.test/api/sync")) {
+      return Promise.resolve(
+        jsonResponse(200, {
+          profile: { email, key: protectedKey },
+          folders: [],
+          ciphers: [
+            {
+              id: "c-gh",
+              type: 1,
+              name: enc("GitHub Token"),
+              login: { username: enc("alice"), password: enc("ghp_rec_42"), uris: [] },
+            },
+          ],
+        }),
+      );
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  subscribe(core, ui, 100, { topic: "passwords", workspace: "ws" });
+  await host.settle();
+
+  await askCall(host, core, ui, 1, "password.setEnabled", { workspace: "ws", enabled: true });
+  const conn = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-rec.test",
+    authMode: "password",
+    email,
+    masterPassword,
+    unlockMethod: "password",
+  });
+  assert.equal(conn.error, undefined, JSON.stringify(conn.error));
+
+  // 1) Terminal history entry from initial GET /passwords/requests settles card immediately.
+  const histCard = passwordCardAnswer(core.inner, "ws", { request: "pw-hist-exp", query: "GitHub Token", mode: "env" });
+  assert.equal(histCard.answer, "decided");
+  assert.equal(histCard.status, "expired");
+
+  // 2) password.deny on cache miss refreshes GET /passwords/requests, finds pending request, and posts signed denial.
+  requestsReply = () => ({
+    requests: [
+      {
+        id: "pw-miss-deny",
+        ws: "ws",
+        chat: "CHAT/1",
+        session: "s1",
+        owner: email,
+        query: "GitHub Token",
+        reason: "Cache miss deny",
+        mode: "env",
+        hosts: [],
+        box,
+        at: 1000,
+        status: "pending",
+      },
+    ],
+    history: [],
+  });
+  const dMiss = await askCall(host, core, ui, 3, "password.deny", { workspace: "ws", request: "pw-miss-deny" });
+  assert.equal(dMiss.error, undefined, JSON.stringify(dMiss.error));
+  assert.equal(dMiss.ok?.status, "denied");
+  assert.equal(postedDenials.length, 1);
+
+  // 3) password.deny on cache miss when station cleanly returns 200 without request settles ended.
+  requestsReply = () => ({ requests: [], history: [] });
+  const dGone = await askCall(host, core, ui, 4, "password.deny", { workspace: "ws", request: "pw-gone-deny" });
+  assert.equal(dGone.error, undefined, JSON.stringify(dGone.error));
+  assert.equal(dGone.ok?.status, "ended");
+  const goneCard = passwordCardAnswer(core.inner, "ws", { request: "pw-gone-deny", query: "GitHub Token", mode: "env" });
+  assert.equal(goneCard.answer, "decided");
+  assert.equal(goneCard.status, "ended");
+
+  // 4) password.deny on cache miss when station returns 500 refuses without falsely settling.
+  requestsReply = () => status(500, { error: "down" });
+  const dErr = await askCall(host, core, ui, 5, "password.deny", { workspace: "ws", request: "pw-err-deny" });
+  assert.equal(dErr.error?.code, "password_not_found");
+  const errCard = passwordCardAnswer(core.inner, "ws", { request: "pw-err-deny", query: "GitHub Token", mode: "env" });
+  assert.notEqual(errCard.answer, "decided");
+
+  // 5) POST /passwords/denials 409 refreshes station and reconciles withdrawn status.
+  push("password-request", {
+    id: "pw-409-deny",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: email,
+    query: "GitHub Token",
+    reason: "409 deny",
+    mode: "env",
+    hosts: [],
+    box,
+    at: 1001,
+    status: "pending",
+  });
+  await host.settle();
+  denyStatus = 409;
+  requestsReply = () => ({ requests: [], history: [{ id: "pw-409-deny", status: "withdrawn" }] });
+  const d409 = await askCall(host, core, ui, 6, "password.deny", { workspace: "ws", request: "pw-409-deny" });
+  assert.equal(d409.error, undefined, JSON.stringify(d409.error));
+  assert.equal(d409.ok?.status, "withdrawn");
+  assert.equal(passwordCardAnswer(core.inner, "ws", { request: "pw-409-deny", query: "GitHub Token", mode: "env" }).status, "withdrawn");
+  denyStatus = 200;
+
+  // 6) password.approve on cache miss refreshes station, approves pending request, and settles ghost card on clean absence.
+  requestsReply = () => ({
+    requests: [
+      {
+        id: "pw-miss-approve",
+        ws: "ws",
+        chat: "CHAT/1",
+        session: "s1",
+        owner: email,
+        query: "GitHub Token",
+        reason: "Cache miss approve",
+        mode: "env",
+        hosts: [],
+        box,
+        at: 1002,
+        status: "pending",
+      },
+    ],
+    history: [],
+  });
+  const aMiss = await askCall(host, core, ui, 7, "password.approve", { workspace: "ws", request: "pw-miss-approve" });
+  assert.equal(aMiss.error, undefined, JSON.stringify(aMiss.error));
+  assert.equal(aMiss.ok?.matchedName, "GitHub Token");
+  assert.equal(postedGrants.length, 1);
+
+  requestsReply = () => ({ requests: [], history: [] });
+  const aGone = await askCall(host, core, ui, 8, "password.approve", { workspace: "ws", request: "pw-gone-approve" });
+  assert.equal(aGone.error?.code, "password_not_found");
+  assert.equal(passwordCardAnswer(core.inner, "ws", { request: "pw-gone-approve", query: "GitHub Token", mode: "env" }).answer, "decided");
+
+  // 7) POST /passwords/grants 409 returns error and refreshes station to reconcile settled state.
+  push("password-request", {
+    id: "pw-409-approve",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: email,
+    query: "GitHub Token",
+    reason: "409 approve",
+    mode: "env",
+    hosts: [],
+    box,
+    at: 1003,
+    status: "pending",
+  });
+  await host.settle();
+  grantStatus = 409;
+  requestsReply = () => ({ requests: [], history: [{ id: "pw-409-approve", status: "expired" }] });
+  const a409 = await askCall(host, core, ui, 9, "password.approve", { workspace: "ws", request: "pw-409-approve" });
+  assert.ok(a409.error);
+  await host.settle();
+  const c409 = passwordCardAnswer(core.inner, "ws", { request: "pw-409-approve", query: "GitHub Token", mode: "env" });
+  assert.equal(c409.answer, "decided");
+  assert.equal(c409.status, "expired");
+
+  core.close();
+});
+
 
 
 

@@ -12,6 +12,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "present"
 import "protocol"
 import "sql"
 import "store"
@@ -102,6 +103,10 @@ fn ClientCore::wire_jobs_kept(self : ClientCore, events : StationEvents) -> Unit
   events.closed_jobs = self.jobs_kept.count
   events.job_shown = fn(st : String, id : String) -> Bool { self.job_shown(st, id) }
   let st = events.station
+  // (a session's detail a job's event changed: what shows it told again, its chat's and its card's: `#tellSession`)
+  events.on_job_detail = fn(key : String) -> Unit { self.transcript_touch(st, key) }
+  // (an event of what its searches find: those shown asked again, `sync.ts:2826` `#searchStale`)
+  events.on_searched = fn() -> Unit { self.search_station_changed(st) }
   events.on_jobs_listed = fn() -> Unit {
     if !self.db.is_read_only() {
       let _ = self.db.run(
@@ -394,7 +399,11 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
     None => ()
   }
   match store::job_held(self.db, st, jid) {
-    Some(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    Some(j) => {
+      let clock = self.station_clock()
+      let shown = present::as_shaped("Job", present::present_times(present::job_shown(j, clock), clock))
+      return Some(protocol::CoreEvent::Value(id, shown, None))
+    }
     None => ()
   }
   let name = self.station_display_name(st)

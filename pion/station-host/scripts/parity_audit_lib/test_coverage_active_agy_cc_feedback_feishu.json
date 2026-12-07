@@ -193,7 +193,7 @@
   },
   {
     "ts_file": "station/test/cc.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
@@ -202,13 +202,22 @@
       {
         "file": "pion/station-host/tests/e2e/blackbox-http-cc.test.ts",
         "test": "blackbox HTTP: GET /threads/:id and GET /threads project linked Slack cc destinations sorted by latest activity"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/cc_async_parity_test.pion",
+        "test": "parity(cc): cc_coded restAt, cc_who_display mention/fallback, and cc_failed_notice"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/cc_async_parity_test.pion",
+        "test": "parity(cc): cc_prepare_and_pick re-prepares newly joined sessions and propagates preparation error"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/cc.test.ts:60-154,185-191 (POST /threads/:id/messages async cc copy via connect_pool with real email->user mention lookup, Slack file upload, and station.cc.failed notice)"
+    "bugs_fixed": [
+      "host_connects/src/net_api_surface.pion: added slack_user_of (POST users.lookupByEmail) for email->mention resolution.",
+      "host_sessions/src/cc.pion, members.pion, pool.pion, routes.pion, actor.pion: wired POST /threads/:id/messages async cc forwarding (both normal route and archived-attachment early-return 200 path via post_member_message_with_cc) off-actor via connect_pool (Job::CcSend -> Request::CcDone, attaching DB via sql_db::Db::attach without Store::open migrations), unified destination selection with readops_core::CC_SESSION_KEYS_SQL + CC_INDEXED_THREADS_SQL (matching threadviews.pion:344 NULL-preserving ordering), email->mention lookup, Slack upload-before-post ordering, station.cc.said notice codes with UTF-16 restAt, and station.cc.failed notices."
     ],
-    "notes": "CC thread index installation, Cc::step execution, and real-binary HTTP GET /threads/:id & GET /threads cc destination projection verified; async connect_pool cc forwarding with mention lookup and file upload remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: cc_coded/restAt, cc_prepare_and_pick newly-joined session re-preparation, NULL-preserving ordering over 1 spoken + 20 newer empty destinations, failure propagation, and full live host_sessions::run POST /threads/:id/messages + FakeSlack HTTP E2E (host_connects/tests --wave7b: users.lookupByEmail -> files.getUploadURLExternal -> upload -> chat.postMessage -> files.completeUploadExternal, station-authored entry with 0 deliveries, and station.cc.failed on not_in_channel; archived-attachment early-return 200 path wired via shared post_member_message_with_cc in members.pion:201) all verified and passing."
   },
   {
     "ts_file": "station/test/cc-index-builder.test.ts",
@@ -292,9 +301,9 @@
       "host_sessions/src/profile_jobs.pion & profile_logins.pion & profiles_member.pion & profiles_crud.pion & actor.pion: stamped QuotaAny/AskHost/QuotaChecked with monotonic ticket (> 0) and actor-maintained logical per-profile login_generation (bumped on existing/new profile login completion, PUT /profiles/:id access replacement, forget, and delete; preserved across routine OAuth refresh), enforced strict 30m QUOTA_STANDS_MS unanswered-only retention, stripped internal unanswered marker before persisting quota_json, and transitioned check to login + manager push on current signedOut: true."
     ],
     "missing_assertions": [
-      "station/test/fb44-accounts-revoked.test.ts:47-233,295-328 (end-to-end Accounts/Hub live OAuth provider recheck loop and multi-turn session failover)"
+      "station/test/fb44-accounts-revoked.test.ts:47-233,295-328 (full Accounts/Hub live OAuth provider recheck loop, borrowed old-host stale ok suppression, and live markBorrowUnavailable/revoked integration)"
     ],
-    "notes": "401/403 status detection, quota_blocked classification, account failover selection, and ProfileDoor::apply_quota_checked (ticket/logical login_generation guard, 30m unanswered-only TTL, signedOut -> login + manager notice) are covered; full live Accounts/Hub provider recheck loop remains partial."
+    "notes": "401/403 status detection, quota_blocked classification, selection/failover, and real ProfileDoor::apply_quota_checked 30m unanswered TTL/ticket/login_generation/signedOut guards are covered; full live Accounts/Hub recheck & revocation loop remains partial."
   },
   {
     "ts_file": "station/test/fb44-auth-failover.test.ts",
@@ -315,9 +324,9 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "hub-level automatic failover to another account after auth failure and recheck trigger on revoked account"
+      "station/test/fb44-auth-failover.test.ts: full Hub live turn failover loop switching to another account after auth failure (including borrow.waits suspension, force-recheck, and runner restart)"
     ],
-    "notes": "Account selection failover, host_unreachable preference/fallback, and runtime outcome mapping are covered; full hub-level auth-failure auto-reassignment remains partial."
+    "notes": "Account selection failover, host_unreachable preference/fallback, and runtime outcome mapping are covered; full live Hub failover + borrow suspension integration remains partial."
   },
   {
     "ts_file": "station/test/fb44-claude-revoked.test.ts",
@@ -441,7 +450,7 @@
   },
   {
     "ts_file": "station/test/feishu.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
@@ -456,11 +465,12 @@
         "test": "feishu registration keeps polled credentials across consecutive write failures and saves on recovery"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "station/test/feishu.test.ts:442-929,1145-1240 (full FakeFeishu WebSocket protobuf frame E2E for status-card 1s streaming updates, chat_post to new oc_/ou_ targets, and contact batch_get_id email cache)"
+    "bugs_fixed": [
+      "host_sessions/src/remote_connects.pion: added 1000ms throttling with automatic trailing-edge flush (FEISHU_WORK_PENDING) to feishu_working_dispatch so status-card CardKit streaming updates occur at most once per second without dropping updates arriving within the 1s window.",
+      "host_connects/src/net_api_surface.pion: added FEISHU_EMAIL_CACHE in feishu_resolve_open_id and feishu_user_of so positive contact batch_get_id lookups stay cached across subsequent permission errors."
     ],
-    "notes": "Status card gating (#9052), FeishuThreadsState persistence, inbound thread routing, and registration persistence are covered; full FakeFeishu WS E2E remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: status-card gating (#9052), FeishuThreadsState persistence, inbound routing, registration persistence, and pure-Pion tcp_listen FakeFeishu HTTP + RFC 6455 WS protobuf frame E2E (host_connects/tests --wave7b: live run_feishu_worker im.message.receive_v1 + ACK, live host_sessions connect.call status-card 1s trailing-edge auto-flush & silent DELETE recall, live Hub MCP chat_post to new oc_/oc_t/ou_bob targets with session join verification, and contact batch_get_id email cache) all verified and passing."
   },
   {
     "ts_file": "station/test/feishu-api-files.test.ts",
@@ -509,7 +519,7 @@
   },
   {
     "ts_file": "station/test/feishu-quoted.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/connects_routes_test.pion",
@@ -518,15 +528,18 @@
       {
         "file": "pion/station-host/host_sessions/src/cc_feishu_quoted_parity_test.pion",
         "test": "parity(feishu-quoted): handle_connect_inbound_in_db quoted blockquote, deferred file, already-present skip, and once-per-conversation dedupe"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/feishu_quoted_http_parity_test.pion",
+        "test": "parity(feishu-quoted): handle_connect_inbound persists ev.quoted from parent_id and cross-station forward preserves quoted"
       }
     ],
     "bugs_fixed": [
-      "group_live.pion apply_quoted_context_in_tx deduplicates quoted parent messages per conversation via entries.quotes"
+      "group_live.pion apply_quoted_context_in_tx deduplicates quoted parent messages per conversation via entries.quotes",
+      "host_connects/src/net_api_feishu_ops.pion & live_connects.pion & host_sessions/src/connect_peer_forward.pion, connects_live.pion, routes.pion, actor.pion: wired Feishu inbound parent_id propagation (preserved before peer forwarding), workspace+connect-scoped feishu_should_fetch_quoted, in-flight (ws, connect, channel, thread_ts, parent_id) deduplication (FEISHU_QUOTED_INFLIGHT), and off-actor FeishuQuotedFetchJob -> Request::FeishuQuotedDone routed through handle_connect_inbound."
     ],
-    "missing_assertions": [
-      "station/test/feishu-quoted.test.ts:128,173 (Feishu HTTP provider GET call-count assertions: 0 GETs for already-present messages and at most 1 GET per quoted parent per conversation)"
-    ],
-    "notes": "Feishu inbound thread_ts routing and handle_connect_inbound_in_db -> apply_quoted_context_in_tx quoted blockquote prepending, deferred file attachment, already-present message skip, and once-per-conversation entries.quotes deduplication verified on real SQLite; Feishu HTTP provider GET call-count assertions remain partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: Feishu inbound thread_ts routing, handle_connect_inbound_in_db quoted blockquote/deferred file/dedupe, and pure-Pion tcp_listen FakeFeishu HTTP GET call-count assertions through live host_sessions::run Request::ConnectInbound (host_connects/tests --wave7b: 0 GETs for already-present om_a, exact 1 GET for two concurrent replies om_q+om_r quoting om_t during an in-flight 150ms GET window, bot app message skip, recalled code 230011 resilience, and quoted image deferred file) all verified and passing."
   },
   {
     "ts_file": "station/test/weixin.test.ts",

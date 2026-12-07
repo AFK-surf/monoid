@@ -378,7 +378,7 @@ fn ClientCore::download_fetch_all(self : ClientCore, d : Download, run : Int, k 
         Err(f) => k(Err(f))
         Ok(reply) => {
           if reply.status < 200 || reply.status >= 300 {
-            k(Err(file_fail(station_http_error(self.lang, reply.status, reply.body), reply.status)))
+            k(Err(file_fail(station_http_error(self.lang, reply.status, reply.body, origin=self.cloud_origin), reply.status)))
             return
           }
           let z = match base_codec::json_parse(bytes_to_str(reply.body)) {

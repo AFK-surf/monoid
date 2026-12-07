@@ -247,6 +247,7 @@ test "r2 p1-4 & p2-2: claude auth URL, claude_code_of, output cap, and 15m timeo
   let p = ProfileLogin::{
     id: "login-exp",
     runtime: "claude",
+    service: "",
     home: "/tmp/sf-r2-p2-2-unused/homes/login-exp",
     fresh:true,
     workspace: "",

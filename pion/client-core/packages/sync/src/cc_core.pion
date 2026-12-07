@@ -120,6 +120,8 @@ pub struct ClientCore {
   station_contact_due : Array[ContactDue]
   // what a chat's pages that show all of it asked for (cc_chat_pages.pion): the account's
   chat_page_reads : ChatPagesState
+  /// What the frame's events touched since `touched_refresh` last said (`cc_touched_refresh.pion`).
+  frame_touched : FrameTouched
   // the chats' bug reports' replies kept or dismissed changed (cc_chat_subchats.pion)
   mut feedback_touched : Bool
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
@@ -172,7 +174,20 @@ pub struct ClientCore {
   software_batches : Map[String, SoftwareBatch]
   profile_pace : Map[String, PaceHeld]
   profiles_overview : present::ProfilesOverviewMemo
+  /// A chat's agents' attention as last made (`views.ts` `agent`'s computed): by the agent, what it was made of and
+  /// when; the minute alone does not make it again (`cc_topics_chat.pion` `attention_made_at`).
+  attention_made : Map[String, (String, Int64)]
+  /// What was made for a clock and when, kept while its words hold (`present.ts` `made`, `output.ts` `kept`:
+  /// `cc_made.pion`).
+  made : MadeKept
+  /// The chat's agents' attention as the page being made asked it (`cc_chat_attention.pion`).
+  mut attention_asked : Map[String, AttentionAsked]
+  /// How many times each station's chats' rows were told changed (`data.ts` `listed(station, "chats")`, what a view
+  /// reading them is made again by).
+  chat_rows_moved : Map[String, Int64]
   search_stamps : SearchStamps
+  // the minute clock times in words go out fresh by (`store.ts` `setClock`, cc_minute_clock.pion)
+  minute_clock : MinuteClock
   workspace_marks : views::MarksMemo
   profile_pace_reads : Map[String, PaceRead]
   // what each station said of its agents' memory (`memory`, cc_station_memory_doc.pion)
@@ -230,6 +245,7 @@ pub struct ClientCore {
   pub mut cloud_origin : String
   pub presets_held : Array[views::PresetRecord]
   pub other_presets_held : Array[views::PresetRecord]
+  other_presets_reads : Map[String, OtherPresetsRead]
   pub stars_held : Array[views::StarEntry]
   pub board_drafts_held : Array[views::BoardDraftRecord]
   /// The publication of the person's progress choice in this run (`views/progress.ts` `#seq`), from 1.
@@ -302,7 +318,6 @@ pub struct ClientCore {
   /// What the call being handled says it was asked under (`protocol::call_auth_of`), and whether this connection
   /// has said it for any call (`store.ts` `#authEnforced`): from then on a protected write must say it.
   mut call_auth : Option[protocol::CallAuth]
-  mut call_auth_enforced : Bool
   /// Which account signed in here a workspace is (`workspaces.owner`), as the host knows every account's `/v1/me`
   /// (`set_workspace_owner_reader`); none set, the mounted account's alone (`cc_call_auth.pion`).
   mut workspace_owner_reader : Option[(String) -> Option[String]]
@@ -333,6 +348,7 @@ pub struct ClientCore {
   build_said : BuildSaid
   pub mut device_phone : Bool
   pub mut utc_offset_min : Int
+  pub mut utc_offset_at : Option[(Int64) -> Int]
   pub mut db_account_sub : Option[String]
   pub mut account_epoch : Int64
   pub mut run_epoch : Int64
@@ -358,6 +374,11 @@ pub struct ClientCore {
   station_workloads_seq : Map[String, Int]
   station_usage : StationUsageState
   mut on_prefs_saved : Option[(base_codec::Json) -> Result[Unit, String]]
+  // (the other accounts signed in here beside this one, each with its own core: their `workspaces` entries put in
+  // with this one's, `cc_slots.pion`)
+  mut workspaces_merge : Option[(base_codec::Json) -> base_codec::Json]
+  // (its own listener on `auth`, let go of as it leaves a tracker it shares, `leave_shared_auth`)
+  mut auth_listener : Int
   mut auth_seq : Int
   mut lock_state : Option[lock::LockState]
   mut lock_root : Option[String]
@@ -382,6 +403,14 @@ pub struct ClientCore {
   mut vaults_set_up : Bool
   /// A chat's sharing asked here and not answered yet (`cc_xshare.pion`).
   xshare : XshareAsking
+  /// In-memory overview & projection cache + work counters (`overview_fit.pion`).
+  pub overview_cache : OverviewCache
+  /// Memoized `chat #opened` sub-chat lists (`cc_chat_opened.pion`, LRU max 16).
+  opened_kept : OpenedKeptState
+  /// Cumulative per-part durations in ms (`spent.ts` `timed`, e.g. `"pick.make"`).
+  spent_ms : Map[String, Int64]
+  /// Optional monotonic clock override for `timed_part` (defaults to `self.rt.now()`).
+  mut spent_clock : Option[() -> Int64]
 }
 
 fn default_notify_kinds() -> views::NotifyKindsInput {
@@ -402,10 +431,13 @@ pub fn ClientCore::new(
   transport : StationTransport,
   on_frame_wake : () -> Unit,
   conn_seq : Option[Int64] = None,
+  // (the generations of the core of the account in view, where this one runs beside it for another account signed in
+  // here: one `authGen` / `vaultGen` space for the connection, `core_runtime`'s `account_slots.pion`)
+  shared_auth : Option[AuthGenTracker] = None,
 ) -> ClientCore {
   let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
-  // (the first station's transport says this core's build as every one attached after it does: `station_build.pion`)
-  let build_said = BuildSaid::new()
+  // (the first station's transport says this core's build & capabilities as every one attached after it does: `station_build.pion`)
+  let build_said = BuildSaid::new(lang="zh")
   let reports = ClientReports::new(rt, db.shell)
   let transport = transport.with_build(build_said).with_reported_replies(station, reports, db.shell)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
@@ -419,9 +451,10 @@ pub fn ClientCore::new(
     composers.move_draft(origin, dest, session)
   }
   let sync = SyncScheduler::new(workspace, station, events, transport)
-  let auth = match conn_seq {
-    Some(c) => AuthGenTracker::new(conn_seq=c)
-    None => AuthGenTracker::open_with_db(db)
+  let auth = match (shared_auth, conn_seq) {
+    (Some(shared), _) => shared
+    (None, Some(c)) => AuthGenTracker::new(conn_seq=c)
+    (None, None) => AuthGenTracker::open_with_db(db)
   }
   auth.ensure_workspace(workspace)
   let membership = MembershipAuthority::new()
@@ -482,6 +515,7 @@ pub fn ClientCore::new(
     station_observation_due: [],
     station_contact_due: [],
     chat_page_reads: ChatPagesState::new(),
+    frame_touched: FrameTouched::new(),
     feedback_touched: false,
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
@@ -512,7 +546,12 @@ pub fn ClientCore::new(
     software_batches: Map::new(),
     profile_pace: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
+    attention_made: Map::new(),
+    made: MadeKept::new(),
+    attention_asked: Map::new(),
+    chat_rows_moved: Map::new(),
     search_stamps: SearchStamps::new(),
+    minute_clock: MinuteClock::new(),
     workspace_marks: views::MarksMemo::new(),
     profile_pace_reads: Map::new(),
     link_cards: LinkCards::new(),
@@ -557,6 +596,7 @@ pub fn ClientCore::new(
     cloud_origin: "https://app.still.fail",
     presets_held: [],
     other_presets_held: [],
+    other_presets_reads: Map::new(),
     stars_held: [],
     board_drafts_held: [],
     progress_seq: 1L,
@@ -596,7 +636,6 @@ pub fn ClientCore::new(
     vault_key_asks: [],
     vault: VaultMem::new(),
     call_auth: None,
-    call_auth_enforced: false,
     workspace_owner_reader: None,
     device_notify: None,
     save_device_notify: None,
@@ -621,6 +660,7 @@ pub fn ClientCore::new(
     build_said: build_said,
     device_phone: false,
     utc_offset_min: 0,
+    utc_offset_at: None,
     db_account_sub: None,
     account_epoch: 1L,
     run_epoch: 1L,
@@ -643,6 +683,8 @@ pub fn ClientCore::new(
     station_workloads_seq: Map::new(),
     station_usage: StationUsageState::new(),
     on_prefs_saved: None,
+    workspaces_merge: None,
+    auth_listener: -1,
     auth_seq: 0,
     lock_state: None,
     lock_root: None,
@@ -664,6 +706,10 @@ pub fn ClientCore::new(
     lock_available: true,
     vaults_set_up: false,
     xshare: XshareAsking::new(),
+    overview_cache: OverviewCache::new(),
+    opened_kept: OpenedKeptState::new(),
+    spent_ms: Map::new(),
+    spent_clock: None,
   }
   // The language its person's prefs say (`prefs.ts` `withLang`), any of the five, from the first view on.
   match store::get_device_prefs(db) {
@@ -675,22 +721,27 @@ pub fn ClientCore::new(
     sql::SqlResult::Err(_) => ()
   }
   router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    core.minute_clock_made(topic.name)
     core.evaluate_view_topic(id, topic)
   })
   // (what a subscription's value went under, so a `from` held under another is not taken: `store.ts` `#firstFrom`)
   router.set_gen_of(fn(topic : protocol::Topic) -> (Int64, Int64) {
     (auth.auth_gen_of(topic).to_int64(), auth.vault_gen_of(topic).to_int64())
   })
-  auth.set_station_ws_resolver(fn(st : String) -> String {
-    core.membership.station_workspace(st, fallback_ws=core.workspace)
-  })
-  auth.set_default_workspace_resolver(fn() -> String {
-    core.workspace
-  })
-  let _ = auth.on_boundary(fn(ev : AuthBoundaryEvent) -> Unit {
+  if shared_auth.is_none() {
+    auth.set_station_ws_resolver(fn(st : String) -> String {
+      core.membership.station_workspace(st, fallback_ws=core.workspace)
+    })
+    auth.set_default_workspace_resolver(fn() -> String {
+      core.workspace
+    })
+  }
+  core.auth_listener = auth.on_boundary(fn(ev : AuthBoundaryEvent) -> Unit {
     core.handle_auth_boundary(ev)
   })
   core.outbox.set_meta_fn(fn(ev : CoreEvent) -> outbox::OutboxMeta {
+    // (what it touched kept, as it is told: `touched_refresh`)
+    core.frame_noted(ev)
     let (exp_ws, st) = core_event_scope(ev)
     let ws = if exp_ws.length() > 0 {
       exp_ws
@@ -864,6 +915,37 @@ fn ClientCore::resolve_composer_alias(self : ClientCore, st : String, sess : Str
 
 fn ClientCore::composer_pending_made(self : ClientCore, st : String, want_sess : String, _made_sess : String) -> Unit {
   self.composers.made(st, want_sess)
+}
+
+/// Override the clock used by `timed_part` (used by deterministic tests; `None` restores `self.rt.now()`).
+pub fn ClientCore::set_spent_clock(self : ClientCore, clock : Option[() -> Int64]) -> Unit {
+  self.spent_clock = clock
+}
+
+/// Cumulative duration recorded for `part` in milliseconds (`spent.ts` `spent[part]`).
+pub fn ClientCore::spent_part_ms(self : ClientCore, part : String) -> Int64 {
+  match self.spent_ms.get(part) {
+    Some(ms) => ms
+    None => 0L
+  }
+}
+
+fn ClientCore::spent_now_ms(self : ClientCore) -> Int64 {
+  match self.spent_clock {
+    Some(f) => f()
+    None => self.rt.now()
+  }
+}
+
+/// Measure `f()` under `part` (`spent.ts` `timed`).
+fn ClientCore::timed_part[T](self : ClientCore, part : String, f : () -> T) -> T {
+  let start = self.spent_now_ms()
+  let out = f()
+  let dt = self.spent_now_ms() - start
+  if dt > 0L {
+    self.spent_ms.set(part, self.spent_part_ms(part) + dt)
+  }
+  out
 }
 
 fn core_offline_transport() -> StationTransport {

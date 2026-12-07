@@ -1,10 +1,10 @@
 import "cellbuf"
 import "input"
-import "mbt_compat"
+import "codec"
 import "richtext"
 import "widgets"
 
-fn Workbench::update_chat(self : Workbench, value : mbt_compat::MbtJson) -> Array[Action] {
+fn Workbench::update_chat(self : Workbench, value : codec::Json) -> Array[Action] {
   let actions = []
   let target = self.target.unwrap_or(ChatTarget::{station: "", session: "", thread: 0L})
   self.chat = value
@@ -31,8 +31,8 @@ fn Workbench::update_chat(self : Workbench, value : mbt_compat::MbtJson) -> Arra
   if agents.length() > 0 { live_key = first(words(field(agents[0], "session"), "key"), live_key) }
   if live_key != self.live_session {
     if self.live_session != "" { actions.push(drop("live", [("station", str(target.station)), ("key", str(self.live_session))])) }
-    self.history = mbt_compat::MbtJson::Null
-    self.live = mbt_compat::MbtJson::Null
+    self.history = codec::Json::Null
+    self.live = codec::Json::Null
     self.tail_dirty = true
     if self.live_session != "" {
       actions.push(drop("history", [("station", str(target.station)), ("key", str(self.live_session))]))
@@ -45,7 +45,7 @@ fn Workbench::update_chat(self : Workbench, value : mbt_compat::MbtJson) -> Arra
     }
   }
 
-  let needed : Map[String, String] = Map::new()
+  let needed : Map[String, codec::Json] = Map::new()
   for message in rows {
     if message_card(message) == "login" {
       let card = field(message, "card")
@@ -53,7 +53,7 @@ fn Workbench::update_chat(self : Workbench, value : mbt_compat::MbtJson) -> Arra
       let id = words(card, "login")
       let key = station + "\n" + id
       if id != "" && !(needed.get(key) is Some(_)) {
-        let params = encode([("station", str(station)), ("id", str(id))])
+        let params = object([("station", str(station)), ("id", str(id))])
         needed[key] = params
         if !(self.login_leases.get(key) is Some(_)) { actions.push(Action::Subscribe("machineLogin", params)) }
       }
@@ -76,7 +76,7 @@ fn Workbench::jump_to(self : Workbench, seq : Int64) -> Array[Action] {
 
 fn Workbench::request_anchor(self : Workbench) -> Array[Action] {
   guard self.anchor_seq is Some(seq) && self.target is Some(target) && seq > 0L else { return [] }
-  if self.message_for(seq) is mbt_compat::MbtJson::Null && !self.anchor_requested && !(self.chat is mbt_compat::MbtJson::Null) {
+  if self.message_for(seq) is codec::Json::Null && !self.anchor_requested && !(self.chat is codec::Json::Null) {
     let thread = self.thread_id()
     if thread > 0L {
       self.anchor_requested = true
@@ -247,7 +247,7 @@ fn Workbench::send_action(self : Workbench, row : LocalSend) -> Array[Action] {
   let to = if thread > 0L { [("station", str(target.station)), ("thread", int(thread))] } else { target.params() }
   to.push(("text", str(row.text)))
   to.push(("client", str(row.id)))
-  to.push(("quotes", mbt_compat::MbtJson::Array(row.quotes)))
+  to.push(("quotes", codec::Json::Array(row.quotes)))
   // Core owns optimistic persistence and Antigravity's agyFileInput upload path.
   [call("chat.send", to)]
 }

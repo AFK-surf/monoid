@@ -251,6 +251,15 @@ export class ScreenHub implements Screens {
     return { control: true, took: [...new Set(others.map((w) => w.name))], ...claimTaken() };
   }
 
+  /// Whether a view `device` was let drive `id` (`drive`) still may as it joins: none of that device's was made to only
+  /// look meanwhile (the Mac's Esc twice, taken over: its device held) and no other device's drives it now. Asked
+  /// with no wait before it joins, so a change while it opened (its source, its link) is never undone by it.
+  stillDrives(id: string, device: string): boolean {
+    const until = this.#held.get(`${device}\n${id}`);
+    if (until !== undefined && until > wall.now()) return false;
+    return ![...(this.#views.get(id)?.values() ?? [])].some((w) => w.control && !w.agent && w.device !== device);
+  }
+
   /// Whether any person's view currently driving `id` explicitly asked to take control (`taken: true`).
   hasTakenView(id: string): boolean {
     for (const w of this.#views.get(id)?.values() ?? []) if (w.control && !w.agent && w.taken === true) return true;

@@ -9,7 +9,8 @@ pub fn ConnectsHandle::desktop_screens(self : ConnectsHandle) -> base_codec::Jso
 }
 
 pub fn ConnectsHandle::screen_listing(self : ConnectsHandle, agents : Array[BrowserScreenInfo], simulators : Array[SimulatorScreen] = []) -> base_codec::Json {
-  let screens = [self.screen_views.screen("desktop","desktop",station_sys::hostname())]
+  let desktop_clip = if self.desktop_clipboard { ["text","png"] } else { [] }
+  let screens = [self.screen_views.screen("desktop","desktop",station_sys::hostname(),clipboard=desktop_clip)]
   for screen in self.user_screens.listed(self.screen_views) { screens.push(screen) }
   for screen in agents { screens.push(screen.shape(self.screen_views)) }
   for screen in simulators { screens.push(screen.shape(self.screen_views)) }

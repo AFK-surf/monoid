@@ -19,7 +19,7 @@ struct Away {
   ws : String
   session : String
   done : Channel[String]
-  remote : host_vault::Remote
+  remote : Option[host_vault::Remote]
 }
 
 struct VaultRuns {
@@ -49,7 +49,7 @@ struct RunAsk {
 
 enum GrantJob {
   List(host_vault::Caller,String,String,String,host_http::Pending)
-  Run(RunAsk,String,host_http::Pending)
+  Run(RunAsk,host_runtime::Mailbox[Request],RoomUses,String,host_http::Pending)
   // A command another station sent: its peer, workspace, request and the directory it runs in.
   Incoming(IncomingGrant)
   // secret_use: the caller, home workspace, arguments.
@@ -69,7 +69,7 @@ enum GrantJob {
 fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
   match self {
     List(_,_,_,rid,done) => answer(rid,Err(why),done)
-    Run(_,rid,done) => answer(rid,Err(why),done)
+    Run(ask,box,rooms,rid,done) => { release_room(box,rooms,ask.session); answer(rid,Err(why),done) }
     Ask(_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
     Mutate(_,_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
     Cancel(_,_,_,rid,done) => answer(rid,Err(why),done)
@@ -83,19 +83,23 @@ fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
 fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
   match job {
     List(caller,home,person,rid,done) => answer(rid,self.door.list(w,caller,home,person),done)
-    Run(ask,rid,done) => {
-      let ran = match self.door.run(w,ask.caller,ask.home,ask.grant,ask.command,ask.cwd,ask.under,ask.station,ask.env,ask.seconds,station_environment()) {
+    Run(ask,box,rooms,rid,done) => {
+      let ran = match self.door.run(w,ask.caller,ask.home,ask.grant,ask.command,ask.cwd,ask.under,ask.station,ask.env,ask.seconds,station_environment(),stop=Some(self.door.stop)) {
         Err(e) => Err(e)
         Ok(Here(text)) => Ok(text)
         Ok(Elsewhere(remote)) => self.elsewhere(w,ask.caller.workspace,ask.session,ask.seconds,remote)
       }
-      self.rooms.end(ask.session)
+      release_room(box,rooms,ask.session)
       answer(rid,ran,done)
     }
     Incoming(job) => run_incoming_vault(w,self.plane,self.sent,job,self.door.stop,Some(self.door))
     Ask(caller,home,session,args,rid,done,browser) => {
       let available = fn() -> Bool { match browser { Some(browser) => browser.available(session); None => false } }
-      let asked = self.door.ask(w,caller,home,match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() },browser=available)
+      let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let asked = match self.resolve_station_in_place(caller.workspace, parsed) {
+        Ok(_) => self.door.ask(w,caller,home,parsed,browser=available)
+        Err(e) => Err(e)
+      }
       answer(rid,match asked { Ok(a) => self.use_card(w,caller,a); Err(e) => Err(e) },done)
     }
     Mutate(op,session,caller,home,args,rid,done,browser) => {
@@ -134,7 +138,7 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
       let told = fn(t : host_vault::VaultTold) -> Unit {
         if box.try_send(Request::Told(t.name,base_codec::json_stringify(t.data),base_codec::json_stringify(t.to),t.key)) { wake() }
       }
-      let (status,body) = self.door.member(w,m,ask.method,rest,query,ask.body,told=Some(told))
+      let (status,body) = self.door.member(w,m,ask.method,rest,query,ask.body,told=Some(told),cancel=Some(ask.cancel))
       if status >= 200 && status < 300 && ask.method != "GET" {
         if let Some(browser) = browser { browser.grants_changed() }
       }
@@ -175,7 +179,7 @@ fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : Stri
   let done : Channel[String] = Channel::new(1)
   let away = self.away.lock()
   let stopping = self.stopped.load() != 0
-  if !stopping { away.set(id,Away::{station:remote.station,ws:ws,session:session,done:done,remote:remote}) }
+  if !stopping { away.set(id,Away::{station:remote.station,ws:ws,session:session,done:done,remote:Some(remote)}) }
   self.away.unlock()
   if stopping { return Err("the station is stopping: run it again once it is back") }
   let request = match base_codec::json_parse(remote.request) { Ok(Obj(fields)) => fields; _ => { self.forget(id); return Err("the grant's command could not be sent") } }
@@ -241,7 +245,10 @@ fn VaultRuns::heard(self : VaultRuns, w : World, pool : WaitPool, peer : String,
       match taken_from(self.away,id,peer,ws,method == "vault.done") {
         None => Err("no such command sent to that station")
         Some(a) if method == "vault.done" => { let _ = a.done.send(base_codec::json_stringify(base_codec::json_get(request,"result").unwrap_or(base_codec::json_null()))); Ok(ok) }
-        Some(a) => Ok(base_codec::json_obj([("until",match self.door.used(w,a.remote) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() })]))
+        Some(a) => match a.remote {
+          Some(rem) => Ok(base_codec::json_obj([("until",match self.door.used(w,rem) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() })]))
+          None => Err("no such command sent to that station")
+        }
       }
     }
     _ => {
@@ -298,7 +305,7 @@ fn post_system_card(w : World, db : sql_db::Db, session : String, text : String,
 
 // secret_list, secret_use, secret_cancel, secret_run (vault/tool.ts):
 // checked here; short requests run on waits' pool, commands (which may run an hour) on grants'.
-fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending, connects : Option[host_connects::ConnectsHandle] = None) -> Result[Unit,String] {
+fn vault_command(w : World,waits : WaitPool,pool : WaitPool,box : host_runtime::Mailbox[Request],rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending, connects : Option[host_connects::ConnectsHandle] = None) -> Result[Unit,String] {
   let home = home_workspace(w,data).unwrap_or("")
   let ws = workspace.unwrap_or(home)
   let rid = base_codec::json_stringify(id)
@@ -352,7 +359,7 @@ fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,nam
   }
   let ask = RunAsk::{caller:caller,home:home,session:session,grant:field(args,"grant"),command:field(args,"command"),cwd:cwd,under:if cwd == root { "" } else { cwd.slice(root.length()+1,cwd.length()) },station:field(args,"station"),env:field(args,"env"),seconds:seconds}
   if !rooms.start(session,false) { return Err("workspace maintenance in progress") }
-  if !pool.submit(Grant(Run(ask,rid,done))) { rooms.end(session); return Err("the station is busy with grant commands; ask again shortly") }
+  if !pool.submit(Grant(Run(ask,box,rooms,rid,done))) { rooms.end(session); return Err("the station is busy with grant commands; ask again shortly") }
   Ok(())
 }
 

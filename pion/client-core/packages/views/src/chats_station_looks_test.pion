@@ -65,3 +65,19 @@ test "chats looks: the list's trouble, one alone with its station, several the w
   let lock = chats_trouble([cst_in("w/a", "A", false, "{\"state\":\"offline\",\"cause\":\"lock\"}", true)], "en")
   clt_must(cst_text(lock).contains("\"state\":\"offline\"") && cst_text(lock).contains("\"station\":\"w/a\"") && cst_text(lock).contains("A"), "a lock's refusal: " + cst_text(lock))
 }
+
+test "chats looks: identical old client refusals share their app or page wording" {
+  let a = cst_in("w/a", "alpha", true, "{\"state\":\"error\",\"old\":\"app\",\"message\":\"请更新 app\"}", true)
+  let b = cst_in("w/b", "beta", true, "{\"state\":\"error\",\"old\":\"app\",\"message\":\"请更新 app\"}", true)
+  let online = cst_in("w/b", "beta", true, "{\"state\":\"online\"}", true)
+  let offline = cst_in("w/b", "beta", false, "{\"state\":\"offline\"}", true)
+  for app in [true, false] {
+    let words = if app { "这个 app 版本太旧，station 已不再支持：请更新 app" } else { "这个页面版本太旧，station 已不再支持：请刷新页面" }
+    let expected = "{\"text\":\"" + words + "\",\"state\":\"error\",\"retry\":false"
+    clt_must(cst_text(chats_trouble([a, b], "zh", app_keys=app)) == expected + "}", "the old client appears once")
+    clt_must(cst_text(chats_trouble([a, online], "zh", app_keys=app)) == expected + ",\"station\":\"w/a\"}", "a single refusal also names the station")
+    clt_must(cst_text(chats_trouble([a, offline], "zh", app_keys=app)) == "{\"text\":\"2 台 station 异常\",\"state\":\"error\",\"retry\":false}", "another kind of error contributes to the total")
+  }
+  let older_station = cst_in("w/a", "alpha", true, "{\"state\":\"error\",\"old\":\"station\"}", true)
+  clt_must(cst_text(chats_trouble([older_station, online], "zh")) == "{\"text\":\"alpha 版本不兼容，需要更新\",\"state\":\"incompatible\",\"retry\":false,\"station\":\"w/a\"}", "an old station is named")
+}

@@ -103,7 +103,7 @@ fn ClientCore::station_get_k(
       })
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
       if stands {
-        match ex {
+        match station_http_outcome(ex) {
           effect::Exit::Succeeded(reply) => {
             let raw = bytes_to_str(reply.body)
             match base_codec::json_parse(raw) {
@@ -145,7 +145,7 @@ fn ClientCore::station_get_k(
 
 /// The error a station's refusal says (`station/requests.ts` `httpError`), from what it said.
 fn ClientCore::station_refusal(self : ClientCore, status : Int, said : base_codec::Json) -> protocol::CoreError {
-  station_http_error(self.lang, status, base_codec::json_stringify(said).to_bytes())
+  station_http_error(self.lang, status, base_codec::json_stringify(said).to_bytes(), origin=self.cloud_origin)
 }
 
 /// Each subscription whose topic `pick` takes, worked out again and sent where it changed.
@@ -153,7 +153,7 @@ fn ClientCore::push_subs_where(self : ClientCore, pick : (protocol::Topic) -> Bo
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
     let (sid, topic) = subs[i]
-    if !pick(topic) {
+    if !pick(topic) || !self.router.stage_refresh(sid) {
       continue
     }
     self.router.invalidate_sub_cache_by_id(sid)
@@ -202,7 +202,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
   if topic.name == "stationResources" {
     return resource_key == "chats:" + topic_text(topic, "station")
   }
-  if topic.name == "resources" || topic.name == "usage" || topic.name == "fleet" || views::owed_scope_reads_of(topic.name).length() > 0 {
+  if topic.name == "otherPresets" || topic.name == "resources" || topic.name == "usage" || topic.name == "fleet" || views::owed_scope_reads_of(topic.name).length() > 0 {
     let sc = topic_text(topic, "scope")
     return (if sc.length() > 0 { sc } else { self.workspace }) == ws
   }
@@ -216,7 +216,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
   self.rates_topic_moved(topic)
-  if topic_has_minute_words(topic) { self.topic_clock_follow(showing=true) }
+  // (the minute clock started where it stopped, as `store.ts` `subscribe` does: `#tick`)
+  self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
   if topic.name == "profilePace" || topic.name == "profilesOverview" || topic.name == "modelCache" {
     self.profile_pace_shown(topic)
@@ -283,6 +284,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   } else if topic.name == "job" {
     // (a job's card none of which is held: read now, `jobUnheld`)
     self.job_topic_shown(topic)
+  } else if topic.name == "otherPresets" {
+    self.read_other_presets(topic_text(topic, "scope"))
   } else if topic.name == "presets" {
     // (read each time shown: the folders offered move as chats work)
     let st = topic_text(topic, "station")
@@ -448,7 +451,8 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (what moves to another station changed: read again where shown, `#event`'s `move`)
     self.moves_again(st)
   } else if name == "presets" {
-    // (the presets, or the folders offered for one, changed: read again where shown or held)
+    // (the presets, or the folders offered for one, changed: carry preset records and read again where shown or held)
+    self.carry_presets(st)
     self.station_presets_again(st)
   } else if name == "projects" || name == "projectsInfo" {
     self.projects_info_told(st, data)
@@ -514,12 +518,15 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   if archive_topic(topic.name) { self.archive_topics_moved(topic) }
   let key = protocol::topic_key(topic)
-  if !self.topic_held_now(key) { self.choose.records_by_topic.remove(key) }
+  if !self.topic_held_now(key) {
+    self.choose.records_by_topic.remove(key)
+    self.made.topic_gone(key)
+  }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
   self.rates_topic_moved(topic)
-  if topic_has_minute_words(topic) || topic.name == "profiles" { self.topic_clock_follow() }
+  if topic.name == "search" || topic.name == "chatSearch" { self.topic_clock_follow() }
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
   } else if topic.name == "search" || topic.name == "chatSearch" {

@@ -330,7 +330,7 @@ fn format_card_labels(card_raw : String, options_raw : String) -> String {
   labels.join(", ")
 }
 
-fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
   let lines = StringBuilder()
   let from = thread_before(db,th,before,reference)?
   let address = match db.first("SELECT channel, thread_ts FROM threads WHERE id=?1", [th])? {
@@ -368,6 +368,16 @@ fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, referen
     lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+full+"\n")
   }
   Ok(lines.to_string())
+}
+
+fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  if db.autocommit() {
+    db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[String, sql_db::SqlError] {
+      thread_lines_in_tx(db, th, before, reference, count)
+    })
+  } else {
+    thread_lines_in_tx(db, th, before, reference, count)
+  }
 }
 
 fn default_prepare_session_up_jobs(key : String) -> Result[Unit, String] {
@@ -471,6 +481,13 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
   let row = match db.first("SELECT archived_by FROM sessions s WHERE key=?1 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM sessions c WHERE c.key=?2 AND COALESCE(c.ws,?3)=COALESCE(s.ws,?3)))",[target,src,base_codec::json_str(home_ws)])? { Some(r) => r; None => return Err(reject("unknown chat")) }
   if text_column(row,"archived_by") == "manual" { return Ok("Already archived "+key) }
   let outcome = station_store::archive_session(db,key,now)?
+  let change_rows = archive_change_rows(outcome.threads, outcome.sessions, outcome.leaders)
+  if change_rows.length() > 0 {
+    match owner.told { Some(tell) => tell(change_rows); None => () }
+  }
+  for leader in outcome.leaders {
+    told_session(owner,leader)
+  }
   for archived in outcome.sessions {
     told_session(owner,archived)
     owner.archived.push(archived)
@@ -596,7 +613,7 @@ fn new_chat_with_mkdir(t : sql_db::Db, data : String, title_text : String, creat
   let ts = base_codec::json_str(station_store::format_message_ts(now,seq))
   let row = match t.first("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT',?1,?2,?3,?4,?5) RETURNING id",[ts,title,creator,at,keyarg])? { Some(r) => r; None => return Err(reject("could not open thread")) }
   let thread = row_id(row,"id")?
-  let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,'ember',?)",[sql_db::row_val(row,"id"),keyarg,at])?
+  let _ = station_store::join_thread(t,thread,key,"ember",now)?
   if !mkdir_fn(wd) { return Err(reject("could not create chat workspace")) }
   Ok((key,thread))
 }

@@ -46,6 +46,7 @@ fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
     relay.probe = 0L
     relay.home = ""
     relay.ping_relay = ""
+    self.inbox.relay_conflict.store(0)
     self.publish_relay_load()
   }
   if relay.endpoint < 0L || relay.next > now { return }
@@ -65,12 +66,14 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
     let value = decoded(result.json)
     let rows = match value { Arr(a) => a; _ => match base_codec::json_get(value,"value") { Some(Arr(a)) => a; _ => [] } }
     relay.home = ""
+    let mut conflict = false
     for row in rows {
-      if base_codec::json_get(row,"connected") is Some(Bool(true)) {
-        relay.home = station_common::json_str_field(row,"url").unwrap_or("")
-        if relay.home != "" { break }
+      if base_codec::json_get(row, "conflict") is Some(Bool(true)) { conflict = true }
+      if relay.home == "" && base_codec::json_get(row, "connected") is Some(Bool(true)) {
+        relay.home = station_common::json_str_field(row, "url").unwrap_or("")
       }
     }
+    self.inbox.relay_conflict.store(if conflict { 1 } else { 0 })
     self.publish_relay_load()
     if relay.home != "" {
       relay.probe_at = now

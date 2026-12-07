@@ -4,14 +4,14 @@
 Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
 `key=true|false` lines (plus `portable_targets=<json>`) for `GITHUB_OUTPUT`:
 
-  c_shims             c-sys-shims{,-macos,-windows} (also diff-scoped on `main`)
+  c_shims             Linux C11 tests (in pion-main-unit) + c-sys-shims-{macos,windows} (also diff-scoped on `main`)
   main_unit           gen-i18n, codecgen, pion/station-main fmt/check/test
   test_harness        pion/station-test-harness --all (linux-x64)
-  host_unit           station-host (codecgen check, pion/station-host fmt/test, runtime/streams/slab contracts, CLI/lifecycle)
-  host_upkeep         station-host-upkeep (host_upkeep/tests/contract + integration.mjs)
-  host_portable_x64   station-host-portable (linux-x64) + pion-station-real-e2e-linux
+  host_unit           station-host (codecgen check, pion/station-host fmt/test, runtime/streams/slab contracts, CLI/lifecycle, live-peers)
+  host_upkeep         station-host-upkeep (host_upkeep/tests/contract + integration.mjs + host_connects/devices/mesh/vault integration contracts)
+  host_portable_x64   station-host-portable (linux-x64, incl. real-binary E2E gate)
   host_portable_arm64 station-host-portable (linux-arm64)
-  host_e2e            station-host-e2e shards (faults-0, faults-1, moves, copies, live-peers, contracts, blackbox-0, blackbox-1, blackbox-2, blackbox-3, blackbox-4)
+  host_e2e            station-host-e2e shards (faults-0, faults-1, moves-0, moves-1, copies, blackbox-0, blackbox-1, blackbox-2)
   host_token          station-host-token (claude-token-e2e + 12 workspace member suites)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   portable_targets    JSON array of targets for station-host-portable matrix
@@ -85,6 +85,13 @@ SHARED_STATION_PREFIXES = (
     "pion/base/packages/base_codec/",
 )
 
+# Packages only the station host links (host_plugins): a change runs the host's jobs, as its own source does; their
+# tests run in their own workspace's workflow.
+HOST_ONLY_SHARED_PREFIXES = (
+    "pion/plugin_registry/packages/plugin_registry/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+)
+
 SHELL_NATIVE_PREFIXES = (
     "client/shell/",
     "libs/mesh-transport/",
@@ -105,6 +112,11 @@ STATION_I18N_EXACT = frozenset({
     "client/i18n/catalog/en/station.json",
     "client/i18n/catalog/ja/station.json",
     "client/i18n/catalog/ko/station.json",
+    "client/i18n/catalog/zh/station.refused.json",
+    "client/i18n/catalog/zh-TW/station.refused.json",
+    "client/i18n/catalog/en/station.refused.json",
+    "client/i18n/catalog/ja/station.refused.json",
+    "client/i18n/catalog/ko/station.refused.json",
     "client/i18n/brand.ts",
 })
 
@@ -114,7 +126,12 @@ HOST_UNIT_TESTS_EXACT = frozenset({
     "pion/station-host/tests/uploads.mjs",
     "pion/station-host/tests/lifecycle.mjs",
     "pion/station-host/tests/slack_cards.mjs",
+    "pion/station-host/tests/peers.mjs",
+    "pion/station-host/tests/rig_tunnel.mjs",
+    "pion/station-host/tests/r2-regressions.test.ts",
     "pion/station-host/tests/e2e/live-hooks-parity.test.ts",
+    "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
+    "pion/station-host/tests/e2e/live-p5-3.test.ts",
     "station/test/mb-admin-cli.test.ts",
     "station/test/mb-station-e2e.test.ts",
     "station/test/sessions-host-ops.json",
@@ -148,9 +165,6 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
 })
 
 HOST_E2E_ONLY_EXACT = frozenset({
-    "pion/station-host/tests/peers.mjs",
-    "pion/station-host/tests/rig_tunnel.mjs",
-    "pion/station-host/tests/r2-regressions.test.ts",
     "station/test/mb-fault-lock-and-mesh.test.ts",
     "station/test/mb-fault-net-and-backpressure.test.ts",
 })
@@ -232,6 +246,12 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
                     out[k] = True
             continue
 
+        if p.startswith(HOST_ONLY_SHARED_PREFIXES):
+            if not is_test_source(p):
+                for k in HOST_RUNTIME_KEYS:
+                    out[k] = True
+            continue
+
         if p.startswith("pion/tools/codecgen/"):
             out["main_unit"] = True
             out["host_unit"] = True
@@ -249,6 +269,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
 
         if p == "scripts/acquire-pipeline-natives.sh":
             out["host_unit"] = True
+            out["host_upkeep"] = True
             out["host_portable_x64"] = True
             out["host_e2e"] = True
             out["host_token"] = True
@@ -256,17 +277,14 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
             continue
 
         if p.startswith("pion/station-host/"):
-            if p.startswith("pion/station-host/host_upkeep/tests/"):
-                out["host_upkeep"] = True
-                if p.endswith(".pion"):
-                    out["host_unit"] = True
-            elif p.startswith((
+            if p.startswith((
+                "pion/station-host/host_upkeep/tests/",
                 "pion/station-host/host_connects/tests/",
                 "pion/station-host/host_devices/tests/",
                 "pion/station-host/host_mesh/integration/",
                 "pion/station-host/host_vault/tests/",
             )):
-                out["host_e2e"] = True
+                out["host_upkeep"] = True
                 if p.endswith(".pion"):
                     out["host_unit"] = True
             elif (

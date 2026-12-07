@@ -1,5 +1,6 @@
 import "core"
-import "mbt_compat"
+import "codec"
+import "utf16"
 import "url"
 
 extern "C" fn c_oauth_listen() -> Int64 = "tui_oauth_listen"
@@ -46,7 +47,7 @@ pub fn cancel_auth() -> Unit {
 
 /// Return the URL to open in a browser or show over SSH. If the listener
 /// cannot bind, the same Core flow accepts a pasted custom-scheme callback.
-pub fn begin_auth(done : (Result[String, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn begin_auth(done : (Result[String, codec::Json]) -> Unit) -> Unit {
   shutdown_login()
   let port = c_oauth_listen()
   let origin = if port > 0L { "http://127.0.0.1:" + port.to_string() } else { "" }
@@ -95,8 +96,8 @@ fn auth_url_state(authorize : String) -> String {
   if states.length() != 1 { "" } else { states[0] }
 }
 
-fn callback_query(pasted_url : String, redirect : String, state : String) -> Result[String, mbt_compat::MbtJson] {
-  let callback = mbt_compat::str_trim(pasted_url)
+fn callback_query(pasted_url : String, redirect : String, state : String) -> Result[String, codec::Json] {
+  let callback = utf16::trim(pasted_url)
   let invalid = error("auth_callback", "Open the sign-in URL and paste the full callback URL from your browser.")
   if callback.length() > 8192 || !callback.starts_with(redirect + "?") || callback.contains("#") {
     return Err(invalid)
@@ -119,7 +120,7 @@ fn callback_query(pasted_url : String, redirect : String, state : String) -> Res
   Ok(query)
 }
 
-fn finish_callback(callback : String, browser : Bool, done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
+fn finish_callback(callback : String, browser : Bool, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   guard active_login.v is Some(login) && login.state != "" && !login.completing else {
     if browser { c_oauth_reject() }
     done(Err(error("auth", "Start sign-in before submitting a callback.")))
@@ -147,12 +148,12 @@ fn finish_callback(callback : String, browser : Bool, done : (Result[mbt_compat:
 }
 
 /// Finish sign-in over SSH with the original browser callback URL.
-pub fn complete_auth_callback(pasted_url : String, done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn complete_auth_callback(pasted_url : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   finish_callback(pasted_url, false, done)
 }
 
 /// Handle a readable loopback fd or its timeout. Partial reads have no answer.
-pub fn receive_auth_callback(done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn receive_auth_callback(done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   let request = c_oauth_read()
   if ptr_is_null(request) { return }
   guard active_login.v is Some(login) else {

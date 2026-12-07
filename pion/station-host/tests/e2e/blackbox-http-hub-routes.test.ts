@@ -106,6 +106,49 @@ test("blackbox HTTP: hub routes (/sessions, /threads/:id/sessions, stop/clear/ev
     // 6. POST /jobs/:id/stop: viewer 403, unknown job 404.
     assert.equal((await ask(homeViewer, "POST", "/jobs/nope/stop", {})).status, 403);
     assert.equal((await ask(homeOwner, "POST", "/jobs/nope/stop", {})).status, 404);
+
+    // 7. Live agent turn execution via POST /threads/:id/messages -> fake Claude completes turn -> entries & summary & usage & clear(200) reflect it.
+    const msg = await ask(homeOwner, "POST", `/threads/${tid}/messages`, { text: "hello from hub-routes blackbox" });
+    assert.equal(msg.status, 200, msg.text);
+    await given("live turn reply recorded in entries", async () => {
+      const e = await ask(homeOwner, "GET", `/threads/${tid}/entries`);
+      return e.status === 200 && e.text.includes("hello from hub-routes blackbox") && (e.json?.entries ?? []).some((x: any) => x.kind === "text" || x.author_kind === "agent" || x.authorKind === "agent");
+    }, station.err);
+
+    // Wait for turn to settle (idle), then POST /sessions/:key/clear succeeds 200 (vs 409 before any conversation).
+    await given("session idle after turn", async () => {
+      const s = await ask(homeOwner, "GET", `/sessions/${ek}`);
+      const st = s.json?.session?.status ?? s.json?.status;
+      return s.status === 200 && st !== "running";
+    }, station.err);
+    const cleared = await ask(homeOwner, "POST", `/sessions/${ek}/clear`, {});
+    assert.equal(cleared.status, 200, cleared.text);
+
+    // 8. GET /usage, GET /overview and GET /chats return structured 200 payloads for owner & viewer.
+    const u = await ask(homeOwner, "GET", "/usage");
+    assert.equal(u.status, 200, u.text);
+    assert.equal((await ask(homeViewer, "GET", "/usage")).status, 200);
+    const ov = await ask(homeOwner, "GET", "/overview");
+    assert.equal(ov.status, 200, ov.text);
+    assert.equal((await ask(homeViewer, "GET", "/overview")).status, 200);
+    const chats = await ask(homeOwner, "GET", "/chats");
+    assert.equal(chats.status, 200, chats.text);
+
+    // 9. Session workspace file peek/open: write a file into session workspace, verify GET /sessions/:key/peek & /open succeed for w1 and 404 for w2.
+    const sessDetail = await ask(homeOwner, "GET", `/sessions/${ek}`);
+    const wsDir = sessDetail.json?.session?.workspace ?? sessDetail.json?.workspace;
+    if (typeof wsDir === "string" && wsDir.length > 0) {
+      mkdirSync(wsDir, { recursive: true });
+      writeFileSync(join(wsDir, "peek-note.txt"), "hello-peek-content\nline-two\n");
+      const peek = await ask(homeOwner, "GET", `/sessions/${ek}/peek?path=peek-note.txt`);
+      assert.equal(peek.status, 200, peek.text);
+      assert.match(peek.text, /hello-peek-content/);
+      const opened = await ask(homeOwner, "GET", `/sessions/${ek}/open?path=peek-note.txt`);
+      assert.equal(opened.status, 200, opened.text);
+      assert.equal(Buffer.from(String(opened.json?.bytes ?? ""), "base64").toString("utf8"), "hello-peek-content\nline-two\n");
+      const peekW2 = await ask(joinedOwner, "GET", `/sessions/${ek}/peek?path=peek-note.txt`);
+      assert.equal(peekW2.status, 404, peekW2.text);
+    }
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

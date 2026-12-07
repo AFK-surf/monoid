@@ -542,3 +542,90 @@ test "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-
   host_native::release_shell()
   lrm_rm_dir(root)
 }
+
+test "parity(stats-reads): peerRead outflow.read overrides forged ws, serves outflowChats/outflowUsage, rejects unknown op & missing ws" {
+  let root = lrm_tmp_dir("p-stats-peer-read")
+  debug_assert(host_native::acquire_shell(root), "acquire_shell")
+  debug_assert(station_sys::mkdir_p(root + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"language\":\"en\"}".to_bytes()), "write config.json")
+  debug_assert(
+    station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"workspace\":\"ws-home\",\"station\":\"st-1\"}".to_bytes()),
+    "write cloud.json",
+  )
+
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let seed_r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, created_by, ws) VALUES ('a', 'ember', 'all', 'claude', 'cc', '/w/a', 'a', 1, 1, 'ann@x', NULL)", [])?
+    let _ = t.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, created_by, ws) VALUES ('b', 'ember', 'all', 'codex', 'cx', '/w/b', 'b', 1, 1, 'bob@x', 'ws-joined')", [])?
+    let _ = t.run("INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES (1, 'chat', 'CHAT', '100.1', 'Home Chat', 'ann@x', 10, 'a')", [])?
+    let _ = t.run("INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES (2, 'chat', 'CHAT', '100.2', 'Joined Chat', 'bob@x', 10, 'b')", [])?
+    let _ = t.run("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (1, 'a', 'ember', 1), (2, 'b', 'ember', 1)", [])?
+    let _ = t.run("INSERT INTO usage(id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u1', 86400001, 'a', NULL, 1, 'ann@x', 'cc', 'claude', 'claude-opus-5-5', 0, 0, 100, 0, 0, 0, 5, 1)", [])?
+    let _ = t.run("INSERT INTO usage(id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u2', 86400002, 'b', NULL, 2, 'bob@x', 'cx', 'codex', 'gpt-6-astra', 0, 0, 50, 0, 0, 0, 10, 1)", [])?
+    Ok(())
+  })
+  match seed_r { Ok(_) => (); Err(e) => panic("seed peerRead: " + e.message) }
+  d2_ready_outflow(db, ["H", "Wws-home", "Wws-joined"])
+
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let now_ms = 200000000L
+
+  // 1. outflowChats on ws-home with forged args.ws={workspace:"ws-joined",home:false}: transport ws-home wins.
+  let forged = "{\"since\":0,\"ws\":{\"workspace\":\"ws-joined\",\"home\":false}}"
+  let raw1 = match comma_peer_read_here(root, db, "ws-home", "outflowChats", forged, words, now_ms) {
+    Ok(t) => t
+    Err(e) => panic("outflowChats failed: " + e)
+  }
+  let j1 = match base_codec::json_parse(raw1) { Ok(v) => v; Err(e) => panic("parse j1: " + e) }
+  let chats1 = match prop(j1, "chats") { Arr(xs) => xs; _ => panic("j1 chats") }
+  debug_assert(chats1.length() == 1 && field(chats1[0], "title") == "Home Chat", "transport ws-home overrides forged args.ws: " + raw1)
+
+  // 2. outflowUsage on ws-joined (home: false): returns only ws-joined usage rows.
+  let u_args = "{\"from\":0,\"to\":172800000,\"tz\":0}"
+  let raw2 = match comma_peer_read_here(root, db, "ws-joined", "outflowUsage", u_args, words, now_ms) {
+    Ok(t) => t
+    Err(e) => panic("outflowUsage failed: " + e)
+  }
+  let j2 = match base_codec::json_parse(raw2) { Ok(v) => v; Err(e) => panic("parse j2: " + e) }
+  let urows2 = match prop(j2, "rows") { Arr(xs) => xs; _ => panic("j2 rows") }
+  debug_assert(urows2.length() == 1 && field(urows2[0], "session") == "b" && field(urows2[0], "person") == "bob@x", "ws-joined outflowUsage isolated: " + raw2)
+
+  // 3. Unknown op ("usage") is refused with "no such read" by both comma_peer_read_here and handle_peer_outflow_read.
+  match comma_peer_read_here(root, db, "ws-home", "usage", "{}", words, now_ms) {
+    Err(e) => debug_assert(e.contains("no such read"), "unknown op error: " + e)
+    Ok(_) => panic("expected Err(no such read) for op=usage")
+  }
+  match handle_peer_outflow_read(db, root, "ws-home", base_codec::json_obj([("op", base_codec::json_str("usage"))])) {
+    Err(e) => debug_assert(e.contains("no such read"), "handle_peer_outflow_read unknown op: " + e)
+    Ok(_) => panic("expected handle_peer_outflow_read Err(no such read)")
+  }
+
+  // 4. Empty workspace is refused with "which workspace is not known".
+  match comma_peer_read_here(root, db, "", "outflowChats", "{}", words, now_ms) {
+    Err(e) => debug_assert(e.contains("workspace"), "empty ws error: " + e)
+    Ok(_) => panic("expected Err(which workspace is not known)")
+  }
+
+  // 5. peer_outflow_read_guarded aborts when home workspace changes mid-read.
+  let mut home_val = "ws-home"
+  let guarded_err = peer_outflow_read_guarded(
+    "peer-1",
+    "ws-home",
+    fn() -> String { home_val },
+    fn() -> Int64 { 1L },
+    fn(_p : String, _ws : String) -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[String, String] {
+      home_val = "ws-other"
+      Ok("{\"chats\":[]}")
+    },
+  )
+  match guarded_err {
+    Err(e) => debug_assert(e.contains("workspace changed"), "mid-read workspace change refused: " + e)
+    Ok(_) => panic("expected workspace changed error")
+  }
+
+  db.close()
+  host_native::release_shell()
+  lrm_rm_dir(root)
+}

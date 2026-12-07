@@ -120,6 +120,9 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: None,
+    connect_bots: Map::new(),
+    projects_told: Map::new(),
+    failover: FailoverState::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
@@ -141,7 +144,7 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
     stopping: Map::new(),
     progress_reminded: Map::new(),
     interrupted: Map::new(),
-    read_back: Map::new(),
+    read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),
@@ -174,8 +177,8 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
       idle_at: -1L,
     },
   )
-  let out_req = followed_taken(owner, Some(Request::FollowedEnded(key, "turn-orig", true, false, None)))
-  debug_assert(match out_req { Some(Ended(k, t, None)) => k == key && t == "turn-orig"; _ => false }, "followed_taken yields Ended(key, turn-orig, None)")
+  let out_req = followed_taken(owner, Some(Request::FollowedEnded(key, "turn-orig", true, false, None, TurnFailKind::Other)))
+  debug_assert(match out_req { Some(Ended(k, t, None, _)) => k == key && t == "turn-orig"; _ => false }, "followed_taken yields Ended(key, turn-orig, None)")
   debug_assert(!owner.warm.contains(key), "warm slot released after followed turn completes")
   match owner.left.get(rid) {
     Some(l) => debug_assert(l.key == key && l.agent == "{\"runtime\":\"agy\",\"id\":\"conv-double\"}", "runner kept in owner.left with agent snapshot")
@@ -238,13 +241,16 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     io: empty_io,
     parts: pieces::Pieces::new(),
     kept: KeptTranscript::new("/tmp", "agy"),
-    state: AgyState::{ tracker: station_drivers::AgyStateTracker::new("", None), root: "/tmp/state", leaf: "leaf-1", fd: -1 },
+    state: AgyState::{ tracker: station_drivers::AgyStateTracker::new("", None), root: "/tmp/state", leaf: "leaf-1", fd: -1, last_proxy_seq: 0L, proxy_rearms: 0 },
     session: "agy-conv-42",
     models: base_codec::json_null(),
     default_model: "",
     tools: "http://127.0.0.1:41001/mcp",
     owner: "prompt:9",
     opening: false,
+    proxied: false,
+    transport_unknown: false,
+    fast_reset: None,
   }
   let open_res = match base_codec::json_parse("{\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-low\"},{\"modelId\":\"gemini-4-neon-medium\"},{\"modelId\":\"gemini-4-neon-high\"}]}}") {
     Ok(j) => j
@@ -266,13 +272,16 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     io: empty_io,
     parts: pieces::Pieces::new(),
     kept: KeptTranscript::new("/tmp", "agy"),
-    state: AgyState::{ tracker: station_drivers::AgyStateTracker::new("", None), root: "", leaf: "", fd: -1 },
+    state: AgyState::{ tracker: station_drivers::AgyStateTracker::new("", None), root: "", leaf: "", fd: -1, last_proxy_seq: 0L, proxy_rearms: 0 },
     session: "",
     models: base_codec::json_null(),
     default_model: "",
     tools: "",
     owner: "",
     opening: false,
+    proxied: false,
+    transport_unknown: false,
+    fast_reset: None,
   }
   q.take(snap_json, "fallback-id", "http://127.0.0.1:42002/mcp", true)
   debug_assert(q.session == "agy-conv-42" && q.owner == "prompt:9" && q.tools == "http://127.0.0.1:41001/mcp", "adopted fields match snapshot")
@@ -290,6 +299,9 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     header: [],
     keeps: true,
     secrets: [],
+    agy_log: None,
+    agy_consumer: false,
+    agy_retry_experiments: false,
     devin_key: None,
     options: base_codec::json_null(),
     model: "",
@@ -316,13 +328,16 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     io: empty_io,
     parts: pieces::Pieces::new(),
     kept: KeptTranscript::new("/tmp", "agy"),
-    state: AgyState::{ tracker: station_drivers::AgyStateTracker::new("", None), root: "", leaf: "", fd: -1 },
+    state: AgyState::{ tracker: station_drivers::AgyStateTracker::new("", None), root: "", leaf: "", fd: -1, last_proxy_seq: 0L, proxy_rearms: 0 },
     session: "",
     models: base_codec::json_null(),
     default_model: "",
     tools: "",
     owner: "",
     opening: false,
+    proxied: false,
+    transport_unknown: false,
+    fast_reset: None,
   }
   r.take(base_codec::json_null(), "resume-from-db", "http://127.0.0.1:43003/mcp", false)
   debug_assert(r.session == "resume-from-db" && r.tools == "(elsewhere)" && r.owner == "", "crash take fallback")

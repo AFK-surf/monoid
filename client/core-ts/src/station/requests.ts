@@ -10,6 +10,7 @@ import { FileSource } from "../file-source.ts";
 import { SPEED_MIN_BYTES } from "../mesh.ts";
 import type { Host, Pull, Unzstd } from "../host.ts";
 import { current, t } from "../i18n.ts";
+import { codeWords, NO_ROUTE, validCode } from "../notice-code.ts";
 import { encode } from "../ops.ts";
 import { stationWhat } from "../status.ts";
 import { route } from "../route.ts";
@@ -39,9 +40,12 @@ export const BULK = "stillfail-bulk";
 export const BULK_LANE = "stillfail-bulk-lane";
 /// Explicit consent for this request to start a sleeping station. Consumed by the wire.
 export const WAKE = "stillfail-wake";
+/// Why the Hub handed the request to the P2P link (hub-wire.ts `HUB_FALLBACK`'s code): said on the dial's span as
+/// `stillfail.hub_fallback_code` (mesh-wire.ts). Said to the wire alone, never sent.
+export const HUB_FALLBACK_CODE = "stillfail-hub-fallback";
 
 export function wireHeaders(headers: RequestHead["headers"]): RequestHead["headers"] {
-  return headers.filter(([key]) => ![NO_HEDGE, BULK, BULK_LANE, WAKE].includes(key.toLowerCase()));
+  return headers.filter(([key]) => ![NO_HEDGE, BULK, BULK_LANE, WAKE, HUB_FALLBACK_CODE].includes(key.toLowerCase()));
 }
 /// What a batch's answer is as a station streams it (station/src/api/admin.ts `batchLines`): a line of JSON a read,
 /// in order. New clients ask for `BATCH_LINES` so older stations whose streaming zstd encoder did not finish its frame
@@ -82,9 +86,19 @@ const within = <A, E, R>(work: Effect.Effect<A, E, R>, ms: number) => ms > 0
 export function httpError(status: number, data: unknown): CoreError {
   const e = get(data, "error");
   const code = get(data, "code");
+  const coded = get(data, "errorCode");
+  const kind = typeof code === "string" && /^[a-z][a-z0-9_]*$/.test(code) ? code : `http_${status}`;
+  if (validCode(coded)) {
+    // A no-route refusal keeps the station's words (the apps match `no route `): its code beside them.
+    const words = coded.key === NO_ROUTE ? (typeof e === "string" ? e : t("station.core.requestFailed", { status })) : codeWords(coded)!;
+    const error = new CoreError(kind, words, status);
+    error.coded = coded;
+    if (typeof e === "string" && coded.key !== NO_ROUTE) error.cause = e;
+    return error;
+  }
   // A refusal said by the key of its words (`station.files.notFound`…: station/src/read/sessions.ts) in this device's.
   const said = typeof e === "string" ? (/^station\.[a-zA-Z]+\.[a-zA-Z.]+$/.test(e) ? t(e) : e) : t("station.core.requestFailed", { status });
-  return new CoreError(typeof code === "string" && /^[a-z][a-z0-9_]*$/.test(code) ? code : `http_${status}`, said, status);
+  return new CoreError(kind, said, status);
 }
 
 export const failed = failedIn;
@@ -169,9 +183,13 @@ function headerOf(headers: [string, string][], name: string): string | undefined
   return headers.find(([k]) => k.toLowerCase() === name)?.[1];
 }
 
-/// A station's answer to a path it has no route for (`no route GET /…`): a station from before that route.
+/// A station's answer to a path it has no route for (`station.refused.noRoute`; a station from before codes says `no route
+/// GET /…`): a station from before that route.
 function isNoRoute(body: Uint8Array): boolean {
-  const e = get(parseJson(body), "error");
+  const data = parseJson(body);
+  const coded = get(data, "errorCode");
+  if (validCode(coded)) return coded.key === NO_ROUTE;
+  const e = get(data, "error");
   return typeof e === "string" && e.startsWith("no route ");
 }
 

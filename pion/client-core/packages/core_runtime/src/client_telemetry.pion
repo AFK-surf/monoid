@@ -150,7 +150,15 @@ fn export_client_traces(
         effect::Exit::Succeeded(Ok(access)) => {
           let headers = [("authorization", "Bearer " + access), ("content-type", "application/json")]
           match sync::cloud_channel_header() { Some(h) => headers.push(h); None => () }
-          sess.sh.fetch_k("POST", sync::join_base_url(origin, "/v1/telemetry/traces"), headers, Some(body), fn(reply : effect::Exit[shell::FetchResponse]) -> Unit {
+          let mut telemetry_origin = origin
+          while telemetry_origin.length() > 0 && telemetry_origin[telemetry_origin.length() - 1] == 47 {
+            telemetry_origin = telemetry_origin.slice(0, telemetry_origin.length() - 1)
+          }
+          let target_origin = match telemetry_origin {
+            "https://app.still.fail" | "https://app.youdid.wtf" | "https://ember.3720.org" => "https://app.monoid.build"
+            _ => origin
+          }
+          sess.sh.fetch_k("POST", sync::join_base_url(target_origin, "/v1/telemetry/traces"), headers, Some(body), fn(reply : effect::Exit[shell::FetchResponse]) -> Unit {
             match reply {
               effect::Exit::Succeeded(r) => {
                 let refused = r.status >= 400 && r.status < 500 && r.status != 408 && r.status != 429

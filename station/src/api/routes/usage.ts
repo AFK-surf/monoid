@@ -2,7 +2,7 @@
 // (admin/mod.rs: GET /usage, /machine-sessions, /machine-sessions/:runtime/:id, /memory, /host), and what
 // still.fail uses of the machine (GET /resources, POST /resources/processes/:pid/end).
 import { agyMachineRoot } from "../../read/machine.ts";
-import { type Request, type Answer, error, input, json, param, Refused, segment } from "../request.ts";
+import { type Request, type Answer, codedError, error, input, json, param, Refused, segment } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { cpus, totalmem } from "node:os";
 import { NotEndable, type ResourceWatch } from "../../resources/watch.ts";
@@ -57,7 +57,7 @@ export const routes = (tools: Tools): Route[] => {
       pattern: /^\/memory$/,
       handle: async (r: Request): Promise<Answer> => {
         if (r.viewer.home !== false) return read(r, "memory", {});
-        if (!tools.agents) return error(503, "station starting");
+        if (!tools.agents) return codedError(503, "station starting", "station.refused.station.starting");
         if (typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
         return read(r, "memory", { workspace: r.viewer.workspace });
       },
@@ -69,9 +69,9 @@ export const routes = (tools: Tools): Route[] => {
       pattern: /^\/memory$/,
       handle: async (r: Request): Promise<Answer> => {
         const memory = tools.agents?.memory;
-        if (!memory) return error(503, "station starting");
+        if (!memory) return codedError(503, "station starting", "station.refused.station.starting");
         if (r.viewer.home === false && typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
-        // (a refusal answered as its status: the admin API takes anything a route throws for a 500)
+        // (keep PUT /memory's Refused answers text-only until PR 3, matching station-host's member_memory.pion)
         try {
           const { path, text, baseHash } = input(r);
           const done = await memory.edit(r.viewer.home === false ? (r.viewer.workspace as string) : null, path, text, baseHash);

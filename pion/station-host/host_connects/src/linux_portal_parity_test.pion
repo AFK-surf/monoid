@@ -140,3 +140,87 @@ test "parity(linux-portal): framed LinuxPortal wire carries ready, picture, JPEG
     _ => panic("expected JPEG frame")
   }
 }
+
+test "parity(linux-portal): DesktopFrames video() drives full consent->ready->start->picture->JPEG, input_error refusal, and LinuxNative H.264 stream" {
+  let stop = host_runtime::CancelToken::new()
+  let jpeg = Bytes::new(5)
+  jpeg[0] = 255.to_byte(); jpeg[1] = 216.to_byte(); jpeg[2] = 65.to_byte(); jpeg[3] = 255.to_byte(); jpeg[4] = 217.to_byte()
+  let jpeg_hdr = Bytes::new(5)
+  jpeg_hdr[0] = 2.to_byte(); jpeg_hdr[4] = 5.to_byte()
+  let prefix = (screen_packet(1, "{\"type\":\"consent\"}") +
+    screen_packet(1, "{\"type\":\"ready\",\"width\":800,\"height\":600}") +
+    screen_packet(1, "{\"type\":\"picture\",\"width\":400,\"height\":300}")).to_bytes()
+  let err_pkt = screen_packet(1, "{\"type\":\"input_error\",\"code\":\"textUnsupported\",\"message\":\"text input unsupported\"}").to_bytes()
+  let wire = Bytes::new(prefix.length() + 10 + err_pkt.length())
+  for i in 0..<prefix.length() { wire[i] = prefix[i] }
+  for i in 0..<5 { wire[prefix.length() + i] = jpeg_hdr[i] }
+  for i in 0..<5 { wire[prefix.length() + 5 + i] = jpeg[i] }
+  for i in 0..<err_pkt.length() { wire[prefix.length() + 10 + i] = err_pkt[i] }
+  let mut sent = false
+  let written : Array[String] = []
+  let opts = DesktopVideoOptions::{
+    codecs: ["jpeg"], peek: false, width: 400, height: 300, fps: 15, bitrate: 0,
+    quality: "medium", gamut: false, chroma: false, audio: false, opus: false,
+    private_clip: false, binary_cursor: false, custom_cursor: false, gamepad_mouse: false,
+  }
+  let pipe = desktop_pipe(
+    stop, LinuxPortal, opts, "jpeg",
+    fn(_wait : Int) -> Result[Option[Bytes], String] { if sent { Ok(None) } else { sent = true; Ok(Some(wire)) } },
+    fn(text : String) -> Result[Unit, String] { written.push(text); Ok(()) },
+  )
+  // First video(true, false) consumes consent -> ready (sending op:start) -> picture -> JPEG frame.
+  let v1 = match pipe.video(true, false) {
+    Ok(Some(v)) => v
+    Ok(None) => panic("expected JPEG ScreenVideo")
+    Err(e) => panic("video failed: " + e)
+  }
+  lp_assert(written.length() == 1 && written[0].contains("\"op\":\"start\""), "ready triggers op:start")
+  lp_assert(v1.config.contains("\"codec\":\"jpeg\"") && v1.config.contains("\"width\":400") && v1.config.contains("\"height\":300"), "video config matches 400x300 jpeg")
+  let pb = v1.payload.to_bytes()
+  lp_assert(pb.length() == 14 && pb[9] == 255.to_byte() && pb[10] == 216.to_byte(), "JPEG SOI payload intact")
+  // Subsequent read encounters input_error metadata and returns Err with actionable message.
+  match pipe.video(false, false) {
+    Err(msg) => lp_assert(msg.contains("text input unsupported"), "input_error propagated as Err")
+    _ => panic("expected input_error to fail video()")
+  }
+
+  // LinuxNative H.264 stream: kind=1 metadata + kind=2 config (width=1280, height=720, codec=1) + kind=3 keyframe packet.
+  let n_meta = screen_packet(1, "{\"width\":1280,\"height\":720,\"encoder\":\"OpenH264\",\"codec\":\"h264\",\"regions\":true}").to_bytes()
+  let cfg_body = Bytes::new(12)
+  cfg_body[2] = 5.to_byte(); cfg_body[3] = 0.to_byte() // 1280
+  cfg_body[6] = 2.to_byte(); cfg_body[7] = 208.to_byte() // 720
+  cfg_body[8] = 1.to_byte() // h264
+  let cfg_hdr = Bytes::new(5)
+  cfg_hdr[0] = 2.to_byte(); cfg_hdr[4] = 12.to_byte()
+  let pkt_body = Bytes::new(12)
+  pkt_body[0] = 1.to_byte(); pkt_body[9] = 0x65.to_byte()
+  let pkt_hdr = Bytes::new(5)
+  pkt_hdr[0] = 3.to_byte(); pkt_hdr[4] = 12.to_byte()
+  let n_wire = Bytes::new(n_meta.length() + 17 + 17)
+  let mut off = 0
+  for i in 0..<n_meta.length() { n_wire[off + i] = n_meta[i] }
+  off += n_meta.length()
+  for i in 0..<5 { n_wire[off + i] = cfg_hdr[i] }
+  off += 5
+  for i in 0..<12 { n_wire[off + i] = cfg_body[i] }
+  off += 12
+  for i in 0..<5 { n_wire[off + i] = pkt_hdr[i] }
+  off += 5
+  for i in 0..<12 { n_wire[off + i] = pkt_body[i] }
+  let mut n_sent = false
+  let n_written : Array[String] = []
+  let h264_opts = DesktopVideoOptions::{ ..opts, codecs: ["h264", "jpeg"], width: 1280, height: 720, bitrate: 2000000 }
+  let n_pipe = desktop_pipe(
+    stop, LinuxNative, h264_opts, "h264",
+    fn(_wait : Int) -> Result[Option[Bytes], String] { if n_sent { Ok(None) } else { n_sent = true; Ok(Some(n_wire)) } },
+    fn(text : String) -> Result[Unit, String] { n_written.push(text); Ok(()) },
+  )
+  let nv = match n_pipe.video(true, false) {
+    Ok(Some(v)) => v
+    Ok(None) => panic("expected H264 ScreenVideo")
+    Err(e) => panic("native video failed: " + e)
+  }
+  lp_assert(nv.config.contains("\"codec\":\"h264\"") && nv.config.contains("\"width\":1280") && nv.config.contains("\"height\":720"), "native H264 config parsed")
+  lp_assert(nv.payload.to_bytes().length() == 12 && nv.payload.to_bytes()[0].to_int() == 1, "native H264 keyframe payload received")
+  lp_assert(n_pipe.viewport.regions, "native regions flag enabled from metadata")
+}

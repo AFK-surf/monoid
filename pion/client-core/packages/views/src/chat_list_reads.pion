@@ -7,22 +7,38 @@ import "i18n"
 
 struct ListReads {
   mut body : Option[base_codec::Json]
+  mut moves : base_codec::Json
+  mut unknown_runtimes : Array[String]
   mut expires : Int64
   mut query : Option[store::ChatWindowQuery]
   mut filter : store::ChatListFilter
   mut window : Option[Array[store::ChatWindowRow]]
   counts : Map[String, (Int, Int)]
   told : Map[String, Option[base_codec::Json]]
+  slack_users : Map[String, Array[String]]
 }
 
 fn ListReads::new() -> ListReads {
-  ListReads::{body: None, expires: 0L, query: None, filter: store::chat_list_filter_none(), window: None, counts: Map::new(), told: Map::new()}
+  ListReads::{body: None, moves: base_codec::Json::Null, unknown_runtimes: [], expires: 0L, query: None, filter: store::chat_list_filter_none(), window: None, counts: Map::new(), told: Map::new(), slack_users: Map::new()}
 }
 
 fn same_list_args(a : Array[String], b : Array[String]) -> Bool {
   if a.length() != b.length() { return false }
   for i in 0..<a.length() { if a[i] != b[i] { return false } }
   true
+}
+
+// The header can be patched from the held body only while its rows' viewer ids stand.
+fn ListReads::note_slack_users(self : ListReads, addresses : Array[String], users : Map[String, Array[String]]) -> Bool {
+  let mut changed = false
+  for station in addresses {
+    let next = users.get(station).unwrap_or([])
+    if !same_list_args(self.slack_users.get(station).unwrap_or([]), next) {
+      self.slack_users.set(station, next)
+      changed = true
+    }
+  }
+  changed
 }
 
 fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]]) -> Unit {
@@ -77,9 +93,36 @@ pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before
   }
 }
 
+fn row_has_tag(doc : base_codec::Json, want : String) -> Bool {
+  for item in j_arr(doc, "tags") {
+    match item {
+      base_codec::Json::Str(t) => if t == want { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
+fn row_may_enter_list(doc : base_codec::Json, q : store::ChatWindowQuery, f : store::ChatListFilter) -> Bool {
+  if is_led_subchat(doc) { return false }
+  if q.watching && !store::has_active_watch(j_arr(doc, "agents")) { return false }
+  match f.tag {
+    Some(want) => if !row_has_tag(doc, want) { return false }
+    None => ()
+  }
+  true
+}
+
 fn ListReads::row_told(list : ListReads, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
   let q = match list.query { Some(v) => v; None => return }
   if !q.stations.contains(station) { return }
+  let f = list.filter
+  match (before, after) {
+    (Some(a), Some(b)) => if !row_may_enter_list(a, q, f) && !row_may_enter_list(b, q, f) { return }
+    (Some(a), None) => if !row_may_enter_list(a, q, f) { return }
+    (None, Some(b)) => if !row_may_enter_list(b, q, f) { return }
+    (None, None) => ()
+  }
   list.body = None
   // A snapshot may contain every record. Hold only a window's worth until its next read.
   if list.told.length() < q.limit { list.told.set(memo_key(station,id),after) }
@@ -88,7 +131,6 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
       let differs = fn(key : String) -> Bool {
         !base_codec::json_eq(base_codec::json_get(a,key).unwrap_or(base_codec::Json::Null),base_codec::json_get(b,key).unwrap_or(base_codec::Json::Null))
       }
-      let f = list.filter
       let shown = differs("mine") || differs("hidden") || is_led_subchat(a) != is_led_subchat(b) ||
       store::has_active_watch(j_arr(a,"agents")) != store::has_active_watch(j_arr(b,"agents")) ||
       differs("thread") || differs("session") || (f.unread && differs("unread")) ||
@@ -124,7 +166,7 @@ fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery,
   sql::SqlResult::Ok(total)
 }
 
-fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], list : ListReads, lang : String, syncing : Option[String]) -> base_codec::Json {
+fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], list : ListReads, lang : String, syncing : Option[String], out_working : Array[String]) -> base_codec::Json {
   // Station states & glyph summary
   let station_states : Array[base_codec::Json] = []
   let mut online_n = 0
@@ -133,8 +175,9 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
   let mut running_n = 0
   for i in 0..<stations.length() {
     let st = stations[i]
+    let working = list.counts.get(st.address).unwrap_or((0, 0)).1 > 0
+    if working { out_working.push(st.address) }
     let sf : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st.address))]
-    sf.push(("state",base_codec::json_str(if st.online { "online" } else { "connecting" })))
     if !st.online {
       dim_n += 1
       let off_txt = match st.offline_text {
@@ -148,7 +191,7 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
     } else {
       online_n += 1
       push_opt_str(sf, "reconnecting", st.reconnecting_text)
-      if list.counts.get(st.address).unwrap_or((0,0)).1 > 0 { working_n += 1 }
+      if working { working_n += 1 }
       running_n += st.running
     }
     station_states.push(base_codec::json_obj(sf))
@@ -165,6 +208,7 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
   ])
 
   let view_fields = match body { base_codec::Json::Obj(fs) => fs.copy(); _ => [] }
+  view_fields.push(("leading", base_codec::json_str("agents")))
   view_fields.push(("stations",base_codec::json_arr(station_states)))
   view_fields.push(("glyph",glyph))
   // (while what changed since the device was last with the stations is still being brought: `#chatsOf`'s `syncing`)

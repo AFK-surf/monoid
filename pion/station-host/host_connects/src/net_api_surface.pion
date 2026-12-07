@@ -1,8 +1,68 @@
 import "base_codec"
+import "host_runtime"
 import "http"
 
 // Extended Slack and Feishu surface operations used by `connect.call`
 // (Node `station/src/slack/surface.ts` and `station/src/feishu/surface.ts`).
+
+let SLACK_SURFACE_RETRIES : Int = 5
+
+fn slack_surface_retry_after_ms(head : String) -> Int {
+  for raw_line in head.split("\n") {
+    let line = raw_line.trim()
+    let colon = line.index_of(":")
+    if colon > 0 && http::ascii_lower(line.slice(0, colon).trim()) == "retry-after" {
+      let said = line.slice(colon + 1, line.length()).trim()
+      if said.length() == 0 { return 1000 }
+      let mut all_digits = true
+      for i in 0..<said.length() {
+        let c = said.code_unit_at(i)
+        if c < 48 || c > 57 { all_digits = false; break }
+      }
+      if !all_digits { return 1000 }
+      match base_codec::parse_int64_str(said) {
+        Some(secs) if secs >= 0L => {
+          let capped = if secs > 300L { 300L } else { secs }
+          return (capped * 1000L).to_int()
+        }
+        _ => return 1000
+      }
+    }
+  }
+  1000
+}
+
+fn slack_surface_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], ms : Int) -> Bool {
+  match stop {
+    Some(tok) => {
+      if host_runtime::cancelled(tok) { return false }
+      if ms <= 0 { return true }
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
+      match opened {
+        Ok(poll) => {
+          let ok = poll.wait(w, ms).is_ok() && !host_runtime::cancelled(tok)
+          poll.close(w)
+          ok
+        }
+        Err(_) => {
+          sleep_ms(w, ms)
+          !host_runtime::cancelled(tok)
+        }
+      }
+    }
+    None => {
+      if ms > 0 { sleep_ms(w, ms) }
+      true
+    }
+  }
+}
+
+fn slack_surface_429_wait_step(attempt : Int, head : String, wait_fn : (Int) -> Bool) -> Result[Bool, String] {
+  if attempt >= SLACK_SURFACE_RETRIES { return Ok(false) }
+  let wait_ms = slack_surface_retry_after_ms(head)
+  if !wait_fn(wait_ms) { return Err("Slack request cancelled") }
+  Ok(true)
+}
 
 fn slack_post_form(
   w : World,
@@ -12,22 +72,35 @@ fn slack_post_form(
   home_ws : String,
   method : String,
   params : Array[(String, base_codec::Json)],
+  stop : Option[host_runtime::CancelToken] = None,
 ) -> Result[base_codec::Json, String] {
   let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
   let url = slack_base_url(w) + "/" + method
-  let (status, resp, _) = match http_request(
-    "POST",
-    url,
-    [
-      ("Authorization", "Bearer " + cfg.slack_bot_token),
-      ("Content-Type", "application/x-www-form-urlencoded"),
-    ],
-    form_encode_json(base_codec::json_obj(params)),
-    15000,
-  ) {
-    Ok(r) => r
-    Err(_) => return Err("Slack " + method + " failed")
+  let body = form_encode_json(base_codec::json_obj(params))
+  let req_headers = [
+    ("Authorization", "Bearer " + cfg.slack_bot_token),
+    ("Content-Type", "application/x-www-form-urlencoded"),
+  ]
+  let mut attempt = 0
+  let mut status = 0
+  let mut resp = ""
+  while true {
+    match stop { Some(tok) if host_runtime::cancelled(tok) => return Err("Slack " + method + " cancelled"); _ => () }
+    let (st, text, head) = match match stop {
+      Some(tok) => http_request_head_cancel(w, tok, "POST", url, req_headers, body, 15000)
+      None => http_request_head("POST", url, req_headers, body, 15000)
+    } {
+      Ok(r) => r
+      Err(e) => return Err("Slack " + method + " failed: " + e)
+    }
+    if st == 429 {
+      let should_retry = slack_surface_429_wait_step(attempt, head, fn(ms : Int) -> Bool { slack_surface_sleep_cancellable(w, stop, ms) })?
+      if should_retry { attempt = attempt + 1; continue }
+    }
+    status = st
+    resp = text
+    break
   }
   if status < 200 || status >= 300 {
     return Err("Slack " + method + " returned HTTP " + status.to_string())
@@ -113,6 +186,7 @@ pub fn slack_edit_message(
   ts : String,
   text : String,
   blocks : Option[base_codec::Json] = None,
+  stop : Option[host_runtime::CancelToken] = None,
 ) -> Result[Bool, String] {
   let params : Array[(String, base_codec::Json)] = [
     ("channel", base_codec::json_str(channel)),
@@ -126,7 +200,7 @@ pub fn slack_edit_message(
     }
     None => ()
   }
-  let _ = slack_post_form(w, data, connect_id, want_ws, home_ws, "chat.update", params)?
+  let _ = slack_post_form(w, data, connect_id, want_ws, home_ws, "chat.update", params, stop=stop)?
   Ok(true)
 }
 
@@ -215,6 +289,28 @@ pub fn slack_thread_history(
   Ok(base_codec::json_arr(sliced))
 }
 
+/// Looks up a Slack user ID by email (`users.lookupByEmail`, Node `slack/surface.ts` `userOf`).
+pub fn slack_user_of(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  email : String,
+) -> Option[String] {
+  let clean = http::ascii_lower(email.trim())
+  if clean == "" { return None }
+  let res = match slack_post_form(w, data, connect_id, want_ws, home_ws, "users.lookupByEmail", [
+    ("email", base_codec::json_str(clean)),
+  ]) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let user = base_codec::json_get(res, "user").unwrap_or(base_codec::json_null())
+  let uid = j_str(user, "id")
+  if uid != "" { Some(uid) } else { None }
+}
+
 /// Fetches a Slack user (`users.info`) for `person`/`userName`/`userEmail`.
 pub fn slack_user_info(
   w : World,
@@ -267,11 +363,25 @@ fn feishu_check_json_response(st : Int, resp : String, label : String) -> Result
   Ok(parsed)
 }
 
+let FEISHU_EMAIL_CACHE : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
 /// Resolves an email address to a Feishu `open_id` via `contact/v3/users/batch_get_id`
-/// (Node `station/src/feishu/surface.ts:519-534`).
-fn feishu_resolve_open_id(base : String, tok : String, target : String) -> Result[String, String] {
+/// (Node `station/src/feishu/surface.ts:519-534`), caching positive lookups per `(base, app_id, email)`.
+fn feishu_resolve_open_id(base : String, app_id : String, tok : String, target : String) -> Result[String, String] {
   if target.starts_with("ou_") { return Ok(target) }
   let email = http::ascii_lower(target.trim())
+  if email == "" { return Err("no Feishu user found for empty email") }
+  let cache_key = base + "\n" + app_id + "\n" + email
+  let cached : Option[String] = {
+    let g = FEISHU_EMAIL_CACHE.lock()
+    let v = g.get(cache_key)
+    FEISHU_EMAIL_CACHE.unlock()
+    v
+  }
+  match cached {
+    Some(uid) if uid != "" => return Ok(uid)
+    _ => ()
+  }
   let hdrs = [("Authorization", "Bearer " + tok), ("Content-Type", "application/json; charset=utf-8")]
   let body = base_codec::json_stringify(base_codec::json_obj([("emails", base_codec::json_arr([base_codec::json_str(email)]))]))
   let (st, resp, _) = match http_request("POST", base + "/open-apis/contact/v3/users/batch_get_id?user_id_type=open_id", hdrs, body, 15000) {
@@ -285,7 +395,12 @@ fn feishu_resolve_open_id(base : String, tok : String, target : String) -> Resul
       for u in users {
         if http::ascii_lower(j_str(u, "email")) == email {
           let uid = j_str(u, "user_id")
-          if uid != "" { return Ok(uid) }
+          if uid != "" {
+            let g = FEISHU_EMAIL_CACHE.lock()
+            g.set(cache_key, uid)
+            FEISHU_EMAIL_CACHE.unlock()
+            return Ok(uid)
+          }
         }
       }
     }
@@ -309,11 +424,25 @@ pub fn feishu_user_of(
   }
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" { return None }
   let base = feishu_base_url(w, cfg.feishu_domain)
+  let email_key = http::ascii_lower(email.trim())
+  if email_key != "" {
+    let cache_key = base + "\n" + cfg.feishu_app_id + "\n" + email_key
+    let cached : Option[String] = {
+      let g = FEISHU_EMAIL_CACHE.lock()
+      let v = g.get(cache_key)
+      FEISHU_EMAIL_CACHE.unlock()
+      v
+    }
+    match cached {
+      Some(uid) if uid != "" => return Some(uid)
+      _ => ()
+    }
+  }
   let tok = match feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret) {
     Ok(t) => t
     Err(_) => return None
   }
-  match feishu_resolve_open_id(base, tok, email) {
+  match feishu_resolve_open_id(base, cfg.feishu_app_id, tok, email) {
     Ok(uid) if uid != "" => Some(uid)
     _ => None
   }
@@ -343,7 +472,7 @@ pub fn feishu_begin_message(
   }
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
-  let receive_id = if direct { feishu_resolve_open_id(base, tok, target)? } else { target }
+  let receive_id = if direct { feishu_resolve_open_id(base, cfg.feishu_app_id, tok, target)? } else { target }
   let auth = "Authorization: Bearer " + tok
   let uploaded : Array[(String, String, String)] = []
   for fpath in files {

@@ -90,6 +90,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   imageNear: "ImageNear",
   agentCard: "AgentCardView",
   stationNet: { opt: "StationNet" },
+  hub: { opt: "HubView" },
   stationDiag: { opt: "StationDiag" },
   longJobs: "LongJobsView",
   profiles: "ProfilesView",

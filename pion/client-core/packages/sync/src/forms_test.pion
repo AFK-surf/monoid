@@ -129,6 +129,37 @@ test "profile.flow: a provider picked, its key typed, added as the station takes
   ch_must(ch_s(failed, "pending") == "false" && ch_s(failed, "error").contains("bad key"), "why: " + base_codec::json_stringify(failed))
 }
 
+test "profile.flow: Splash is offered locally and submits without a key or endpoint" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  ch_overview(core, "st1", #|{"apiProviders":[{"id":"custom"},{"id":"splash"}],"updates":[{"id":"station"},{"id":"dsh"},{"id":"pi","name":"Pi","installed":true}]}
+  )
+  let _ = ch_ok(core, 1, "profile.flow.open", fm_form_params("splash", "{}"))
+  let opened = fm_form_topic(core, 2, "profileFlow", "splash")
+  let mut offered = false
+  for group in present::cj_arr(opened, "groups") {
+    if ch_s(group, "id") == "local" {
+      for provider in present::cj_arr(group, "providers") {
+        if ch_s(provider, "id") == "splash" { offered = true }
+      }
+    }
+  }
+  ch_must(offered, "Splash is listed in the local group")
+  let _ = ch_ok(core, 3, "profile.flow.edit", fm_form_params("splash", #|{"provider":"splash"}
+  ))
+  let shown = fm_form_topic(core, 4, "profileFlow", "splash")
+  ch_must(ch_s(shown, "step") == "connect" && ch_s(shown, "canSubmit") == "true" &&
+    ch_s(shown, "showKey") == "false" && ch_s(shown, "showEndpoint") == "false", "Splash needs no address or key")
+  ch_must(ch_s(shown, "usesLine") == "添加后可用于：Claude Code · Codex · DeepSeek Harness · Pi。station 在用到时自动启动它，闲置后自动关闭。", "Splash lists all four runtimes")
+  let _ = ch_call(core, 5, "profile.flow.submit", fm_form_params("splash", "{}"))
+  let _ = rt.run_ready()
+  ch_must(st.body_of("POST", "/profiles") == #|{"access":{"kind":"api-provider","provider":"splash"}}
+    , "Splash sends the provider alone")
+  st.answer("POST", "/profiles", 200, "{}")
+  let _ = rt.run_ready()
+}
+
 test "core-flows: the Comma wizard submits its model and Slack verification still supports legacy callers" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
@@ -394,7 +425,16 @@ test "stations: each row takes chats assigned automatically as its overview says
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
-  ch_overview(core, "st2", "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":3,\"running\":1,\"warm\":0},\"features\":[\"projects\"],\"profiles\":[]}")
+  // (an overview this core can read, `Overview`'s shape: one it cannot is said incompatible, `overviewFit`)
+  let readable = match base_codec::json_parse(ch_ov1()) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+  }
+  let elm_overview = j_set_field(j_set_field(j_set_field(readable, "autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(true))])),
+    "counts", base_codec::json_obj([("sessions", base_codec::json_int(3)), ("running", base_codec::json_int(1)), ("warm", base_codec::json_int(0))])),
+  "features", base_codec::json_arr([base_codec::json_str("projects")]))
+  let elm_overview = j_set_field(elm_overview, "viewer", base_codec::json_obj([("via", base_codec::json_str("mesh"))]))
+  ch_overview(core, "st2", base_codec::json_stringify(elm_overview))
   let rows = ch_topic(core, 1, "{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"}")
   let xs = present::cj_arr_of(rows)
   let mut elm = base_codec::Json::Null

@@ -24,6 +24,8 @@ struct ViewFlushSample {
   slowest_ms : Int64
   shape : Int64
   send : Int64
+  chats_rows : Int64
+  pick_make : Int64
 }
 
 struct ViewFlushReports {
@@ -48,7 +50,7 @@ fn ClientCore::report_view_flush(self : ClientCore, report : ViewFlushSample) ->
     Some(at) if now - at < 60000L => return
     _ => ()
   }
-  self.client_span("core.flush", [
+  let attrs : Array[(String, base_codec::Json)] = [
     ("stillfail.rounds", base_codec::json_int(summary.rounds)),
     ("stillfail.rounds_ms", base_codec::json_int64(summary.elapsed)),
     ("stillfail.held_ms", base_codec::json_int64(worst.elapsed)),
@@ -59,11 +61,44 @@ fn ClientCore::report_view_flush(self : ClientCore, report : ViewFlushSample) ->
     ("stillfail.ms.diff", base_codec::json_int64(worst.diff)),
     ("stillfail.ms.shape", base_codec::json_int64(worst.shape)),
     ("stillfail.ms.emit", base_codec::json_int64(worst.send)),
-  ])
+    ("stillfail.ms.chats.rows", base_codec::json_int64(worst.chats_rows)),
+  ]
+  if worst.pick_make > 0L {
+    attrs.push(("stillfail.ms.pick.make", base_codec::json_int64(worst.pick_make)))
+  }
+  self.client_span("core.flush", attrs)
   summary.sent_at = Some(now)
   summary.rounds = 0
   summary.elapsed = 0L
   summary.worst = None
+}
+
+/// A refresh reports chat rows separately from the remainder of its compute time.
+pub struct ChatListWork {
+  now : () -> Int64
+  started : Int64
+  mut compute : Int64
+  mut rows : Int64
+  mut topics : Int
+}
+
+pub fn ChatListWork::new(now : () -> Int64) -> ChatListWork {
+  ChatListWork::{ now, started: now(), compute: 0L, rows: 0L, topics: 0 }
+}
+
+pub fn ClientCore::start_chat_list_work(self : ClientCore) -> Option[ChatListWork] {
+  if self.client_reporting() == Some(false) { return None }
+  Some(ChatListWork::new(fn() -> Int64 { self.rt.now() }))
+}
+
+pub fn ClientCore::finish_chat_list_work(self : ClientCore, work : Option[ChatListWork]) -> Unit {
+  match work {
+    Some(w) if w.topics > 0 => self.report_view_flush(ViewFlushSample::{
+      elapsed: (w.now)() - w.started, compute: w.compute - w.rows, diff: 0L, topics: w.topics,
+      slowest: "chats", slowest_ms: w.compute, shape: 0L, send: 0L, chats_rows: w.rows, pick_make: 0L,
+    })
+    _ => ()
+  }
 }
 
 fn ViewRefresh::new() -> ViewRefresh {
@@ -121,13 +156,12 @@ pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::To
   let queue = self.view_refresh
   for sub in self.router.active_subs_snapshot() {
     let t = sub.1
-    if protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) {
+    if protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) && self.router.stage_refresh(sub.0) {
       let key = protocol::topic_key(t)
       if !queue.pending.contains(key) { queue.order.push(key) }
       queue.pending.set(key, (self.auth.auth_gen_of(t).to_int64(), self.auth.vault_gen_of(t).to_int64()))
     }
   }
-  self.router.invalidate_first_reads(fn(t) { queue.pending.contains(protocol::topic_key(t)) })
   if queue.pending.length() == 0 || queue.wake.is_some() { return }
   queue.wake = Some(self.rt.fork_quiet_named("heavy views", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: coalesce a burst of heavy view invalidations behind opening frames.
@@ -140,6 +174,7 @@ pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::To
           queue.pending = Map::new()
           queue.order = []
           let start = self.rt.now()
+          let before_pick_make = self.spent_part_ms("pick.make")
           let timing = protocol::RefreshTiming::{ now: fn() -> Int64 { self.rt.now() }, compute: 0L, diff: 0L, topics: 0, slowest: "", slowest_ms: 0L }
           let mut shape = 0L
           let mut send = 0L
@@ -177,7 +212,8 @@ pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::To
           }
           self.report_view_flush(ViewFlushSample::{
             elapsed: self.rt.now() - start, compute: timing.compute, diff: timing.diff, topics: timing.topics,
-            slowest: timing.slowest, slowest_ms: timing.slowest_ms, shape, send,
+            slowest: timing.slowest, slowest_ms: timing.slowest_ms, shape, send, chats_rows: 0L,
+            pick_make: self.spent_part_ms("pick.make") - before_pick_make,
           })
         }
         _ => ()

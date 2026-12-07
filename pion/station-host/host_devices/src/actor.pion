@@ -68,6 +68,9 @@ enum DeviceCommand {
   SetStationId(String)
   TouchPhoneGrant(String)
   ThreadChanged(Int64)
+  SessionArchived(String, Option[String])
+  ReleasePhoneGrants(String, Option[String], Int64, Channel[Result[Int, String]])
+  ReaskPhoneGrant(String, String, String, Int64, Channel[Result[String, String]])
   ReleaseDoorTunnel(String, host_runtime::CancelToken)
   ClearGrantAdbServer(String, Int)
   FinishDisplayOpen(String, String, Int, Int, Result[OpenedDisplayPayload, String], String, String, Channel[Result[String, String]])
@@ -97,7 +100,7 @@ enum DeviceCommand {
   // Rig management, personal lock chain, GET /rigs, station_use, POST /mode, tunnels
   RegisterRig(String, String, String, String, rig_proto::StationMode, Bool, Channel[Result[Unit, String]])
   SetRigPersonChain(Option[String], String, String, Channel[Result[Unit, String]])
-  AttachRigDevice(Option[String], String, rig_proto::RigDeviceSpec, Channel[Result[Unit, String]])
+  AttachRigDevice(Option[String], String, String, Channel[Result[Unit, String]])
   DetachRigDevice(Option[String], String, String, Channel[Result[Int, String]])
   SetRigHeld(Option[String], String, Bool, Channel[Result[Unit, String]])
   ReloadRigGrants(Option[String], String, Channel[Result[Unit, String]])
@@ -112,6 +115,7 @@ enum DeviceCommand {
   RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
   ResolveDeviceTunnel(String, String, String, Channel[Result[Option[DeviceEndpoint], RigTunnelError]])
   ProbeRigTunnel(String, String, String, String, String, Channel[Result[Unit, RigTunnelError]])
+  OpenRigDeviceTunnel(String, String, String, String, String, host_runtime::CancelToken, Channel[Result[PreparedRigDevice, RigTunnelError]])
   PrepareRigTunnel(String, String, String, String, String, Channel[Result[(String, Int, Int64), RigTunnelError]])
   AttachRigTunnel(String, String, String, String, String, String, Int, Int64, Int, Int, Int, Option[host_runtime::CancelToken], Channel[Result[Int64, RigTunnelError]])
   ReleaseRigTunnel(Int64)
@@ -122,6 +126,7 @@ enum DeviceCommand {
   SetRigHostBridge(Channel[RigHostOp])
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
+  RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
 }
 
@@ -381,6 +386,9 @@ pub fn DevicesService::attach_rig_device_fields(
     open: open,
     settings: settings,
     baud: None,
+    model: None,
+    protocols: None,
+    paired: None,
   })
 }
 
@@ -392,7 +400,7 @@ pub fn DevicesService::set_rig_person_chain(self : DevicesService, rig_id : Stri
 
 pub fn DevicesService::attach_rig_device(self : DevicesService, rig_id : String, spec : rig_proto::RigDeviceSpec) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::AttachRigDevice(None, rig_id, spec, reply)) { return Err("devices actor stopped") }
+  if !self.mailbox.send(DeviceCommand::AttachRigDevice(None, rig_id, spec.to_json(), reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
@@ -594,6 +602,9 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::SetStationId(_) => ()
     DeviceCommand::TouchPhoneGrant(_) => ()
     DeviceCommand::ThreadChanged(_) => ()
+    DeviceCommand::SessionArchived(_, _) => ()
+    DeviceCommand::ReleasePhoneGrants(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReaskPhoneGrant(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ReleaseDoorTunnel(_, _) => ()
     DeviceCommand::ClearGrantAdbServer(_, _) => ()
     DeviceCommand::FinishDisplayOpen(_, _, _, _, res, _, _, reply) => {
@@ -641,6 +652,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ResolveDeviceTunnel(_, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::ProbeRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
+    DeviceCommand::OpenRigDeviceTunnel(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, _, reply) => { tcp_close(w, client_fd); let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::ReleaseRigTunnel(_) => ()
@@ -651,6 +663,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::SetRigHostBridge(_) => ()
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _) => ()
     DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
   }
 }
@@ -744,11 +757,7 @@ fn run_devices_actor(
       if rig_tunnels.length() > 0 {
         let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L)
       }
-      if rig_reqs.outbox.carry.length() > 0 {
-        for pair in rig_carry_due_pairs(rig_reqs.outbox, t_ms) {
-          let _ = rig_outbox_flush_one(store, rig_reqs, rig_reqs.outbox, pair.0, pair.1, t_ms)
-        }
-      }
+      handle_rig_carry_tick_with(store, rig_reqs, t_ms, spawn_rig_outbox_dispatch(s, mailbox))
       if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)

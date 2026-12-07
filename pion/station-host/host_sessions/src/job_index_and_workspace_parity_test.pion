@@ -275,6 +275,7 @@ test "parity(jobs-main-thread): read_log_file spans rotated .log.1 and clear_end
   debug_assert(station_sys::write_file_atomic(log1, "one\ntwo\nthree\n".to_bytes()), "write log1")
   debug_assert(station_sys::write_file_atomic(log1 + ".1", "zero\n".to_bytes()), "write log1.1")
   debug_assert(station_sys::write_file_atomic(jobs.exit_file("j1"), "0\n".to_bytes()), "write exit1")
+  debug_assert(station_sys::write_file_atomic(jobs.exit_file("j1") + ".scope", "".to_bytes()), "write the marker a fenced job's scope left")
   debug_assert(station_sys::write_file_atomic(log2, "a\nb\n".to_bytes()), "write log2")
   debug_assert(station_sys::write_file_atomic(jobs.exit_file("j2"), "0\n".to_bytes()), "write exit2")
   jno_must_run(
@@ -287,7 +288,7 @@ test "parity(jobs-main-thread): read_log_file spans rotated .log.1 and clear_end
   debug_assert(jobs.read_log_file(log1, lines=4) == Ok("zero\none\ntwo\nthree"), "tail 4 spans into .log.1")
   debug_assert(jobs.read_log_file(dir + "/none.log", lines=4) == Ok(""), "missing log returns empty")
 
-  let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), status_sink: None, last_rows_made_with: None }
+  let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), status_sink: None, status_procs: None, last_rows_made_with: None }
   let cleared = match clear_ended_jobs(db, jobs, events, "s1") {
     Ok(xs) => xs
     Err(e) => panic("clear_ended_jobs failed: " + e.1)
@@ -295,6 +296,7 @@ test "parity(jobs-main-thread): read_log_file spans rotated .log.1 and clear_end
   debug_assert(cleared.length() == 2 && cleared.contains("j1") && cleared.contains("j2"), "cleared both ended jobs")
   debug_assert((station_jobs::sys_fs().lstat)(log1).is_none(), "j1.log removed")
   debug_assert((station_jobs::sys_fs().lstat)(jobs.exit_file("j1")).is_none(), "j1 exit file removed")
+  debug_assert((station_jobs::sys_fs().lstat)(jobs.exit_file("j1") + ".scope").is_none(), "j1 scope marker removed")
   debug_assert((station_jobs::sys_fs().lstat)(log1 + ".1").is_some(), "j1.log.1 preserved")
   debug_assert(jobs.read_log_file(log1, lines=2) == Ok("zero"), "rotated .log.1 still readable after .log removed")
 

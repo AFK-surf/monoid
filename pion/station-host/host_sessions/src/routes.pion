@@ -65,6 +65,7 @@ pub enum Request {
   Serving
   Http(Command, host_http::Pending)
   ConnectInbound(host_connects::ConnectInboundEvent)
+  ConnectRouteSettled(String, String, String, String, String, Bool)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
@@ -73,6 +74,8 @@ pub enum Request {
   CatalogRepriced(String)
   CatalogNewModels(String)
   DeleteConnectFinish(host_http::Pending)
+  JobUpkeepDone
+  RemoteJobsEndsDone(Int64, Result[String, String])
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   RuntimeId(String,String,String)
@@ -80,6 +83,8 @@ pub enum Request {
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
   Notice(String,String,String)
+  // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).
+  Compacted(String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
@@ -100,15 +105,21 @@ pub enum Request {
   LetterFiled(LetterFiled)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
+  // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
+  CcDone(CcDone)
+  // Quoted Feishu parent message fetched off-actor on `connect_pool` (connect_peer_forward.pion):
+  // (inflight_key, ev, parent_id, quoted_text, quoted_files_json).
+  FeishuQuotedDone(String, host_connects::ConnectInboundEvent, String, String, String)
   WarmClosed(String,String,Bool)
   // A turn taken up from the process before followed to its end (adopt_turn.pion): its key, turn, whether its runner was
-  // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error.
-  FollowedEnded(String,String,Bool,Bool,Option[String])
+  // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error and fail kind.
+  FollowedEnded(String,String,Bool,Bool,Option[String],TurnFailKind)
   AccountClosed(String)
   Written(String,String)
   Background(String,String)
   Read(String,String)
-  Ended(String,String,Option[String])
+  // Unified turn-end settlement: (key, turn, error, fail_kind).
+  Ended(String,String,Option[String],TurnFailKind)
   // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).
   Renewed(String,String)
   // A chat held for a hand-over: its warm runner ended, no turn starts (false: it is in one).
@@ -176,7 +187,8 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   }
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "", xshare : Option[XshareHandle] = None) -> Unit {
+// Registers only `POST /mcp` (shared by the TCP agents' door and the station-owned `0600` `<data>/run/mcp.sock`).
+pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
   routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -184,6 +196,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       dispatch_later(box, Command::Mcp(auth,body), done)
     })
   }))
+}
+
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "", xshare : Option[XshareHandle] = None) -> Unit {
+  register_mcp(routes, box)
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobNotify(auth,text), done) })

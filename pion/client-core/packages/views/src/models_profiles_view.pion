@@ -346,14 +346,14 @@ fn profile_account_key_mpv(station_addr : String, p : base_codec::Json) -> Strin
   }
   let akind = j_str(access, "kind")
   let email = lower_ascii_mpv(j_str(p, "email"))
-  if akind == "service" && email.length() > 0 {
+  let pid = j_str(p, "id")
+  let local = station_addr + "/" + pid
+  if akind == "service" {
     let svc = j_str(access, "service")
-    if svc.length() > 0 {
-      return "service:" + svc + ":" + email
-    }
+    return if email != "" && svc != "" { "service:" + svc + ":" + email } else { local }
   }
-  if akind == "subscription" && email.length() > 0 {
-    return "sub:" + j_str(p, "runtime") + ":" + email
+  if akind == "subscription" {
+    return if email != "" { "sub:" + j_str(p, "runtime") + ":" + email } else { local }
   }
   if j_bool(access, "login") && email.length() > 0 {
     let prov = match j_opt_str(access, "provider") {
@@ -362,7 +362,6 @@ fn profile_account_key_mpv(station_addr : String, p : base_codec::Json) -> Strin
     }
     return "login:" + prov + ":" + email
   }
-  let pid = j_str(p, "id")
   let prov = match j_opt_str(access, "provider") {
     Some(s) => s
     None => akind
@@ -371,7 +370,7 @@ fn profile_account_key_mpv(station_addr : String, p : base_codec::Json) -> Strin
     let ep = j_str(access, "endpoint")
     return "key:" + prov + ":" + ep + ":" + pid
   }
-  station_addr + "/" + pid
+  local
 }
 
 fn extract_overview_profiles_mpv(st_doc : base_codec::Json) -> Array[base_codec::Json] {
@@ -603,6 +602,7 @@ pub fn project_profiles(
   keep_rows : Bool = false,
   refill : Option[(base_codec::Json) -> base_codec::Json] = None,
   online_at : Option[(String) -> Option[Bool]] = None,
+  offered_logins : Option[(Array[base_codec::Json], Array[base_codec::Json]) -> Array[base_codec::Json]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let prepared : Map[String, Array[base_codec::Json]] = Map::new()
   let source = match decorate {
@@ -635,6 +635,7 @@ pub fn project_profiles(
   }
   let buckets : Map[String, ProfileGroupBucketMpv] = Map::new()
   let bucket_keys : Array[String] = []
+  let machine_logins : Array[base_codec::Json] = []
 
   for i in 0..<rows.length() {
     let r = rows[i]
@@ -659,16 +660,29 @@ pub fn project_profiles(
       Some(ov) => j_bool(ov, "sharing")
       None => false
     }
-    let items = match prepared.get(r.address) {
-      Some(held) => held
-      None => {
-        let made : Array[base_codec::Json] = []
-        for p in extract_overview_profiles_mpv(doc) {
-          let shown_p = match shown { Some(f) => f(r.address,p); None => p }
-          let raw = match decorate { Some(d) => d(shown_p); None => shown_p }
-          made.push(prepare_profile(r.address, raw, lang, served))
+    let items = prepared_items_of(prepared, r.address, doc, lang, served, decorate, shown)
+    if st_online {
+      match offered_logins {
+        Some(project) => {
+          let raw = match base_codec::json_get(doc, "machineLogins") {
+            Some(base_codec::Json::Arr(xs)) => xs
+            _ => j_arr(base_codec::json_get(doc, "overview").unwrap_or(base_codec::Json::Null), "machineLogins")
+          }
+          if raw.length() > 0 {
+            let profiles = match base_codec::json_get(doc, "machineProfileBindings") {
+              Some(base_codec::Json::Arr(xs)) => xs
+              _ => extract_overview_profiles_mpv(doc)
+            }
+            let offered = project(raw, profiles)
+            if offered.length() > 0 {
+              machine_logins.push(base_codec::json_obj([
+                ("station", base_codec::json_str(r.address)), ("stationName", base_codec::json_str(st_name)),
+                ("logins", base_codec::json_arr(offered)),
+              ]))
+            }
+          }
         }
-        made
+        None => ()
       }
     }
     for item in items {
@@ -905,7 +919,7 @@ pub fn project_profiles(
     ("items", base_codec::json_arr(items_out)),
     ("attention", base_codec::json_int(attention)),
     ("wait", wait_obj),
-    ("machineLogins", base_codec::json_arr([])),
+    ("machineLogins", base_codec::json_arr(machine_logins)),
     ("manages", base_codec::json_bool(manages)),
   ]))
 }

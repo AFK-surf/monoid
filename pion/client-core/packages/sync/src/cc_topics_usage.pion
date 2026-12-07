@@ -403,11 +403,12 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     })
   }
   let res = present::fleet_view(fleet_stations, profiles, Some(usage), now_ms=now_ms, offset_min=offset, lang=self.lang)
-  Some(protocol::CoreEvent::Value(id, res, None))
+  // (as output.ts conforms every topic's value to `present.shapeOf`: `FleetView` keeps its absent options as null)
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("FleetView", res), None))
 }
 
-/// The `usage` topic (`views.ts` `#usage` + `usage.ts` + `usage-summary.ts`).
-fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+/// The usage value includes the account allowances and scale inputs used inside the core.
+fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, want_prices : Bool) -> base_codec::Json {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
@@ -429,10 +430,6 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
-  let want_prices = match topic.param("prices") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
@@ -444,16 +441,21 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
     None => raw_now
   }
   if want_prices {
-    let pv = present::usage_prices_view(sources, days, now_ms, offset, self.lang)
-    return Some(protocol::CoreEvent::Value(id, pv, None))
+    return present::usage_prices_view(sources, days, now_ms, offset, self.lang)
   }
   let ws_doc = if ws_doc_ok { self.workspace_doc_json(ws_scope) } else { base_codec::Json::Null }
   let members = present::cj_arr(ws_doc, "members")
   let ws_name = present::cj_string(ws_doc, "name").unwrap_or("")
+  // (the workspace's accounts as its accounts' page lists them, `#profilesView`, of the rows its stations keep: none
+  // while its stations are not read)
   let accounts = if scope_ok {
-    match self.profile_items(ws_scope, scope_ok) {
-      sql::SqlResult::Ok(items) => items
-      sql::SqlResult::Err(_) => []
+    match self.page_stations(0L, ws_scope) {
+      Ok(infos) =>
+      match self.profile_rows_listed(ws_scope, infos) {
+        Ok((_, listed)) => present::cj_arr(listed, "items")
+        Err(_) => []
+      }
+      Err(_) => []
     }
   } else {
     []
@@ -470,11 +472,21 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
     lang=self.lang,
   )
   let summary_opt = present::usage_summary(sources, now_ms, offset, ws_name, lang=self.lang, brand_origin=self.cloud_origin)
-  let combined = match summary_opt {
+  match summary_opt {
     Some(sum_j) => present::cj_with(base_view, "summary", sum_j)
     None => base_view
   }
-  Some(protocol::CoreEvent::Value(id, combined, None))
+}
+
+/// The `usage` topic (`views.ts` `#usage` + `usage.ts` + `usage-summary.ts`).
+fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let prices = match topic.param("prices") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  let value = self.usage_topic_value(topic, prices)
+  let shape = if prices { "UsagePricesView" } else { "UsageView" }
+  Some(protocol::CoreEvent::Value(id, present::as_shaped(shape, value), None))
 }
 
 /// The `usageWorkload` topic.
@@ -558,6 +570,63 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
   Some(protocol::CoreEvent::Value(id, present::agent_rates(sources, self.lang), None))
 }
 
+/// A session's held jobs can change before the station has sent a jobs list.
+fn ClientCore::session_jobs_told(self : ClientCore, station : String, key : String) -> Unit {
+  let depends : Map[Int, Bool] = Map::new()
+  self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
+    if topic.name != "chatJobs" { return false }
+    let asked = topic_text(topic, "station")
+    let named = self.membership.canonicalize(if asked.length() == 0 { self.station } else { asked }, fallback_ws=self.workspace)
+    let thread = match topic.param("thread") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+      _ => None
+    }
+    let session = match topic.param("session") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => match topic.param("key") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+        _ => None
+      }
+    }
+    let (st, th, sk) = match self.resolve_consistent_chat_target(named, thread, session) {
+      Ok(t) => t
+      Err(_) => return false
+    }
+    if st != station || !self.can_read_station(named) || !self.can_read_station(st) { return false }
+    if sk == Some(key) { return true }
+    let id = match th {
+      Some(t) => t
+      None => match sk {
+        Some(s) => match self.lookup_thread_for_session(st, s) { Some(t) => t; None => return false }
+        None => return false
+      }
+    }
+    match depends.get(id) {
+      Some(hit) => hit
+      None => {
+        let hit = match store::get_chat_by_thread(self.db, st, id) {
+          sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+            base_codec::JsonParseResult::Ok(doc) => {
+              let mut found = false
+              for agent in present::cj_arr(doc, "agents") {
+                if present::cj_string(agent, "key") == Some(key) {
+                  found = true
+                  break
+                }
+              }
+              found
+            }
+            _ => false
+          }
+          _ => false
+        }
+        depends.set(id, hit)
+        hit
+      }
+    }
+  })
+}
+
 /// The `chatJobs` topic.
 fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = match topic.param("station") {
@@ -608,20 +677,7 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
                     self.ensure_confirmed_station_refresh(st, "chats:" + st)
                     return Some(protocol::CoreEvent::Waiting(id))
                   }
-                  match views::project_chat_jobs(
-                    self.db,
-                    st,
-                    -1,
-                    [],
-                    self.rt.now(),
-                    summary=summary_flag,
-                    session=Some(key),
-                    authoritative_jobs=true,
-                    lang=self.lang,
-                  ) {
-                    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
-                    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-                  }
+                  return Some(self.answer_collected_chat_jobs(id, st, -1, [], Some(key), true, summary_flag))
                 }
               }
             }
@@ -675,20 +731,33 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
     Some(s) => if s.length() > 0 { Some(s) } else { self.lookup_session_for_thread(final_st, eff_th) }
     None => self.lookup_session_for_thread(final_st, eff_th)
   }
-  let (st_jobs, is_auth_jobs) = self.jobs_for_station(final_st)
-  match views::project_chat_jobs(
-    self.db,
-    final_st,
-    eff_th,
-    st_jobs,
-    self.rt.now(),
-    summary=summary_flag,
-    session=resolved_sess,
-    authoritative_jobs=is_auth_jobs,
-    lang=self.lang,
-  ) {
-    sql::SqlResult::Ok(j) => Some(protocol::CoreEvent::Value(id, j, None))
-    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  // (the chat's agents' jobs as their details hold them, a job's event putting it in place: `views.ts` `chatJobs` of
+  // the `chat` topic's agents, `jobs.ts` `chatJobs`)
+  Some(self.answer_collected_chat_jobs(id, final_st, eff_th, [], resolved_sess, false, summary_flag))
+}
+
+fn ClientCore::answer_collected_chat_jobs(
+  self : ClientCore,
+  id : Int64,
+  station : String,
+  thread : Int,
+  open_jobs : Array[base_codec::Json],
+  session : Option[String],
+  authoritative : Bool,
+  summary : Bool,
+) -> protocol::CoreEvent {
+  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative) {
+    sql::SqlResult::Ok(jobs) => {
+      let clock = self.station_clock()
+      let (value, next) = present::chat_jobs_of(jobs, clock, summary=summary)
+      // (made again as what it says of its jobs changes by the clock: `views.ts` `chatJobs`' `#againIn(next)`)
+      match next {
+        Some(ms) => self.chat_jobs_again_in(ms, clock.now)
+        None => ()
+      }
+      protocol::CoreEvent::Value(id, present::as_shaped("ChatJobsView", present::present_times(value, clock)), None)
+    }
+    sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
 }
 
@@ -867,7 +936,9 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   }
   self.arm_earliest_long_jobs_wake(now_ms, keep_scope=Some(ws_scope))
 
-  let ran_from = fn(sess : String) -> Option[present::JobFrom] {
+  // (each session's chat read once as the view is made, however often `made_value` makes it: what it reads is the same)
+  let ran_from_read : Map[String, Option[present::JobFrom]] = Map::new()
+  let ran_from_of = fn(sess : String) -> Option[present::JobFrom] {
     let (owner_st, owner_sess) = match present::remote_owner(sess) {
       Some(p) => p
       None => return None
@@ -897,18 +968,43 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     let mine = !multi || (match row { Some((_, _, _, m)) => m; None => false })
     Some(present::JobFrom::{ name: sname, chat: chat_j, mine: Some(mine) })
   }
+  let ran_from = fn(sess : String) -> Option[present::JobFrom] {
+    match ran_from_read.get(sess) {
+      Some(f) => f
+      None => {
+        let f = ran_from_of(sess)
+        ran_from_read.set(sess, f)
+        f
+      }
+    }
+  }
 
   let clock = present::PresentClock::{ now: now_ms, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
-  let res = present::long_jobs(
-    open_list,
-    clock,
-    from_fn=ran_from,
-    bell_on=bell_on,
-    seen_ids=seen_ids,
-    screens=screens_list,
-    terminals=terminals_list,
-  )
-  Some(protocol::CoreEvent::Value(id, res, None))
+  // (its words of the moment its view was last made: made again of now only as what it reads changes, the workspace's
+  // members among it, or as it is asked again at its next deadline (`#againIn`); in any minute, `present.ts` `NO_TICK`)
+  let res = self.made_value(topic, clock, fn(c : present::PresentClock) -> base_codec::Json {
+    present::long_jobs(
+      open_list,
+      c,
+      from_fn=ran_from,
+      bell_on=bell_on,
+      seen_ids=seen_ids,
+      screens=screens_list,
+      terminals=terminals_list,
+    )
+  }, ticks=false, said=self.long_jobs_said(members, briefs), again=self.station_usage.long_jobs_again)
+  // (output.ts conforms it to `LongJobsView`: what a job's shape does not declare, `startedAt`, `exitCode`, is dropped)
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("LongJobsView", res), None))
+}
+
+/// What the long jobs' view reads beyond what it makes: the workspace's members, and how often each station up's chats
+/// were told changed (`views.ts` `longJobs`' `chatOfJob`, reading `listed(station, "chats")`).
+fn ClientCore::long_jobs_said(self : ClientCore, members : Array[base_codec::Json], briefs : Array[views::StationBrief]) -> String {
+  let moved : Array[String] = []
+  for b in briefs {
+    if b.online { moved.push(b.address + "=" + self.chat_rows_moved.get(b.address).unwrap_or(0L).to_string()) }
+  }
+  base_codec::json_stringify(base_codec::json_arr(members)) + "\u{1}" + moved.join(",")
 }
 
 fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, keep_scope : Option[String] = None) -> Unit {
@@ -971,7 +1067,9 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
             self.station_usage.long_jobs_wake_fiber = None
             self.station_usage.long_jobs_armed_at = 0L
             self.device_touch("longJobs")
+            self.station_usage.long_jobs_again = true
             self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "longJobs" })
+            self.station_usage.long_jobs_again = false
             self.arm_earliest_long_jobs_wake(self.rt.now())
           }
           done(slept)
@@ -979,4 +1077,33 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
       }))
     }
   }
+}
+
+/// `chatJobs`' `#againIn`: the chats' jobs shown made again `ms` from `now` (none where infinite), the earliest moment
+/// kept; a chat's page waits on its own (`chat_again_in`).
+fn ClientCore::chat_jobs_again_in(self : ClientCore, ms : Double, now : Int64) -> Unit {
+  if !(ms < 1.0e300) || ms != ms {
+    return
+  }
+  let at = now + ms.ceil().to_int64()
+  match self.device_pages.jobs_at {
+    Some(was) => if was <= at && was >= now { return }
+    None => ()
+  }
+  self.device_pages.jobs_at = Some(at)
+  self.device_pages.jobs_turn += 1
+  let turn = self.device_pages.jobs_turn
+  let account = self.account_epoch
+  let wait = at - now
+  let delay = if wait < 0L { 0 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
+  // timer: what a job shown says of when it began, ended or wrote changes by the clock, no station saying so
+  self.rt.after_with(delay, fn() -> Unit {
+    // (a wait of an account let go of, or one a later wait took the place of, tells nothing)
+    if self.account_epoch != account || self.device_pages.jobs_turn != turn {
+      return
+    }
+    self.device_pages.jobs_at = None
+    self.device_touch("chatJobs")
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chatJobs" })
+  }, true, "chatJobs:again")
 }

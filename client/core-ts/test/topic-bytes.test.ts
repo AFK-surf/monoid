@@ -116,6 +116,8 @@ const NOT_MEASURED: Record<string, string> = {
   shareIn: "30 chats (share-in.ts LISTED) and the workspace's stations, 64 at most (client/limits.ts STATIONS_PER_WORKSPACE)",
   chatFeedback: UNBOUNDED,
   preset: "one preset whole, as the `presets` topic weighed sends each: its name, instructions and folders held to preset-records.ts NAME_MAX, INSTRUCTIONS_MAX, DIRS_MAX",
+  hub: "one HubView of fixed fields, its net a StationNet of 30 samples at most (station/hub-shown.ts HUB_KEPT); null where the workspace has no Hub, as the fixture's has none",
+  hubNet: "the core's own sampling of the Hub link the `hub` view is made of (station/hub-shown.ts), 30 samples at most",
   passwords: "third-party password manager state and pending requests for one workspace (betaOnly experimental; views/passwords.ts)",
 };
 

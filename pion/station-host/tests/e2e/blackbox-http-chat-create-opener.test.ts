@@ -92,7 +92,66 @@ test("blackbox HTTP: opened_chats parent/child opener metadata projects on /sess
       `expected opener attribution referencing ${parentKey}; chat=${JSON.stringify(childRow)} detail=${detail.text}`,
     );
 
-    // 2. Cross-workspace w2 cannot read w1's child session (404).
+    // 2. Live MCP chat_create attribution:
+    //    - U1 (w1@example.com) started parentKey.
+    //    - U2 (u2@example.com) initiates the latest person turn -> chat_create opens child with createdBy == u2@example.com.
+    //    - Subsequent automated (system:auto) and legacy NULL-person turns are skipped -> still attributes to u2@example.com!
+    const mcpInfo = await given("mcp.json written", () => readJson(join(a.data, "run", "mcp.json")), station.err);
+    const mcpUrl = `http://127.0.0.1:${mcpInfo.port}/mcp`;
+    const dbTok = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    let parentToken = "";
+    try {
+      parentToken = (dbTok.prepare("SELECT token FROM sessions WHERE key = ?").get(parentKey) as { token: string }).token;
+      const now = Date.now();
+      dbTok.prepare("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, person) VALUES ('t-u1', ?, 'input', ?, ?, 'completed', 'w1@example.com')").run(parentKey, now - 5000, now - 4000);
+      dbTok.prepare("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, person) VALUES ('t-u2', ?, 'input', ?, NULL, NULL, 'u2@example.com')").run(parentKey, now - 3000);
+    } finally {
+      dbTok.close();
+    }
+    const callCreate = async (k: string, title: string) => {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers: { authorization: `Bearer ${parentToken}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "chat_create",
+            arguments: { for: "me", key: k, title, text: "Please inspect status.", runtime: "claude" },
+          },
+        }),
+      });
+      assert.equal(res.status, 200);
+      const json: any = await res.json();
+      assert.ok(!json.error, JSON.stringify(json));
+    };
+    await callCreate("live-worker", "Live Created Child");
+
+    // Seed an automated turn (system:auto) and a legacy NULL-person turn after U2's turn -> must be skipped!
+    const dbAuto = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    try {
+      const now = Date.now();
+      dbAuto.prepare("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, person) VALUES ('t-auto', ?, 'job', ?, ?, 'completed', 'system:auto')").run(parentKey, now - 2000, now - 1500);
+      dbAuto.prepare("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, person) VALUES ('t-null', ?, 'input', ?, ?, 'completed', NULL)").run(parentKey, now - 1000, now - 500);
+    } finally {
+      dbAuto.close();
+    }
+    await callCreate("after-auto-null", "Child After Auto And Null");
+
+    const dbCheck = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      for (const k of ["live-worker", "after-auto-null"]) {
+        const opened = dbCheck.prepare("SELECT child, parent, key, led FROM opened_chats WHERE parent = ? AND key = ?").get(parentKey, k) as { child: string; parent: string; key: string; led: number } | undefined;
+        assert.ok(opened && opened.child.length > 0 && opened.led === 1, `expected opened_chats row for ${k}, got ${JSON.stringify(opened)}`);
+        const sessRow = dbCheck.prepare("SELECT created_by FROM sessions WHERE key = ?").get(opened.child) as { created_by?: string } | undefined;
+        assert.equal(sessRow?.created_by, "u2@example.com", `expected child ${k} created_by=u2@example.com (not starter w1 or system:auto), got ${JSON.stringify(sessRow)}`);
+      }
+    } finally {
+      dbCheck.close();
+    }
+
+    // 3. Cross-workspace w2 cannot read w1's child session (404).
     assert.equal((await ask(w2, "GET", `/sessions/${encodeURIComponent(childKey)}`)).status, 404);
   } finally {
     await Promise.all(eps.map((e) => e.close()));

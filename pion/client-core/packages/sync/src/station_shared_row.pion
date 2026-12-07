@@ -471,9 +471,11 @@ fn StationEvents::reproject_shared_marks_in_burst(
     if has_kept { prior.push(source[10]) }
     match upsert_chat_change_in_burst(b, self.station, projected, prior=Some(prior), place=shared_row_place(projected)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(put) => if put.changed {
-        push_unique_str(affected, seen, put.id)
-        if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
+      sql::SqlResult::Ok(put) => {
+        self.note_chat_put(put)
+        if put.changed {
+          push_unique_str(affected, seen, put.id)
+        }
       }
     }
   }
@@ -481,6 +483,8 @@ fn StationEvents::reproject_shared_marks_in_burst(
 }
 
 pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
+  self.build_said.lang = lang
+  self.local_outbox.lang = lang
   self.events.shared_lang = lang
   for station in self.extra_events.keys() {
     match self.extra_events.get(station) {
@@ -494,6 +498,8 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
   self.lang = lang
   self.queue_view_refresh(fn(_t) { true })
   self.profiles_overview.clear()
+  self.attention_made.clear()
+  self.made.clear()
   self.search_stamps.clear()
   self.link_cards.clear_shown()
   self.push_topic_changes("linkPreview")
@@ -582,6 +588,7 @@ fn StationEvents::drop_shared_row_in_burst(self : StationEvents, b : sql::Burst,
   match b.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      self.rows_told_chat_writes += 1L
       changed.push(id)
       sql::SqlResult::Ok(())
     }
@@ -611,7 +618,7 @@ fn StationEvents::apply_retold_shared_rows(
       Some(Some(row)) => match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(put) => {
-          if !put.archived && put.changed { self.tell_row(id, put.before, Some(put.after)) }
+          self.note_chat_put(put)
           if put.changed { changed.push(id) }
           match j_opt_str(row, "clientKey") {
             Some(ck) => {

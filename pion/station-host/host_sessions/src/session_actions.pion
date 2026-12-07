@@ -41,18 +41,16 @@ fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words
   Ok(true)
 }
 
-// What a session has yet to take, taken as told (actor_store.ts `markDelivered`, the actor's `stop_pending`): a stop
-// leaves nothing for a turn to start on. Not of an archived session, whose messages wait for it to come back.
+// What a session has yet to take, taken as told (mb-actor.ts `stop` / store.ts `markDelivered`): capture at most
+// 1000 pending handed tokens and mark only those `(thread, n, apart, session)` rows delivered, returning whether
+// any captured row was actually marked. Not of an archived session, whose messages wait for it to come back.
 fn drop_pending(db : sql_db::Db, key : String, at : Int64) -> Result[Bool,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL",[k])? { Some(_) => (); None => return Ok(false) }
-  let now = sql_db::int64_to_json(at)
-  let n = db.tx(fn(t : sql_db::Db) -> Result[Int,sql_db::SqlError] {
-    let a = t.run("UPDATE deliveries SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL",[now,k])?
-    let b = t.run("UPDATE letter_deliveries SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL",[now,k])?
-    Ok(a + b)
-  })?
-  Ok(n > 0)
+  let handed = station_store::pending_handed_db(db, key, limit=1000)?
+  if handed.is_empty() { return Ok(false) }
+  let marked = station_store::mark_handed_delivered_db(db, key, handed, at)?
+  Ok(marked > 0)
 }
 
 fn stop_waiting_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, key : String, now_ms : Int64) -> Result[Array[String], String] {
@@ -200,6 +198,12 @@ fn evict_idle(owner : TurnOwner, key : String) -> Unit {
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
 }
 
+// End only an idle warm runner without dropping pending notices (e.g. when a profile's transport setting toggles).
+fn evict_idle_runner(owner : TurnOwner, key : String) -> Unit {
+  if owner.active.contains(key) { return }
+  match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
+}
+
 pub fn ask_evict_all_idle(box : host_runtime::Mailbox[Request]) -> Int {
   let ch : Channel[Int] = Channel::new(1)
   if !box.send(Request::EvictAllIdle(ch)) { return 0 }
@@ -260,16 +264,22 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   if text_column(last,"outcome") != "failed" || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq || !text_column(last,"detail").starts_with("limit:") { return Ok(()) }
   let pinned = match sql_db::row_val(srow,"profile_pinned") { Num(n,_) => n != 0.0; _ => false }
+  let old_rt = text_column(srow,"runtime")
   let moved = if pinned { None } else {
-    let listed = match sql_db::row_val(srow,"profiles") { Str(t) => match base_codec::json_parse(t) { Ok(Arr(items)) => string_items(base_codec::json_arr(items)); _ => [] }; _ => [] }
-    match select_profile(w,db,owner,text_column(srow,"runtime"),optional(text_column(srow,"model")),optional(text_column(srow,"ws")),listed,[text_column(srow,"profile")],true) {
-      Ok(p) => Some(p.id)
+    let listed = parse_session_profiles(srow)
+    match select_profile_across(w,db,owner,old_rt,optional(text_column(srow,"model")),optional(text_column(srow,"ws")),listed,[text_column(srow,"profile")],true) {
+      Ok((rt, p)) => Some((rt, p.id))
       Err(_) => None
     }
   }
   match moved {
-    Some(id) => {
-      match db.run("UPDATE sessions SET profile=?1 WHERE key=?2",[base_codec::json_str(id),k]) { Err(err) => return Err((500,err.message)); Ok(_) => () }
+    Some((next_rt, id)) => {
+      let upd = if next_rt != old_rt {
+        db.run("UPDATE sessions SET runtime=?1, profile=?2, runtime_session_id=NULL WHERE key=?3",[base_codec::json_str(next_rt),base_codec::json_str(id),k])
+      } else {
+        db.run("UPDATE sessions SET profile=?1 WHERE key=?2",[base_codec::json_str(id),k])
+      }
+      match upd { Err(err) => return Err((500,err.message)); Ok(_) => () }
       // (its process ran on the account left: the next starts on the one taken)
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       cancel_waiting(owner,key)
@@ -318,10 +328,12 @@ fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : M
   let told : Array[base_codec::Json] = []
   for g in gone {
     let (id,log) = g
-    // (its log only where the station keeps logs; the exit file the job's wrapper wrote, whole or not)
+    // (its log only where the station keeps logs; the exit file the job's wrapper wrote, whole or not, and the marker
+    // its scope left where it was fenced)
     if log.starts_with(jobs.jobs_dir + jobs.fs.sep) { let _ = station_sys::unlink(log) }
     let _ = station_sys::unlink(jobs.exit_file(id))
     let _ = station_sys::unlink(jobs.exit_file(id) + ".tmp")
+    let _ = station_sys::unlink(jobs.exit_file(id) + ".scope")
     ids.push(id)
     told.push(base_codec::json_obj([("type",base_codec::json_str("jobRemoved")),("id",base_codec::json_str(id)),("session",k)]))
   }

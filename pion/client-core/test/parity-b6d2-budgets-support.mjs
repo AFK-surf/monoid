@@ -205,7 +205,9 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
       let value;
       if (op === "sql.open") {
         opens.push(args.name);
-        const db = files.get(args.name);
+        // (an account's slot starts signed out on a `:memory:` database of its own before its account's is mounted:
+        // core_runtime's account_slots.pion)
+        const db = files.get(args.name) ?? (args.name === ":memory:" ? nodeSql(":memory:") : undefined);
         if (!db) throw new Error("unexpected database " + args.name);
         const id = handles.size + 1;
         handles.set(id, db);
@@ -218,7 +220,7 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
           value = db.all(args.sql, args.params);
           if (/^SELECT n, json FROM entry WHERE/i.test(args.sql)) entryRows += value.length;
         } else if (op === "sql.run" || op === "sql.exec") {
-          if ((op === "sql.run" || /\b(BEGIN|COMMIT|CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\b/i.test(args.sql))) writes.push({ name: [...files].find(([, f]) => f === db)[0], sql: args.sql });
+          if ((op === "sql.run" || /\b(BEGIN|COMMIT|CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\b/i.test(args.sql))) writes.push({ name: [...files].find(([, f]) => f === db)?.[0] ?? ":memory:", sql: args.sql });
           value = op === "sql.run" ? db.run(args.sql, args.params) : (db.exec(args.sql), null);
         } else if (op === "sql.inTransaction") value = db.raw.isTransaction;
         else if (op === "sql.close") value = null;

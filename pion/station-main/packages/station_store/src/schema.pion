@@ -1018,6 +1018,8 @@ pub fn init_schema(
   db : sql_db::Db,
   wait_ms : Int = 5000,
   now_ms : Int64 = 0.to_int64(),
+  read_archive : Option[(Int64, (String) -> Result[Unit, String]) -> Result[Unit, String]] = None,
+  remove_archive : Option[(Int64) -> Unit] = None,
 ) -> Result[Int, sql_db::SqlError] {
   match db.exec(
     "PRAGMA busy_timeout = " +
@@ -1048,15 +1050,55 @@ pub fn init_schema(
   if cur_ver > SCHEMA_VERSION {
     return Ok(cur_ver)
   }
-  // Never silently bump a v12 database to v13: v12 may still have archived threads on disk
-  // under `archive/threads/<id>.jsonl.zst` that only the Node station's v12->v13 upgrader restores.
+  // Version 12 -> 13 upgrade: if any thread still has `archived_at IS NOT NULL`, archived entries
+  // may live on disk under `archive/threads/<id>.jsonl.zst` (which requires archive restoration),
+  // so fail closed. Otherwise upgrade the v12 schema in-place to v13 atomically.
   if has_any_table && cur_ver == 12 {
-    return Err(
-      sql_db::sql_error(
-        1,
-        "schema version 12 requires Node station archive migration to version 13 before opening in station_store",
-      ),
-    )
+    let v12_res = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+      let locked_ver = user_version(t)?
+      if locked_ver >= SCHEMA_VERSION {
+        return Ok(locked_ver)
+      }
+      if locked_ver != 12 {
+        return Err(
+          sql_db::sql_error(
+            1,
+            "unsupported schema version " +
+            locked_ver.to_string() +
+            "; this station uses " +
+            SCHEMA_VERSION.to_string(),
+          ),
+        )
+      }
+      let has_threads = t.has_schema("table", "threads")?
+      let has_archived_threads = if has_threads && has_column(t, "threads", "archived_at")? {
+        t.first("SELECT 1 FROM threads WHERE archived_at IS NOT NULL LIMIT 1", [])?.is_some()
+      } else {
+        true
+      }
+      if has_archived_threads && read_archive.is_none() {
+        return Err(
+          sql_db::sql_error(
+            1,
+            "schema version 12 requires Node station archive migration to version 13 before opening in station_store",
+          ),
+        )
+      }
+      run_v13_migrations(t, now_ms)?
+      install_post_blocks_in_tx(t)?
+      if !has_archived_threads {
+        t.exec("DROP INDEX IF EXISTS threads_archived; DROP TABLE IF EXISTS items;")?
+        t.exec("PRAGMA user_version = " + SCHEMA_VERSION.to_string())?
+        return Ok(SCHEMA_VERSION)
+      }
+      Ok(12)
+    })?
+    if v12_res == 12 {
+      let _ = upgrade_from_v12(db, read_archive, remove_archive=remove_archive)?
+      db.exec("PRAGMA user_version = " + SCHEMA_VERSION.to_string())?
+      return Ok(SCHEMA_VERSION)
+    }
+    return Ok(v12_res)
   }
   // Reject any non-empty database with an unsupported version (including unversioned v0 or < 13).
   if has_any_table && cur_ver < MIN_SUPPORTED_VERSION {

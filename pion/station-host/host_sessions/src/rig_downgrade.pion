@@ -40,6 +40,7 @@ fn rig_cloud_fs() -> station_cloud::CloudFs {
     exists: fn(p : String) -> Bool {
       match station_sys::read_file_strict(p) { Ok(_) => true; Err(NotFound) => false; Err(_) => true }
     },
+    with_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] { station_ops::with_file_lock(path, f) }),
   }
 }
 
@@ -527,6 +528,7 @@ fn plan_rig_due_from_raw(raw : String) -> Option[RigDowngradePlan] {
     rename_file: fn(_s : String, _d : String) -> Result[Unit, String] { Err("read-only") },
     mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
     exists: fn(p : String) -> Bool { p.ends_with("/mesh/cloud.json") },
+    with_lock: None,
   }
   let store = station_cloud::CloudStore::open("/mem", mem_fs)
   let st = match store.state {

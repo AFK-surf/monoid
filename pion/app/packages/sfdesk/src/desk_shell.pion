@@ -1,5 +1,4 @@
 import "collections"
-import "mbt_compat"
 import "sfbase"
 import "signals"
 
@@ -183,7 +182,7 @@ fn fold_goes_new() -> FoldGoes {
     node: Option::None,
     parts: [],
     page_id: 0,
-    made: mbt_compat::ordered_map_new(),
+    made: collections::ordered_map_new(),
     shown: [],
     ready: fn(_) { true },
     most: 0.0,
@@ -323,7 +322,7 @@ fn desk_kept_map[K : Eq, V](m : collections::OrderedMap[K, V]) -> Unit {
     let held = m.copy()
     fn() {
       m.clear()
-      { let it = mbt_compat::ordered_map_iter_lazy(held); while true { match (it.next)() { Some((k, v)) => m.set(k, v), None => break } } }
+      { let it = collections::ordered_map_iter_lazy(held); while true { match (it.next)() { Some((k, v)) => m.set(k, v), None => break } } }
     }
   }, fn() { m.clear() })
 }

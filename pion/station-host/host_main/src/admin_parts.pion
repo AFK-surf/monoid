@@ -11,6 +11,7 @@ import "json"
 import "proc"
 import "sql_db"
 import "station_common"
+import "station_drivers"
 import "station_store"
 import "station_sys"
 
@@ -257,17 +258,31 @@ fn compute_profile_fp(w : World, data : String, profile : base_codec::Json) -> S
   crypto::sha256_hex((toml + "\n" + env_s).to_bytes())
 }
 
-fn validate_config_put(cfg : base_codec::Json) -> Result[Unit, String] {
-  match cfg { Obj(_) => (); _ => return Err("config must be an object") }
-  match base_codec::json_get(cfg, "tools") {
-    Some(tools) => match base_codec::json_get(tools, "access") {
-      Some(Str(v)) if v == "all" || v == "none" || v == "read" || v == "write" => ()
-      Some(Null) | None => ()
-      _ => return Err("invalid tools.access value")
-    }
-    None => ()
+fn validate_config_put_with_services(cfg : base_codec::Json, services : Array[String]) -> Result[Unit, String] {
+  station_drivers::check_config(cfg, services=services)
+}
+
+fn handle_config_put_request(
+  raw : String,
+  write_whole : (Array[(String, base_codec::Json)]) -> Result[Unit, String],
+  on_written : () -> Unit,
+) -> host_http::Reply {
+  let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
+  match validate_config_put(parsed) {
+    Err(e) => return parts_err(400, e)
+    Ok(_) => ()
   }
-  Ok(())
+  // (written whole in config.json's turn: no other writer of this process loses its change meanwhile)
+  let whole = match parsed { Obj(f) => f; _ => return parts_err(400, "invalid config") }
+  if write_whole(whole).is_err() {
+    return parts_err(500, "cannot write config.json")
+  }
+  on_written()
+  parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+}
+
+fn validate_config_put(cfg : base_codec::Json) -> Result[Unit, String] {
+  validate_config_put_with_services(cfg, ["colab"])
 }
 
 fn register_admin_parts(
@@ -378,24 +393,20 @@ fn register_admin_parts(
 
   routes.add("POST", "/parts/ask/config.put", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return parts_err(400, "invalid JSON") }
-      match validate_config_put(parsed) {
-        Err(e) => return parts_err(400, e)
-        Ok(_) => ()
-      }
-      // (written whole in config.json's turn: no other writer of this process loses its change meanwhile)
-      let whole = match parsed { Obj(f) => f; _ => return parts_err(400, "invalid config") }
-      let written = host_upkeep::update_config(w, data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-        cfg.clear()
-        for kv in whole { cfg.push(kv) }
-        Ok(true)
-      })
-      if written.is_err() {
-        return parts_err(500, "cannot write config.json")
-      }
-      // (what is shared may have changed with it: the share actor brings it in line)
-      match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Changed) }; None => () }
-      parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      handle_config_put_request(
+        raw,
+        fn(whole : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+          host_upkeep::update_config(w, data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+            cfg.clear()
+            for kv in whole { cfg.push(kv) }
+            Ok(true)
+          })
+        },
+        fn() -> Unit {
+          // (what is shared may have changed with it: the share actor brings it in line)
+          match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Changed) }; None => () }
+        },
+      )
     })
   }))
 

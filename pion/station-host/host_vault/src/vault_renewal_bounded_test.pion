@@ -175,7 +175,7 @@ test "parity(vault-renewal-bounded): plain browser renewal routes to original wo
       stop,
       held: Mutex::new(Map::new()),
       unsaved: Mutex::new(Map::new()),
-      browser_changes: Mutex::new(Map::new()),
+      browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new(),
     }
     let door = VaultDoor::{ data: "", actor, stop, station: "st1" }
     let caller = Caller::{ token: "tok_session", workspace: "z-origin" }
@@ -199,7 +199,7 @@ test "parity(vault-renewal-bounded): plain browser renewal routes to original wo
       timeout_json: "",
       extra_scrub: [].to_imm(),
     }
-    let buse = BrowserUse::{ use: run_grant, caller, home: "current" }
+    let buse = BrowserUse::{ use: run_grant, caller, home: "current", grant_ws: caller.workspace }
 
     // Observe SQLite vm_steps directly inside the real `keep_plain_browser_renewal_on` transaction.
     let mut observed_steps = 0
@@ -249,6 +249,7 @@ test "parity(vault-renewal-bounded): plain browser renewal routes to original wo
       use: updated_grant,
       caller: Caller::{ token: "tok_other", workspace: "z-origin" },
       home: "current",
+      grant_ws: "z-origin",
     }
     door.keep_plain_browser_renewal_on(db, other_use, until, "[]", now_sec)
     vrb_assert(vrb_plain_cookies(db, "z-origin", item_id) == cookies, "a different session cannot renew the request")
@@ -258,6 +259,7 @@ test "parity(vault-renewal-bounded): plain browser renewal routes to original wo
       use: updated_grant,
       caller: Caller::{ token: "tok_missing", workspace: "missing" },
       home: "current",
+      grant_ws: "missing",
     }
     door.keep_plain_browser_renewal_on(db, missing_use, until, "[]", now_sec)
     vrb_assert(vrb_plain_cookies(db, "z-origin", item_id) == cookies, "a missing workspace cannot fall back to another one")
@@ -290,7 +292,7 @@ test "parity(vault-renewal-bounded): older kept browser context with empty works
     stop,
     held: Mutex::new(Map::new()),
     unsaved: Mutex::new(Map::new()),
-    browser_changes: Mutex::new(Map::new()),
+    browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new(),
   }
   let door = VaultDoor::{ data: "", actor, stop, station: "st1" }
   // Empty workspace string restores within the session's workspace via `browser_use_on`.

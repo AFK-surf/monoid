@@ -330,7 +330,7 @@ pub struct MeshLockCarry {
   // Absent when the caller has no view of the lock or the downgrade admission driver owns the retry policy.
   ordinary_lock : Option[MeshLockRetry]
   cloud_origin : String
-  refusal_context : Option[() -> (String, String)]
+  refusal_context : Option[() -> (String, String, Bool)]
 }
 
 pub fn MeshLockCarry::new(
@@ -422,6 +422,7 @@ pub fn mesh_lock_carry_for_core(
   core : ClientCore,
   person : Option[base_codec::Json] = None,
   workspace : String = "",
+  station : String = "",
 ) -> MeshLockCarry {
   let target_ws = if workspace.length() > 0 { workspace } else { core.workspace }
   let held = core.lock_was(target_ws)
@@ -443,9 +444,10 @@ pub fn mesh_lock_carry_for_core(
     }
   }
   let context = if core.can_read_workspace(target_ws) {
-    Some(fn() -> (String, String) {
+    Some(fn() -> (String, String, Bool) {
       let device = core.device_id
-      (core.personal_workspace_name(target_ws), if device.length() > 0 { lock_short_code(device) } else { "" })
+      let code = if device.length() > 0 { lock_short_code(device) } else { "" }
+      (core.personal_workspace_name(target_ws), code, core.lock_refusal_uses_personal_approval(target_ws, mv_station_id(station)))
     })
   } else {
     None
@@ -607,6 +609,7 @@ pub fn parse_mesh_admission(ans : base_codec::Json) -> MeshAdmission {
 }
 
 fn effect_error_text(e : effect::EffectError) -> String {
+  if let Some(refusal) = hub_wake_refusal(e) { return refusal.message }
   match e {
     effect::EffectError::Custom(s) => station_mesh_refusal_text(s)
     effect::EffectError::IoError(s) => s

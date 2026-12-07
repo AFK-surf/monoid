@@ -21,6 +21,7 @@ fn cps_cloud_fs() -> station_cloud::CloudFs {
     rename_file: fn(a : String, b : String) -> Result[Unit, String] { if station_sys::rename(a, b) { Ok(()) } else { Err("cannot rename " + a) } },
     mkdir_p: fn(p : String) -> Result[Unit, String] { if station_sys::mkdir_p(p) { Ok(()) } else { Err("cannot create " + p) } },
     exists: fn(p : String) -> Bool { station_sys::lstat_raw_err(p).is_ok() },
+    with_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] { station_ops::with_file_lock(path, f) }),
   }
 }
 
@@ -61,6 +62,36 @@ test "parity(comma-peer-scope): peer read does not cross a home change even if p
     Ok(_) => panic("A -> B -> A home transition with zero reader sampling during B must reject")
   }
   debug_assert(home_ws_from_disk(data) == "old" && station_cloud::home_workspace_gen(data) == gen_start + 2L, "returned to old with bumped station_cloud home_workspace_gen")
+
+  // Atomic cloud.json homeGen: real station_cloud::write_state toggles old -> new -> old
+  // between reload ticks; reading home_workspace_gen before store.reload_state_if_changed()
+  // rejects the in-flight peer read AND still leaves store.reload_state_if_changed() returning true.
+  let gen_xproc = station_cloud::home_workspace_gen(data)
+  let fs_wr = cps_cloud_fs()
+  let res_xproc = peer_outflow_read_guarded(
+    "peer-1",
+    "old",
+    fn() -> String { home_ws_from_disk(data) },
+    fn() -> Int64 { station_cloud::home_workspace_gen(data) },
+    fn(_p : String, _ws : String) -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[String, String] {
+      let cur = match station_cloud::read_state(data, fs_wr) {
+        Ok(Some(s)) => s
+        _ => panic("read_state old")
+      }
+      let st_new = station_cloud::CloudState::{ ..cur, workspace: "new" }
+      debug_assert(station_cloud::write_state(data, st_new, fs_wr).is_ok(), "write_state new")
+      let st_old2 = station_cloud::CloudState::{ ..st_new, workspace: "old" }
+      debug_assert(station_cloud::write_state(data, st_old2, fs_wr).is_ok(), "write_state old again")
+      Ok("{}")
+    },
+  )
+  match res_xproc {
+    Err(e) => debug_assert(e == "workspace changed", "expected workspace changed across atomic A -> B -> A, got " + e)
+    Ok(_) => panic("atomic A -> B -> A without intermediate reload must reject")
+  }
+  debug_assert(station_cloud::home_workspace_gen(data) >= gen_xproc + 2L, "persisted atomic homeGen visible to peer guard")
+  debug_assert(store.reload_state_if_changed(), "CloudStore::reload_state_if_changed still detects A -> B -> A after home_workspace_gen query")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
 }
 

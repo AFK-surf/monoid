@@ -12,9 +12,14 @@ import { type GrantBody, type RevokeBody, type Signed, type Timeout, TIMEOUT_DEF
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
+import type { Hub } from "../sessions/hub.ts";
+import { INTERNAL_CONNECT } from "../sessions/internal.ts";
+import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { starterOf } from "../sessions/starter.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
+
+type PostedCard = { thread: number; ts: string | null };
 
 export type Status = "pending" | "granted" | "denied" | "ended";
 export type RigRequest = {
@@ -65,12 +70,17 @@ export type RequestsDeps = {
   db: DatabaseSync;
   cardOutcomes?: CardOutcomeSaver;
   hub: {
+    internal?: unknown;
+    nextTs?: () => string;
     store: {
-      getSession(key: string): { archivedAt?: number | null; ws: string | null } | null;
+      getSession(key: string): { archivedAt?: number | null; createdBy?: string | null; ws: string | null } | null;
       starter(session: string): string | null;
       latestThread(session: string): SessionThread | null;
       latestThreadIfReady?(session: string): SessionThread | null | undefined;
       sessionThreadById(session: string, thread: number): SessionThread | null;
+      homeChat?(session: string): { id: number; hiddenAt?: number | null } | null;
+      manuallyArchived?(thread: number): boolean;
+      joinThread?(thread: number, session: string, connect: string): void;
       pendingCardHeader(thread: number): [{ ts: string }, unknown] | null;
       pendingCardHeaderIfReady?(thread: number): [{ ts: string }, unknown] | null | undefined;
       insertMessage(m: Record<string, unknown>): number[];
@@ -221,37 +231,71 @@ export class RigRequests {
     };
     this.#save(r);
     const posted = await this.#post(session, thread, r, signal);
-    if (posted !== null) {
-      r.thread = thread.thread.id;
-      r.cardTs = posted;
-      this.#save(r);
+    if (posted.ts !== null) {
+      const current = this.get(r.id);
+      if (current !== null && current.status === "pending") {
+        current.thread = posted.thread;
+        current.cardTs = posted.ts;
+        this.#save(current);
+        r.thread = posted.thread;
+        r.cardTs = posted.ts;
+      }
     }
-    this.#d.told?.(r);
-    return r;
+    const latest = this.get(r.id) ?? r;
+    this.#d.told?.(latest);
+    return latest;
   }
 
-  async #post(session: string, thread: SessionThread, r: RigRequest, signal?: AbortSignal): Promise<string | null> {
+  /// The session's still.fail home chat, created on demand when a rig request starts from an external surface
+  /// (Feishu, Slack, group, Comma), so opening the chat in the still.fail app shows the interactive approval card
+  /// immediately. Returns null when internal chat is unavailable, the session has ended, or its home chat is hidden.
+  #appCardThread(session: string, decider: string | undefined): SessionThread | null {
+    const hub = this.#d.hub;
+    if (!hub.internal) return null;
+    const row = hub.store.getSession(session);
+    if (row === null || row.archivedAt != null) return null;
+    const creator = row.createdBy || decider?.trim().toLowerCase() || "";
+    const home = ensureConversationChat(hub as unknown as Hub, session, creator, null);
+    if (home.hiddenAt != null || hub.store.manuallyArchived?.(home.id)) return null;
+    const joined = hub.store.sessionThreadById(session, home.id);
+    if (joined !== null) return joined;
+    hub.store.joinThread?.(home.id, session, INTERNAL_CONNECT);
+    return { connect: INTERNAL_CONNECT, thread: home };
+  }
+
+  async #post(session: string, thread: SessionThread, r: RigRequest, signal?: AbortSignal): Promise<PostedCard> {
     const stillfail = thread.thread.surface === STILLFAIL_SURFACE;
     const whose = r.ownerEmail || r.owner;
     const lang = stationLang();
     const title = r.device === undefined
       ? tr(lang, "station.rig.card.titleRig", { rig: r.rigName, reason: r.reason })
       : tr(lang, "station.rig.card.titleDevice", { device: r.deviceName ?? r.device, rig: r.rigName, reason: r.reason });
-    const text = [title, ...(stillfail ? [] : [tr(lang, "station.rig.card.hintOwner", { owner: whose })])].join("\n\n");
-    const card = stillfail
-      ? {
-          type: "options",
-          options: [{ label: tr(lang, "station.rig.card.allow"), detail: tr(lang, r.device === undefined ? "station.rig.card.allowRigDetail" : "station.rig.card.allowDeviceDetail"), recommended: true }, { label: tr(lang, "station.rig.card.deny"), detail: tr(lang, "station.rig.card.denyDetail") }],
-          assignee: r.ownerEmail,
-          // The request as the app draws it, with what its person's device signs to approve it; its outcome added
-          // once decided.
-          rig: {
-            request: r.id, rig: r.rig, name: r.rigName, owner: r.owner, reason: r.reason, timeout: r.timeout, ws: r.ws, station: this.#d.self(), session: r.session, chat: r.chat, title: r.title, by: r.by,
-            ...(r.device !== undefined ? { device: r.device, deviceName: r.deviceName ?? "" } : {}),
-          },
-        }
-      : null;
-    return postCard(this.#d.hub, session, thread, text, card, null, undefined, signal);
+    const card = {
+      type: "options",
+      options: [{ label: tr(lang, "station.rig.card.allow"), detail: tr(lang, r.device === undefined ? "station.rig.card.allowRigDetail" : "station.rig.card.allowDeviceDetail"), recommended: true }, { label: tr(lang, "station.rig.card.deny"), detail: tr(lang, "station.rig.card.denyDetail") }],
+      assignee: r.ownerEmail,
+      // The request as the app draws it, with what its person's device signs to approve it; its outcome added
+      // once decided.
+      rig: {
+        request: r.id, rig: r.rig, name: r.rigName, owner: r.owner, reason: r.reason, timeout: r.timeout, ws: r.ws, station: this.#d.self(), session: r.session, chat: r.chat, title: r.title, by: r.by,
+        ...(r.device !== undefined ? { device: r.device, deviceName: r.deviceName ?? "" } : {}),
+      },
+    };
+    if (stillfail) {
+      const ts = await postCard(this.#d.hub, session, thread, title, card, null, undefined, signal);
+      return { thread: thread.thread.id, ts };
+    }
+    const notice = [title, tr(lang, "station.rig.card.hintOwner", { owner: whose })].join("\n\n");
+    await postCard(this.#d.hub, session, thread, notice, null, null, undefined, signal);
+    if (this.get(r.id)?.status !== "pending") {
+      return { thread: thread.thread.id, ts: null };
+    }
+    const appThread = this.#appCardThread(session, r.ownerEmail);
+    if (appThread === null) {
+      return { thread: thread.thread.id, ts: null };
+    }
+    const ts = await postCard(this.#d.hub, session, appThread, title, card, null, undefined, signal);
+    return { thread: appThread.thread.id, ts };
   }
 
   #outcome(r: RigRequest): Record<string, unknown> {

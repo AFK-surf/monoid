@@ -175,6 +175,9 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
     pending_overviews: PendingOverviews::new(),
     next: 0L,
     next_round: 0L,
+    next_kimi_renew: 0L,
+    kimi_scan_in_flight: false,
+    kimi_backoff: Map::new(),
   }
 
   // 1. Local AskHost (as_check == false) must allocate a real ticket > 0 and current logical login_gen.
@@ -278,6 +281,7 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
     ProfileLogin::{
       id: "sh-1",
       runtime: "kiro",
+      service: "",
       home: dir + "/profiles/sh-1",
       fresh: false,
       workspace: "ws-home",

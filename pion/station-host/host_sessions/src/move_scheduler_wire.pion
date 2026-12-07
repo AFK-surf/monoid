@@ -120,6 +120,102 @@ fn MoveHandle::record_turn_refusal(self : MoveHandle, w : World, data : String, 
   }
 }
 
+fn same_stopped_for(a : String, b : String) -> Bool {
+  if a == b { return true }
+  match (base_codec::json_parse(a), base_codec::json_parse(b)) {
+    (Ok(ja), Ok(jb)) => field(ja, "module") == field(jb, "module") && field(ja, "id") == field(jb, "id")
+    _ => false
+  }
+}
+
+fn undo_lends_reverse(lends : Array[(String, host_upkeep::ChatLend)], undo_lend : (String, host_upkeep::ChatLend) -> Unit) -> Unit {
+  let mut i = lends.length() - 1
+  while i >= 0 {
+    undo_lend(lends[i].0, lends[i].1)
+    i = i - 1
+  }
+}
+
+// Executes one scheduled chat/conversation group move with a single `together_keys` snapshot
+// across movable checks, history_asked gating, vault/account prechecks, handover, moved_state marking,
+// unused-share notification, and group-wide job follow-up (`follow_jobs_out`).
+fn MoveHandle::move_chat_group_with(
+  self : MoveHandle,
+  data : String,
+  home : String,
+  ws : String,
+  item_id : String,
+  lang : host_upkeep::Words,
+  ask_history : Bool,
+  history : String,
+  history_most : Double,
+  eff_with_needs : Bool,
+  moved_state : Map[String, Bool],
+  lent : Array[String],
+  ensure_vaults : (String) -> Result[Unit, String],
+  lend_one : (String) -> Result[host_upkeep::ChatLend, String],
+  undo_lend : (String, host_upkeep::ChatLend) -> Unit,
+  waits_one : (String) -> Result[String, String],
+  hand_group : (Array[String], String, Bool) -> Result[Unit, String],
+  hand_end_one : (String) -> host_upkeep::HandEnd,
+  on_partial_went : (String) -> Unit,
+  told_unused_one : (String) -> Unit,
+  follow_jobs_group : (Array[String]) -> Unit,
+) -> Result[Unit, String] {
+  let keys = together_keys(data, item_id)
+  for k in keys { movable(data, home, ws, k)? }
+  match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, keys, item_id, history_most, ask_history, history, lang, fresh=true) {
+    Some(msg) => return Err(msg)
+    None => ()
+  }
+  for k in keys { ensure_vaults(k)? }
+  let lends : Array[(String, host_upkeep::ChatLend)] = []
+  let mut stopped_for = ""
+  if eff_with_needs {
+    for k in keys {
+      match lend_one(k) {
+        Ok(l) => lends.push((k, l))
+        Err(e) => {
+          undo_lends_reverse(lends, undo_lend)
+          return Err(e)
+        }
+      }
+    }
+  } else {
+    for k in keys {
+      let sf = waits_one(k)?
+      if sf != "" {
+        if stopped_for == "" {
+          stopped_for = sf
+        } else if !same_stopped_for(stopped_for, sf) {
+          return Err("conversation members wait for different accounts; move their accounts first or pass withNeeds: true")
+        }
+      }
+    }
+  }
+  let r = match hand_group(keys, stopped_for, history == "without") {
+    Ok(_) => Ok(())
+    Err(e) => match hand_end_one(item_id) {
+      host_upkeep::HandEnd::Went => { on_partial_went(e); Ok(()) }
+      host_upkeep::HandEnd::NotGone => {
+        undo_lends_reverse(lends, undo_lend)
+        Err(e)
+      }
+      host_upkeep::HandEnd::Unsure => Err(e)
+    }
+  }
+  r?
+  for pair in lends {
+    for n in pair.1.names { if !lent.contains(n) { lent.push(n) } }
+  }
+  for k in keys {
+    moved_state.set("chats " + k, true)
+    told_unused_one(k)
+  }
+  follow_jobs_group(keys)
+  Ok(())
+}
+
 // Drives a single-item or whole-station `Go` turn through `station_replica::MoveScheduler::move_forward`.
 fn MoveHandle::run_scheduled_go(
   self : MoveHandle,
@@ -203,28 +299,20 @@ fn MoveHandle::run_scheduled_go(
         Ok(out)
       },
       fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        movable(data, home, ws, it.id)?
-        match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, [it.id], it.id, host_upkeep::HISTORY_ASK_BYTES, ask_history, history, lang, fresh=true) {
-          Some(msg) => return Err(msg)
-          None => ()
-        }
-        self.ensure_chat_vaults(w, data, plane, dst, ws, it.id, eff_with_needs, extra_done)?
-        let l = if eff_with_needs { self.lend_needs(w, data, plane, home, ws, dst, it.id)? } else { host_upkeep::ChatLend::{ names: [], fresh: [], added: [] } }
-        let stopped_for = if eff_with_needs { "" } else { self.waits_there(w, data, plane, home, ws, dst, it.id, arrive_stopped)? }
-        let r = match self.hand(w, data, plane, box, dst, name, ws, it.id, stopped_for=stopped_for) {
-          Ok(_) => Ok(())
-          Err(e) => match self.hand_end(data, it.id, dst) {
-            host_upkeep::HandEnd::Went => { io_eprintln(w, "move: " + it.id + " went, not all of it answered yet: " + e); Ok(()) }
-            host_upkeep::HandEnd::NotGone => { self.lent_undo(w, data, plane, ws, it.id, l); Err(e) }
-            host_upkeep::HandEnd::Unsure => Err(e)
-          }
-        }
-        r?
-        for n in l.names { if !lent.contains(n) { lent.push(n) } }
-        moved_state.set("chats " + it.id, true)
-        self.told_unused(w, data, plane, ws, it.id)
-        self.follow_jobs_out(w, data, plane, box, dst, name, ws, it.id, extra_done, lent, extra_failures)
-        Ok(())
+        self.move_chat_group_with(
+          data, home, ws, it.id, lang, ask_history, history, host_upkeep::HISTORY_ASK_BYTES, eff_with_needs, moved_state, lent,
+          fn(k : String) -> Result[Unit, String] { self.ensure_chat_vaults(w, data, plane, dst, ws, k, eff_with_needs, extra_done) },
+          fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, dst, k) },
+          fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
+          fn(k : String) -> Result[String, String] { self.waits_there(w, data, plane, home, ws, dst, k, arrive_stopped) },
+          fn(ks : Array[String], sf : String, no_hist : Bool) -> Result[Unit, String] {
+            self.hand(w, data, plane, box, dst, name, ws, it.id, stopped_for=sf, no_history=no_hist, keys_override=Some(ks))
+          },
+          fn(k : String) -> host_upkeep::HandEnd { self.hand_end(data, k, dst) },
+          fn(e : String) -> Unit { io_eprintln(w, "move: " + it.id + " went, not all of it answered yet: " + e) },
+          fn(k : String) -> Unit { self.told_unused(w, data, plane, ws, k) },
+          fn(ks : Array[String]) -> Unit { self.follow_jobs_out(w, data, plane, box, dst, name, ws, ks, extra_done, lent, extra_failures) },
+        )
       },
       fn(_it : station_replica::MoveItem, _src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] { Ok(()) },
       state_of, has_stop=true),
@@ -248,7 +336,7 @@ fn MoveHandle::run_scheduled_go(
       state_of),
     noop_move_module("jobs", ["chats"], mk_single_plan("jobs"),
       fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        match self.move_single_job(w, data, plane, box, dst, name, ws, it.id, eff_with_needs, extra_done, lent) {
+        match self.move_single_job(w, data, plane, box, dst, name, ws, it.id, eff_with_needs, extra_done, lent, extra_failures) {
           Null => { moved_state.set("jobs " + it.id, true); Ok(()) }
           f => Err(field(f, "error"))
         }

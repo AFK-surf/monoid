@@ -137,16 +137,40 @@ fn resolve_item_for_mutation(
 
 fn unsaved_key(ws : String, req_id : String) -> String { ws + "\n" + req_id }
 
-fn unsaved_put(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String, fields_json : String) -> Unit {
+fn split_unsaved_key(key : String) -> (String, String) {
+  let sep = key.index_of("\n")
+  if sep < 0 { ("", key) } else { (key.slice(0, sep), key.slice(sep + 1, key.length())) }
+}
+
+fn unsaved_unpack(raw : String) -> (String, String) {
+  if raw.starts_with("{") { return ("", raw) }
+  let sep = raw.index_of("\n")
+  if sep < 0 { ("", raw) } else { (raw.slice(0, sep), raw.slice(sep + 1, raw.length())) }
+}
+
+fn unsaved_put(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String, fields_json : String, owner : String = "") -> Unit {
   match store {
-    Some(mu) => { let m = mu.lock(); m.set(unsaved_key(ws, req_id), fields_json); mu.unlock() }
+    Some(mu) => {
+      let encoded = if owner != "" { jscase::lower(owner.trim()) + "\n" + fields_json } else { fields_json }
+      let m = mu.lock()
+      m.set(unsaved_key(ws, req_id), encoded)
+      mu.unlock()
+    }
     None => ()
   }
 }
 
 fn unsaved_get(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String) -> Option[String] {
   match store {
-    Some(mu) => { let m = mu.lock(); let v = m.get(unsaved_key(ws, req_id)); mu.unlock(); v }
+    Some(mu) => {
+      let m = mu.lock()
+      let v = match m.get(unsaved_key(ws, req_id)) {
+        Some(raw) => Some(unsaved_unpack(raw).1)
+        None => None
+      }
+      mu.unlock()
+      v
+    }
     None => None
   }
 }
@@ -350,6 +374,7 @@ pub fn request_save_in_db(
   lock_state : Option[lock::LockState] = None,
   held : Option[Mutex[Map[String, Held]]] = None,
   expected_owner : String = "",
+  frozen : Option[AtomicInt] = None,
 ) -> Result[MutationCard, GrantError] {
   let kind = match normalize_secret_kind(field(args, "kind")) {
     Some(k) => k
@@ -472,6 +497,16 @@ pub fn request_save_in_db(
         ("at", base_codec::json_int64(now)),
         ("status", text("pending")),
       ]
+      match base_codec::json_get(args, "runOn") {
+        Some(Obj(rfs)) => {
+          let rid = field(base_codec::json_obj(rfs), "id")
+          let rname = field(base_codec::json_obj(rfs), "name")
+          if rid != "" && rname != "" {
+            body_pairs.push(("runOn", base_codec::json_obj([("id", text(rid)), ("name", text(rname))])))
+          }
+        }
+        _ => ()
+      }
       match sealed_opt {
         Some(xs) => body_pairs.push(("sealed", base_codec::json_arr(xs)))
         None => ()
@@ -483,22 +518,50 @@ pub fn request_save_in_db(
       }
     }, storage)
   }
-  let owner = match (held, req_box_priv) {
-    (Some(mu), Some(priv)) => {
-      // Hold `held` across DB INSERT + `entries.set` so startup rebox cannot observe
-      // the inserted row before its private key is registered (same invariant as `request_locked`).
+  let owner = match held {
+    Some(mu) => {
+      // Hold `held` across freeze check, DB INSERT, `Pending` box registration, and `unsaved_put`
+      // so every pre-snapshot save is guaranteed inside `carried_json()` and every post-snapshot
+      // save fails with 503 BEFORE inserting a `vault_requests` row (both plain and encrypted!).
       let entries = mu.lock()
-      let res = run_save_tx()
-      if res.is_ok() {
-        entries.set(held_key(caller.workspace, req_id), Held::Pending(priv.to_string(), now + 86400L))
+      let is_frozen = match frozen {
+        Some(f) => f.load() != 0
+        None => false
       }
-      mu.unlock()
-      res?
+      if is_frozen {
+        mu.unlock()
+        return Err(Refused(503, "station handover in progress"))
+      }
+      let res = run_save_tx()
+      match res {
+        Ok(starter) => {
+          match req_box_priv {
+            Some(priv) => entries.set(held_key(caller.workspace, req_id), Held::Pending(priv.to_string(), now + 86400L))
+            None => ()
+          }
+          if !is_typed {
+            unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter)
+          }
+          mu.unlock()
+          starter
+        }
+        Err(e) => {
+          mu.unlock()
+          return Err(e)
+        }
+      }
     }
-    _ => run_save_tx()?
-  }
-  if !is_typed {
-    unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields))
+    None => {
+      match frozen {
+        Some(f) if f.load() != 0 => return Err(Refused(503, "station handover in progress"))
+        _ => ()
+      }
+      let starter = run_save_tx()?
+      if !is_typed {
+        unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter)
+      }
+      starter
+    }
   }
   let primary_mode = if modes.length() > 0 { modes[0] } else { "env" }
   let card_hosts = if primary_mode == "proxy" || primary_mode == "browser" { hosts } else { [] }
@@ -516,6 +579,13 @@ pub fn request_save_in_db(
     ("save", base_codec::json_obj(card_save_pairs)),
   ]
   if about != "" { card_vault_pairs.push(("about", text(about))) }
+  match base_codec::json_get(args, "runOn") {
+    Some(Obj(rfs)) => {
+      let rname = field(base_codec::json_obj(rfs), "name")
+      if rname != "" { card_vault_pairs.push(("station", text(rname))) }
+    }
+    _ => ()
+  }
   let card = base_codec::json_obj([
     ("type", text("options")),
     ("options", base_codec::json_arr([
@@ -699,7 +769,7 @@ pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : Stri
   let is_plain = plain_library(w, self.data, caller.workspace)
   let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), expected_owner=expected_owner)
+  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), expected_owner=expected_owner, frozen=Some(self.actor.handover.frozen))
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }

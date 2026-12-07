@@ -11,7 +11,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { holder, osCpuTicks, pidAlive, runnerBinary } from "./processes.ts";
 import { loadMesh } from "../mesh/native.ts";
-import type { Env, Found, Host, Platform } from "./index.ts";
+import type { Env, Found, Host, Platform, ProcessInfo } from "./index.ts";
 import { cmdlineUsesProfile, pressureOfAvailable, trim } from "./text.ts";
 import { PRODUCTS, STILLFAIL } from "../../../client/i18n/brand.ts";
 
@@ -61,6 +61,28 @@ const isFile = (p: string) => {
     return false;
   }
 };
+
+/// `stillfail-runner --ps`'s table (`[{"pid","ppid","bytes","command"}]`) as the memory watch reads one: each process
+/// its own group (a job's group is its `stillfail-runner --job`, whose pid the job keeps as its pgid, and what that one
+/// started under it); entries without a pid, a parent or bytes passed over; none for what is not such an array.
+export function runnerProcessTable(text: string): ProcessInfo[] | null {
+  let rows: unknown;
+  try {
+    rows = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(rows)) return null;
+  const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  const table: ProcessInfo[] = [];
+  for (const row of rows as unknown[]) {
+    if (typeof row !== "object" || row === null) continue;
+    const { pid, ppid, bytes, command } = row as Record<string, unknown>;
+    if (!count(pid) || pid === 0 || !count(ppid) || !count(bytes)) continue;
+    table.push({ pid, ppid, pgid: pid, bytes, command: typeof command === "string" ? command : "" });
+  }
+  return table;
+}
 
 /// Converts a Windows drive path (`C:\Windows\System32\OpenSSH`) to MSYS2/Git Bash POSIX form
 /// (`/c/Windows/System32/OpenSSH`) for use in `export PATH=...` inside Git Bash `sh -c`.
@@ -903,10 +925,20 @@ export const windows: Platform = {
   // the command itself is taken to listen.
   terminalSoon: async (program, args, cols, rows) => [runnerBinary(), ["--relay-pty", "--size", `${cols}x${rows}`, program, ...args]],
   descendants: async () => [],
-  // What is left of the memory says its pressure; the processes are not read (the watch over them is macOS's and Linux's).
+  // What is left of the memory says its pressure.
   memoryPressure: async () => pressureOfAvailable(freemem(), totalmem()),
   inputIdleMs: async () => null,
-  processTable: async () => null,
+  // The runner lists the processes (`stillfail-runner --ps`: Toolhelp and each one's private bytes, no PowerShell); a
+  // runner that cannot, or says what is not a table, gives none. Committed bytes whatever `exact` asks: what runs out
+  // on Windows.
+  async processTable() {
+    try {
+      const { stdout } = await run(runnerBinary(), ["--ps"], { windowsHide: true, timeout: 5000, maxBuffer: 64 << 20 });
+      return runnerProcessTable(stdout);
+    } catch {
+      return null;
+    }
+  },
   cwds: async () => new Map(),
   async listening(pids, port) {
     try {

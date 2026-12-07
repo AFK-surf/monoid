@@ -117,6 +117,21 @@ fn read_own(path : String, most : Int) -> Result[Option[Bytes], String] {
   }
 }
 
+/// Reads an owned file as an immutable snapshot and verifies its SHA-256 against `expected_hash`
+/// before exposing any bytes (`verified-file.ts` `openVerifiedFile`). Returns `Err("hash mismatch: ...")`
+/// with 0 bytes on mismatch; subsequent in-place mutations on disk cannot affect the returned snapshot.
+fn read_verified_own(path : String, expected_hash : String, most : Int) -> Result[Option[Bytes], String] {
+  match read_own(path, most)? {
+    None => Ok(None)
+    Some(bytes) => {
+      if crypto::sha256_hex(bytes) != expected_hash {
+        return Err("hash mismatch: " + path)
+      }
+      Ok(Some(bytes))
+    }
+  }
+}
+
 // The data directory as it really is, a link in its name resolved (once, as the copies start).
 pub fn real_data(data : String) -> String { real_path(data).unwrap_or(data) }
 

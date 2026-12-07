@@ -180,3 +180,109 @@ test "parity(device-builds): moved workspace floor 426 enforcement and GET /lock
   )
   debug_assert(base_codec::json_get(lp_devs, "dev-stranger") is None, "stranger device excluded from /lock/person builds")
 }
+
+test "device-builds retries DB sync when stillfail.db is initially unavailable and preserves original since across restart" {
+  let dir = mb_tmp_dir("retry-since")
+  let db_path = dir + "/stillfail.db"
+  let _ = station_sys::unlink(db_path)
+  let store = station_cloud::CloudStore::open(dir, disk_fs())
+  let b = DeviceBuilds::new()
+  let t0 = 1800001000L
+
+  // First saw before stillfail.db exists: records in memory with since=t0, does NOT latch loaded=true.
+  b.saw(store, "dev-early", Some(9250L), t0)
+  debug_assert(!b.loaded, "loaded stays false when stillfail.db is not yet available")
+  debug_assert(b.since == t0, "in-memory since anchored at first observation")
+
+  // Now stillfail.db appears (e.g. sessions actor finished creating it): next call syncs since=t0 + rows.
+  mb_init_db(dir)
+  b.saw(store, "dev-second", Some(9260L), t0 + 10L)
+  debug_assert(b.loaded, "loaded becomes true once DB sync succeeds")
+  debug_assert(b.since == t0, "original since preserved after DB appears")
+
+  // Restart with a fresh DeviceBuilds instance: reads persisted since=t0 (never t0 + 30L)
+  // AND preserves both dev-early (recorded before DB appeared) and dev-second.
+  let b2 = DeviceBuilds::new()
+  let allowed : Map[String, Bool] = Map::new()
+  allowed.set("dev-early", true)
+  allowed.set("dev-second", true)
+  let view = b2.of_ids(store, allowed, t0 + 30L)
+  debug_assert(b2.since == t0, "persisted since survives restart")
+  debug_assert(
+    match form::json_field(Some(view), "since") { Some(form::Json::Num(v)) => v.to_int64() == t0; _ => false },
+    "view.since equals original t0 after restart",
+  )
+  let devs = form::json_field(Some(view), "devices")
+  debug_assert(
+    match form::json_field(form::json_field(devs, "dev-early"), "build") { Some(form::Json::Num(v)) => v.to_int() == 9250; _ => false },
+    "dev-early flushed once DB appeared",
+  )
+  debug_assert(
+    match form::json_field(form::json_field(devs, "dev-second"), "build") { Some(form::Json::Num(v)) => v.to_int() == 9260; _ => false },
+    "dev-second persisted",
+  )
+  let _ = station_sys::unlink(db_path)
+}
+
+test "device-builds stays non-blocking under SQLite write lock contention and flushes via tick once unlocked" {
+  let dir = mb_tmp_dir("busy-tick")
+  let db_path = dir + "/stillfail.db"
+  mb_init_db(dir)
+  // Pre-create an unrelated table so a second connection can hold a real SQLite write lock via Db::tx.
+  let holder = match sql_db::Db::create(db_path, wait_ms=100) {
+    Ok(d) => d
+    Err(e) => panic("open holder db: " + e.message)
+  }
+  match holder.exec("CREATE TABLE IF NOT EXISTS lock_probe (id INTEGER PRIMARY KEY);") {
+    Ok(_) => ()
+    Err(e) => { holder.close(); panic("init lock_probe: " + e.message) }
+  }
+  let store = station_cloud::CloudStore::open(dir, disk_fs())
+  let b = DeviceBuilds::new()
+  let t0 = 1800002000L
+
+  // Plane-thread busy wait must stay brief (never multi-second).
+  debug_assert(BUILDS_DB_WAIT_MS > 0 && BUILDS_DB_WAIT_MS <= 50, "Plane SQLite busy wait must stay brief")
+
+  // Hold an active write transaction on stillfail.db while calling saw() on the Plane path.
+  let held = holder.tx(fn(tx) {
+    match tx.run("INSERT INTO lock_probe (id) VALUES (1)", []) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    b.saw(store, "dev-contended", Some(9280L), t0, now_ms=1000L)
+    Ok(())
+  })
+  holder.close()
+  debug_assert(held.is_ok(), "holder write transaction committed cleanly")
+  // Deterministic non-blocking invariant: exactly 1 sync attempt (no second save_row double-wait in the same saw).
+  debug_assert(b.db_attempts == 1, "contended saw must attempt SQLite at most once, got " + b.db_attempts.to_string())
+  debug_assert(!b.loaded && b.dirty, "busy saw stays buffered as dirty")
+  debug_assert(b.retry_at_ms == 1200L, "retry backoff armed at +200ms")
+  debug_assert(b.since == t0, "in-memory since preserved while buffered")
+
+  // Before retry_at_ms, tick does not touch SQLite.
+  b.tick(store, 1199L, t0 + 1L)
+  debug_assert(b.db_attempts == 1, "tick before retry_at_ms makes zero DB attempts")
+  debug_assert(!b.loaded && b.dirty, "tick before retry_at_ms defers retry")
+
+  // At retry_at_ms (lock now released), tick flushes both since=t0 and dev-contended cleanly in one attempt.
+  b.tick(store, 1200L, t0 + 2L)
+  debug_assert(b.db_attempts == 2, "tick at retry_at_ms performs single flush attempt")
+  debug_assert(b.loaded && !b.dirty, "tick flushes buffered state once lock clears")
+  debug_assert(b.since == t0, "original since preserved after tick flush")
+
+  let b2 = DeviceBuilds::new()
+  let allowed : Map[String, Bool] = Map::new()
+  allowed.set("dev-contended", true)
+  let view = b2.of_ids(store, allowed, t0 + 60L)
+  debug_assert(b2.since == t0, "persisted since survives restart after contention")
+  debug_assert(
+    match form::json_field(form::json_field(form::json_field(Some(view), "devices"), "dev-contended"), "build") {
+      Some(form::Json::Num(v)) => v.to_int() == 9280
+      _ => false
+    },
+    "dev-contended build survives restart after tick flush",
+  )
+  let _ = station_sys::unlink(db_path)
+}

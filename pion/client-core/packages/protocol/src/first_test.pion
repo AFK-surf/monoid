@@ -731,3 +731,27 @@ test "router: an old token no longer matches after a value changes and comes bac
     _ => panic("the old token must not match the new A")
   }
 }
+
+test "router: a hidden subscription whose last frame was a refusal waits for a page in view, as one that sent a value does" {
+  let vals : Map[Int, base_codec::Json] = Map::new()
+  let gens : Array[(Int64, Int64)] = [(0L, 0L)]
+  let r = ft_router(vals, gens)
+  let st = Topic::{ name: "settings", params: [] }
+  let refused = [true]
+  r.set_topic_evaluator(fn(id : Int64, _ : Topic) -> Option[CoreEvent] {
+    if refused[0] {
+      Some(CoreEvent::Err(id, CoreError::{ code: "sql_error", message: "busy" }))
+    } else {
+      Some(CoreEvent::Value(id, base_codec::json_obj([("a", base_codec::json_int(1))]), None))
+    }
+  })
+  match r.handle(CoreRequest::Subscribe(1L, st, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Err(_, _)) => ()
+    _ => ft_must(false, "its first frame a refusal")
+  }
+  let _ = r.set_in_view(false)
+  refused[0] = false
+  ft_must(!r.stage_refresh(1L), "hidden, what changed after a refusal is held back")
+  let shown = r.set_in_view(true)
+  ft_must(shown.length() == 1, "it goes out as a page is in view: " + shown.length().to_string())
+}

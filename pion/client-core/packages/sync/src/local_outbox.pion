@@ -49,6 +49,7 @@ pub struct OutboxMessage {
   pub mut final_failed : Bool
   pub mut unreached : Bool
   pub mut error : Option[String]
+  /// The entry as kept (`views/local.ts` `Out`), its `errorCode` beside `error` where it failed with a station's code.
   pub mut raw_json : base_codec::Json
 }
 
@@ -63,6 +64,9 @@ pub struct PendingChatOp {
   // it is to be asked for (again) when its station is reached.
   pub mut made : Option[(String, Int)]
   pub mut failed : Option[String]
+  // That refusal as its station's code (`failedCode`, `views/local.ts` `Pending.failedCode`), to say it in the language
+  // then; none for a no-route one or one without a valid code.
+  pub mut failed_code : Option[base_codec::Json]
   pub mut making : Bool
   // What was sent to it before its station made it (`views/local.ts` `Pending.queue`), oldest first: each goes to the
   // chat's outbox, in order, once it is made (`pendingMade`).
@@ -103,6 +107,7 @@ pub struct LocalOutbox {
   mut next_change_id : Int
   queued_messages : Array[OutboxMessage]
   queued_pending : Array[PendingChatOp]
+  made_here : Map[String, Array[(Int, String, String)]]
   first_sends : Map[String, FirstChatSends]
   first_stations_read : Map[String, Bool]
   mut may_dispatch_first : (String) -> Bool
@@ -133,6 +138,10 @@ pub struct LocalOutbox {
   pub mut on_uploads_sent : (Array[String]) -> Unit
   pub mut on_archive_changed : (String) -> Unit
   pub mut on_pending_made : (String, String) -> Unit
+  /// The language its person reads in and the cloud's origin (`ClientCore.lang`, `cloud_origin`, set with them): what a
+  /// station's refusal is said in, and whose name it says (`parse_station_error`).
+  pub mut lang : String
+  pub mut origin : String
   pub mut on_overlay_changed : (String) -> Unit
   pub mut on_restore_done : (String, Int) -> Unit
 }
@@ -191,6 +200,7 @@ pub fn LocalOutbox::new(
     next_change_id: 1,
     queued_messages: [],
     queued_pending: [],
+    made_here: Map::new(),
     first_sends: Map::new(),
     first_stations_read: Map::new(),
     may_dispatch_first: fn(_station : String) -> Bool { true },
@@ -222,6 +232,8 @@ pub fn LocalOutbox::new(
     send_reports: None,
     on_archive_changed: fn(_st : String) -> Unit {},
     on_pending_made: fn(_st : String, _ckey : String) -> Unit {},
+    lang: "zh",
+    origin: "https://app.still.fail",
     on_overlay_changed: fn(_st : String) -> Unit {},
     on_restore_done: fn(_st : String, _op_id : Int) -> Unit {},
   }
@@ -248,6 +260,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.queued_messages.clear()
   self.queued_pending.clear()
   self.queued_overlays.clear()
+  self.made_here.clear()
   self.in_flight_threads.clear()
   self.delivering_threads.clear()
   self.in_flight_pending.clear()
@@ -337,6 +350,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   self.station_epochs.set(station, self.station_epoch(station) + 1L)
   self.station_transports.remove(station)
   self.clear_staged_pending_station(station)
+  self.made_here.remove(station)
   self.forget_first_sends(station)
   let kept_msgs : Array[OutboxMessage] = []
   for i in 0..<self.queued_messages.length() {
@@ -637,8 +651,25 @@ pub fn LocalOutbox::set_online(self : LocalOutbox, online : Bool) -> Unit {
   self.online = online
 }
 
-/// Count of messages still awaiting delivery (`state == "sending"` or transient `unreached` retryable).
-/// Permanently failed (`final: true` or non-unreached `state == "failed"`) and `seq != None` items are excluded.
+fn LocalOutbox::failed_chat_sends(self : LocalOutbox) -> Map[String, Map[Int, String]] {
+  let failed : Map[String, Map[Int, String]] = Map::new()
+  for msg in self.queued_messages {
+    if msg.state == "failed" {
+      let threads = match failed.get(msg.station) {
+        Some(held) => held
+        None => {
+          let held : Map[Int, String] = Map::new()
+          failed.set(msg.station, held)
+          held
+        }
+      }
+      if !threads.contains(msg.thread) { threads.set(msg.thread, msg.text) }
+    }
+  }
+  failed
+}
+
+/// Count of unacknowledged messages still awaiting delivery, including transient failures.
 pub fn LocalOutbox::pending_message_count(self : LocalOutbox) -> Int {
   let mut count = 0
   for i in 0..<self.queued_messages.length() {
@@ -709,7 +740,8 @@ fn encode_outbox_item(m : OutboxMessage) -> base_codec::Json {
   }
   match m.error {
     Some(err_s) => { obj = j_set_field(obj, "error", base_codec::json_str(err_s)) }
-    None => { obj = j_without_keys(obj, ["error"]) }
+    // (sent again: no failure to say, so no code beside it)
+    None => { obj = j_without_keys(obj, ["error", "errorCode"]) }
   }
   obj
 }
@@ -816,30 +848,6 @@ fn LocalOutbox::remove_queued_overlay(
     self.queued_overlays.push(kept[i])
   }
   found
-}
-
-fn parse_station_error(body : Bytes, status : Int) -> (String, String) {
-  let text = bytes_to_str(body)
-  let mut code = "http_" + status.to_string()
-  let mut recovery = "Retry after checking station permissions or connection."
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => {
-      match base_codec::json_get(j, "code") {
-        Some(base_codec::Json::Str(c)) => { code = c }
-        _ => ()
-      }
-      match base_codec::json_get(j, "recovery") {
-        Some(base_codec::Json::Str(r)) => { recovery = r }
-        _ =>
-        match base_codec::json_get(j, "error") {
-          Some(base_codec::Json::Str(msg)) => { recovery = msg }
-          _ => ()
-        }
-      }
-    }
-    base_codec::JsonParseResult::Err(_) => ()
-  }
-  (code, recovery)
 }
 
 /// A reply confirms delivery before the transcript arrives. Keep that state with the
@@ -1043,11 +1051,13 @@ fn LocalOutbox::mark_message_transient_failed(
   msg : OutboxMessage,
   code : String,
   recovery : String,
+  error_code~ : Option[base_codec::Json] = None,
 ) -> Unit {
   self.send_failed(msg.station, msg.client_key)
   msg.state = "failed"
   msg.unreached = true
   msg.error = Some(code)
+  msg.raw_json = outbox_raw_coded(msg.raw_json, error_code)
   let burst = sql::Burst::new(self.db)
   let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
@@ -1130,6 +1140,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         }
         _ => ()
       }
+      let ex = station_http_outcome(ex)
       match (self.send_reports, ex) {
         (Some(r), effect::Exit::Succeeded(reply)) if reply.status >= 200 && reply.status < 300 => r.send_ack(send, rt.now())
         (Some(r), effect::Exit::Succeeded(reply)) if reply.status != 409 => r.send_failed(send, rt.now())
@@ -1191,7 +1202,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
           } else if reply.status >= 400 && reply.status < 500 {
             match self.send_reports { Some(r) => r.send_failed(send, rt.now()); None => () }
             // Permanent station refusal: roll back local `outbox` and notify UI with recovery hint.
-            let (code, recovery) = parse_station_error(reply.body, reply.status)
+            let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
             let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
             let burst = sql::Burst::new(self.db)
             let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -1208,8 +1219,8 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
           } else {
             // 5xx / transient server error: mark `failed` + `unreached` and STOP pumping this thread
             // so later messages NEVER jump ahead of the failed head-of-line message; reconnect `flush_offline` retries in order.
-            let (code, recovery) = parse_station_error(reply.body, reply.status)
-            self.mark_message_transient_failed(msg, code, recovery)
+            let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
+            self.mark_message_transient_failed(msg, code, recovery, error_code=station_error_code(reply.body))
           }
           k(effect::Exit::Succeeded(()))
         }

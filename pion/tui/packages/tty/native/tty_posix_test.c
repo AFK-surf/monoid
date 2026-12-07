@@ -22,10 +22,12 @@
 
 int tui_tty_open(void);
 int tui_tty_activate(int kitty, int grapheme);
+int tui_tty_set_mouse(int enabled);
 int tui_tty_wait(int64_t deadline);
 int tui_tty_core_wake_fd(void);
 int tui_tty_read(void);
 int tui_tty_write(const char *s, int n);
+int tui_tty_color_hint(void);
 extern int tui_tty_last_timeout, tui_tty_poll_calls;
 
 static const char reset[] =
@@ -66,6 +68,11 @@ static void child(int signo) {
 
     assert(tui_tty_open() == 0);
     assert(tui_tty_activate(1, 1) == 0);
+    if (signo == 0) {
+        assert(tui_tty_set_mouse(0) == 0);
+        assert(tui_tty_write("MOUSEOFF", 8) == 0);
+        assert(tui_tty_set_mouse(1) == 0);
+    }
 
     // Both wake sources are ready before the call. A no-deadline wait must
     // still call poll exactly once, with an infinite timeout.
@@ -135,7 +142,11 @@ static void scenario(int signo, const char *name) {
         hold_terminal(master, slave, channel[1], signo);
     }
     close(channel[1]);
-    read_through(master, "READY");
+    if (signo == 0) {
+        read_through(master, "\033[?1006l\033[?1000lMOUSEOFF\033[?1000h\033[?1006hREADY");
+    } else {
+        read_through(master, "READY");
+    }
     pid_t pid;
     assert(read(channel[0], &pid, sizeof pid) == sizeof pid && pid > 0);
     assert(tcgetattr(slave, &during) == 0);
@@ -177,6 +188,15 @@ static void scenario(int signo, const char *name) {
 int main(void) {
     struct rlimit no_core = {0, 0};
     assert(setrlimit(RLIMIT_CORE, &no_core) == 0);
+    assert(unsetenv("COLORTERM") == 0);
+    assert(setenv("TERM", "xterm-ghostty", 1) == 0);
+    assert(tui_tty_color_hint() == 3);
+    assert(setenv("TERM", "xterm-256color", 1) == 0);
+    assert(tui_tty_color_hint() == 2);
+    assert(setenv("TERM", "xterm", 1) == 0);
+    assert(tui_tty_color_hint() == 1);
+    assert(setenv("COLORTERM", "truecolor", 1) == 0);
+    assert(tui_tty_color_hint() == 3);
     scenario(0, "atexit");
     scenario(SIGINT, "SIGINT");
     scenario(SIGTERM, "SIGTERM");

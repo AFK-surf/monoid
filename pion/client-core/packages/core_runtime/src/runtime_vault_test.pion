@@ -40,6 +40,25 @@ fn rv_session(h : Harness) -> RuntimeSession {
   sess
 }
 
+test "runtime vault: locking publishes a fresh generation to a hidden subscriber" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":69,\"subscribe\":{\"topic\":\"vaults\",\"workspace\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  rv_must(emitted("\"id\":69,\"value\"") == 1, "the vault subscription has a visible value")
+  send(h, sess, "{\"id\":70,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+  let old = sess.core.auth.vault_workspace_gen(IT_WS1)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":71,\"call\":\"vault.lock\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  let next = sess.core.auth.vault_workspace_gen(IT_WS1)
+  rv_must(next > old && emitted("\"id\":71,\"ok\"") == 1, "the vault lock advances its generation")
+  rv_must(emitted("\"id\":69,\"value\"") == 1 && emitted("\"vaultGen\":" + next.to_string()) > 0,
+    "the hidden subscriber receives its fresh value immediately: " + emitted_text())
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":72,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}")
+  rv_must(emitted("\"id\":69,") == 0, "showing the core does not replay the vault boundary")
+}
+
 test "runtime vault: vault.open answers stamped with its connection and generations; one said under an authorization moved is refused" {
   let h = Harness::new()
   let sess = rv_session(h)
@@ -122,7 +141,7 @@ test "runtime vault: a station's own card.vault shown on a chat the runtime answ
   let _ = drain_and_emit(sess)
   rv_must(emitted("\"id\":40,") > frames, "told again: " + emitted_text())
   let last = base_codec::json_stringify(emitted_view(40L))
-  rv_must(last.contains("\"answer\":\"approve\"") || last.contains("\"answer\":\"noKey\""), "answered anew: " + last)
+  rv_must(last.contains("\"answer\":\"approve\""), "a global vault change refreshes the existing card: " + last)
   // a request told by the station: the vaults' record changes, noted for the runtime's chats and taken by its drain
   sess.core.station_memory_told(station, "vault-request", base_codec::json_obj([
     ("id", base_codec::json_str("r2")), ("vault", base_codec::json_str("v_1")), ("item", base_codec::json_str("i1")), ("status", base_codec::json_str("pending")),

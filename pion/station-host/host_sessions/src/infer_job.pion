@@ -32,13 +32,17 @@ fn InferJob::run(self : InferJob, w : World) -> Unit {
         }
         Err(problem) => {
           release_title_ask(self.thread, id)
-          self.ask.answer(if problem == "changed" { 409 } else { 400 },"application/json",said_body(words(w,self.data,self.lang,"station.title." + problem)))
+          let key = "station.title." + problem
+          self.ask.answer(if problem == "changed" { 409 } else { 400 },"application/json",coded_body(words(w,self.data,self.lang,key),key))
         }
       }
     }
     Intent(selection,ts,author) => match self.intent(w,db,selection,ts,author) {
       Ok(answer) => self.ask.answer(200,"application/json",base_codec::json_stringify(answer))
-      Err(problem) => self.ask.answer(400,"application/json",said_body(words(w,self.data,self.lang,"station.intent." + problem)))
+      Err(problem) => {
+        let key = "station.intent." + problem
+        self.ask.answer(400,"application/json",coded_body(words(w,self.data,self.lang,key),key))
+      }
     }
   }
   db.close()
@@ -127,7 +131,7 @@ fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, t
   if selection == "" { return Err("empty") }
   match db.first("SELECT 1 AS x FROM threads WHERE id=?1",[sql_db::int64_to_json(self.thread)]) { Ok(Some(_)) => (); _ => return Err("noAgent") }
   let cfg = disk_json(w,self.data + "/config.json").unwrap_or(base_codec::json_null())
-  let candidates = pick_candidates(w,db,self.data,cfg,self.rows(db))
+  let candidates = pick_candidates(w,db,self.data,cfg,self.rows(db),share=self.share)
   if candidates.length() == 0 { return Err(if self.members.length() == 0 { "noAgent" } else { "unsupported" }) }
   let deadline = clock_monotonic_us() + INTENT_TIMEOUT_US
   let said = self.said(w,db,30)
@@ -184,7 +188,10 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
   let node_exec = match env_get(w,"STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   let opts = station_drivers::OpenOptions::{..base,instructions:instructions,text_only:true,route:row_key,os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),node_exec:node_exec,model:c.model,effort:optional(effort),external_token:external}
   let spec = match station_drivers::build_driver_launch(kind,opts) { Ok(s) => s; Err(e) => return Err(attempt_elsewhere("open",e)) }
-  if !program_on_path(w,spec.program) { return Err(attempt_elsewhere("open",missing_runtime_error(c.runtime,spec.program))) }
+  match apply_own_node_path_to_launch(spec, c.runtime, env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name()) {
+    Ok(_) => ()
+    Err(e) => return Err(attempt_elsewhere("open", e))
+  }
   let inst = station_drivers::claude_instructions_file_path(profile.home,key,"/")
   if c.runtime == "claude" {
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")

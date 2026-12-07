@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 
@@ -17,6 +17,7 @@ pub enum Route {
   Vault
   Stations
   StationsOverview
+  Hub
   Station(String)
   Profiles(String)
   ProfilesOverview
@@ -74,6 +75,7 @@ pub fn Route::name(self : Route) -> String {
     Route::Vault => "Vault"
     Route::Stations => "Stations"
     Route::StationsOverview => "StationsOverview"
+    Route::Hub => "Hub"
     Route::Station(_) => "Station"
     Route::Profiles(_) => "Profiles"
     Route::ProfilesOverview => "ProfilesOverview"
@@ -143,6 +145,7 @@ pub fn Route::title(self : Route) -> String {
     Route::Vault => "Vault"
     Route::Stations => "Stations"
     Route::StationsOverview => "Station fleet"
+    Route::Hub => "Monoid Hub"
     Route::Station(_) => "Station"
     Route::Profiles(_) => "Model accounts"
     Route::ProfilesOverview => "Account pools"
@@ -195,7 +198,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
     Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::Permissions => SettingsPrototype::Doc
-    Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview |
+    Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
     Route::Memory(_) | Route::Usage | Route::Archive | Route::Plugins | Route::Plugin(_) |
@@ -205,18 +208,18 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
   }
 }
 
-fn preference(name : String, args : Array[(String, base_codec::Json)]) -> SurfaceEffect {
+fn preference(name : String, args : Array[(String, codec::Json)]) -> SurfaceEffect {
   let params = [("route", str(name))]
   for entry in args { params.push(entry) }
   SurfaceEffect::Navigate("Setting", obj(params))
 }
 
-fn setting_link(route : Route, args : Array[(String, base_codec::Json)]) -> DetailRow {
+fn setting_link(route : Route, args : Array[(String, codec::Json)]) -> DetailRow {
   let name = route.name()
   DetailRow::{ id: name, label: route.title(), note: "", lines: [], open: Some(preference(name, args)) }
 }
 
-fn call_row(id : String, label : String, call : String, args : Array[(String, base_codec::Json)]) -> DetailRow {
+fn call_row(id : String, label : String, call : String, args : Array[(String, codec::Json)]) -> DetailRow {
   DetailRow::{ id, label, note: "", lines: [], open: Some(SurfaceEffect::Call(call, obj(args))) }
 }
 
@@ -224,7 +227,7 @@ fn setting_info(id : String, label : String, note : String, lines : Array[String
   DetailRow::{ id, label, note, lines, open: None }
 }
 
-fn topic(name : String, params : Array[(String, base_codec::Json)]) -> SurfaceEffect {
+fn topic(name : String, params : Array[(String, codec::Json)]) -> SurfaceEffect {
   SurfaceEffect::Subscribe(name, obj(params))
 }
 
@@ -277,8 +280,9 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("vaultItems", [("workspace", str(ws)), ("vault", str(vault))]),
       topic("vaultUses", [("workspace", str(ws)), ("vault", str(vault)), ("item", str(item))]),
     ]
-    Route::Stations => [area_topic("stations", ws), area_topic("stationUpdates", ws)]
+    Route::Stations => [area_topic("stations", ws), area_topic("stationUpdates", ws), area_topic("hub", ws)]
     Route::StationsOverview => [area_topic("stations", ws), area_topic("fleet", ws), topic("usage", [("scope", str(ws)), ("days", num(7))])]
+    Route::Hub => [area_topic("hub", ws), area_topic("stations", ws), topic("connects", [("scope", str(ws)), ("mine", yes(false))])]
     Route::Station(station) => [
       topic("station", [("scope", str(ws)), ("station", str(station))]),
       station_topic("stationResources", station), station_part(ctx, station, "updates"),
@@ -331,9 +335,9 @@ pub struct Settings {
   list : ListDetail
   form : CoreForm
   doc : Document
-  values : Map[String, base_codec::Json]
+  values : Map[String, codec::Json]
   mut failure : String
-  mut plain : base_codec::Json
+  mut plain : codec::Json
   mut plain_pending : Bool
   mut vault_field : Int
   mut selected_vault : String
@@ -349,15 +353,15 @@ pub fn Settings::new(route : Route, ctx : SettingsContext) -> Settings {
   let settings = Settings::{
     route, ctx, prototype: route.prototype(), list: ListDetail::new(), form: CoreForm::new(title),
     doc: Document::new(title), values: Map::new(), failure: "",
-    plain: base_codec::Json::Null, plain_pending: false, vault_field: 0,
+    plain: codec::Json::Null, plain_pending: false, vault_field: 0,
     selected_vault: "", edit_version: "", move_to: "", agent_env: false, pair_code: "", remove_device: "",
   }
   settings.rebuild()
   settings
 }
 
-fn Settings::data(self : Settings, name : String) -> base_codec::Json {
-  match self.values.get(name) { Some(value) => value; None => base_codec::Json::Null }
+fn Settings::data(self : Settings, name : String) -> codec::Json {
+  match self.values.get(name) { Some(value) => value; None => codec::Json::Null }
 }
 
 fn Settings::flow_config(self : Settings) -> Option[(String, String, String, String)] {
@@ -367,7 +371,7 @@ fn Settings::flow_config(self : Settings) -> Option[(String, String, String, Str
   self.route.flow(self.ctx)
 }
 
-fn form_parameters(ctx : SettingsContext, station : String) -> Array[(String, base_codec::Json)] {
+fn form_parameters(ctx : SettingsContext, station : String) -> Array[(String, codec::Json)] {
   [("station", str(station)), ("form", str(ctx.form))]
 }
 
@@ -398,7 +402,7 @@ pub fn Settings::open(self : Settings) -> Array[SurfaceEffect] {
 }
 
 pub fn Settings::close(self : Settings) -> Array[SurfaceEffect] {
-  self.plain = base_codec::Json::Null
+  self.plain = codec::Json::Null
   self.plain_pending = false
   self.form.clear()
   self.pair_code = ""
@@ -408,7 +412,7 @@ pub fn Settings::close(self : Settings) -> Array[SurfaceEffect] {
   } else { [] }
 }
 
-pub fn Settings::receive(self : Settings, name : String, value : base_codec::Json) -> Array[SurfaceEffect] {
+pub fn Settings::receive(self : Settings, name : String, value : codec::Json) -> Array[SurfaceEffect] {
   self.values.set(name, value)
   let mut changed_vault = false
   if self.route is Route::VaultItems && name == "vaults" && self.selected_vault == "" {
@@ -422,7 +426,7 @@ pub fn Settings::receive(self : Settings, name : String, value : base_codec::Jso
   if changed_vault { self.subscriptions() } else { [] }
 }
 
-pub fn Settings::answered(self : Settings, call : String, value : base_codec::Json, failure : String) -> Array[SurfaceEffect] {
+pub fn Settings::answered(self : Settings, call : String, value : codec::Json, failure : String) -> Array[SurfaceEffect] {
   self.failure = failure
   if self.form.pending { self.form.finish(failure) }
   else if failure != "" { self.form.message = failure }
@@ -444,11 +448,11 @@ fn Settings::rebuild(self : Settings) -> Unit {
   }
 }
 
-fn Settings::pair(self : Settings) -> base_codec::Json {
+fn Settings::pair(self : Settings) -> codec::Json {
   get(get(self.data("lock"), "me"), "pair")
 }
 
-fn device_row_id(person : base_codec::Json, id : String) -> String {
+fn device_row_id(person : codec::Json, id : String) -> String {
   "device:" + field(person, "sub") + "/" + id
 }
 
@@ -540,7 +544,7 @@ pub fn Settings::handle(self : Settings, event : input::Event, cols : Int, rows 
   }
   if self.route is Route::VaultItem(vault, item) {
     let cells = array(self.plain)
-    if code == 27 { self.plain = base_codec::Json::Null; self.plain_pending = false }
+    if code == 27 { self.plain = codec::Json::Null; self.plain_pending = false }
     else if mod == 0 && code == 111 && !self.plain_pending {
       self.plain_pending = true
       return [SurfaceEffect::Request("vault-item-open", "vault.open", obj([
@@ -548,7 +552,7 @@ pub fn Settings::handle(self : Settings, event : input::Event, cols : Int, rows 
       ]))]
     } else if mod == 0 && code == 121 && self.vault_field < cells.length() {
       let value = field(cells[self.vault_field], "value")
-      self.plain = base_codec::Json::Null
+      self.plain = codec::Json::Null
       return if value == "" { [] } else { [SurfaceEffect::Copy(value)] }
     } else if mod == 0 && !cells.is_empty() {
       self.vault_field = choose(self.vault_field, cells.length(), code, max(1, rows - 4))
@@ -557,7 +561,7 @@ pub fn Settings::handle(self : Settings, event : input::Event, cols : Int, rows 
   }
   if self.route is Route::MemoryDoc(station, path, _) && code == 101 && mod == 4 &&
   !self.ctx.read_only && self.edit_version != "" {
-    let token = base_codec::json_stringify(obj([("station", str(station)), ("path", str(if path == "" { "MEMORY.md" } else { path })), ("baseHash", str(self.edit_version))]))
+    let token = (obj([("station", str(station)), ("path", str(if path == "" { "MEMORY.md" } else { path })), ("baseHash", str(self.edit_version))])).stringify()
     return [SurfaceEffect::Edit(token, self.doc.content)]
   }
   if self.route is Route::StationMove(_) && mod == 0 && code == 112 {
@@ -581,7 +585,7 @@ pub fn Settings::handle(self : Settings, event : input::Event, cols : Int, rows 
 
 pub fn Settings::editor_saved(self : Settings, token : String, edited : String) -> Array[SurfaceEffect] {
   if self.ctx.read_only { return [] }
-  if self.route is Route::MemoryDoc(station, path, _) && base_codec::json_parse(token) is base_codec::JsonParseResult::Ok(source) {
+  if self.route is Route::MemoryDoc(station, path, _) && codec::parse_json(token) is Ok(source) {
     let hash = field(source, "baseHash")
     if hash != "" && field(source, "station") == station && field(source, "path") == (if path == "" { "MEMORY.md" } else { path }) {
       return [memory_write(station, field(source, "path"), hash, edited)]
@@ -612,7 +616,7 @@ pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbu
     }
   }
   if self.agent_env { self.form.render(buf, area, light=light); return }
-  if self.route is Route::VaultItem(_, _) && (self.plain_pending || !(self.plain is base_codec::Json::Null)) {
+  if self.route is Route::VaultItem(_, _) && (self.plain_pending || !(self.plain is codec::Json::Null)) {
     let body = panel(buf, area, self.route.title(), "↑↓ field   y copy and close   Esc close", light=light)
     if self.plain_pending { row(buf, body, 0, "Waiting for approval…", muted, light=light); return }
     let cells = array(self.plain)
@@ -639,7 +643,7 @@ pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbu
 }
 
 /// Read a navigation target emitted by a settings link.
-pub fn route_from_params(params : base_codec::Json) -> Option[Route] {
+pub fn route_from_params(params : codec::Json) -> Option[Route] {
   let station = field(params, "station")
   let id = field(params, "id")
   match field(params, "route") {
@@ -656,6 +660,7 @@ pub fn route_from_params(params : base_codec::Json) -> Option[Route] {
     "Vault" => Some(Route::Vault)
     "Stations" => Some(Route::Stations)
     "StationsOverview" => Some(Route::StationsOverview)
+    "Hub" => Some(Route::Hub)
     "Station" => Some(Route::Station(station))
     "Profiles" => Some(Route::Profiles(station))
     "ProfilesOverview" => Some(Route::ProfilesOverview)

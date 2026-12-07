@@ -33,6 +33,8 @@ export type ChatKeys = RowColumns & {
   asking: boolean;
   /// Derived row tone (`"alert"` | `"done"` | null) matching SQLite `chat.tone`.
   tone: string | null;
+  /// The row's `title` column (`schema.ts` `CHAT_COLUMNS`: string or null).
+  title: string | null;
   /// The sessions among its agents (`chat_agent`).
   agents: readonly string[];
   /// The tags on this chat (`chat_tag`).
@@ -96,6 +98,14 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 const listed = (c: ChatKeys) => !c.archived;
 /// A station's rows, listed (or archived), told by the station: what reads a station's rows by their columns.
 const station = (archived: boolean) => (c: ChatKeys): ReadKey[] => (c.archived === archived ? [[c.station]] : []);
+const listedNonLed = (c: ChatKeys): ReadKey[] => (!c.archived && !c.led ? [[c.station]] : []);
+const listedVisible = (c: ChatKeys): ReadKey[] => (!c.archived && !c.led && !c.hidden ? [[c.station]] : []);
+const listedWatched = (c: ChatKeys): ReadKey[] => (!c.archived && !c.led && c.watched ? [[c.station]] : []);
+const listedHidden = (c: ChatKeys): ReadKey[] => (!c.archived && !c.led && c.hidden ? [[c.station]] : []);
+const listedUnread = (c: ChatKeys): ReadKey[] => (!c.archived && !c.led && c.record?.unread === true ? [[c.station]] : []);
+const listedTagged = (c: ChatKeys): ReadKey[] => (!c.archived && !c.led && c.tags.length > 0 ? [[c.station]] : []);
+const listedVisibleTagged = (c: ChatKeys): ReadKey[] => (!c.archived && !c.led && !c.hidden && c.tags.length > 0 ? [[c.station]] : []);
+const listedTaggedUnread = (c: ChatKeys): ReadKey[] => (!c.archived && !c.led && c.record?.unread === true && c.tags.length > 0 ? [[c.station]] : []);
 /// Several stations' (`stations`, as one JSON array param: one statement whatever their number).
 type Stations = { stations: string[] };
 const each = (p: Stations): ReadKey[] => p.stations.map((s) => [s] as ReadKey);
@@ -139,7 +149,7 @@ export function chatKeys(station: string, archived: boolean, id: string, record:
       if (typeof t === "string" && t !== "" && !tags.includes(t)) tags.push(t);
     }
   }
-  return { ...rowColumns(record), station, archived, id, marked, asking: derived.asking ?? false, tone: derived.tone ?? null, agents, tags, state: derived.state, watched: derived.watched, ord, record };
+  return { ...rowColumns(record), station, archived, id, marked, asking: derived.asking ?? false, tone: derived.tone ?? null, title: str(record?.title), agents, tags, state: derived.state, watched: derived.watched, ord, record };
 }
 
 /// What puts a row in the window and the counts but the station and `archived` (its keys): whose it is, hidden, led,
@@ -197,6 +207,8 @@ export const CHAT_READS = {
     params: (p: { station: string; id: string }) => [p.station, p.id, p.station, p.id, p.id],
     keys: (p: { station: string; id: string }): ReadKey[] => [[p.station, p.id]],
     of: (c: ChatKeys): ReadKey[] => [[c.station, c.id], ...(c.session !== null && c.session !== c.id ? [[c.station, c.session] as ReadKey] : [])],
+    // (columns returned by the statement plus match/order keys: runtime state/activity updates leave these unchanged)
+    by: (c: ChatKeys) => [c.archived, c.id, c.session, c.ord, c.title, c.mine, c.thread, c.archivedMark],
   } satisfies ChatRead<{ station: string; id: string }>,
   /// The chats many links name at once (each `pairs` entry a station and an id, as `named` is asked by), every candidate
   /// `named` chooses among: by its id, listed or archived, and by its session; with the id it was asked by and its place
@@ -217,6 +229,8 @@ export const CHAT_READS = {
     },
     keys: (p: NamedMany): ReadKey[] => p.pairs.map(([station, id]) => [station, id] as ReadKey),
     of: (c: ChatKeys): ReadKey[] => [[c.station, c.id], ...(c.session !== null && c.session !== c.id ? [[c.station, c.session] as ReadKey] : [])],
+    // (columns returned by the statement plus match/order keys: sub-chat runtime state updates skip SQL re-execution)
+    by: (c: ChatKeys) => [c.archived, c.id, c.session, c.ord, c.title, c.thread, c.archivedMark],
   } satisfies ChatRead<NamedMany>,
   /// The listed chat an agent's session is among the agents of, the first in the list's order (`chat_agent`), with its
   /// title and whether it is the viewer's own (`mine`).
@@ -261,17 +275,53 @@ export const CHAT_READS = {
   window: {
     name: "$chat-window", bound: "first", records: true,
     sql: `SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord
-      FROM chat AS c
-      WHERE c.archived = 0 AND instr(?1, char(1) || c.station || char(1)) > 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)
+      FROM chat AS c INDEXED BY chat_recent
+      WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1)
+        AND instr(?1, char(1) || c.station || char(1)) > 0
         AND (?5 = '' OR c.thread IS NULL OR instr(?5, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
         AND (?6 = '' OR c.session IS NULL OR instr(?6, char(1) || c.station || char(2) || c.session || char(1)) = 0)
       ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?7`,
     params: (p: ListWindow) => [inOrder(p.stations), p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, keyed(p.threads), keyed(p.sessions), p.limit],
     keys: each,
-    of: station(false),
+    of: listedNonLed,
     // (whether it is in it; its order: pinned, last active, its place, its id the key)
-    by: (c) => [shown(c), c.pinnedAt, c.lastActive, c.ord],
+    by: (c) => (c.led ? false : [shown(c), c.pinnedAt, c.lastActive, c.ord]),
   } satisfies ChatRead<ListWindow>,
+  /// Cross-station chat list window filtered to watched chats (`watched = 1`), walking partial covering index
+  /// `chat_watched` so rare watched lists never scan tens of thousands of unwatched rows in `chat_recent` and
+  /// unrelated non-watched updates never invalidate watched lists.
+  windowWatched: {
+    name: "$chat-window-watched", bound: "first", records: true,
+    sql: `SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord
+      FROM chat AS c INDEXED BY chat_watched
+      WHERE c.archived = 0 AND c.watched = 1 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3)
+        AND (?4 = 0 OR (?4 = 1 AND (c.project IS NULL OR c.project = '')) OR (?4 = 2 AND c.project = ?5))
+        AND instr(?1, char(1) || c.station || char(1)) > 0
+        AND (?6 = '' OR c.thread IS NULL OR instr(?6, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?7 = '' OR c.session IS NULL OR instr(?7, char(1) || c.station || char(2) || c.session || char(1)) = 0)
+      ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?8`,
+    params: (p: ListWindowUnread) => [inOrder(p.stations), p.mine ? 1 : 0, p.hidden, p.projectMode, p.project ?? "", keyed(p.threads), keyed(p.sessions), p.limit],
+    keys: each,
+    of: listedWatched,
+    by: (c) => (!c.led && c.watched ? [shown(c), c.project, c.pinnedAt, c.lastActive, c.ord] : false),
+  } satisfies ChatRead<ListWindowUnread>,
+  /// Cross-station chat list window filtered to hidden chats (`hidden = 1`), walking partial covering index
+  /// `chat_hidden` so hidden lists never scan visible chats in `chat_recent` and visible updates never invalidate them.
+  windowHidden: {
+    name: "$chat-window-hidden", bound: "first", records: true,
+    sql: `SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord
+      FROM chat AS c INDEXED BY chat_hidden
+      WHERE c.archived = 0 AND c.hidden = 1 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 0 OR c.watched = 1)
+        AND (?4 = 0 OR (?4 = 1 AND (c.project IS NULL OR c.project = '')) OR (?4 = 2 AND c.project = ?5))
+        AND instr(?1, char(1) || c.station || char(1)) > 0
+        AND (?6 = '' OR c.thread IS NULL OR instr(?6, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?7 = '' OR c.session IS NULL OR instr(?7, char(1) || c.station || char(2) || c.session || char(1)) = 0)
+      ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?8`,
+    params: (p: ListWindowUnread) => [inOrder(p.stations), p.mine ? 1 : 0, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(p.threads), keyed(p.sessions), p.limit],
+    keys: each,
+    of: listedHidden,
+    by: (c) => (!c.led && c.hidden ? [shown(c), c.project, c.pinnedAt, c.lastActive, c.ord] : false),
+  } satisfies ChatRead<ListWindowUnread>,
   /// Of the same rows of one station (the window's but its limit), its count, whether one of them runs (`state`) and how
   /// many: of `chat_listed` alone. A station's alone, read and kept by itself (Data #chatRows), so that one chat of one
   /// station starting or ending its work reads that station's count again, not every station's of the list.
@@ -286,53 +336,84 @@ export const CHAT_READS = {
     // the key it is kept by)
     params: (p: StationWindow) => [p.station, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindow): ReadKey[] => [[p.station]],
-    of: station(false),
+    of: listedNonLed,
     // (whether it is in them, and whether it runs)
-    by: (c) => [shown(c), c.state === "run"],
+    by: (c) => (c.led ? false : [shown(c), c.state === "run"]),
   } satisfies ChatRead<StationWindow>,
+  /// Per-station counts filtered to watched chats (`watched = 1`), covering partial index `chat_watched`.
+  countsWatched: {
+    name: "$chat-counts-watched", bound: "count", records: false,
+    sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
+      FROM chat AS c INDEXED BY chat_watched
+      WHERE c.archived = 0 AND c.watched = 1 AND c.station = ?1 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3)
+        AND (?4 = 0 OR (?4 = 1 AND (c.project IS NULL OR c.project = '')) OR (?4 = 2 AND c.project = ?5))
+        AND (?6 = '' OR c.thread IS NULL OR instr(?6, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?7 = '' OR c.session IS NULL OR instr(?7, char(1) || c.station || char(2) || c.session || char(1)) = 0)`,
+    params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.hidden, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
+    keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
+    of: listedWatched,
+    by: (c) => (!c.led && c.watched ? [shown(c), c.project, c.state === "run"] : false),
+  } satisfies ChatRead<StationWindowProject>,
+  /// Per-station counts filtered to hidden chats (`hidden = 1`), covering partial index `chat_hidden`.
+  countsHidden: {
+    name: "$chat-counts-hidden", bound: "count", records: false,
+    sql: `SELECT count(*), max(c.state IS 'run'), sum(c.state IS 'run')
+      FROM chat AS c INDEXED BY chat_hidden
+      WHERE c.archived = 0 AND c.hidden = 1 AND c.station = ?1 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 0 OR c.watched = 1)
+        AND (?4 = 0 OR (?4 = 1 AND (c.project IS NULL OR c.project = '')) OR (?4 = 2 AND c.project = ?5))
+        AND (?6 = '' OR c.thread IS NULL OR instr(?6, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?7 = '' OR c.session IS NULL OR instr(?7, char(1) || c.station || char(2) || c.session || char(1)) = 0)`,
+    params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
+    keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
+    of: listedHidden,
+    by: (c) => (!c.led && c.hidden ? [shown(c), c.project, c.state === "run"] : false),
+  } satisfies ChatRead<StationWindowProject>,
   /// Cross-station chat list window filtered by an exact project (`""` cross-project or non-empty project name),
   /// walking covering index `chat_project` in `(pinned_at DESC, last_active DESC)` order with last-3-terms tie-break (matching `window`).
   windowProject: {
     name: "$chat-window-project", bound: "first", records: true,
     sql: `SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord
       FROM chat AS c INDEXED BY chat_project
-      WHERE c.archived = 0 AND c.project = ?1 AND instr(?2, char(1) || c.station || char(1)) > 0 AND (?3 = 0 OR c.mine = 1) AND (?4 = 2 OR coalesce(c.hidden, 0) = ?4) AND coalesce(c.led, 0) = 0 AND (?5 = 0 OR c.watched = 1)
+      WHERE c.archived = 0 AND c.project = ?1 AND coalesce(c.led, 0) = 0 AND (?3 = 0 OR c.mine = 1) AND (?4 = 2 OR coalesce(c.hidden, 0) = ?4) AND (?5 = 0 OR c.watched = 1)
+        AND instr(?2, char(1) || c.station || char(1)) > 0
         AND (?6 = '' OR c.thread IS NULL OR instr(?6, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
         AND (?7 = '' OR c.session IS NULL OR instr(?7, char(1) || c.station || char(2) || c.session || char(1)) = 0)
       ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?2, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?8`,
     params: (p: ListWindowProject) => [p.project, inOrder(p.stations), p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, keyed(p.threads), keyed(p.sessions), p.limit],
     keys: each,
-    of: station(false),
-    by: (c) => [shown(c), c.project, c.pinnedAt, c.lastActive, c.ord],
+    of: listedNonLed,
+    by: (c) => (c.led ? false : [shown(c), c.project, c.pinnedAt, c.lastActive, c.ord]),
   } satisfies ChatRead<ListWindowProject>,
   /// Cross-station chat list window filtered to unclassified chats (`project IS NULL`), walking `chat_project` covering index.
   windowUnclassified: {
     name: "$chat-window-unclassified", bound: "first", records: true,
     sql: `SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord
       FROM chat AS c INDEXED BY chat_project
-      WHERE c.archived = 0 AND c.project IS NULL AND instr(?1, char(1) || c.station || char(1)) > 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)
+      WHERE c.archived = 0 AND c.project IS NULL AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1)
+        AND instr(?1, char(1) || c.station || char(1)) > 0
         AND (?5 = '' OR c.thread IS NULL OR instr(?5, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
         AND (?6 = '' OR c.session IS NULL OR instr(?6, char(1) || c.station || char(2) || c.session || char(1)) = 0)
       ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?7`,
     params: (p: ListWindow) => [inOrder(p.stations), p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, keyed(p.threads), keyed(p.sessions), p.limit],
     keys: each,
-    of: station(false),
-    by: (c) => [shown(c), c.project === null, c.pinnedAt, c.lastActive, c.ord],
+    of: listedNonLed,
+    by: (c) => (c.led ? false : [shown(c), c.project === null, c.pinnedAt, c.lastActive, c.ord]),
   } satisfies ChatRead<ListWindow>,
   /// Cross-station chat list window filtered by tag (and optionally project or unclassified), walking `chat_tag_window`.
   windowTag: {
     name: "$chat-window-tag", bound: "first", records: true,
     sql: `SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord
       FROM chat_tag AS t INDEXED BY chat_tag_window
-      WHERE t.archived = 0 AND t.tag = ?1 AND instr(?2, char(1) || t.station || char(1)) > 0 AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)
+      WHERE t.archived = 0 AND t.tag = ?1 AND t.led = 0 AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND (?5 = 0 OR t.watched = 1)
+        AND instr(?2, char(1) || t.station || char(1)) > 0
         AND (?6 = 0 OR (?6 = 1 AND (t.project IS NULL OR t.project = '')) OR (?6 = 2 AND t.project = ?7))
         AND (?8 = '' OR t.thread IS NULL OR instr(?8, char(1) || t.station || char(2) || t.thread || char(1)) = 0)
         AND (?9 = '' OR t.session IS NULL OR instr(?9, char(1) || t.station || char(2) || t.session || char(1)) = 0)
       ORDER BY t.pinned_at DESC, t.last_active DESC, instr(?2, char(1) || t.station || char(1)), t.ord, t.id LIMIT ?10`,
     params: (p: ListWindowTag) => [p.tag, inOrder(p.stations), p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(p.threads), keyed(p.sessions), p.limit],
     keys: each,
-    of: station(false),
-    by: (c) => [shown(c), c.project, c.tags, c.pinnedAt, c.lastActive, c.ord],
+    of: listedTagged,
+    by: (c) => (!c.led && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.pinnedAt, c.lastActive, c.ord] : false),
   } satisfies ChatRead<ListWindowTag>,
   /// Per-station counts filtered by project or unclassified (`projectMode`: 1 = IS NULL OR '', 2 = exact `project`), covering `chat_listed`.
   countsProject: {
@@ -345,8 +426,8 @@ export const CHAT_READS = {
         AND (?8 = '' OR c.session IS NULL OR instr(?8, char(1) || c.station || char(2) || c.session || char(1)) = 0)`,
     params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => [shown(c), c.project, c.state === "run"],
+    of: listedNonLed,
+    by: (c) => (c.led ? false : [shown(c), c.project, c.state === "run"]),
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station counts filtered by tag (and optional project/unclassified), covering `chat_tag_station`.
   countsTag: {
@@ -359,8 +440,8 @@ export const CHAT_READS = {
         AND (?9 = '' OR t.session IS NULL OR instr(?9, char(1) || t.station || char(2) || t.session || char(1)) = 0)`,
     params: (p: StationWindowTag) => [p.station, p.tag, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowTag): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => [shown(c), c.project, c.tags, c.state === "run"],
+    of: listedTagged,
+    by: (c) => (!c.led && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run"] : false),
   } satisfies ChatRead<StationWindowTag>,
   /// Per-station project summary (`GROUP BY project`) using `chat_listed` covering index alone.
   projectSummary: {
@@ -374,8 +455,8 @@ export const CHAT_READS = {
       GROUP BY c.project`,
     params: (p: { station: string }) => [p.station],
     keys: (p: { station: string }): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => [c.hidden, c.led, c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive],
+    of: listedVisible,
+    by: (c) => (c.hidden || c.led ? false : [c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive]),
   } satisfies ChatRead<{ station: string }>,
   /// Per-station tag summary (`GROUP BY tag`) using `chat_tag_station` covering index alone.
   tagSummary: {
@@ -386,8 +467,8 @@ export const CHAT_READS = {
       GROUP BY t.tag`,
     params: (p: { station: string }) => [p.station],
     keys: (p: { station: string }): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => [c.hidden, c.led, c.tags],
+    of: listedVisibleTagged,
+    by: (c) => (c.hidden || c.led || c.tags.length === 0 ? false : c.tags),
   } satisfies ChatRead<{ station: string }>,
   /// Per-station full-scope project-group header summary (`project:<name>` and unified `unclassified`; pinned chats
   /// stay inside their project group) under the active list filter, excluding overlaid rows, using `chat_listed` covering index alone.
@@ -411,8 +492,8 @@ export const CHAT_READS = {
       GROUP BY grp, proj`,
     params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => [shown(c), c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive],
+    of: listedNonLed,
+    by: (c) => (c.led ? false : [shown(c), c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive]),
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station full-scope project-group header summary when filtered by tag, using `chat_tag_station` covering index alone.
   groupSummaryTag: {
@@ -435,8 +516,8 @@ export const CHAT_READS = {
       GROUP BY grp, proj`,
     params: (p: StationWindowTag) => [p.station, p.tag, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowTag): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => [shown(c), c.project, c.tags, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive],
+    of: listedTagged,
+    by: (c) => (!c.led && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.record?.unread === true || (typeof c.record?.unread === "number" && c.record.unread > 0) || c.tone === "done", c.lastActive] : false),
   } satisfies ChatRead<StationWindowTag>,
   /// Cross-station chat list window filtered to unread chats (`unread = 1`, optionally narrowed by project or unclassified),
   /// walking partial covering index `chat_unread` in `(pinned_at DESC, last_active DESC)` order.
@@ -444,32 +525,32 @@ export const CHAT_READS = {
     name: "$chat-window-unread", bound: "first", records: true,
     sql: `SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord
       FROM chat AS c INDEXED BY chat_unread
-      WHERE c.archived = 0 AND c.unread = 1 AND instr(?1, char(1) || c.station || char(1)) > 0
-        AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)
+      WHERE c.archived = 0 AND c.unread = 1 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1)
+        AND instr(?1, char(1) || c.station || char(1)) > 0
         AND (?5 = 0 OR (?5 = 1 AND (c.project IS NULL OR c.project = '')) OR (?5 = 2 AND c.project = ?6))
         AND (?7 = '' OR c.thread IS NULL OR instr(?7, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
         AND (?8 = '' OR c.session IS NULL OR instr(?8, char(1) || c.station || char(2) || c.session || char(1)) = 0)
       ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?9`,
     params: (p: ListWindowUnread) => [inOrder(p.stations), p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(p.threads), keyed(p.sessions), p.limit],
     keys: each,
-    of: station(false),
-    by: (c) => (c.record?.unread === true ? [shown(c), c.project, c.pinnedAt, c.lastActive, c.ord] : false),
+    of: listedUnread,
+    by: (c) => (!c.led && c.record?.unread === true ? [shown(c), c.project, c.pinnedAt, c.lastActive, c.ord] : false),
   } satisfies ChatRead<ListWindowUnread>,
   /// Cross-station chat list window filtered by tag and unread (`unread = 1`), walking `chat_tag_unread`.
   windowTagUnread: {
     name: "$chat-window-tag-unread", bound: "first", records: true,
     sql: `SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord
       FROM chat_tag AS t INDEXED BY chat_tag_unread
-      WHERE t.archived = 0 AND t.unread = 1 AND t.tag = ?1 AND instr(?2, char(1) || t.station || char(1)) > 0
-        AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)
+      WHERE t.archived = 0 AND t.unread = 1 AND t.tag = ?1 AND t.led = 0 AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND (?5 = 0 OR t.watched = 1)
+        AND instr(?2, char(1) || t.station || char(1)) > 0
         AND (?6 = 0 OR (?6 = 1 AND (t.project IS NULL OR t.project = '')) OR (?6 = 2 AND t.project = ?7))
         AND (?8 = '' OR t.thread IS NULL OR instr(?8, char(1) || t.station || char(2) || t.thread || char(1)) = 0)
         AND (?9 = '' OR t.session IS NULL OR instr(?9, char(1) || t.station || char(2) || t.session || char(1)) = 0)
       ORDER BY t.pinned_at DESC, t.last_active DESC, instr(?2, char(1) || t.station || char(1)), t.ord, t.id LIMIT ?10`,
     params: (p: ListWindowTag) => [p.tag, inOrder(p.stations), p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(p.threads), keyed(p.sessions), p.limit],
     keys: each,
-    of: station(false),
-    by: (c) => (c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.pinnedAt, c.lastActive, c.ord] : false),
+    of: listedTaggedUnread,
+    by: (c) => (!c.led && c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.pinnedAt, c.lastActive, c.ord] : false),
   } satisfies ChatRead<ListWindowTag>,
   /// Per-station counts filtered to unread (`unread = 1`, and optional project/unclassified), covering `chat_listed`.
   countsUnread: {
@@ -483,8 +564,8 @@ export const CHAT_READS = {
         AND (?8 = '' OR c.session IS NULL OR instr(?8, char(1) || c.station || char(2) || c.session || char(1)) = 0)`,
     params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => (c.record?.unread === true ? [shown(c), c.project, c.state === "run"] : false),
+    of: listedUnread,
+    by: (c) => (!c.led && c.record?.unread === true ? [shown(c), c.project, c.state === "run"] : false),
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station counts filtered by tag and unread (`unread = 1`), covering `chat_tag_station`.
   countsTagUnread: {
@@ -498,8 +579,8 @@ export const CHAT_READS = {
         AND (?9 = '' OR t.session IS NULL OR instr(?9, char(1) || t.station || char(2) || t.session || char(1)) = 0)`,
     params: (p: StationWindowTag) => [p.station, p.tag, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowTag): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => (c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run"] : false),
+    of: listedTaggedUnread,
+    by: (c) => (!c.led && c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run"] : false),
   } satisfies ChatRead<StationWindowTag>,
   /// Per-station full-scope project-group header summary when filtered to unread (`unread = 1`), covering `chat_listed`.
   groupSummaryUnread: {
@@ -522,8 +603,8 @@ export const CHAT_READS = {
       GROUP BY grp, proj`,
     params: (p: StationWindowProject) => [p.station, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowProject): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => (c.record?.unread === true ? [shown(c), c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.lastActive] : false),
+    of: listedUnread,
+    by: (c) => (!c.led && c.record?.unread === true ? [shown(c), c.project, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.lastActive] : false),
   } satisfies ChatRead<StationWindowProject>,
   /// Per-station full-scope project-group header summary when filtered by tag and unread (`unread = 1`), covering `chat_tag_station`.
   groupSummaryTagUnread: {
@@ -546,8 +627,8 @@ export const CHAT_READS = {
       GROUP BY grp, proj`,
     params: (p: StationWindowTag) => [p.station, p.tag, p.mine ? 1 : 0, p.hidden, p.watching ? 1 : 0, p.projectMode, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
     keys: (p: StationWindowTag): ReadKey[] => [[p.station]],
-    of: station(false),
-    by: (c) => (c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.lastActive] : false),
+    of: listedTaggedUnread,
+    by: (c) => (!c.led && c.record?.unread === true && c.tags.length > 0 ? [shown(c), c.project, c.tags, c.state === "run", c.state === "failed" || c.tone === "alert", c.asking, c.lastActive] : false),
   } satisfies ChatRead<StationWindowTag>,
   /// Of a station's listed chats, those whose agents run (`state`: their ids and sessions), and whether any was last
   /// active from `from` to before `to` (fleet.ts: the chats at work, the stations used today): of `chat_listed` alone.

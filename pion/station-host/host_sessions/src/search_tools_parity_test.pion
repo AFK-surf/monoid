@@ -3,6 +3,7 @@
 // Covers station/test/search-tools.test.ts.
 
 import "base_codec"
+import "host_mesh"
 
 fn st_two_stations() -> Array[SearchPeerEntry] {
   [
@@ -256,4 +257,46 @@ test "parity(search-tools): unreachable peer 60s cooldown, connected/refused byp
   let after_refused = run_search("")
   debug_assert(after_refused.contains("## cedar\n\n### chat"), "step 9d: " + after_refused)
   debug_assert(asked == 14, "step 9d asked=14")
+
+  // 10) Production PeerReply mapping: connected peer transient failure (`unreached=true, stopped=true`)
+  //     maps to Transient and does NOT enter 60s cooldown, while `unreached=true, stopped=false` maps to Failed.
+  let cd2 = SearchCooldownState::new()
+  let mut asked2 = 0
+  let run_reply = fn(reply : host_mesh::PeerReply) -> String {
+    match peer_search_with(
+      stations,
+      "session",
+      "W2",
+      base_codec::json_obj([
+        ("query", base_codec::json_str("needle")),
+        ("kinds", base_codec::json_arr([base_codec::json_str("chat")])),
+      ]),
+      cd2,
+      fn() -> Int64 { 5000L },
+      60000L,
+      fn(_id : String) -> Bool { false },
+      fn(_q : String, _k : Array[base_codec::Json], _l : base_codec::Json) -> Result[String, String] { Ok("{\"groups\":[]}") },
+      fn(_ws : String, _req : base_codec::Json) -> base_codec::Json { base_codec::json_null() },
+      fn(ids : Array[String], _req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] {
+        let q = host_mesh::ReplyQueue::new(ids.length())
+        for i in 0..<ids.length() {
+          asked2 += 1
+          let _ = q.send(host_mesh::PeerReply::{ token: i.to_int64(), result: reply.result, unreached: reply.unreached, stopped: reply.stopped })
+        }
+        collect_peer_search_replies(ids, q, clock_monotonic_us() / 1000L + 5000L, "did not answer")
+      },
+    ) {
+      Ok(s) => s
+      Err(e) => panic("run_reply failed: " + e)
+    }
+  }
+  let transient_reply = host_mesh::PeerReply::{ token: 0L, result: Err("peer closed mid-request"), unreached: true, stopped: true }
+  let _ = run_reply(transient_reply)
+  let _ = run_reply(transient_reply)
+  debug_assert(asked2 == 2, "connected-peer transient failure (stopped=true) must NOT enter cooldown, asked2=" + asked2.to_string())
+  let dial_fail_reply = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), unreached: true, stopped: false }
+  let _ = run_reply(dial_fail_reply)
+  let skipped = run_reply(dial_fail_reply)
+  debug_assert(asked2 == 3, "disconnected dial failure (stopped=false) enters 60s cooldown, asked2=" + asked2.to_string())
+  debug_assert(skipped.contains("unreachable recently; ask this station alone to retry"), "cooldown message: " + skipped)
 }

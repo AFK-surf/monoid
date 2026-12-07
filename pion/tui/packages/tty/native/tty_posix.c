@@ -20,7 +20,9 @@
 #endif
 
 #define ESC "\033"
-#define ENTER ESC "[?25l" ESC "[?2004h" ESC "[?1004h" ESC "[?1000h" ESC "[?1006h"
+#define ENTER_BASE ESC "[?25l" ESC "[?2004h" ESC "[?1004h"
+#define MOUSE_ON ESC "[?1000h" ESC "[?1006h"
+#define MOUSE_OFF ESC "[?1006l" ESC "[?1000l"
 #define RESET_MODES "\030" ESC "]8;;" ESC "\\" ESC "[?2026l" ESC "[0m" ESC "[?1006l" ESC "[?1000l" ESC "[?1004l"
 #define RESET_END ESC "[?2004l"
 #define RESET_ALT ESC "[?1049l"
@@ -39,7 +41,7 @@ static struct sigaction previous[SIGNAL_COUNT];
 static sigset_t guarded, stop_signal;
 static int tty = -1, resize[2] = {-1, -1}, core[2] = {-1, -1};
 static volatile sig_atomic_t phase, suspended, resume_pending;
-static volatile sig_atomic_t kitty, grapheme, kitty_active, grapheme_active, inline_mode;
+static volatile sig_atomic_t kitty, grapheme, kitty_active, grapheme_active, inline_mode, mouse_enabled;
 static struct termios saved, raw;
 static unsigned char read_buffer[4096];
 
@@ -240,6 +242,7 @@ int tui_tty_open(void) {
         goto fail;
     phase = RAW;
     suspended = resume_pending = kitty = grapheme = kitty_active = grapheme_active = 0;
+    mouse_enabled = 1;
     (void)sigprocmask(SIG_SETMASK, &mask, NULL);
     return 0;
 
@@ -255,7 +258,9 @@ fail:
 
 static int enter_screen(void) {
     if ((!inline_mode && write_bytes(ESC "[?1049h", sizeof ESC "[?1049h" - 1, 0) < 0) ||
-        write_bytes(ENTER, sizeof ENTER - 1, 0) < 0)
+        write_bytes(ENTER_BASE, sizeof ENTER_BASE - 1, 0) < 0)
+        return -1;
+    if (mouse_enabled && write_bytes(MOUSE_ON, sizeof MOUSE_ON - 1, 0) < 0)
         return -1;
     if (kitty) {
         if (write_bytes(KITTY_PUSH, sizeof KITTY_PUSH - 1, 0) < 0)
@@ -287,6 +292,22 @@ int tui_tty_activate_mode(int enable_kitty, int enable_grapheme, int inline_requ
 
 int tui_tty_activate(int enable_kitty, int enable_grapheme) {
     return tui_tty_activate_mode(enable_kitty, enable_grapheme, 0);
+}
+
+int tui_tty_set_mouse(int enabled) {
+    sigset_t mask;
+    (void)sigprocmask(SIG_BLOCK, &guarded, &mask);
+    int want = enabled != 0;
+    int result = 0;
+    if (mouse_enabled != want) {
+        mouse_enabled = want;
+        if (phase == SCREEN && !suspended) {
+            const char *seq = want ? MOUSE_ON : MOUSE_OFF;
+            result = write_bytes(seq, strlen(seq), 1);
+        }
+    }
+    (void)sigprocmask(SIG_SETMASK, &mask, NULL);
+    return result;
 }
 
 int64_t tui_tty_now(void) {
@@ -400,6 +421,12 @@ int tui_tty_color_hint(void) {
     const char *term = getenv("TERM");
     const char *color = getenv("COLORTERM");
     if (color && (!strcmp(color, "truecolor") || !strcmp(color, "24bit")))
+        return 3;
+    if (term && (strstr(term, "direct") || strstr(term, "truecolor") ||
+                 !strcmp(term, "xterm-ghostty") || !strcmp(term, "xterm-kitty") ||
+                 !strcmp(term, "wezterm") || !strcmp(term, "alacritty") ||
+                 !strcmp(term, "foot") || !strcmp(term, "foot-extra") ||
+                 !strcmp(term, "rio") || !strcmp(term, "contour")))
         return 3;
     return term && strstr(term, "256color") ? 2 : 1;
 }

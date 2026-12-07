@@ -1,0 +1,41 @@
+// Parity test for `station/test/forewarn.test.ts` + `station/src/mesh/native.ts:48`:
+// `Plane::relay_sample_done` reads `relayStatus[].conflict` (from Iroh endpoint relay status)
+// and updates `PlaneInbox::has_relay_conflict()` independently of cloud presence socket replacement.
+
+import "host_shim"
+import "station_cloud"
+
+test "parity(forewarn): Plane::relay_sample_done updates has_relay_conflict from relayStatus[].conflict" {
+  let fs = FaultFs::new()
+  let store = station_cloud::CloudStore::open("/relay-conflict", fs.as_fs())
+  let p = lo_plane(store, 71, "station-relay-conflict", true)
+  if p.inbox.has_relay_conflict() { panic("initial has_relay_conflict must be false") }
+
+  // Feed relayStatus with conflict: true (cloud presence ReplacedTracker stays false).
+  p.net.relay_sample.status = 42L
+  let handled1 = p.relay_sample_done(
+    host_shim::ShellDone::{
+      id: 42L,
+      json: "[{\"url\":\"https://relay-a.example\",\"connected\":true,\"conflict\":true}]",
+      bytes: None,
+      error: "",
+    },
+    1000L,
+  )
+  if !handled1 { panic("relay_sample_done must handle matching status id") }
+  if !p.inbox.has_relay_conflict() { panic("has_relay_conflict must be true when relayStatus has conflict:true") }
+
+  // Feed relayStatus with conflict: false -> must clear back to false.
+  p.net.relay_sample.status = 43L
+  let handled2 = p.relay_sample_done(
+    host_shim::ShellDone::{
+      id: 43L,
+      json: "[{\"url\":\"https://relay-a.example\",\"connected\":true,\"conflict\":false}]",
+      bytes: None,
+      error: "",
+    },
+    2000L,
+  )
+  if !handled2 { panic("relay_sample_done must handle second status id") }
+  if p.inbox.has_relay_conflict() { panic("has_relay_conflict must clear to false when relayStatus has conflict:false") }
+}

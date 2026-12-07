@@ -198,8 +198,8 @@ test "parity(colab-service): scope rejection, atomic 0600 tightening, write erro
   }
   colab_assert_mode_0600(auth_path, "refreshed colab-auth.json")
   match read_colab_auth_disk(dir) {
-    Some(saved) => debug_assert(saved.token == "ya29.refreshed-token", "refreshed token persisted")
-    None => panic("saved auth missing")
+    Ok(Some(saved)) => debug_assert(saved.token == "ya29.refreshed-token", "refreshed token persisted")
+    _ => panic("saved auth missing")
   }
 
   match fetch_ccu_info_with(urls, "ya29.refreshed-token", ask) {

@@ -13,6 +13,11 @@ pub struct ScreenView {
   pub id : String
   pub control : AtomicInt
   pub ended : AtomicInt
+  /// The curtain's serial a view of its person's that ended handed on to this one (screen_curtain.pion `adopt`); 0 none.
+  pub curtain_handed : AtomicInt
+  /// 1 once its stream has the curtain (its helper has one: `helper_screen_curtain`), before its client is answered:
+  /// only such a view is handed one (`leave_with_curtain`), never one that could not take it up.
+  pub curtain_ready : AtomicInt
   children : Mutex[Array[String]]
 }
 
@@ -37,6 +42,8 @@ pub struct ScreenViews {
   /// how many times it went by itself (`curtain_ended`) and whether the last was the Mac's Esc.
   pub curtain_holder : AtomicInt
   pub curtain_serial : AtomicInt
+  /// How many times a view took the curtain down (screen_curtain.pion `let_go`).
+  pub curtain_downs : AtomicInt
   curtain_gone : AtomicInt
   curtain_escaped : AtomicInt
   /// Wakes the helper's watch (helper_permission_watch.pion), which brings the curtain's going by itself.
@@ -47,7 +54,7 @@ pub struct ScreenViews {
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
-  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new())}
+  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new())}
 }
 
 pub fn ScreenViews::version(self : ScreenViews) -> Int { self.change.load() }
@@ -90,7 +97,7 @@ pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenRea
     }
   }
   let id = "v"+self.next.fetch_add(1).to_string()
-  let current = ScreenView::{id,control:AtomicInt::new(if control { 1 } else { 0 }),ended:AtomicInt::new(0),children:Mutex::new([])}
+  let current = ScreenView::{id,control:AtomicInt::new(if control { 1 } else { 0 }),ended:AtomicInt::new(0),curtain_handed:AtomicInt::new(0),curtain_ready:AtomicInt::new(0),children:Mutex::new([])}
   views.set(id,OpenScreenView::{viewer,view:current,screen,at,agent,taken,changed_by:""})
   self.held.unlock()
   self.views.unlock()
@@ -167,6 +174,57 @@ fn ScreenViews::take_mode_if_last(self : ScreenViews, screen : String) -> Option
   self.modes_before.unlock()
   self.views.unlock()
   mode
+}
+
+/// The curtain's serial handed on to `id` (0 none), taken: read and cleared in the lock it is handed on in.
+fn ScreenViews::take_handed(self : ScreenViews, id : String) -> Int {
+  let views = self.views.lock()
+  let handed = match views.get(id) {
+    Some(m) => {
+      let h = m.view.curtain_handed.load()
+      m.view.curtain_handed.store(0)
+      h
+    }
+    None => 0
+  }
+  self.views.unlock()
+  handed
+}
+
+/// `id` leaving, the curtain it holds (`mine`, else one handed on to it and still up) handed on, in the same lock, to
+/// its person's next view of its screen that drives it now (the same device's, opened in its place as 画质 or 帧率
+/// changed: the next stream opens before the one it replaces goes), where `id` drove it: 0, nothing for it to take
+/// away. Else what it holds (0 none), for it to take away, the screen locked first.
+fn ScreenViews::leave_with_curtain(self : ScreenViews, id : String, mine : Int) -> Int {
+  let views = self.views.lock()
+  let me = views.get(id)
+  let _ = views.remove(id)
+  let handed = match me {
+    Some(m) => {
+      let h = m.view.curtain_handed.load()
+      m.view.curtain_handed.store(0)
+      h
+    }
+    None => 0
+  }
+  let held = self.curtain_holder.load()
+  let effective = if mine != 0 { mine } else if handed != 0 && held == handed { handed } else { 0 }
+  let mut passed = false
+  match me {
+    Some(m) if effective != 0 && held == effective && m.view.control.load() == 1 && m.viewer.device != "" && !m.agent => {
+      for key in views.keys() {
+        let v = views[key]
+        if !passed && v.screen == m.screen && v.viewer.device == m.viewer.device && !v.agent && v.view.ended.load() == 0 && v.view.control.load() == 1 && v.view.curtain_ready.load() == 1 {
+          v.view.curtain_handed.store(effective)
+          passed = true
+        }
+      }
+    }
+    _ => ()
+  }
+  self.views.unlock()
+  if me is Some(_) { self.changed() }
+  if passed { 0 } else { effective }
 }
 
 /// How many times the curtain went by itself, and whether the last was the Mac's Esc.
@@ -269,9 +327,14 @@ pub fn ScreenViews::changed_by(self : ScreenViews, id : String) -> String {
   by
 }
 
-pub fn ScreenViews::screen(self : ScreenViews, id : String, kind : String, title : String) -> base_codec::Json {
+pub fn ScreenViews::screen(self : ScreenViews, id : String, kind : String, title : String, clipboard : Array[String] = []) -> base_codec::Json {
   let fields = [("id",base_codec::json_str(id)),("kind",base_codec::json_str(kind)),("title",base_codec::json_str(title))]
   for pair in self.people(id) { fields.push(pair) }
+  if clipboard.length() > 0 {
+    let types : Array[base_codec::Json] = []
+    for item in clipboard { types.push(base_codec::json_str(item)) }
+    fields.push(("clipboard",base_codec::json_arr(types)))
+  }
   base_codec::json_obj(fields)
 }
 

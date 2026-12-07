@@ -142,7 +142,10 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
   }
   let next = j_set_field(base_codec::json_obj(held), "updates", updates)
   match self.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(next))]) {
-    sql::SqlResult::Ok(_) => self.outbox.tell(overview_changed(st))
+    sql::SqlResult::Ok(_) => {
+      self.clear_station_overview_baselines(st)
+      self.outbox.tell(overview_changed(st))
+    }
     sql::SqlResult::Err(_) => ()
   }
 }
@@ -228,7 +231,7 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
           }
         }
       }
-      StationGot::Answered(status, value) => self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes())))
+      StationGot::Answered(status, value) => self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
       StationGot::NotAnswered(reason) => self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
     }
   }, on_drop=fn() -> Unit { self.software_batch_stale(batch) }, may=fn() -> Bool { self.software_batch_stands(batch) })
@@ -257,7 +260,7 @@ fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : 
     let overview = match got {
       StationGot::Answered(status, value) if status >= 200 && status < 300 => value
       StationGot::Answered(status, value) => {
-        self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes())))
+        self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
         return
       }
       StationGot::NotAnswered(reason) => {

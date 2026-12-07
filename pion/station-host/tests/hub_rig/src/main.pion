@@ -1,0 +1,105 @@
+import "base_codec"
+import "sql_db"
+
+fn run_smoke(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    let (key, tid) = rig.open_chat(runtime="claude", title="smoke")
+    let mrep = rig.send_message(tid, "hello rig")
+    rig_assert(mrep.status == 200, "send_message status=" + mrep.status.to_string())
+
+    let t1 = rig.wait_turn()
+    rig_assert(t1.key == key, "turn key matches")
+    rig_assert(t1.runtime == "claude", "turn runtime is claude")
+    rig_assert(t1.prompt.contains("hello rig"), "prompt contains user message")
+    t1.set_runtime_id("claude-smoke-1")
+    t1.mark_written()
+
+    let to_addr = if key.starts_with("chat:") { "CHAT/" + key.slice(5, key.length()) } else { "CHAT/" + tid }
+    let post_rep = rig.mcp(t1.credential, "chat_post", base_codec::json_obj([
+      ("to", base_codec::json_str(to_addr)),
+      ("text", base_codec::json_str("working on it")),
+    ]))
+    rig_assert(post_rep.status == 200, "chat_post status=" + post_rep.status.to_string() + " body=" + post_rep.body)
+    let state_rep = rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
+      ("kind", base_codec::json_str("waiting")),
+      ("for", base_codec::json_str("background check")),
+      ("seconds", base_codec::json_int(60)),
+    ]))
+    rig_assert(state_rep.status == 200, "chat_state status=" + state_rep.status.to_string() + " body=" + state_rep.body)
+
+    t1.complete()
+    rig.wait_idle(key)
+
+    rig.advance_ms(59000L)
+    rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "no waitOver at 59s")
+    rig.advance_ms(1000L)
+    let t2 = rig.wait_turn()
+    rig_assert(t2.key == key, "waitOver turn key matches")
+    rig_assert(t2.prompt.contains("60 seconds"), "waitOver prompt mentions 60 seconds: " + t2.prompt)
+    rig_assert(t2.resume == "claude-smoke-1", "waitOver resumes runtime_session_id: " + t2.resume)
+    t2.mark_written()
+    let done_rep = rig.mcp(t2.credential, "chat_state", base_codec::json_obj([
+      ("kind", base_codec::json_str("all_done")),
+      ("done", base_codec::json_str("verified via HubTestRig")),
+    ]))
+    rig_assert(done_rep.status == 200, "chat_state all_done status=" + done_rep.status.to_string())
+    t2.complete()
+    rig.wait_idle(key)
+
+    let db = rig.db()
+    let cnt = match db.first("SELECT COUNT(*) AS c FROM turns WHERE session_key=?1 AND outcome='completed'", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int(); _ => 0 }
+      _ => 0
+    }
+    db.close()
+    rig_assert(cnt == 2, "expected 2 completed turns, got " + cnt.to_string())
+    rig.close()
+  })
+}
+
+pub fn main(w : World) -> Int {
+  let args = world_args(w)
+  let filter = if args.length() >= 3 && args[1] == "--filter" { args[2] } else { "" }
+  let suites : Array[(String, (World) -> Unit)] = [
+    ("smoke", run_smoke),
+    ("notice-code-e2e", suite_notice_code_e2e),
+    ("long-chat", suite_long_chat),
+    ("actor-afresh-source", suite_actor_afresh_source),
+    ("background-work-read", suite_background_work_read),
+    ("many-threads-bounded", suite_many_threads_bounded),
+    ("pending-existence", suite_pending_existence),
+    ("lifecycle-waits", suite_lifecycle_waits),
+    ("review-pending-card-reader", suite_review_pending_card),
+    ("actor-card-state-reader", suite_actor_card_state),
+    ("waiting-progress", suite_waiting_progress),
+    ("open-stuck", suite_open_stuck),
+    ("handover-recovery", suite_handover_recovery),
+    ("handover-kept-sends", suite_handover_kept_sends),
+    ("orphan-runners", suite_orphan_runners),
+    ("agent-start-errors", suite_agent_start_errors),
+    ("regenerate-title", suite_regenerate_title),
+    ("cold-shutdown", suite_cold_shutdown),
+    ("state-question-reader", suite_state_question_reader),
+    ("conversation-extra", suite_conversation_extra),
+    ("conversation-review-fixes", suite_conversation_review_fixes),
+    ("default-visibility", suite_default_visibility),
+    ("manual-archive-mention", suite_manual_archive_mention),
+  ]
+  let mut ran = 0
+  for item in suites {
+    let (name, f) = item
+    if filter == "" || name.contains(filter) {
+      io_println(w, "run " + name)
+      f(w)
+      io_println(w, "ok " + name)
+      ran = ran + 1
+    }
+  }
+  if ran == 0 {
+    io_eprintln(w, "hub_rig: no suite matched filter: " + filter)
+    return 1
+  }
+  io_println(w, "hub_rig: " + ran.to_string() + " suite(s) passed")
+  0
+}

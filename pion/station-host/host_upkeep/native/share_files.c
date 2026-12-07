@@ -92,6 +92,27 @@ int upkeep_remove_file(const char *path) {
 static SRWLOCK upkeep_config_mutex = SRWLOCK_INIT;
 void upkeep_config_lock(void) { AcquireSRWLockExclusive(&upkeep_config_mutex); }
 void upkeep_config_unlock(void) { ReleaseSRWLockExclusive(&upkeep_config_mutex); }
+
+// Writes bytes to stderr: returns 0 on success, 1 on closed-stream error, 2 on transient error.
+int upkeep_write_stderr(const char *bytes, int length) {
+    if (!bytes || length <= 0) return 0;
+    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+    if (h == NULL || h == INVALID_HANDLE_VALUE) return 1;
+    int off = 0;
+    while (off < length) {
+        DWORD wrote = 0;
+        if (!WriteFile(h, bytes + off, (DWORD)(length - off), &wrote, NULL)) {
+            DWORD err = GetLastError();
+            if (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA || err == ERROR_INVALID_HANDLE || err == ERROR_BAD_PIPE) {
+                return 1;
+            }
+            return 2;
+        }
+        if (wrote == 0) return 1;
+        off += (int)wrote;
+    }
+    return 0;
+}
 #else
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -157,4 +178,21 @@ int upkeep_remove_file(const char *path) {
 static pthread_mutex_t upkeep_config_mutex = PTHREAD_MUTEX_INITIALIZER;
 void upkeep_config_lock(void) { pthread_mutex_lock(&upkeep_config_mutex); }
 void upkeep_config_unlock(void) { pthread_mutex_unlock(&upkeep_config_mutex); }
+
+// Writes bytes to stderr (fd 2): returns 0 on success, 1 on closed-stream error (EIO/EPIPE/EBADF), 2 on transient error.
+int upkeep_write_stderr(const char *bytes, int length) {
+    if (!bytes || length <= 0) return 0;
+    int off = 0;
+    while (off < length) {
+        ssize_t n = write(2, bytes + off, (size_t)(length - off));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EIO || errno == EPIPE || errno == EBADF) return 1;
+            return 2;
+        }
+        if (n == 0) return 1;
+        off += (int)n;
+    }
+    return 0;
+}
 #endif

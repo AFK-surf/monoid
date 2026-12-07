@@ -92,6 +92,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
   for i in 0..<sess.runtime_subs.length() {
     let sub = sess.runtime_subs[i]
     if sess.core.auth.matches_topic(sub.topic, ev) {
+      sub.unseen_change = false
       note_runtime_sent(sess, sub, None)
       sub.asked = None
       sub.last_err = None
@@ -229,6 +230,7 @@ fn runtime_subscribe(
   release_sub_id(sess, id)
   let began = sess.sh.rt.now()
   let opening = runtime_chat_opening(sess, topic, began)
+  sess.core.note_fresh_chat_subscribe(topic)
   match evaluate_runtime_topic(sess, id, topic, shown=true) {
     Some(ev) => {
       let val_opt : Option[base_codec::Json] = match ev {

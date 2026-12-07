@@ -22,6 +22,21 @@ pub fn ClientCore::refresh_topic(self : ClientCore, topic_name : String) -> Arra
   self.router.refresh_topic_name(topic_name)
 }
 
+/// Every subscription here to `name` that `include` takes told again as what it is made of changed: a heavy view after
+/// its burst settles (`queue_view_refresh`), any other at once, as a delta. What the runtime's `emit_topic_refresh`
+/// does for the core's own subscriptions; a test driver without the runtime tells its subscriptions so.
+pub fn ClientCore::refresh_topic_out(self : ClientCore, name : String, include : (protocol::Topic) -> Bool = fn(_topic) { true }) -> Unit {
+  if protocol::evaluate_topic_policy(protocol::Topic::{ name, params: [] }).lazy_when_idle {
+    self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == name && include(t) })
+    return
+  }
+  for sent in self.router.refresh_topic_with_topics(name, include=include) {
+    let (topic, ev) = sent
+    let (json, bytes) = self.encode_sub_event(topic, ev)
+    self.emit_wire_out(json, bytes=bytes)
+  }
+}
+
 fn ClientCore::push_topic_changes(self : ClientCore, name : String) -> Unit {
   for sent in self.router.refresh_topic_with_topics(name) {
     let (topic, ev) = sent
@@ -358,7 +373,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       }
       // (what its station answers, held of the authorization before: asked again under this one, as
       // `station/sync.ts` `#refetchProtectedInUse` does; nothing is sent while the station may not be read)
-      if is_station_read_topic(st.name) {
+      if is_station_read_topic(st.name) || st.name == "otherPresets" {
         self.topic_shown(st)
       }
     }

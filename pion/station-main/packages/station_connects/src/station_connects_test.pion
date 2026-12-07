@@ -983,14 +983,39 @@ test "W17B-5 #9045 & #9052: Feishu reply_to validation/routing and status card s
 }
 
 test "W17B-5 #8886, #8908, #9001: Comma retry state machines, ask timer cancel, and task.read_file" {
-  // #8886 PeerChangeNotifier coalescing + [2s, 5s, 15s] retry backoff
-  let notifier = PeerChangeNotifier::new(settle_ms=i64(1000))
-  notifier.nudge(i64(100))
-  notifier.nudge(i64(200)) // coalesced
-  debug_assert(notifier.poll_due(i64(1099), ["ws1"]).length() == 0, "not due before settle")
-  let d0 = notifier.poll_due(i64(1100), ["ws1", "ws1"])
-  debug_assert(d0.length() == 1 && d0[0].workspace == "ws1" && d0[0].attempt == 0, "deduped initial dispatch")
+  // #8886 PeerChangeNotifier coalescing + [100ms, 200ms] retry backoff + partial peer retry + nudge superseding + close
+  let notifier = PeerChangeNotifier::new(settle_ms=i64(50), retry_ms=[i64(100), i64(200)])
+  notifier.nudge(i64(0))
+  notifier.nudge(i64(10)) // coalesced into single 50ms settle timer
+  debug_assert(notifier.has_pending_timers(), "settle timer active")
+  debug_assert(notifier.poll_due(i64(49), ["ws-1"]).length() == 0, "not due before settle")
+  let d0 = notifier.poll_due(i64(50), ["ws-1", "ws-1"])
+  debug_assert(d0.length() == 1 && d0[0].workspace == "ws-1" && d0[0].attempt == 0 && d0[0].targets is None, "deduped initial dispatch")
+  // First flush: others() lookup fails -> schedules first retry at 100ms.
+  debug_assert(notifier.on_failure(d0[0], None, i64(50)) == Some(i64(100)), "roster failure retries at 100ms")
+  debug_assert(notifier.poll_due(i64(149), ["ws-1"]).length() == 0, "retry not due before 100ms")
+  let d1 = notifier.poll_due(i64(150), ["ws-1"])
+  debug_assert(d1.length() == 1 && d1[0].attempt == 1 && d1[0].targets is None, "first retry attempts full roster")
+  // First retry: peer-a succeeds, peer-b fails -> retries ONLY peer-b at 200ms.
+  debug_assert(notifier.on_failure(d1[0], Some(["peer-b"]), i64(150)) == Some(i64(200)), "peer-b failure retries at 200ms")
+  let d2 = notifier.poll_due(i64(350), ["ws-1"])
+  debug_assert(
+    d2.length() == 1 && d2[0].attempt == 2 && match d2[0].targets { Some(ts) => ts.length() == 1 && ts[0] == "peer-b"; None => false },
+    "second retry targets only peer-b",
+  )
+  debug_assert(!notifier.has_pending_timers(), "no timers left after peer-b succeeds")
+  // Fresh nudge supersedes any pending retry from an earlier failure.
+  notifier.nudge(i64(400))
+  let d3 = notifier.poll_due(i64(450), ["ws-1"])
+  debug_assert(notifier.on_failure(d3[0], Some(["peer-b"]), i64(450)) == Some(i64(100)), "retry scheduled at 550ms")
+  notifier.nudge(i64(460))
+  let d4 = notifier.poll_due(i64(510), ["ws-1"])
+  debug_assert(d4.length() == 1 && d4[0].generation > d3[0].generation && d4[0].attempt == 0, "fresh nudge supersedes earlier retry")
+  debug_assert(notifier.on_failure(d3[0], Some(["peer-b"]), i64(510)) is None, "stale generation failure ignored")
+  debug_assert(!notifier.has_pending_timers(), "clean after superseding nudge succeeds")
+  notifier.nudge(i64(600))
   notifier.close()
+  debug_assert(!notifier.has_pending_timers(), "close cancels all timers")
 
   // #8886 CommaUnreadRetry exponential backoff (5s, 10s, 20s, 40s, 60s, 60s) + rebuild_if_unread
   let ur = CommaUnreadRetry::new()
@@ -1731,7 +1756,7 @@ test "Wave B3b R2: CommaIndexSyncState multi-page & rate_limited, comma_stats_ro
   }
 }
 
-test "Wave B3b R2: Slack standsAt in-place/delete, close_card retry on failure, Feishu i18n idle" {
+test "Wave B3b R2: Slack standsAt only under the bot's message, close_card retry on failure, Feishu i18n idle" {
   let mock = MockNet::new(i64(40000))
   let tr = mock.transport()
   let sc = match SlackConnector::new("xapp-1-a", "xoxb-1", "https://slack.test/api") {
@@ -1740,14 +1765,23 @@ test "Wave B3b R2: Slack standsAt in-place/delete, close_card retry on failure, 
   }
   let tref = ThreadRef::new("C1", "1700.1")
 
-  // P1-6: standsAt initial post, in-place chat.update, and None chat.delete
-  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true,\"ts\":\"1700.99\"}"))
-  debug_assert(sc.update_stands_at(tr, tref, Some("waiting"), Some("CI build"), lang="en") is Ok(()), "standsAt initial post")
+  // P1-6: standsAt never posts a message of its own: nothing of the bot's last, nothing said
+  debug_assert(sc.update_stands_at(tr, tref, Some("done"), Some("CI build"), lang="en") is Ok(()), "standsAt without the bot's message")
+  debug_assert(mock.http_reqs.length() == 0, "no message of its own")
+  // Under the bot's newest message, in place; the next end takes the line before back first; None takes it back.
   mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
-  debug_assert(sc.update_stands_at(tr, tref, Some("need_human"), Some("Approve"), lang="zh") is Ok(()), "standsAt update in place")
+  debug_assert(sc.update_stands_at(tr, tref, Some("done"), Some("CI build"), mine=Some(("1700.5", "Built")), lang="en") is Ok(()), "standsAt under the bot's message")
   mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
-  debug_assert(sc.update_stands_at(tr, tref, None, None) is Ok(()), "standsAt None deletes status msg")
-  debug_assert(mock.http_reqs[2].url.contains("chat.delete"), "None must call chat.delete")
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.update_stands_at(tr, tref, Some("need"), Some("Approve"), mine=Some(("1700.5", "Built")), lang="zh") is Ok(()), "standsAt said again in place")
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.update_stands_at(tr, tref, None, None) is Ok(()), "standsAt None takes the line back")
+  debug_assert(mock.http_reqs.length() == 4, "four changes in place")
+  for r in mock.http_reqs {
+    debug_assert(r.url.contains("chat.update"), "only chat.update, never chat.postMessage or chat.delete")
+  }
+  debug_assert(sc.update_stands_at(tr, tref, None, None) is Ok(()), "nothing left to take back")
+  debug_assert(mock.http_reqs.length() == 4, "nothing more asked")
 
   // P1-7: close_card failure must NOT mark answered_cards, allowing retry to succeed
   mock.push_http(HttpResponse::ok_text(200, "{\"ok\":false,\"error\":\"rate_limited\"}"))

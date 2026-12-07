@@ -123,6 +123,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.device_pages.focus_chats.clear()
   self.device_pages.cold_at = None
   self.device_pages.cold_turn += 1
+  self.device_pages.jobs_at = None
+  self.device_pages.jobs_turn += 1
   // (what the password manager unlocked wiped, its timer stopped, the stations' requests forgotten)
   self.passwords_let_go()
   self.lock_writes.reset_account()
@@ -161,8 +163,12 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_move_reads.clear()
   self.profile_pace.clear()
   self.profiles_overview.clear()
+  self.attention_made.clear()
+  self.made.clear()
+  self.chat_rows_moved.clear()
+  self.frame_touched.let_go()
+  self.minute_clock.let_go()
   self.search_stamps.clear()
-  self.search_stamps.profiles.clear()
   self.workspace_marks.clear()
   self.pending_chats_changed_scopes.clear()
   self.pending_drawn_pages_by_station.clear()
@@ -181,6 +187,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chats_windows.clear()
   self.chat_cc.clear()
   self.profile_models.clear()
+  self.overview_cache.clear_entries()
+  self.opened_kept.clear()
   self.sync.reset_admitted_cred_epoch()
   self.outbox.clear()
   self.pending_wire_events.clear()
@@ -228,6 +236,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.xshare.clear()
   self.presets_held.clear()
   self.other_presets_held.clear()
+  self.other_presets_reads.clear()
   self.stars_held.clear()
   self.board_drafts_held.clear()
   // (the drafts' files going up are the account's: the next one's are asked anew)

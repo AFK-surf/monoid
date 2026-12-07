@@ -251,7 +251,7 @@ fn Mesh::prune(self : Mesh, place : Place) -> Unit {
   let live1 = self.live_ways(place)
   for i in 0..<live1.length() {
     if !is_cur(live1[i]) && live1[i].link.missed >= dead_pings {
-      self.retire(place, live1[i])
+      self.retire(place, live1[i].link)
     }
   }
   let by_key : Map[String, Way] = Map::new()
@@ -275,7 +275,7 @@ fn Mesh::prune(self : Mesh, place : Place) -> Unit {
           other
         }
         let drop = if keep.uid == w.uid { other } else { w }
-        self.retire(place, drop)
+        self.retire(place, drop.link)
         by_key.set(key, keep)
       }
     }
@@ -329,6 +329,6 @@ fn Mesh::prune(self : Mesh, place : Place) -> Unit {
     kept += 1
   }
   for i in budget..<ranked.length() {
-    self.retire(place, ranked[i])
+    self.retire(place, ranked[i].link)
   }
 }

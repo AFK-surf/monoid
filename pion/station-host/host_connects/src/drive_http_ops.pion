@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_runtime"
 import "http"
 import "station_common"
 
@@ -539,8 +540,16 @@ fn drive_op_list_with_prot(data : String, prot : Array[String], viewer : DriveVi
   ]))
 }
 
-pub fn drive_op_list(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  drive_op_list_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere)
+pub fn drive_op_list(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool, helper_files : Option[HelperFiles] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
+  let prot = protected_dirs(w, data)
+  if let Some(hf) = helper_files {
+    let backend = hf.live_backend(w, stop)
+    let words = drive_words(w, data, viewer)
+    if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
+      return helper_drive_list(backend, prot, root, anywhere && viewer.home && viewer.allow_anywhere, place, hf, words)
+    }
+  }
+  drive_op_list_with_prot(data, prot, viewer, root, rel, anywhere)
 }
 
 fn drive_op_stat_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
@@ -553,8 +562,16 @@ fn drive_op_stat_with_prot(data : String, prot : Array[String], viewer : DriveVi
   Ok(entry_json(drive_base_name(full), clean_rel, st))
 }
 
-pub fn drive_op_stat(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  drive_op_stat_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere)
+pub fn drive_op_stat(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool, helper_files : Option[HelperFiles] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
+  let prot = protected_dirs(w, data)
+  if let Some(hf) = helper_files {
+    let backend = hf.live_backend(w, stop)
+    let words = drive_words(w, data, viewer)
+    if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
+      return helper_drive_stat(backend, prot, place, hf, words)
+    }
+  }
+  drive_op_stat_with_prot(data, prot, viewer, root, rel, anywhere)
 }
 
 fn drive_op_read_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, offset : Int64, length : Int64, anywhere : Bool) -> Result[(Bytes, Int64, Int64, String), DriveErr] {
@@ -577,8 +594,16 @@ fn drive_op_read_with_prot(data : String, prot : Array[String], viewer : DriveVi
   }
 }
 
-pub fn drive_op_read(w : World, data : String, viewer : DriveViewer, root : String, rel : String, offset : Int64, length : Int64, anywhere : Bool) -> Result[(Bytes, Int64, Int64, String), DriveErr] {
-  drive_op_read_with_prot(data, protected_dirs(w, data), viewer, root, rel, offset, length, anywhere)
+pub fn drive_op_read(w : World, data : String, viewer : DriveViewer, root : String, rel : String, offset : Int64, length : Int64, anywhere : Bool, helper_files : Option[HelperFiles] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[(Bytes, Int64, Int64, String), DriveErr] {
+  let prot = protected_dirs(w, data)
+  if let Some(hf) = helper_files {
+    let backend = hf.live_backend(w, stop)
+    let words = drive_words(w, data, viewer)
+    if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
+      return helper_drive_read(backend, prot, offset, length, place, hf, words)
+    }
+  }
+  drive_op_read_with_prot(data, prot, viewer, root, rel, offset, length, anywhere)
 }
 
 fn valid_upload_id(id : String) -> Bool {
@@ -691,8 +716,18 @@ pub fn drive_op_upload(
   chunk : Bytes,
   replace : Bool,
   anywhere : Bool,
+  helper_files : Option[HelperFiles] = None,
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[(Int64, Option[base_codec::Json]), DriveErr] {
-  drive_op_upload_with_prot(data, protected_dirs(w, data), viewer, root, rel, id, offset, total, chunk, replace, anywhere, clock_now_ms(w))
+  let prot = protected_dirs(w, data)
+  if let Some(hf) = helper_files {
+    let backend = hf.live_backend(w, stop)
+    let words = drive_words(w, data, viewer)
+    if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
+      return helper_drive_upload(backend, prot, id, offset, total, chunk, replace, place, hf, words)
+    }
+  }
+  drive_op_upload_with_prot(data, prot, viewer, root, rel, id, offset, total, chunk, replace, anywhere, clock_now_ms(w))
 }
 
 fn write_drive_upload(
@@ -763,8 +798,16 @@ fn drive_op_mkdir_with_prot(data : String, prot : Array[String], viewer : DriveV
   Ok(entry_json(drive_base_name(full), clean_rel, st))
 }
 
-pub fn drive_op_mkdir(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  drive_op_mkdir_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, clock_now_ms(w))
+pub fn drive_op_mkdir(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool, helper_files : Option[HelperFiles] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
+  let prot = protected_dirs(w, data)
+  if let Some(hf) = helper_files {
+    let backend = hf.live_backend(w, stop)
+    let words = drive_words(w, data, viewer)
+    if let Some(place) = helper_place_for(backend, data, prot, viewer, root, rel, anywhere, hf, words)? {
+      return helper_drive_mkdir(backend, prot, place, hf, words)
+    }
+  }
+  drive_op_mkdir_with_prot(data, prot, viewer, root, rel, anywhere, clock_now_ms(w))
 }
 
 fn drive_op_rename_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, from_rel : String, to_rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
@@ -784,6 +827,14 @@ fn drive_op_rename_with_prot(data : String, prot : Array[String], viewer : Drive
   Ok(entry_json(drive_base_name(dst_full), dst_clean, st))
 }
 
-pub fn drive_op_rename(w : World, data : String, viewer : DriveViewer, root : String, from_rel : String, to_rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  drive_op_rename_with_prot(data, protected_dirs(w, data), viewer, root, from_rel, to_rel, anywhere)
+pub fn drive_op_rename(w : World, data : String, viewer : DriveViewer, root : String, from_rel : String, to_rel : String, anywhere : Bool, helper_files : Option[HelperFiles] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
+  let prot = protected_dirs(w, data)
+  if let Some(hf) = helper_files {
+    let backend = hf.live_backend(w, stop)
+    let words = drive_words(w, data, viewer)
+    if let Some(res) = helper_drive_rename_dispatch(backend, data, prot, viewer, root, from_rel, to_rel, anywhere, hf, words)? {
+      return Ok(res)
+    }
+  }
+  drive_op_rename_with_prot(data, prot, viewer, root, from_rel, to_rel, anywhere)
 }

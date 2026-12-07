@@ -66,6 +66,9 @@ fn vsp_owner() -> TurnOwner {
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: None,
+    connect_bots: Map::new(),
+    projects_told: Map::new(),
+    failover: FailoverState::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
@@ -87,7 +90,7 @@ fn vsp_owner() -> TurnOwner {
     stopping: Map::new(),
     progress_reminded: Map::new(),
     interrupted: Map::new(),
-    read_back: Map::new(),
+    read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),
@@ -559,4 +562,151 @@ test "parity(vault-cross-workspace): cross-workspace secret_use card includes so
   }
   let (_, local_card) = vault_use_card_payload(words, local_asked)
   vsp_assert(!base_codec::json_stringify(local_card).contains("\"cross\":"), "local card omits card.vault.cross")
+}
+
+fn vsp_ready_req(session : String, site : String, reason : String, tab : String) -> SiteSigninReady {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  SiteSigninReady::{
+    session: session,
+    workspace: "ws",
+    starter: "pat@example.com",
+    site: site,
+    reason: reason,
+    page: host_connects::SigninPage::{ target: tab, url: "https://" + site + "/login", origin: "https://" + site, farview: false },
+    rid: "1",
+    done: host_http::Pending::waiting(ch),
+  }
+}
+
+test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed session during prep/inspection, and failed preparation post nothing" {
+  let words = vsp_words()
+  let t0 = 1800000000000L
+  let noop_ext = fn(_row : base_codec::Json, _target : Map[String, base_codec::Json], _ok : String) -> Result[Unit, String] { Ok(()) }
+
+  // 1. Concurrent two asks after preparation on multi-thread unprepared session: only 1 signin_asks row & 1 card posted,
+  //    both replies reference the same g_* id, and destination follows a delivery made before prep completes.
+  {
+    let db = vsp_db()
+    let owner = vsp_owner()
+    vsp_assert(db.run("UPDATE sessions SET created_by='pat@example.com' WHERE key='s1'", []).is_ok(), "set starter")
+    vsp_assert(station_store::install_latest_thread_index(db).is_ok(), "install latest_thread_index")
+    vsp_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'chat','CHAT','old-0',2)", []).is_ok(), "thread 2")
+    vsp_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s1','chat',2)", []).is_ok(), "join thread 2")
+    vsp_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',1)", []).is_ok(), "deliv 1")
+    vsp_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,1,'s1',2)", []).is_ok(), "deliv 2")
+    vsp_assert(db.exec("DELETE FROM latest_thread_scopes WHERE session='s1'; DELETE FROM latest_thread_rows WHERE session='s1'; DELETE FROM latest_thread_members WHERE session='s1';").is_ok(), "unprepared")
+    vsp_assert(prepare_signin_latest_thread_on(db, "s1", host_runtime::CancelToken::new()).is_ok(), "prep latest")
+    let r1 = match site_signin_found_with(db, owner, vsp_ready_req("s1", "example.com", "one", "T1"), "ws", t0, words, noop_ext) {
+      Ok(Some(s)) => s
+      _ => panic("first ask must succeed")
+    }
+    let r2 = match site_signin_found_with(db, owner, vsp_ready_req("s1", "example.com", "two", "T1"), "ws", t0 + 10L, words, noop_ext) {
+      Ok(Some(s)) => s
+      _ => panic("second concurrent ask must return waiting")
+    }
+    let ask_cnt = sql_db::row_int(match db.first("SELECT COUNT(*) AS n FROM signin_asks", []) { Ok(Some(r)) => r; _ => panic("cnt") }, "n")
+    let card_t2 = sql_db::row_int(match db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=2 AND card IS NOT NULL", []) { Ok(Some(r)) => r; _ => panic("t2") }, "n")
+    let card_t1 = sql_db::row_int(match db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND card IS NOT NULL", []) { Ok(Some(r)) => r; _ => panic("t1") }, "n")
+    let id = match db.first("SELECT id FROM signin_asks LIMIT 1", []) { Ok(Some(r)) => text_column(r, "id"); _ => panic("id") }
+    vsp_assert(ask_cnt == 1 && card_t2 == 1 && card_t1 == 0, "exactly 1 signin_asks row and 1 card on latest thread 2")
+    vsp_assert(r1.contains(id) && r2.contains(id), "both concurrent replies reference the same id " + id)
+    db.close()
+  }
+
+  // 2. Removed/archived session during preparation OR during browser inspection posts nothing and inserts 0 rows.
+  for during in ["preparation", "inspection"] {
+    let db = vsp_db()
+    let owner = vsp_owner()
+    vsp_assert(db.run("UPDATE sessions SET created_by='pat@example.com' WHERE key='s1'", []).is_ok(), "set starter")
+    vsp_assert(station_store::install_latest_thread_index(db).is_ok(), "install latest")
+    vsp_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'chat','CHAT','old-0',2)", []).is_ok(), "t2")
+    vsp_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s1','chat',2)", []).is_ok(), "ts2")
+    vsp_assert(db.exec("DELETE FROM latest_thread_scopes WHERE session='s1';").is_ok(), "unprep")
+    if during == "preparation" {
+      vsp_assert(db.run("UPDATE sessions SET archived_at=100 WHERE key='s1'", []).is_ok(), "archive before prep")
+      match prepare_signin_latest_thread_on(db, "s1", host_runtime::CancelToken::new()) {
+        Err(e) => vsp_assert(e.contains("archived or gone"), "prep archived err: " + e)
+        Ok(_) => panic("archived prep must fail")
+      }
+    } else {
+      vsp_assert(prepare_signin_latest_thread_on(db, "s1", host_runtime::CancelToken::new()).is_ok(), "prep ok")
+      vsp_assert(db.run("UPDATE sessions SET archived_at=100 WHERE key='s1'", []).is_ok(), "archive before found")
+      match site_signin_found_with(db, owner, vsp_ready_req("s1", "example.com", "test", "T1"), "ws", t0, words, noop_ext) {
+        Err(e) => vsp_assert(e.contains("archived or gone"), "found archived err: " + e)
+        Ok(_) => panic("archived found must fail")
+      }
+    }
+    let ask_cnt = sql_db::row_int(match db.first("SELECT COUNT(*) AS n FROM signin_asks", []) { Ok(Some(r)) => r; _ => panic("cnt") }, "n")
+    let card_cnt = sql_db::row_int(match db.first("SELECT COUNT(*) AS n FROM entries WHERE card IS NOT NULL", []) { Ok(Some(r)) => r; _ => panic("cards") }, "n")
+    vsp_assert(ask_cnt == 0 && card_cnt == 0, during + ": 0 rows and 0 cards posted")
+    db.close()
+  }
+
+  // 3. Failed preparation (cancelled stop token) posts nothing and inserts 0 rows.
+  {
+    let db = vsp_db()
+    vsp_assert(station_store::install_latest_thread_index(db).is_ok(), "install latest")
+    vsp_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'chat','CHAT','old-0',2)", []).is_ok(), "t2")
+    vsp_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s1','chat',2)", []).is_ok(), "ts2")
+    vsp_assert(db.exec("DELETE FROM latest_thread_scopes WHERE session='s1';").is_ok(), "unprep")
+    let stop = host_runtime::CancelToken::new()
+    host_runtime::cancel(stop)
+    match prepare_signin_latest_thread_on(db, "s1", stop) {
+      Err(e) => vsp_assert(e == "cancelled", "cancelled prep err: " + e)
+      Ok(_) => panic("cancelled prep must fail")
+    }
+    let ask_cnt = sql_db::row_int(match db.first("SELECT COUNT(*) AS n FROM signin_asks", []) { Ok(Some(r)) => r; _ => panic("cnt") }, "n")
+    vsp_assert(ask_cnt == 0, "failed prep inserts 0 signin_asks")
+    db.close()
+  }
+}
+
+test "parity(vault-signin): external Slack non-card post includes screen/browser%3AT1 link without card and rolls back on failure" {
+  let db = vsp_db()
+  let owner = vsp_owner()
+  vsp_assert(db.run("UPDATE sessions SET created_by='pat@example.com' WHERE key='s1'", []).is_ok(), "set starter")
+  let words = vsp_words()
+  let t0 = 1800000000000L
+  // Switch thread 1 to Slack surface (non-card external post).
+  vsp_assert(db.run("UPDATE threads SET surface='slack', channel='C_SLACK', thread_ts='1700.1' WHERE id=1", []).is_ok(), "slack surface")
+  vsp_assert(db.run("UPDATE thread_sessions SET connect='slack' WHERE thread=1", []).is_ok(), "slack connect")
+  let pages = Some(base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("workspace", base_codec::json_str("ws")),
+    ("station", base_codec::json_str("st1")),
+  ]))
+  let mut posted_to = ""
+  let mut posted_text = ""
+  let mut posted_has_card = false
+  let mut posted_id = ""
+  let ready = vsp_ready_req("s1", "github.com", "看 PR", "T1")
+  let res = site_signin_found_with(db, owner, ready, "ws", t0, words, fn(row : base_codec::Json, target : Map[String, base_codec::Json], _ok : String) -> Result[Unit, String] {
+    signin_post_external_with(db, owner, ready, row, target, t0, words, pages, fn(id : String, args : base_codec::Json) -> Result[Unit, String] {
+      posted_id = id
+      posted_to = field(args, "to")
+      posted_text = field(args, "text")
+      posted_has_card = base_codec::json_get(args, "card").is_some()
+      Ok(())
+    })
+  })
+  vsp_assert(res is Ok(None), "external Slack post returns Ok(None) (async reply)")
+  vsp_assert(posted_to == "C_SLACK/1700.1", "posted to Slack thread address: " + posted_to)
+  vsp_assert(!posted_has_card, "Slack post has no card payload")
+  vsp_assert(posted_text.contains("screen/browser%3AT1"), "Slack post text carries screen/browser%3AT1 link: " + posted_text)
+  let saved = signin_by_id(db, posted_id).unwrap_or(base_codec::json_null())
+  vsp_assert(prop(saved, "external") is Bool(true) && field(saved, "status") == "pending", "external signin_asks row saved as pending")
+
+  // External post failure marks the pending external row ended.
+  let ready2 = vsp_ready_req("s1", "gitlab.com", "看 MR", "T2")
+  let mut failed_id = ""
+  let res_fail = site_signin_found_with(db, owner, ready2, "ws", t0 + 100L, words, fn(row : base_codec::Json, target : Map[String, base_codec::Json], _ok : String) -> Result[Unit, String] {
+    signin_post_external_with(db, owner, ready2, row, target, t0 + 100L, words, pages, fn(id : String, _args : base_codec::Json) -> Result[Unit, String] {
+      failed_id = id
+      Err("slack api unreachable")
+    })
+  })
+  vsp_assert(res_fail is Err(_), "failed Slack post propagates error")
+  let ended = signin_by_id(db, failed_id).unwrap_or(base_codec::json_null())
+  vsp_assert(field(ended, "status") == "ended", "failed external post marks signin_asks ended")
+  db.close()
 }

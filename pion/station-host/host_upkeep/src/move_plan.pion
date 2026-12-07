@@ -546,7 +546,8 @@ fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here 
     match profile_in(profiles,pid) { Some(p) => account_item_of(p,pid,here); None => "own:" + pid + "@" + here }
   }
   let (_,failed_why_here) = failed_here
-  let chats = chat_items(db,home,ws,to,moving_key,failed_here,stopped_map,chats_by_profile,accounts,fn(k : String) -> String { failed_out(w,data,k,to).unwrap_or(failed_why_here) },sizes=sizes)?
+  let failed_outs = LazyFailedOuts::new(data,to)
+  let chats = chat_items(db,home,ws,to,moving_key,failed_here,stopped_map,chats_by_profile,accounts,fn(k : String) -> String { failed_outs.get(k).unwrap_or(failed_why_here) },sizes=sizes)?
   for p in whole_accounts(w,data,here,home,ws,to,used)? { let (id,_,_) = p; if !used.contains(id) { used.push(id) } }
   let mapped = if to != "" { mapped_of(w,data,ws,to).unwrap_or(Map::new()) } else { Map::new() }
   for pid in mapped.keys() { if !used.contains(pid) { used.push(pid) } }
@@ -571,6 +572,10 @@ fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here 
     stopped:stopped_list,
     last:last,
   })
+}
+
+pub fn build_move_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "", sizes : Option[MoveSizes] = None) -> Result[MoveSnapshot,String] {
+  build_snapshot(w,data,db,lang,here,home,to,ws,moving,last,name,peer_settings,peer_settings_err,sizes=sizes)
 }
 
 // GET /move's page for `ws` toward `to` (routes.ts `moveView`), its items paged by `read`.

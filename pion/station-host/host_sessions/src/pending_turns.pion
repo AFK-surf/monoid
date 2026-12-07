@@ -4,7 +4,9 @@ import "builders_legacy"
 import "host_runtime"
 import "readops_core"
 import "sql_db"
+import "station_drivers"
 import "station_store"
+import "station_sys"
 import "host_connects"
 
 struct InputMark {
@@ -133,7 +135,87 @@ fn format_incoming_message(text : String, attachments_json : String, quotes_json
   if parts.length() == 0 { text } else { parts.join("\n\n") }
 }
 
-fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json], before_ts : Option[String] = None) -> Unit {
+fn refresh_connect_bots_from(
+  out : Map[String, (String, String)],
+  configs : Array[host_connects::LiveConnectConfig],
+  live_ids : Map[String, String],
+) -> Unit {
+  out.clear()
+  for c in configs {
+    if c.id == "" || c.bot_name == "" { continue }
+    let uid = match live_ids.get(c.id) {
+      Some(id) if id != "" => id
+      _ => c.feishu_bot_open_id
+    }
+    out.set(c.id, (c.bot_name, uid))
+  }
+}
+
+fn refresh_connect_bots(
+  owner : TurnOwner,
+  data : String,
+  connects : Option[host_connects::ConnectsHandle],
+) -> Unit {
+  if data == "" { return }
+  let configs = host_connects::read_connects_config_path(data)
+  let live_ids = live_bot_ids_by_connect(connects)
+  refresh_connect_bots_from(owner.connect_bots, configs, live_ids)
+}
+
+fn is_internal_connect(c : String) -> Bool {
+  c == "" || c == "ember" || c == "chat" || c == "stillfail"
+}
+
+fn agent_prompt_name(
+  db : sql_db::Db,
+  thread_id : base_codec::Json,
+  key : String,
+  bots : Map[String, (String, String)],
+) -> String {
+  if key == "" { return "another agent" }
+  let via = match db.first("SELECT connect FROM thread_sessions WHERE thread=?1 AND session=?2 ORDER BY left_at IS NOT NULL, rowid LIMIT 1", [thread_id, base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "connect")
+    _ => ""
+  }
+  let row = match db.first("SELECT connect, runtime, COALESCE(model,'') AS model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(r) => r
+    Err(_) => None
+  }
+  let external_via = if !is_internal_connect(via) { Some(via) } else { None }
+  let connect = match external_via {
+    Some(c) => Some(c)
+    None => match row {
+      Some(r) => {
+        let c = text_column(r, "connect")
+        if !is_internal_connect(c) { Some(c) } else { None }
+      }
+      None => None
+    }
+  }
+  match connect {
+    Some(c) => match bots.get(c) {
+      Some((name, uid)) if name != "" => {
+        if external_via.is_some() && uid != "" {
+          return name + " (<@" + uid + ">)"
+        }
+        return name
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  match row {
+    Some(r) => {
+      let rt = station_drivers::runtime_kind_from_str(text_column(r, "runtime")).unwrap_or(station_drivers::RuntimeKind::Claude)
+      let label = station_drivers::runtime_label(rt)
+      let model = text_column(r, "model")
+      if model != "" { label + " " + model } else { label }
+    }
+    None => "another agent"
+  }
+}
+
+fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json], before_ts : Option[String] = None, bots : Map[String, (String, String)] = Map::new()) -> Unit {
   let mark = InputMark::{
     letter:sql_db::row_val(row,"letter") is Num(n,_) && n==1.0,
     thread:sql_db::row_val(row,"thread"),n:sql_db::row_val(row,"n"),
@@ -168,7 +250,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   let from_attr = if author_kind == "person" && raw_author != "" {
     " from=\"" + raw_author.replace("\"", "&quot;") + "\""
   } else if author_kind == "agent" {
-    let who = if raw_author != "" { raw_author.replace("\"", "&quot;") } else { "another agent" }
+    let who = agent_prompt_name(db, mark.thread, raw_author, bots).replace("\"", "&quot;")
     " from=\"" + who + "\" bot"
   } else {
     ""
@@ -234,6 +316,7 @@ fn pending_batches_read(
   db : sql_db::Db,
   notices : InboxNotices,
   on_said : Option[() -> Unit] = None,
+  bots : Map[String, (String, String)] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   db.savepoint_swallow_err(
     "pending_batches_read",
@@ -345,7 +428,7 @@ fn pending_batches_read(
               b
             }
           }
-          batch.add_delivery(sp_db, row, before_ts=before_ts)
+          batch.add_delivery(sp_db, row, before_ts=before_ts, bots=bots)
         }
       }
       for key in notices.pending.keys() {
@@ -369,8 +452,8 @@ fn pending_batches_read(
   )
 }
 
-fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let (batches, _) = pending_batches_read(db, notices)?
+fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
+  let (batches, _) = pending_batches_read(db, notices, bots=bots)?
   Ok(batches)
 }
 
@@ -495,7 +578,7 @@ fn deliver_pending_prepare(
   start_prep : (String, host_runtime::CancelToken, host_runtime::Mailbox[Request]) -> Unit,
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices) {
+  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, bots=owner.connect_bots) {
     Ok(v) => v
     Err(err) => return Err(err.message)
   }
@@ -515,63 +598,70 @@ fn deliver_pending_cmft_prepare(db : sql_db::Db, owner : TurnOwner, key : String
   }
 }
 
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
-  let batches = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
-    start_legacy_edits_prep(w, s, db_path, stop, box)
-  })?
+fn prepare_and_format_choices(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  keyarg : base_codec::Json,
+  row_connect : String,
+  row_ws : String,
+) -> Result[Option[(String, Array[Map[String, base_codec::Json]])], String] {
+  if owner.data != "" && row_connect != "" {
+    if remote_meta_prepare_choices(db, keyarg, owner.stop, owner.data, row_ws, row_connect, owner.box) {
+      return Ok(None)
+    }
+  }
+  // Pure in-memory cache lookup on the sessions actor (zero disk or network I/O).
+  let choice_lookup : Option[(String) -> Result[Option[String], String]] = if owner.data != "" && row_connect != "" {
+    Some(fn(u : String) -> Result[Option[String], String] {
+      Ok(remote_meta_cache_get_user_name(row_connect, u))
+    })
+  } else {
+    None
+  }
+  let res = choices(db, keyarg, resolve_author=choice_lookup)?
+  Ok(Some(res))
+}
+
+fn deliver_pending_with(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  only_keys : Option[Array[String]],
+  on_legacy_prep : (String, host_runtime::CancelToken, host_runtime::Mailbox[Request]) -> Unit,
+  on_cmft_ready : (String) -> Bool,
+  on_files_wait : (Map[String, base_codec::Json]) -> Option[String],
+  on_idle_ready : (Map[String, base_codec::Json], String, String, String, Bool) -> Bool,
+  on_widget_prep : (Array[Int64]) -> Unit,
+  on_start_turn : (InputBatch, Map[String, base_codec::Json], String, base_codec::Json, Option[String], String, PendingInput, String) -> Result[Bool, String],
+) -> Result[Unit, String] {
+  let batches = deliver_pending_prepare(db, owner, on_legacy_prep)?
   for batch in batches {
     let row = batch.session
-    let key = text_column(row,"key")
+    let key = text_column(row, "key")
     match only_keys { Some(ks) if !ks.contains(key) => continue; _ => () }
-    if owner.rooms.held(key) || owner.tiers.holds(key) || !cmft_ready(w,db,owner,key,clock_monotonic_us()/1000L) { continue }
+    if owner.rooms.held(key) || owner.tiers.holds(key) || !on_cmft_ready(key) { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
-    // (a session shown again whose files are still put away: its turn waits for them, member_unarchive.pion; after
-    // one failed, input it already failed on does not start another restore, the next input does)
-    let thawing = if owner.active.contains(key) { None } else { files_wait(w,s,owner,row) }
+    let thawing = if owner.active.contains(key) { None } else { on_files_wait(row) }
     if thawing == Some("") { continue }
     let running = owner.active.get(key)
     match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
-    let rt = text_column(row,"runtime")
+    let rt = text_column(row, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-    let mut prof_id = text_column(row,"profile")
-    let pinned = sql_db::row_val(row,"profile_pinned") is Num(n,_) && n != 0.0
-    if running.is_none() {
-      // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.
-      if !pinned && owner.borrow.is_slot_capped(w,key,prof_id) {
-        let listed = match sql_db::row_val(row,"profiles") { Str(sv) => match base_codec::json_parse(sv) { Ok(Arr(items)) => string_items(base_codec::json_arr(items)); _ => [] }; _ => [] }
-        match select_profile(w,db,owner,rt,optional(text_column(row,"model")),optional(text_column(row,"ws")),listed,[prof_id],false) {
-          Ok(next_p) if next_p.id != prof_id => {
-            let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",[base_codec::json_str(next_p.id),base_codec::json_str(key),base_codec::json_str(prof_id)])
-            row.set("profile",base_codec::json_str(next_p.id))
-            row.set("runtime_session_id",base_codec::json_null())
-            owner.borrow.release_slot(key)
-            prof_id = next_p.id
-          }
-          _ => ()
-        }
-      }
-      if owner.borrow.waits_slot(w,owner,key,prof_id,pinned) { continue }
-      if owner.borrow.waits(w,owner,prof_id,rt,text_column(row,"ws")) { continue }
-    }
+    let prof_id = text_column(row, "profile")
+    let pinned = sql_db::row_val(row, "profile_pinned") is Num(n, _) && n != 0.0
+    if running.is_none() && !on_idle_ready(row, key, rt, prof_id, pinned) { continue }
     let keyarg = base_codec::json_str(key)
     let row_connect = text_column(row, "connect")
     let row_ws = text_column(row, "ws")
-    let choice_lookup : Option[(String) -> Result[Option[String], String]] = if owner.data != "" && row_connect != "" {
-      Some(fn(u : String) -> Result[Option[String], String] {
-        Ok(remote_connect_meta_lookup(owner.stop, None, owner.data, row_ws, row_connect, "userName", u))
-      })
-    } else {
-      None
+    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws)? {
+      Some(pair) => pair
+      None => continue
     }
-    let (prefix,told) = choices(db,keyarg,resolve_author=choice_lookup)?
     let mut widget_suffix = ""
-    let widget_pairs : Array[(String,String)] = []
+    let widget_pairs : Array[(String, String)] = []
     match station_store::untold_widget_models(db, key) {
       Ok(station_store::UntoldWidgets::Missing(tids)) => {
-        if owner.data != "" {
-          start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box)
-        }
+        if owner.data != "" { on_widget_prep(tids) }
         continue
       }
       Ok(station_store::UntoldWidgets::Ready(models)) => {
@@ -582,58 +672,144 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       }
       Err(_) => ()
     }
-    let prompt = user_line(prefix+batch.messages.join("\n")+widget_suffix)
-    let pending = PendingInput::{deliveries:batch.deliveries,notices_upto:batch.notices_upto,choices:told,widgets:widget_pairs,newest:newest}
+    let isolated = cmft_host_isolated(db, key)
+    let comma_managed = owner.data != "" && host_connects::comma_memory_by_session(owner.data + "/comma-tasks.json", key).is_some()
+    let home_ws_res = home_workspace_from_disk(owner.data)
+    let (projects_prefix, proj_names, proj_tags) = if !comma_managed && !isolated {
+      match format_workspace_projects_delta(db, owner, key, row_ws, home_ws_res) {
+        Some((hdr, ns, ts)) => (hdr + "\n\n", ns, ts)
+        None => ("", [], [])
+      }
+    } else {
+      ("", [], [])
+    }
+    let (notes_text, next_told) = match prepare_turn_notes_and_instructions(db, owner, row, isolated, home_ws_res) {
+      Ok(pair) => pair
+      Err(_) => continue
+    }
+    let notes_prefix = if notes_text == "" { "" } else { notes_text + "\n\n" }
+    let prompt = user_line(notes_prefix + projects_prefix + prefix + batch.messages.join("\n") + widget_suffix)
+    let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, newest: newest }
     match running {
       Some(r) => {
-        cancel_waiting(owner,key)
-        if r.input.send(prompt) { r.pending=Some(pending); r.unread=true }
+        cancel_waiting(owner, key)
+        if r.input.send(prompt) {
+          commit_turn_notes(db, key, next_told)
+          mark_workspace_projects_told(owner, key, proj_names, proj_tags)
+          r.pending = Some(pending)
+          r.unread = true
+        }
       }
       None => {
-        let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, clock_monotonic_us() / 1000L) {
-          Err(err) => { io_eprintln(w, "cmft: deferring turn start (" + key + "): " + err); continue }
-          Ok(p) => p
-        }
-        let turn = new_id(w)
-        if turn == "" { return Err("cannot allocate turn id") }
-        let now = clock_now_ms(w).to_double()
-        // Job notices and messages share this idle entry. Steers and control turns start elsewhere.
-        if thawing.is_none() && count_number(row,"running") == 0.0 {
-          match maybe_clear_cold_context(w,db,owner,row,key,now) {
-            Err(err) => return Err(err.message)
-            Ok(false) => ()
-            Ok(true) => {
-              row.set("runtime_session_id",base_codec::json_null())
-              row.set("compactions",base_codec::json_null())
-            }
-          }
-        }
-        let by_fields : Array[(String,base_codec::Json)] = [("profile",sql_db::row_val(row,"profile")),("thread",batch.trigger)]
-        match batch.person { Some(p) => by_fields.push(("person",base_codec::json_str(p))); None => () }
-        let by = base_codec::json_obj(by_fields)
-        let kind = if batch.deliveries.length()==0 { "input" } else { "message" }
-        let _ = owner.nudging.remove(key)
-        cancel_waiting(owner,key)
-        e.app.gen().counters.now = now
-        e.store("startTurnFor",[base_codec::json_str(turn),keyarg,base_codec::json_str(kind),by])?
-        match (match thawing { Some(why) => Err(why); None => start_runner(w,s,e,db,owner,row,key,turn,prompt,false,cmft_prepared=cmft_prep) }) {
-          Err(err) => {
-            owner.borrow.release_slot(key)
-            owner.borrow.sync_local_active(owner)
-            owner.failed_input.set(key,newest)
-            finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,opener=owner.opener,remote_live=owner.remote_live)?
-          }
-          Ok(_) => {
-            let tid_live = match batch.live_thread { Num(d,_) if d>0.0 => d.to_int64(); _ => 0L }
-            let trig_ts = optional(batch.trigger_ts)
-            owner.active[key].pending = Some(pending)
-            owner.active[key].thread_id = tid_live
-            owner.active[key].trigger_ts = batch.trigger_ts
-            group_notify_live(owner.group_bridge,db,home_workspace(w,owner.data).unwrap_or(""),key,tid_live,"working",trigger_ts=trig_ts,data=owner.data,remote_live=owner.remote_live)
-          }
+        let delivered = on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)?
+        if delivered {
+          commit_turn_notes(db, key, next_told)
+          mark_workspace_projects_told(owner, key, proj_names, proj_tags)
         }
       }
     }
   }
   Ok(())
+}
+
+fn preturn_prepare_turn(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  row : Map[String, base_codec::Json],
+  key : String,
+  rt_in : String,
+  prof_in : String,
+  pinned : Bool,
+  now_ms : Int64,
+) -> Bool {
+  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let home = failover_home_ws(w_opt, owner.data)
+  let (rt, prof_next) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
+  let mut prof_id = prof_next
+  match w_opt {
+    Some(w) => {
+      // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.
+      if !pinned && owner.borrow.is_slot_capped(w, key, prof_id) {
+        let listed = parse_session_profiles(row)
+        match select_profile(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false) {
+          Ok(next_p) if next_p.id != prof_id => {
+            let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL", [base_codec::json_str(next_p.id), base_codec::json_str(key), base_codec::json_str(prof_id)])
+            row.set("profile", base_codec::json_str(next_p.id))
+            row.set("runtime_session_id", base_codec::json_null())
+            owner.borrow.release_slot(key)
+            prof_id = next_p.id
+          }
+          _ => ()
+        }
+      }
+      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned) { return false }
+      if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return false }
+    }
+    None => ()
+  }
+  true
+}
+
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
+  deliver_pending_with(
+    db,
+    owner,
+    only_keys,
+    fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
+      start_legacy_edits_prep(w, s, db_path, stop, box)
+    },
+    fn(key : String) -> Bool { cmft_ready(db, owner, key, clock_monotonic_us() / 1000L) },
+    fn(row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
+    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool {
+      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, clock_now_ms(w))
+    },
+    fn(tids : Array[Int64]) -> Unit { start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box) },
+    fn(batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Bool, String] {
+      let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, owner.mono_ms()) {
+        Err(err) => { io_eprintln(w, "cmft: deferring turn start (" + key + "): " + err); return Ok(false) }
+        Ok(p) => p
+      }
+      let turn = new_id(w)
+      if turn == "" { return Err("cannot allocate turn id") }
+      let now = clock_now_ms(w).to_double()
+      // Job notices and messages share this idle entry. Steers and control turns start elsewhere.
+      if thawing.is_none() && count_number(row, "running") == 0.0 {
+        match maybe_clear_cold_context(w, db, owner, row, key, now) {
+          Err(err) => return Err(err.message)
+          Ok(false) => ()
+          Ok(true) => {
+            row.set("runtime_session_id", base_codec::json_null())
+            row.set("compactions", base_codec::json_null())
+          }
+        }
+      }
+      let by_fields : Array[(String, base_codec::Json)] = [("profile", sql_db::row_val(row, "profile")), ("thread", batch.trigger)]
+      match batch.person { Some(p) => by_fields.push(("person", base_codec::json_str(p))); None => () }
+      let by = base_codec::json_obj(by_fields)
+      let kind = if batch.deliveries.length() == 0 { "input" } else { "message" }
+      let _ = owner.nudging.remove(key)
+      cancel_waiting(owner, key)
+      e.app.gen().counters.now = now
+      e.store("startTurnFor", [base_codec::json_str(turn), keyarg, base_codec::json_str(kind), by])?
+      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep) }) {
+        Err(err) => {
+          owner.borrow.release_slot(key)
+          owner.borrow.sync_local_active(owner)
+          owner.failed_input.set(key, newest)
+          finish(w, e, db, key, turn, Some(err), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live)?
+          return Ok(false)
+        }
+        Ok(_) => {
+          let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+          let trig_ts = optional(batch.trigger_ts)
+          owner.active[key].pending = Some(pending)
+          owner.active[key].thread_id = tid_live
+          owner.active[key].trigger_ts = batch.trigger_ts
+          group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, tid_live, "working", trigger_ts=trig_ts, data=owner.data, remote_live=owner.remote_live)
+        }
+      }
+      Ok(true)
+    },
+  )
 }

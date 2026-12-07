@@ -25,19 +25,9 @@ fn emit_page_topics_refresh(sess : RuntimeSession, only : (protocol::Topic) -> B
 fn emit_refresh_for(
   sess : RuntimeSession, cause : sync::RefreshCause, workspace : Option[String] = None,
 ) -> Unit {
-  let topics = sync::topics_for_refresh(cause)
-  for name in topics {
-    if name == "workspace" {
-      // The workspace page reads only its explicit workspace. Other topics can read across workspaces.
-      emit_topic_refresh(sess, name, only=fn(topic) {
-        match (workspace, topic.param("workspace")) {
-          (Some(changed), Some(base_codec::Json::Str(ws))) => ws == changed
-          _ => true
-        }
-      })
-    } else {
-      emit_topic_refresh(sess, name)
-    }
+  for told in sync::refresh_scoped(cause, workspace=workspace) {
+    let (name, only) = told
+    emit_topic_refresh(sess, name, only=only)
   }
 }
 
@@ -47,6 +37,8 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
   if changes.account {
     emit_refresh_for(sess, sync::RefreshCause::AccountRecordChanged)
   }
+  // (another account's workspaces moved: their owners decided again, `recomputeOwners`)
+  slots_changed(sess)
   if changes.workspaces.length() == 0 { return }
   for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
     emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
@@ -60,9 +52,14 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
   }
 }
 
-fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
-  former_history_turn(sess.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
-    if sess.core.db_account_sub != Some(sub) { return }
+/// One turn of the former records' import, for every account's database the pool holds (once a wake, by the primary):
+/// what it brought told to the slot of the account it is of.
+fn runtime_former_history_turn(dev : RuntimeSession) -> Bool {
+  former_history_turn(dev.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
+    let sess = match slot_of(dev, sub) {
+      Some(s) => s
+      None => return
+    }
     if table == "entry" {
       sess.core.imported_chat_entries(owners)
       emit_topic_refresh(sess,"chat",touched_threads=Some(owners))
@@ -74,6 +71,25 @@ fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
     }
   })
 }
+/// Whether one of this runtime's own subscriptions says times in words (`sync::topic_ticks`: `chat`, `stations`), what
+/// keeps the core's minute clock going (`store.ts` `#tick`).
+fn runtime_ticks_shown(sess : RuntimeSession) -> Bool {
+  for sub in sess.runtime_subs {
+    if sync::topic_ticks(sub.topic.name) { return true }
+  }
+  false
+}
+
+/// The minute moved on: each of this runtime's own subscriptions that says times in words made again, what changed of
+/// it going out, as the core does its router's (`minute_clock_remake`).
+fn runtime_ticks_remake(sess : RuntimeSession) -> Unit {
+  let names : Array[String] = []
+  for sub in sess.runtime_subs {
+    if sync::topic_ticks(sub.topic.name) && !names.contains(sub.topic.name) { names.push(sub.topic.name) }
+  }
+  for name in names { emit_topic_refresh(sess, name) }
+}
+
 fn clear_runtime_kept_tokens(sess : RuntimeSession, topic : protocol::Topic) -> Unit {
   let key = protocol::topic_key(topic)
   for other in sess.runtime_subs {
@@ -91,7 +107,7 @@ fn flush_unseen_runtime_topics(sess : RuntimeSession) -> Unit {
       names.push(sub.topic.name)
     }
   }
-  for name in names { emit_topic_refresh(sess, name) }
+  for name in names { emit_topic_refresh(sess, name, deferred_only=true) }
 }
 
 fn emit_topic_refresh(
@@ -104,7 +120,13 @@ fn emit_topic_refresh(
   focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
   unresolved_chat_ids : Option[Map[Int64, Bool]] = None,
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
+  deferred_only : Bool = false,
 ) -> Unit {
+  // (every account's entries are the primary's to say: `merge_workspaces`)
+  if (topic_name == "workspaces" || topic_name == "accounts") && !is_primary_slot(sess) {
+    emit_topic_refresh(slot_dev(sess), topic_name)
+    return
+  }
   let include = fn(topic : protocol::Topic) -> Bool {
     if !only(topic) {
       return false
@@ -127,16 +149,17 @@ fn emit_topic_refresh(
     sess.core.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == topic_name && include(t) })
     return
   }
-  let deltas = if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
+  let deltas = if deferred_only { [] } else if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
   for i in 0..<deltas.length() {
     let (topic, ev) = deltas[i]
     clear_runtime_kept_tokens(sess, topic)
     let (dj, db) = sess.core.encode_sub_event(topic, ev)
     emit_wire(dj, payload=db)
   }
+  let chat_work = if topic_name == "chats" { sess.core.start_chat_list_work() } else { None }
   for i in 0..<sess.runtime_subs.length() {
     let sub = sess.runtime_subs[i]
-    if sub.topic.name != topic_name || !include(sub.topic) {
+    if sub.topic.name != topic_name || (deferred_only && !sub.unseen_change) || !include(sub.topic) {
       continue
     }
     if topic_name == "chat" {
@@ -147,7 +170,7 @@ fn emit_topic_refresh(
           // (e.g. pending/waiting or session-only subscription before thread resolution).
           match sess.core.chat_sub_resolved_target(sub.id) {
             Some((res_st, Some(res_th))) => {
-              let tk = thread_touch_key(res_st, res_th)
+              let tk = sync::chat_thread_key(res_st, res_th)
               if tmap.get(tk).is_none() {
                 continue
               }
@@ -170,7 +193,7 @@ fn emit_topic_refresh(
     }
     sub.unseen_change = false
     let began = sess.sh.rt.now()
-    let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only)
+    let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work)
     let opening = match got {
       Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
       take_runtime_chat_opening(sess, sub)
@@ -272,6 +295,7 @@ fn emit_topic_refresh(
     }
     finish_runtime_chat_opening(opening, sess.sh.rt.now(), began, got is Some(protocol::CoreEvent::Err(_, _)))
   }
+  sess.core.finish_chat_list_work(chat_work)
 }
 
 /// What only the runtime knows as `sess.core` answers `chats`, `chat` and `stations` for it: the wall clock and
@@ -297,9 +321,12 @@ fn evaluate_runtime_topic(
   changed_keys : Option[Array[(String, String)]] = None,
   header_only : Bool = false,
   shown : Bool = false,
+  chat_work : Option[sync::ChatListWork] = None,
 ) -> Option[protocol::CoreEvent] {
+  // (a value put together now: the minute the views are made for moves to its own, `cc_minute_clock.pion`)
+  sess.core.minute_clock_made(topic.name)
   match topic.name {
-    "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only)
+    "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work)
     "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess))
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
     "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))

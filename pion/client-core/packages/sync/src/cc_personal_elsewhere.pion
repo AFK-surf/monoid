@@ -56,6 +56,7 @@ fn ClientCore::personal_heard_of(
     }
     if heads(was) != heads(elsewhere) {
       self.pair_told(false, true)
+      self.vault_vaults_touched()
     }
   }
   read
@@ -362,6 +363,32 @@ pub fn ClientCore::personal_dismissed_elsewhere(self : ClientCore) -> Bool {
   self.lock_writes.personal.read.not_mine.length() > 0
 }
 
+/// The personal lock's notice and undo on a vault page outside workspace safe mode.
+fn ClientCore::personal_vault_elsewhere(self : ClientCore, fields : Array[(String, base_codec::Json)]) -> Unit {
+  if self.personal_standing() == "member" {
+    let roots = self.personal_elsewhere_roots()
+    if roots.length() > 0 {
+      let values : Array[base_codec::Json] = []
+      for root in roots {
+        values.push(base_codec::json_str(root))
+      }
+      fields.push(("elsewhereRoots", base_codec::json_arr(values)))
+      fields.push(("elsewhereText", base_codec::json_str(i18n::tr(self.lang, "core-misc.personal.elsewhere"))))
+      fields.push(("elsewhereNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.personal.elsewhereNotMineNote"))))
+      if self.personal_dismissed_elsewhere() {
+        fields.push(("elsewhereSetup", base_codec::json_bool(true)))
+      }
+    }
+  }
+  match self.personal_elsewhere_undoable() {
+    Some(batch) => {
+      fields.push(("elsewhereUndoBatch", base_codec::json_int(batch)))
+      fields.push(("elsewhereUndoText", base_codec::json_str(i18n::tr(self.lang, "core-misc.personal.elsewhereUndoText"))))
+    }
+    None => ()
+  }
+}
+
 /// The number of the last press of 这不是我的 that can be undone (`elsewhereUndoable`), None where none can.
 pub fn ClientCore::personal_elsewhere_undoable(self : ClientCore) -> Option[Int] {
   match self.lock_writes.personal.read.not_mine_last {
@@ -485,7 +512,10 @@ fn ClientCore::personal_reject_elsewhere_k(self : ClientCore, fence : PersonalFe
     let n = (if rd.not_mine_seq > last_n { rd.not_mine_seq } else { last_n }) + 1
     self.personal_put_not_mine_k(fence, kept, Some((n, take, evicted)), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
-        Ok(_) => self.pair_told(false, true)
+        Ok(_) => {
+          self.pair_told(false, true)
+          self.vault_vaults_touched()
+        }
         Err(_) => ()
       }
       answer(r)
@@ -544,6 +574,7 @@ fn ClientCore::personal_undo_elsewhere_k(self : ClientCore, fence : PersonalFenc
       match r {
         Ok(_) => {
           self.pair_told(false, true)
+          self.vault_vaults_touched()
           self.personal_refresh_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit { () })
         }
         Err(_) => ()
