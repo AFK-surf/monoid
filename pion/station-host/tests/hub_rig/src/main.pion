@@ -275,6 +275,10 @@ pub fn main(w : World) -> Int {
     ("wave7-stats-reads-live", suite_wave7_stats_reads_live),
     ("wave7-waiting-progress-midturn", suite_wave7_waiting_progress_midturn),
     ("wave7-wal-upkeep-patrol", suite_wave7_wal_upkeep_patrol),
+    ("wave7-archive-marks-async", suite_wave7_archive_marks_async),
+    ("wave7-recent-chat-worker", suite_wave7_recent_chat_worker),
+    ("wave7-turn-counts-worker", suite_wave7_turn_counts_worker),
+    ("wave7-default-visibility-live", suite_wave7_default_visibility_live),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0
