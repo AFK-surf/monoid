@@ -329,3 +329,18 @@ test "connect: a socket asking for a secret this station has none of is dialed a
   ck(d.conns().length() == 0 && d.next_due() == BACKOFF_MOST_MS, "backed off the longest: " + d.next_due().to_string())
   ck(said.length() == 1 && said[0].contains("secret"), "said once why")
 }
+
+test "connect (R3): a connect's users together post at most 120 messages a minute, uids changed or not" {
+  let f = FakeWire::new()
+  let c = TestClock::{ now: 0L }
+  let posted : Array[ConnectMessage] = []
+  let d = echo_driver("connect-rate-all", f, c, posted)
+  ck(d.start() is Ok(_), "started")
+  for i in 0..<MAX_EMITS_PER_CONNECT {
+    ck(d.perform(proto::Effect::EmitConnectMessage(i.to_int64() + 1L, "u" + i.to_string(), "room-1", "m")) is proto::AsyncResult::Ack(_), "within the connect's rate")
+  }
+  ck(d.perform(proto::Effect::EmitConnectMessage(999L, "fresh-uid", "room-1", "m")) is proto::AsyncResult::Failed(_, "rate_limited", _), "a new uid gets no more")
+  ck(posted.length() == MAX_EMITS_PER_CONNECT, "nothing refused was posted")
+  c.now = EMIT_WINDOW_MS
+  ck(d.perform(proto::Effect::EmitConnectMessage(1000L, "fresh-uid", "room-1", "m")) is proto::AsyncResult::Ack(_), "a minute on, again")
+}

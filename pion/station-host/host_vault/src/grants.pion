@@ -61,9 +61,17 @@ let EXTERNAL_REFUSED : String = "a chat begun outside the workspace through a pl
 // `plugin:<id>:<uid>`, or in such a connect's thread. Asked of what the store has (a store from before threads were
 // kept has none to ask); a question it cannot answer is taken as yes.
 fn external_session(db : sql_db::Db, session : String) -> Bool {
-  let has = fn(q : String) -> Bool { match db.first(q, []) { Ok(Some(_)) => true; _ => false } }
-  let by = has("SELECT 1 FROM pragma_table_info('sessions') WHERE name='created_by'")
-  let threads = has("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'") && has("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_sessions'")
+  let has = fn(q : String) -> Result[Bool, Unit] {
+    match db.first(q, []) {
+      Ok(Some(_)) => Ok(true)
+      Ok(None) => Ok(false)
+      Err(_) => Err(())
+    }
+  }
+  let (by, threads) = match (has("SELECT 1 FROM pragma_table_info('sessions') WHERE name='created_by'"), has("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'"), has("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_sessions'")) {
+    (Ok(b), Ok(t), Ok(m)) => (b, t && m)
+    _ => return true
+  }
   if !by && !threads {
     return false
   }

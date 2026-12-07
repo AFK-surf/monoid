@@ -38,6 +38,9 @@ pub let MIN_TIMER_MS : Int64 = 100L
 /// Messages one external user may post through a connect within `EMIT_WINDOW_MS`; past it, refused (`rate_limited`).
 pub let MAX_EMITS_PER_USER : Int = 20
 pub let EMIT_WINDOW_MS : Int64 = 60000L
+/// Messages one connect may post within `EMIT_WINDOW_MS` from all its users together (uids changed to evade the one
+/// user's rate get no more).
+pub let MAX_EMITS_PER_CONNECT : Int = 120
 // Users whose recent messages are kept count at most this many (the oldest let go).
 let EMIT_USERS_MOST : Int = 1024
 let INBOX_MOST : Int = 256
@@ -173,15 +176,16 @@ pub struct ConnectDriver {
   // (the frame an op runs on, and how many messages it posted: its messages' ids)
   mut frame : String
   mut emitted : Int
-  // (when each external user's recent messages were posted, by author)
+  // (when each external user's recent messages were posted, by author, and all of them together)
   recent : Map[String, Array[Int64]]
+  all_recent : Array[Int64]
   /// What the driver says for the log (a connect that cannot dial, a user over their rate).
   pub mut said : (String) -> Unit
 }
 
 /// A driver for plugin `id` of workspace `ws` (`m` its effective manifest, `wasm` its module hashing to `sha`).
 pub fn ConnectDriver::new(tools : PluginTools, ws : String, id : String, m : proto::Manifest, sha : String, wasm : Bytes, wire : Wire, env : CallEnv, emit : (ConnectMessage) -> Unit) -> ConnectDriver {
-  ConnectDriver::{ tools, ws, id, m, sha, wasm, wire, env, emit, given: [], conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, traps: 0, quarantined: false, frame: "", emitted: 0, recent: Map::new(), said: fn(_s) { () } }
+  ConnectDriver::{ tools, ws, id, m, sha, wasm, wire, env, emit, given: [], conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, traps: 0, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
 }
 
 fn ConnectDriver::now(self : ConnectDriver) -> Int64 {
@@ -297,8 +301,8 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
     proto::Effect::EmitConnectMessage(id, uid, thread, text) =>
     match (proto::connect_author(self.m.id, uid), proto::connect_thread(self.m.id, thread)) {
       (Ok(author), Ok(_)) if !self.within_rate(author) => {
-        (self.said)("a connect user posted more than " + MAX_EMITS_PER_USER.to_string() + " messages a minute: refused")
-        failed(id, "rate_limited", "at most " + MAX_EMITS_PER_USER.to_string() + " messages a minute from one user")
+        (self.said)("a connect's users posted more than they may a minute (" + MAX_EMITS_PER_USER.to_string() + " each, " + MAX_EMITS_PER_CONNECT.to_string() + " in all): refused")
+        failed(id, "rate_limited", "at most " + MAX_EMITS_PER_USER.to_string() + " messages a minute from one user, " + MAX_EMITS_PER_CONNECT.to_string() + " from all")
       }
       (Ok(author), Ok(_)) => {
         self.emitted = self.emitted + 1
@@ -327,10 +331,21 @@ fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
       kept.push(at)
     }
   }
-  if kept.length() >= MAX_EMITS_PER_USER {
+  let all : Array[Int64] = []
+  for at in self.all_recent {
+    if at > now - EMIT_WINDOW_MS {
+      all.push(at)
+    }
+  }
+  self.all_recent.clear()
+  for at in all {
+    self.all_recent.push(at)
+  }
+  if kept.length() >= MAX_EMITS_PER_USER || all.length() >= MAX_EMITS_PER_CONNECT {
     self.recent.set(author, kept)
     return false
   }
+  self.all_recent.push(now)
   if !self.recent.contains(author) && self.recent.length() >= EMIT_USERS_MOST {
     // (those quiet longest let go first: any whose messages are all past the window, else the first kept)
     let mut gone = ""
@@ -418,9 +433,9 @@ pub fn ConnectDriver::dropped(self : ConnectDriver, conn : Int64) -> Unit {
 
 /// Fires what is due by the clock: each timer due as it was called, in due order (`OP_CONNECT_TIMER`; one a timer
 /// sets is for a later call), then a restart.
-pub fn ConnectDriver::fire_due(self : ConnectDriver) -> Unit {
+pub fn ConnectDriver::fire_due(self : ConnectDriver, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
   let set_before = self.seq
-  while self.started {
+  while self.started && !host_runtime::cancelled(stop) {
     let now = self.now()
     let mut best = -1
     for i, t in self.timers {
@@ -545,8 +560,9 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
     if host_runtime::cancelled(stop) {
       break
     }
-    self.fire_due()
+    self.fire_due(stop=stop)
   }
+  // (`close` twice is once: the run's owner closes it again as the run ends)
   inbox.close()
   self.drain()
   let _ = drained.send(self.id)

@@ -20,8 +20,9 @@
 - A connect plugin's external user (`plugin:<id>:<uid>`) is no member, whatever the uid looks like: a chat one began
   or that is in such a connect's thread gets no person, Git identity, workspace memory or skills, and is shown and
   allowed only its own threads' tools (`PLUGIN_EXTERNAL_TOOLS`, an allow list: never a deny list), refused both where
-  tools are listed and called and where each is served (`plugin_external.pion`). That is all it is kept from: its
-  agent runs as the station's user with no sandbox, so files on this machine are not kept from it. Connect plugins run
+  tools are listed and called and where each is served (`plugin_external.pion`). Its agent is launched with no shell or
+  file tool and no permission skipped (station_drivers `no_local_tools`, the MCP tools allowed named), on Claude Code
+  alone: every other runtime is refused, never started with a shell. Connect plugins run
   from `plugin_connects.pion` once the connect directory was fenced, never config.json's `connects`, held by the
   station whose claim the directory keeps; one let go is drained before another starts, and all before a hand-over's
   turns are settled.

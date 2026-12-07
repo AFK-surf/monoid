@@ -44,7 +44,8 @@ pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage) -> host_connects
   host_connects::ConnectInboundEvent::{
     kind: "plugin", connect_id: "plugin:" + msg.plugin, workspace: msg.ws, surface: "plugin:" + msg.plugin, channel: msg.channel,
     thread_ts: msg.channel, message_ts: msg.ts, author: msg.author, text: msg.text, attachments: None, is_mention: true,
-    bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
+    // (Claude Code alone runs an external user's chat with no shell or file tool: station_drivers `no_local_tools`)
+    bind_runtime: "claude", bind_profile: "", explicit_runtime: "claude", explicit_model: "", ack: None, files_json: "", quoted: "",
   }
 }
 
@@ -109,6 +110,12 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
   drained_within(w, gone)
   for x in start {
     let (k, ws, id, r) = x
+    // (the station began stopping meanwhile: none started, each said drained to whoever waits on it)
+    if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
+      plugin_connect_ended(k, r)
+      let _ = r.drained.send(id)
+      continue
+    }
     spawn(s, fn() -> Unit { run_plugin_connect(w, tools, k, ws, id, r, inbound) })
   }
 }

@@ -117,4 +117,4 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   A connect has no session behind it, so no lease or person's item backs its secret: a socket naming one
   (`secretRef`) is refused (`connect_secret`) and dialed again at the longest backoff; only a socket with no secret
   runs. A timer is at least `MIN_TIMER_MS` and fires once a call; one external user posts at most
-  `MAX_EMITS_PER_USER` a minute.
+  `MAX_EMITS_PER_USER` a minute, all of a connect's users `MAX_EMITS_PER_CONNECT`.

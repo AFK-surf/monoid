@@ -202,3 +202,33 @@ test "connect plugin (P0-2): an external user's chat is told no memory of the wo
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "connect plugin (R3 P0): an external user's chat is launched on Claude Code with no shell or file tool, another runtime refused" {
+  let dir = station_sys::tmpdir() + "/host-sessions-plugin-nolocal-" + clock_monotonic_us().to_string()
+  let (data, cwd, home) = (dir + "/data", dir + "/ws", dir + "/home")
+  for d in [data, cwd, home] {
+    pcx_ck(station_sys::mkdir_p(d), "mkdir " + d)
+  }
+  let launch = fn(kind : station_drivers::RuntimeKind, rt : String) -> Result[station_drivers::DriverLaunchSpec, String] {
+    let p = station_drivers::Profile::default("p", Some(kind), home)
+    let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new("plugin:acme.echo:room-1:room-1", p, cwd, "http://127.0.0.1:41234/mcp", "tok", home, fn(_p) { false }, fn() { "11111111-2222-4333-8444-555555555555" }), no_local_tools: true }
+    let row : Map[String, base_codec::Json] = Map::new()
+    row.set("runtime", base_codec::json_str(rt))
+    row.set("key", base_codec::json_str("plugin:acme.echo:room-1:room-1"))
+    build_planned_launch_spec(kind, opts, data, p, row, "answer in its thread", None, dir, [], "node", None, None, None, None, None, None, None)
+  }
+  match launch(station_drivers::RuntimeKind::Claude, "claude") {
+    Ok(s) => {
+      pcx_ck(!s.args.contains("--dangerously-skip-permissions") && s.args.contains("--tools") && s.args.contains("--allowedTools"), "no shell or file tool: " + s.args.join(" "))
+    }
+    Err(e) => panic("claude: " + e)
+  }
+  for x in [(station_drivers::RuntimeKind::Codex, "codex"), (station_drivers::RuntimeKind::Agy, "agy")] {
+    let (k, rt) = x
+    pcx_ck(launch(k, rt) is Err(_), rt + ": refused")
+  }
+  // (its message asks for Claude Code by name, so a chat it begins is placed on it)
+  let ev = plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: "acme.echo", ws: "w", author: "plugin:acme.echo:a", channel: "c", text: "t", ts: "p-1" })
+  pcx_ck(ev.explicit_runtime == "claude" && ev.bind_runtime == "claude", "placed on Claude Code")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
