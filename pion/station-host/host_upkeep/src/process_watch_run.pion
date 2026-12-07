@@ -86,8 +86,9 @@ fn process_oom_kills(
 }
 
 // Named production startup hook: immediately resumes paused commands from `<data>/run/paused-commands.json`.
-fn production_on_start(paused_file : String, signal : (Int, Int) -> Unit, on_warn : (String) -> Unit) -> Unit {
-  match resume_paused_before(paused_file, signal) {
+// Where signals pause nothing (Windows), `pause` lets them go on, all at once (`production_pause`).
+fn production_on_start(paused_file : String, signal : (Int, Int) -> Unit, on_warn : (String) -> Unit, pause : Option[(Array[Int], Bool) -> Unit] = None) -> Unit {
+  match resume_paused_before(paused_file, signal, pause=pause) {
     Ok(_) => ()
     Err(e) => on_warn("memory: what was paused not read: " + e)
   }
@@ -120,8 +121,9 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
     let lp = WatchLoop::new()
     let paused_file = data + "/run/paused-commands.json"
     let warn = fn(msg : String) -> Unit { io_eprintln(w, msg) }
+    let pause = production_pause(w, token, warn)
     let on_start = fn() -> Unit {
-      production_on_start(paused_file, fn(pid : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(pid, sig, false) }, warn)
+      production_on_start(paused_file, fn(pid : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(pid, sig, false) }, warn, pause=pause)
     }
     let chores = fn() -> Unit {
       let now = clock_now_ms(w)
@@ -839,11 +841,11 @@ fn load_running_jobs(db : sql_db::Db) -> Result[(Array[(String, Int)], Map[Int, 
 }
 
 // What the machine runs now and whose each process is (watch.ts `whoseOf` over `table`, the runners and the store's
-// running jobs and live chats); None where there is no table (Windows has no ps, as Node's windows.ts gives none).
+// running jobs and live chats); None where there is no table (no ps, or on Windows no runner to list it).
 struct Seen { at : Int64; table : Array[WatchedProc]; whose : Map[Int, Whose]; own : Map[Int, Bool]; jobs_info : Map[Int, (String, String)] }
 
 fn ps_table(w : World, token : host_runtime::CancelToken) -> Option[Array[WatchedProc]] {
-  if station_sys::os_name() == "win32" { return None }
+  if station_sys::os_name() == "win32" { return win_ps_table(w, token) }
   match command(w, token, ["/bin/ps", "-axo", "pid=,ppid=,pgid=,rss=,comm="], 5000) { Ok(t) => Some(parse_ps_table(t)); Err(_) => None }
 }
 
@@ -891,7 +893,8 @@ fn seen_now(w : World, data : String, token : host_runtime::CancelToken, on_need
         Ok(Some(_)) => true
         _ => false
       }
-      if has_ws {
+      // (Windows has no ps to say each process's command line: windows.ts `cwds` gives none either)
+      if has_ws && station_sys::os_name() != "win32" {
         args = match command(w, token, ["/bin/ps", "-axo", "pid=,args="], 5000) { Ok(t) => parse_ps_args(t); Err(_) => none }
         if args.length() > 0 {
           let lines : Array[String] = []
@@ -972,6 +975,8 @@ pub fn parse_linux_proc_starttime(stat : String) -> Option[String] {
 }
 
 fn proc_start_id(w : World, token : host_runtime::CancelToken, pid : Int) -> Option[String] {
+  // (Windows has no ps: no start identity, so no SIGKILL after the grace, as before)
+  if station_sys::os_name() == "win32" { return None }
   if station_sys::os_name() == "linux" {
     match fs_read(w, "/proc/" + pid.to_string() + "/stat") {
       Ok(text) => return parse_linux_proc_starttime(text)
