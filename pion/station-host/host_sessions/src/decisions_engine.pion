@@ -5,6 +5,7 @@ import "host_runtime"
 import "sql_db"
 import "station_common"
 import "station_drivers"
+import "station_store"
 import "station_sys"
 import "url"
 
@@ -611,14 +612,8 @@ fn resolved_decision_model(_w : World, data : String, profile : base_codec::Json
 let DEC_ARCHIVE_REVIEW_MESSAGES : Int = 400
 let DEC_ARCHIVE_REVIEW_BYTES : Int = 80000
 
-let DEC_SYSTEM_CARD_SQL : String =
-"(CASE WHEN e.card IS NULL OR NOT json_valid(e.card) THEN 0 ELSE COALESCE(" +
-"json_extract(e.card, '$.type') = 'login'" +
-" OR json_type(e.card, '$.vault') = 'object'" +
-" OR json_type(e.card, '$.adb') = 'object'" +
-" OR json_type(e.card, '$.rig') = 'object'" +
-" OR json_type(e.card, '$.signin') = 'object'" +
-" OR json_type(e.card, '$.password') = 'object', 0) END)"
+// (card-kinds.ts `systemCardSql`: the store's one text, never a copy that misses a kind)
+let DEC_SYSTEM_CARD_SQL : String = station_store::system_card_sql("e.card")
 
 /// Pending card for `tid`, matching Node `store.pendingCard(thread)` / `card-kinds.ts`:
 /// 1) latest open system card (closed only by `closed_cards`);

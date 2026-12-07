@@ -6,6 +6,7 @@
 // - optional actor hooks (`on_refresh_models`, `on_recheck_profile`) wired to WaitPool in production
 
 import "base_codec"
+import "host_plugins"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
@@ -48,6 +49,9 @@ struct FailoverState {
   auth_recheck_waiters : Map[String, Array[SuspendedAuthTurn]]
   // profile_id -> logical login_generation recorded when submitting CheckAny
   last_recheck_gen : Map[String, Int64]
+  // What the workspace's plugins signalled to the scheduler (host_plugins signals.pion), read from memory by the pick
+  // (`pick_among`) on the sessions actor, never a plugin run there. None: the station runs no plugins.
+  mut sched_signals : Option[host_plugins::SignalStore]
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -61,6 +65,7 @@ fn FailoverState::new() -> FailoverState {
     on_recheck_profile: None,
     auth_recheck_waiters: Map::new(),
     last_recheck_gen: Map::new(),
+    sched_signals: None,
   }
 }
 

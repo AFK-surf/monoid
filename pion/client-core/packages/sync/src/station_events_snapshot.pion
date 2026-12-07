@@ -538,6 +538,7 @@ pub fn StationEvents::apply_snapshot(
   self : StationEvents,
   snapshot : base_codec::Json,
   shared_fence : Option[String] = None,
+  shared_tag : Option[(String, String)] = None,
 ) -> sql::SqlResult[Int] {
   let changed_chats : Array[String] = []
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
@@ -588,6 +589,10 @@ pub fn StationEvents::apply_snapshot(
         sql::SqlResult::Ok(n) => count += n
       }
       if reconcile {
+        match write_sync_tag_in_burst(b, self.station, "shared", shared_tag) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
         match self.shared_viewer {
           Some(viewer) => match self.put_shared_meta(b, viewer) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -707,10 +712,14 @@ pub fn StationEvents::apply_snapshot(
     sql::SqlResult::Ok(count) => {
       self.burst_committed()
       match shared_fence {
-        Some(fence) if waiting => self.staged_shared = Some(StagedShared::{ rows: chats_arr, reading: self.heard_epoch(), fence })
+        Some(fence) if waiting => {
+          self.staged_shared = Some(StagedShared::{ rows: chats_arr, reading: self.heard_epoch(), fence })
+          self.woke.staged_shared_tag = shared_tag
+        }
         Some(_) if reconcile => {
           self.shared_refetch = false
           self.staged_shared = None
+          self.woke.staged_shared_tag = None
           self.shared_events.clear()
         }
         _ => ()
@@ -857,6 +866,10 @@ fn StationEvents::drop_one_shared_in_burst(
     sql::SqlResult::Ok(_) => ()
   }
   match self.tell_rows_gone(b, "id = ?", [key]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match write_sync_tag_in_burst(b, self.station, "shared", None) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -1050,14 +1063,17 @@ pub fn StationEvents::apply_shared_changed_delta(
   changed_rows : Array[base_codec::Json],
   gone_ids : Array[String],
   shared_fence : Option[String] = None,
+  shared_tag : Option[(String, String)] = None,
 ) -> sql::SqlResult[Int] {
   let waiting = self.marks_pending || self.shared_viewer.is_none()
   if waiting {
     self.staged_shared = None
+    self.woke.staged_shared_tag = None
     self.woke.staged_delta_changed = Some(changed_rows)
     self.woke.staged_delta_gone = gone_ids
     self.woke.staged_delta_fence = shared_fence.unwrap_or("")
     self.woke.staged_delta_reading = self.heard_epoch()
+    self.woke.staged_delta_tag = shared_tag
     return sql::SqlResult::Ok(changed_rows.length() + gone_ids.length())
   }
   let viewer = self.shared_viewer.unwrap_or(SharedViewer::{
@@ -1070,6 +1086,10 @@ pub fn StationEvents::apply_shared_changed_delta(
     let n = match self.apply_shared_delta_in_burst(b, changed_rows, gone_ids, viewer, affected) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(c) => c
+    }
+    match write_sync_tag_in_burst(b, self.station, "shared", shared_tag) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
     match self.put_shared_meta(b, viewer) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

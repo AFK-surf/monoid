@@ -1,6 +1,7 @@
 import "base_codec"
 import "form"
 import "host_http"
+import "host_plugins"
 import "host_runtime"
 import "sessions_remote"
 import "sql_db"
@@ -106,11 +107,11 @@ fn sched_task_rows(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
 // action, tier, rule, best candidates, `why` where it waits, and whose policy; `trace` beside it when `explain`), or
 // `Err` the refusal as JSON text, with every station left out and why (`filteredOut`). A task the decision queues or
 // backfills goes to its station, which queues it itself; one it rejects, or selects no station for, goes nowhere.
-fn sched_task_placed(policy : base_codec::Json, source : String, world : base_codec::Json, request : base_codec::Json, now_ms : Int64, explain : Bool) -> Result[String,String] {
+fn sched_task_placed(policy : base_codec::Json, source : String, world : base_codec::Json, request : base_codec::Json, now_ms : Int64, explain : Bool, plugins~ : Option[host_plugins::SchedPlugins] = None) -> Result[String,String] {
   let given : Array[(String,form::Json)] = [
     ("policy",station_rules_bridge::base_to_form(policy)),("world",station_rules_bridge::base_to_form(world)),("nowMs",station_rules_bridge::base_to_form(base_codec::json_int64(now_ms))),
   ]
-  let out = sched_decide(given,request)
+  let out = sched_decide_with_plugins(plugins,true,given,request)
   if !(prop(out,"ok") is Bool(true)) { return Err(base_codec::json_stringify(base_codec::json_obj([("error",prop(out,"error")),("errors",prop(out,"errors"))]))) }
   let decision = prop(out,"decision")
   let trace = prop(out,"trace")
@@ -132,9 +133,12 @@ fn sched_task_placed(policy : base_codec::Json, source : String, world : base_co
 }
 
 // A placement on the wait pool, everything it needs as text: the world projected there (`sched_projected`) and
-// decided over, the decision handed back to the actor, which alone reaches the remote tasks.
+// decided over with the workspace's schedule plugins (loaded on that thread for it alone), the decision handed back
+// to the actor, which alone reaches the remote tasks.
 struct SchedTaskJob {
   box : host_runtime::Mailbox[Request]
+  plugins : Option[host_plugins::PluginTools]
+  ws : String
   session : String
   rid : String
   args : String
@@ -148,7 +152,6 @@ struct SchedTaskJob {
   shadow_policy : String
   shadow_mark : String
   shadow : SchedShadow
-  ws : String
 }
 
 // What a placement came to (`placed`: `sched_task_placed`'s), with the call it answers.
@@ -175,17 +178,24 @@ fn sched_task_said(input : base_codec::Json, station : String) -> (Double,Bool) 
   (0.0,false)
 }
 
-fn SchedTaskJob::run(self : SchedTaskJob) -> Unit {
+fn SchedTaskJob::run(self : SchedTaskJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
+  let plugins = sched_plugins_load(w,self.plugins,self.ws,cache)
+  self.run_with(plugins)
+  sched_plugins_done(w,plugins)
+}
+
+// The placement with the plugins loaded for it (none: pion/sched alone), handed back to the actor.
+fn SchedTaskJob::run_with(self : SchedTaskJob, plugins : Option[host_plugins::SchedPlugins]) -> Unit {
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   let args = j(self.args)
   let explain = prop(args,"explain") is Bool(true)
   let input = j(self.input)
   let world = sched_projected(input)
   let request = j(self.request)
-  let placed = sched_task_placed(j(self.policy),self.source,world,request,self.now_ms,explain)
+  let placed = sched_task_placed(j(self.policy),self.source,world,request,self.now_ms,explain,plugins~)
   if self.shadow_policy != "" && !explain {
     let station = fn(r : Result[String,String]) -> base_codec::Json { match r { Ok(t) => j(t); Err(t) => j(t) } }
-    let shadowed = station(sched_task_placed(j(self.shadow_policy),"workspace",world,request,self.now_ms,false))
+    let shadowed = station(sched_task_placed(j(self.shadow_policy),"workspace",world,request,self.now_ms,false,plugins~))
     self.shadow.record(self.ws,self.shadow_mark,"task",self.now_ms,field(station(placed),"station"),field(shadowed,"station"),sched_shadow_reason(prop(shadowed,"placement")))
   }
   let (base_busy,local) = match placed { Ok(t) => sched_task_said(input,field(j(t),"station")); Err(_) => (0.0,false) }
@@ -225,7 +235,7 @@ fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : Wai
         let now_ms = owner.wall_ms(w)
         let input = sched_task_live_input(self.sched.held_rows(sched_task_rows(rs),now_ms,sched_task_small(args)))
         let (shadow_policy,shadow_mark) = match shadow { Some(p) => (p.text,p.mark()); None => ("","") }
-        let job = SchedTaskJob::{box:self.box,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:now_ms,done:done,shadow_policy:shadow_policy,shadow_mark:shadow_mark,shadow:self.sched.shadow,ws:ws}
+        let job = SchedTaskJob::{box:self.box,plugins:self.plugins,ws:ws,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:now_ms,done:done,shadow_policy:shadow_policy,shadow_mark:shadow_mark,shadow:self.sched.shadow}
         if !pool.submit(SchedTask(job)) { answer(rid,Err("the station is busy; ask again shortly"),done) }
       }
     }

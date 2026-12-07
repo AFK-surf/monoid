@@ -141,6 +141,7 @@ fn StationEvents::back_event(self : StationEvents, now : Int64) -> Unit {
 }
 
 fn ClientReports::cancel_station_traces(self : ClientReports) -> Unit {
+  self.fresh.cancel_deadline()
   for st in self.backs.keys() {
     self.cancel_back(st)
   }

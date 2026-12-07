@@ -39,7 +39,7 @@ _HUB_OUT_CONNECTOR = re.compile(r'\b(?:hub_)?connector_ask\s*\([^;\n]*"([a-z][a-
 _TS_TYPE_FIELD = re.compile(r'(?:\btype|["\']type["\'])\s*:\s*["\']([a-z][a-z.]*)["\']')
 _DOTTED = re.compile(r'"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*"')
 _SERVE = re.compile(r"\.serve\(\s*(\[[^\]]*\]|[A-Za-z_]\w*(?:\(\))?)")
-_LET_ARR = re.compile(r"\blet\s+([A-Za-z_]\w*)\b[^=]*=\s*(\[[^\]]*\])")
+_LET_ARR = re.compile(r"\blet\s+([A-Za-z_]\w*)(?:\s*:\s*[^=;\n]+)?\s*=\s*(\[[^\]]*\])")
 _FN_ARR = re.compile(r"\bfn\s+([A-Za-z_]\w*)\s*\(\s*\)\s*->\s*Array\[String\]\s*\{([^{}]*)\}")
 
 # Verified non-station Hub protocol frames (`role: "waker"` / `"client"` only; never sent or received by a station).

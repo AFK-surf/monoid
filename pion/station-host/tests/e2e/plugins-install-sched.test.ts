@@ -3,12 +3,17 @@
 // `install.pion`), it reaches B by `plugin.*`, and B's `POST /scheduling/explain` runs it (its score in the trace,
 // the VN station chosen). Refused: a member who is no owner or admin (403), an epoch read before (409), the same copy
 // again (409). A module changed by a byte on B's disk is left out and the explain answers as without it (fail-open);
-// its traps quarantine it on B alone, and `POST /plugins/clear-quarantine` lifts that with no epoch spent. Safe mode's
+// its traps quarantine it on B alone, and `POST /plugins/clear-quarantine` lifts that with no epoch spent. Under a
+// policy in force, B's `POST /scheduling/place` (the placement members' cores ask for a new chat) runs it too: the
+// station placed first, once it says it is draining, is left out by the plugin's filter and the chat placed on the
+// other; with the module broken on B the placement is the one without the plugin again (the label alone moves nothing). Safe mode's
 // signatures (403 with nothing kept, an owner's head signed again at the same epoch) are host_plugins' install_test.
 // Then an agent's asks (host_plugins `asks.pion`): a chat's `plugin_install` posts its card and stages the package, any
 // member reads the ask, its manifest and its module a piece at a time, an owner installs it by the ask alone (no
 // module sent again) and it reaches B; an ask is answered once (410 after), a member decides nothing (403), a reject
-// closes its card and removes what it staged, and B serves the installed module by its hash. The tool is off unless
+// closes its card and removes what it staged, and B serves the installed module by its hash. Each decision closes the
+// card by the owner's email, comes as the card's edit (`plugin.outcome`) and is told the asking agent; a withdrawal
+// tells no one. The tool is off unless
 // the station is started with STILLFAIL_PLUGIN_INSTALL_TOOL=1 (A is, B is not: there it is neither listed nor called).
 // Under scripts/native.ts run (mesh runner), as plugins-hub-sync.test.ts.
 import assert from "node:assert/strict";
@@ -74,8 +79,11 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     await given("the hub welcomed both", () => hub.hubs.size === 2, detail);
     hub.push(a.id, b.id);
     for (const s of [a, b]) await given("its peers' addresses", () => readJson(join(s.data, "mesh", "cloud.json"))?.peers?.every((x: any) => x.ips.length === 1), detail);
+    const held: unknown[] = [];
     const member = async (station: string, port: number, role: string, sub: string) => {
       const ep = await device();
+      // (held for the test's length: an endpoint let go of is collected, and its connections dropped with it)
+      held.push(ep);
       const c = await openAdminConn(ep, station, `127.0.0.1:${port}`, signMemberJwt(WS, ep.id(), role, { sub, email: `${sub}@example.com` }));
       assert.ok(c.helloReply.ok, JSON.stringify(c.helloReply));
       return async (method: string, path: string, body?: unknown) => {
@@ -118,11 +126,30 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.ok(ex.text.includes(`"plugin:${ID}/vn-connect-affinity":80`), ex.text);
     console.log(`explain on B with the plugin: ${ms.toFixed(1)} ms over the member door`);
 
+    // ⑤ a real placement: B's policy in force, the plugin's filter moves where a new chat goes
+    const enforce = await ownerB("PUT", "/scheduling/policy", { policy: { version: 1, mode: "enforce", pools: [], rules: [] } });
+    assert.equal(enforce.status, 200, enforce.text);
+    const placedOn = async () => {
+      const r = await ownerB("POST", "/scheduling/place", { request: { kind: "chat", runtime: "claude" } });
+      assert.equal(r.status, 200, r.text);
+      return (r.json.decision?.selected?.targetId ?? null) as string | null;
+    };
+    const first = await given("a placement on B", placedOn, detail);
+    assert.ok(first === a.id || first === b.id, first);
+    const other = first === a.id ? b.id : a.id;
+    const drain = await (first === a.id ? ownerA : ownerB)("PUT", "/scheduling/station", { scheduling: { labels: { drain: "true" } } });
+    assert.equal(drain.status, 200, drain.text);
+    await given("placed by the plugin away from the draining station", async () => (await placedOn()) === other, detail);
+    const p0 = performance.now();
+    assert.equal(await placedOn(), other);
+    console.log(`place on B with the plugin: ${(performance.now() - p0).toFixed(1)} ms over the member door (the stations listed live)`);
+
     // ① a byte changed on B's disk: B answers as without the plugin, and its traps quarantine it there alone
     const good = readFileSync(blobOnB);
     const bad = Buffer.from(good);
     bad[bad.length - 1] ^= 1;
     writeFileSync(blobOnB, bad);
+    assert.equal(await placedOn(), first, "the placement without the plugin: the draining label alone moves nothing");
     for (let i = 0; i < 3; i++) {
       const open = await ownerB("POST", "/scheduling/explain", explainBody());
       assert.equal(open.status, 200, open.text);
@@ -145,6 +172,9 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.equal(after.json.plugins[0].state, "ready", after.text);
     assert.equal(after.json.registry, registryText(1));
     assert.ok((await ownerB("POST", "/scheduling/explain", explainBody())).text.includes(`"plugin:${ID}/vn-connect-affinity":80`));
+    assert.equal(await placedOn(), other, "the plugin places again once its module is put right");
+    const policyOff = await ownerB("PUT", "/scheduling/policy", { policy: { version: 1, mode: "off", pools: [], rules: [] }, expectedEpoch: 1 });
+    assert.equal(policyOff.status, 200, policyOff.text);
 
     // ---- an agent asks, a person answers ----
     const agentOf = async (station: typeof a, owner: typeof ownerA) => {
@@ -189,7 +219,8 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.deepEqual(staged(), [ask]);
     const card = rows<{ card: string }>("SELECT card FROM entries WHERE card LIKE '%' || ? || '%'", ask);
     assert.equal(card.length, 1);
-    assert.ok(card[0]!.card.length < 1024 && JSON.parse(card[0]!.card).plugin.status === "pending", card[0]!.card);
+    // (no state in the card itself: what comes of it is an edit's `plugin.outcome`)
+    assert.ok(card[0]!.card.length < 1024 && JSON.parse(card[0]!.card).plugin.request === ask && !("status" in JSON.parse(card[0]!.card).plugin), card[0]!.card);
     // every member reads it: the row, the manifest, the module piece by piece; no permission is said
     const asks = await plainA("GET", "/plugins/asks");
     assert.equal(asks.status, 200, asks.text);
@@ -220,10 +251,17 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.equal(approved.json.epoch, 2);
     assert.equal(approved.json.askClosed, true);
     assert.deepEqual(staged(), []);
-    assert.deepEqual(rows("SELECT status, decided_by FROM plugin_asks WHERE id = ?", ask), [{ status: "approved", decided_by: "u-owner" }]);
-    // its card is closed by who approved; the entry itself is never rewritten (entries are append-only)
-    assert.deepEqual(rows("SELECT c.viewer FROM closed_cards c JOIN plugin_asks p ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", ask), [{ viewer: "u-owner" }]);
-    assert.deepEqual(rows("SELECT card FROM entries WHERE card LIKE '%' || ? || '%'", ask), card);
+    assert.deepEqual(rows("SELECT status, decided_by FROM plugin_asks WHERE id = ?", ask), [{ status: "approved", decided_by: "u-owner@example.com" }]);
+    // its card is closed by who approved, by their email; the entry itself is never rewritten (entries are
+    // append-only): its outcome comes as an edit, written by the card outbox worker at once, not at its next round
+    assert.deepEqual(rows("SELECT c.viewer FROM closed_cards c JOIN plugin_asks p ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", ask), [{ viewer: "u-owner@example.com" }]);
+    assert.deepEqual(rows("SELECT card FROM entries WHERE kind = 'message' AND card LIKE '%' || ? || '%'", ask), card);
+    const outcome = (id: string) => rows<{ card: string }>("SELECT card FROM entries WHERE kind = 'edit' AND card LIKE '%' || ? || '%'", id).map((r) => JSON.parse(r.card).plugin.outcome);
+    await given("the approved card's outcome", () => outcome(ask).length === 1, detail, 10_000);
+    assert.deepEqual(outcome(ask), [{ status: "approved", by: "u-owner@example.com" }]);
+    // the asking agent told by a station message kept for it (a restart loses none)
+    const toldOf = (key: string) => rows<{ text: string }>("SELECT e.text FROM entries e JOIN deliveries d ON d.thread = e.thread AND d.n = e.n WHERE e.author_kind = 'station' AND d.session = ? AND e.text LIKE '%plugin request%'", key).map((r) => r.text);
+    assert.ok(toldOf(session).some((t) => t.includes(`${ask}`) && t.includes("was approved by u-owner@example.com")), JSON.stringify(toldOf(session)));
     for (const again of [await ownerA("POST", "/plugins/install", byAsk), await ownerA("POST", `/plugins/asks/${ask}/reject`), await plainA("GET", `/plugins/asks/${ask}/manifest`)]) {
       assert.equal(again.status, 410, again.text);
       assert.equal(again.json.code, "plugin_ask_gone");
@@ -242,7 +280,10 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     const rejected = await ownerA("POST", `/plugins/asks/${second}/reject`);
     assert.equal(rejected.status, 200, rejected.text);
     assert.deepEqual(staged(), []);
-    assert.deepEqual(rows("SELECT p.status, c.viewer FROM plugin_asks p JOIN closed_cards c ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", second), [{ status: "rejected", viewer: "u-owner" }]);
+    assert.deepEqual(rows("SELECT p.status, c.viewer FROM plugin_asks p JOIN closed_cards c ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", second), [{ status: "rejected", viewer: "u-owner@example.com" }]);
+    await given("the rejected card's outcome", () => outcome(second).length === 1, detail, 10_000);
+    assert.deepEqual(outcome(second), [{ status: "rejected", by: "u-owner@example.com" }]);
+    assert.ok(toldOf(session).some((t) => t.includes(second) && t.includes("was rejected by u-owner@example.com")), JSON.stringify(toldOf(session)));
     // the chat archived: an ask still waiting is withdrawn, its card closed by the session itself, nothing left staged
     const third = JSON.parse((await install_tool({ manifest, wasmPath: built, reason: "third" })).text).request as string;
     assert.deepEqual(staged(), [third]);
@@ -250,6 +291,9 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.equal(archived.status, 200, archived.text);
     await given("the archived chat's ask withdrawn", () => rows<{ status: string }>("SELECT status FROM plugin_asks WHERE id = ?", third)[0]?.status === "withdrawn", detail);
     assert.deepEqual(rows("SELECT c.viewer FROM closed_cards c JOIN plugin_asks p ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", third), [{ viewer: session }]);
+    await given("the withdrawn card's outcome", () => outcome(third).length === 1, detail, 10_000);
+    assert.deepEqual(outcome(third), [{ status: "withdrawn" }]);
+    assert.ok(!toldOf(session).some((t) => t.includes(third)), "an archived chat's agent is told nothing");
     assert.deepEqual(staged(), []);
     assert.equal((await ownerA("POST", `/plugins/asks/${second}/reject`)).status, 410);
     assert.equal((await ownerA("GET", "/plugins")).json.epoch, 2, "a reject spends no epoch");

@@ -156,8 +156,8 @@ test "shadow: judged beside each placement, nothing placed otherwise, the last d
     let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
     let call = task_call(more)
     let input = sched_task_live_input(sched_task_rows(task_rows()))
-    let job = SchedTaskJob::{ box: box, session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: shadow, shadow_mark: "1:shadow", shadow: book, ws: "w1" }
-    job.run()
+    let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: shadow, shadow_mark: "1:shadow", shadow: book }
+    job.run_with(None)
     match box.try_recv() { Ok(Some(TaskPlaced(p))) => p; _ => panic("no placement") }
   }
   let text = fn(p : TaskPlaced) -> String { match p.placed { Ok(t) => t; Err(t) => t } }
@@ -195,8 +195,8 @@ test "shadow: a chat placed in shadow is kept beside where the core makes it, th
   let input = sched_world_input(rows, sched_j("{\"profiles\":[{\"id\":\"pool-claude-a\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}"), "node-a", "w1", Some("w1"))
   let place = fn(here : String, kept : SchedPolicy) -> String {
     let ask = host_mesh::MemberAsk::new(viewer_of("w1", true, "member"), "POST", "/scheduling/place", "{}", "{}", 1L, host_mesh::PlaneInbox::new())
-    let job = SchedPlaceJob::{ ask: ask, kept: kept, input: base_codec::json_stringify(input), request: "{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}", now_ms: TASK_T_NOW, shadow: book, here: here }
-    job.run()
+    let job = SchedPlaceJob::{ ask: ask, plugins: None, ws: "w1", kept: kept, input: base_codec::json_stringify(input), request: "{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}", now_ms: TASK_T_NOW, shadow: book, here: here }
+    job.run_with(sched_j(job.request), None)
     field(prop(prop(sched_j(sched_place_answer(kept, sched_projected(input, runtime="claude"), sched_j(job.request), TASK_T_NOW).body), "decision"), "selected"), "targetId")
   }
   let would = place("node-z", sched_kept(SCHED_T_SHADOW))

@@ -2,6 +2,7 @@ import "base_codec"
 import "form"
 import "host_http"
 import "host_mesh"
+import "host_plugins"
 import "sql_db"
 import "station_rules_bridge"
 
@@ -73,14 +74,15 @@ fn sched_place_asked(db : sql_db::Db, v : host_mesh::Viewer, body_text : String)
   PlaceDecide(kept,request)
 }
 
-// The decision over `world` (on the wait pool): `{ok, mode, epoch, policyHash, decision}`, decision as sched_core
-// gives it (`action`, `selected.targetId`, `selected.accountId`, `why`); sched_core's refusal a 400.
-fn sched_place_answer(kept : SchedPolicy, world : base_codec::Json, request : base_codec::Json, now_ms : Int64) -> host_http::Reply {
+// The decision over `world` (on the wait pool), with the workspace's schedule plugins and their live signals where
+// loaded: `{ok, mode, epoch, policyHash, decision}`, decision as sched_core gives it (`action`, `selected.targetId`,
+// `selected.accountId`, `why`); sched_core's refusal a 400.
+fn sched_place_answer(kept : SchedPolicy, world : base_codec::Json, request : base_codec::Json, now_ms : Int64, plugins~ : Option[host_plugins::SchedPlugins] = None) -> host_http::Reply {
   let policy = kept.policy()
   let given : Array[(String,form::Json)] = [
     ("policy",station_rules_bridge::base_to_form(policy)),("world",station_rules_bridge::base_to_form(world)),("nowMs",station_rules_bridge::base_to_form(base_codec::json_int64(now_ms))),
   ]
-  let out = sched_decide(given,request)
+  let out = sched_decide_with_plugins(plugins,true,given,request)
   if !(prop(out,"ok") is Bool(true)) {
     return sched_reply(400,[("ok",base_codec::json_bool(false)),("error",prop(out,"error")),("errors",prop(out,"errors"))])
   }
@@ -104,7 +106,7 @@ fn Remoting::sched_place(self : Remoting, w : World, owner : TurnOwner, pool : W
         let mut here = ""
         for row in rs { if prop(row,"here") is Bool(true) { here = field(row,"id") } }
         if here == "" { here = sched_here(owner.data).0 }
-        let job = SchedPlaceJob::{ask:ask,kept:kept,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:owner.wall_ms(w),shadow:self.sched.shadow,here:here}
+        let job = SchedPlaceJob::{ask:ask,plugins:self.plugins,ws:ws,kept:kept,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:owner.wall_ms(w),shadow:self.sched.shadow,here:here}
         if !pool.submit(SchedPlace(job)) { ask.answer(503,"application/json",said(503,"the station is busy; try again shortly").body) }
       }
     }
@@ -113,9 +115,12 @@ fn Remoting::sched_place(self : Remoting, w : World, owner : TurnOwner, pool : W
 }
 
 // A placement on the wait pool, everything it needs as text (nothing of the actor's crosses to its thread): the world
-// projected there (`sched_projected`, pion/sched's `project_world_json`) and decided over.
+// projected there (`sched_projected`, pion/sched's `project_world_json`) and decided over, with the workspace's
+// schedule plugins loaded on that thread for it alone.
 struct SchedPlaceJob {
   ask : host_mesh::MemberAsk
+  plugins : Option[host_plugins::PluginTools]
+  ws : String
   kept : SchedPolicy
   input : String
   request : String
@@ -125,10 +130,19 @@ struct SchedPlaceJob {
   here : String
 }
 
-fn SchedPlaceJob::run(self : SchedPlaceJob) -> Unit {
+fn SchedPlaceJob::run(self : SchedPlaceJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   let request = j(self.request)
-  let r = sched_place_answer(self.kept,sched_projected(j(self.input),runtime=field(request,"runtime")),request,self.now_ms)
+  let plugins = sched_plugins_load(w,self.plugins,self.ws,cache)
+  self.run_with(request,plugins)
+  sched_plugins_done(w,plugins)
+}
+
+// The placement with the plugins loaded for it (none: pion/sched alone), answered; in shadow, kept beside where the
+// chat is made (this station) once decided.
+fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plugins : Option[host_plugins::SchedPlugins]) -> Unit {
+  let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
+  let r = sched_place_answer(self.kept,sched_projected(j(self.input),runtime=field(request,"runtime")),request,self.now_ms,plugins~)
   if r.status == 200 && field(self.kept.policy(),"mode") == "shadow" {
     let decision = prop(j(r.body),"decision")
     self.shadow.record(self.ask.viewer.workspace,self.kept.mark(),"chat",self.now_ms,self.here,field(prop(decision,"selected"),"targetId"),sched_shadow_reason(decision))

@@ -1435,7 +1435,7 @@ export function entryTargetsOf(me: unknown): Record<string, string> {
 
 /// Resolves the authoritative authorization target (`account`, `workspace`, `vault`) and whether a parsed
 /// `Call` is a protected write RPC that must carry matching `CallAuth` on a handshaked connection.
-function callAuthTarget(
+export function callAuthTarget(
   inner: Inner,
   client: ClientId,
   call: Call,
@@ -1455,8 +1455,8 @@ function callAuthTarget(
       };
     }
     case "plugin":
-      // (every `plugin.*` call writes, held to the workspace it names: views/plugins.ts)
-      return { protectedWrite: true, workspace: call.call.workspace };
+      // (every `plugin.*` call but an ask read writes, held to the workspace it names: views/plugins.ts)
+      return { protectedWrite: call.call.kind !== "inspectAsk", workspace: call.call.workspace };
     case "lock": {
       const action = call.name;
       const readOnly = action === "state" || action === "prompts";

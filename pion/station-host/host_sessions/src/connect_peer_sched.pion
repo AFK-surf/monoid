@@ -1,5 +1,6 @@
 import "base_codec"
 import "form"
+import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 import "station_common"
@@ -136,8 +137,9 @@ fn connect_placement_request(connect_id : String, key : String, channel : String
 // The station `policy` starts the chat on among `rows`, or why none (the decision's `why`, else its error). The world
 // is pion/sched's projection of the rows: every station's accounts by the summary it says of them, this station's
 // too (none is given in full, so none is read past its summary), and one of its own for a station from before that
-// says no summary, so a workspace being updated station by station keeps placing.
-fn connect_placed(policy : base_codec::Json, rows : Array[base_codec::Json], request : base_codec::Json, now_ms : Int64) -> Result[String, String] {
+// says no summary, so a workspace being updated station by station keeps placing. The workspace's schedule plugins
+// and their live signals take part where loaded (`plugins`, once for every ask of one placement).
+fn connect_placed(policy : base_codec::Json, rows : Array[base_codec::Json], request : base_codec::Json, now_ms : Int64, plugins~ : Option[host_plugins::SchedPlugins] = None) -> Result[String, String] {
   if rows.length() == 0 { return Err("no station to place it on") }
   let input : Array[(String, base_codec::Json)] = [
     ("stations", base_codec::json_arr(rows)), ("fullAccountStations", base_codec::json_arr([])), ("allowLegacyFallback", base_codec::json_bool(true)),
@@ -147,7 +149,7 @@ fn connect_placed(policy : base_codec::Json, rows : Array[base_codec::Json], req
     ("policy", station_rules_bridge::base_to_form(policy)), ("world", station_rules_bridge::base_to_form(world)),
     ("nowMs", station_rules_bridge::base_to_form(base_codec::json_int64(now_ms))),
   ]
-  let out = sched_decide(given, request)
+  let out = sched_decide_with_plugins(plugins, true, given, request)
   let decision = prop(out, "decision")
   let action = field(decision, "action")
   let chosen = field(prop(decision, "selected"), "targetId")
@@ -162,6 +164,22 @@ fn PeerConnectRouteJob::place_by_policy(
   raw_pool : Array[String],
   pool : Array[String],
   drop_old : Option[(String, String, String)],
+  cache : host_plugins::CompiledSchedCache,
+) -> Unit {
+  // (the workspace's schedule plugins, loaded once on this thread for every ask of this placement, let go as it ends)
+  let plugins = sched_plugins_load(w, self.plugins, self.ws, cache)
+  self.place_with(w, policy, raw_pool, pool, drop_old, plugins)
+  sched_plugins_done(w, plugins)
+}
+
+fn PeerConnectRouteJob::place_with(
+  self : PeerConnectRouteJob,
+  w : World,
+  policy : base_codec::Json,
+  raw_pool : Array[String],
+  pool : Array[String],
+  drop_old : Option[(String, String, String)],
+  plugins : Option[host_plugins::SchedPlugins],
 ) -> Unit {
   // (a one-station list whose station left the workspace or only runs tasks is the connect's own station's, as it is
   // with no policy)
@@ -187,7 +205,7 @@ fn PeerConnectRouteJob::place_by_policy(
     // (read anew each time: the chats this station is handing a station now count as its turns)
     let rows : Array[base_codec::Json] = []
     for t in left { rows.push(connect_row(t.0, t.1, self.here, inflight_get(self.connect_id, t.0))) }
-    let chosen = match connect_placed(policy, rows, request, clock_now_ms(w)) {
+    let chosen = match connect_placed(policy, rows, request, clock_now_ms(w), plugins~) {
       Ok(station) => station
       Err(why) => { refused = why; break }
     }

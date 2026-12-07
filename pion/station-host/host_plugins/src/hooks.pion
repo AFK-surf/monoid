@@ -298,7 +298,7 @@ pub fn PluginTools::hook(self : PluginTools, ws : String, policy : reg::SafeMode
     if (env.clock)() >= deadline {
       break
     }
-    let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Hook, op: proto::OP_HOOK_EVENT, env: CallEnv::{ ..env, secret: no_secret }, given: [], deadline }
+    let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Hook, op: proto::OP_HOOK_EVENT, env: CallEnv::{ ..env, secret: no_secret }, given: [], deadline, signalled: 0 }
     let ran = self.kept(ws, entry.id, entry.wasm_sha256, run.go(wasm, proto::obj([("event", proto::js(e.event)), ("body", e.payload(ws, t))])))
     let outcome = match ran {
       Ran::Trapped(why) => "trap " + why
