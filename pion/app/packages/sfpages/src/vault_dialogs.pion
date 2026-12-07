@@ -235,6 +235,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
       shut()
     }))
     v.owns(fn() { active_vault_editors.remove(editor_id) }) |> ignore
+    v.reacts(at_start=false, fn() { (chosen_kind.get(), agent.get(), mode.get(), error.get() != "", file.get().0 != "") }, fn(_) { sf::panel_reshaped_node(v) })
     if plain {
       sf::words_node(v, said("web-pages.vault.risk.editor"), fn() { vt_warn_lines }, loc="src/sfpages/vault_dialogs.mbt:253:9-253:87@stillfail") |> ignore
     }
