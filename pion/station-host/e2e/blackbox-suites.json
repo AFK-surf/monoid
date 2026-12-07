@@ -267,7 +267,7 @@
         "blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 fictional sample, allows viewer & scopes workspaces"
       ],
       "missing_assertions": [
-        "CPU ticks delta sampling window and GPU telemetry reader"
+        "concurrent GET /host requests sharing a single in-flight tick-delta sample without duplicate reads"
       ]
     },
     {
@@ -364,13 +364,9 @@
     {
       "ts_file": "station/test/managed-mcp.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-managed-mcp.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: /mcp-servers validates names/transports, preserves masked secrets on patch, deletes null & reloads"
-      ],
-      "missing_assertions": [
-        "Legacy type:'sse' MCP server tool call returning 'from-sse' (existing Pion E2E currently asserts legacy SSE fails instead of succeeding)",
-        "live stdio/HTTP upstream MCP tool call execution, tool name normalization, truncation, and circuit breaker backoff"
       ]
     },
     {
@@ -451,12 +447,9 @@
     {
       "ts_file": "station/test/parts.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-parts.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /batch dispatches sub-requests, enforces RBAC, validation & cross-workspace isolation"
-      ],
-      "missing_assertions": [
-        "in-process StationParts dynamic route registration and MCP tool gating"
       ]
     },
     {
@@ -667,12 +660,9 @@
     {
       "ts_file": "station/test/terminals.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-terminals.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 & workspace scoping"
-      ],
-      "missing_assertions": [
-        "PTY runner spawn, libghostty-vt screen replay, and full-duplex terminal I/O"
       ]
     },
     {
