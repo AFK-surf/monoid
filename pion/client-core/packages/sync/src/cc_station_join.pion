@@ -301,10 +301,13 @@ fn ClientCore::join_take_in(self : ClientCore, ws : String, sub : String, sid : 
     }
   }
   let body = form::Json::Obj([("key", form::Json::Str(sid)), ("name", form::Json::Str(name))])
-  self.lock_append_k(self.lock_fence(ws, sub), "station", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [sid], fn(
-    _r : Result[base_codec::Json, protocol::CoreError],
-  ) -> Unit {
-    k()
+  let fence = self.lock_fence(ws, sub)
+  self.lock_ask_then_k(fence, body, fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { k() }, fn() -> Unit {
+    self.lock_append_k(fence, "station", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [sid], fn(
+      _r : Result[base_codec::Json, protocol::CoreError],
+    ) -> Unit {
+      k()
+    })
   })
 }
 

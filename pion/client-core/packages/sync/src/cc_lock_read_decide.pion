@@ -226,12 +226,24 @@ fn ClientCore::lock_read_decide_k(
     }
   }
   let resets : Map[String, LockResetReceipt] = Map::new()
-  if is_moved_was && lr_hex64(was_g) {
+  // (of a linear lock: a station it names that answered none with a receipt that does not hold for its genesis, its
+  // station or its signature: forged or of another lock, and no end taken on this read; one giving none at all is a
+  // station from before receipts)
+  let mut forged_reset = false
+  if was.head.is_some() && lr_hex64(was_g) {
     for i in 0..<served.length() {
       if served[i].head.is_none() {
         match verify_lock_reset_receipt(ws, served[i].id, was_g, served[i].reset) {
           Some(r) => resets.set(served[i].id, r)
-          None => ()
+          None => {
+            let given = match served[i].reset {
+              Some(base_codec::Json::Null) | None => false
+              _ => true
+            }
+            if !is_moved_was && given && named.contains(served[i].id) {
+              forged_reset = true
+            }
+          }
         }
       }
     }
@@ -259,6 +271,20 @@ fn ClientCore::lock_read_decide_k(
   } else {
     None
   }
+  // (of a linear lock, every station it names giving its receipt: sent with the cloud's conditional DELETE, which then
+  // checks them; any from before giving none, none sent)
+  let linear_resets : Option[Array[base_codec::Json]] = if !is_moved_was && every_named_reset {
+    let out : Array[base_codec::Json] = []
+    for i in 0..<named.length() {
+      match resets.get(named[i]) {
+        Some(r) => out.push(lock_reset_receipt_json(r))
+        None => ()
+      }
+    }
+    Some(out)
+  } else {
+    None
+  }
   let mut every_named_none = named.length() > 0
   for i in 0..<named.length() {
     if none.get(named[i]).is_none() {
@@ -275,7 +301,7 @@ fn ClientCore::lock_read_decide_k(
       }
     }
   }
-  let ended_all = making_err.is_none() && all_none && (was.head.is_none() || (every_named_none && (!is_moved_was || moved_resets.is_some())))
+  let ended_all = !forged_reset && making_err.is_none() && all_none && (was.head.is_none() || (every_named_none && (!is_moved_was || moved_resets.is_some())))
   if ended_all {
     if changed {
       k(LockReadOut::{ got: true, err: None, cloud: false })
@@ -300,7 +326,8 @@ fn ClientCore::lock_read_decide_k(
       k(LockReadOut::{ got: true, err: ended, cloud: false })
       return
     }
-    self.lock_read_end_k(f, was, named, reset_ids, moved_resets, fn() -> Unit {
+    let sent_resets = if is_moved_was { moved_resets } else { linear_resets }
+    self.lock_read_end_k(f, was, named, reset_ids, sent_resets, fn() -> Unit {
       self.lock_accept_empty_served(ws, served, is_moved_was, reset_ids, refusal_rev, off_before)
     }, k)
     return
@@ -613,7 +640,7 @@ enum SeenKept {
 /// The lock held ended once the cloud ended it too (`readLockOnce`'s end): only where every station it names was seen
 /// keeping it (or, where the chain moved, gave a receipt that holds), no open of it here waits on an answer not known;
 /// an owner's conditional `DELETE /v1/workspaces/:ws/lock?genesis=&head=` (with the receipts, `{ resets }`, where it
-/// moved), another's read of the cloud saying no head; what is held looked at again as the cloud answers (the same
+/// moved, or where every station of a linear lock gave one), another's read of the cloud saying no head; what is held looked at again as the cloud answers (the same
 /// head, still covered). A lock turned off ends here alone. A lost or failed answer of the cloud keeps the lock held,
 /// its cleanup kept to finish later (`resetGenesis`); a refusal keeps it and nothing.
 fn ClientCore::lock_accept_empty_served(
