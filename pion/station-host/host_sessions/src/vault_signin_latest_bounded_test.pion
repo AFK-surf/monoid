@@ -323,3 +323,65 @@ test "parity(vault-signin-latest-bounded): single-thread fast path, concurrent d
   vslb_assert(s2_asks == 0, "archived/cancelled session recorded zero signin_asks")
   db.close()
 }
+
+test "parity(vault-signin-latest-bounded): site_signin_found_with two-ask interleaving dedups to one request and rejects removed session" {
+  let db = vslb_init_db()
+  let owner = vslb_owner()
+  let words = vslb_words()
+  vslb_assert(
+    db.run(
+      "INSERT INTO sessions(key,ws,connect,scope,title,created_by,runtime,profile,model,workspace,token,created_at,last_active_at) VALUES('s3','w','chat','s3','t','p@example.test','claude','cc','sonnet','/w/s3','tok3',1,1)",
+      [],
+    ).is_ok(),
+    "insert s3",
+  )
+  vslb_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'chat','CHAT','t10',1)", []).is_ok(), "insert t10")
+  vslb_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s3','chat',1)", []).is_ok(), "join s3")
+
+  let make_ready = fn(reason : String) -> SiteSigninReady {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    SiteSigninReady::{
+      rid: "1",
+      done: host_http::Pending::waiting(ch),
+      session: "s3",
+      workspace: "w",
+      starter: "p@example.test",
+      site: "example.com",
+      reason: reason,
+      page: host_connects::SigninPage::{ target: "T1", url: "https://example.com/login", origin: "https://example.com", farview: false },
+    }
+  }
+  let noop_ext = fn(_row : base_codec::Json, _target : Map[String, base_codec::Json], _success : String) -> Result[Unit, String] { Ok(()) }
+
+  let first = match site_signin_found_with(db, owner, make_ready("one"), "w", 1800000000000L, words, noop_ext) {
+    Ok(Some(txt)) => txt
+    _ => panic("first site_signin_found_with must succeed")
+  }
+  let second = match site_signin_found_with(db, owner, make_ready("two"), "w", 1800000001000L, words, noop_ext) {
+    Ok(Some(txt)) => txt
+    _ => panic("second interleaved site_signin_found_with must dedup")
+  }
+  let ask_id = match db.first("SELECT id FROM signin_asks WHERE session='s3'", []) {
+    Ok(Some(r)) => text_column(r, "id")
+    _ => panic("expected 1 signin_asks row")
+  }
+  let ask_cnt = match db.first("SELECT COUNT(*) AS n FROM signin_asks WHERE session='s3'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(v, _) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+  vslb_assert(ask_cnt == 1, "two interleaved asks create exactly 1 signin_asks row")
+  vslb_assert(first.contains(ask_id) && second.contains(ask_id), "both interleaved asks reference the same id " + ask_id)
+
+  // Archiving session before site_signin_found_with arrives rejects with archived or gone and creates 0 new rows
+  vslb_assert(db.run("UPDATE sessions SET archived_at=200 WHERE key='s3'", []).is_ok(), "archive s3")
+  match site_signin_found_with(db, owner, make_ready("three"), "w", 1800000002000L, words, noop_ext) {
+    Err(e) => vslb_assert(e.contains("archived or gone"), "archived rejection: " + e)
+    Ok(_) => panic("archived session must be rejected")
+  }
+  let ask_cnt_after = match db.first("SELECT COUNT(*) AS n FROM signin_asks WHERE session='s3'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(v, _) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+  vslb_assert(ask_cnt_after == 1, "no new signin_asks created after archive")
+  db.close()
+}

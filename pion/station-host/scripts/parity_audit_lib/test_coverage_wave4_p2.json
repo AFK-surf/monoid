@@ -398,9 +398,11 @@
           "test": "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurrent WAL writes, zero-write unrelated update, and NULL id"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/read_index_legacy.pion & read_index_builder.pion: wired ProcessJobs into ReadIndexBuilder with handover gate and restart resume."
+      ],
       "missing_assertions": [
-        "station/test/process-jobs-index.test.ts:209-261 (Node ProcessJobsBuilder handover/worker-restart lifecycle)"
+        "Production memory-check entrypoint triggering process_jobs backfill on demand with immediate answer, small-queue bypass, and retry on next check after failure"
       ],
       "notes": "400-op PRNG index-vs-raw tie oracle, rowid/_rowid_/oid aliases, concurrent two-connection WAL writes during preparation, single-snapshot readiness+read verification via set_query_observer, unrelated-update zero-write trigger check, >2^53 rowids, VACUUM mid-backfill, and atomic failed batch rollback verified; ProcessJobsBuilder handover/worker-restart remains partial."
     },
