@@ -113,3 +113,4 @@ test("hub-rig(updates-routes-live-wave5): full member HTTP router dispatch throu
 test("hub-rig(accounts-console-live-wave5): live HTTP OpenCode Console renewal, config-failure recovery, and write-race guard", () => runSuite("accounts-console-live-wave5"));
 test("hub-rig(accounts-kimi-live-wave5): live HTTP Kimi OAuth token refresh, check_quota_full /usages, and revoked invalid_grant", () => runSuite("accounts-kimi-live-wave5"));
 test("hub-rig(slack-subscription-live-wave5): live slack_call_working not_authorized -> upgrade_slack_connect_manifest -> retry ok", () => runSuite("slack-subscription-live-wave5"));
+test("hub-rig(context-compaction): idle/busy/waiting cap lowering, failed compact frame, live codex compaction, and chat_post login card guard", () => runSuite("context-compaction"));
