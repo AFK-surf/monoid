@@ -315,6 +315,14 @@ pub struct VaultTold {
   pub key : String
 }
 
+/// Whether item `i` is open to the workspace (`listing.scope` `workspace`, as a shared vault's `scope`): a plugin's connect
+/// may be given it with no person asking (plugin_secret.pion), so it is an owner's or admin's to write, change or delete.
+fn open_to_workspace(i : base_codec::Json) -> Bool {
+  match base_codec::json_get(i, "listing") { Some(l) => str_of(base_codec::json_get(l, "scope")) == "workspace"; None => false }
+}
+
+let OPEN_REFUSED : String = "only the workspace's owners and admins write, change or delete an item open to the workspace"
+
 fn plain_written(item : base_codec::Json) -> VaultTold {
   let to = base_codec::json_obj([("workspace",text(field(item,"ws"))),("email",text(field(item,"owner")))])
   VaultTold::{name:"vault-plain",data:plain_shown(item),to,key:"vault-plain\u{0}"+field(item,"id")}
@@ -387,6 +395,7 @@ fn plain_route(
         let shown = match prev { Some(p) => plain_shown(p); None => base_codec::json_null() }
         return Some(plain_said(409, "vault_conflict", "version " + follows.to_string() + " is the one that follows", more=[("item", shown)]))
       }
+      if m.role != "owner" && m.role != "admin" && (open_to_workspace(next) || (match prev { Some(p) => open_to_workspace(p); None => false })) { return Some(plain_said(403, "vault_not_admin", OPEN_REFUSED)) }
       match plain_ok(prev, next, owner) { Some(why) => return Some(plain_said(400, "vault_invalid", why)); None => () }
       match plain_put(db, next) { Ok(_) => (); Err(_) => return Some(plain_said(500, "vault_error", "vault storage unavailable")) }
       let kept = match plain_row(db, ws, id) { Some(k) => k; None => return Some(plain_said(500, "vault_error", "vault storage unavailable")) }

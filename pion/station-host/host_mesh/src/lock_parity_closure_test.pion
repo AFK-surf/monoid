@@ -460,6 +460,8 @@ test "closure lock-moved: waiting moved station kicks open Door on members_chang
   debug_assert(plane.members.doors.contains(101L), "carol door open before moved")
 
   // 2) Station receives `moved` without alice's root log -> waiting == true -> lock_role_in refuses with NOT_GIVEN_WAITING/lock_station, and members_changed kicks carol's open Door!
+  let watching = [RosterLatch::new(), RosterLatch::new()]
+  for l in watching { plane.members.authority.push(l) }
   match store.keep_lock([g, mv], Some(now_d), ws=None, fork=false) { Ok(_) => (); Err(e) => panic(e) }
   debug_assert(lpc_is_waiting(store, now_d), "waiting without root log")
   match lock_role_in(store, lpc_must_viewer(carol_door.viewer, "carol viewer"), "member", None, person_kept(Map::new()), now) {
@@ -471,6 +473,8 @@ test "closure lock-moved: waiting moved station kicks open Door on members_chang
     _ => panic("member_gone must close waiting door")
   }
   plane.members_changed(now)
+  // (every part that watches the members' authority is told, a later one never in place of an earlier)
+  for l in watching { if !l.wait_timeout(0L) { panic("a part that watches the lock was not told") } }
   debug_assert(!plane.members.doors.contains(101L), "waiting moved station MUST kick previously admitted Door on members_changed")
 
   // 3) Once alice's root log + bodies arrive, waiting clears and alice is admitted via Plane::member_line.

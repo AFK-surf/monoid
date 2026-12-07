@@ -522,6 +522,8 @@ struct PeerConnectRouteJob {
   auto_mode : Bool
   raw_allow : Array[String]
   route_key : String
+  // (the thread `existing_target` is kept under: a claimed user's own of a connect plugin, else the event's)
+  routed_ts : String
   request : base_codec::Json
   local_item : PendingInboundItem
   ev : host_connects::ConnectInboundEvent
@@ -564,6 +566,15 @@ fn PeerConnectRouteJob::settle(
   }
 }
 
+// A connect plugin's claimed user whose own chat's station left the workspace: that route alone let go and the message looked
+// at again, as the channel's own chat may run on another station still. False for any other.
+fn PeerConnectRouteJob::look_again(self : PeerConnectRouteJob) -> Bool {
+  if self.routed_ts == self.ev.thread_ts { return false }
+  let _ = thread_route_try_enter(self.route_key, self.local_item)
+  self.settle(None, Some((self.connect_id, self.ev.channel, self.routed_ts)), None)
+  true
+}
+
 fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
   if host_runtime::cancelled(self.stop) {
     match self.on_done { Some(cb) => cb(w, false); None => () }
@@ -602,13 +613,14 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
       }
       GoneDrop | GoneReopen => {
         away_told_clear(away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts))
-        drop_old = Some((self.connect_id, self.ev.channel, self.ev.thread_ts))
+        drop_old = Some((self.connect_id, self.ev.channel, self.routed_ts))
         if self.is_message {
           let words = host_upkeep::config_lang(w, self.data)
           let st_name = station_display_name(self.plane, self.ws, self.existing_target)
           let notice = "⚠️ " + words.tr("station.connect.stationGone", [("station", st_name)])
           post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
         }
+        if act is GoneReopen && self.look_again() { return }
         if act is GoneDrop {
           match self.on_done { Some(cb) => cb(w, false); None => () }
           self.settle(None, drop_old, None)

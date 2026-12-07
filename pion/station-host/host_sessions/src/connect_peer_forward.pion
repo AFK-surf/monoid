@@ -380,17 +380,20 @@ fn maybe_forward_connect_inbound(
   groups : Option[host_connects::GroupBridge] = None,
   local_override : Option[PendingInboundItem] = None,
 ) -> ConnectInboundRoute {
-  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" { return ConnectInboundRoute::Local }
+  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" && ev.kind != "plugin" { return ConnectInboundRoute::Local }
   let home_ws = home_workspace(w, data)
   let home_str = home_ws.unwrap_or("")
   let here = field(remoting.cloud_state(), "station")
   let ws = if ev.workspace != "" { ev.workspace } else { home_str }
   maybe_broadcast_connect_bots(data, here, home_ws, remoting, connects, plane, connect_pool, stop, ws)
-  let is_message = ev.kind == "slack" || ev.kind == "feishu" || ev.kind == "group"
+  // (a connect plugin's thread on another station: plugin_connect_peer.pion)
+  let plugin = if ev.kind == "plugin" { plugin_of_connect(ev.connect_id) } else { None }
+  let route_id = match plugin { Some(id) => host_upkeep::plugin_route_id(ws, id); None => ev.connect_id }
+  let is_message = ev.kind == "slack" || ev.kind == "feishu" || ev.kind == "group" || ev.kind == "plugin"
   if is_message && is_told_bot_notice(remoting.told_bots, ev.author, ev.text) {
     return ConnectInboundRoute::Handled
   }
-  let entry = match local_connect_entry(data, ev.connect_id) {
+  let entry = match (match plugin { Some(id) => Some(plugin_route_entry(ws, id)); None => local_connect_entry(data, ev.connect_id) }) {
     Some(c) if connect_is_routed(c) => c
     _ => return ConnectInboundRoute::Local
   }
@@ -399,7 +402,7 @@ fn maybe_forward_connect_inbound(
     Some(item) => item
     None => PendingInboundItem::Direct(ev, on_done)
   }
-  let rkey = thread_route_key(ev.connect_id, ev.channel, ev.thread_ts)
+  let rkey = thread_route_key(route_id, ev.channel, ev.thread_ts)
   // Fast check: if another route/pin for this exact (connect, channel, thread) is already in flight,
   // queue this event in FIFO order until it settles (Node workspace.ts:1053 inTurn).
   let mut queued_behind = false
@@ -414,16 +417,17 @@ fn maybe_forward_connect_inbound(
   })
   if queued_behind { return ConnectInboundRoute::Handled }
 
-  let target = match db.first(
+  let (target, routed_ts) = match (plugin, db.first(
     "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
     [
       base_codec::json_str(ev.connect_id),
       base_codec::json_str(ev.channel),
       base_codec::json_str(ev.thread_ts),
     ],
-  ) {
-    Ok(Some(r)) => text_column(r, "station")
-    _ => ""
+  )) {
+    (Some(id), _) => plugin_thread_station(db, ws, id, ev)
+    (None, Ok(Some(r))) => (text_column(r, "station"), ev.thread_ts)
+    _ => ("", ev.thread_ts)
   }
   let raw_allow = connect_allowlist_of(entry)
   let needs_existing_route = target != "" && target != here
@@ -479,7 +483,7 @@ fn maybe_forward_connect_inbound(
         home_ws: home_str,
         here,
         ws,
-        connect_id: ev.connect_id,
+        connect_id: route_id,
         kind: entry.kind,
         existing_target: if needs_existing_route { target } else { "" },
         is_message,
@@ -487,6 +491,7 @@ fn maybe_forward_connect_inbound(
         auto_mode: entry.starts_on_auto,
         raw_allow,
         route_key: rkey,
+        routed_ts,
         request: req,
         local_item,
         ev,

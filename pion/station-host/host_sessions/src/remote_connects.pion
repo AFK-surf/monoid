@@ -27,6 +27,7 @@ fn connect_local_of(id : String, origin : String, here : String) -> String { if 
 
 /// remote.ts `knownOf`: the connect an id here names (its id where it was added, and that station).
 fn connect_known_of(local : String, here : String) -> (String, String) {
+  match plugin_of_connect(local) { Some(id) => return (id, PLUGIN_ORIGIN); None => () }
   let mut at = -1
   for i in 0..<local.length() { if local.code_unit_at(i) == 64 { at = i } }
   if at > 0 && at < local.length() - 1 { (local.slice(0, at), local.slice(at + 1, local.length())) } else { (local, here) }
@@ -302,7 +303,12 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   } else {
     connect_local_of(id, origin, here)
   }
-  let ev_opt = if imported.is_some() {
+  let ev_opt = if !from_hub && origin == PLUGIN_ORIGIN {
+    // (a connect plugin's, of the station holding it: plugin_connect_peer.pion; where it is held is the directory's word,
+    // so nothing of it is kept in `remote-connects.json`)
+    if host_upkeep::plugin_connect_holder(data, workspace, id) == here { return Err("that connect runs on this station") }
+    Some(plugin_remote_event(workspace, id, request)?)
+  } else if imported.is_some() {
     let c = match local_connect_entry(data,local) { Some(c) => c; None => return Err("Imported connector is not available yet") }
     let event = prop(request,"event")
     let team = field(prop(request,"described"),"team")
@@ -555,8 +561,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
 
 /// remote.ts `RemoteSurface.post`/`edit`: a chat's post or edit in a thread of another station's connect, made by that
 /// station (`connect.call` `post` or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
-fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None) -> Option[Result[String, String]] {
-  let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
+fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "") -> Option[Result[String, String]] {
+  // (`held_by`: a connect plugin's holder, as the directory says)
+  let (station, d) = if held_by != "" { (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))])) } else { match remote_connect_of(data, local) { Some(r) => r; None => return None } }
   let route_ws = field(d, "workspace")
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(Err("remote connect workspace mismatch")) }
   let p = match plane { Some(p) => p; None => return Some(Err("station mesh unavailable")) }
@@ -646,6 +653,8 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
     ("args", base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(staged), card])),
   ])
   Some(match p.ask_cancel(stop, Some(route_ws), station, request, None) {
+    // (a plugin's connect gives its posts no id)
+    Ok(a) if held_by != "" => match prop(a.json(), "result") { Str(ts) => Ok(ts); _ => Err("the station holding the connect did not say it was sent") }
     Ok(a) => decode_remote_post_ts(a.json())
     Err(e) => Err(e)
   })
