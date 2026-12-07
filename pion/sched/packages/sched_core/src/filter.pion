@@ -206,10 +206,11 @@ pub fn Ctx::chat_target_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Tol
   true
 }
 
-///| Whether an account does not serve `model`, as the station's driver reads it (`station_drivers`
-///| `profile_serves_model`, sessions/config.ts `spelling`): turned off (`disabledModels`) by its name or, for a context
-///| variant (`claude-opus-5-5[1m]`), by its base before the first `[`; else, where it lists `models`, not listed by its
-///| own name (a listed base never serves its variant). Turned off wins over listed.
+///| Whether an account does not serve `model`. Names compare exactly as given: the driver's `model_key` folding and
+///| its Antigravity and Devin variants are not repeated here. Turned off (`disabledModels`) by its name or, for a
+///| context variant (`claude-opus-5-5[1m]`), by its base before the first `[` (the driver's
+///| `profile_model_disabled_for`); else, where it lists `models`, not listed by its own name (a listed base never
+///| serves its variant). Turned off wins over listed.
 fn model_refused(a : Account, model : String) -> Bool {
   if has_str(a.disabled_models, model) {
     return true

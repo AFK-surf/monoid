@@ -78,8 +78,9 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
   run on its station for that, before its health.
 - An account that lists no `models` runs any model but its `disabledModels`: a request for one of them, or for a
   context variant of one (`x[1m]` of `x`), is refused for its model (`MODEL_UNSUPPORTED`), before its sessions are
-  read, so a full account never spills such a chat as capacity. A listed `x` never serves `x[1m]`: models match as the
-  station's driver matches them (`station_drivers` `profile_serves_model`), else the station refuses what was placed.
+  read, so a full account never spills such a chat as capacity. A listed `x` never serves `x[1m]`. Names compare
+  exactly as given; only this context rule follows the station's driver (`station_drivers`
+  `profile_model_disabled_for`, `profile_serves_model`), not its `model_key` folding or Antigravity and Devin variants.
   The projection says a bucket's `disabledModels` in bytewise order, each once, and leaves out an empty list.
 - Selectors fail closed and run as validation reads them: a share selector that names no label, expression or egress
   group, has a key validation does not know, an unknown operator or a value not a string selects no station.
