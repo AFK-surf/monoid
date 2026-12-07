@@ -82,6 +82,7 @@ test "parity(system-cards-start): failing settlement pass does not block startup
     station: "",
     kinds: ["adb", "password", "rig", "vault", "signin"],
     login_runs: fn(_ : String) -> Bool { false },
+    vault_save_lost: fn(_ws : String, _id : String, _b : base_codec::Json) -> Bool { false },
     expire: fn(_ : WaitingCard, _ : Int64) -> Bool { false },
     closed: fn(card : WaitingCard) -> Unit { seen.closed.push(card.request.id) },
     notify: fn(_ : String, _ : String) -> Unit { () },
@@ -142,6 +143,7 @@ test "parity(adb-rig-signin-vault-stranded): stranded cards and quiet start vs l
     station: "",
     kinds: ["adb", "rig", "signin", "vault"],
     login_runs: fn(_ : String) -> Bool { false },
+    vault_save_lost: fn(_ws : String, _id : String, _b : base_codec::Json) -> Bool { false },
     expire: fn(_ : WaitingCard, _ : Int64) -> Bool { false },
     closed: fn(card : WaitingCard) -> Unit { seen.closed.push(card.request.kind + ":" + card.request.id) },
     notify: fn(_ : String, _ : String) -> Unit { () },
@@ -213,14 +215,12 @@ test "parity(adb-rig-signin-vault-stranded): stranded cards and quiet start vs l
       station: "",
       kinds: ["signin", "vault"],
       login_runs: fn(_ : String) -> Bool { false },
+      vault_save_lost: fn(_ws : String, _id : String, _b : base_codec::Json) -> Bool { false },
       expire: fn(card : WaitingCard, t : Int64) -> Bool {
         if card.request.kind == "signin" {
           signin_expire_due(db, t, card.request.id, box, exp_notify)
         } else if card.request.kind == "vault" {
-          match host_vault::expire_pending_request(db, "work", card.request.id, t) {
-            Some(text) => { exp_notify(card.author, text); true }
-            None => false
-          }
+          scm_expire_generic(db, "vault_requests", "vault", "expired", card, t, exp_notify)
         } else { false }
       },
       closed: fn(_ : WaitingCard) -> Unit { () },
@@ -343,12 +343,10 @@ test "parity(system-cards-e2e): full 5-kind matrix (adb, password, rig, vault, s
         station: "",
         kinds: [kind],
         login_runs: fn(_ : String) -> Bool { false },
+        vault_save_lost: fn(_ws : String, _id : String, _b : base_codec::Json) -> Bool { false },
         expire: fn(card : WaitingCard, t : Int64) -> Bool {
           if kind == "vault" {
-            match host_vault::expire_pending_request(db, "work", card.request.id, t) {
-              Some(text) => { exp_notify(card.author, text); true }
-              None => false
-            }
+            scm_expire_generic(db, "vault_requests", "vault", "expired", card, t, exp_notify)
           } else if kind == "signin" {
             signin_expire_due(db, t, card.request.id, box, exp_notify)
           } else if kind == "adb" {
