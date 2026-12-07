@@ -86,7 +86,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       // (the ways changed while it was bound: the relays they want now kept, ways_relays.pion)
       self.sync_bound_relays(secs)
       // (what waited for the mesh asks now: the parts watching the rosters look again, the locks are brought level)
-      self.inbox.listening.store(1)
+      self.attach_transport(handle, now, secs)
       self.rosters_changed()
       self.mark_lock_sync_dirty()
       self.mark_ways_sync_dirty()
@@ -97,10 +97,14 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if n.accepting!=0L && d.id==n.accepting {
     n.accepting=0L
     if handle<0L {
-      if n.endpoint>=0L { self.said.push("mesh endpoint ended ("+(if d.error!="" { d.error } else { "no connection" })+"); binding again") }
-      if n.endpoint>=0L { let _=self.issue(mesh_door::direct_iroh_close(n.endpoint)) }
-      n.endpoint=-1L
-      self.inbox.listening.store(0)
+      let old = n.endpoint
+      if old>=0L {
+        self.said.push("mesh endpoint ended ("+(if d.error!="" { d.error } else { "no connection" })+"); binding again")
+        let _=self.issue(mesh_door::direct_iroh_close(old))
+        let _=self.detach_transport(old)
+      } else {
+        self.inbox.listening.store(0)
+      }
       n.retry=now+1000L
       return true
     }
