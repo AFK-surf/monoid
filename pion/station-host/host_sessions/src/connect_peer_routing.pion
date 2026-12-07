@@ -323,8 +323,10 @@ fn decide_fresh_fallback(auto_mode : Bool, pool : Array[String], here : String) 
   }
 }
 
-fn away_key_of(connect_id : String, channel : String, thread_ts : String) -> String {
-  connect_id + "\u{0}" + channel + "\u{0}" + thread_ts
+// A thread's away notice is told once by its workspace, connect, channel and thread: a connect id or channel alike in
+// two workspaces never stands for the other's.
+fn away_key_of(ws : String, connect_id : String, channel : String, thread_ts : String) -> String {
+  ws + "\u{0}" + connect_id + "\u{0}" + channel + "\u{0}" + thread_ts
 }
 
 fn away_told_clear(key : String) -> Unit {
@@ -574,7 +576,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
     let act = decide_existing_route_action(self.existing_target, self.here, ws_stations, self.is_message, self.is_mention)
     match act {
       Forward(dest) => {
-        let akey = away_key_of(self.connect_id, self.ev.channel, self.ev.thread_ts)
+        let akey = away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)
         let ok = if dest == station_mesh::HUB_PEER {
           self.plane.connector_ask(self.stop, self.ws, "connect.call", self.request).is_ok()
         } else {
@@ -599,7 +601,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
         return
       }
       GoneDrop | GoneReopen => {
-        away_told_clear(away_key_of(self.connect_id, self.ev.channel, self.ev.thread_ts))
+        away_told_clear(away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts))
         drop_old = Some((self.connect_id, self.ev.channel, self.ev.thread_ts))
         if self.is_message {
           let words = host_upkeep::config_lang(w, self.data)
