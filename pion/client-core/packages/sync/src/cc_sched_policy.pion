@@ -9,102 +9,43 @@
 // station, each numbered: what answers or drops a read no longer out (an account switch, a station let go of) touches
 // nothing. An answer is kept to 384 KiB, never parsed past it. A station
 // from before the endpoint (404, any refusal, no answer) says nothing: none is taken from it, and nothing else waits.
-// What two stations say settles as the stations settle it, without a clock: the higher epoch, then the larger hash
-// (bytewise), so the order answers come in never matters. A policy whose epoch is not a whole number from 1, which
-// `sched_core` refuses, whose normalized JSON is over 192 KiB or whose hash is not that JSON's SHA-256 is dropped whole.
+// A record is read and settled as `sched_core`'s `policy_wire.pion` reads and settles it for every side (the stations,
+// the Hub): taken whole or not at all (`validate_policy_wire`), the higher epoch then the larger hash standing
+// (`policy_wire_is_newer`), so the order answers come in never matters.
 
 import "base_codec"
-import "crypto"
 import "form"
 import "protocol"
 import "sched_core"
 
-/// The most a normalized policy may be (`scheduling_policy.pion` `SCHED_POLICY_CANONICAL_MOST`).
-let SCHED_POLICY_CANONICAL_MOST : Int = 196608
-
-/// The largest epoch (`Number.MAX_SAFE_INTEGER`): a station's epochs are whole numbers JSON carries exactly.
+/// The largest epoch (`sched_core::policy_epoch_most`): a station's epochs are whole numbers JSON carries exactly.
 let SCHED_EPOCH_MOST : Double = 9007199254740991.0
 
-/// A workspace's policy as held: its epoch (from 1), the SHA-256 hex of its normalized JSON, and that policy.
+/// A workspace's policy as held: its epoch (from 1), the SHA-256 hex of its canonical bytes, and that policy.
 struct SchedKept {
   epoch : Int64
   hash : String
   policy : form::Json
 }
 
-/// Whether `(epoch, hash)` stands over what is held (`held`: none held is epoch 0): the higher epoch, then the larger
-/// hash. The same either way round, so every station and device settles on one.
+/// Whether `(epoch, hash)` stands over what is held (none held: epoch 0, no hash), as `policy_wire_is_newer` says.
 fn sched_newer(epoch : Int64, hash : String, held : Option[SchedKept]) -> Bool {
   match held {
-    None => epoch > 0L
-    Some(h) => if epoch != h.epoch { epoch > h.epoch } else { sched_core::str_cmp(hash, h.hash) > 0 }
+    None => sched_core::policy_wire_is_newer(epoch, hash, 0L, "")
+    Some(h) => sched_core::policy_wire_is_newer(epoch, hash, h.epoch, h.hash)
   }
 }
 
-/// `j` with every object's keys ordered bytewise (`sched_core::str_cmp`), arrays as they are.
-fn sched_keys_ordered(j : form::Json) -> form::Json {
-  match j {
-    form::Json::Arr(xs) => {
-      let out : Array[form::Json] = []
-      for x in xs {
-        out.push(sched_keys_ordered(x))
-      }
-      form::Json::Arr(out)
-    }
-    form::Json::Obj(fields) => {
-      let out : Array[(String, form::Json)] = []
-      for kv in fields {
-        out.push((kv.0, sched_keys_ordered(kv.1)))
-      }
-      sched_core::stable_sort(out, sched_field_cmp)
-      form::Json::Obj(out)
-    }
-    _ => j
-  }
-}
-
-fn sched_field_cmp(a : (String, form::Json), b : (String, form::Json)) -> Int {
-  sched_core::str_cmp(a.0, b.0)
-}
-
-/// A policy as the stations keep it: its normalized JSON (keys ordered) and that JSON's SHA-256 hex, or None where
-/// `sched_core` refuses it (`scheduling_policy.pion` `canonical_policy`).
-fn sched_canonical(policy : form::Json) -> Option[(form::Json, String, String)] {
-  match sched_core::jget(sched_core::validate_policy_json(policy), "policy") {
-    Some(normalized) => {
-      let ordered = sched_keys_ordered(normalized)
-      let text = form::json_stringify(ordered)
-      Some((ordered, text, crypto::sha256_hex(text.to_bytes())))
-    }
-    None => None
-  }
-}
-
-/// What `GET /scheduling/policy` answered (`{ok, epoch, policyHash, policy}`), checked whole: Some of the policy it
-/// keeps, None where it keeps none or what it said is not one (`scheduling_policy.pion` `sched_policy_of_wire`).
+/// What `GET /scheduling/policy` answered (`{ok, epoch, policyHash, policy}`), checked whole by
+/// `sched_core::validate_policy_wire`: Some of the policy it keeps, None where it keeps none or what it said is not one.
 fn sched_kept_of_wire(body : base_codec::Json) -> Option[SchedKept] {
-  let epoch = match base_codec::json_get(body, "epoch") {
-    Some(base_codec::Json::Num(n, _)) if n >= 1.0 && n <= SCHED_EPOCH_MOST && n.to_int64().to_double() == n => n.to_int64()
+  let wire = match sched_core::validate_policy_wire(codec_to_form(body)) {
+    Ok(Some(w)) => w
     _ => return None
   }
-  let hash = match base_codec::json_get(body, "policyHash") {
-    Some(base_codec::Json::Str(h)) if h.length() == 64 => h
-    _ => return None
-  }
-  let given = match base_codec::json_get(body, "policy") {
-    Some(p) if present_obj(p) => codec_to_form(p)
-    _ => return None
-  }
-  match sched_canonical(given) {
-    Some((policy, text, sum)) if sum == hash && text.to_bytes().length() <= SCHED_POLICY_CANONICAL_MOST => Some(SchedKept::{ epoch, hash, policy })
-    _ => None
-  }
-}
-
-fn present_obj(j : base_codec::Json) -> Bool {
-  match j {
-    base_codec::Json::Obj(_) => true
-    _ => false
+  match form::parse_json(wire.text) {
+    Ok(policy) => Some(SchedKept::{ epoch: wire.epoch, hash: wire.hash, policy })
+    Err(_) => None
   }
 }
 

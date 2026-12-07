@@ -12,10 +12,11 @@ import "sched_core"
 
 let SQ_POLICY_PATH : String = "/scheduling/policy"
 
-fn sq_canon(policy : String) -> (form::Json, String, String) {
-  match sched_canonical(sq_form(policy)) {
-    Some(c) => c
-    None => panic("refused: " + policy)
+/// A policy's canonical bytes and hash, as `sched_core::canonical_policy_json` says them.
+fn sq_canon(policy : String) -> (String, String) {
+  match sched_core::canonical_policy_json(sq_form(policy)) {
+    Ok(c) => c
+    Err(_) => panic("refused: " + policy)
   }
 }
 
@@ -58,18 +59,12 @@ fn sq_form(text : String) -> form::Json {
 /// `policy` (JSON text) as a station kept at `epoch` answers it: `{ok, epoch, policyHash, policy}` with the hash of its
 /// normalized JSON.
 fn sq_answer(epoch : Int, policy : String) -> String {
-  let hash = match sched_canonical(sq_form(policy)) {
-    Some((_, _, h)) => h
-    None => panic("a policy sched_core refuses: " + policy)
-  }
+  let (_, hash) = sq_canon(policy)
   "{\"ok\":true,\"epoch\":" + epoch.to_string() + ",\"policyHash\":\"" + hash + "\",\"policy\":" + policy + "}"
 }
 
 fn sq_hash(policy : String) -> String {
-  match sched_canonical(sq_form(policy)) {
-    Some((_, _, h)) => h
-    None => panic("refused: " + policy)
-  }
+  sq_canon(policy).1
 }
 
 fn sq_kept(body : String) -> Option[SchedKept] {
@@ -120,7 +115,7 @@ test "sched policy: a station's answer is taken only whole, its hash that of its
   let reordered = "{\"rules\":[{\"spilloverOn\":[\"any\"],\"tiers\":[{\"pool\":\"edge\",\"name\":\"edge\"},{\"pool\":\"\",\"name\":\"rest\"}],\"match\":{\"kind\":\"chat_placement\"},\"id\":\"edge-first\"}],\"pools\":[{\"members\":[\"st3\"],\"name\":\"edge\"}],\"mode\":\"enforce\",\"version\":1}"
   sq_must(sq_hash(reordered) == ok.hash, "key order does not change the hash")
   // (the hash is SHA-256 of the normalized JSON with every object's keys ordered, as the stations hash it)
-  let (_, text, _) = sq_canon(p)
+  let (text, _) = sq_canon(p)
   sq_must(crypto::sha256_hex(text.to_bytes()) == ok.hash && text.starts_with("{\"accountPolicies\":[],\"accountResilience\":{"), "normalized, keys ordered: " + text)
   let none = "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null}"
   sq_must(sq_kept(none).is_none(), "none kept: nothing")
@@ -132,7 +127,7 @@ test "sched policy: a station's answer is taken only whole, its hash that of its
   sq_must(sq_kept(sq_answer(3, p).replace("\"epoch\":3", "\"epoch\":9007199254740991")).is_some(), "the last safe integer: taken")
   sq_must(sq_kept(sq_answer(3, p).replace("\"epoch\":3", "\"epoch\":\"3\"")).is_none(), "an epoch that is no number: dropped")
   let invalid = "{\"version\":7,\"mode\":\"enforce\"}"
-  sq_must(sched_canonical(sq_form(invalid)).is_none(), "sched_core refuses version 7")
+  sq_must(sched_core::canonical_policy_json(sq_form(invalid)) is Err(_), "sched_core refuses version 7")
   sq_must(sq_kept("{\"ok\":true,\"epoch\":3,\"policyHash\":\"" + sq_hex("a") + "\",\"policy\":" + invalid + "}").is_none(), "a policy sched_core refuses: dropped")
   // over 192 KiB once normalized: dropped, however well it hashes
   let members : Array[String] = []
@@ -140,7 +135,7 @@ test "sched policy: a station's answer is taken only whole, its hash that of its
     members.push("\"node-" + i.to_string() + "\"")
   }
   let big = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"many\",\"members\":[" + members.join(",") + "]}],\"rules\":[]}"
-  let (_, big_text, _) = sq_canon(big)
+  let (big_text, _) = sq_canon(big)
   sq_must(big_text.to_bytes().length() > 196608, "the big one is big: " + big_text.to_bytes().length().to_string())
   sq_must(sq_kept(sq_answer(4, big)).is_none(), "over 192 KiB: dropped")
 }
@@ -258,21 +253,31 @@ test "sched policy: shadow and off leave the least-busy pick and its hold as the
 }
 
 /// Stations as their rows, readings and overviews say them (JSON text, "" for none), placed by `policy` at 1 000 000 ms.
-fn sq_place(policy : String, rows : Array[(String, String, String)], preset : String = "") -> SchedPick {
-  let targets : Array[base_codec::Json] = []
-  let or_null = fn(t : String) -> base_codec::Json { if t == "" { base_codec::Json::Null } else { sq_json(t) } }
-  for r in rows {
-    targets.push(sched_target_of(sq_json(r.0), or_null(r.1), or_null(r.2)))
-  }
-  sched_choose(sq_some(sq_kept(sq_answer(1, policy))).policy, targets, SchedAsk::{
+fn sq_place(policy : String, rows : Array[(String, String, String)], preset : String = "", sticky : String = "") -> SchedPick {
+  sched_choose(sq_some(sq_kept(sq_answer(1, policy))).policy, sq_rows(rows), SchedAsk::{
     key: "new:chat-1",
     preset,
     runtime: "claude",
     model: "",
     requester: "lin@example.com",
-    sticky: "",
+    sticky,
     now_ms: 1000000.0,
   })
+}
+
+/// Rows, readings and overviews (JSON text, "" for none) as `sched_station_row` makes them.
+fn sq_rows(rows : Array[(String, String, String)]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let or_null = fn(t : String) -> base_codec::Json { if t == "" { base_codec::Json::Null } else { sq_json(t) } }
+  for r in rows {
+    out.push(sched_station_row(sq_json(r.0), or_null(r.1), or_null(r.2)))
+  }
+  out
+}
+
+/// The targets and accounts `sched_core` projects of rows (`sq_rows`).
+fn sq_world(rows : Array[(String, String, String)]) -> String {
+  form::json_stringify(sched_world(sq_rows(rows), "claude"))
 }
 
 fn sq_row(id : String, online : Bool, running : Int) -> String {
@@ -345,19 +350,56 @@ test "sched placement: a rule matches the preset picked and who asks" {
   sq_must(sq_picked(sq_place(by_preset, rows)) == "a", "no preset: the built-in rule, the least loaded")
 }
 
-test "sched placement: a station's facts as pion/sched reads them, of its raw reading" {
+test "sched placement: a station's facts as sched_core projects them, of its raw reading" {
   // (the station's own sampler's words: `cpuBusy` a share, `loadAvg`, memory available, GPUs)
   let host = "{\"os\":\"linux\",\"arch\":\"x64\",\"cpus\":16,\"cpuBusy\":{\"seconds\":61,\"share\":0.79},\"loadAvg\":[9,6.5,4],\"memory\":{\"totalBytes\":17179869184,\"availableBytes\":8589934592},\"disk\":{\"totalBytes\":1,\"freeBytes\":107374182400},\"gpus\":[{\"model\":\"g\"}]}"
   let row = sq_row("e", true, 2).replace("\"acceptAutoChats\":true", "\"acceptAutoChats\":true,\"mode\":\"tasks\"")
-  let t = sched_target_of(sq_json(row), sq_json(host), sq_json(sq_sched_ov("{\"labels\":{\"zone\":\"z1\"},\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\",\"expiresAtMs\":0}],\"egressGroup\":\"g1\",\"taskCpuSlots\":6}")))
-  let s = base_codec::json_stringify(t)
-  sq_must(s == "{\"id\":\"e\",\"kind\":\"rig\",\"wakeState\":\"hot\",\"acceptAutoChats\":true,\"os\":\"linux\",\"arch\":\"x64\",\"cpus\":16,\"memGiB\":16,\"diskGiB\":100,\"gpu\":true,\"labels\":{\"zone\":\"z1\"},\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"g1\",\"capacity\":{\"cpuSlots\":6},\"usage\":{\"cores\":16,\"load5m\":6.5,\"turns\":2,\"memPressure\":\"ok\",\"cpu\":0.79}}", s)
-  // (the minute's load is never taken for five minutes'; a share said plain is its busy share)
+  let said = sq_sched_ov("{\"labels\":{\"zone\":\"z1\"},\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\",\"expiresAtMs\":0}],\"egressGroup\":\"g1\",\"taskCpuSlots\":6,\"maxSessions\":8,\"activeSessions\":3}")
+  let w = sq_world([(row, host, said)])
+  sq_must(w == "{\"targets\":[{\"id\":\"e\",\"kind\":\"rig\",\"wakeState\":\"hot\",\"acceptAutoChats\":true,\"os\":\"linux\",\"arch\":\"x64\",\"cpus\":16,\"memGiB\":16,\"diskGiB\":100,\"gpu\":true,\"labels\":{\"zone\":\"z1\"},\"taints\":[{\"key\":\"k\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"g1\",\"capacity\":{\"cpuSlots\":6,\"maxSessions\":8},\"usage\":{\"cores\":16,\"cpu\":0.79,\"load5m\":6.5,\"turns\":2,\"activeSessions\":3,\"memPressure\":\"ok\"}}],\"accounts\":[{\"id\":\"legacy:e\",\"profileId\":\"legacy:e\",\"runtime\":\"claude\",\"billing\":\"prepaid\",\"hostStationId\":\"e\",\"shareScope\":\"host\"}]}", w)
+  // (the Node station's reading: memory used, as available; the minute's load never taken for five minutes')
   let node = "{\"cpus\":8,\"load\":0.5,\"cpuBusy\":0.25,\"memory\":{\"totalBytes\":1000,\"usedBytes\":900}}"
-  let u = base_codec::json_stringify(sched_target_of(sq_json(sq_row("n", true, 0)), sq_json(node), base_codec::Json::Null))
-  sq_must(u.contains("\"usage\":{\"cores\":8,\"turns\":0,\"memPressure\":\"warn\",\"cpu\":0.25}"), u)
-  // a station that says nothing of itself: its id, kind and whether it is up alone
-  sq_must(base_codec::json_stringify(sched_target_of(sq_json("{\"id\":\"x\",\"online\":false}"), base_codec::Json::Null, base_codec::Json::Null)) == "{\"id\":\"x\",\"kind\":\"station\",\"wakeState\":\"offline\"}", "bare")
+  let u = sq_world([(sq_row("n", true, 0), node, "")])
+  sq_must(u.contains("\"usage\":{\"cores\":8,\"cpu\":0.25,\"turns\":0,\"memPressure\":\"warn\"}"), u)
+  // a station that says nothing of itself: its id, kind and whether it is up alone, and its own account
+  sq_must(sq_world([("{\"id\":\"x\",\"online\":false}", "", "")]).starts_with("{\"targets\":[{\"id\":\"x\",\"kind\":\"station\",\"wakeState\":\"offline\"}],\"accounts\":[{\"id\":\"legacy:x\""), "bare")
+}
+
+test "sched placement: a chat stays on the station it was shown on through small swings of load" {
+  let any = "{\"version\":1,\"mode\":\"enforce\"}"
+  let four = "{\"cpus\":4}"
+  // (4 CPUs: 3 agents against 2, sticky on the busier, it stays)
+  sq_must(sq_picked(sq_place(any, [(sq_row("a", true, 3), four, ""), (sq_row("b", true, 2), four, "")], sticky="a")) == "a", "stays on a")
+  sq_must(sq_picked(sq_place(any, [(sq_row("a", true, 3), four, ""), (sq_row("b", true, 2), four, "")])) == "b", "none sticky: the least loaded")
+  // (3 against none: a lead the hold does not outweigh)
+  sq_must(sq_picked(sq_place(any, [(sq_row("a", true, 3), four, ""), (sq_row("b", true, 0), four, "")], sticky="a")) == "b", "moves for a large lead")
+  // (the policy refusing it: moves whatever the hold)
+  let tainted = sq_sched_ov("{\"taints\":[{\"key\":\"drain\",\"effect\":\"NoSchedule\"}]}")
+  sq_must(sq_picked(sq_place(any, [(sq_row("a", true, 0), four, tainted), (sq_row("b", true, 2), four, "")], sticky="a")) == "b", "moves where refused")
+}
+
+test "sched placement: a station's own accounts and session cap place a chat, spilling past a full one" {
+  let ladder = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"edge\",\"members\":[\"e\"]}],\"rules\":[{\"id\":\"edge\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"edge\",\"pool\":\"edge\"},{\"name\":\"rest\",\"pool\":\"\"}],\"spilloverOn\":[\"any\"]}]}"
+  let edge = fn(active : Int, summary : String) -> String {
+    sq_sched_ov("{\"egressGroup\":\"edge-net\",\"maxSessions\":8,\"activeSessions\":" + active.to_string() + ",\"accountSummary\":" + summary + "}")
+  }
+  let one = "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"activeSessions\":1,\"maxConcurrent\":4}]"
+  let backup = (sq_row("b", true, 0), "", "")
+  // 7 of 8 sessions: the edge, its egress group never laid on its accounts
+  sq_must(sq_picked(sq_place(ladder, [(sq_row("e", true, 1), "", edge(7, one)), backup])) == "e", "7/8: the edge")
+  sq_must(!sq_world([(sq_row("e", true, 1), "", edge(7, one))]).contains("\"accounts\":[{\"id\":\"summary:e:0\",\"profileId\":\"summary:e:0\",\"runtime\":\"claude\",\"billing\":\"prepaid\",\"hostStationId\":\"e\",\"shareScope\":\"host\",\"egressGroup\""), "no egress group made up for its account")
+  // 8 of 8 (one turn running): spilled to the backup
+  sq_must(sq_picked(sq_place(ladder, [(sq_row("e", true, 1), "", edge(8, one)), backup])) == "b", "8/8: spilled")
+  // no account to run on (`[]`), or none usable: spilled
+  sq_must(sq_picked(sq_place(ladder, [(sq_row("e", true, 0), "", edge(0, "[]")), backup])) == "b", "no account: spilled")
+  let spent = "[{\"runtime\":\"claude\",\"usableCount\":0}]"
+  sq_must(sq_picked(sq_place(ladder, [(sq_row("e", true, 0), "", edge(0, spent)), backup])) == "b", "none usable: spilled")
+  // its account at its own cap: spilled
+  let capped = "[{\"runtime\":\"claude\",\"usableCount\":1,\"activeSessions\":4,\"maxConcurrent\":4}]"
+  sq_must(sq_picked(sq_place(ladder, [(sq_row("e", true, 0), "", edge(4, capped)), backup])) == "b", "account at its cap: spilled")
+  // edge alone, full: refused, never another station
+  let edge_only = ladder.replace(",{\"name\":\"rest\",\"pool\":\"\"}", "")
+  sq_must(sq_picked(sq_place(edge_only, [(sq_row("e", true, 0), "", edge(8, one)), backup])) == "refused", "edge alone, full: refused")
 }
 
 // ── through the core, as a station tells it ──
@@ -383,6 +425,8 @@ test "sched placement through the core: the reading a station's stream said, not
   let st2 = ChStation::new()
   let st3 = ChStation::new()
   let core = sq_core(rt, st1, st2, st3)
+  // (Oak far busier than Elm: past the hold a page shown on it keeps, `prefer.stickyStation`)
+  ch_overview(core, "st3", sq_ov(12, ""))
   let _ = sq_shown(core, 1)
   st1.answer("GET", SQ_POLICY_PATH, 404, "{}")
   st2.answer("GET", SQ_POLICY_PATH, 404, "{}")
