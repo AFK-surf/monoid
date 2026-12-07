@@ -171,7 +171,9 @@ test "a chat's next value read whole anew, or with older posts come before, look
   let o0 = chat_opening("ws1/st1", "big", v0)
   // the same chat's value read whole anew (as the core sends one): no post the same JSON, each read again
   let fresh = op_json(v0.stringify())
+  let indexed = opening_indexed.v
   let (looks, o1) = op_looked("big", fresh)
+  if opening_indexed.v != indexed { panic("a value read whole anew indexed the posts before") }
   if looks > 4 * n { panic("a value read whole anew: \{looks} looks for \{n} posts") }
   if op_kept(o1, o0) != 0 { panic("a value read whole anew kept \{op_kept(o1, o0)}") }
   if op_said(o1) != op_fresh("ws1/st1", fresh) { panic("a value read whole anew said otherwise") }
@@ -186,7 +188,9 @@ test "a chat's next value read whole anew, or with older posts come before, look
     both.push(m)
   }
   let v2 = op_chat(both)
+  let indexed = opening_indexed.v
   let (looks, o2) = op_looked("big", v2)
+  if opening_indexed.v != indexed + 1 { panic("older posts come before: indexed \{opening_indexed.v - indexed} times") }
   if looks > 4 * (500 + n) { panic("older posts come before: \{looks} looks for \{500 + n} posts") }
   if op_kept(o2, o1) != n { panic("older posts come before: \{op_kept(o2, o1)} kept of \{n}") }
   if op_said(o2) != op_fresh("ws1/st1", v2) { panic("older posts come before said otherwise") }
@@ -195,6 +199,16 @@ test "a chat's next value read whole anew, or with older posts come before, look
   let (looks, o5) = op_looked("big", op_chat(both))
   if looks != both.length() - 1 { panic("a post come: \{looks} looks for \{both.length()} posts") }
   if op_kept(o5, o2) != both.length() - 1 { panic("a post come: \{op_kept(o5, o2)} kept") }
+  // the last post changed where it is (as an agent's words come): read again in its place, nothing indexed
+  let edited = both.copy()
+  edited[edited.length() - 1] = op_json("{\"seq\":\{n + 500},\"authorKind\":\"person\",\"text\":\"改了\",\"by\":{\"picture\":\"p-edit\"}}")
+  let v6 = op_chat(edited)
+  let indexed = opening_indexed.v
+  let (looks, o6) = op_looked("big", v6)
+  if opening_indexed.v != indexed { panic("the last post changed: the posts before indexed") }
+  if looks != edited.length() { panic("the last post changed: \{looks} looks for \{edited.length()} posts") }
+  if op_kept(o6, o5) != edited.length() - 1 { panic("the last post changed: \{op_kept(o6, o5)} kept") }
+  if op_said(o6) != op_fresh("ws1/st1", v6) || !(op_said(o6).contains("p-edit")) { panic("the last post changed said otherwise") }
   // posts with no key, or many of one key, read whole anew: still a few looks each
   let keyless : Array[codec::Json] = []
   for i in 0..<n {

@@ -1446,8 +1446,12 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
         break
       }
     }
-    // (none of the posts before left past the last found: one come after them, as posts come, looked up by no key)
-    if post is Option::None && from < was.length() {
+    // (where the last found was followed, a post of the same key: that post changed, or the value was read whole anew,
+    // read again in its place, nothing looked up)
+    if post is Option::None && from < was.length() && opening_same_post(was[from].raw, m) {
+      from = from + 1
+    } else if post is Option::None && from < was.length() {
+      // (none of the posts before left past the last found: one come after them, as posts come, looked up by no key)
       let key = opening_post_key(m)
       if key != "" {
         let index = match by_key {
@@ -1465,6 +1469,7 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
               }
             }
             by_key = Some(index)
+            opening_indexed.v += 1
             index
           }
         }
@@ -1509,6 +1514,19 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
   }
   chat_openings.push(o)
   o
+}
+
+///|
+/// Whether posts `a` and `b` are the same post of a chat by their key (opening_post_key's), however their JSON differs.
+fn opening_same_post(a : codec::Json, b : codec::Json) -> Bool {
+  match (settings::field(Some(a), "seq"), settings::field(Some(b), "seq")) {
+    (Some(codec::Json::Number(x, _)), Some(codec::Json::Number(y, _))) => x == y
+    (Some(codec::Json::Number(_, _)), _) | (_, Some(codec::Json::Number(_, _))) => false
+    _ => {
+      let out = settings::text(Some(a), "outgoing")
+      out != "" && out == settings::text(Some(b), "outgoing")
+    }
+  }
 }
 
 ///|
