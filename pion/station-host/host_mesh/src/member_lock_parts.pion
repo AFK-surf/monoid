@@ -356,7 +356,7 @@ fn has_personal_chain_for(store : station_cloud::CloudStore, sub : String) -> Bo
 fn logs_of_ws(store : station_cloud::CloudStore, ws_opt : Option[String], ws_id : String, now_d : Double) -> Array[String] {
   let l = match store.lock_of(ws_opt) { Some(kl) => kl; None => return [] }
   let st = match l.state { Some(s) => s; None => return [] }
-  let needed = store.needs(now_d, ws=ws_opt)
+  let needed : Map[String, Bool] = match st.moved { Some(_) => store.needs(now_d, ws=ws_opt); None => Map::new() }
   if needed.length() > 0 {
     let out : Array[String] = []
     for k in needed.keys() { out.push(k) }

@@ -49,7 +49,7 @@ import { laterSleep } from "../runtime.ts";
 import { Marks } from "../reactive.ts";
 import { ofAddress } from "../workspace.ts";
 import { type Device as PersonDevice, type PersonalEnv, type Stated, type Statements, checkChain, personOf, personRules } from "../personal-lock.ts";
-import { CHAIN_MOST, type Folded, type InForce, allFoldedDevices, bodyHash, bodyRefused, fold, goodFor, inForce, lackingOf, movedRoot, wsTag } from "../lock-moved.ts";
+import { CHAIN_MOST, type Folded, type InForce, allFoldedDevices, bodyHash, bodyRefused, chainSettings, fold, goodFor, inForce, lackingOf, movedRoot, wsTag } from "../lock-moved.ts";
 import { type Said, bindBytes, bodiesOf, byHash, plan, prevOf, rootOf as rootNamed } from "../lock-statements.ts";
 import { HAND_OVER_FIRST_SECS, HAND_OVER_FROM, type HandOverPlan, type Who, ableBuild, ableLarge, handOverPlan, mayHandOver } from "../lock-handover.ts";
 import { LOGS_BEFORE, MOVED_FROM_BUILD } from "../../../../shared/moved-from.ts";
@@ -547,7 +547,9 @@ const notTrustedHere = (): CoreError => new CoreError("lock_moved", t("core-misc
 /// the span it stands for. Every reader reads what is given and none writes on it (src/lock-moved.ts `Folded`, read
 /// only).
 export function inForceOf(inner: Inner, ws: string, entries: readonly Entry[] = held(inner, ws)?.entries ?? []): InForce {
-  if (movedRoot(entries) === null) return { said: "chain", root: null, f: fold(entries) };
+  // (moved nowhere: folded, but where it binds members to their own logs, each bound member's devices as their log
+  // held here says them, src/lock-moved.ts `linearOf`, made and kept as a moved one is)
+  if (movedRoot(entries) === null && !bindsLogs(entries)) return { said: "chain", root: null, f: fold(entries) };
   // (each read as a reader reads it, so a topic made of it is made again as one changes)
   const logs = inner.data.record("lockLogs", ws);
   const bodies = inner.data.record("lockBodies", ws);
@@ -567,6 +569,14 @@ export function inForceOf(inner: Inner, ws: string, entries: readonly Entry[] = 
   // of their own, never on the read that made it, views/vault.ts vaultCome)
   if (entries === held(inner, ws)?.entries) inner.runner.fork(laterSleep(0).pipe(Effect.andThen(Effect.sync(() => (keepSafe(inner, ws), inner.syncWorkspaceAuth?.(ws), vaultCome(inner, ws))))));
   return made;
+}
+
+/// Whether a chain that moved nowhere binds any member to a log of their own (`person`), not turned off: its state in
+/// force is then made of those logs too (`inForceOf`).
+function bindsLogs(entries: readonly Entry[]): boolean {
+  if (!entries.some((e) => e.kind === "person")) return false;
+  const f = fold(entries);
+  return !f.disabled && f.persons.size > 0;
 }
 
 /// Whether `ws` is in safe mode, by the lock this device holds there: a chain not turned off, as folded, or, moved, the
@@ -1338,7 +1348,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           // comes and before its `moved`, `movedBySelf`; read whoever's turn it is yet, since 14 days pass on the clock
           // alone, `mayHandOver`)
           const owns = handsOver(inner) && (entries ?? was?.entries ?? []).length > 0 && fold(entries ?? was!.entries).members.get(sub)?.role === "owner";
-          const { bodies, lacking, logs, complete, still } = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: moves || owns });
+          // (and of a chain that moved nowhere binding members to their own logs: those logs, which its state in force
+          // is made of, `inForceOf`)
+          const binds = bindsLogs(entries ?? was?.entries ?? []);
+          const { bodies, lacking, logs, complete, still } = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: moves || owns || binds });
           const reset = head === null ? get(r.success, "reset") : null;
           // (whole: what the moved state is made of given in full, where it gives it)
           return { id, head: named, entries: shown, parts, known, bodies, lacking, logs, reset, receiptOnly: false, whole: complete, readNo, still };
@@ -1790,6 +1803,8 @@ function actOf(inner: Inner, ws: string, e: Entry, shown: boolean): { act: Act |
       return { act: "removeStation", name };
     case "disable":
       return { act: "disable", name };
+    case "settings":
+      return { act: "switchToMonoid", name };
   }
   return { act: null, name };
 }
@@ -2062,7 +2077,9 @@ function refused(inner: Inner, ws: string, station: string, theirs: unknown, tol
   heardLeft(inner, ws, station, told?.left);
   const h = held(inner, ws);
   const base = p.base ?? bases.get(inner) ?? null;
-  const f = stateOf(inner, ws, h?.entries ?? []);
+  // (whether the lock held names it: where the chain moved nowhere, the chain's own word, whatever its bound members'
+  // logs say of their devices, which the station's refusal of its person's own lock tells, `offOwnLock`)
+  const f = movedHere(inner, ws) ? stateOf(inner, ws, h?.entries ?? []) : fold(h?.entries ?? []);
   // Its own lock is another (another genesis: another branch of this one is not): no approval in this one lets this
   // device in there, however often it is tried.
   const said = readHead(theirs);
@@ -2340,6 +2357,16 @@ function onOwnLock(inner: Inner, ws: string, id: string): { sub: string; key: st
   if (d === undefined || d.sub !== sub || d.kind !== "app") return null;
   const on = [...(inner.adb.personal().chain(sub)?.devices.values() ?? [])].find((x) => x.id === id);
   return on === undefined ? null : { sub, key: on.key };
+}
+
+/// Whether `id` is a web page of `sub`'s their own log approved, where the chain held moved nowhere and binds them to
+/// that log (the one pinned here): what lets it in is that log, not the chain, which may name no such device.
+function boundWeb(inner: Inner, ws: string, sub: string, id: string): boolean {
+  const h = held(inner, ws);
+  if (!h?.head) return false;
+  const f = stateOf(inner, ws, h.entries);
+  const d = f.devices.get(id);
+  return d?.kind === "web" && d.sub === sub && f.persons.get(sub) === inner.adb.personal().root(sub) && fold(h.entries).devices.get(id)?.sub !== sub;
 }
 
 /// How this device signs for its person in workspace `ws` now, where that is in security mode (`locked`): with this
@@ -3959,7 +3986,10 @@ export function lockView(inner: Inner, ws: string): J {
   // Made its person's only trusted device here (`lock.restartOwn`) while the workspace binds the lock of before
   // (`reboundIn`): the stations let it in by that lock alone, so an entry of its own in this one confirms nothing.
   const reboundHere = locked && !waits && reboundIn(inner, ws);
-  const ownDev = base ? allFoldedDevices(f).find((d) => d.id === base && (sub === null || d.sub === sub) && live(d, at) !== undefined) : undefined;
+  // (this device's own standing as the chain held says it where it moved nowhere, as before its bound members' logs were
+  // read with it: whether its person's own lock lets it in is `own`, `reboundHere` and `onBoundPerson`'s to say)
+  const ownOf = force.said === "chain" && force.checked !== undefined ? fold(h?.entries ?? []) : f;
+  const ownDev = base ? allFoldedDevices(ownOf).find((d) => d.id === base && (sub === null || d.sub === sub) && live(d, at) !== undefined) : undefined;
   const mine = off || reboundHere || reopened ? undefined : base ? (ownDev ?? (onBoundPerson(inner, ws) ? { id: base, sub: inner.workspaces.owner(ws), kind: "app" } : undefined)) : undefined;
   const role = str(get(v, "role")) ?? "member";
   const manages = role === "owner" || role === "admin";
@@ -4176,14 +4206,15 @@ export function lockView(inner: Inner, ws: string): J {
   const root = movedHere(inner, ws) && role === "owner" && force.said !== "waiting" ? rootOf(inner, ws) : null;
   const rootText = root !== null && root.sub !== sub ? t("core-misc.lock.rootOnlyPage", { name: root.name }) : null;
   const onAgain = root !== null && root.sub === sub && force.said === "off" && !reopened;
-  const legacyOrigin = locked && root !== null && root.sub === sub && signs && force.said === "on"
-    ? legacyLockOrigin(force.settings?.origins)
-    : null;
+  // (moved nowhere: the chain's settings, as its genesis and an owner's `settings` since left them, `chainSettings`)
   const activeOrigins = force.said === "on"
     ? force.settings?.origins
-    : force.said === "chain" && locked && h?.entries[0]?.kind === "genesis"
-      ? arr(get(h.entries[0].body, "origins")).filter((x): x is string => typeof x === "string")
+    : force.said === "chain" && locked && h?.head
+      ? chainSettings(h.entries)?.origins
       : undefined;
+  const legacyOrigin = locked && signs && ((root !== null && root.sub === sub && force.said === "on") || (force.said === "chain" && role === "owner"))
+    ? legacyLockOrigin(activeOrigins)
+    : null;
   const youDevices = locked ? members.flatMap((m) => (m.you ? m.groups.flatMap((g) => g.devices) : [])) : [];
   let hasMonoidDev = false;
   let hasStillFailDev = false;
@@ -4614,6 +4645,12 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
             }));
           break;
         }
+        // (where the chain moved nowhere and binds them to their own log, a web page of theirs that log approved, not the
+        // chain: taken off there, as it counts here by that log alone, src/lock-moved.ts `linearOf`)
+        if (!movedHere(inner, c.workspace) && boundWeb(inner, c.workspace, sub, param("device"))) {
+          result = yield* webMoved(inner, sub, c.workspace, param("device"), "web.remove");
+          break;
+        }
         // (on the chain, the vaults read first while the device is still in: views/vault.ts `levelVaults`)
         result = movedHere(inner, c.workspace) ? yield* webMoved(inner, sub, c.workspace, param("device"), "web.remove") : yield* Effect.andThen(levelVaults(inner, c.workspace), lock.append("device.remove", { id: param("device") }));
         break;
@@ -4632,8 +4669,7 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
         break;
       }
       case "switchToMonoid":
-        if (!movedHere(inner, c.workspace)) return yield* Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
-        result = yield* switchToMonoidMoved(inner, sub, c.workspace);
+        result = movedHere(inner, c.workspace) ? yield* switchToMonoidMoved(inner, sub, c.workspace) : yield* switchToMonoidLinear(inner, sub, c.workspace, lock);
         break;
       // The chain handed over to its people's own logs: where chains are handed over by themselves (`handsOver`; it moves
       // by itself, `movedBySelf`, asking nobody, so the page offers no button for it), or the host is one made for tests;
@@ -6347,13 +6383,8 @@ function switchToMonoidMoved(inner: Inner, sub: string, ws: string): Effect.Effe
     const st = force.settings;
     const email = force.f.members.get(sub)?.email;
     if (st === undefined || email === undefined) return Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
-    if (legacyLockOrigin(st.origins) === null) return Effect.succeed(null);
-    const nextOrigins: string[] = [MONOID_ORIGIN];
-    for (const raw of st.origins) {
-      const norm = raw.replace(/\/+$/, "");
-      if (PUBLIC_ORIGINS[norm] === "https://app.still.fail" || norm === MONOID_ORIGIN) continue;
-      if (!nextOrigins.includes(raw)) nextOrigins.push(raw);
-    }
+    const nextOrigins = monoidOrigins(st.origins);
+    if (nextOrigins === null) return Effect.succeed(null);
     const name = nameOf(inner, ws);
     return sayMoved(
       inner,
@@ -6363,6 +6394,44 @@ function switchToMonoidMoved(inner: Inner, sub: string, ws: string): Effect.Effe
       { act: "switchToMonoid", name },
       t("core-misc.lock.reason.switchToMonoid"),
     );
+  });
+}
+
+/// The origins a lock switched to monoid says: monoid's first, then each of `origins` that is neither still.fail's nor
+/// monoid's; null where its first public origin is not still.fail's (nothing to switch).
+function monoidOrigins(origins: readonly string[]): string[] | null {
+  if (legacyLockOrigin(origins) === null) return null;
+  const next: string[] = [MONOID_ORIGIN];
+  for (const raw of origins) {
+    const norm = raw.replace(/\/+$/, "");
+    if (PUBLIC_ORIGINS[norm] === "https://app.still.fail" || norm === MONOID_ORIGIN) continue;
+    if (!next.includes(raw)) next.push(raw);
+  }
+  return next;
+}
+
+/// Where the chain moved nowhere, an owner switches the lock's active origin from still.fail's to monoid's on the chain
+/// itself (`settings`, the same origins, `rp_id` and control plane's keys a moved workspace's `open` says:
+/// `switchToMonoidMoved`), asked once, committed to the cloud first as every entry is (`Lock.append`). Only once every
+/// station of the lock says it takes such an entry: one that does not would refuse it, and every entry after it (as
+/// `bindPerson` waits for `person`). Refused where the lock is off or the person is no owner; nothing where its first
+/// origin is not still.fail's.
+function switchToMonoidLinear(inner: Inner, sub: string, ws: string, lock: Lock): Effect.Effect<unknown, CoreError> {
+  return Effect.gen(function* () {
+    const h = held(inner, ws);
+    const f = h?.head ? fold(h.entries) : null;
+    const st = f === null ? null : chainSettings(h!.entries);
+    if (f === null || f.disabled || f.members.get(sub)?.role !== "owner" || st === null) return yield* Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
+    const origins = monoidOrigins(st.origins);
+    if (origins === null) return null;
+    for (const id of f.stations.keys()) {
+      const r = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", "/lock?after=999999999", null, { quiet: true, dial: true }));
+      const name = stationNamesOf(inner, ws, [id]);
+      if (r._tag !== "Success") return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.stationOffline", { name })));
+      if (!arr(get(r.success, "takes")).includes("settings")) return yield* Effect.fail(new CoreError("lock_station_old", t("core-misc.lock.upgrade.station", { name })));
+    }
+    yield* askPerson(inner, t("core-misc.lock.reason.switchToMonoid"));
+    return yield* lock.append("settings", { origins, rp_id: MONOID_RP_ID, cloud_keys: st.cloud_keys });
   });
 }
 
@@ -6562,6 +6631,7 @@ function subjectOf(e: Entry): string | null {
     case "station.remove":
       return typeof b.key === "string" ? `station ${b.key}` : null;
     case "disable":
+    case "settings":
       return "lock";
   }
   return null;

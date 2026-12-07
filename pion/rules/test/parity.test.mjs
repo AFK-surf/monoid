@@ -58,11 +58,11 @@ const EXPECTED_EXPORTS = [
   "vault_supersedes_js", "item_supersedes_js",
   "tie_of_js", "fork_before_js", "lock_chain_js", "person_chain_js",
   "roster_js", "carried_js", "roster_carried_js", "roster_moved_js",
-  "state4_js", "state4_carried_js", "state4_moved_js",
+  "state4_js", "state4_carried_js", "state4_moved_js", "linear_js",
   "bind_digest_js", "ws_tag_js", "body_hash_js", "body_refusal_js",
 ];
 
-test("export surface parity (all 37 functions) and Cloudflare Worker zero-RNG load", () => {
+test("export surface parity (all 38 functions) and Cloudflare Worker zero-RNG load", () => {
   for (const name of EXPECTED_EXPORTS) {
     assert.equal(typeof mbRules[name], "function", `MoonBit missing ${name}`);
     assert.equal(typeof pionRules[name], "function", `Pion missing ${name}`);
@@ -653,4 +653,40 @@ test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity",
   const piCh = pionRules.person_chain_js([gA, eA1, eA2SecondKey, eA2Revoke], rootA, realCrypto);
   assert.deepEqual(piCh, mbCh, "person_chain_js parity on recovery_pub branching");
   assert.ok(canonical({ v: 1 }) === '{"v":1}');
+});
+
+test("linear_js (a chain that did not move read with its members' own logs) and `settings` parity", async () => {
+  const { endpointProof, sigValid, taggedSigValid, validKeyId } = await import("../../../shared/lock.ts");
+  const { signers } = await import("../../../station/test/lock-chains.ts");
+  const { AT, after, bobLog, linearChain } = await import("../../../station/test/lock-linear.ts");
+  const crypto = { sha256Hex: (s) => createHash("sha256").update(s).digest("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
+  const settings = { origins: ["https://app.monoid.build", "https://example.test"], rp_id: "app.monoid.build", cloud_keys: { keys: [{ kid: "k9" }] } };
+  const chains = [
+    linearChain(false),
+    linearChain(true),
+    linearChain(true, [after("settings", settings, signers[0])]),
+    linearChain(true, [after("settings", { origins: ["https://app.monoid.build"], rp_id: "app.monoid.build" }, signers[0])]),
+    linearChain(true, [after("settings", settings, signers[1])]),
+    linearChain(true, [after("settings", { origins: [], rp_id: "x" }, signers[0])]),
+    linearChain(true, [after("settings", { origins: ["a"], rp_id: "" }, signers[0])]),
+    linearChain(true, [after("member.remove", { sub: "bob" }, signers[0])]),
+    linearChain(true, [after("disable", {}, signers[0])]),
+  ];
+  const logs = [[], [bobLog()], [bobLog(["phone"])], [bobLog(["phone", "web"])], [bobLog(["phone", "web", "web.remove"])], [bobLog(["phone", "laptop.remove"])], [bobLog(["phone"]).slice(0, 1), [{ bogus: 1 }]]];
+  let checks = 0;
+  for (const [ci, chain] of chains.entries()) {
+    const fMb = mbRules.fold_held_js(chain, null, crypto);
+    const fPi = pionRules.fold_held_js(chain, null, crypto);
+    assert.deepEqual(stripHandles(fPi), stripHandles(fMb), `fold_held_js chain ${ci}`);
+    if ("error" in fMb) continue;
+    for (const [li, given] of logs.entries()) {
+      for (const now of [AT, AT + 200, AT + 29 * 86400, AT + 31 * 86400]) {
+        const mb = mbRules.linear_js(fMb.rules, given, now, crypto);
+        const pi = pionRules.linear_js(fPi.rules, given, now, crypto);
+        assert.deepEqual(stripHandles(pi), stripHandles(mb), `linear_js chain ${ci} logs ${li} now ${now}`);
+        checks++;
+      }
+    }
+  }
+  assert.ok(checks > 100);
 });

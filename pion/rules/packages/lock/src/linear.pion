@@ -1,0 +1,171 @@
+///| A workspace chain that did not move, read with its members' own logs (`rules/src/lock/linear.mbt`).
+
+pub struct Linear {
+  lock : LockState
+  needs : Array[String]
+  from : Double
+  until : Double
+}
+
+/// `s` with each bound member's devices as their log (`chains`) says at `now` (`resolve_linear_persons`).
+pub fn resolve_linear_persons(
+  s : LockState,
+  chains : Array[Array[form::Json]],
+  now : Double,
+  c : Crypto,
+) -> Linear {
+  let inf = 1.0 / 0.0
+  let moved = match s.moved {
+    Some(_) => true
+    None => false
+  }
+  if s.disabled || moved || s.persons.length() == 0 {
+    return Linear::{ lock: s, needs: [], from: -inf, until: inf }
+  }
+  let out = LockState::{
+    ws: s.ws,
+    seq: s.seq,
+    head: s.head,
+    genesis: s.genesis,
+    origins: s.origins,
+    rp_id: s.rp_id,
+    cloud_keys: s.cloud_keys,
+    members: s.members,
+    devices: form::OrderedMap::new(),
+    sign_keys: form::OrderedMap::new(),
+    extra_devices: [],
+    passkeys: s.passkeys,
+    signed: form::OrderedMap::new(),
+    stations: s.stations,
+    gateways: s.gateways,
+    persons: s.persons,
+    disabled: s.disabled,
+    moved: s.moved,
+  }
+  let devs = s.devices.entries()
+  let mut i = 0
+  while i < devs.length() {
+    let (id, d) = devs[i]
+    if !linear_by_log(s, d) {
+      out.devices.set(id, d)
+      match s.sign_keys.get(id) {
+        Some(ks) => out.sign_keys.set(id, ks)
+        None => ()
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < s.extra_devices.length() {
+    let entry = s.extra_devices[i]
+    if !linear_by_log(s, entry.0) {
+      out.extra_devices.push(entry)
+    }
+    i = i + 1
+  }
+  let signed = s.signed.keys()
+  i = 0
+  while i < signed.length() {
+    if !linear_bound(s, signed[i]) {
+      out.signed.set(signed[i], true)
+    }
+    i = i + 1
+  }
+  let needs : Array[String] = []
+  let mut from = -inf
+  let mut until = inf
+  let persons = s.persons.entries()
+  i = 0
+  while i < persons.length() {
+    let (sub, root) = persons[i]
+    i = i + 1
+    if !s.members.contains(sub) {
+      continue
+    }
+    let p = match linear_log(chains, sub, root, c) {
+      Some(p) => p
+      None => {
+        if !str_in(needs, root) {
+          needs.push(root)
+        }
+        continue
+      }
+    }
+    let pdevs = p.devices.values()
+    let mut di = 0
+    while di < pdevs.length() {
+      let d = pdevs[di]
+      put_member_device(
+        out,
+        Device::{ id: d.id, sub: sub, kind: "app", label: d.label, sign_key: d.sign_key, endpoints: None, exp: None, by: None, own: true },
+        d.sign_keys,
+      )
+      match d.sign_key {
+        Some(_) => out.signed.set(sub, true)
+        None => ()
+      }
+      di = di + 1
+    }
+    let pwebs = p.webs.values()
+    let mut wi = 0
+    while wi < pwebs.length() {
+      let w = pwebs[wi]
+      let xs = [w.at - web_skew_secs, w.exp]
+      let mut xi = 0
+      while xi < xs.length() {
+        let x = xs[xi]
+        if x <= now {
+          if x > from {
+            from = x
+          }
+        } else if x < until {
+          until = x
+        }
+        xi = xi + 1
+      }
+      if w.at <= now + web_skew_secs && now < w.exp {
+        put_member_device(
+          out,
+          Device::{ id: w.id, sub: sub, kind: "web", label: w.label, sign_key: None, endpoints: None, exp: Some(w.exp), by: None, own: true },
+          [],
+        )
+      }
+      wi = wi + 1
+    }
+  }
+  Linear::{ lock: out, needs: needs, from: from, until: until }
+}
+
+fn linear_bound(s : LockState, sub : String) -> Bool {
+  s.persons.contains(sub) && s.members.contains(sub)
+}
+
+/// A device of the chain's that goes by its member's bound log instead: an app, never a web page.
+fn linear_by_log(s : LockState, d : Device) -> Bool {
+  d.kind == "app" && linear_bound(s, d.sub)
+}
+
+/// Member `sub`'s log of genesis hash `root` among `chains`, folded: the first given that is that log and folds.
+fn linear_log(chains : Array[Array[form::Json]], sub : String, root : String, c : Crypto) -> Option[Person] {
+  let mut i = 0
+  while i < chains.length() {
+    let chain = chains[i]
+    i = i + 1
+    if chain.length() == 0 || !opt_str_eq(text_of(field(Some(chain[0]), "ws")), person_ws(sub)) {
+      continue
+    }
+    match entry_hash(chain[0], c) {
+      Ok(g) => {
+        if g != root {
+          continue
+        }
+      }
+      Err(_) => continue
+    }
+    match fold_person(chain, sub, c) {
+      Ok(p) => return Some(p)
+      Err(_) => ()
+    }
+  }
+  None
+}

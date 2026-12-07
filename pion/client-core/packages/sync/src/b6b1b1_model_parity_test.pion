@@ -347,6 +347,7 @@ fn rm_compare_keeper(
         root_in: false,
         root_sub: None,
         state: st,
+        chain: None,
       }
     }
     Err(e) => panic("chain fold failed: " + lock::error_msg(e))

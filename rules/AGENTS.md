@@ -43,6 +43,14 @@
   canonical `{v: 1, sub, t, root, genesis}`), enabling stations and peers to deterministically advance personal-lock root
   selection across the connected succession component (`A -> B -> C` and concurrent `B1`/`B2`) without trusting vault
   epochs or station-fabricated chains.
+- A chain that did not move is read with the logs it binds its members by (`person`; `linear.mbt`
+  `resolve_linear_persons`): each bound member has the app devices their log says, none of the chain's (none at all
+  where that log is not given: that member alone, fail closed, its genesis in `needs`), and its web pages by the keeper's
+  clock (as `state4` counts them) beside those the chain names, which stay by their entries (a device approves a web
+  page on a chain that did not move), so a change of a person's own lock counts at once in every workspace that binds them,
+  nothing signed on any workspace's chain. Every reader reads it so (station `Cloud.linearOf`, Pion `linear_cached`, the
+  core's `linearOf`). `settings {origins, rp_id, cloud_keys?}` is an owner's entry, as `cloud_keys` is; a device writes
+  it only once every station of the lock says `settings` in its `takes` (an older one refuses it and all after it).
 - Once a chain moved, the station and the core read it with `state4_moved` and `roster_moved`, as it moved beside the
   logs (the model's D6, the lead's, 2026-11-14): what the logs have not said yet of someone it named, it still says
   (`roster.mbt` `Carried`, `state4.mbt` `carry_of`), so `moved` alone hands it over, nobody waited for or asked. A

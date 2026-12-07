@@ -205,6 +205,7 @@ fn ClientCore::show_failed_lock_replay(self : ClientCore, ws : String, original 
     "station" => Some("protectStation")
     "station.remove" => Some("removeStation")
     "disable" => Some("disable")
+    "settings" => Some("switchToMonoid")
     _ => None
   }
   let name = self.lock_what_of(ws, entry)

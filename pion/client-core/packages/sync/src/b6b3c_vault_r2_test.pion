@@ -138,7 +138,7 @@ fn r2_moved_state(root : form::Json) -> views::EffectiveLockState {
     Ok(st) => st
     Err(e) => panic(lock::error_msg(e))
   }
-  views::EffectiveLockState::{ ws: LW_WS, moved: true, moved_root: Some("root"), on: "on", safe_mode: true, root_in: true, root_sub: Some("u-alice"), state }
+  views::EffectiveLockState::{ ws: LW_WS, moved: true, moved_root: Some("root"), on: "on", safe_mode: true, root_in: true, root_sub: Some("u-alice"), state, chain: None }
 }
 
 test "vault B6b-3c R2: a moved app admission cannot carry unrelated changes across an unlock" {

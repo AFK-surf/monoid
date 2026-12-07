@@ -996,7 +996,7 @@ test("a hello bringing its person's own lock is let in on it where its member bo
   assert.throws(() => inLockBringing(cloud, admitted(phone.base), "member", endpoint, { lock: { person: before } }), LockRefusal);
   // The station says what it knows, for a device to ask before it writes such an entry.
   const viewer = admitted(first.base).viewer;
-  assert.deepEqual((lockRoute(cloud, "GET", [], Buffer.alloc(0), viewer)[1] as { takes: string[] }).takes, ["person"]);
+  assert.deepEqual((lockRoute(cloud, "GET", [], Buffer.alloc(0), viewer)[1] as { takes: string[] }).takes, ["person", "settings"]);
   // Told a device was taken off before anyone brings the chain, and after a restart it remembers.
   const next = [...chain];
   entry(next, "device", { key: phone.key.id, id: phone.base.hex, label: "phone" }, first.key);

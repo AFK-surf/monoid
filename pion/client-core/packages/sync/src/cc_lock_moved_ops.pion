@@ -107,18 +107,11 @@ fn ClientCore::switch_to_monoid_moved_k(self : ClientCore, ws : String, k : (Res
     }
   }
   let st = force.state
-  if legacy_lock_origin(st.origins).is_none() {
-    k(Ok(base_codec::json_null()))
-    return
-  }
-  let next : Array[String] = [MONOID_ORIGIN]
-  for i in 0..<st.origins.length() {
-    let norm = trim_slashes(st.origins[i])
-    if public_origin(norm) == Some("https://app.still.fail") || norm == MONOID_ORIGIN {
-      continue
-    }
-    if !next.contains(st.origins[i]) {
-      next.push(st.origins[i])
+  let next = match monoid_origins(st.origins) {
+    Some(o) => o
+    None => {
+      k(Ok(base_codec::json_null()))
+      return
     }
   }
   let name = self.moved_ws_name(ws)

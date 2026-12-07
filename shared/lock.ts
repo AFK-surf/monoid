@@ -441,6 +441,17 @@ export function state4Moved(ws: string, chain: Entry[], chains: unknown[][], bod
   return { on: out.on, state: taken(out), rootIn: out.root_in === true };
 }
 
+/// A chain that did not move (`s`, its fold) read with its members' own logs (rules/src/lock/linear.mbt
+/// `resolve_linear_persons`): each member bound by a `person` entry has the devices their log (`chains`, each log's
+/// active chain, genesis first) says at `now` (this keeper's clock, unix seconds), none of the chain's; one whose log is
+/// not given has none and its genesis hash is in `needs`. `from`/`until`: the span (unix seconds) it stands for by the
+/// clock alone. `s` itself where it binds nobody (or is turned off or moved).
+export function linearState(s: LockState, chains: unknown[][], now: number): { state: LockState; needs: string[]; from: number; until: number } {
+  if (s.disabled || s.moved !== undefined || s.persons.size === 0) return { state: s, needs: [], from: -Infinity, until: Infinity };
+  const out = rules.linear_js(rulesOf(s), chains, now, crypto);
+  return { state: taken(out), needs: out.needs, from: out.from ?? -Infinity, until: out.until ?? Infinity };
+}
+
 /// `roster4` of a workspace whose chain moved, as `state4Moved` reads it: and `carried_keys`, the keys of the app
 /// devices the chain as it moved still says, each `{key, sub}`.
 export function roster4Moved(ws: string, chain: Entry[], chains: unknown[][], bodies: unknown[], without: string[] = []): ReturnType<typeof roster4> & { carried_keys: { key: string; sub: string }[] } {

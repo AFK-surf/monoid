@@ -332,7 +332,9 @@ test("(a), (c) a member's log one entry longer, and (a) the chain one entry long
       lockView(w.inner, "ws");
       lockView(w.inner, "ws");
       const entry = since(s).calls;
-      assert.ok((entry.fold_held_js ?? 0) <= 2, `(a) the chain checked once for the handover, once for the vaults: ${JSON.stringify(entry)}`);
+      // (and, its members bound to their own logs, once for the state in force read with those logs, src/lock-moved.ts
+      // `linearOf`, kept while it is the chain held)
+      assert.ok((entry.fold_held_js ?? 0) <= 3, `(a) the chain checked once for the handover, once for the vaults, once for the state in force: ${JSON.stringify(entry)}`);
       assert.equal(entry.state4_moved_js ?? 0, 1, `(a) the plan made once: ${JSON.stringify(entry)}`);
     }
     w.r.core.close();
