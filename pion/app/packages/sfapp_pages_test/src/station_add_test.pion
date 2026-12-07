@@ -196,6 +196,11 @@ test "添加 station: named, 生成命令 makes the command (workspace.enroll) a
     if !(sa_drawn(t, "docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b")) {
       panic("assertion failed at station_add_test.mbt:175: \{at}: Docker command missing")
     }
+    let copy_h = t.get(.Button, label="复制").rect.3
+    let min_h = if platform == 2 { 34.0 } else { 30.0 }
+    if !(copy_h >= min_h) {
+      panic("assertion failed: \{at}: copy button height \{copy_h} < \{min_h}")
+    }
     for w in ["新机器", "完整", "名称", "生成命令"] {
       if sa_drawn(t, w) { panic("assertion failed at station_add_test.mbt:176: \{at}: \{w} after the command") }
     }

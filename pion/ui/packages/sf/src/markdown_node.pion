@@ -1863,3 +1863,196 @@ fn md_found_in_count(words : Array[String], b : MdBlock) -> Int {
     _ => 0
   }
 }
+
+///|
+/// Unified copyable terminal command card with integrated platform/variant tabs and a flush header Copy button
+/// (`row_corner` outer card, `corner_inset` header padding, `small_corner` inner pills; `segmented_h` on pointer,
+/// `segmented_narrow_h` on touch). Each entry in `tabs` is `(id, label, prompt, command, note)`: switching tabs
+/// resets the copy confirmation immediately, and `note` (when non-empty) renders as a compact footer strip.
+pub fn command_tabs_node(
+  parent : view::View,
+  tabs : () -> Array[(String, String, String, String, String)],
+  chosen : () -> Int,
+  pick : (String) -> Unit,
+  loc~ : String = "",
+) -> Unit {
+  let l = if loc != "" { loc } else { "src/controls/markdown_node.pion@ui" }
+  let over = native_input() is .Mouse
+  let key_h = if over { segmented_h } else { segmented_narrow_h }
+  let current_prompt = fn() {
+    let list = tabs()
+    let i = chosen()
+    if i >= 0 && i < list.length() { list[i].2 } else { "$" }
+  }
+  let current_cmd = fn() {
+    let list = tabs()
+    let i = chosen()
+    if i >= 0 && i < list.length() { list[i].3 } else { "" }
+  }
+  let tab_note = fn() {
+    let list = tabs()
+    let i = chosen()
+    if i >= 0 && i < list.length() { list[i].4 } else { "" }
+  }
+  let copied = signals::signal(false)
+  let copied_off : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  parent.owns(fn() { (copied_off.v)() }) |> ignore
+  let clear_copied = fn() {
+    (copied_off.v)()
+    copied_off.v = fn() { }
+    copied.set(false)
+  }
+  let flush_rule = fn(v : view::View) {
+    v.box(fn(r) {
+      r.height(.Is(Some(1.0)), loc=l).ground(.By(fn() { theme().p.line }), loc=l) |> ignore
+    }, loc=l)
+    |> ignore
+  }
+  parent.box(fn(card) {
+    card
+    .radius(.Is(row_corner), loc=l)
+    .clips(.Is(true), loc=l)
+    .ground(.By(fn() { if theme().dark { theme().p.list } else { theme().p.card } }), loc=l)
+    .edge(.By(fn() { (1.0, theme().p.line) }), loc=l)
+    |> ignore
+    // Header bar: uniform card surface (no separate tint), platform tabs on left, Copy pill on right.
+    card.box(fn(hdr) {
+      hdr
+      .row(.Is(true), loc=l)
+      .padding(.Is((corner_inset, corner_inset, corner_inset, corner_inset)), loc=l)
+      .gap(.Is(4.0), loc=l)
+      .lines_up(.Is(Some(.Middle)), loc=l)
+      |> ignore
+      hdr.show(fn() { tabs().length() > 1 }, fn(bar) {
+        bar.row(.Is(true), loc=l).gap(.Is(2.0), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
+        bar.each(fn() { collections::arr_mapi(tabs(), fn(i, item) { (i, item.0, item.1) }) }, fn(x) { x.1 }, fn(slot, x) {
+          let idx = fn() { x.get().0 }
+          let id = fn() { x.get().1 }
+          let lbl = fn() { x.get().2 }
+          let on = fn() { chosen() == idx() }
+          action_box_node(slot, lbl, selected=on, fn(_) {
+            pick(signals::untracked(id))
+            clear_copied()
+          }, fn(pill) {
+            pill
+            .row(.Is(true), loc=l)
+            .height(.Is(Some(key_h)), loc=l)
+            .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc=l)
+            .lines_up(.Is(Some(.Middle)), loc=l)
+            .radius(.Is(small_corner), loc=l)
+            .ground(.By(fn() { if on() { theme().p.selected } else { 0L } }), loc=l)
+            |> ignore
+            hover_ground_node(pill, on=fn() { !on() })
+            words_node(pill, lbl, fn() { ui::text_style(size=.Caption, weight=if on() { .Medium } else { .Normal }, color=if on() { .Fg } else { .Muted }, wrap=false) }, loc=l) |> ignore
+          }, loc=l)
+          |> ignore
+        }, loc=l)
+      }, loc=l)
+      hdr.box(fn(sp) { sp.grow(.Is(1.0), loc=l) |> ignore }, loc=l) |> ignore
+      action_box_node(hdr, fn() { md_copy_words(copied.get()) }, fn(_) {
+        ui::clipboard_set(signals::untracked(current_cmd))
+        (copied_off.v)()
+        copied.set(true)
+        copied_off.v = hdr.at_moment(hdr.logic_at() + copied_ms, fn() { copied.set(false) }, loc=l)
+      }, fn(k) {
+        k
+        .row(.Is(true), loc=l)
+        .height(.Is(Some(key_h)), loc=l)
+        .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc=l)
+        .gap(.Is(4.0), loc=l)
+        .lines_up(.Is(Some(.Middle)), loc=l)
+        .radius(.Is(small_corner), loc=l)
+        .ground(.By(fn() { if copied.get() { theme().p.green_bg } else { theme().p.neutral_bg } }), loc=l)
+        |> ignore
+        hover_ground_node(k, on=fn() { !copied.get() })
+        icon_node(k, "copy", 12.0, .By(fn() { if copied.get() { theme().p.green_ink } else { theme().p.muted } }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc=l) |> ignore
+        k.box(fn(cl) {
+          cl
+          .words(.By(fn() { md_copy_words(copied.get()) }), loc=l)
+          .words_look(.By(fn() { ui::style_words(ui::text_style(size=.Caption, weight=.Medium, wrap=false)) }), loc=l)
+          .ink(.By(fn() { if copied.get() { theme().p.green_ink } else { theme().p.text } }), loc=l)
+          |> ignore
+        }, loc=l)
+        |> ignore
+      }, loc=l)
+      |> ignore
+    }, loc=l)
+    |> ignore
+    flush_rule(card)
+    // Monospace command body with subtle prompt prefix and full wrapped text.
+    card.box(fn(body) {
+      body
+      .row(.Is(true), loc=l)
+      .padding(.Is((14.0, 12.0, 14.0, 14.0)), loc=l)
+      .gap(.Is(8.0), loc=l)
+      .lines_up(.Is(Some(.Start)), loc=l)
+      |> ignore
+      let cmd_line = if over { code_line_wide } else { 19.0 }
+      body.box(fn(pr) {
+        pr
+        .shrink(.Is(0.0), loc=l)
+        .words_runs(.By(fn() { [text::span(current_prompt(), mono=true)] }), loc=l)
+        .words_look(.By(fn() {
+          view::WordsLook::{
+            size: theme().t.caption,
+            weight: 500,
+            line: cmd_line,
+            wrap: false,
+            tracking: view::letters_own,
+            balance: false,
+            max_lines: 0, diagonal_fractions: false, tabular: Option::None
+          }
+        }), loc=l)
+        .ink(.By(fn() { theme().p.subtle }), loc=l)
+        |> ignore
+      }, loc=l)
+      |> ignore
+      body.box(fn(cw) {
+        cw
+        .grow(.Is(1.0), loc=l)
+        .basis(.Is(Some(0.0)), loc=l)
+        .min_width(.Is(Some(0.0)), loc=l)
+        .words_runs(.By(fn() { [text::span(current_cmd(), mono=true)] }), loc=l)
+        .words_look(.By(fn() {
+          view::WordsLook::{
+            size: theme().t.caption,
+            weight: 400,
+            line: cmd_line,
+            wrap: true,
+            tracking: view::letters_own,
+            balance: false,
+            max_lines: 0, diagonal_fractions: false, tabular: Option::None
+          }
+        }), loc=l)
+        .ink(.By(fn() { theme().p.text }), loc=l)
+        |> ignore
+        ui::words_shaped(cw, fn() { ui::WordsShape::Code(card.id()) }) |> ignore
+      }, loc=l)
+      |> ignore
+    }, loc=l)
+    |> ignore
+    // Conditional footer note strip tucked cleanly at the card foot.
+    card.show(fn() { tab_note() != "" }, fn(foot) {
+      flush_rule(foot)
+      foot.box(fn(n) {
+        n
+        .row(.Is(true), loc=l)
+        .padding(.Is((14.0, 8.0, 14.0, 9.0)), loc=l)
+        .gap(.Is(6.0), loc=l)
+        .lines_up(.Is(Some(.Start)), loc=l)
+        |> ignore
+        first_line_node(n, .Meta, fn(ic) {
+          icon_node(ic, "info", 13.0, .By(fn() { theme().p.muted }), loc=l) |> ignore
+        }, leading=.L5, loc=l)
+        |> ignore
+        n.box(fn(nw) {
+          nw.grow(.Is(1.0), loc=l).basis(.Is(Some(0.0)), loc=l).min_width(.Is(Some(0.0)), loc=l) |> ignore
+          words_node(nw, tab_note, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted) }, loc=l) |> ignore
+        }, loc=l)
+        |> ignore
+      }, loc=l)
+      |> ignore
+    }, loc=l)
+  }, loc=l)
+  |> ignore
+}
