@@ -617,6 +617,355 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-app-sfpages took ${ELAPSED}s (> 60s budget)"
           fi
 
+  pion-app-web-build:
+    needs: [plan]
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - name: Record job start time
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/base
+            pion/rules
+
+      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
+        id: pin
+        run: |
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Detect fast linker (lld/gold)
+        run: |
+          for ld_name in lld gold; do
+            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
+              rm -f "$RUNNER_TEMP/ld_probe"
+              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
+              chmod +x "$RUNNER_TEMP/cc-fast"
+              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+
+      # The release wasm goes through binaryen's wasm-opt -Oz (pionc runs it when it finds one: PION_WASM_OPT) and the
+      # JS glue through esbuild --minify, as invar's own web build ships them (invar#340). The runner has neither:
+      # without wasm-opt the wasm is ~6 MB larger raw, so build-stillfail.sh refuses a release web build lacking one.
+      # Both are pinned release binaries checked by SHA-256 and kept in the Actions cache.
+      - name: Restore web build tools (binaryen wasm-opt, esbuild)
+        id: web-tools-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-web-tools
+          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+
+      - name: Install web build tools (cache miss only)
+        run: |
+          set -eu
+          T="$HOME/.cache/pion-web-tools"
+          if [ ! -x "$T/wasm-opt" ] || [ ! -x "$T/esbuild" ]; then
+            mkdir -p "$T"
+            D="$RUNNER_TEMP/web-tools"
+            mkdir -p "$D"
+            curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
+              https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz
+            echo "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4  $D/binaryen.tar.gz" | sha256sum -c -
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_125/bin/wasm-opt
+            curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
+            echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
+            tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
+            install -m 755 "$D/binaryen-version_125/bin/wasm-opt" "$T/wasm-opt"
+            install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
+            rm -rf "$D"
+          fi
+          "$T/wasm-opt" --version
+          "$T/esbuild" --version
+          echo "PION_WASM_OPT=$T/wasm-opt" >> "$GITHUB_ENV"
+          echo "ESBUILD=$T/esbuild" >> "$GITHUB_ENV"
+          echo "STILLFAIL_WEB_JS_MINIFY=1" >> "$GITHUB_ENV"
+
+      - name: Save web build tools (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.web-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-web-tools
+          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+
+      - name: Configure git auth & build pinned pionc (cache miss only)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      - name: Restore Pion git checkouts
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v6-
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
+        run: |
+          set -euo pipefail
+          "$PIONC" fetch pion/app >/dev/null
+          T0="$(date +%s)"
+          # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
+          if [ -x /usr/bin/time ]; then
+            STILLFAIL_NO_PDF_WASM=1 /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
+            grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/web-time.log"
+          else
+            STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
+          fi
+          T1="$(date +%s)"
+          node pion/app/scripts/test-stillfail-web.mjs "$RUNNER_TEMP/web"
+          T2="$(date +%s)"
+          # What the bundle weighs as served: each file raw and gzip -9, the JS also brotli -11 (index.html aside). The
+          # wasm's brotli -11 takes ~30 s of the job's three minutes on this runner: measure it off CI.
+          ( cd "$RUNNER_TEMP/web" && for f in stillfail_web.wasm *.js *.mjs; do
+              br=-
+              case "$f" in *.wasm) ;; *) if command -v brotli >/dev/null; then br="$(brotli -q 11 -c "$f" | wc -c)"; fi ;; esac
+              printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br"
+            done )
+          echo "Phase build-stillfail.sh web: $((T1 - T0))s, test-stillfail-web.mjs: $((T2 - T1))s"
+
+      - name: Check web cache save budget (main / workflow_dispatch)
+        id: save-budget
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 25 ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save web CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-app-web-build took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-app-pages-test:
+    needs: [plan]
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - name: Record job start time
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/base
+            pion/rules
+
+      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
+        id: pin
+        run: |
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Detect fast linker (lld/gold)
+        run: |
+          for ld_name in lld gold; do
+            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
+              rm -f "$RUNNER_TEMP/ld_probe"
+              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
+              chmod +x "$RUNNER_TEMP/cc-fast"
+              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+
+      - name: Configure git auth & build pinned pionc (cache miss only)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      - name: Restore Pion git checkouts
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v6-
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Run sfapp_pages_test (616 tests)
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          "$PIONC" fetch pion/app >/dev/null
+          T0="$(date +%s)"
+          "$PIONC" test --release --json pion/app/packages/sfapp_pages_test
+          T1="$(date +%s)"
+          echo "Phase sfapp_pages_test: $((T1 - T0))s"
+
+      - name: Check pages-test cache save budget (main / workflow_dispatch)
+        id: save-budget
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 25 ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save pages-test CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-app-pages-test took ${ELAPSED}s (> 60s budget)"
+          fi
+
   pion-app-sfapp-smoke:
     needs: [plan]
     if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
@@ -756,14 +1105,6 @@ jobs:
             --include-file style_ref_wbtest_test.pion \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-craft (1/1): $(( $(date +%s) - T0 ))s"
-
-      - name: Run sfapp_pages_test (616 tests)
-        run: |
-          set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
-          T0="$(date +%s)"
-          "$PIONC" test --release --json pion/app/packages/sfapp_pages_test
-          echo "Phase sfapp_pages_test: $(( $(date +%s) - T0 ))s"
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -1539,7 +1880,7 @@ jobs:
 
   pion-app-host-build:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && (needs.plan.outputs.host == 'true' || needs.plan.outputs.ui_suites == 'true'))) }}
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -1592,8 +1933,7 @@ jobs:
           restore-keys: |
             pion-ui-git-v6-
 
-      - name: Restore Pion CAS (host)
-        if: needs.plan.result == 'skipped' || needs.plan.outputs.host == 'true'
+      - name: Restore Pion CAS
         id: cas-cache
         uses: actions/cache/restore@v4
         with:
@@ -1606,7 +1946,6 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Restore Android Java apk.lock deps cache
-        if: needs.plan.result == 'skipped' || needs.plan.outputs.host == 'true'
         id: android-java-cache
         uses: actions/cache/restore@v4
         with:
@@ -1614,65 +1953,6 @@ jobs:
           key: pion-ui-android-java-v1-${{ hashFiles('pion/app/android/apk.lock') }}
           restore-keys: |
             pion-ui-android-java-v1-
-
-      # The release wasm goes through binaryen's wasm-opt -Oz (pionc runs it when it finds one: PION_WASM_OPT) and the
-      # JS glue through esbuild --minify, as invar's own web build ships them (invar#340). Keep its CAS isolated at
-      # ~/.cache/pion/cas-web (swapped into ~/.cache/pion/cas after the host/Android gates join) so pipeline.yml's
-      # mbui-web and stable.yml keep restoring the same lightweight pion-ui-cas-web-linux-x64-v1-* key.
-      - name: Restore web build tools (binaryen wasm-opt, esbuild)
-        if: needs.plan.result == 'skipped' || needs.plan.outputs.ui_suites == 'true'
-        id: web-tools-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
-
-      - name: Restore Pion CAS (web)
-        if: needs.plan.result == 'skipped' || needs.plan.outputs.ui_suites == 'true'
-        id: web-cas-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/pion/cas-web
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-          restore-keys: |
-            pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
-
-      - name: Install web build tools (cache miss only)
-        if: needs.plan.result == 'skipped' || needs.plan.outputs.ui_suites == 'true'
-        run: |
-          set -eu
-          T="$HOME/.cache/pion-web-tools"
-          if [ ! -x "$T/wasm-opt" ] || [ ! -x "$T/esbuild" ]; then
-            mkdir -p "$T"
-            D="$RUNNER_TEMP/web-tools"
-            mkdir -p "$D"
-            curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
-              https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz
-            echo "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4  $D/binaryen.tar.gz" | sha256sum -c -
-            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_125/bin/wasm-opt
-            curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
-            echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
-            tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
-            install -m 755 "$D/binaryen-version_125/bin/wasm-opt" "$T/wasm-opt"
-            install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
-            rm -rf "$D"
-          fi
-          "$T/wasm-opt" --version
-          "$T/esbuild" --version
-          echo "PION_WASM_OPT=$T/wasm-opt" >> "$GITHUB_ENV"
-          echo "ESBUILD=$T/esbuild" >> "$GITHUB_ENV"
-          echo "STILLFAIL_WEB_JS_MINIFY=1" >> "$GITHUB_ENV"
-
-      - name: Save web build tools (main / workflow_dispatch)
-        if: (needs.plan.result == 'skipped' || needs.plan.outputs.ui_suites == 'true') && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.web-tools-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -1691,7 +1971,6 @@ jobs:
       # in ~9s (with force-unsafe-io/nodoc and mirror failover on cold runs) instead of hitting
       # Ubuntu mirrors on the 3-minute critical path (46925703015, 46946216974, 46947930386).
       - name: Install Linux host headers (GTK4/libsoup/epoxy)
-        if: needs.plan.result == 'skipped' || needs.plan.outputs.host == 'true'
         uses: ./.github/actions/apt
         with:
           name: mbui-linux-x64
@@ -1700,7 +1979,6 @@ jobs:
       - name: Configure toolchain & start Android arm64 gate
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          RUN_HOST: ${{ needs.plan.result == 'skipped' || needs.plan.outputs.host == 'true' }}
         run: |
           set -euo pipefail
           sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -1727,32 +2005,29 @@ jobs:
             rm -rf "$PION_SRC"
             echo "pionc toolchain built in $(( $(date +%s) - T_B0 ))s"
           fi
-          # Check out pion.lock's git dependencies before launching any background gate so nothing writes
-          # ~/.cache/pion/git concurrently (cold after a pin change).
+          # The two independent Android gates run in parallel in the background beside the Linux builds:
+          # (1) Native arm64 staticlib + JNI link gate (`scripts/check-native-host.sh android`), and
+          # (2) Android Java + manifest + resource + apk.lock compile gate (`scripts/check-android-java.py`,
+          #     staging via `ANDROID_PION_STAGE_ONLY=1 android-pion.sh` for ts, pion and dual on variant=beta).
+          # Check out pion.lock's git dependencies before launching either gate so neither writes
+          # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
           T_A0="$(date +%s)"
           timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null || timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null
-          if [ "$RUN_HOST" = "true" ]; then
-            # The two independent Android gates run in parallel in the background beside the Linux builds:
-            # (1) Native arm64 staticlib + JNI link gate (`scripts/check-native-host.sh android`), and
-            # (2) Android Java + manifest + resource + apk.lock compile gate (`scripts/check-android-java.py`,
-            #     staging via `ANDROID_PION_STAGE_ONLY=1 android-pion.sh` for ts, pion and dual on variant=beta).
-            nohup sh -c 'PIONC="$1" PIONC_JOBS=4 sh pion/app/scripts/check-native-host.sh android "$2/android" > "$2/android-native.log" 2>&1
-              rc=$?
-              echo "Phase Android arm64 native gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-native.log"
-              echo "$rc" > "$2/android-native.rc"' \
-              android-native-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
-            nohup sh -c 'PIONC="$1" python3 pion/app/scripts/check-android-java.py --prune-cache > "$2/android-java.log" 2>&1
-              rc=$?
-              echo "Phase Android Java compile gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-java.log"
-              echo "$rc" > "$2/android-java.rc"' \
-              android-java-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
-          fi
+          nohup sh -c 'PIONC="$1" PIONC_JOBS=4 sh pion/app/scripts/check-native-host.sh android "$2/android" > "$2/android-native.log" 2>&1
+            rc=$?
+            echo "Phase Android arm64 native gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-native.log"
+            echo "$rc" > "$2/android-native.rc"' \
+            android-native-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
+          nohup sh -c 'PIONC="$1" python3 pion/app/scripts/check-android-java.py --prune-cache > "$2/android-java.log" 2>&1
+            rc=$?
+            echo "Phase Android Java compile gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-java.log"
+            echo "$rc" > "$2/android-java.rc"' \
+            android-java-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
 
       - name: Build Linux sffilm executable & stillfail_host staticlib, and the Android arm64 host (Pion + C host codegen gate)
-        if: needs.plan.result == 'skipped' || needs.plan.outputs.host == 'true'
         run: |
           set -euo pipefail
           TF0="$(date +%s)"
@@ -1813,46 +2088,12 @@ jobs:
           STILLFAIL_UI_LIB="$RUNNER_TEMP/libstillfail_ui_ts_linux.a" \
             sh pion/app/scripts/link-stillfail-ts.sh linux "$RUNNER_TEMP/ui-ts-link/stillfail" "$RUNNER_TEMP/ui-ts-link/core_api_stub.o"
           echo "Phase STILLFAIL_UI=pion Linux link: $(( $(date +%s) - TL0 ))s"
-          # The two Android gates started in parallel with the toolchain step; join both before any web CAS swap.
+          # The two Android gates started in parallel with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android-native.rc" ] || [ ! -f "$RUNNER_TEMP/android-java.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/android-native.log"
           cat "$RUNNER_TEMP/android-java.log"
           test "$(cat "$RUNNER_TEMP/android-native.rc" 2>/dev/null || echo 1)" -eq 0
           test "$(cat "$RUNNER_TEMP/android-java.rc" 2>/dev/null || echo 1)" -eq 0
-
-      - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
-        if: needs.plan.result == 'skipped' || needs.plan.outputs.ui_suites == 'true'
-        run: |
-          set -euo pipefail
-          # Swap in the isolated web CAS at the canonical ~/.cache/pion/cas path (build-stillfail.sh reads
-          # ~/.cache/pion/git beside it), then swap back cleanly on exit so host and web CAS stay separate.
-          mkdir -p "$HOME/.cache/pion/cas" "$HOME/.cache/pion/cas-web"
-          mv "$HOME/.cache/pion/cas" "$HOME/.cache/pion/cas-host"
-          mv "$HOME/.cache/pion/cas-web" "$HOME/.cache/pion/cas"
-          restore_cas() {
-            if [ -d "$HOME/.cache/pion/cas-host" ]; then
-              mv "$HOME/.cache/pion/cas" "$HOME/.cache/pion/cas-web"
-              mv "$HOME/.cache/pion/cas-host" "$HOME/.cache/pion/cas"
-            fi
-          }
-          trap restore_cas EXIT
-          T0="$(date +%s)"
-          # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
-          if [ -x /usr/bin/time ]; then
-            STILLFAIL_NO_PDF_WASM=1 /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
-            grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/web-time.log"
-          else
-            STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
-          fi
-          T1="$(date +%s)"
-          node pion/app/scripts/test-stillfail-web.mjs "$RUNNER_TEMP/web"
-          T2="$(date +%s)"
-          ( cd "$RUNNER_TEMP/web" && for f in stillfail_web.wasm *.js *.mjs; do
-              br=-
-              case "$f" in *.wasm) ;; *) if command -v brotli >/dev/null; then br="$(brotli -q 11 -c "$f" | wc -c)"; fi ;; esac
-              printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br"
-            done )
-          echo "Phase build-stillfail.sh web: $((T1 - T0))s, test-stillfail-web.mjs: $((T2 - T1))s"
 
       - name: Check host-build cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -1860,18 +2101,15 @@ jobs:
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
-            for dir in "$HOME/.cache/pion/cas" "$HOME/.cache/pion/cas-web"; do
-              [ -d "$dir" ] || continue
-              rm -rf "$dir/testbin" "$dir/bin" "$dir/ssa" \
-                "$dir/pins" "$dir/ssa_tmp" "$dir/ws_stage" 2>/dev/null || true
-            done
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save host-build CAS (main / workflow_dispatch)
-        if: (needs.plan.result == 'skipped' || needs.plan.outputs.host == 'true') && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -1879,17 +2117,8 @@ jobs:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
-      - name: Save web CAS (main / workflow_dispatch)
-        if: (needs.plan.result == 'skipped' || needs.plan.outputs.ui_suites == 'true') && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.web-cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion/cas-web
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-
       - name: Save Android Java apk.lock deps cache (main / workflow_dispatch)
-        if: (needs.plan.result == 'skipped' || needs.plan.outputs.host == 'true') && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.android-java-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.android-java-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
