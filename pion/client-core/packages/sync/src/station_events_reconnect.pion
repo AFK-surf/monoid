@@ -282,6 +282,7 @@ fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
   self.attempts = 0
   self.woke.brief_streak = 0
   self.woke.costly_streak = 0
+  self.woke.auth_rotate_streak = 0
   self.woke.may_hurry = true
   self.woke.missed_in_stream = false
   self.link.forget()
