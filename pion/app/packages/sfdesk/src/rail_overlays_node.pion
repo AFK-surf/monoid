@@ -239,7 +239,7 @@ fn rail_adder_node(v : view::View, src : sfbase::Source) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   sf::beside_panel_node(v, fn() { wide.editing.get() && workspace() is Some(_) }, fn(layer) { sf::fixed_anchor(layer, rail_adder_at.v, loc="src/sfdesk/rail_overlays_node.pion@stillfail") }, rail_adder_w, fn() { sf::t("web-main.rail.customize") }, fn(b) {
     b.box(fn(body) {
-      sf::style_node(body, fn() { adder_body }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+      sf::style_node(body, fn() { adder_body() }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
       // (its title and what it says of the change under it, one head: panel_head's `note`)
       body.box(fn(head) {
         sf::panel_head_node(head, fn() { sf::t("web-main.rail.customize") }, loc="src/sfdesk/rail_overlays_node.pion@stillfail") |> ignore

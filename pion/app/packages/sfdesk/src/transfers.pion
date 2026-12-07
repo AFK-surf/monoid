@@ -235,19 +235,19 @@ fn transfers_body(v : view::View, src : sfbase::Source, ws : String, go : (sfbas
 /// Node `row` as a row of the list (ftransfer_row): its mark, its words and its keys, each made by what is given in a
 /// box of its own.
 fn transfer_row_of(row : view::View, mark : (view::View) -> Unit, words : (view::View) -> Unit, keys : (view::View) -> Unit) -> Unit {
-  sf::style_node(row, fn() { ftransfer_row }, loc="src/sfdesk/transfers.pion@stillfail")
+  sf::style_node(row, fn() { ftransfer_row() }, loc="src/sfdesk/transfers.pion@stillfail")
   row.box(fn(m) {
-    sf::style_node(m, fn() { ftransfer_mark }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
+    sf::style_node(m, fn() { ftransfer_mark() }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
     mark(m)
   }, loc="src/sfdesk/transfers.pion@stillfail")
   |> ignore
   row.box(fn(w) {
-    sf::style_node(w, fn() { ftransfer_text }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
+    sf::style_node(w, fn() { ftransfer_text() }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
     words(w)
   }, loc="src/sfdesk/transfers.pion@stillfail")
   |> ignore
   row.box(fn(k) {
-    sf::style_node(k, fn() { ftransfer_actions }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
+    sf::style_node(k, fn() { ftransfer_actions() }, in_row=true, loc="src/sfdesk/transfers.pion@stillfail")
     keys(k)
   }, loc="src/sfdesk/transfers.pion@stillfail")
   |> ignore
@@ -308,7 +308,7 @@ fn keeping_row(row : view::View, src : sfbase::Source, k : signals::Signal[codec
 fn opened_title(parent : view::View, j : () -> Option[codec::Json], way : Option[() -> String]) -> Unit {
   // (a button while there is somewhere to open it again, the library's block pressed as a whole; words alone else)
   sf::action_box_while_node(parent, fn() { opens(j()) }, fn() { settings::text(j(), "title") }, fn(_) { open_coming(signals::untracked(j)) }, fn(b) {
-    sf::style_node(b, fn() { ftransfer_title }, loc="src/sfdesk/transfers.pion@stillfail")
+    sf::style_node(b, fn() { ftransfer_title() }, loc="src/sfdesk/transfers.pion@stillfail")
     transfer_words(b, fn() { settings::text(j(), "title") }, fn() { ftransfer_title_words })
     match way {
       Some(w) => transfer_words(b, w, fn() { ftransfer_way })
@@ -396,7 +396,7 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[code
     |> ignore
   }, fn(w) {
     w.box(fn(b) {
-      sf::style_node(b, fn() { ftransfer_title }, loc="src/sfdesk/transfers.pion@stillfail")
+      sf::style_node(b, fn() { ftransfer_title() }, loc="src/sfdesk/transfers.pion@stillfail")
       transfer_words(b, fn() { settings::text(j(), "title") }, fn() { ftransfer_title_words })
       transfer_words(b, way, fn() { ftransfer_way })
     }, loc="src/sfdesk/transfers.pion@stillfail")

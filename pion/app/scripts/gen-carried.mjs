@@ -2,7 +2,8 @@
 // What the app carries of still.fail's other sources, held to them (the MoonBit app's scripts/strings and
 // scripts/webassets.py, retired with it):
 //   - the words: each package's five tables (packages/sfbase and packages/settings, src/00_init_order.pion), one
-//     string each beside the keys they share (`words_keys`, `\u{1e}` between keys): `zh_packed`, `en_packed`,
+//     string each beside the keys they share (`words_keys`, `\u{1e}` between keys, in their UTF-8 bytes' order: a key is
+//     found by halving them): `zh_packed`, `en_packed`,
 //     `zh_tw_packed`, `ja_packed`, `ko_packed` say each key's words in its order, `\u{1e}` between keys and a count's
 //     of one after `\u{1f}` where its language has one (each key written once for all five, unpacked only as its
 //     language is first said: sfbase's and settings' `lazy_words_table`). Each key's words are what
@@ -115,6 +116,7 @@ const continues = (ls, at) => {
 };
 const writeString = (ident, text) => `let ${ident} : String = "${body(text)}"`;
 const split = (text, sep) => (text === "" ? [] : text.split(sep));
+const byBytes = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 
 const cats = new Map(LANGS.map(([, dir]) => [dir, catalog(dir)]));
 const files = new Map();
@@ -132,11 +134,18 @@ for (const pkg of PACKAGES) {
   if (keysText === undefined) { fatal.push(`${rel}: no words_keys`); continue; }
   if (!keysWhole) { fatal.push(`${rel}: words_keys is more than one string literal`); continue; }
   if (continues(ls, keysAt)) { fatal.push(`${rel}: words_keys continues on the next line`); continue; }
-  const keys = split(keysText, "\u{1e}");
+  let keys = split(keysText, "\u{1e}");
   const seen = new Set();
   for (const k of keys) {
     if (k === "" || /[\u{1e}\u{1f}]/u.test(k) || seen.has(k)) fatal.push(`${rel}: words_keys says ${JSON.stringify(k)} (each key once, not empty)`);
     seen.add(k);
+  }
+  // (in their UTF-8 bytes' order: lazy_words_table finds a key by halving, never by a table it builds)
+  const ordered = [...keys].sort(byBytes);
+  if (ordered.some((k, i) => k !== keys[i])) {
+    problems.push(`${rel}: words_keys is not in its keys' byte order`);
+    ls[keysAt] = writeString("words_keys", ordered.join("\u{1e}"));
+    keys = ordered;
   }
   tableKeys.set(pkg, seen);
   for (const [ident, dir] of LANGS) {

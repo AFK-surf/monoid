@@ -251,3 +251,29 @@ test("settings' own tr looks in settings' table alone, sf::t in both", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("keys out of their bytes' order: --check fails, writing puts them and every table's words back in it", () => {
+  const dir = copy();
+  try {
+    const f = join(dir, TABLES[0]!);
+    const before = readFileSync(f, "utf8");
+    const lines = before.split("\n");
+    const at = lines.findIndex((l) => l.startsWith("let words_keys : String = "));
+    const [open, end] = [lines[at]!.indexOf('"') + 1, lines[at]!.lastIndexOf('"')];
+    const keys = lines[at]!.slice(open, end).split("\\u{1e}");
+    const bytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+    for (let i = 1; i < keys.length; i++) assert.ok(bytes(keys[i - 1]!, keys[i]!) < 0, `${keys[i - 1]} before ${keys[i]}`);
+    // (the first and last swapped: their words in the five tables left where they were, as a hand would)
+    [keys[0], keys[keys.length - 1]] = [keys[keys.length - 1]!, keys[0]!];
+    lines[at] = lines[at]!.slice(0, open) + keys.join("\\u{1e}") + lines[at]!.slice(end);
+    writeFileSync(f, lines.join("\n"));
+    const r = run(dir, "--check");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /words_keys is not in its keys' byte order/);
+    assert.equal(run(dir).status, 0);
+    assert.equal(run(dir, "--check").status, 0);
+    assert.equal(readFileSync(f, "utf8"), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

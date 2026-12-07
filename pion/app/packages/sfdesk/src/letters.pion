@@ -130,7 +130,7 @@ pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       LettersWaiting =>
       sf::waiting_node(p, fn(w) {
         w.box(fn(l) {
-          sf::style_node(l, fn() { if panel { letters_list_panel } else { letters_list } }, loc="src/sfdesk/letters.pion@stillfail")
+          sf::style_node(l, fn() { if panel { letters_list_panel() } else { letters_list() } }, loc="src/sfdesk/letters.pion@stillfail")
           l.each(letters_sample, fn(ch) { settings::text(Some(ch), "key") }, at_once=true, fn(row, ch) {
             letters_chat_node(row, fn() { Some(ch.get()) }, fn() { }, panel=panel)
           }, loc="src/sfdesk/letters.pion@stillfail")
@@ -214,14 +214,14 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
           match collections::arr_get(signals::untracked(letters), i) {
             Some(m) =>
             row.box(fn(s) {
-              sf::style_node(s, fn() { letters_message_panel.then(sf::panel_words_in_node(s)) }, loc="src/sfdesk/letters.pion@stillfail")
+              sf::style_node(s, fn() { letters_message_panel().then(sf::panel_words_in_node(s)) }, loc="src/sfdesk/letters.pion@stillfail")
               sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), sfbase::message_of(m), opened, copied)
             }, loc="src/sfdesk/letters.pion@stillfail")
             |> ignore
             Option::None => ()
           }
           .LettersMore => {
-            sf::style_node(row, fn() { letters_more }, loc="src/sfdesk/letters.pion@stillfail")
+            sf::style_node(row, fn() { letters_more() }, loc="src/sfdesk/letters.pion@stillfail")
             sf::spinner_node(row, size=letters_more_spin, loc="src/sfdesk/letters.pion@stillfail") |> ignore
           }
         }
@@ -261,7 +261,7 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
             }
           }
           // (the list's sides: 8 (lettersList's); 6 over its first, 2 apart)
-          sf::style_node(row, fn() { letters_row_room }, loc="src/sfdesk/letters.pion@stillfail")
+          sf::style_node(row, fn() { letters_row_room() }, loc="src/sfdesk/letters.pion@stillfail")
           letters_chat_node(row, fn() { chat_of(ck()) }, fn() { letters_opened.set(key, ck()) })
         }
         .LettersHead => letters_head_node(row, fn() { chat_of(at) }, tips, fn() { letters_opened.remove(key, loc="src/sfdesk/letters.pion@stillfail") })
@@ -269,14 +269,14 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         match collections::arr_get(signals::untracked(letters), i) {
           Some(m) =>
           row.box(fn(s) {
-            sf::style_node(s, fn() { letters_message }, loc="src/sfdesk/letters.pion@stillfail")
+            sf::style_node(s, fn() { letters_message() }, loc="src/sfdesk/letters.pion@stillfail")
             sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), sfbase::message_of(m), opened, copied)
           }, loc="src/sfdesk/letters.pion@stillfail")
           |> ignore
           Option::None => ()
         }
         .LettersMore => {
-          sf::style_node(row, fn() { letters_more }, loc="src/sfdesk/letters.pion@stillfail")
+          sf::style_node(row, fn() { letters_more() }, loc="src/sfdesk/letters.pion@stillfail")
           sf::spinner_node(row, size=letters_more_spin, loc="src/sfdesk/letters.pion@stillfail") |> ignore
         }
       }
@@ -297,12 +297,12 @@ fn letters_chat_node(row : view::View, chat : () -> Option[codec::Json], press :
   let panel = match panel { Some(v) => v, None => false }
 
   sf::action_box_node(row, fn() { settings::text(chat(), "title") }, fn(_) { press() }, fn(b) {
-    sf::style_node(b, fn() { if panel { letters_row_panel.then(sf::panel_row_in_node(b)) } else { letters_row } }, loc="src/sfdesk/letters.pion@stillfail")
+    sf::style_node(b, fn() { if panel { letters_row_panel().then(sf::panel_row_in_node(b)) } else { letters_row() } }, loc="src/sfdesk/letters.pion@stillfail")
     sf::hover_ground_node(b)
     b.box(fn(h) {
-      sf::style_node(h, fn() { letters_row_head }, loc="src/sfdesk/letters.pion@stillfail")
+      sf::style_node(h, fn() { letters_row_head() }, loc="src/sfdesk/letters.pion@stillfail")
       h.box(fn(g) {
-        sf::style_node(g, fn() { letters_grow }, in_row=true, loc="src/sfdesk/letters.pion@stillfail")
+        sf::style_node(g, fn() { letters_grow() }, in_row=true, loc="src/sfdesk/letters.pion@stillfail")
         sf::words_node(g, fn() { settings::text(chat(), "title") }, fn() { letters_row_title }, loc="src/sfdesk/letters.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/letters.pion@stillfail") |> ignore
       }, loc="src/sfdesk/letters.pion@stillfail")
       |> ignore
@@ -338,9 +338,9 @@ fn letters_head_node(row : view::View, chat : () -> Option[codec::Json], tips : 
       // title's end on it too)
       let w = sf::panel_words_at_node(row)
       let start = sf::dmax(0.0, w - letters_back_in)
-      letters_head_panel.then(ui::style(pl=sf::room_of(start), pr=sf::room_of(w)))
+      letters_head_panel().then(ui::style(pl=sf::room_of(start), pr=sf::room_of(w)))
     } else {
-      letters_head
+      letters_head()
     }
   }, loc="src/sfdesk/letters.pion@stillfail")
   // (in a panel's body the sheet's back, a chevron: a step back in it; beside the chat, an arrow)
@@ -350,7 +350,7 @@ fn letters_head_node(row : view::View, chat : () -> Option[codec::Json], tips : 
     p.row(.Is(true), loc="src/sfdesk/letters.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/letters.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/letters.pion@stillfail") |> ignore
     if links {
       p.box(fn(n) {
-        sf::style_node(n, fn() { letters_name_box }, in_row=true, loc="src/sfdesk/letters.pion@stillfail")
+        sf::style_node(n, fn() { letters_name_box() }, in_row=true, loc="src/sfdesk/letters.pion@stillfail")
         n.says(.By(fn() { Some(view::said(.Link, label=settings::text(chat(), "title"))) }), loc="src/sfdesk/letters.pion@stillfail") |> ignore
         sf::presses_node(n, fn() { sfbase::open_link(settings::text(signals::untracked(chat), "link")) })
         n.box(fn(w) {

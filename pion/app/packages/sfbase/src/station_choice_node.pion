@@ -56,11 +56,11 @@ pub fn station_choice_node(parent : view::View, stations : () -> Array[StationCh
   }, open=fn() { opener.open() }, in_row=true, fn(b, pressed) {
     sf::style_node(b, fn() {
       if chooser {
-        station_choice_chooser
+        station_choice_chooser()
       } else if round {
-        station_choice_round
+        station_choice_round()
       } else {
-        station_choice_box
+        station_choice_box()
       }
     }, in_row=true, loc="src/sfbase/station_choice_node.pion@stillfail")
     if chooser {
@@ -87,7 +87,7 @@ pub fn station_choice_node(parent : view::View, stations : () -> Array[StationCh
     }, loc="src/sfbase/station_choice_node.pion@stillfail")
     name.shrink(.Is(1.0), loc="src/sfbase/station_choice_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/station_choice_node.pion@stillfail") |> ignore
     if chooser {
-      sf::style_node(name, fn() { station_choice_name_most }, loc="src/sfbase/station_choice_node.pion@stillfail")
+      sf::style_node(name, fn() { station_choice_name_most() }, loc="src/sfbase/station_choice_node.pion@stillfail")
     }
     if pressed {
       sf::icon_node(b, "chevron-down", station_choice_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/station_choice_node.pion@stillfail") |> ignore

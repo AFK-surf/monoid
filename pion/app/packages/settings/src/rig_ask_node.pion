@@ -92,9 +92,9 @@ pub fn rig_card_node(v : view::View, core : Option[Core], station : String, card
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
       what.padding(.Is((sf::card_pad, 18.0, sf::card_pad, 12.0)), loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
       what.box(fn(head) {
-        sf::style_node(head, fn() { vault_head_wrap }, in_row=true, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+        sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
         head.box(fn(title_col) {
-          sf::style_node(title_col, fn() { vault_head_title }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+          sf::style_node(title_col, fn() { vault_head_title() }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
           title_col
           .words_runs(.By(fn() { [text::span(title(), weight=600, color=sf::theme().p.text)] }), loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
           .words_look(.By(fn() { ui::style_words(sf::ask_title) }), loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
@@ -229,7 +229,7 @@ fn rig_foot_node(v : view::View, core : Core, station : String, card : () -> Rig
         |> ignore
         r.box(fn(w) {
           w.box(fn(o) {
-            sf::style_node(o, fn() { ask_over }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+            sf::style_node(o, fn() { ask_over() }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
             choice(o)
           }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
           |> ignore

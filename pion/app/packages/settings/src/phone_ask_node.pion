@@ -94,9 +94,9 @@ pub fn phone_card_node(v : view::View, core : Option[Core], station : String, ca
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
       what.padding(.Is((sf::card_pad, 18.0, sf::card_pad, 12.0)), loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
       what.box(fn(head) {
-        sf::style_node(head, fn() { vault_head_wrap }, in_row=true, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+        sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
         head.box(fn(title_col) {
-          sf::style_node(title_col, fn() { vault_head_title }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+          sf::style_node(title_col, fn() { vault_head_title() }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
           title_col
           .words_runs(.By(fn() { [text::span(tr("android-misc.adb.ask.chat.title"), weight=600, color=sf::theme().p.text)] }), loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
           .words_look(.By(fn() { ui::style_words(sf::ask_title) }), loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
@@ -225,7 +225,7 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
         |> ignore
         r.box(fn(w) {
           w.box(fn(o) {
-            sf::style_node(o, fn() { ask_over }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+            sf::style_node(o, fn() { ask_over() }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
             choice(o)
           }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
           |> ignore
@@ -255,7 +255,7 @@ pub fn phone_outcome_node(v : view::View, status : () -> String, scope_ : () -> 
   }, inline, history=history)
   // (elsewhere than on the phone: where it is paired, under the line's words where they start)
   v.show(fn() { granted() && link() == "unpaired" && !step_here() }, fn(s) {
-    sf::style_node(s, fn() { if inline() { ask_ended_past } else { ask_ended_at } }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+    sf::style_node(s, fn() { if inline() { ask_ended_past() } else { ask_ended_at() } }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
     sf::words_node(s, fn() { tr("android-misc.adb.ask.link.onPhone") }, fn() { sf::ask_note }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
 }

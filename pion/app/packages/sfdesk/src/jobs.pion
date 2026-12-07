@@ -266,7 +266,7 @@ fn job_stop(src : sfbase::Source, station : String, job : Option[codec::Json]) -
 /// its end.
 fn job_detail_at(running : Bool) -> ui::Style {
   if !running {
-    return job_detail_alone
+    return job_detail_alone()
   }
   let d = paint::capsule_in(sf::card_corner, job_stop_side)
   // (the head's middle the stop's: as much less over it as the choice is taller)
