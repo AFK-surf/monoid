@@ -1,7 +1,7 @@
 [
   {
     "ts_file": "station/test/memory-builder.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station/packages/memory/src/memory_test.pion",
@@ -30,13 +30,15 @@
       {
         "file": "pion/station-host/host_upkeep/src/memory_follow_builder_bounded_parity_test.pion",
         "test": "wave2 memory-builder: >16 MiB (17 MiB) line framing and malformed isolation in memory_program_take_reply"
+      },
+      {
+        "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+        "test": "hub-rig(wave6-memory-builder): live MemoryProgram missing-binary retry, subprocess spawn, IDLE_MS eviction, and restart"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "live MemoryProgram subprocess spawn/missing-binary retry and IDLE_MS process eviction/restart (memory-builder.test.ts:94,377)"
-    ],
-    "notes": "All stillfail-pion --builder memory ops, malformed JSON/non-object/unmatched-id/non-string-error isolation, and >16 MiB (17 MiB) line framing are tested in memory_test.pion, memory_program_watch_process_parity_test.pion, and memory_follow_builder_bounded_parity_test.pion; live subprocess spawn missing-binary retry and IDLE_MS process eviction remain partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: all stillfail-pion --builder memory ops, malformed JSON/non-object/unmatched-id/non-string-error isolation, >16 MiB (17 MiB) line framing, and live host_upkeep::MemoryProgram missing-binary retry, subprocess spawn/reuse, IDLE_MS eviction, and fresh-PID auto-restart verified."
   },
   {
     "ts_file": "station/test/memory-dirs-bounded.test.ts",
