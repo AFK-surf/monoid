@@ -14,7 +14,7 @@
 // kept, it is read a piece at a time (`moduleOf`: each piece as long as it is there, the station saying the size, 16
 // at most, all of it hashing to `sha256`), and only then kept: a module refused is never kept. Answered `{ path,
 // sha256, size, cached, manifest, granted }` (the entry's manifest text and its grants' (`granted_caps`): the app audits
-// the module against the one cut to the other, `plugin_registry` `effective_manifest`); a host that keeps no files (a web page, a database that would not open) has `path` null and the bytes beside the
+// the module against the one cut to the other, `plugin_proto` `effective_manifest`); a host that keeps no files (a web page, a database that would not open) has `path` null and the bytes beside the
 // answer, as `fonts.file` gives them, and so does a call asking `bytes: true` (an app that reads no file by its path).
 //
 // What is kept goes with what it was kept for: an account signed out (`forgetAccount`), a workspace left

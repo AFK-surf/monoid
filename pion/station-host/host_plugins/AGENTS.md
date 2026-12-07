@@ -47,7 +47,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - A plugin's tool is listed and called from one reckoning (`reckon`: the registry read and its head checked once;
   `Reckoning::usable`, not quarantined, `tool:<name>` granted; a listing reads no module, a call its own through
   `load_entry`), and every policy check of a call is given the effective manifest
-  (`plugin_registry::effective_manifest`) alone, never the manifest the plugin asked with. A call runs off the
+  (`plugin_proto::effective_manifest`) alone, never the manifest the plugin asked with. A call runs off the
   sessions actor in an instance of its own, let go of as it ends whatever happened, holding its own plugin's module
   alone, within a whole-call deadline and the station's stop (its token's wake given to every socket; with no wake,
   no call).

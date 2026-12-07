@@ -228,7 +228,7 @@ fn pv_shown_of(manifest : String) -> (String, String) {
 pub let PLUGIN_ROW_VIEWS : Int = 2
 
 /// The titles of the sidebar applets `granted` (an entry's `granted_caps`) gives (`appletsGranted`): `ui.view` of two
-/// words, the slot and the title (`plugin_registry` effective.pion `grant_key`).
+/// words, the slot and the title (`plugin_proto` grants.pion `grant_key`).
 fn pv_applets_granted(granted : String) -> Array[String] {
   let out : Array[String] = []
   let all = match base_codec::json_parse(granted) {
@@ -261,7 +261,7 @@ fn pv_view_title(v : base_codec::Json) -> Option[String] {
 }
 
 /// The ids of the sidebar applets a plugin was granted (`contributes.views[]` of slot `sidebar_applet`, each an id as
-/// `plugin_proto`'s manifest has one, as `reg::effective_manifest` cuts them: by its title, none of two that share
+/// `plugin_proto`'s manifest has one, as `proto::effective_manifest` cuts them: by its title, none of two that share
 /// one), `PLUGIN_ROW_VIEWS` at most (`shownOf`'s `views`).
 fn pv_views_of(manifest : String, granted : String) -> Array[String] {
   let out : Array[String] = []
