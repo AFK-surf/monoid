@@ -871,3 +871,73 @@ test("linear workspace lock conditional DELETE with resets verifies signed stati
     await h.close();
   }
 });
+
+test("a station's presence lock.put past the cap is taken (no refusal to loop on); devices' writes past it still add no new station", async () => {
+  const h = await harness();
+  try {
+    const bobTok = await h.login("bob");
+    const bob = h.as(bobTok);
+    const ws = ((await (await bob("POST", "/v1/workspaces", { name: "PresenceCap" })).json()) as any).id as string;
+    const station = await enrollAndConnectStation(h, bob, ws, "st1");
+    await station.drain();
+    const owner = signer(bobTok.subject);
+    const keys = Array.from({ length: 6 }, () => randomBytes(32).toString("hex"));
+    const head = async () => ((await (await bob("GET", `/v1/workspaces/${ws}/lock`)).json()) as { head: { hash: string } | null }).head;
+
+    // A chain the stations took with 5 stations (more than the free plan's 3), brought on the presence socket.
+    const g = await owner.genesis(ws, { stations: keys.slice(0, 5).map((key) => ({ key, name: "st" })) });
+    const carol = await owner.entry(ws, g, "member", { sub: "carol", email: "carol@example.test", role: "member" });
+    station.socket.send(JSON.stringify({ type: "lock.put", entries: [g, carol], keep: true }));
+    const frames = await station.drain();
+    assert.equal((await head())?.hash, entryHash(carol as unknown as Entry), "the cloud follows the stations' chain");
+    // Taken once: the station is told the new head, not its old one again to put it once more.
+    assert.ok(frames.every((f) => f.type !== "state" || f.lock?.hash === entryHash(carol as unknown as Entry)), JSON.stringify(frames.map((f) => [f.type, f.lock?.hash])));
+
+    // Devices go on past the cap: a member removed, a station removed.
+    const out = await owner.entry(ws, carol, "member.remove", { sub: "carol" });
+    assert.equal((await bob("POST", `/v1/workspaces/${ws}/lock`, { entries: [out], cas: true })).status, 200);
+    const stOut = await owner.entry(ws, out, "station.remove", { key: keys[0] });
+    assert.equal((await bob("POST", `/v1/workspaces/${ws}/lock`, { entries: [stOut], cas: true })).status, 200);
+    // A device adding a new station past the cap is still refused.
+    const res = await bob("POST", `/v1/workspaces/${ws}/lock`, { entries: [await owner.entry(ws, stOut, "station", { key: keys[5], name: "new" })], cas: true });
+    assert.equal(res.status, 429);
+    assert.deepEqual(await res.json(), { error: "too_many_stations" });
+    station.socket.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test("the station cap counts the rules' roster: a station.remove signed by a device put in under another's name removes nothing", async () => {
+  const h = await harness();
+  try {
+    const bobTok = await h.login("bob");
+    const bob = h.as(bobTok);
+    const ws = ((await (await bob("POST", "/v1/workspaces", { name: "NotOwn" })).json()) as any).id as string;
+    const owner = signer(bobTok.subject);
+    const keys = Array.from({ length: 4 }, () => randomBytes(32).toString("hex"));
+    const carol1 = signer("carol"), carol2 = signer("carol");
+    const deviceOf = (s: ReturnType<typeof signer>) => ({ id: s.key.slice("ed25519:".length), sub: "carol", kind: "app", label: "", sign_key: s.key });
+
+    // A chain from before: carol (an admin) has her own first device; bob put a second in under her name (not her
+    // own), and a station.remove signed with it, which the rules take and let change nothing.
+    const g = await owner.genesis(ws, { stations: keys.slice(0, 3).map((key) => ({ key, name: "st" })) });
+    const admin = await owner.entry(ws, g, "member", { sub: "carol", email: "carol@example.test", role: "admin" });
+    const first = await owner.entry(ws, admin, "device", deviceOf(carol1));
+    const second = await owner.entry(ws, first, "device", deviceOf(carol2));
+    const notOwn = await carol2.entry(ws, second, "station.remove", { key: keys[0] });
+    const chain = [g, admin, first, second, notOwn];
+    const dir = await h.object("DIRECTORY", "primary");
+    await dir.keepLockUnchecked(ws, chain.map((e) => ({ seq: e.seq, entry: e, hash: entryHash(e as unknown as Entry) })));
+    const kept = ((await (await bob("GET", `/v1/workspaces/${ws}/lock`)).json()) as { entries: Entry[] }).entries;
+    assert.equal(kept.length, 5, "the chain from before is kept whole");
+    assert.equal(fold(kept, null).stations.size, 3, "the rules still hold all three stations");
+
+    // A 4th station is the 4th by the rules, past the free plan's 3.
+    const res = await bob("POST", `/v1/workspaces/${ws}/lock`, { entries: [await owner.entry(ws, notOwn, "station", { key: keys[3], name: "new" })], cas: true });
+    assert.equal(res.status, 429);
+    assert.deepEqual(await res.json(), { error: "too_many_stations" });
+  } finally {
+    await h.close();
+  }
+});

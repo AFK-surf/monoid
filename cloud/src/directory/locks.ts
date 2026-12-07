@@ -1,6 +1,6 @@
 import { nowSeconds } from "../auth";
 import { verifyKeySignature } from "../grants";
-import { apply, asEntry, entryHash, fold, genesis, keepLockAt, LockAppendRefused, lockResetMessage, lockStations, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState } from "../lock";
+import { apply, asEntry, entryHash, fold, genesis, keepLockAt, LockAppendRefused, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState } from "../lock";
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
@@ -158,7 +158,7 @@ export class DirectoryLocks {
    * return 409 instead of storing aside branches. Otherwise (`fork: true` from legacy pre-CAS stations/clients),
    * `keepLockAt` keeps forks by rules fork choice (`lock_aside`).
    */
-  async appendLockInternal(workspace: string, raw: unknown, fork = false, cas = false): Promise<LockHead | null> {
+  async appendLockInternal(workspace: string, raw: unknown, fork = false, cas = false, capStations = false): Promise<LockHead | null> {
     const entries = (Array.isArray(raw) ? raw : []).map(asEntry);
     if (entries.length === 0 || entries.length > 256 || entries.some((e) => e === null || e.ws !== workspace)) fail(400, "invalid_lock_entries");
     // Nothing else runs on this object between the reads and the writes below (no await between them), so they are
@@ -178,8 +178,14 @@ export class DirectoryLocks {
       if (e instanceof LockAppendRefused) fail(e.status, e.code);
       throw e;
     }
-    const { restart, changed, moved, kept: now } = plan!;
-    if (changed) this.#withinStationCap(workspace, restart ? [] : kept.entries, now.entries);
+    const { restart, changed, moved, kept: now, states } = plan!;
+    if (changed && capStations) {
+      this.#withinStationCap(
+        workspace,
+        states?.after ?? fold(now.entries as Entry[], null),
+        () => (states ? states.before : restart || kept.entries.length === 0 ? null : fold(kept.entries as Entry[], null)),
+      );
+    }
     if (changed || (cas && !wasStrict)) {
       this.#db.ctx.storage.transactionSync(() => {
         if (cas && !wasStrict) this.#db.run("UPDATE workspaces SET lock_strict = 1 WHERE id = ?", workspace);
@@ -207,20 +213,26 @@ export class DirectoryLocks {
   }
 
   /**
-   * Refuses (429 `too_many_stations`, before anything is written) a chain that brings the workspace's lock past its
-   * station cap with a station it did not hold: the cloud orders no entry that adds a station past the plan's. What a
-   * lock held before its cap fell stays: past the cap, entries that add no station key (members, devices, a station
-   * removed or renamed, `disable`) are still taken. The cloud makes and changes no entry; it only declines to order one.
-   * Counted on every change, not only on batches carrying `genesis` or `station`: a fork choice (`keep`) can move the
-   * chain onto a branch kept aside that added stations.
+   * Refuses (429 `too_many_stations`, before anything is written) a device's write that leaves the workspace's lock
+   * holding a station it did not hold past its station cap. The rules' own states of the chain before and after
+   * (`keepLockAt`'s, already folded; a fork choice's folded here) say which stations it holds, so an entry the rules
+   * let change nothing (signed by a key put in under another's name) counts as nothing. What a lock held before its
+   * cap fell stays: past the cap, writes that add no station (members, devices, a station removed or renamed,
+   * `disable`) are taken. Counted on every change, since a fork choice (`keep`) can move the chain onto a branch kept
+   * aside that added stations.
+   *
+   * Defense in depth only: the hard cap on a workspace's stations is enrollment's and joining's
+   * (`directory/stations.ts`). A station's presence `lock.put` is never refused by it (a chain the stations already
+   * took, refused, would part the cloud from them, the station putting it again on every state frame), and until
+   * stations stop passing locks to each other and `moved` is retired, a station reached directly, or a moved lock,
+   * is not held to it. The cloud makes and changes no entry; it only declines to order one.
    */
-  #withinStationCap(workspace: string, before: readonly LockEntry[], after: readonly LockEntry[]): void {
-    const next = lockStations(after);
-    const cap = this.#host.stationCap(workspace);
-    if (next.size <= cap) return;
-    const prev = lockStations(before);
+  #withinStationCap(workspace: string, after: LockState, before: () => LockState | null): void {
+    const next = after.stations;
+    if (next.size <= this.#host.stationCap(workspace)) return;
+    const prev = before()?.stations;
     // (a chain holding only stations it held is no larger; one that holds a new one past the cap is refused)
-    for (const k of next) if (!prev.has(k)) fail(429, "too_many_stations");
+    for (const k of next.keys()) if (!prev?.has(k)) fail(429, "too_many_stations");
   }
 
   /**
@@ -236,7 +248,7 @@ export class DirectoryLocks {
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace);
     try {
-      return { head: await this.appendLockInternal(workspace, entries, keep && !cas, cas) };
+      return { head: await this.appendLockInternal(workspace, entries, keep && !cas, cas, true) };
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       if (CONFLICT_CODES.has(code)) {
@@ -293,7 +305,9 @@ export class DirectoryLocks {
    * or a station of the kept chain), with every supplied receipt valid for `(workspace, genesis)` and re-checked
    * atomically inside the SQLite transaction after WebCrypto verification. A conditional delete of a linear lock without
    * `resets` (clients from before receipts) still clears by genesis and head alone; unconditional owner `DELETE /lock`
-   * still clears as before.
+   * still clears as before. As for a moved lock, this is defense in depth: the cloud checks only that at least one
+   * receipt is a valid one from an allowed station; that every station of the lock was reset is the client core's to
+   * check before it asks (`client/core-ts/src/views/lock.ts` `endConfirmedLock`, `movedRosterCovered` for a moved one).
    */
   async clearLock(
     sub: string,
