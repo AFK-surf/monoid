@@ -436,7 +436,8 @@ fn opt_str_same(a : Option[String], b : Option[String]) -> Bool {
 
 fn own_of(s : LockState, sub : String, by : Signer, was : Option[Device], key : Option[String]) -> Bool {
   let kept = match was {
-    Some(w) => w.own && opt_str_same(w.sign_key, key)
+    // (the same person's device with the same key: one moved to another person's name is never kept theirs)
+    Some(w) => w.own && w.sub == sub && opt_str_same(w.sign_key, key)
     None => false
   }
   role::own_device(by.sub == sub, kept, role_named(by.role), s.signed.contains(sub))
