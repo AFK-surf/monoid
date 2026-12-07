@@ -238,6 +238,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
           n.box(fn(line) {
             line.min_width(.Is(Some(0.0)), loc="src/sfpages/drive_row_node.mbt:256:13-256:42@stillfail") |> ignore
             sf::words_node(line, fn() { e().name }, fn() { sf::theme().items.name.then(file_name_cut) }, loc="src/sfpages/drive_row_node.mbt:257:13-257:105@stillfail")
+            .cut_middle(.Is(true))
             .alpha(.By(fn() { if (row.renaming)() { 0.0 } else { 1.0 } }), loc="src/sfpages/drive_row_node.mbt:257:13-258:74@stillfail")
             |> ignore
           }, loc="src/sfpages/drive_row_node.mbt:255:11-260:13@stillfail")

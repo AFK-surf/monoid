@@ -700,14 +700,8 @@ pub fn Upkeep::step_upkeep(
       match cur.hooks.on_checkpoint {
         Some(f) => {
           let wal_path = nodepath::join(self.fs.sep, [self.data_dir, "stillfail.db-wal"])
-          match (self.fs.stat)(wal_path) {
-            Some(st) => {
-              if st.size > WAL_CAP {
-                f()
-                cur.wal_checkpointed = true
-              }
-            }
-            None => ()
+          if wal_checkpoint(self.fs, wal_path, f) {
+            cur.wal_checkpointed = true
           }
         }
         None => ()

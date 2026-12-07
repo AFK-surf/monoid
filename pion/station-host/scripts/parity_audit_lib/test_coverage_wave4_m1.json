@@ -49,16 +49,20 @@
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
           "test": "parity(actor-afresh-source): switching accounts looks up only the runtime source it is leaving across 513 rows"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/actor_afresh_source_parity_test.pion",
+          "test": "parity(actor-afresh-source): top-level failover switches profile/runtime_session_id with <=2 runtime_sessions rows across 513 rows"
         }
       ],
       "bugs_fixed": [
-        "Added production should_carry_subagents, carry_subagents_in_project, and carry_subagents_for_switch in pion/station-host/host_sessions/src/session_context.pion matching actor.ts:556-558 and afresh.ts:94-114"
+        "host_sessions/src/{runner,actor,failover}.pion: wired rate_limit classification in result_failure -> actor.pion Ended (after owner.stopping check) -> failover.pion::switch_on_failure/apply_account_switch (same SQLite write tx for runtime_sessions + sessions update with rollback on abort, O(1) runtime_session_source lookup)"
       ],
       "missing_assertions": [
-        "station/test/actor-afresh-source.test.ts:33-36 live actor account-switch runtime_session_id and profile state transition",
-        "station/test/actor-afresh-source.test.ts:40-75 live actor account-switch subagent carry across missing, other-runtime, and fallback sources"
+        "actor.pion::run Ended -> switch_on_failure live World/Scope dispatch (pionc test has no World/Scope)",
+        "Claude subagent transcript file carrying across accounts on RuntimeId (deferred to follow-up PR)"
       ],
-      "notes": "Verified O(1) runtime_session_source point lookup across 513 runtime_sessions rows via Db::set_query_observer and all 4 subagent carry source modes (without point lookup, missing, other runtime, without point lookup and another runtime)."
+      "notes": "Verified account-switch failover SQLite transaction atomicity/rollback (BEFORE INSERT abort probe), profile cc->cc2 transition, <=2 runtime_sessions rows across 513 rows via Db::set_query_observer, and owner.stopping precedence over rate_limit failover."
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
@@ -71,9 +75,15 @@
         {
           "file": "pion/station-host/host_sessions/src/state_question_parity_test.pion",
           "test": "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
+          "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired handover-gated coalesced index preparation with per-reader CancelToken pruning into answer_read_at_with_cancel"
+      ],
       "missing_assertions": [
         "station/test/actor-card-state-reader.test.ts:183 Handover reader cancellation sharing across concurrent readers"
       ],

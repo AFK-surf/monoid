@@ -127,6 +127,10 @@ pub fn main(w : World) -> Int {
     wave7_vault_contracts(w)
     return 0
   }
+  if args.length() > 2 && args[2] == "feature6" {
+    feature6_contract(w, path)
+    return 0
+  }
   if args.length() > 2 {
     serve_socket(w, path, args)
     return 0

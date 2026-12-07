@@ -330,7 +330,7 @@ fn format_card_labels(card_raw : String, options_raw : String) -> String {
   labels.join(", ")
 }
 
-fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
   let lines = StringBuilder()
   let from = thread_before(db,th,before,reference)?
   let address = match db.first("SELECT channel, thread_ts FROM threads WHERE id=?1", [th])? {
@@ -368,6 +368,16 @@ fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, referen
     lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+full+"\n")
   }
   Ok(lines.to_string())
+}
+
+fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  if db.autocommit() {
+    db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[String, sql_db::SqlError] {
+      thread_lines_in_tx(db, th, before, reference, count)
+    })
+  } else {
+    thread_lines_in_tx(db, th, before, reference, count)
+  }
 }
 
 fn default_prepare_session_up_jobs(key : String) -> Result[Unit, String] {

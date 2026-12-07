@@ -720,7 +720,9 @@ fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUplo
           sf::icon_node(first, "upload", signals::untracked(fn() { sf::theme().items.mark }), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_node.mbt:778:11-778:128@stillfail") |> ignore
           first.box(fn(n) {
             sf::style_node(n, fn() { upload_name }, in_row=true, loc="src/sfpages/folder_node.mbt:780:13-780:65@stillfail")
-            sf::words_node(n, fn() { u.name.get() }, fn() { sf::theme().items.name.then(file_name_cut) }, loc="src/sfpages/folder_node.mbt:781:13-781:106@stillfail") |> ignore
+            sf::words_node(n, fn() { u.name.get() }, fn() { sf::theme().items.name.then(file_name_cut) }, loc="src/sfpages/folder_node.mbt:781:13-781:106@stillfail")
+            .cut_middle(.Is(true))
+            |> ignore
           }, loc="src/sfpages/folder_node.mbt:779:11-782:13@stillfail")
           |> ignore
           first.box(fn(beside) {

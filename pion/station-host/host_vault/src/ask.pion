@@ -118,7 +118,17 @@ fn VaultDoor::ask_with(
   if wanted == "" { return Err("item is required: its id or name from secret_list") }
   if reason == "" { return Err("reason is required: why you need it, for the person deciding") }
   let req_timeout = parse_ask_timeout(args)?
-  if field(args, "station").trim() != "" { return Err("this station cannot yet ask for commands on another station: ask without station") }
+  let run_on : Option[(String, String)] = match base_codec::json_get(args, "runOn") {
+    Some(Obj(rfs)) => {
+      let rid = field(base_codec::json_obj(rfs), "id")
+      let rname = field(base_codec::json_obj(rfs), "name")
+      if rid != "" && rname != "" { Some((rid, rname)) } else { None }
+    }
+    _ => None
+  }
+  if run_on.is_none() && field(args, "station").trim() != "" {
+    return Err("no station " + field(args, "station").trim())
+  }
   let is_plain = plain_fn()
   let lock_state = if is_plain {
     None
@@ -176,14 +186,14 @@ fn VaultDoor::ask_with(
     if lock_fn().is_none() {
       return Err("Cross-workspace secret use requires a workspace or personal lock.")
     }
-    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, cross=found.cross, cross_owner=resolved_owner) { Ok(_) => Ok(()); Err(e) => Err(e) }
+    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, cross=found.cross, cross_owner=resolved_owner, run_on=run_on) { Ok(_) => Ok(()); Err(e) => Err(e) }
   } else if vault == "plain" {
     let wdb = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-    let r = request_plain(wdb, caller, home, q, now / 1000L, plain_fn)
+    let r = request_plain(wdb, caller, home, q, now / 1000L, plain_fn, run_on=run_on)
     wdb.close()
     match r { Ok(_) => Ok(()); Err(e) => Err(e) }
   } else {
-    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }) { Ok(_) => Ok(()); Err(e) => Err(e) }
+    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, run_on=run_on) { Ok(_) => Ok(()); Err(e) => Err(e) }
   }
   match done { Ok(_) => (); Err(e) => return Err(grant_error(e)) }
   let owner = if found.cross.is_some() {
