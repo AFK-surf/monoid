@@ -28,6 +28,8 @@
 // it makes is a change as any other (the epoch, safe mode's owner, the person asked, everything looked at again), the
 // entry's install approval signed before its head, and sent as `{registry, ask, expectedEpoch}`: the module is never
 // sent back.
+//
+// An installed plugin's module for the app to run (`plugin.module`) is plugin-module.ts's, on the registry held here.
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
 import { handlers } from "../core/execute.ts";
@@ -42,6 +44,7 @@ import { StationAddr } from "../station/addr.ts";
 import { get, hex, isObject, parseJson, sha256 } from "../util.ts";
 
 type AskCall = Extract<PluginCall, { kind: "inspectAsk" | "approveInstall" | "rejectInstall" }>;
+import { type ModuleKeep, modulesOf, pruneWorkspace, runModule } from "./plugin-module.ts";
 import { askPerson, held, ownerKeysHere, ownerSignerHere, signsAs } from "./lock.ts";
 import { type PluginCall, missing } from "../plugin-parse.ts";
 import { type AskRow, MAX_CHUNK, MAX_MANIFEST_BYTES, MAX_MODULE_BYTES, approvedRegistry, askRowOf, entryPayload, manifestIsAsked, pieceOk, signedOk, withApproval } from "../plugin-asks.ts";
@@ -105,8 +108,7 @@ function read(inner: Inner, address: string): void {
   const take = (r: PluginsRead | null) =>
     Effect.sync(() => {
       if (!stands()) return;
-      s.held.set(address, { read: r, gen });
-      tell(inner, address);
+      heldNow(inner, address, at.workspace, r, gen);
     });
   const asked = Effect.matchEffect(inner.stations.requests.call(at, "GET", "/plugins", null, { quiet: true, guard: stands }), {
     onSuccess: (answer) => take(readOf(answer, at.workspace)),
@@ -121,6 +123,21 @@ function read(inner: Inner, address: string): void {
       }),
     ),
   );
+}
+
+/// What station `address` said (`r`) held in `gen`, said to what shows it; a registry read lets go of the modules kept
+/// here of its workspace that no registry held of it names any longer (plugin-module.ts).
+function heldNow(inner: Inner, address: string, ws: string, r: PluginsRead | null, gen: number): void {
+  const s = stateOf(inner);
+  s.held.set(address, { read: r, gen });
+  tell(inner, address);
+  const sub = inner.workspaces.owner(ws);
+  if (r === null || sub === null) return;
+  const shas = new Set<string>();
+  for (const [at, h] of s.held) {
+    if (at.startsWith(`${ws}/`) && h.gen === gen && h.read !== null) for (const e of h.read.registry.entries) shas.add(e.wasm_sha256);
+  }
+  pruneWorkspace(inner, sub, ws, shas);
 }
 
 /// What this device may do with workspace `ws`'s plugins.
@@ -188,6 +205,12 @@ export type PluginsEnv = {
   signer(): Effect.Effect<{ id: string; signBytes(bytes: Uint8Array): string } | null, CoreError>;
   /// What the station has is to be read again (a change was made, or one was refused as stale).
   changed(address: string): void;
+  /// What station `address` said as the topics hold it, in the workspace's `authGen` now and of a station still the
+  /// workspace's (null: nothing held); a read made for a call held so, while `gen` stands.
+  held(address: string): PluginsRead | null;
+  hold(address: string, read: PluginsRead, gen: number): void;
+  /// What this device keeps of plugins' modules (`plugin.module`).
+  modules: ModuleKeep;
 };
 
 const stale = () => new CoreError("plugin_stale", t("core-misc.plugin.stale"), 409);
@@ -198,7 +221,7 @@ const unreadable = () => new CoreError("plugins_unreadable", t("core-misc.plugin
 const refusedAs = (e: CoreError): CoreError => (e.status === 409 ? stale() : e);
 
 /// The change `c` makes of `reg`; why not where it makes none.
-function changed(c: Exclude<PluginCall, { kind: "clearQuarantine" } | AskCall>, reg: PluginRegistry): PluginRegistry | CoreError {
+function changed(c: Exclude<PluginCall, { kind: "clearQuarantine" | "module" } | AskCall>, reg: PluginRegistry): PluginRegistry | CoreError {
   if (c.kind === "resignHead") return unsigned(reg);
   const out = c.kind === "setEnabled" ? withEnabled(reg, c.id, c.enabled) : without(reg, c.id);
   if (out !== null) return out;
@@ -206,15 +229,15 @@ function changed(c: Exclude<PluginCall, { kind: "clearQuarantine" } | AskCall>, 
 }
 
 /// A `plugin.*` call run: `{ epoch }` of the registry the station took, `{ id }` of a quarantine lifted; an ask's as
-/// `runAsk` says.
+/// `runAsk` says; a module's as `runModule` (plugin-module.ts) says.
 export function runPlugin(env: PluginsEnv, c: PluginCall): Effect.Effect<unknown, CoreError> {
   const address = `${c.workspace}/${c.station}`;
-  const ran = c.kind === "inspectAsk" || c.kind === "approveInstall" || c.kind === "rejectInstall" ? runAsk(env, c) : run(env, c);
+  const ran = c.kind === "module" ? runModule(env, c) : c.kind === "inspectAsk" || c.kind === "approveInstall" || c.kind === "rejectInstall" ? runAsk(env, c) : run(env, c);
   // (one refused as stale: what the station has now is read, so the page shows it)
   return Effect.tapError(ran, (e) => Effect.sync(() => e.code === "plugin_stale" && env.changed(address)));
 }
 
-function run(env: PluginsEnv, c: Exclude<PluginCall, AskCall>): Effect.Effect<unknown, CoreError> {
+function run(env: PluginsEnv, c: Exclude<PluginCall, AskCall | { kind: "module" }>): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const ws = c.workspace;
     const address = `${ws}/${c.station}`;
@@ -453,6 +476,17 @@ function envOf(inner: Inner): PluginsEnv {
       s.turn.set(address, (s.turn.get(address) ?? 0) + 1);
       read(inner, address);
     },
+    held: (address) => {
+      const at = address.indexOf("/");
+      const ws = address.slice(0, at);
+      const h = stateOf(inner).held.get(address);
+      return h !== undefined && h.read !== null && h.gen === authGen(inner, ws) && listed(inner, ws, address.slice(at + 1)) ? h.read : null;
+    },
+    hold: (address, r, gen) => {
+      const ws = address.slice(0, address.indexOf("/"));
+      if (authGen(inner, ws) === gen) heldNow(inner, address, ws, r, gen);
+    },
+    modules: modulesOf(inner),
   };
 }
 
