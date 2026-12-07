@@ -49,12 +49,12 @@ test "a share selector lends a profile to the stations whose labels and egress g
   ] {
     sel_must(sel_lent(bad) == ["host-1"], "lends to none: " + bad + " -> " + sel_lent(bad).join(","))
   }
-  // A station that said it sets no scheduling matches no selector, one that asks for a label's absence too: no word
-  // of its labels is not labels without that one. Stations that said their labels are read as they said them.
-  sel_must(sel_lent("{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"DoesNotExist\"}]}") == ["host-1", "east-2", "west-1"], "DoesNotExist: those that said labels without it, never the one that said none: " + sel_lent("{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"DoesNotExist\"}]}").join(","))
-  sel_must(sel_lent("{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"NotIn\",\"values\":[\"north\"]}]}") == ["host-1", "east-1", "east-2", "west-1"], "NotIn: never the one that said none")
+  // A station that said it sets no scheduling is one with no labels and no egress group, as pion/sched reads such a
+  // target: a selector asking that a label be absent matches it, one asking for a label or a group does not.
+  sel_must(sel_lent("{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"DoesNotExist\"}]}") == ["host-1", "east-2", "plain-1", "west-1"], "DoesNotExist: every station heard from without the label, the one with no labels too: " + sel_lent("{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"DoesNotExist\"}]}").join(","))
+  sel_must(sel_lent("{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"NotIn\",\"values\":[\"north\"]}]}") == ["host-1", "east-1", "east-2", "plain-1", "west-1"], "NotIn: the one with no labels too")
   let absent = sel_profile("{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"DoesNotExist\"}]}")
-  sel_must(!selector_lends(absent, base_codec::json_null()) && !selector_lends(absent, sel_j("\"east\"")) && selector_lends(absent, sel_j("{\"egressGroup\":\"egress-east\"}")), "null or no object: never; an egress group said and no labels: labels without it")
+  sel_must(share_selector_lends(absent, base_codec::json_null()) && share_selector_lends(absent, sel_j("{\"egressGroup\":\"egress-east\"}")) && !share_selector_lends(sel_profile("{\"egressGroup\":\"egress-east\"}"), base_codec::json_null()), "no labels said: labels without it; no egress group said: in no group")
   // A profile with no selector is shared as before.
   let plain = sel_j("{\"id\":\"acct-key\",\"share\":{\"id\":\"sh-0123456789\",\"allow\":[\"west-1\"]}}")
   sel_must(!has_selector(plain) && json_strings(allow_for(plain, "host-1", Map::new(), said=sel_said())) == ["west-1"], "no selector: its allow, as before")
@@ -67,7 +67,7 @@ test "a request for a profile with a selector is admitted by the same judgment, 
   let why = fn(peer : String) -> Option[String] { share_refused(p, r, none, peer, "w1", said=sel_said()) }
   sel_must(why("east-1").is_none(), "labels and egress group match: lent")
   sel_must(why("east-2") == Some(NOT_FOR_IT) && why("west-1") == Some(NOT_FOR_IT), "another egress group, other labels: not for it")
-  sel_must(why("plain-1") == Some(NOT_FOR_IT), "a station that sets no scheduling matches no selector")
+  sel_must(why("plain-1") == Some(NOT_FOR_IT), "a station that sets no scheduling has neither the label nor the group asked")
   // A station not heard from yet is refused for now (it is asked what it says of itself), never as not its.
   sel_must(why("new-1") == Some(AUTO_UNKNOWN), "not heard from: for now")
   // An invalid selector lends to no station, whatever it said.
@@ -192,6 +192,28 @@ test "a login shared by a selector is lent for a move only where the selector le
   a.sharing.lend_to(None, "acct-key", b.id, "w", lent)
   mesh.pump()
   sel_must(lent.try_recv() is Ok(Some(Ok(l))) && l.share == sid && !l.made && !l.widened && sel_selector(a) == SEL_KEPT, "lent where the selector lends it")
+  // The selector is made narrower after a lend was judged and before its login is read to be sent (config.json
+  // written between the two reads): what is sent is judged again, so nothing goes out.
+  let narrowed = sh_update_config(None, a.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    match base_codec::json_obj_get(fields, "profiles") {
+      Some(Arr(ps)) => { for p in ps { match jget(p, "share") { Obj(share) => base_codec::json_obj_set(share, "selector", sel_j("{\"matchLabels\":{\"zone\":\"north\"}}")); _ => () } } }
+      _ => ()
+    }
+    Ok(true)
+  })
+  sel_must(narrowed.is_ok(), "config.json written")
+  let asked_before = a.sharing.asks.length()
+  let late : Channel[Result[LentShare, String]] = Channel::new(1)
+  a.sharing.lend_send(None, "acct-key", b.id, "w", false, false, late)
+  sel_must(late.try_recv() is Ok(Some(Err(e))) && e.contains("share selector does not lend it") && a.sharing.asks.length() == asked_before && !(a.sharing.plane.input.try_recv() is Ok(Some(_))), "judged again as it is sent: refused, nothing asked")
+  let widened_back = sh_update_config(None, a.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    match base_codec::json_obj_get(fields, "profiles") {
+      Some(Arr(ps)) => { for p in ps { match jget(p, "share") { Obj(share) => base_codec::json_obj_set(share, "selector", sel_j(SEL_KEPT)); _ => () } } }
+      _ => ()
+    }
+    Ok(true)
+  })
+  sel_must(widened_back.is_ok(), "config.json written")
   // A person changing who else may use it never drops the selector either; turning the share off ends it whole.
   sel_must(a.sharing.share_profile(None, "acct-key", "{\"on\":true,\"allow\":[\"" + c.id + "\"]}", "lin@example.com").status == 200 && sel_selector(a) == SEL_KEPT, "its selector kept through a change of its stations")
   mesh.settle([a.id, b.id, c.id])
@@ -209,6 +231,30 @@ test "an account shared by a selector keeps it as another station takes it over,
   let refused : Channel[Result[(String, String), String]] = Channel::new(1)
   a.sharing.move_host(None, "acct-key", c.id, "w", refused, "")
   sel_must(refused.try_recv() is Ok(Some(Err(e))) && e.contains("reads share selectors") && a.sharing.asks.length() == asked && sel_selector(a) == SEL_KEPT, "not handed to a station that reads no selector")
+  // The hand-over of such an account goes by a request of its own, which a station that reads no selector does not
+  // know. B, put back to a build from before since it was heard, refuses it: nothing lands there, the account stays
+  // here with its selector, and the hand-over, kept on disk, is asked again the same way (never as `share.take`).
+  b.legacy_auto = true
+  let old_build : Channel[Result[(String, String), String]] = Channel::new(1)
+  a.sharing.move_host(None, "acct-key", b.id, "w", old_build, "")
+  mesh.pump()
+  sel_must(old_build.try_recv() is Ok(Some(Err(e))) && e.contains("unknown share request share.takeSelector"), "refused by a station that does not know the request")
+  let kept = match hosts_moving(None, a.data) { Ok(all) => jget(base_codec::json_obj(all), "acct-key"); Err(e) => panic(e) }
+  sel_must(jstr(jget(kept, "request"), "method") == TAKE_SELECTOR && base_codec::json_stringify(jget(jget(kept, "request"), "selector")) == SEL_KEPT && jget(jget(kept, "request"), "allow") is Arr(_), "kept on disk as it was asked: " + base_codec::json_stringify(jget(kept, "request")).slice(0, 60))
+  let hosted_on = fn(node : ShareNode) -> Int { let mut n = 0; for p in config_profiles_disk(node.data) { if !borrowed_profile(p) { n += 1 } }; n }
+  sel_must(hosted_on(b) == 0 && sel_selector(a) == SEL_KEPT && !borrowed_profile(sa_prof(a.data, "acct-key")), "nothing landed on B; the account is here as it was")
+  let again : Channel[Result[(String, String), String]] = Channel::new(1)
+  a.sharing.move_host(None, "acct-key", b.id, "w", again, "")
+  mesh.pump()
+  sel_must(again.try_recv() is Ok(Some(Err(e))) && e.contains("unknown share request share.takeSelector") && hosted_on(b) == 0, "asked again from disk: refused the same, nothing landed")
+  // A hand-over kept by a build that asked it as `share.take` is asked by the request of its own all the same; one
+  // kept before the account had its selector is not asked again as it was.
+  let as_take = sel_j("{\"method\":\"share.take\",\"profileId\":\"acct-key\",\"allow\":null,\"selector\":" + SEL_KEPT + "}")
+  sel_must(take_request_kept(None, as_take) is Ok(q) && jstr(q, "method") == TAKE_SELECTOR && base_codec::json_stringify(jget(q, "selector")) == SEL_KEPT, "a kept request with a selector: by the request of its own")
+  let before = sel_j("{\"method\":\"share.take\",\"profileId\":\"acct-key\",\"allow\":null}")
+  sel_must(take_request_kept(Some(sa_prof(a.data, "acct-key")), before) is Err(_) && take_request_kept(Some(sel_j("{\"id\":\"plain\",\"share\":{\"id\":\"sh-1\",\"allow\":null}}")), before) is Ok(q) && jstr(q, "method") == "share.take", "kept before its selector: not asked again; no selector: as it was")
+  // B is of this build again: the hand-over kept is taken up, with its selector.
+  b.legacy_auto = false
   // To B, which said it: handed over with its selector. B hosts it now, shared by the selector alone: never with
   // every station (its `allow` is the stations the selector lent it to, by name), and C, which the selector lends
   // it to, keeps its copy from the new host.
@@ -259,6 +305,28 @@ test "a station from before is asked its scheduling by describe, and one put bac
   sel_must(a.sharing.auto_peers_checked.contains(c.id) && !a.sharing.sel.said.contains(c.id), "heard on the whitelist, nothing known of its scheduling")
   mesh.pump()
   sel_must(mesh.described.contains("a>c") && sa_has_copy(c, sid), "still asked its describe, and lent by what that says")
+  // A describe asked of C before C spoke again answers late. C, which said the east itself, is put back to a build
+  // from before meanwhile (its push says nothing of its scheduling: what it said is let go). The late answer still
+  // says the east: it is dropped, nothing is lent on it, and C is asked again.
+  sel_must(mesh.direct_ask(c.id, a.id, "w", "{\"method\":\"share.autoChats\",\"acceptAutoChats\":false,\"tasksOnly\":false,\"scheduling\":" + SEL_EAST + "}").is_ok() && a.sharing.sel.reads.contains(c.id), "C said the east itself")
+  a.sharing.describe_auto(c.id, "w", false)
+  let _ = a.sharing.plane.input.try_recv()
+  old_way(c)
+  sel_must(!a.sharing.sel.said.contains(c.id), "let go")
+  let _ = a.sharing.plane.input.try_recv()
+  mesh.described.clear()
+  let late = host_mesh::PeerAnswer::of(sel_j("{\"protocol\":1,\"acceptAutoChats\":false,\"sessions\":true,\"scheduling\":" + SEL_EAST + "}"), None)
+  a.sharing.passing = false
+  // (given as an answer the whitelist's own count would take: what it says of the scheduling is judged apart, by
+  // when the station last said or unsaid that)
+  a.sharing.auto_describe_answered(None, c.id, a.sharing.auto_peers_gen.get(c.id).unwrap_or(0L), Ok(late))
+  sel_must(!a.sharing.sel.said.contains(c.id) && a.sharing.awaits(sa_prof(a.data, "acct-key"), c.id), "the late answer is dropped: nothing known of C, nothing lent on it")
+  sel_must(a.sharing.passing, "and a pass is begun to ask it again")
+  mesh.pump()
+  sel_must(mesh.described.contains("a>c") && sa_has_copy(c, sid), "asked again, and lent by what it says now")
+  // (an answer asked after all C said is taken)
+  a.sharing.sel.describing(c.id)
+  sel_must(a.sharing.sel.described(c.id) && !a.sharing.sel.described(c.id), "one asked since is fresh, once")
   // What a describe says is kept as a push says it (labels and egress group alone), so the same word again changes
   // nothing.
   sel_must(!a.sharing.heard_scheduling(c.id, sel_j("{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\",\"taints\":[],\"maxSessions\":8,\"accountSummary\":[]}")), "the same word, whatever else a describe says beside it")

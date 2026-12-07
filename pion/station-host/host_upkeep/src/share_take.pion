@@ -10,6 +10,23 @@ import "station_common"
 // shared first with the two stations alone (a share the move made, undone as it comes home: `came_home`), so that this
 // station borrows it after and its chats here go on; one that cannot be is the other's alone.
 
+// The request an account shared by a selector is handed over by, in place of `share.take`: a station that does not
+// read selectors (the Node station, a build from before) refuses a request it does not know, so the account never
+// lands there with its `allow` in the selector's place, however the hand-over is asked (again from disk too).
+let TAKE_SELECTOR : String = "share.takeSelector"
+
+// A hand-over's request kept on disk as it is asked again (`p`: the account now, none where it is gone from
+// config.json): one that carries a selector goes by `TAKE_SELECTOR`, whatever it was kept as; one kept before the
+// account had its selector is not asked again as it was.
+fn take_request_kept(p : Option[base_codec::Json], kept : base_codec::Json) -> Result[base_codec::Json,String] {
+  if !(jget(kept,"selector") is Null) {
+    let fields = obj_fields(kept)
+    base_codec::json_obj_set(fields,"method",base_codec::json_str(TAKE_SELECTOR))
+    return Ok(base_codec::json_obj(fields))
+  }
+  match p { Some(now) if has_selector(now) => Err("this account got a share selector after its move to that station began: the move is not asked again as it was"); _ => Ok(kept) }
+}
+
 // What a move of a profile's host keeps while the other is asked: the station, the profile, its share (made for it or
 // not), whether the share was made now, who may use it, the files handed over, the workspace it was asked in and those
 // it serves, where the end is told.
@@ -72,7 +89,13 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   // (one under way already: asked again as it was, to that station alone)
   match hosts_moving(w,self.data) {
     Ok(all) => match base_codec::json_obj_get(all,profile) {
-      Some(r) if jstr(r,"to") == to && jstr(r,"ws") == ws => { self.ask(to,Some(jstr(r,"ws")),jget(r,"request"),TakeAsked(host_move_of(profile,r,reply))); return }
+      Some(r) if jstr(r,"to") == to && jstr(r,"ws") == ws => {
+        match take_request_kept(profile_by_id_disk(self.data,profile),jget(r,"request")) {
+          Ok(request) => self.ask(to,Some(jstr(r,"ws")),request,TakeAsked(host_move_of(profile,r,reply)))
+          Err(e) => fail(e)
+        }
+        return
+      }
       Some(_) => { fail("this account's move to another station is not settled yet: it goes once that station answers"); return }
       None => ()
     }
@@ -104,7 +127,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   let given = obj_fields(portable_moving(p))
   base_codec::json_obj_set(given,"access",jget(p,"access"))
   let send_pid = if restore_id != "" { restore_id } else { profile }
-  let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.take")),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(said_lang(w,self.data,"zh","en"))),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
+  let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str(if selector is Null { "share.take" } else { TAKE_SELECTOR })),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(said_lang(w,self.data,"zh","en"))),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
   let moving = fn(share : String, made : Bool, allow : base_codec::Json, auto : Bool) -> HostMove {
     HostMove::{to:to,profile:profile,share:share,made:made,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply}
   }

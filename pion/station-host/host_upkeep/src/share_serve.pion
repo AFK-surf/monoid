@@ -42,7 +42,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     answer_json(req,self.handle_slot_renew(sh_now(w),req.peer,request))
     return
   }
-  if method == "share.take" {
+  if method == "share.take" || method == TAKE_SELECTOR {
     match self.take(w,req.peer,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     return
   }
@@ -145,6 +145,7 @@ fn Sharing::heard_auto(self : Sharing, w : Option[World], peer : String, on : Bo
 fn Sharing::describe_auto(self : Sharing, peer : String, ws : String, counted : Bool) -> Unit {
   if self.auto_describing.contains(peer) { return }
   self.auto_describing.set(peer,[])
+  self.sel.describing(peer)
   let req_gen = self.auto_peers_gen.get(peer).unwrap_or(0L)
   let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("describe"))]
   if ws != "" { fields.push(("workspace",base_codec::json_str(ws))) }
@@ -169,11 +170,13 @@ fn Sharing::auto_describe_answered(self : Sharing, w : Option[World], peer : Str
     None => []
   }
   let cur_gen = self.auto_peers_gen.get(peer).unwrap_or(0L)
+  // (an answer asked before the station last said or unsaid its scheduling itself says nothing of it: never put
+  // over what was let go since; where nothing is known of it then, it is asked again)
+  let scheduled = self.sel.described(peer)
   if req_gen < cur_gen {
     // A newer share.autoChats push arrived and persisted while this describe was in flight:
     // never overwrite the newer eligibility; replay queued requests against current state.
-    // (its scheduling is no part of that word where the push said none: taken where none is known)
-    match result { Ok(a) if !self.sel.said.contains(peer) => if self.heard_scheduling(peer,jget(a.json(),"scheduling")) { self.pass(w) }; _ => () }
+    if !self.sel.said.contains(peer) { self.pass(w) }
     for req in queued {
       match take_peer_if_live(req) { Some(r) => self.serve(w,r); None => () }
     }
@@ -185,7 +188,7 @@ fn Sharing::auto_describe_answered(self : Sharing, w : Option[World], peer : Str
       let sessions_ok = match base_codec::json_get(got,"sessions") { Some(Bool(false)) => false; _ => true }
       let on = jtrue(got,"acceptAutoChats") && jstr(got,"mode") != "tasks" && sessions_ok
       self.auto_peers_checked.set(peer,true)
-      let rescheduled = self.heard_scheduling(peer,jget(got,"scheduling"))
+      let rescheduled = if scheduled { self.heard_scheduling(peer,jget(got,"scheduling")) } else { !self.sel.said.contains(peer) }
       match kept_auto_peer(self.state.auto_peers,peer,on,fn() -> Result[Unit,String] { self.state.save(w,self.data) }) {
         Ok(true) => self.pass(w)
         Ok(false) => if rescheduled { self.pass(w) }

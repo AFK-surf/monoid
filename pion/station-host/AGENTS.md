@@ -87,14 +87,14 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   here. Where it gives none the chat is not begun there, and whoever placed it asks the policy again by one loop:
   another station answered `connect.event refused`, and this station for a chat of its own connect, once. Monoid Hub
   hears no refusal of what it gave a station's mailbox: a chat refused there is told in its thread through the Hub's
-  connector, on a pool, never dropped without a word.
-  Nothing is asked of a station before the policy places a chat, and nothing is taken out of a placement beforehand:
-  a station that fails for sessions alone stays in as full and one that does not answer as offline with the labels it
-  last said, so a rule's spillover on capacity or offline reads it; only a station unfit for another reason is left out.
+  connector, on a pool.
+  Nothing is taken out of a placement beforehand: a station that fails for sessions alone stays in as full and one
+  that does not answer as offline with the labels it last said, so a rule's spillover on capacity or offline reads
+  it; only a station unfit for another reason is left out.
 - An account's sessions are one count (`account_loads`): the turns on every profile of it on the station (whichever
   workspace each serves, one turned off since too) and those other stations run on it, once. The summary says it, the
-  pick holds it against the cap while a policy is in force, and the station's own world reads it; never a second
-  count beside it. With no policy in force the pick counts as before.
+  pick holds it against the cap while a policy is in force, and the station's own world reads it. With no policy in
+  force the pick counts as before.
 - A station says its accounts to the others only as `describe.scheduling.accountSummary`: buckets with no account's
   id, the asking workspace's alone, each account folded through that workspace's `accountPolicies` first (of a policy
   in force or shadowed). An account is what the pick counts as one (`resolve_account_key`): profiles of one
@@ -109,12 +109,13 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
 - A lent copy carries what a policy judges its account by (egress group, labels, taints) and the id it has on its
   host (`sourceProfileId`), which `accountPolicies` name it by; its host says an account with no egress group as
   `egressGroup` "". A copy that says nothing of it (lent by a station from before) is no account for a policy
-  (`is_unsaid_borrowed`): left out of the summary, the world and the pick alike, never given a made-up group. A copy
-  that may not run here (not to be borrowed, of another egress group) is in no summary of this station's.
+  (`is_unsaid_borrowed`): left out of the summary, the world and the pick alike. A copy that may not run here (not
+  to be borrowed, of another egress group) is in no summary of this station's.
 - A shared profile with a `share.selector` is lent by it alone, as `sched_core::matches_share_selector_json` judges
-  it over the labels and egress group each station said this run, on every way a login leaves (a copy, a move, a
-  change of host, which keeps the selector): what is no valid selector lends to none, as the world says it, and a
-  station not heard from or saying no scheduling is not lent to.
+  it over the labels and egress group each station said this run (none said: no labels, no group, as the core reads
+  a target), on every way a login leaves (a copy, a move, a change of host): what is no valid selector lends to none,
+  in the world too, and a station not heard from is not lent to. Such an account changes host by
+  `share.takeSelector` alone, which a station that reads no selector refuses.
 - The policies' table is made as the sessions actor starts (`sched_policy_ensure`): a store the Node station made has
   none, and a read that fails is never taken for no policy.
 - A move or connect claim is kept on disk before it is acted on, settled before it is asked again, and never taken

@@ -1,5 +1,5 @@
 import "base_codec"
-import "form"
+import "host_upkeep"
 import "sched_core"
 import "sql_db"
 import "station_drivers"
@@ -27,9 +27,8 @@ fn sched_target(row : base_codec::Json, inflight : Int = 0) -> base_codec::Json 
 }
 
 // Which stations may run on a profile, as pion/sched says it (`shareScope`): a copy lent here, this station; one this
-// station shares by a `share.selector`, that selector as pion/sched reads one (`share_selector_of`: the same reading
-// the share lends it by, host_upkeep share_selector.pion) and no station where it is no selector (a scope word, a
-// list of stations: never read as "every station"); another one this station shares (host_upkeep share.pion `allow_for`), with `allowAuto` the stations that
+// station shares by a `share.selector`, what the share that lends it reads of the selector
+// (`host_upkeep::share_selector_scope`: no station where it is no selector); another one this station shares (host_upkeep share.pion `allow_for`), with `allowAuto` the stations that
 // take chats assigned automatically (`auto`: full ones that said `acceptAutoChats`) and those `allow` names, else those
 // `allow` names, else (`allow` null) every one; else its host alone. (pion/sched's own `auto` means a pool of the
 // policy's, which may not be the whitelist: the whitelist is said by name.)
@@ -37,13 +36,7 @@ fn sched_share_scope(p : base_codec::Json, here : String, auto : Array[String]) 
   let share = prop(p,"share")
   if prop(share,"borrowed") is Bool(true) { return base_codec::json_obj([("stations",base_codec::json_arr([base_codec::json_str(here)]))]) }
   if field(share,"id") == "" { return base_codec::json_str("host") }
-  match prop(share,"selector") {
-    Null => ()
-    s => return match sched_core::share_selector_of(station_rules_bridge::base_to_form(s)) {
-      form::Json::Null => base_codec::json_obj([("stations",base_codec::json_arr([]))])
-      read => station_rules_bridge::form_to_base(read)
-    }
-  }
+  match prop(share,"selector") { Null => (); s => return host_upkeep::share_selector_scope(s) }
   let allow = prop(share,"allow")
   if prop(share,"allowAuto") is Bool(true) {
     let names : Array[base_codec::Json] = []

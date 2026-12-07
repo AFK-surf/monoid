@@ -497,7 +497,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
     }
   }
   if auto_pruned { let _ = self.state.save(w,self.data) }
-  for peer in self.sel.said.keys() { if !self.rosters.of.contains(peer) { let _ = self.sel.said.remove(peer); let _ = self.sel.reads.remove(peer) } }
+  for peer in self.sel.said.keys() { if !self.rosters.of.contains(peer) { let _ = self.sel.said.remove(peer); let _ = self.sel.reads.remove(peer); let _ = self.sel.gen.remove(peer) } }
   let own = self.sync_hosted(w)
   let skills = self.sync_skills(w)
   // (each station's word on itself asked once a run: whether it is on the whitelist, and its scheduling for a
