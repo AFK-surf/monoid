@@ -267,8 +267,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     // (its stations' use followed while it is shown: `resourcesWatch`, a fiber of the topic's)
     self.resources_tune()
   } else if topic.name == "stationMove" {
-    // (read as its page shows it: `moveShown`)
-    self.move_read(topic)
+    // (read as its page shows it: `moveShown`; `targetsOnly` reads local workspace stations without GET /move)
+    if !move_targets_only(topic) {
+      self.move_read(topic)
+    }
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
   } else if topic.name == "workspaceWays" {

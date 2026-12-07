@@ -707,9 +707,22 @@ fn ClientCore::call_chat_dismiss_move_failed(self : ClientCore, id : Int64, para
     sql::SqlResult::Ok(_) => ()
   }
   self.chat_told_again()
-  // (and the list, whose row of it said the move failed: `local.ts` `dismissMoveFailed`'s `rowsChanged`)
+  // (and the list and `chatRow`, whose row of it said the move failed: `local.ts` `dismissMoveFailed`'s `rowsChanged`)
   self.device_touch("chats")
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" })
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    if t.name == "chats" { return true }
+    if t.name == "chatRow" {
+      let address = topic_text(t, "station")
+      let source = self.membership.canonicalize(if address.length() > 0 { address } else { self.station }, fallback_ws=self.workspace)
+      if source == station { return true }
+      match store::resolve_chat_now(self.db, source, topic_text(t, "session")) {
+        sql::SqlResult::Ok(Some(to)) => to.station == station
+        _ => false
+      }
+    } else {
+      false
+    }
+  })
   Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
 }
 
