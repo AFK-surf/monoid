@@ -59,3 +59,83 @@ test "parity(android-tv): protobuf varint/nested framing, ADB smartsocket guard,
   let err_reply = android_http_error(station_devices::AndroidTvError::{ code: "internal_error", message: "boom" })
   debug_assert(err_reply.status == 500, "internal_error -> 500")
 }
+
+test "parity(android-tv): RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body, and encrypted credentials AAD" {
+  // 1. Real RSA-2048 self-signed X.509 certificate generation via host_native::android_tv_tls.
+  let raw_id = match host_native::android_tv_tls(true, "{}", -1) {
+    Ok(v) => v
+    Err(e) => panic("android_tv_tls cert gen failed: " + e)
+  }
+  let id_doc = match base_codec::json_parse(raw_id) { Ok(j) => j; Err(e) => panic(e) }
+  let cert_pem = tv_string(id_doc, "certPem")
+  let key_pem = tv_string(id_doc, "keyPem")
+  debug_assert(cert_pem.contains("-----BEGIN CERTIFICATE-----") && cert_pem.contains("-----END CERTIFICATE-----"), "valid PEM cert")
+  debug_assert(key_pem.contains("-----BEGIN PRIVATE KEY-----") || key_pem.contains("-----BEGIN RSA PRIVATE KEY-----"), "valid PEM private key")
+  let pk = base_codec::json_get(id_doc, "publicKey").unwrap_or(base_codec::json_null())
+  let mod_hex = tv_string(pk, "modulus")
+  let exp_hex = tv_string(pk, "exponent")
+  debug_assert(mod_hex.length() == 512, "RSA-2048 modulus is 256 bytes (512 hex chars), got " + mod_hex.length().to_string())
+  debug_assert(exp_hex == "010001", "RSA public exponent is 65537 (010001), got " + exp_hex)
+
+  // 2. tv_pair_key concatenates own (modulus||exponent) + peer (modulus||exponent) in exact order using two distinct certs.
+  let raw_peer = match host_native::android_tv_tls(true, "{}", -1) {
+    Ok(v) => v
+    Err(e) => panic("android_tv_tls peer cert gen failed: " + e)
+  }
+  let peer_doc = match base_codec::json_parse(raw_peer) { Ok(j) => j; Err(e) => panic(e) }
+  let peer_pk = base_codec::json_get(peer_doc, "publicKey").unwrap_or(base_codec::json_null())
+  let peer_mod_hex = tv_string(peer_pk, "modulus")
+  let peer_exp_hex = tv_string(peer_pk, "exponent")
+  debug_assert(peer_mod_hex.length() == 512 && peer_mod_hex != mod_hex, "second RSA-2048 cert has distinct modulus")
+  let secret_prefix = match tv_pair_key(id_doc, peer_doc) { Ok(b) => b; Err(e) => panic("tv_pair_key: " + e.message) }
+  let rev_prefix = match tv_pair_key(peer_doc, id_doc) { Ok(b) => b; Err(e) => panic("tv_pair_key rev: " + e.message) }
+  let expected_hex = mod_hex + exp_hex + peer_mod_hex + peer_exp_hex
+  debug_assert(secret_prefix.length() == (256 + 3) * 2, "secret prefix is 518 bytes (2 * (256 + 3))")
+  debug_assert(base_codec::hex_encode(secret_prefix) == expected_hex, "tv_pair_key preserves exact own||peer concatenation order")
+  debug_assert(base_codec::hex_encode(rev_prefix) != expected_hex, "swapped own/peer order must differ")
+  debug_assert(tv_pair_key(base_codec::json_obj([]), peer_doc).is_err(), "missing RSA publicKey fails closed")
+
+  // 3. adb_target parses IPv4, IPv4:port, [IPv6], [IPv6]:port and rejects invalid/flag hosts.
+  match adb_target("192.168.1.50", 5555) {
+    Ok(t) => debug_assert(t.host == "192.168.1.50" && t.port == 5555 && t.serial() == "192.168.1.50:5555", "bare IPv4 uses fallback port")
+    Err(e) => panic(e.message)
+  }
+  match adb_target("192.168.1.50:37000", 5555) {
+    Ok(t) => debug_assert(t.host == "192.168.1.50" && t.port == 37000, "explicit port overrides fallback")
+    Err(e) => panic(e.message)
+  }
+  match adb_target("[fe80::1]:5555", 6467) {
+    Ok(t) => debug_assert(t.host == "fe80::1" && t.port == 5555 && t.serial() == "[fe80::1]:5555", "bracketed IPv6 preserved")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(adb_target("-evil", 5555).is_err(), "leading dash rejected")
+  debug_assert(adb_target("host;id", 5555).is_err(), "shell metachar rejected")
+  debug_assert(adb_target("192.168.1.50:99999", 5555).is_err(), "out-of-range port rejected")
+
+  // 4. android_tv_protocols filters valid Android TV protocols and device_http_body validates JSON objects.
+  let protos = android_tv_protocols(base_codec::json_obj([
+    ("protocols", base_codec::json_arr([base_codec::json_str("atv_remote"), base_codec::json_str("bogus"), base_codec::json_str("adb")])),
+  ]))
+  debug_assert(protos.length() == 2 && protos[0] == "atv_remote" && protos[1] == "adb", "filters to valid android_tv protocols")
+  debug_assert(device_http_body("").is_ok(), "empty body -> {}")
+  debug_assert(device_http_body("{\"action\":\"home\"}").is_ok(), "valid object body")
+  debug_assert(device_http_body("[1,2]").is_err(), "array body -> 400")
+  debug_assert(device_http_body("{").is_err(), "malformed JSON -> 400")
+
+  // 5. Encrypted device credentials roundtrip + AAD workspace/device binding.
+  let dir = station_sys::tmpdir() + "/sf-atv-creds-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = (i + 1).to_byte() }
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/secret.key", seed, mode=384), "write secret.key")
+  let dev_id = "1122334455667788"
+  let creds = base_codec::json_obj([("certPem", base_codec::json_str(cert_pem)), ("host", base_codec::json_str("192.168.1.50"))])
+  debug_assert(keep_device_credentials(dir, "ws-a", dev_id, creds).is_ok(), "keep_device_credentials succeeds")
+  match load_device_credentials(dir, "ws-a", dev_id) {
+    Ok(Some(got)) => debug_assert(tv_string(got, "host") == "192.168.1.50", "decrypted creds match")
+    _ => panic("expected decrypted credentials")
+  }
+  debug_assert(load_device_credentials(dir, "ws-other", dev_id).is_err(), "wrong workspace AAD fails closed")
+  debug_assert(load_device_credentials(dir, "ws-a", "8877665544332211") is Ok(None), "absent device returns None")
+  debug_assert(load_device_credentials(dir, "ws-a", "../escape").is_err(), "invalid device id rejected")
+}

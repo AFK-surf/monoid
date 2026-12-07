@@ -49,15 +49,20 @@ fn farview_wait(w : World, link : SocketStream, deadline : Int64) -> Result[Unit
   link.wait_input(w,ms)
 }
 
-fn farview_line(link : SocketStream) -> Result[Option[String],String] {
-  let nl = link.received.index_of("\n")
-  if nl > 8388608 || (nl < 0 && link.received.length() > 8388608) {
+fn farview_line_from(buf : String) -> Result[Option[(String,String)],String] {
+  let nl = buf.index_of("\n")
+  if nl > 8388608 || (nl < 0 && buf.length() > 8388608) {
     return Err("oversized Farview frame header")
   }
   if nl < 0 { return Ok(None) }
-  let line = link.received.slice(0,nl)
-  link.received = link.received.slice(nl+1,link.received.length())
-  Ok(Some(line))
+  Ok(Some((buf.slice(0,nl),buf.slice(nl+1,buf.length()))))
+}
+
+fn farview_line(link : SocketStream) -> Result[Option[String],String] {
+  match farview_line_from(link.received)? {
+    Some((line,rest)) => { link.received = rest; Ok(Some(line)) }
+    None => Ok(None)
+  }
 }
 
 fn farview_frame(w : World, link : SocketStream, format : String, note : (base_codec::Json) -> Unit) -> Result[(Bytes,Int),String] {
