@@ -10,6 +10,15 @@ import "host_runtime"
 import "host_vault"
 import "sql_db"
 
+/// Monotonic counter bumped by `request_recheck_system_cards()` so handover finish never drops a recheck when mailbox is full.
+let SYSTEM_CARDS_RECHECK_SEQ : AtomicInt = AtomicInt::new(0)
+
+/// Signal the sessions actor to re-run its system-cards pass immediately without depending on mailbox capacity.
+pub fn request_recheck_system_cards() -> Unit {
+  let _ = SYSTEM_CARDS_RECHECK_SEQ.fetch_add(1)
+  wake()
+}
+
 /// A pass one of whose requests could not be let go is tried again after this (ms).
 let SYSTEM_CARD_RETRY_MS : Int64 = 60000L
 
@@ -22,6 +31,8 @@ struct SystemCardsDeps {
   kinds : Array[String]
   // Whether this station runs the login `id` (its runs are in memory).
   login_runs : (String) -> Bool
+  // Whether a pending vault save lost its in-memory secret across a restart.
+  vault_save_lost : (String, String, base_codec::Json) -> Bool
   // A request whose day ended let go by its part (its card closed, its agent told): whether it was, or was asked to be.
   expire : (WaitingCard, Int64) -> Bool
   // A card closed here, told to the devices following its chat.
@@ -56,7 +67,7 @@ fn settle_system_cards(d : SystemCardsDeps, now_ms : Int64, thread : Option[Int6
     }
     for card in cards {
       if !d.kinds.contains(card.request.kind) { continue }
-      match card_standing(d.db, d.home, d.station, card, now_ms, d.login_runs) {
+      match card_standing(d.db, d.home, d.station, card, now_ms, d.login_runs, d.vault_save_lost) {
         Waits(at) => if at >= 0L && at < next_at { next_at = at }
         Due => if (d.expire)(card, now_ms) { expired += 1 } else if now_ms + SYSTEM_CARD_RETRY_MS < next_at { next_at = now_ms + SYSTEM_CARD_RETRY_MS }
         Gone => if close_stranded_card(d.db, card, now_ms) {
@@ -93,9 +104,16 @@ fn SystemCardsClock::first(self : SystemCardsClock) -> Bool {
   self.next_at == 0L
 }
 
-fn SystemCardsClock::tick(self : SystemCardsClock, d : SystemCardsDeps, now_ms : Int64) -> Unit {
-  if now_ms < self.next_at { return }
-  self.next_at = settle_system_cards(d, now_ms).next_at
+/// Force the next pass to run immediately without resetting the first/quiet flag (e.g. after handover finishes).
+fn SystemCardsClock::recheck(self : SystemCardsClock) -> Unit {
+  if self.next_at > 1L { self.next_at = 1L }
+}
+
+fn SystemCardsClock::tick(self : SystemCardsClock, d : SystemCardsDeps, now_ms : Int64) -> SystemCardsSettled {
+  if now_ms < self.next_at { return SystemCardsSettled::{ closed: 0, expired: 0, next_at: self.next_at } }
+  let settled = settle_system_cards(d, now_ms)
+  self.next_at = settled.next_at
+  settled
 }
 
 /// A sign-in nobody answered within a day let go (signin.ts `#letGo`): its card closed, its agent told. Whether it was.
@@ -127,12 +145,21 @@ fn Remoting::system_cards(self : Remoting, passwords : Option[host_passwords::Pa
     station: self.logins.here().0,
     kinds: kinds,
     login_runs: fn(id : String) -> Bool { match self.logins.manager.get(id) { Some(v) => v.ended_at.is_none(); None => false } },
+    vault_save_lost: fn(ws : String, id : String, body : base_codec::Json) -> Bool {
+      match vault { Some(v) => v.is_save_lost(ws, id, body); None => false }
+    },
     expire: fn(card : WaitingCard, now_ms : Int64) -> Bool {
       let id = card.request.id
       match (card.request.kind, passwords, self.devices) {
-        ("vault", _, _) => match session_ws(self.db, home, card.author) {
-          Ok(ws) => match host_vault::expire_pending_request(self.db, ws, id, now_ms) { Some(text) => { notify(card.author, text); true }; None => false }
-          Err(_) => false
+        ("vault", _, _) => match (vault, session_ws(self.db, home, card.author)) {
+          (Some(v), Ok(ws)) => match v.expire_pending_request(self.db, ws, id, now_ms) {
+            Some((text, always_notify)) => {
+              if always_notify { self.notify(card.author, text) } else { notify(card.author, text) }
+              true
+            }
+            None => false
+          }
+          _ => false
         }
         ("password", Some(pw), _) => pw.expire_due(id, now_ms, quiet=quiet)
         ("signin", _, _) => signin_expire_due(self.db, now_ms, id, self.box, notify)

@@ -880,25 +880,35 @@ fn VaultActor::reconcile_carried_saves_in_db(
     match pending_for_recovery(db) {
       Err(_) => return 0
       Ok(rec) => {
-        let staged = self.unsaved.lock()
-        let resolved_unscoped : Array[String] = []
+        // Snapshot unscoped staged payloads before running per-row SQLite queries (never hold self.unsaved across DB I/O).
+        let unscoped_raw : Map[String, String] = Map::new()
+        let staged_snap = self.unsaved.lock()
         for row in rec.rows {
           if !unscoped_ids.contains(row.id) { continue }
           let unscoped_key = unsaved_key("", row.id)
-          let (_, raw_fields) = match staged.get(unscoped_key) {
-            Some(v) => unsaved_unpack(v)
+          match staged_snap.get(unscoped_key) {
+            Some(v) => {
+              let (_, raw_fields) = unsaved_unpack(v)
+              unscoped_raw.set(row.id, raw_fields)
+            }
+            None => ()
+          }
+        }
+        self.unsaved.unlock()
+
+        let promoted : Array[(String, String, String)] = []
+        for row in rec.rows {
+          let raw_fields = match unscoped_raw.get(row.id) {
+            Some(v) => v
             None => continue
           }
+          let unscoped_key = unsaved_key("", row.id)
           match db.first("SELECT body FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(row.ws), text(row.id)]) {
             Ok(Some(r)) => match base_codec::json_parse(row_text(r, "body")) {
               Ok(body) => {
                 let owner = jscase::lower(field(body, "owner").trim())
                 if owner != "" && base_codec::json_get(body, "save") is Some(Obj(_)) {
-                  let scoped_key = unsaved_key(row.ws, row.id)
-                  if !staged.contains(scoped_key) {
-                    staged.set(scoped_key, unsaved_pack(owner, raw_fields))
-                  }
-                  resolved_unscoped.push(unscoped_key)
+                  promoted.push((unsaved_key(row.ws, row.id), unsaved_pack(owner, raw_fields), unscoped_key))
                 }
               }
               Err(_) => ()
@@ -907,13 +917,21 @@ fn VaultActor::reconcile_carried_saves_in_db(
             Err(_) => unscoped_err.set(row.id, true)
           }
         }
-        for ukey in resolved_unscoped {
-          let (_, uid) = split_unsaved_key(ukey)
-          if !unscoped_err.contains(uid) {
-            let _ = staged.remove(ukey)
+
+        if promoted.length() > 0 {
+          let staged = self.unsaved.lock()
+          for item in promoted {
+            let (scoped_key, packed, ukey) = item
+            if !staged.contains(scoped_key) {
+              staged.set(scoped_key, packed)
+            }
+            let (_, uid) = split_unsaved_key(ukey)
+            if !unscoped_err.contains(uid) {
+              let _ = staged.remove(ukey)
+            }
           }
+          self.unsaved.unlock()
         }
-        self.unsaved.unlock()
       }
     }
   }
@@ -1095,19 +1113,28 @@ fn VaultActor::reconcile_carried_saves_with_retry(
   total
 }
 
-/// Apply carried vault handover payload from the launcher using live workspace locks.
+/// Apply carried vault handover payload from the launcher using live workspace locks (including personal locks from SQLite).
 pub fn VaultDoor::carry_handover(self : VaultDoor, w : World, carried : base_codec::Json) -> Unit {
-  let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws) }
-  self.actor.carry_json(carried, lock_for, clock_now_ms(w) / 1000L)
+  match sql_db::Db::attach(self.actor.path, wait_ms=2000) {
+    Ok(db) => {
+      let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws, db=Some(db)) }
+      self.actor.carry_json(carried, lock_for, clock_now_ms(w) / 1000L)
+      db.close()
+    }
+    Err(_) => {
+      let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws) }
+      self.actor.carry_json(carried, lock_for, clock_now_ms(w) / 1000L)
+    }
+  }
 }
 
 /// Signal that the previous station has exited (`previousGone`), releasing any waiting one-use
 /// grant claims and reconciling carried unsaved saves against current device box certificates.
 pub fn VaultDoor::finish_handover(self : VaultDoor, w : World) -> Unit {
   self.actor.mark_previous_gone()
-  let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws) }
   match sql_db::Db::attach(self.actor.path, wait_ms=2000) {
     Ok(db) => {
+      let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws, db=Some(db)) }
       let _ = self.actor.reconcile_carried_saves_with_retry(db, lock_for, fn(attempt : Int) -> Unit {
         // timer: bounded retry backoff for transient SQL errors during carried-save handover reconciliation
         sleep_ms(w, attempt * 25)
