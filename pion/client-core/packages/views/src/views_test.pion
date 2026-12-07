@@ -1237,19 +1237,25 @@ test "external-connect listed chat exposes originThread and matches changing hid
     watched: 0,
     json: base_codec::json_stringify(ext),
   })
-  fake.changing.push(("ws/st-1", 1, "{\"kind\":\"hide\",\"thread\":77,\"hidden\":true}"))
   let marks = ViewerMarks::new("alice@example.com")
   let stations = [make_station("ws/st-1", "st-1", "Studio")]
-  let visible = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, hidden_mode=0) {
+  let before = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, hidden_mode=2) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  assert(j_arr(visible, "days").length() == 0)
-  let all = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, hidden_mode=2) {
+  let before_days = j_arr(before, "days")
+  assert(before_days.length() == 1)
+  let before_items = j_arr(before_days[0], "items")
+  assert(before_items.length() == 1)
+  assert(j_opt_int(before_items[0], "originThread") == Some(77))
+  assert(j_opt_bool(before_items[0], "hidden") == Some(false))
+
+  fake.changing.push(("ws/st-1", 1, "{\"kind\":\"hide\",\"thread\":77,\"hidden\":true}"))
+  let after = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, hidden_mode=2) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let days = j_arr(all, "days")
+  let days = j_arr(after, "days")
   assert(days.length() == 1)
   let items = j_arr(days[0], "items")
   assert(items.length() == 1)

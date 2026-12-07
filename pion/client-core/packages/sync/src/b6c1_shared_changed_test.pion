@@ -789,7 +789,7 @@ test "session-removed and thread-removed delete shared_sidecar, and read_shared_
 
 test "project_shared_marks and scoped_shared_mark_keys use origin.thread when thread is null" {
   let ext = j_set_field(
-    b6c1_sc_row("ext-1", "WeChat", 100.0),
+    j_set_field(b6c1_sc_row("ext-1", "WeChat", 100.0), "thread", base_codec::json_null()),
     "origin",
     base_codec::json_obj([("surface", base_codec::json_str("weixin:bot1")), ("thread", base_codec::json_int(77))]),
   )
