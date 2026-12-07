@@ -82,6 +82,7 @@ test("hub-rig(fb44-auth-failover): multi-hop revoked failover, all-dead stops on
 test("hub-rig(fb68-account-restricted): Verification Portal restriction fails over immediately and persists across restart", () => runSuite("fb68-account-restricted"));
 test("hub-rig(api-key-priority): 402 15s->30s->failover + 15m cooldown recovery and overage notice ordering/dedup across restart", () => runSuite("api-key-priority"));
 test("hub-rig(multi-account): subset rotation/non-leakage, Settings pin/unpin, cross-runtime pre-turn failover", () => runSuite("multi-account"));
+test("hub-rig(circuit-breaker): 5xx turns open an account's circuit, one probe tries it, a policy spills over on circuit_open", () => runSuite("circuit-breaker"));
 test("hub-rig(pool-repick): auth failover from quota-unavailable to healthy, pinned stays on failed", () => runSuite("pool-repick"));
 test("hub-rig(new-account-cap): maxConcurrentSessions cap spills 2nd session to backup and reuses freed slot", () => runSuite("new-account-cap"));
 test("hub-rig(fb44-accounts-revoked): transient 429 keeps ok for retry, force=true revokes, recovery restores", () => runSuite("fb44-accounts-revoked"));

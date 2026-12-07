@@ -551,10 +551,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Non-blackbox E2E shards: 34 files (75 passes) balanced across 4 shards for Node's alphabetical
+          # Non-blackbox E2E shards: 34 files (76 passes) balanced across 4 shards for Node's alphabetical
           # `--test-concurrency=3` scheduler (4-vCPU runner) so no shard sits near the 3m cap.
           - shard: faults-0
-            pass: 24
+            pass: 25
             files: >-
               pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
               pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
