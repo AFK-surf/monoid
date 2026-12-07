@@ -159,11 +159,28 @@ fn host_sample_json(
   host_sample_body(clock_now_ms(w), data, hostname, cpu_model, load1, load_avg, gpus, egress=egress, cpu_busy=cpu_busy)
 }
 
+fn attach_plane_cpu_busy(info : base_codec::Json, cpu_busy : Option[Double]) -> base_codec::Json {
+  match (info, cpu_busy) {
+    (Obj(kvs), Some(v)) => {
+      let fields : Array[(String, base_codec::Json)] = []
+      for kv in kvs {
+        let (k, old) = kv
+        if k != "cpuBusy" {
+          fields.push((k, old))
+        }
+      }
+      fields.push(("cpuBusy", base_codec::json_num(v)))
+      base_codec::json_obj(fields)
+    }
+    _ => info
+  }
+}
+
 fn host_sample_cached(
   now : Int64,
   spawn_bg : (() -> Unit) -> Unit,
   info_read : () -> base_codec::Json,
-  gpus_read : () -> base_codec::Json,
+  plane_load : base_codec::Json,
   cache : host_upkeep::HostSampleCache,
   egress : host_upkeep::EgressLook,
 ) -> base_codec::Json {
@@ -177,15 +194,11 @@ fn host_sample_cached(
     }
     _ => ()
   }
-  let info = cache.await_info(info_step)
-  let gpu_step = cache.gpus.begin_read(now)
-  match gpu_step {
-    StaleWhileRevalidate(_, true) | Wait(_, true) => {
-      spawn_bg(fn() -> Unit { cache.gpus.finish_read(now, base_codec::json_stringify(gpus_read())) })
-    }
-    _ => ()
-  }
-  let gpus = cache.gpus.await_step(gpu_step)
+  // `plane.host_load()` is already populated off-thread by `run_host_load`; attach its live
+  // `gpus` and `cpuBusy` directly so an early request before the first GPU/CPU probe never
+  // negative-caches `null` for `SAMPLE_FRESH_MS` (10 s).
+  let info = attach_plane_cpu_busy(cache.await_info(info_step), plane_cpu_busy_share(plane_load))
+  let gpus = base_codec::json_get(plane_load, "gpus").unwrap_or(base_codec::json_null())
   host_upkeep::host_sample_attach(info, gpus, egress.now())
 }
 
@@ -196,15 +209,13 @@ fn register_host_routes(w : World, s : Scope, routes : host_http::Routes, data :
     routes.get("/admin-api/host", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       let now = clock_now_ms(w)
       let load = plane.host_load()
-      let cpu_busy = plane_cpu_busy_share(load)
-      let gpus_str = base_codec::json_stringify(base_codec::json_get(load, "gpus").unwrap_or(base_codec::json_null()))
       let body = host_sample_cached(
         now,
         fn(job : () -> Unit) -> Unit { spawn(s, job) },
         fn() -> base_codec::Json {
-          host_sample_json(w, data, base_codec::json_null(), egress=None, cpu_busy=cpu_busy)
+          host_sample_json(w, data, base_codec::json_null(), egress=None)
         },
-        fn() -> base_codec::Json { match base_codec::json_parse(gpus_str) { Ok(j) => j; Err(_) => base_codec::json_null() } },
+        load,
         cache,
         egress,
       )
