@@ -2313,7 +2313,14 @@ pub fn RemoteCtx::mirrors_of_k(
   let ended : Map[String, Double] = Map::new()
   self.tasks_of_k(workspace, peer, session, fn(tex : effect::Exit[Array[IncomingTask]]) -> Unit {
     bind_k(tex, k, fn(tasks) {
-      self.jobs_ends_map_k(self.task_job_ids(tasks), interactive, fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
+      let mirror_job_ids : Array[String] = []
+      for i in 0..<tasks.length() {
+        match sessions_core::field_of(tasks[i].meta, "mirror") {
+          base_codec::Json::Str(_) => mirror_job_ids.push(self.job_of_task(tasks[i].dir))
+          _ => ()
+        }
+      }
+      self.jobs_ends_map_k(mirror_job_ids, interactive, fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
         bind_k(eex, k, fn(ends) {
           for i in 0..<tasks.length() {
             let t = tasks[i]

@@ -466,6 +466,12 @@ test "remote-budget parity: mirrors_of_k, slot_busy_reason_k, room_has_exclusive
   let id_uncol = add_task("k-uncol", "m-uncol", true, false)
   let id_done = add_task("k-done", "m-idle", false, true)
   let _id_up = add_task("k-up", "m-idle", false, false)
+  // Non-mirror task in the same room must be skipped by mirrors_of_k (zero wasted jobsEnds lookups).
+  let plain_tid = ctx.rhash(base_codec::json_arr([sessions_core::jstr(ws), sessions_core::jstr(peer), sessions_core::jstr(sess), sessions_core::jstr("k-plain")]))
+  fs.add_file(
+    "/data/remote/incoming/" + plain_tid + "/task.json",
+    "{\"workspace\":\"" + ws + "\",\"station\":\"" + peer + "\",\"session\":\"" + sess + "\",\"key\":\"k-plain\"}",
+  )
 
   let ends_by_id : Map[String, base_codec::Json] = Map::new()
   ends_by_id.set(id_run, base_codec::json_obj([("state", sessions_core::jstr("running")), ("endedAt", base_codec::json_null())]))
@@ -601,7 +607,7 @@ test "remote-budget parity: mirrors_of_k, slot_busy_reason_k, room_has_exclusive
   pump_all(host, gen, mem, fs, cur, rpc)
   rbp_must(lease_out[0] == Some(true), "unstarted upload slot must keep exclusive room lease")
   rbp_must(get_job_calls[0] == 0, "room_has_exclusive_lease_k must never call store.getJob")
-  rbp_must(batch_sizes.length() == 1 && batch_sizes[0] == 4, "room_has_exclusive_lease_k must reuse single jobsEnds batch for slots")
+  rbp_must(batch_sizes.length() == 1 && batch_sizes[0] == 5, "room_has_exclusive_lease_k must reuse single jobsEnds batch for all 5 room tasks")
   rbp_must(batch_interactive.length() == 1 && !batch_interactive[0], "room_has_exclusive_lease_k must use background priority")
 
   // 3. slot_busy_reason_k reports upload lease for another requester via 1 interactive batched jobsEnds call.
@@ -676,7 +682,7 @@ test "remote-budget parity: mirrors_of_k, slot_busy_reason_k, room_has_exclusive
     None => panic("select_pool_mirror_k produced no result")
   }
   rbp_must(get_job_calls[0] == 0, "select_pool_mirror_k must never call store.getJob")
-  rbp_must(batch_sizes.length() == 1 && batch_sizes[0] == 4, "select_pool_mirror_k must make 1 batched jobsEnds call across all pool members, got " + batch_sizes.length().to_string())
+  rbp_must(batch_sizes.length() == 1 && batch_sizes[0] == 5, "select_pool_mirror_k must make 1 batched jobsEnds call across all pool members, got " + batch_sizes.length().to_string())
   rbp_must(batch_interactive.length() == 1 && batch_interactive[0], "select_pool_mirror_k must use interactive priority")
 
   // 5. revoke_k batches 520 unauthorized incoming tasks as [500, 20] via jobsEnds and stops only running ones.
