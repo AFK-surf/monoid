@@ -195,3 +195,42 @@ test "ShellClient async shell_call_wait preserves interleaved stdin frames, igno
   expect_sc(beside("C:\\a\\b", "shell") == "C:\\a\\shell", "beside win")
   expect_sc(beside("b", "shell") == "shell", "beside bare")
 }
+
+test "has_surrogate_escape skips non-surrogate \\uXXXX fast path while catching all surrogate ranges" {
+  // Non-surrogate escapes (NUL from git -z, ANSI \u001b, CJK, BMP boundaries \ud7ff/\ue000) skip scanner
+  expect_sc(!has_surrogate_escape("{\"value\":\"a\\u0000b\\u001b\\u4e2d\\ud7ff\\ue000\\uD7FF\\uE000\"}"), "non-surrogates")
+  // Surrogate range boundaries (both cases) and escaped literal \\uD800 enter strict scanner
+  expect_sc(has_surrogate_escape("{\"value\":\"\\ud800\"}"), "low boundary lower")
+  expect_sc(has_surrogate_escape("{\"value\":\"\\uD800\"}"), "low boundary upper")
+  expect_sc(has_surrogate_escape("{\"value\":\"\\udfff\"}"), "high boundary lower")
+  expect_sc(has_surrogate_escape("{\"value\":\"\\uDFFF\"}"), "high boundary upper")
+  expect_sc(has_surrogate_escape("{\"value\":\"\\udc00\"}"), "low surrogate")
+  expect_sc(has_surrogate_escape("{\"value\":\"\\\\uD800\"}"), "escaped literal enters scanner safely")
+  // Escaped literal \\uD800 still parses as literal "\uD800"
+  match parse_shell_sync_answer("{\"value\":\"\\\\uD800\"}") {
+    Ok(base_codec::Json::Str(s)) => expect_sc(s == "\\uD800", "literal backslash uD800: " + s)
+    _ => panic("expected Ok(Str) for escaped literal")
+  }
+  // Uppercase lone surrogates are still strictly rejected
+  for bad in ["{\"value\":\"\\uD800\"}", "{\"value\":\"\\uDFFF\"}", "{\"value\":\"\\uDC00\"}"] {
+    match parse_shell_sync_answer(bad) {
+      Err(e) => expect_sc(e.message.starts_with("the shell's answer is not JSON:"), "bad surrogate err: " + e.message)
+      Ok(_) => panic("expected rejection for " + bad)
+    }
+  }
+  // Large \u0000-delimited payload (like git ls-tree -z / ls-files -z) parses cleanly on fast path
+  let sb = StringBuilder::new()
+  sb.write_string("{\"value\":\"")
+  for i in 0..<10000 {
+    sb.write_string("dir/sub/file_")
+    sb.write_string(i.to_string())
+    sb.write_string(".pion\\u0000")
+  }
+  sb.write_string("\"}")
+  let big = sb.to_string()
+  expect_sc(!has_surrogate_escape(big), "large NUL-escaped payload bypasses scanner")
+  match parse_shell_sync_answer(big) {
+    Ok(base_codec::Json::Str(s)) => expect_sc(s.contains("file_9999.pion"), "large payload decoded")
+    _ => panic("expected Ok(Str) for large NUL-escaped payload")
+  }
+}

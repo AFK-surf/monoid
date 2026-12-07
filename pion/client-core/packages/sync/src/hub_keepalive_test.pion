@@ -1,0 +1,127 @@
+// The Hub WebSocket's keepalive on a clock the test moves (`heartbeat_k`, 1:1 with `client/core-ts/test/
+// hub-keepalive.test.ts`): a wake that comes late (the app in the background, the machine asleep) never closes a
+// healthy socket on its silence alone; it sends a probe, and only two wakes in a row with nothing heard (the second
+// `HUB_PROBE_GRACE_MS` after the first) give it up. No wake judges anything before the welcome.
+import "base_codec"
+import "effect"
+
+/// A Hub on a live runtime whose clock the test sets: a timer that falls due is fired only at `tick`, at the clock's
+/// time then, as a host's held-back timer wakes late.
+struct LateHub {
+  h : FakeHub
+  clock : Array[Int64]
+}
+
+fn LateHub::new() -> LateHub {
+  let clock : Array[Int64] = [0L]
+  let rt = effect::Runtime::live(fn() -> Int64 { clock[0] })
+  LateHub::{ h: FakeHub::new(rt=rt), clock: clock }
+}
+
+/// `ms` pass, the timers due by then fired once at the clock's time (a wake held back fires late, once).
+fn LateHub::pass(self : LateHub, ms : Int) -> Unit {
+  self.clock[0] = self.clock[0] + ms.to_int64()
+  self.h.rt.tick()
+  self.h.drain()
+}
+
+fn LateHub::pings(self : LateHub) -> Int {
+  let mut n = 0
+  for t in self.h.text {
+    if j_str(t, "type") == "ping" { n += 1 }
+  }
+  n
+}
+
+fn LateHub::connected(self : LateHub) -> Unit {
+  let out : Array[effect::Exit[HttpReply]] = []
+  self.h.get("/overview", out)
+  self.h.welcome()
+  hub_must(self.h.opened == 1 && self.h.closed == 0, "the Hub handshake completes")
+}
+
+fn LateHub::pong_last(self : LateHub) -> Unit {
+  let last = self.h.text[self.h.text.length() - 1]
+  hub_must(j_str(last, "type") == "ping", "a probe to answer")
+  self.h.control("{\"type\":\"pong\",\"id\":\"" + j_str(last, "id") + "\"}")
+}
+
+test "hub keepalive: a wake 60s or 90s after the last frame sends a probe and keeps the socket" {
+  for late in [35000, 65000] {
+    let l = LateHub::new()
+    l.connected()
+    l.pass(HUB_PING_MS + late)
+    hub_must(l.h.closed == 0, "a late wake alone never closes a healthy socket")
+    hub_must(l.pings() == 1, "it sends a probe ping instead")
+    l.h.stop()
+  }
+}
+
+test "hub keepalive: a pong to the probe keeps the socket for good" {
+  let l = LateHub::new()
+  l.connected()
+  for _ in 0..<6 {
+    l.pass(HUB_PING_MS + 65000)
+    l.pong_last()
+  }
+  hub_must(l.h.closed == 0 && l.h.opened == 1, "one socket, kept")
+  hub_must(l.pings() == 6, "one probe a wake, each answered")
+  l.h.stop()
+}
+
+test "hub keepalive: any frame heard clears the suspicion" {
+  let l = LateHub::new()
+  l.connected()
+  l.pass(HUB_PING_MS)
+  l.pass(HUB_PING_MS)
+  hub_must(l.pings() == 2 && l.h.closed == 0, "probe, then a second under suspicion")
+  l.h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\",\"at\":1}")
+  l.pass(HUB_PROBE_GRACE_MS)
+  hub_must(l.h.closed == 0, "heard within the grace: alive")
+  hub_must(l.pings() == 3, "a fresh probe, at the normal interval after it")
+  l.pass(HUB_PING_MS - HUB_PROBE_GRACE_MS - 1)
+  hub_must(l.pings() == 3, "no probe before the normal interval")
+  l.h.stop()
+}
+
+test "hub keepalive: two wakes in a row with nothing heard give the socket up after the grace" {
+  let l = LateHub::new()
+  l.connected()
+  l.pass(HUB_PING_MS)
+  hub_must(l.pings() == 1, "probe sent")
+  l.pass(HUB_PING_MS)
+  hub_must(l.h.closed == 0 && l.pings() == 2, "one unanswered wake is only a suspicion")
+  l.pass(HUB_PROBE_GRACE_MS - 1)
+  hub_must(l.h.closed == 0, "within the grace")
+  l.pass(1)
+  hub_must(l.h.closed == 1, "still nothing heard after the grace: closed")
+  hub_must(l.pings() == 2, "no third probe")
+  l.h.stop()
+}
+
+test "hub keepalive: no probe before the welcome; the handshake alone is bounded" {
+  let l = LateHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  l.h.get("/overview", out)
+  l.h.drain()
+  l.h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  l.pass(HUB_HANDSHAKE_MS - 1)
+  hub_must(l.pings() == 0 && l.h.closed == 0, "no probe while the handshake goes on")
+  l.pass(1)
+  hub_must(l.pings() == 0 && l.h.closed == 1, "the handshake given up at its deadline")
+  l.h.stop()
+}
+
+test "hub keepalive: the Hub is alive for a stream it carries (`hub_alive`) while heard or a probe is out, not once a probe went unanswered a whole wake; any frame heard brings it back" {
+  let l = LateHub::new()
+  hub_must(!l.h.station.hub_alive(), "no socket yet")
+  l.connected()
+  hub_must(l.h.station.hub_alive(), "welcomed, the station on its roster")
+  l.pass(HUB_PING_MS)
+  hub_must(l.pings() == 1 && l.h.station.hub_alive(), "a probe out is no suspicion yet")
+  l.pass(HUB_PING_MS)
+  hub_must(l.h.closed == 0 && !l.h.station.hub_alive(), "under suspicion: what a stream it carries may have missed is read")
+  l.h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\",\"at\":1}")
+  hub_must(l.h.station.hub_alive(), "heard again")
+  l.h.stop()
+}

@@ -23,6 +23,9 @@ fn Sharing::lend_to(self : Sharing, w : Option[World], profile : String, to : St
   let me = self.rosters.station
   if me == "" || !self.rosters.known { let _ = reply.send(Err(STATIONS_UNKNOWN)); return }
   if !share_allowed_in(p,ws,self.rosters.home) || !self.reach_in(p,to,ws) { let _ = reply.send(Err("the login does not serve the chat's workspace on both stations: it is not lent")); return }
+  // (one shared by a selector goes only where the selector lends it: asked before its share is changed or anything
+  // of its login is sent)
+  match self.selector_refusal(p,to,ws) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
   let share = jget(p,"share")
   let mut made = false
   let mut widened = false
@@ -55,19 +58,28 @@ fn Sharing::lend_to(self : Sharing, w : Option[World], profile : String, to : St
     }
     None => ()
   }
+  self.lend_send(w,profile,to,ws,made,widened,reply)
+}
+
+// The second half of `lend_to`: the profile read again as it is now (its share made or widened above, or changed by
+// anyone since), judged again by its selector, then sent. What is sent is what was judged, never what was read first.
+// A selector that refuses it here was written since the first judgment let it through: the share is then that
+// person's, as they wrote it, and nothing of it is undone.
+fn Sharing::lend_send(self : Sharing, w : Option[World], profile : String, to : String, ws : String, made : Bool, widened : Bool, reply : Channel[Result[LentShare,String]]) -> Unit {
   let now = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => { let _ = reply.send(Err("unknown profile " + profile)); return } }
   let id = jstr(jget(now,"share"),"id")
   let undo = fn(e : String) -> Unit {
     let _ = self.unlend(w,id,to,made,widened)
     let _ = reply.send(Err(e))
   }
+  match self.selector_refusal(now,to,ws) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
   // (its record as the stations are told of it, kept before `to` is: a version for the copy)
   let hosted = match self.sync_hosted(w).get(id) { Some(_) => self.state.hosted.get(id); None => None }
   let version = match hosted { Some(h) => version_of(h); None => { undo("the login is not shared here"); return } }
   let email = if subscription(now) { email_of(w,self.data,now) } else { None }
   let quota = match hosted { Some(h) => base_codec::json_obj_get(h,"quotaRevision").unwrap_or(base_codec::json_int(0)); None => base_codec::json_int(0) }
   let request : Array[(String,base_codec::Json)] = [
-    ("method",base_codec::json_str("share.borrow")),("id",base_codec::json_str(id)),("version",version),("profile",share_portable(now)),
+    ("method",base_codec::json_str("share.borrow")),("id",base_codec::json_str(id)),("version",version),("profile",share_lent(now)),
     ("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),("allow",self.allow_now(now)),
     ("workspaces",station_common::json_str_arr(self.shared_in(now))),("quotaRevision",quota),
   ]

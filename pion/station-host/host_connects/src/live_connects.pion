@@ -76,40 +76,25 @@ fn run_slack_worker(
   let base = slack_base_url(w)
   let mut backoff = 500L
   while !host_runtime::cancelled(stop) {
-    // 1. auth.test with botToken
-    let auth_res = http_request_head_cancel(
-      w,
+    // 1. auth.test with botToken (shares `backoff` with outer `apps.connections.open` / socket reconnect loop)
+    let (team_id, team_name, bot_uid, auth_user, next_backoff) = match slack_auth_test_loop(
+      cfg.id,
+      base,
+      cfg.slack_bot_token,
+      backoff,
       stop,
-      "POST",
-      base + "/auth.test",
-      [
-        ("Authorization", "Bearer " + cfg.slack_bot_token),
-        ("Content-Type", "application/x-www-form-urlencoded"),
-      ],
-      "",
-      15000,
-    )
-    if host_runtime::cancelled(stop) { break }
-    let (team_id, team_name, bot_uid, auth_user) = match auth_res {
-      Ok((st, body, resp_headers)) if st >= 200 && st < 300 => {
-        let _ = slack_record_date_header(cfg.id, resp_headers, clock_now_ms(w))
-        match base_codec::json_parse(body) {
-          Ok(j) if j_bool(j, "ok", false) => (j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"))
-          _ => {
-            let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("auth.test failed"))
-            sleep_cancellable(w, stop, backoff)
-            backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
-            continue
-          }
-        }
-      }
-      _ => {
-        let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("auth.test unreachable"))
-        sleep_cancellable(w, stop, backoff)
-        backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
-        continue
-      }
+      on_change,
+      fn(ev : SocketEvent) -> Bool { handle.apply_socket_event(cfg.id, ev) },
+      fn(url : String, hdrs : Array[(String, String)], body : String, timeout_ms : Int) -> Result[(Int, String, String), String] {
+        http_request_head_cancel(w, stop, "POST", url, hdrs, body, timeout_ms)
+      },
+      fn() -> Int64 { clock_now_ms(w) },
+      fn(ms : Int64) -> Unit { sleep_cancellable(w, stop, ms) },
+    ) {
+      Some(ids) => ids
+      None => break
     }
+    backoff = next_backoff
     sync_slack_identity(w, stop, data, cfg.id, base, cfg.slack_bot_token, team_id, team_name, bot_uid, auth_user, on_change)
     if host_runtime::cancelled(stop) { break }
     // 2. apps.connections.open with appToken

@@ -169,6 +169,18 @@ function linkValue(v: Value | undefined): J {
 }
 
 const stationOnline = (v: Value | undefined): boolean => !down(linkValue(v));
+/// Stable `store.select` pickers for `Views.archiveLink` so `store.select`'s WeakMap reuses one `computed` per station.
+const pickArchiveLink = (v: Value | undefined): string => {
+  const state = v !== undefined && "ok" in v ? v.ok : null;
+  const failed = get(state, "archiveFailed");
+  return typeof failed === "string" ? `0\u0001${failed}` : "0";
+};
+const pickArchiveLinkReading = (v: Value | undefined): string => {
+  const state = v !== undefined && "ok" in v ? v.ok : null;
+  const reading = get(state, "archiveReading") === true ? "1" : "0";
+  const failed = get(state, "archiveFailed");
+  return typeof failed === "string" ? `${reading}\u0001${failed}` : reading;
+};
 /// The viewer's `archiveHint` of the prefs (an error: none): what the chat list reads of them, made again only as it
 /// changes, not as the app writes another pref (`workspace`, at every switch of workspace).
 const archiveHintIn = (v: Value | undefined): ArchiveHint => archiveHintOf(v !== undefined && "ok" in v ? (v.ok ?? null) : null);
@@ -314,7 +326,7 @@ function keptBetween(was: J[], made: (J | null)[], listed: J[], make: (raw: J) =
 const unmade = new WeakMap<object, () => J>();
 /// What a chat's whole row (`chatRow`, views.ts #chatRow `whole` and #rowMenu) says that its list's row is made without:
 /// what is read only as the row is pressed, held, swiped or pointed at (the rest of the two is one: views.test.ts).
-const WHOLE_ONLY = ["watch", "swipeAsk", "decision", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"];
+const WHOLE_ONLY = ["watch", "swipeAsk", "decision", "askSeq", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"];
 /// What a chat list's row holds (#listRow) besides what its shape declares (schema.ts LISTED_CHAT), each for what reads it
 /// in the core (`store.value`, a row as made): nothing else of its record is copied into it, nor worked out for it.
 /// (A search's, the `@` menu's and a share's chats are a list's rows sent as ChatItem: `search`, `chatSearch`, `shareIn`,
@@ -630,15 +642,18 @@ function groupKeyOfRow(row: J): string {
 }
 
 function rowGroupFlags(row: J, raw?: J): { running: boolean; alert: boolean; asking: boolean; unread: boolean } {
-  const unreadVal = get(row, "unread");
   const tone = get(row, "tone");
   const state = get(row, "state");
   const running = state === "run";
-  const alert = get(row, "unsent") === true || state === "failed" || tone === "alert";
+  // Match SQL `c.tone IS 'alert'` (`chatDerive.tone`: a failure of a chat the viewer takes part in) as the rows' own red
+  // mark has it, or a message of theirs that did not go: another's failure lights no group or project either.
+  const alert = get(row, "unsent") === true || (raw !== undefined ? chatDerive.tone(raw) === "alert" : tone === "alert");
   const hasPendingDecision = isObject(get(row, "decision")) && get(get(row, "decision"), "dismissed") !== true;
   // Match SQL `c.asks = 1` (`chatDerive.asks`: any undismissed card or need waiting for someone) across SQL, overlay, and fallback paths.
   const asking = raw !== undefined ? chatDerive.asks(raw) : (tone === "wait" || hasPendingDecision);
-  const unread = unreadVal === true || (typeof unreadVal === "number" && unreadVal > 0) || tone === "done";
+  // Match SQL `c.tone IS 'done'` (`chatDerive.tone`: unread, of a chat the viewer takes part in, none at work) as the
+  // rows' own blue mark has it: another's chat read by no one lights no group or project either.
+  const unread = raw !== undefined ? chatDerive.tone(raw) === "done" : tone === "done";
   return { running, alert, asking, unread };
 }
 
@@ -3161,6 +3176,14 @@ export class Views implements Owner {
     return this.value({ topic: kind === "chats" ? "chatRows" : "archivedRows", station });
   }
 
+  /// Only the two fields `archive` reads from a station's `link` (`archiveReading` when searching, and `archiveFailed`),
+  /// narrowed via `store.select` with module-level stable pickers so unrelated `link` transitions never recompute `archive`.
+  archiveLink(station: string, wantReading: boolean): { reading: boolean; failed: string | null } {
+    const raw = this.#core.store.select({ topic: "link", station }, wantReading ? pickArchiveLinkReading : pickArchiveLink);
+    const sep = raw.indexOf("\u0001");
+    return sep < 0 ? { reading: raw === "1", failed: null } : { reading: raw[0] === "1", failed: raw.slice(sep + 1) };
+  }
+
   /// Has what is being computed made again in `ms` (clock.ts `reached`).
   #againIn(ms: number): void {
     if (Number.isFinite(ms)) this.#moments.reached(untracked(() => this.#core.host.nowMs()) + Math.ceil(ms));
@@ -4068,6 +4091,11 @@ export class Views implements Owner {
       by.maker = present.maker(str(by.model));
     }
     row = decisions.presentRow(row, me);
+    // What waits on the viewer, card or need, by its post: its menu's 忽略待处理 (a need has no `decision` to say it).
+    const asking = decisions.forViewer(raw, me);
+    const askSeq = asking === null ? null : u64(asking.seq);
+    if (askSeq !== null && askSeq !== undefined) row.askSeq = askSeq;
+    else delete row.askSeq;
     Object.assign(row, archivingOf(row, hint));
     // A swipe is the viewer's own choice: every made chat can be archived this way while its station is there (its
     // station's state, `stationOn`), regardless of the chat's state or whether it is recommended for archiving.
@@ -4161,7 +4189,7 @@ export class Views implements Owner {
     // Where it stands (its mark, its tone, its state line, whether it is offered to archive), worked out of its record as
     // a whole row's are (decisions.presentRow, present.rowStateLine), its agents' states said as that line reads them.
     const read: J = {
-      thread: raw.thread, unread: raw.unread, pinned: raw.pinned, card: raw.card, decision: raw.decision, need: raw.need,
+      thread: raw.thread, unread: raw.unread, mine: raw.mine, pinned: raw.pinned, card: raw.card, decision: raw.decision, need: raw.need,
       creator: raw.creator, opener: raw.opener,
       archiveReminderDismissed: raw.archiveReminderDismissed, archiveReviewed: raw.archiveReviewed, archiveRecommended: raw.archiveRecommended,
       agents: Array.isArray(raw.agents) ? agents.map((a: J) => present.agentStated(a)) : raw.agents, state: present.rowState(agents),

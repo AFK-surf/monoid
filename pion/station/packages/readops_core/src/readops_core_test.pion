@@ -403,3 +403,35 @@ test "readops_core: named_end_prepared plain and ellipsis parity" {
   assert(check("apps/…/b.md", true, "apps/x/lib/b.md") == Some(15))
   assert(check("apps/.../z.md", true, "apps/x/lib/b.md") == None)
 }
+
+test "readops_core: str_split_byte handles edge cases and large NUL lists linearly" {
+  let e0 = str_split_byte("", 0)
+  assert(e0.length() == 1 && e0[0] == "")
+  let e1 = str_split_byte("/a//b/", 47)
+  assert(e1.length() == 5 && e1[0] == "" && e1[1] == "a" && e1[2] == "" && e1[3] == "b" && e1[4] == "")
+  let u = str_split_byte("文档/说明.md\u{0}src/main.pion\u{0}", 0)
+  assert(u.length() == 3 && u[0] == "文档/说明.md" && u[1] == "src/main.pion" && u[2] == "")
+  // 20,000 NUL-delimited paths (quadratic str_slice_bytes would copy gigabytes)
+  let sb = StringBuilder::new()
+  for i in 0..<20000 {
+    sb.write_string("packages/mod/src/file_")
+    sb.write_string(i.to_string())
+    sb.write_string(".pion\u{0}")
+  }
+  let parts = str_split_byte(sb.to_string(), 0)
+  assert(parts.length() == 20001)
+  assert(parts[0] == "packages/mod/src/file_0.pion")
+  assert(parts[19999] == "packages/mod/src/file_19999.pion")
+  assert(parts[20000] == "")
+}
+
+test "readops_core: symref_name_safe validates prefix and rejects globs or traversal" {
+  assert(symref_name_safe("ref: refs/heads/main", "refs/heads/") == "refs/heads/main")
+  assert(symref_name_safe("ref:   refs/remotes/origin/develop  ", "refs/remotes/origin/") == "refs/remotes/origin/develop")
+  assert(symref_name_safe("deadbeef", "refs/heads/") == "")
+  assert(symref_name_safe("ref: refs/tags/v1", "refs/heads/") == "")
+  assert(symref_name_safe("ref: refs/heads/feat*", "refs/heads/") == "")
+  assert(symref_name_safe("ref: refs/heads/a?b", "refs/heads/") == "")
+  assert(symref_name_safe("ref: refs/heads/a[0]", "refs/heads/") == "")
+  assert(symref_name_safe("ref: refs/heads/../tags/v1", "refs/heads/") == "")
+}

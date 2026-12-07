@@ -33,10 +33,18 @@ export function loadRealSize(dir = REAL_SIZE_DIR) {
   return corpus;
 }
 
+const seedCache = new Map();
+
 /// The account database a run starts from, written out to `into`.
 export function seedOf(name, into, dir = REAL_SIZE_DIR) {
+  const key = `${dir instanceof URL ? dir.href : String(dir)}|${name}`;
+  let bytes = seedCache.get(key);
+  if (!bytes) {
+    bytes = unpacked(fs.readFileSync(new URL(`${name}.sqlite.br`, dir)));
+    seedCache.set(key, bytes);
+  }
   const file = path.join(into, `${name}-${process.hrtime.bigint()}.sqlite`);
-  fs.writeFileSync(file, unpacked(fs.readFileSync(new URL(`${name}.sqlite.br`, dir))));
+  fs.writeFileSync(file, bytes);
   return file;
 }
 
@@ -178,36 +186,38 @@ export function compared(corpus, name, value) {
 
 /// Each value of the corpus the Pion core says otherwise: `{at, diff}` (`at`: run/name, cause/run/name or
 /// kept/cause/run/name).
-export async function replayed(pion, corpus, seedDir = REAL_SIZE_DIR, out = null, { fresh = false, unanswered = false } = {}) {
+export async function replayed(pion, corpus, seedDir = REAL_SIZE_DIR, out = null, { fresh = false, unanswered = false, makePion = null } = {}) {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "real-size-replay-"));
   const faults = [];
-  const say = (at, expected, actual, name) => {
+  const sayInto = (target, at, expected, actual, name) => {
     const diff = [...differences(compared(corpus, name, expected), compared(corpus, name, actual))];
-    if (diff.length > 0) faults.push({ at, diff });
+    if (diff.length > 0) target.push({ at, diff });
     if (out) {
       const f = path.join(out, at.replace(/[^A-Za-z0-9]+/g, "_"));
       writeFileSync(f + ".exp.json", JSON.stringify(steady(expected) ?? null, null, 1));
       writeFileSync(f + ".act.json", JSON.stringify(steady(actual) ?? null, null, 1));
     }
   };
+  const say = (at, expected, actual, name) => sayInto(faults, at, expected, actual, name);
   // (the pages and causes held to the secure corpus, in the main corpus: not replayed here)
   const apartNames = new Set(corpus.secure ?? []);
   const apartCauses = new Set(corpus.secure ? SECURE_CAUSES : []);
   /// (`unanswered`: every request the core made that the run the corpus was made of did not, a fault of its own)
-  const unasked = async (r, at) => {
+  const unaskedInto = async (target, r, at) => {
     if (!unanswered) return;
     const said = await r.step({ op: "budget.unanswered", args: {} });
     const extra = Object.entries(said).flatMap(([to, xs]) => xs.map((x) => `${to}: ${x}`));
-    if (extra.length > 0) faults.push({ at: `unanswered/${at}`, diff: [["asked", [extra.join(" | "), "none"]]] });
+    if (extra.length > 0) target.push({ at: `unanswered/${at}`, diff: [["asked", [extra.join(" | "), "none"]]] });
   };
+  const unasked = (r, at) => unaskedInto(faults, r, at);
   try {
     if (out) mkdirSync(out, { recursive: true });
     /// A run's replay up to its topics asked, and what each was sent first; `held`: each subscription kept, as the
     /// rig's `held` keeps its pages subscribed through a cause (none asked again: what a page asks as it is shown
     /// again, it never is meanwhile).
-    const opened = async (run, held = false) => {
+    const openedWith = async (client, run, held = false) => {
       // (`fresh`: a run that begins with no account database, made by its steps)
-      const r = new Replay(pion, fresh ? path.join(tmp, `${run}-${process.hrtime.bigint()}.sqlite`) : seedOf(run, tmp, seedDir));
+      const r = new Replay(client, fresh ? path.join(tmp, `${run}-${process.hrtime.bigint()}.sqlite`) : seedOf(run, tmp, seedDir));
       await r.steps(corpus.runs[run].steps.map(({ op, args, ref }) => ({ op, args: args ?? corpus.said[ref] })));
       await r.advanceTo(corpus.runs[run].at);
       const first = new Map();
@@ -218,31 +228,29 @@ export async function replayed(pion, corpus, seedDir = REAL_SIZE_DIR, out = null
       }
       return { r, first };
     };
-    for (const run of Object.keys(corpus.runs)) {
-      const { r, first } = await opened(run);
+    const opened = (run, held = false) => openedWith(pion, run, held);
+    const replayRunFirst = async (client, run, target) => {
+      const { r, first } = await openedWith(client, run);
       try {
         for (const { name } of corpus.runs[run].asked) {
           if (apartNames.has(name)) continue;
           const expected = corpus.runs[run].first[name];
           const actual = first.get(name);
           const value = actual && "value" in actual ? actual.value : actual;
-          say(`${run}/${name}`, expected?.value ?? expected, value, name);
+          sayInto(target, `${run}/${name}`, expected?.value ?? expected, value, name);
           // (each field held apart is the corpus's own word for it)
           for (const [field, want] of Object.entries(corpus.apart[name] ?? {})) {
             const diff = [...differences(want, value?.[field], `${field}`)];
-            if (diff.length > 0) faults.push({ at: `${run}/${name}/${field}`, diff });
+            if (diff.length > 0) target.push({ at: `${run}/${name}/${field}`, diff });
           }
         }
-        await unasked(r, run);
+        await unaskedInto(target, r, run);
       } finally { r.close(); }
-    }
-    // The causes one after another on each run's core, its pages subscribed throughout (as the corpus's rig was): each
-    // cause's pages held to what the TypeScript core's held after it, those it told or this core told; every page
-    // held to theirs once all happened (`last`).
-    for (const run of corpus.chained ? Object.keys(corpus.runs) : []) {
+    };
+    const replayRunChained = async (client, run, target) => {
       const causes = corpus.causes.filter((c) => c.run === run && !apartCauses.has(c.cause));
-      if (causes.length === 0) continue;
-      const { r, first } = await opened(run, true);
+      if (causes.length === 0) return;
+      const { r, first } = await openedWith(client, run, true);
       try {
         const asked = corpus.runs[run].asked;
         const holds = new Map(asked.map(({ name }) => [name, first.get(name)?.value]));
@@ -254,7 +262,7 @@ export async function replayed(pion, corpus, seedDir = REAL_SIZE_DIR, out = null
           for (const { name, id } of asked) {
             const mine = frames.filter((f) => f.id === 3000 + id);
             if (mine.length === 0) continue;
-            holds.set(name, await heldAfter(pion, holds.get(name), mine));
+            holds.set(name, await heldAfter(client, holds.get(name), mine));
             reached.add(name);
           }
           return reached;
@@ -272,7 +280,7 @@ export async function replayed(pion, corpus, seedDir = REAL_SIZE_DIR, out = null
           // (what went out while the clock came to the cause is held as it comes)
           await r.advanceTo(before);
           await take();
-          if (told === null) faults.push({ at: `${cause}/${run}`, diff: [["told", ["its raw input", "none given"]]] });
+          if (told === null) target.push({ at: `${cause}/${run}`, diff: [["told", ["its raw input", "none given"]]] });
           else await r.steps(told);
           await r.advanceTo(at);
           const reached = await take();
@@ -282,7 +290,7 @@ export async function replayed(pion, corpus, seedDir = REAL_SIZE_DIR, out = null
           }
           for (const name of reached) {
             if (apartNames.has(name)) continue;
-            say(`${cause}/${run}/${name}`, expected.get(name), holds.get(name), name);
+            sayInto(target, `${cause}/${run}/${name}`, expected.get(name), holds.get(name), name);
           }
           for (const { name, value, at: then } of kept) {
             if (apartNames.has(name)) continue;
@@ -295,8 +303,8 @@ export async function replayed(pion, corpus, seedDir = REAL_SIZE_DIR, out = null
             const again = ++id;
             const m = await r.wire({ id: again, subscribe: k.subscribe, keyed: true, have: k.v });
             await r.wire({ id: again, unsubscribe: true });
-            const actual = m && "same" in m ? k.value : m && "kept" in m ? await heldAfter(pion, k.value, [{ delta: m.delta }]) : m?.value;
-            say(`kept/${cause}/${run}/${name}`, value, actual, name);
+            const actual = m && "same" in m ? k.value : m && "kept" in m ? await heldAfter(client, k.value, [{ delta: m.delta }]) : m?.value;
+            sayInto(target, `kept/${cause}/${run}/${name}`, value, actual, name);
           }
         }
         // (every page as it is once all happened, those no cause reached too)
@@ -304,10 +312,29 @@ export async function replayed(pion, corpus, seedDir = REAL_SIZE_DIR, out = null
         for (const { name } of asked) {
           if (apartNames.has(name)) continue;
           const diff = [...differences(compared(corpus, name, corpus.runs[run].last[name]), compared(corpus, name, holds.get(name)))];
-          if (diff.length > 0) faults.push({ at: `${run}/last/${name}`, diff });
+          if (diff.length > 0) target.push({ at: `${run}/last/${name}`, diff });
         }
-        await unasked(r, `${run}/causes`);
+        await unaskedInto(target, r, `${run}/causes`);
       } finally { r.close(); }
+    };
+    const runNames = Object.keys(corpus.runs);
+    if (makePion && corpus.chained && runNames.length > 1) {
+      const firstBuckets = runNames.map(() => []);
+      const chainedBuckets = runNames.map(() => []);
+      await Promise.all(runNames.map(async (run, idx) => {
+        const client = idx === 0 ? pion : makePion();
+        try {
+          await replayRunFirst(client, run, firstBuckets[idx]);
+          await replayRunChained(client, run, chainedBuckets[idx]);
+        } finally {
+          if (idx > 0) client.close();
+        }
+      }));
+      for (const b of firstBuckets) faults.push(...b);
+      for (const b of chainedBuckets) faults.push(...b);
+    } else {
+      for (const run of runNames) await replayRunFirst(pion, run, faults);
+      for (const run of corpus.chained ? runNames : []) await replayRunChained(pion, run, faults);
     }
     // (a corpus made of a rig a cause, `chained` not said: each cause on a run of its own)
     for (const { cause, run, before, asked: at, told, after, kept } of corpus.chained ? [] : corpus.causes) {

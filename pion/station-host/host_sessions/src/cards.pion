@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_plugins"
 import "sql_db"
 import "station_store"
 
@@ -167,10 +168,12 @@ fn close_card_in_tx_db(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option :
   }
 }
 
-fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64, option_id : Option[String]) -> Result[(String, String, Option[String]), sql_db::SqlError] {
+// A card closed with a choice, the choice kept for its session (`card_choices`) and, once committed, told to the plugins'
+// hooks (`hooks`) when this closed it.
+fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64, option_id : Option[String], hooks : Option[HookFeed] = None) -> Result[(String, String, Option[String]), sql_db::SqlError] {
   let id = sql_db::int64_to_json(tid_i64)
   let n = sql_db::int64_to_json(n_i64)
-  db.tx(fn(t : sql_db::Db) -> Result[(String, String, Option[String]), sql_db::SqlError] {
+  let r = db.tx(fn(t : sql_db::Db) -> Result[(String, String, Option[String]), sql_db::SqlError] {
     let row = match t.first("SELECT e.author,e.ts,e.card FROM entries e WHERE e.thread=?1 AND e.n=?2 AND e.kind='message' AND e.author_kind='agent'", [id, n])? {
       Some(row) => row
       None => return Err(reject("card does not offer that choice"))
@@ -192,9 +195,15 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
     let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen, author, id, n])?
     Ok((card_ts, matched_label, matched_id))
   })
+  match (r, hooks) {
+    (Ok((card_ts, label, _)), Some(h)) if card_ts != "" =>
+    h.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("card.answered", now_ms), card_thread: tid_i64, card_n: n_i64, option: label })
+    _ => ()
+  }
+  r
 }
 
-fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None, role : String = "owner", ws : Option[String] = None) -> host_http::Reply {
+fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None, role : String = "owner", ws : Option[String] = None, hooks : Option[HookFeed] = None) -> host_http::Reply {
   let tid_i64 = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => n; _ => return reply(400,"invalid thread") }
   let id = sql_db::int64_to_json(tid_i64)
   let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return reply(400,"invalid JSON") }
@@ -238,7 +247,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     (Some((c, ts)), Some(o)) => match move_card_may(o.data, c, role, ws, tid_i64, ts) { Some(why) => return reply(403, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))]))); None => () }
     _ => ()
   }
-  let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, clock_now_ms(w), option_id)
+  let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, clock_now_ms(w), option_id, hooks=hooks)
   match r {
     Ok((card_ts, kept_label, matched_id)) => {
       match (mcp_card, owner) {

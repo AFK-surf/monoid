@@ -76,8 +76,13 @@ pub const STREAMS: u64 = 8;
 /// 5: `istream.write` interrupted on `istream.reset` and `istream.finish`/`stopped` checking `has_recv` without `recv.lock()`;
 /// 6: the station's relay token on every relay (`iroh.bind`'s `relayToken`, `iroh.insertRelay`'s `token`);
 /// 7: that token handed on to its keepers, relay probes and mesh scope endpoints (`iroh_relay::delegate`);
-/// 8: configured `relay_entries` handed on to its keepers and relay probes (`keep::hold`, `keep::probe`).
-pub const GENERATION: u64 = 8;
+/// 8: configured `relay_entries` handed on to its keepers and relay probes (`keep::hold`, `keep::probe`);
+/// 9: non-WMI Windows default-route lookup (`vendor/netwatch`), bounded scope bind/close/clear (`Scopes`, `Runtime`),
+/// and bounded keeper/probe `Endpoint::bind` (`keep::hold`, `keep::probe`);
+/// 10: relay entrance probes that reuse the live RTT and back off to 30 min (zzj3720/iroh#33), none at all from keepers
+/// and relay probes.
+/// 11: slow keep-alive / idle timing on Backup paths (5s / 15s, alive-only zzj3720/iroh#35) and relay traffic buckets (zzj3720/iroh#34), reflected in the front endpoint identity (`backupKeepAliveMs` / `backupIdleMs`).
+pub const GENERATION: u64 = 11;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

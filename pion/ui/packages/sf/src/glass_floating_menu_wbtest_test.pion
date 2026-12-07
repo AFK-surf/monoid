@@ -89,8 +89,8 @@ fn has_panel_edge(t : ui::Tester, edge_color : Int64) -> Bool {
 ///|
 fn anchored_popover_tester(kind : String, dark : Bool, solid : Bool) -> ui::Tester {
   presenters_reset()
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=640.0, dark=dark, platform=0, loc="src/controls/glass_floating_menu_wbtest.mbt:93:11-93:76@ui")
+  set_words(fn(key, _) { key })
   set_dark(Some(dark))
   if solid {
     ui::set_glass_solid(Some(true))

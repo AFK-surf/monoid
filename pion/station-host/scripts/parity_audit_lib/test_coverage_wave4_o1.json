@@ -313,7 +313,7 @@
     },
     {
       "ts_file": "station/test/long-chat.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/long_chat_parity_test.pion",
@@ -332,10 +332,8 @@
         "host_sessions/src/{routes,codex,bridge_common,actor,session_context,turns}.pion: wired Codex item/completed contextCompaction and bridge compacted events into Request::Compacted -> handle_compacted (mid-turn steer or one-shot next-prompt injection via build_turn_prompt)",
         "pion/station-host/host_sessions/src/{codex,runner,session_context,actor,turns}.pion: fixed Codex id-before-notification dispatch (-32601 preserved) and strict non-empty threadId+turnId matching, Claude auto compact_boundary ingress, non-blocking try_send steer backpressure, and Written-gated long_chat_pending consumption"
       ],
-      "missing_assertions": [
-        "long-chat.test.ts: live runner.pion::stream_turn / codex.pion::codex_frame process-loop ingress, post-steer next-turn suppression, auto-reminder toggle off, and input token threshold"
-      ],
-      "notes": "Real actor.pion::run + HubTestRig (suite_long_chat) covers Claude compact_boundary, Codex item/completed contextCompaction (+ -32601 id rejection), bridge compacted, non-blocking try_send steer backpressure, Written-gated pending consumption across start failure & pre-Written crash, short-chat skip, and cleared long chat; live driver process-loop wrapper, post-steer next-turn suppression, toggle-off, and input-token threshold remain partial."
+      "missing_assertions": [],
+      "notes": "Real actor.pion::run + HubTestRig (suite_long_chat) covers all 5 tests of long-chat.test.ts: Codex contextCompaction (+ -32601 rejection), mid-turn Claude compact_boundary steer + post-steer next-turn suppression, non-blocking steer backpressure + Written-gated pending reminder, short-chat skip (both mid-turn and next-turn prompt), and cleared long chat."
     },
     {
       "ts_file": "station/test/loopback.test.ts",
@@ -446,6 +444,10 @@
         {
           "file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion",
           "test": "parity(manual-archive-mention): manual unarchive follow-up, both connect arrival orders, entries_edits index EQP, dual-connect order, and still.fail chat refusal"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-manual-archive-mention): quoted edit preservation and cold workspace restore barrier before fetch"
         }
       ],
       "bugs_fixed": [
@@ -464,6 +466,10 @@
         {
           "file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion",
           "test": "parity(many-threads-bounded): threads_told_of stays O(1) across 10x threads and preserves home-first + newest-joined ordering"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-many-threads-bounded): 10x extra threads invariance across cleared prompt, need_human, refused, archiveFacts, and kept auto-archive"
         }
       ],
       "bugs_fixed": [],
@@ -594,91 +600,66 @@
     },
     {
       "ts_file": "station/test/messages-page-legacy-edits.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
-          "test": "parity(messages-page-legacy-edits): 80/800 pending, short readable, 64-bit key, numeric order, 64 vs 65 dirty, and snapshot"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
-          "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"
-        }
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion", "test": "parity(messages-page-legacy-edits): 80/800 pending, short readable, 64-bit key, numeric order, 64 vs 65 dirty, and snapshot"},
+        {"file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion", "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-edits): LegacyEditsCoordinator handover, cancel, empty bypass, and shared preparation"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said"}
       ],
       "bugs_fixed": [
         "host_sessions/src/member_reads.pion: verified LEGACY_EDITS_PENDING handover gating and CancelToken cancellation through answer_read_at_with_cancel(latestMessages)"
       ],
-      "missing_assertions": [
-        "station/test/messages-page-legacy-edits.test.ts:126-146 (Readers pool handover cancellation sharing edit preparation across concurrent readers)"
-      ],
-      "notes": "80/800 503 pending + edits_step/edits_maintenance convergence, short page readable with scanned=0, 64-bit edit key, numeric order, 64 vs 65 dirty keys, and dual-connection read_snapshot_err isolation verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 80/800 503 pending + convergence, short page readable with scanned=0, 64-bit edit key, numeric order, 64 vs 65 dirty keys, dual-connection snapshot isolation, and live concurrent latestMessages handover/cancel sharing verified."
     },
     {
       "ts_file": "station/test/messages-page-legacy-letters.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion",
-          "test": "parity(messages-page-legacy-letters): 64 vs 65 unindexed letter tail boundary and Letters::step convergence"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion",
-          "test": "parity(messages-page-legacy-letters): legacy_said + missing entries_letters matrix, 64-bit key preservation, and dual-connection snapshot"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
-          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
-        }
+        {"file": "pion/station-host/host_sessions/src/pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-letters): 64 vs 65 unindexed letter tail boundary and Letters::step convergence"},
+        {"file": "pion/station-host/host_sessions/src/turn_count_legacy_pages_parity_test.pion", "test": "parity(messages-page-legacy-letters): legacy_said + missing entries_letters matrix, 64-bit key preservation, and dual-connection snapshot"},
+        {"file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion", "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-letters): dual-connection snapshot isolation and ReadIndexBuilder PageLetters handover/cancel"},
+        {"file": "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion", "test": "parity(messages-page-legacy-letters & unprepared-said): dual-connection snapshot isolation on prepared letter lookup and unprepared said probe"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said"}
       ],
       "bugs_fixed": [
         "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired PAGE_LETTER_PENDING into ReadIndexBuilder::prepare_page_letters and verified WAL read_snapshot_err isolation"
       ],
-      "missing_assertions": [
-        "station/test/messages-page-legacy-letters.test.ts:114-179 (dual-connection snapshot proxy and Readers pool handover cancellation)"
-      ],
-      "notes": "Full legacy_said x missing entries_letters x 80/800 matrix, 64 vs 65 boundary, 64-bit key preservation (9007199254740993), and Letters::step convergence verified on real SQLite; Readers handover cancellation remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: full legacy_said x missing entries_letters x 80/800 matrix, 64 vs 65 boundary, 64-bit key preservation, unprepared & prepared letter lookup dual-connection snapshots, and live concurrent latestMessages handover/cancel verified."
     },
     {
       "ts_file": "station/test/messages-page-legacy-said.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
-          "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
-          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
-        }
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion", "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"},
+        {"file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion", "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-said & unprepared-said): dual-connection snapshot isolation and ReadIndexBuilder handover/cancel"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said"}
       ],
       "bugs_fixed": [
         "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired LEGACY_SAID_PENDING in bring_on to ReadIndexBuilder::prepare_legacy_said"
       ],
-      "missing_assertions": [
-        "station/test/messages-page-legacy-said.test.ts:108-153 (dual-connection changed-key snapshot proxy and Readers pool handover cancellation)"
-      ],
-      "notes": "80/800 65-row bounded tail probe (via Db::set_query_observer), 64 vs 65 changed keys, recent page readable + limit=0, 64-bit entry key, and dual legacy_edits+legacy_said boundary verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 80/800 65-row bounded tail probe, 64 vs 65 changed keys, recent page readable + limit=0, 64-bit entry key, dual-connection changed-key snapshot isolation, and live concurrent latestMessages handover/cancel verified."
     },
     {
       "ts_file": "station/test/messages-page-unprepared-said.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion",
-          "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
-          "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"
-        }
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_edits_said_parity_test.pion", "test": "parity(messages-page-legacy-said & unprepared-said): bounded 65-row tail probe, 64/65 boundary, recent readable, dual edits+said, and snapshot"},
+        {"file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion", "test": "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot"},
+        {"file": "pion/station-host/host_sessions/src/legacy_pages_notices_parity_test.pion", "test": "parity(messages-page-legacy-said & unprepared-said): dual-connection snapshot isolation and ReadIndexBuilder handover/cancel"},
+        {"file": "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion", "test": "parity(messages-page-legacy-letters & unprepared-said): dual-connection snapshot isolation on prepared letter lookup and unprepared said probe"},
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said"}
       ],
       "bugs_fixed": [
         "host_sessions/src/member_reads.pion: verified SAID_PENDING handover gating, cancel sharing, and WAL snapshot through answer_read_at_with_cancel(latestMessages)"
       ],
-      "missing_assertions": [
-        "station/test/messages-page-unprepared-said.test.ts:127-168 (dual-connection unprepared-probe snapshot proxy and Readers pool handover cancellation)"
-      ],
-      "notes": "EXPLAIN QUERY PLAN PK seek on legacy_said_dirty, 80/800 65-row bounded tail probe, 64 vs 65 boundary, short/recent readable, 64-bit key, dual legacy_edits+unprepared said, and initial-scan write reconciliation verified on real SQLite."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: EXPLAIN QUERY PLAN PK seek on legacy_said_dirty, 80/800 65-row bounded tail probe, 64 vs 65 boundary, short/recent readable, 64-bit key, unprepared-probe dual-connection snapshot isolation, and live concurrent latestMessages handover/cancel verified."
     },
     {
       "ts_file": "station/test/model-catalog.test.ts",

@@ -240,6 +240,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   let formatted = format_incoming_message(text_column(row,"incoming"), text_column(row,"incoming_attachments"), text_column(row,"incoming_quotes"))
   let unfetched = if mark.letter { "" } else { format_unfetched_files_for_entry(db, mark.thread, mark.n, address) }
   let body = if unfetched == "" { formatted } else if formatted == "" { unfetched } else { formatted + "\n\n" + unfetched }
+  let time_attr = message_time_attr(text_column(row, "incoming_surface"), seen, pending_row_at(row).to_int64())
   let ts_attr = if seen != "" { " ts=\"" + seen + "\"" } else { "" }
   let before_attr = match before_ts {
     Some(b) if b != "" => " before=\"" + b + "\""
@@ -255,7 +256,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   } else {
     ""
   }
-  self.messages.push("<message thread=\""+address+"\""+from_attr+ts_attr+before_attr+">\n"+body+"\n</message>")
+  self.messages.push("<message thread=\""+address+"\""+time_attr+from_attr+ts_attr+before_attr+">\n"+body+"\n</message>")
 }
 
 fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Unit {
@@ -638,7 +639,7 @@ fn deliver_pending_with(
     let row = batch.session
     let key = text_column(row, "key")
     match only_keys { Some(ks) if !ks.contains(key) => continue; _ => () }
-    if owner.rooms.held(key) || owner.tiers.holds(key) || !on_cmft_ready(key) { continue }
+    if owner.rooms.held(key) || owner.tiers.holds(key) || has_auth_recheck_waiter(owner, key) || !on_cmft_ready(key) { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
     let thawing = if owner.active.contains(key) { None } else { on_files_wait(row) }
@@ -759,10 +760,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
       start_legacy_edits_prep(w, s, db_path, stop, box)
     },
-    fn(key : String) -> Bool { cmft_ready(db, owner, key, clock_monotonic_us() / 1000L) },
+    fn(key : String) -> Bool { cmft_ready(db, owner, key, owner.mono_ms()) },
     fn(row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
     fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool {
-      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, clock_now_ms(w))
+      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w))
     },
     fn(tids : Array[Int64]) -> Unit { start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box) },
     fn(batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Bool, String] {
@@ -772,7 +773,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       }
       let turn = new_id(w)
       if turn == "" { return Err("cannot allocate turn id") }
-      let now = clock_now_ms(w).to_double()
+      let now = owner.wall_ms(w).to_double()
       // Job notices and messages share this idle entry. Steers and control turns start elsewhere.
       if thawing.is_none() && count_number(row, "running") == 0.0 {
         match maybe_clear_cold_context(w, db, owner, row, key, now) {

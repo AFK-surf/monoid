@@ -242,9 +242,14 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   screenCard: LIVE,
   terminalCard: LIVE,
   lockDraft: SENSITIVE,
+  // (what it says is only that it is shown: let go of as nothing shows it, never kept, so a page closed is no longer
+  // a decision shown, views/lock.ts `backgroundRead`)
+  lockLive: LIVE,
   lockPrompts: SENSITIVE,
   vaults: SENSITIVE,
   passwords: SENSITIVE,
+  plugins: SENSITIVE,
+  plugin: SENSITIVE,
   vaultItems: SENSITIVE,
   driveTransfers: { retention: "live", unseen: true },
   driveBrowse: LIVE,
@@ -276,6 +281,11 @@ export const DEVICE_GLOBAL_TOPIC_SET: ReadonlySet<string> = new Set(DEVICE_GLOBA
 
 export function isKnownTopic(name: string): name is TopicName {
   return Object.hasOwn(TOPICS, name);
+}
+
+/** The web operator console's topics are released when their last view leaves. */
+export function isAdminTopic(name: string): boolean {
+  return name.startsWith("admin") && isKnownTopic(name);
 }
 
 export function topicsWhere(predicate: (policy: TopicPolicy, name: TopicName) => boolean): ReadonlySet<TopicName> {

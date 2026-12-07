@@ -151,7 +151,7 @@ test("parity stdout preserves a UTF-8 character split across reads", async (t) =
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archive", "chat_station_archive", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
 const madeOf = (sql) =>
@@ -196,15 +196,14 @@ test("chat_tag, its indexes and triggers, and chat_project are the same whicheve
   for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project"]) assert.ok(columns(pn, "chat").includes(c), `chat.${c}`);
   assert.deepEqual(columns(pn, "chat_tag"), columns(ts, "chat_tag"));
 
-  // Pion adds its per-station archive index once, alongside the shared indexes.
+  // Both TS and Pion create the identical per-station archive index, so opening a TS DB in Pion writes nothing.
   const archiveIndex = db => db.all("SELECT sql FROM sqlite_master WHERE name = 'chat_station_archive'");
-  assert.deepEqual(archiveIndex(ts), []);
-  const ranOnTs = await pion.open(ts);
   assert.deepEqual(archiveIndex(ts), archiveIndex(pn));
   assert.equal(archiveIndex(ts).length, 1);
+  const ranOnTs = await pion.open(ts);
   const chatWrites = writes(ranOnTs).flatMap(q => q.split(";")).map(q => q.trim())
     .filter(q => /chat_tag|chat_agent|chat_made_set|ALTER TABLE chat/.test(q));
-  assert.ok(chatWrites.every(q => /^CREATE (TABLE|INDEX) IF NOT EXISTS /.test(q)), JSON.stringify(chatWrites));
+  assert.deepEqual(chatWrites, [], JSON.stringify(chatWrites));
   assert.deepEqual(writes(await pion.open(ts)), [], "next Pion open writes nothing");
   assert.deepEqual(madeOf(ts), tsMade);
   ensureChatColumns(pn, derive);

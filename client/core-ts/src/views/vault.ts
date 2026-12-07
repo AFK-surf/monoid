@@ -67,7 +67,7 @@ import { t } from "../i18n.ts";
 import { type Entry, Signer, canonical, entryHash } from "../lock.ts";
 import { keep } from "../lock-keep.ts";
 import { allFoldedDevices } from "../lock-moved.ts";
-import { OTHERS_MS, answersOf, askPerson, baseOf, tookOrRefused, deviceText, deviceVerifyCode, held as lockHeld, inForceOf, leftIn, lockSeen, movedHere, onBoundPerson, readSeen, reopenedIn, servesDeviceKeys, view as workspaceView, nameOf as workspaceName, KEYS_SHOWN, signerKnown, signerLoading, signerOf, signerShown, stateOf } from "./lock.ts";
+import { OTHERS_MS, answersOf, askPerson, baseOf, tookOrRefused, deviceText, deviceVerifyCode, held as lockHeld, inForceOf, leftIn, lockSeen, movedHere, onBoundPerson, readSeen, reopenedIn, servesDeviceKeys, servesDeviceKeysSaid, hubCarried, view as workspaceView, nameOf as workspaceName, KEYS_SHOWN, signerKnown, signerLoading, signerOf, signerShown, stateOf } from "./lock.ts";
 import { checkChain, crypto as personCrypto, personRules } from "../personal-lock.ts";
 import {
   type PreRegDeviceKey,
@@ -1090,9 +1090,23 @@ const personalLocks = new WeakMap<Inner, Map<string, { at: string; lock: Checked
 /// not in safe mode (`PersonalLock.loaded`). Till then that lock names none of their devices, and what is shown would say
 /// 未获此库授权 or 开启 of a vault this device holds the key to: the pages wait for it, the cards are answered as keyed
 /// (what is pressed reads the lock).
+/// A press is a decision the lock makes: where the workspace is given a Hub (its stations not read of the person's own
+/// lock for a stream opening any more), every station of the person's is read of it first, within the wait a call
+/// gives them (`asked`), as offline ones are not waited for; elsewhere, what the cloud said and no station was read for
+/// yet (`personalKnown` `unverified`) is (`PersonalLock.verifyHint`).
 function lockRead(inner: Inner, ws: string): Effect.Effect<void> {
-  if (!lockUnread(inner, ws)) return Effect.void;
-  return inner.adb.personal().whenLoaded(inner.workspaces.owner(ws)!);
+  const verify = Effect.suspend(() => {
+    const sub = inner.workspaces.owner(ws);
+    if (sub === null || safeMode(inner, ws)) return Effect.void;
+    const personal = inner.adb.personal();
+    if (inner.stations?.wire?.hubConfigured?.(ws) === true && typeof personal.asked === "function") {
+      return Effect.ignore(personal.refresh(sub, undefined, personal.asked()), { log: "Unhandled", message: "personal lock read for a press" });
+    }
+    if (personalKnown(inner, ws) !== "unverified") return Effect.void;
+    return personal.verifyHint(sub);
+  });
+  if (!lockUnread(inner, ws)) return verify;
+  return Effect.andThen(inner.adb.personal().whenLoaded(inner.workspaces.owner(ws)!), verify);
 }
 
 function lockUnread(inner: Inner, ws: string): boolean {
@@ -1403,12 +1417,25 @@ function personalChecked(
   };
 }
 
-/// Whether `ws`'s vault goes by its person's own lock that this device's person has not begun anywhere yet: 开启 begins
-/// it (`Vaults.setup`), and a secret to keep is turned down with no lock of theirs (`Vaults.deny`).
-function personalNone(inner: Inner, ws: string): boolean {
-  if (safeMode(inner, ws)) return false;
+/// What this device knows of the person's own lock that `ws`'s vault goes by (`PersonalLock.lockKnown`): `none`, begun
+/// nowhere that it heard of; `unverified`, the cloud said it is begun and no station was read for it yet; `known`, one
+/// pinned here or heard of their stations, or the workspace in safe mode (its own lock decides), or no account.
+/// `unverified` is neither of the others: nothing is begun or set up as if none were, nothing trusted or refused by it;
+/// a card is answered as one whose lock is not read yet (its press reads the stations first, `lockRead`).
+type PersonalKnown = "none" | "unverified" | "known";
+function personalKnown(inner: Inner, ws: string): PersonalKnown {
+  if (safeMode(inner, ws)) return "known";
   const sub = inner.workspaces.owner(ws);
-  return sub !== null && inner.adb.personal().standing(sub) === "none";
+  if (sub === null) return "known";
+  const personal = inner.adb.personal();
+  return typeof personal.lockKnown === "function" ? personal.lockKnown(sub) : personal.standing(sub) === "none" ? "none" : "known";
+}
+
+/// Whether `ws`'s vault goes by its person's own lock that this device's person has not begun anywhere yet, by all this
+/// device knows (`personalKnown` `none`, never `unverified`): 开启 begins it (`Vaults.setup`), and a secret to keep is
+/// turned down with no lock of theirs (`Vaults.deny`).
+function personalNone(inner: Inner, ws: string): boolean {
+  return personalKnown(inner, ws) === "none";
 }
 
 function checkedEntriesFor(lock: Checked, id: string): ExtraDevice[] {
@@ -3377,11 +3404,11 @@ function readItems(inner: Inner, address: string, vault: string): Effect.Effect<
 function owner(inner: Inner): Owner {
   return {
     owns: (t: Topic) => t.topic === "vaults" || t.topic === "vaultItems" || t.topic === "vaultUses",
-    // Shown: the workspace's stations read again, what is held showing meanwhile.
+    // Shown: the workspace's stations read again, what is held showing meanwhile (by the way each is reached, the Hub's
+    // too). The person's own lock is read of them as the vault's page shows it (`lockLive`), never by `vaults` alone,
+    // which the settings' list shows in every frame of the app.
     start: (t: Topic) => {
       const ws = t.workspace as string;
-      const sub = inner.workspaces.owner(ws);
-      if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
       for (const s of stationsOf(inner, ws)) {
         const address = `${ws}/${s.id}`;
         inner.scheduler.enqueue(address, `${address} vault`, Priority.shown, readStation(inner, address));
@@ -3657,8 +3684,10 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
         ? (h.plain[r.item]?.listing?.lasts ?? h.plainLasts?.lasts ?? "chat")
         : (items(inner, ws, r.vault)[r.item]?.listing?.lasts ?? h.vaults[r.vault]?.lasts ?? "chat");
   // (the lock not read from the device yet: answered as keyed here, its press waiting for it, `lockUnread`; one about
-  // another workspace's secrets by that one's)
-  const unread = lockUnread(inner, ws);
+  // another workspace's secrets by that one's. Likewise one the cloud said is begun that no station was read for yet,
+  // `unverified`: its press reads them, `lockRead`, never 开启 asked of a lock that may be begun elsewhere)
+  const known = personalKnown(inner, ws);
+  const unread = lockUnread(inner, ws) || known === "unverified";
   const self = lock instanceof CoreError ? null : me(lock, signerShown(inner));
   // (this device's box certificate the lock vouches for, its key the one kept here: as the `vaults` topic's setUp)
   let mineLoaded = false;
@@ -3697,7 +3726,7 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
   };
   let browseCache: BrowseCandidates | undefined;
   const candidatesOf = (): BrowseCandidates => (browseCache ??= browseCandidates(inner, ws));
-  const untrusted = lock instanceof CoreError || (self === null && !personalNone(inner, ws));
+  const untrusted = lock instanceof CoreError || (self === null && known === "known");
   return asks.map(({ request, save, browse, crossWs }): AskAnswer => {
     const r = h.requests[request];
     if (browse || r?.browse !== undefined) {
@@ -3843,25 +3872,36 @@ function autoBox(inner: Inner, ws: string): void {
 /// mode, the account's personal lock has not been created yet (`standing === "none"`), this device keeps app keys,
 /// AND at least one station in `ws` explicitly advertises `"device-keys"` in `GET /lock` `serves`.
 /// Strictly isolated from `#myKey` / `mayBeginQuietly` and never prompts the user.
-export function preRegBox(inner: Inner, ws: string): void {
+/// `unread`: as the cloud said the person keeps no lock and their Hub's stations were not read (`noneSaid`): those of
+/// them the Hub carries that have not said what they serve this run are sent it too, none read first (one that does
+/// not serve it answers 404 or 405, kept so for `PREREG_RENEW_SECS`). Nothing where the cloud or a station said the person
+/// keeps a lock (`personalNone`).
+export function preRegBox(inner: Inner, ws: string, unread = false): void {
   const m = mem(inner);
   if (!able(inner) || safeMode(inner, ws) || m.preRegging.has(ws)) return;
   const sub = inner.workspaces.owner(ws);
   if (sub === null || m.preRegBlocked.has(sub)) return;
   const personal = inner.adb.personal();
-  if (!personal.loaded(sub) || personal.standing(sub) !== "none") return;
-  const stations = stationsOf(inner, ws).filter((s) => servesDeviceKeys(inner, ws, s.id) && !m.preRegOld.has(`${ws}/${s.id}`));
+  if (!personal.loaded(sub) || !personalNone(inner, ws)) return;
+  const stations = stationsOf(inner, ws).filter((s) => preRegMay(inner, ws, s.id, unread) && !m.preRegOld.has(`${ws}/${s.id}`));
   if (stations.length === 0) return;
   m.preRegging.add(ws);
   inner.runner.fork(
     Effect.ignore(
       Effect.ensuring(
-        new Vaults(inner, ws, null).preRegSetUp(),
+        new Vaults(inner, ws, null).preRegSetUp(unread),
         Effect.sync(() => void m.preRegging.delete(ws)),
       ),
       { log: "Unhandled", message: "vault pre-registration device keys" },
     ),
   );
+}
+
+/// Whether station `id` of `ws` is one to pre-register at: it said it serves `"device-keys"`; `unread`, also one the
+/// Hub carries that said nothing of it this run.
+function preRegMay(inner: Inner, ws: string, id: string, unread: boolean): boolean {
+  if (servesDeviceKeys(inner, ws, id)) return true;
+  return unread && !servesDeviceKeysSaid(inner, ws, id) && hubCarried(inner, new StationAddr(ws, id));
 }
 
 /// Block new pre-registration publishes for `sub` while `DELETE /v1/me` is in flight; returns a release callback to undo
@@ -3875,7 +3915,9 @@ export function blockAccountPreReg(inner: Inner, sub: string): () => void {
 }
 
 export const PREREG_RENEW_SECS = 14 * 86400;
-type PreRegSent = { fp: string; at: number };
+/// What was sent a station (`fp`, when), or that it does not serve pre-registration (`old`: answered 404 or 405, `fp`
+/// empty), each standing `PREREG_RENEW_SECS` from `at`: neither sent nor asked again meanwhile, after a restart too.
+type PreRegSent = { fp: string; at: number; old?: true };
 
 function preRegStore(inner: Inner, sub: string) {
   const key = `vault-prereg-sent-${hex(utf8(sub))}`;
@@ -3890,7 +3932,7 @@ function preRegStore(inner: Inner, sub: string) {
     catch { return records; }
     if (isObject(parsed)) for (const [addr, entry] of Object.entries(parsed)) {
       if (isObject(entry) && typeof entry.fp === "string" && typeof entry.at === "number" && Number.isSafeInteger(entry.at)) {
-        records.set(addr, { fp: entry.fp, at: entry.at });
+        records.set(addr, entry.old === true ? { fp: "", at: entry.at, old: true } : { fp: entry.fp, at: entry.at });
       }
     }
     return records;
@@ -3905,6 +3947,11 @@ function preRegStore(inner: Inner, sub: string) {
       records.set(addr, { fp, at: nowS(inner) });
       return write(records);
     })),
+    rememberOld: (addr: string, valid: () => boolean) => lock.withPermits(1)(Effect.flatMap(read, (records) => {
+      if (records === null || !valid()) return Effect.void;
+      records.set(addr, { fp: "", at: nowS(inner), old: true });
+      return write(records);
+    })),
     forget: (addr: string, valid: () => boolean) => lock.withPermits(1)(Effect.flatMap(read, (records) =>
       records !== null && valid() && records.delete(addr) ? write(records) : Effect.void,
     )),
@@ -3917,11 +3964,18 @@ function preRegFingerprint(base: string, key: string, signer: string, box: strin
 }
 
 function preRegFresh(entry: PreRegSent | undefined, fp: string, now: number): boolean {
-  return entry?.fp === fp && now >= entry.at && now - entry.at < PREREG_RENEW_SECS;
+  return entry?.old !== true && entry?.fp === fp && now >= entry.at && now - entry.at < PREREG_RENEW_SECS;
+}
+
+/// The stations kept as not serving pre-registration (`old`) within `PREREG_RENEW_SECS`.
+function preRegOldKept(sent: ReadonlyMap<string, PreRegSent> | null, now: number): string[] {
+  return [...(sent ?? [])].filter(([, e]) => e.old === true && now >= e.at && now - e.at < PREREG_RENEW_SECS).map(([addr]) => addr);
 }
 
 /// Public local metadata suffices to check the last registration without opening iroh or a sealed key.
-export function currentPreRegs(inner: Inner, sub: string): Effect.Effect<ReadonlySet<string>> {
+/// Null where what it goes by cannot be read now (this device's box key's public half): nothing is known either way,
+/// and nothing is sent for it (as Pion's `prereg_fresh_k`).
+export function currentPreRegs(inner: Inner, sub: string): Effect.Effect<ReadonlySet<string> | null> {
   return Effect.gen(function* () {
     const meta = inner.adb.personal().preRegMeta(sub);
     if (meta === null || meta.claimed === true) return new Set<string>();
@@ -3931,7 +3985,9 @@ export function currentPreRegs(inner: Inner, sub: string): Effect.Effect<Readonl
     const signer = signerShown(inner);
     if (signer === null) return new Set<string>();
     const deviceId = yield* Effect.orElseSucceed(inner.deviceId(), () => null);
-    const pub = yield* Effect.orElseSucceed(inner.host.storageGet(BOX_PUB), () => null);
+    const pubRead = yield* Effect.result(inner.host.storageGet(BOX_PUB));
+    if (pubRead._tag === "Failure") return null;
+    const pub = pubRead.success;
     if (pub === null || meta.base !== deviceId) return new Set<string>();
     const label = truncateUtf8(prefs.deviceName(inner.data) ?? "", TOFU_LABEL_MAX);
     const fp = preRegFingerprint(meta.base, meta.key, signer, fromUtf8(pub), label);
@@ -5309,8 +5365,9 @@ export class Vaults {
     this.#ctx = ctx;
   }
 
-  #station(station: string, method: string, path: string, body: unknown, guard?: () => boolean) {
-    return this.#inner.stations.requests.call(new StationAddr(this.ws, station), method, path, body, { ctx: this.#ctx, ...(guard ? { guard } : {}) });
+  /// `dial`: the person's setup or a write of theirs waits on it (requests.ts `P2P_DIAL`).
+  #station(station: string, method: string, path: string, body: unknown, guard?: () => boolean, dial = false) {
+    return this.#inner.stations.requests.call(new StationAddr(this.ws, station), method, path, body, { ctx: this.#ctx, ...(guard ? { guard } : {}), ...(dial ? { dial } : {}) });
   }
 
   #authCap(): AuthCapability {
@@ -6058,7 +6115,7 @@ export class Vaults {
 
   /// Silently publish this device's TOFU pre-registration descriptor (`PUT /lock/device-keys`) when the workspace is not
   /// in safe mode and the account has no personal lock yet (`standing === "none"`).
-  preRegSetUp(): Effect.Effect<void, CoreError> {
+  preRegSetUp(unread = false): Effect.Effect<void, CoreError> {
     const self = this;
     return this.#certifying()(Effect.suspend(() => {
       const inner = self.#inner;
@@ -6081,14 +6138,18 @@ export class Vaults {
           if (!able(inner) || safeMode(inner, self.ws)) return;
           if (sub === null || m.preRegBlocked.has(sub)) return;
           const personal = inner.adb.personal();
-          if (!personal.loaded(sub) || personal.standing(sub) !== "none") return;
+          if (!personal.loaded(sub) || !personalNone(inner, self.ws)) return;
           // Never pre-register if a recovery certificate already exists for this user in the workspace.
           const curLock = lockOf(inner, self.ws);
           if (!(curLock instanceof CoreError) && certs(inner, self.ws, curLock).some((c) => c.sub === sub && typeof c.recovery === "string")) return;
           // Only create/upload pre-registration keys when at least one station explicitly advertises `"device-keys"` in
           // `GET /lock` `serves`: never generate `Signer` or `BOX_KEY` in the background on older stations or mock tests.
           const fresh = yield* currentPreRegs(inner, sub);
-          const eligible = stationsOf(inner, self.ws).filter((s) => servesDeviceKeys(inner, self.ws, s.id) && !m.preRegOld.has(`${self.ws}/${s.id}`) && !fresh.has(`${self.ws}/${s.id}`));
+          // (what it goes by not read: nothing known, nothing sent)
+          if (fresh === null) return;
+          // (the stations kept as not serving it, after a restart too)
+          for (const addr of preRegOldKept(yield* preRegStore(inner, sub).read, nowS(inner))) m.preRegOld.add(addr);
+          const eligible = stationsOf(inner, self.ws).filter((s) => preRegMay(inner, self.ws, s.id, unread) && !m.preRegOld.has(`${self.ws}/${s.id}`) && !fresh.has(`${self.ws}/${s.id}`));
           if (eligible.length === 0) return;
           const mesh = yield* inner.mesh();
           if (typeof mesh.sign !== "function") return;
@@ -6139,7 +6200,7 @@ export class Vaults {
             if (res._tag === "Failure" && res.failure.status === 409 && res.failure.code === "prereg_revoked") {
               yield* sentStore.forget(addr, valid);
               // Clock-lag recovery on genuine re-sign-in: read the station's tombstone timestamp and advance `at` once if within skew bounds.
-              const probed = yield* Effect.result(self.#station(s.id, "GET", "/lock/device-keys", null));
+              const probed = yield* Effect.result(self.#station(s.id, "GET", "/lock/device-keys", null, undefined, true));
               if (probed._tag === "Success") {
                 const revEntry = arr(get(probed.success, "revoked")).find((r) => str(get(r, "base")) === base);
                 const revAt = revEntry ? get(revEntry, "at") : undefined;
@@ -6156,6 +6217,7 @@ export class Vaults {
               yield* sentStore.remember(addr, fp, valid);
             } else if (res.failure.status === 404 || res.failure.status === 405) {
               m.preRegOld.add(addr);
+              yield* sentStore.rememberOld(addr, valid);
             } else if (res.failure.status === 409) {
               break;
             }
@@ -6206,7 +6268,7 @@ export class Vaults {
       const [results, seenNow] = yield* Effect.all([
         answersOf(
           inner,
-          stations.map((s) => self.#station(s.id, "GET", "/lock/device-keys", null).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
+          stations.map((s) => self.#station(s.id, "GET", "/lock/device-keys", null, undefined, true).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
           () => OTHERS_MS,
         ),
         readSeen(inner, self.ws),
@@ -6397,7 +6459,7 @@ export class Vaults {
           const checkNow = nowS(inner);
           const liveResults = yield* answersOf(
             inner,
-            stationsOf(inner, self.ws).map((s) => self.#station(s.id, "GET", "/lock/device-keys", null).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
+            stationsOf(inner, self.ws).map((s) => self.#station(s.id, "GET", "/lock/device-keys", null, undefined, true).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
             () => OTHERS_MS,
           );
           const liveByBase = new Map<string, PreRegDeviceKey[]>();

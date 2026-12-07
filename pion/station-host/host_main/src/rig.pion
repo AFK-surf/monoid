@@ -272,6 +272,7 @@ fn serve_rig(
   signals : Int,
   watch : Int,
   assets : String = "",
+  app : String = "",
 ) -> Result[Unit, String] {
   open_schema(w, data + "/stillfail.db")?
   let key = station_cloud::StationKey::from_seed(seed(w, data + "/mesh")?)?
@@ -348,7 +349,7 @@ fn serve_rig(
               })
             }
             let _ = plane.own_ports(own_ports(w, mcp, api, control))
-            spawn(owners, fn() -> Unit { host_mesh::run_presence(w, data, ver, host_native::cloud_files(w), move key, plane) })
+            spawn(owners, fn() -> Unit { host_mesh::run_presence(w, data, ver, host_native::cloud_files(w), move key, plane, app=app) })
             let local_admin = env_get(w, "STILLFAIL_LOCAL_ADMIN") == Some("1")
             scope(w, fn(s : Scope) -> Unit {
               for i in 0..<3 {

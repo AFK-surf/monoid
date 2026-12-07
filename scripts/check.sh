@@ -596,6 +596,13 @@ if part ts; then
     case "$mode" in
       commit) hygiene_base="--base HEAD" ;;
       push|full) hygiene_base="--base ${range%%..*}" ;;
+      all)
+        if base=$(git merge-base origin/main HEAD 2>/dev/null); then
+          hygiene_base="--base $base"
+        else
+          hygiene_base=""
+        fi
+        ;;
       *) hygiene_base="" ;;
     esac
     # shellcheck disable=SC2086
@@ -641,6 +648,12 @@ if part ts; then
   if touches '^client/core-ts/src/passwords/|^pion/client-core/scripts/gen-passwords-parity\.mjs$|^pion/client-core/packages/passwords/'; then
     prep core deps client/core-ts
     step "pion client core passwords parity data from client/core-ts" after core node pion/client-core/scripts/gen-passwords-parity.mjs --check
+  fi
+  # A workspace's plugins as the TypeScript core reads and changes them (pion/client-core/scripts/gen-plugins-parity.mjs,
+  # with client/core-ts's packages): what the Pion core and pion/plugin_registry are held to.
+  if touches '^client/core-ts/src/plugin-registry\.ts$|^client/core-ts/src/plugins-view\.ts$|^client/core-ts/test/plugins-fixture\.ts$|^pion/client-core/scripts/gen-plugins-parity\.mjs$|^pion/client-core/packages/sync/src/plugins_|^pion/plugin_registry/|^pion/plugin_sdk/examples/[^/]*/manifest\.json$'; then
+    prep core deps client/core-ts
+    step "pion client core plugins parity data from client/core-ts" after core node pion/client-core/scripts/gen-plugins-parity.mjs --check
   fi
   # What may be kept of a topic is the TypeScript core's (pion/client-core/scripts/gen-topic-policy-parity.mjs, with
   # client/core-ts's packages).
@@ -958,12 +971,12 @@ if [ $full = 1 ]; then
   # fail-stop, in seconds (none of them skipped: a skip fails it; each test held to 15 s). Part station: CI's
   # check-base, in gate.needs, runs it on every branch where what it runs changed (g3_paths; the binaries come from
   # this run's natives jobs when their keys changed, plan.sh's station).
-  g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/packages/plugin_registry/|^pion/plugin_sdk/packages/plugin_proto/|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
+  g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/packages/plugin_registry/|^pion/plugin_sdk/packages/plugin_proto/|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/packages/sched_core/|^pion/base/packages/base_codec/|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
   g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/'
   case "$(uname -s)-$(uname -m)" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
   if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then
     prep station deps station
-    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto pion/station pion/rules/packages pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
+    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
   fi
   # The usage stream exercises the real station reader and the client together. Keep it out of either side's own
   # typecheck and prepare both sides before checking and running it, including on a fresh checkout.

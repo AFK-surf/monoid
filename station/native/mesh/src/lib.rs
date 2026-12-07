@@ -124,6 +124,10 @@ pub struct Options {
     /// The relay token still.fail's relays ask of this endpoint (cloud/src/grants.ts `signRelayToken`), on every relay
     /// from the first connect; none: relays that ask for one refuse it once they enforce it.
     pub relay_token: Option<String>,
+    /// A slower keep-alive and idle timeout for `Backup` paths, in milliseconds: both or neither (the default, every
+    /// path keeping PATH_KEEP_ALIVE and PATH_IDLE).
+    pub backup_keep_alive_ms: Option<u32>,
+    pub backup_idle_ms: Option<u32>,
 }
 
 #[napi(object)]
@@ -318,6 +322,7 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
         relay_config(relay, entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()), relay_token.as_deref())
     }));
     let transport = transport(options.congestion.as_deref().unwrap_or("bbr"))?;
+    let backup_timing = mesh_transport::backup_timing::backup_timing(options.backup_keep_alive_ms, options.backup_idle_ms).map_err(failed)?;
     let mesh = mesh::Scopes::default();
     // (its mesh scopes' endpoints carry its relay token too, handed on to their own keys)
     mesh.set_relay_token(&key, relay_token.clone()).await;
@@ -329,6 +334,9 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
         .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map) })
         .home_on_every_relay()
         .transport_config(transport);
+    if let Some((keep_alive, idle)) = backup_timing {
+        builder = builder.backup_path_timing(keep_alive, idle);
+    }
     if !lookup_active {
         if let Some(allowlist) = allowlist {
             builder = builder.relay_allowlist(allowlist);
@@ -694,11 +702,13 @@ impl Endpoint {
 
     #[napi]
     pub async fn close(&self) {
-        self.mesh.clear().await;
         for (_, task) in self.keepers.lock().unwrap().drain() {
             task.abort();
         }
-        self.inner.close().await;
+        let _ = tokio::join!(
+            self.mesh.clear(),
+            close_endpoint_bounded(self.inner.clone(), CLOSE_TIMEOUT),
+        );
     }
 }
 
@@ -725,6 +735,20 @@ async fn dial(
         conn = handshake => conn,
         () = given_up => Err(anyhow::anyhow!("given up")),
     }
+}
+
+/// How long an endpoint's graceful close may wait on draining connections before returning.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Closes `endpoint` in a detached task so timing out stops waiting without dropping the
+/// `iroh::Endpoint::close()` future mid-drain (which would leave the endpoint actor unclosed).
+async fn close_endpoint_bounded(endpoint: IrohEndpoint, limit: Duration) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        endpoint.close().await;
+        let _ = tx.send(());
+    });
+    let _ = tokio::time::timeout(limit, rx).await;
 }
 
 /// How long a connection coming in may take over its handshake. Unbounded, it was bounded only by the connection's idle
@@ -1470,6 +1494,8 @@ mod tests {
                 congestion: None,
                 dscp: None,
                 relay_token: None,
+                backup_keep_alive_ms: None,
+                backup_idle_ms: None,
             };
             let station = bind_with(options, true).await.unwrap();
             let peer = IrohEndpoint::builder(Minimal)
@@ -1659,6 +1685,8 @@ mod tests {
                 congestion: None,
                 dscp: None,
                 relay_token: None,
+                backup_keep_alive_ms: None,
+                backup_idle_ms: None,
             },
             true,
         )
@@ -1689,6 +1717,8 @@ mod tests {
                 congestion: None,
                 dscp: None,
                 relay_token: None,
+                backup_keep_alive_ms: None,
+                backup_idle_ms: None,
             },
             true,
         )
@@ -1720,6 +1750,8 @@ mod tests {
                 congestion: None,
                 dscp: None,
                 relay_token: None,
+                backup_keep_alive_ms: None,
+                backup_idle_ms: None,
             },
             true,
         )
@@ -1755,6 +1787,8 @@ mod tests {
             congestion: None,
             dscp: None,
             relay_token,
+            backup_keep_alive_ms: None,
+            backup_idle_ms: None,
         };
         let station = bind_with(options(Some("t-bound".into())), true).await.unwrap();
         // Bound with it: on every relay from its first connect.

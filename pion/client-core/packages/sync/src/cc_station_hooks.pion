@@ -63,7 +63,10 @@ fn ClientCore::wire_station_hooks(
   events.on_state_changed = fn(next : ConnectionState) -> Unit {
     match next {
       ConnectionState::Disconnected("stopped") => ()
-      _ => if self.live { self.note_station_link(station, next) }
+      _ => if self.live {
+        self.note_station_link(station, next)
+        self.fresh_link(station)
+      }
     }
   }
   events.woke.on_live_entries = Some(fn(th : Int, seqs : Array[Int]) -> Unit {
@@ -127,6 +130,9 @@ fn ClientCore::wire_station_hooks(
         if was_restored || events.shared_viewer.is_none() || events.marks_pending {
           self.schedule_marks_read(station, sync, [], [], true, at_once=true)
         }
+        if was_restored {
+          self.read_shared_list(sync, events.heard_epoch())
+        }
         // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
         // lock is read again only where this run's read of it did not stand, views/lock.ts `resumed`)
         if !self.lock_station_read_stands(station) && self.workspace_lock_read_wanted(target_ws, station) {
@@ -135,6 +141,10 @@ fn ClientCore::wire_station_hooks(
         local_outbox.flush_station_offline(rt, station)
         self.retry_failed_chat_peeks_for_station(station)
         self.station_stream_opened(station, resumed=true, restored=was_restored)
+        self.client_reports.fresh.opening.remove(station)
+        if self.live {
+          self.fresh_link(station, resumed=Some(true))
+        }
         return
       }
       // (its lists read afresh as the stream opens: where the device is written down again once they are, `snapshot`)
@@ -157,8 +167,15 @@ fn ClientCore::wire_station_hooks(
       local_outbox.flush_station_offline(rt, station)
       self.retry_failed_chat_peeks_for_station(station)
       self.station_stream_opened(station)
+      self.client_reports.fresh.opening.remove(station)
+      if self.live {
+        self.fresh_link(station, resumed=Some(false))
+      }
     },
     fn(lock_payload : base_codec::Json) -> Unit {
+      if self.lock_event_settled(target_ws, lock_payload) {
+        return
+      }
       self.lock_event_told(target_ws, station, lock_payload)
       let _ = self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
     },
@@ -173,6 +190,10 @@ fn ClientCore::wire_station_hooks(
     })
   })
   events.set_lock_apply_hook(fn(lock_payload : base_codec::Json) -> Result[Unit, String] {
+    // (the head of a lock held that was turned off, told again: nothing moved, `views/lock.ts` `event` `lock`)
+    if self.lock_event_settled(target_ws, lock_payload) {
+      return Ok(())
+    }
     self.lock_event_told(target_ws, station, lock_payload)
     self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
   })
@@ -180,6 +201,10 @@ fn ClientCore::wire_station_hooks(
     self.invalidate_all_chat_peeks_for_station(station)
     // (read afresh: where the device is written down again once its lists are, `snapshot`'s `reading`)
     self.client_reports.begin_station_read(station)
+    let _ = rt.fork_quiet_named("overview-missed:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      events.read_overview_again()
+      done(effect::Exit::Succeeded(()))
+    })
     let heard_epoch = events.heard_reading()
     self.read_shared_list(sync, heard_epoch)
     // (all its marks, as a reading afresh reads them: at once, `#marksWhole`)

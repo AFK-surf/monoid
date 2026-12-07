@@ -92,9 +92,18 @@ export interface StationWire {
   /// Warms a P2P (iroh) link to a Hub-routed station on demand (e.g. while its detail page is open) so P2P latency is visible.
   warmP2p?(station: StationAddr): Effect.Effect<void, CoreError, Scope.Scope>;
   hubConfigured?(workspace: string): boolean;
+  /// Whether a request that goes on P2P alone (a bulk part, a drive read) would dial a new P2P link to a station the Hub
+  /// carries (on it now, or its workspace routed to a Hub): none is up to carry it. Work no one waits on (fill.ts) is
+  /// not the reason to dial one.
+  coldP2p?(station: StationAddr): boolean;
   /// The workspace's Hub link as its own row shows it (hub-wire.ts); null where the workspace has none.
   hubStatus?(workspace: string): HubStatus | null;
   hubRouted?(station: StationAddr): boolean;
+  /// Whether the Hub carrying the station is heard now: its WebSocket welcomed and open, the station on its roster, and
+  /// no probe gone unanswered a whole keepalive wake (hub-wire.ts `#suspect`). A stream it carries asks `noping=1` (the
+  /// Hub's pings keep it), so this, not when the stream last spoke, says whether that stream is alive (link.ts
+  /// `openEvents`).
+  hubAlive?(station: StationAddr): boolean;
   hubOnline?(station: StationAddr): Effect.Effect<boolean>;
   /// A preview page's WebSocket. Only the mesh carries one.
   socket?(station: StationAddr, head: RequestHead): Effect.Effect<WireSocket, CoreError, Scope.Scope>;

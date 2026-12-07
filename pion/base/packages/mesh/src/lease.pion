@@ -143,6 +143,20 @@ fn Mesh::lease_check(self : Mesh, place : Place) -> Unit {
   lease.timer = Some(f)
 }
 
+/// On demand (`set_on_demand`: reached another way meanwhile) with nothing holding it and no stream open on it
+/// (`mesh.ts` `#idleOnDemand`): a link of it that is lost (DEAD_PINGS, its way turned off) is let go of into standby
+/// (`release`) rather than dialled again (`again`) for no one, and no link is raced beside one that missed a ping; the
+/// next to ask dials it. Off demand, held or streaming, it is dialled again at once as before.
+fn Mesh::idle_on_demand(self : Mesh, place : Place) -> Bool {
+  if self.closed {
+    return false
+  }
+  match self.leases.get(place.map_key()) {
+    Some(l) => l.on_demand && l.holds == 0 && self.place_streams(place) == 0
+    None => false
+  }
+}
+
 /// Whether `peer` is reached another way meanwhile (a Hub): its link kept only while used (`mesh.ts` `setOnDemand`).
 /// On demand and idle its timer runs at once; off demand nothing lets it go and it stands by no more.
 pub fn Mesh::set_on_demand(self : Mesh, peer : String, on_demand : Bool, link_scope : String = "") -> Unit {

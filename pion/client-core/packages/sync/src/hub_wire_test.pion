@@ -81,6 +81,8 @@ struct FakeHub {
   signed : Array[String]
   fallback : Array[String]
   fallback_parents : Array[String]
+  // why the Hub handed each to the P2P link (`HUB_FALLBACK_HEADER`, "" none)
+  fallback_codes : Array[String]
   allowed : Array[Bool]
   mut scanned : Int
   mut receive : Int64
@@ -94,10 +96,10 @@ struct FakeHub {
 fn FakeHub::new(
   workspace : String = "a",
   trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
+  rt : effect::Runtime = effect::Runtime::new(),
 ) -> FakeHub {
   let calls : Array[FakeHubCall] = []
   let signed : Array[String] = []
-  let rt = effect::Runtime::new()
   let sh = shell::Shell::stood_in(rt, fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
     calls.push(FakeHubCall::{ id: id, op: op, args: args, bytes: bytes })
   }, fn(op : String, args : base_codec::Json) -> shell::AskResult {
@@ -126,17 +128,20 @@ fn FakeHub::new(
   pool.configure(routes)
   let fallback : Array[String] = []
   let fallback_parents : Array[String] = []
+  let fallback_codes : Array[String] = []
   let credentials : Array[Bool] = []
   let allowed = [true]
   let tr = StationTransport::{
     request_k: fn(_method : String, path : String, headers : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       fallback.push(path)
       fallback_parents.push(header_said(headers, "traceparent").unwrap_or(""))
+      fallback_codes.push(header_said(headers, HUB_FALLBACK_HEADER).unwrap_or(""))
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "mesh".to_bytes() }))
     },
     stream_k: fn(path : String, headers : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       fallback.push(path)
       fallback_parents.push(header_said(headers, "traceparent").unwrap_or(""))
+      fallback_codes.push(header_said(headers, HUB_FALLBACK_HEADER).unwrap_or(""))
       k(effect::Exit::Succeeded(()))
     },
   }
@@ -145,6 +150,7 @@ fn FakeHub::new(
     open_k: fn(path : String, headers : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       fallback.push(path)
       fallback_parents.push(header_said(headers, "traceparent").unwrap_or(""))
+      fallback_codes.push(header_said(headers, HUB_FALLBACK_HEADER).unwrap_or(""))
       k(effect::Exit::Succeeded(()))
     },
   }
@@ -155,7 +161,8 @@ fn FakeHub::new(
     }, tr, streams_over(tr), events, trace_fence=trace_fence)
   FakeHub::{
     rt: rt, sh: sh, pool: pool, station: station, calls: calls, sent: [], text: [],
-    credentials: credentials, signed: signed, fallback: fallback, fallback_parents: fallback_parents, allowed: allowed,
+    credentials: credentials, signed: signed, fallback: fallback, fallback_parents: fallback_parents,
+    fallback_codes: fallback_codes, allowed: allowed,
     scanned: 0, receive: 0L, opened: 0, closed: 0, refuse_open: false, unpack_most: 0, held_unpack: 0L,
   }
 }
@@ -344,13 +351,79 @@ test "hub wire retries 401 once and respects RST fallback and revocation" {
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\"}")
   h.get("/overview", out)
   hub_must(h.sent.length() == sent + 1, "online presence re-enables Hub")
-  h.get("/lock/devices", out)
-  h.get("/drive/read?path=a", out)
-  h.get("/drive/upload", out)
-  h.get("/preview/80/path", out)
+  let dial = [(P2P_DIAL_HEADER, "1")]
+  h.request("GET", "/lock/devices", out, headers=dial)
+  h.request("GET", "/drive/read?path=a", out, headers=[(BULK_HEADER, "1")])
+  h.request("GET", "/drive/upload", out, headers=dial)
+  h.request("GET", "/preview/80/path", out, headers=dial)
   h.allowed[0] = false
   h.get("/overview", out)
   hub_must(h.sent.length() == sent + 1 && h.fallback.length() == 9, "iroh-only paths and locked workspaces use mesh directly")
+  h.stop()
+}
+
+/// A station of `h`'s Hub whose own P2P link is up as `up` says (`hub-wire.ts` `#inner.net`), allowed as `allowed` says.
+fn hub_dial_station(h : FakeHub, up : Array[Bool], allowed : Array[Bool]) -> HubWrappedStation {
+  HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { allowed[0] },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+    h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
+    mesh_net=Some(fn() -> Option[base_codec::Json] { if up[0] { Some(base_codec::json_obj([])) } else { None } }))
+}
+
+fn hub_dial_ask(
+  h : FakeHub, station : HubWrappedStation, method : String, path : String, headers : Array[(String, String)],
+) -> effect::Exit[HttpReply] {
+  let out : Array[effect::Exit[HttpReply]] = []
+  let tr = station.transport()
+  let _ = h.rt.fork_quiet_named("dial ask", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)(method, path, headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  hub_must(out.length() == 1, "answered once: " + method + " " + path)
+  out[0]
+}
+
+fn hub_not_dialed(ex : effect::Exit[HttpReply]) -> Bool {
+  match ex {
+    effect::Exit::Failed(e) => match mesh::mesh_error_of(e) {
+      Some(m) => m.code == "p2p_not_dialed"
+      None => false
+    }
+    _ => false
+  }
+}
+
+test "hub wire: a read on P2P alone no one waits on dials no P2P link, goes on one up, and dials where it says P2P_DIAL" {
+  let h = FakeHub::new()
+  let up = [false]
+  let allowed = [true]
+  let station = hub_dial_station(h, up, allowed)
+  // unmarked, no link up: refused at once, nothing dialed, nothing failed on the station
+  for path in ["/lock", "/lock/person", "/lock?after=999999999", "/preview/80/", "/mesh/leaf/scope"] {
+    hub_must(hub_not_dialed(hub_dial_ask(h, station, "GET", path, [])), "an unmarked " + path + " is not dialed")
+  }
+  hub_must(hub_not_dialed(hub_dial_ask(h, station, "HEAD", "/lock", [])), "an unmarked HEAD is not dialed")
+  hub_must(h.fallback.length() == 0 && h.sent.length() == 0 && h.opened == 0, "no P2P dial, no Hub stream for it")
+  // a link already up carries it
+  up[0] = true
+  hub_must(hub_dial_ask(h, station, "GET", "/lock", []) is effect::Exit::Succeeded(_), "goes on the link up")
+  hub_must(h.fallback == ["/lock"], "on the P2P link up")
+  up[0] = false
+  // a decision or what a person asks for dials; the mark is the wire's alone
+  let marked = [("accept", "application/json"), (P2P_DIAL_HEADER, "1")]
+  hub_must(hub_dial_ask(h, station, "GET", "/lock/person", marked) is effect::Exit::Succeeded(_), "a marked read dials")
+  hub_must(wire_only_stripped(marked) == [("accept", "application/json")], "P2P_DIAL is stripped before it is sent")
+  // a bulk transfer, a write: dial as ever
+  hub_must(hub_dial_ask(h, station, "GET", "/drive/read?path=a", [(BULK_HEADER, "1")]) is effect::Exit::Succeeded(_), "bulk dials")
+  hub_must(hub_dial_ask(h, station, "POST", "/lock", []) is effect::Exit::Succeeded(_), "a write dials")
+  hub_must(hub_dial_ask(h, station, "PUT", "/lock/device-keys", []) is effect::Exit::Succeeded(_), "a write dials")
+  // not carried by the Hub (safe mode, off its routes): the P2P link as ever
+  allowed[0] = false
+  hub_must(hub_dial_ask(h, station, "GET", "/lock", []) is effect::Exit::Succeeded(_), "outside the Hub it dials")
+  hub_must(h.fallback.length() == 6 && h.opened == 0, "every one that may dial went on P2P: " + h.fallback.join(" "))
   h.stop()
 }
 
@@ -581,7 +654,7 @@ test "hub wire closes silent and reconfigured sockets" {
   h.rt.advance(HUB_PING_MS)
   h.drain()
   hub_must(j_str(h.text[h.text.length() - 1], "type") == "ping", "one socket heartbeat")
-  h.rt.advance(HUB_SILENT_MS.to_int())
+  h.rt.advance(HUB_PING_MS + HUB_PROBE_GRACE_MS)
   h.drain()
   hub_must(h.closed == 1 && h.fallback == ["/overview"], "silent socket closes and a pending read falls back")
   h.get("/overview", out)
@@ -1346,4 +1419,42 @@ test "hub wire says the workspace's Hub for its own row: reconnecting, then up w
   h.pool.configure(only_b)
   hub_must(h.pool.hub_status("a").is_none(), "removing workspace from Hub routes (safe mode) clears Hub row")
   h.stop()
+}
+
+test "hub wire: a request the Hub could not carry goes on the P2P link saying why; one the Hub is not asked says nothing" {
+  // the Hub's socket refused: hub_down
+  let h = FakeHub::new()
+  h.refuse_open = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.drain()
+  hub_must(h.fallback == ["/overview"] && h.fallback_codes == ["hub_down"], "hub_down: " + h.fallback_codes.join(","))
+  h.stop()
+  // the station not on the Hub's roster: station_offline
+  let o = FakeHub::new()
+  let out2 : Array[effect::Exit[HttpReply]] = []
+  o.request("GET", "/overview", out2)
+  o.handshake()
+  o.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[]}")
+  o.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  hub_must(o.fallback_codes == ["station_offline"], "station_offline: " + o.fallback_codes.join(","))
+  o.stop()
+  // a workspace the Hub does not carry for this device: on the P2P link with nothing said of a fallback
+  let n = FakeHub::new()
+  n.allowed[0] = false
+  let out3 : Array[effect::Exit[HttpReply]] = []
+  n.get("/overview", out3)
+  hub_must(n.fallback == ["/overview"] && n.fallback_codes == [""], "not a fallback: " + n.fallback_codes.join(","))
+  n.stop()
+}
+
+test "hub wire: why the Hub fell back is said to the dial alone, never sent" {
+  let headers = hub_fell_back([("traceparent", "00-a-b-01"), (HUB_FALLBACK_HEADER, "old")], "workspace_locked")
+  hub_must(header_said(headers, HUB_FALLBACK_HEADER) == Some("workspace_locked"), "said once, the latest")
+  hub_must(hub_fallback_said(headers) == [("hub_fallback_code", "workspace_locked")], "owned on the dial's span")
+  hub_must(hub_fallback_said([]) == [], "nothing said without a fallback")
+  hub_must(wire_only_stripped(headers) == [("traceparent", "00-a-b-01")], "stripped before it is sent")
+  hub_must(hub_fallback_code(effect::Exit::Failed(hub_error("hub_rst:1"))) == "station_offline", "RST 1")
+  hub_must(hub_fallback_code(effect::Exit::Failed(hub_error("hub_rst:6"))) == "unsupported", "RST 6")
+  hub_must(hub_fallback_code(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE))) == "hub_down", "socket gone")
 }

@@ -907,3 +907,30 @@ test "adb R3: account reload follows both in-flight and saved outgoing writes" {
     core.stop()
   }
 }
+
+test "adb: a grant of a station the Hub carries asked for or given reads every station of the person's lock first" {
+  let rt = effect::Runtime::new()
+  let pseed = lw_seed(219)
+  let st = LwStation::new(rt)
+  let kept = AdKept::new()
+  let (core, _) = ad_core(rt, "adb-hub-grant", pseed, st, kept)
+  let station = ad_station()
+  core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("hub"), Some("hub.example"))) })
+  let reads = fn() -> Int {
+    let mut n = 0
+    for s in st.seen {
+      if s.contains("/lock/person") {
+        n += 1
+      }
+    }
+    n
+  }
+  let before = reads()
+  core.station_memory_told(station, "adb-grant", base_codec::json_obj([("id", base_codec::json_str("g1")), ("status", base_codec::json_str("pending")), ("at", base_codec::json_int(9))]))
+  let _ = rt.run_ready()
+  ad_must(reads() == before + 1, "asked for: the person's lock read: " + st.seen.join(" | "))
+  // (told again as it stands: nothing read again)
+  core.station_memory_told(station, "adb-grant", base_codec::json_obj([("id", base_codec::json_str("g1")), ("status", base_codec::json_str("pending")), ("at", base_codec::json_int(9))]))
+  let _ = rt.run_ready()
+  ad_must(reads() == before + 1, "the same again: no read")
+}

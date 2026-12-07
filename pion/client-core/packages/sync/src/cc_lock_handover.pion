@@ -520,7 +520,7 @@ fn ClientCore::hand_over_handing(self : ClientCore, ws : String) -> Bool {
 /// plan refused (held back where only the list differs, else not allowed), stations waited for, held back.
 fn ClientCore::hand_over_guard(self : ClientCore, ws : String, who : HandOverWho, entries : Array[form::Json]) -> Option[protocol::CoreError] {
   let now = self.pair_now_secs()
-  match lock::fold(entries, None, native_lock_crypto()) {
+  match lock::fold(entries, None, self.verified_lock_crypto()) {
     Ok(st) => if st.moved.is_some() { return Some(lock_moved_err()) }
     Err(_) => ()
   }

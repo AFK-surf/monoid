@@ -3,9 +3,8 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "ported_new": 14,
-    "partial": 11,
-    "deferred_gap": 0
+    "ported_new": 16,
+    "partial": 9
   },
   "entries": [
     {
@@ -82,7 +81,7 @@
     },
     {
       "ts_file": "station/test/slack-routes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/connects_routes_test.pion",
@@ -111,16 +110,29 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-connects-slack.test.ts",
           "test": "blackbox HTTP: single-session connect binding, /slack/verify, /slack/create-app-url, /slack/config-tokens, /slack/people, /me/slack/:id, /connects/:id/reconnect"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(slack-routes-wave4): PUT/DELETE /connects validation and live app_mention -> hub turn delivery"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_auth_error_parity_test.pion",
+          "test": "parity(slack-routes): auth.test invalid_auth records exact error, stops reconnect, and notifies overview_dirty"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/slack_auth_error_parity_test.pion",
+          "test": "parity(slack-routes): slack_apply_auth_failure updates ChannelRecord and signals on_change (overview_dirty)"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-slack-routes.test.ts",
+          "test": "blackbox HTTP: Slack auth.test invalid_auth stops reconnect after 1 call and pushes overview error on GET /events"
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/overview_admin.pion: populate overview.slackUsers from SQLite identities table for viewer instead of returning hardcoded []",
-        "host_sessions/src/connect_put.pion: validate bind.effort against runtime allowed efforts in bind_of"
+        "pion/station-host/host_connects/src/slack_auth_failure.pion + live_connects.pion: preserved exact Slack auth.test error message ('slack auth.test: ' + code), stopped reconnect via SocketEvent::AuthFailed on fatal auth errors, and notified on_change (overview_dirty) before worker exit"
       ],
-      "missing_assertions": [
-        "lines 332-346, 596-614: live Socket Mode app_mention -> hub turn delivery and out-of-workspace stopAll disconnect diagnostics"
-      ],
-      "notes": "Black-box HTTP routes for connects CRUD, blank-token preservation, 0600 config.json, invalid edit/effort refusal, owner transfer, Feishu collision, workspace isolation, viewer 403, single-session binding, /slack/verify, /slack/create-app-url, /slack/config-tokens, /slack/people, /me/slack/:id, /connects/:id/reconnect, /slack/apps, /slack/installs, DELETE /slack/apps/:id, and GET/PUT /connects/:id/slack-app (with OAuth exchange and icon upload) verified; live Socket Mode inbound delivery and stopAll diagnostics remain partial."
+      "missing_assertions": [],
+      "notes": "PUT/DELETE /connects validation & config preservation, live app_mention -> actor.pion::run session/thread/turn delivery, and blackbox-http-slack-routes.test.ts verifying fatal auth.test invalid_auth stops after 1 call and pushes a new overview frame on GET /events are verified; note: Pion returns HTTP 404 on repeat DELETE of an unknown connect whereas Node slack-routes.test.ts:323 expects 400 in the same workspace and 404 across workspaces."
     },
     {
       "ts_file": "station/test/slack-stop.test.ts",
@@ -181,6 +193,10 @@
         {
           "file": "pion/station-host/host_sessions/src/slack_stop_and_sub_parity_test.pion",
           "test": "parity(slack-stop): live local and cross-station forwarded stops honor Date-header localAt and cancel startup turn"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(slack-stop-wave4): startup queued stop, steered turn stop, clock-ahead Slack ts, and slack_stops dedup"
         }
       ],
       "bugs_fixed": [
@@ -188,9 +204,9 @@
         "host_connects/src/{slack_stop_envelope,net_api,live_connects}.pion + host_sessions/src/{slack_stop_live,connect_peer_forward,remote_connects}.pion: extracted real HTTP Date response headers via http_request_bytes_hdr(\"date\") and http_request_head_cancel into per-connect clock offset (slack_record_http_date / slack_stop_local_at_ms), wired localAt clock-ahead comparison into apply_slack_stop_coords (preserving first_ts threshold) and cross-station connect.event forwarding/receiving"
       ],
       "missing_assertions": [
-        "lines 180-210: live runtime-startup queued stop observing actual runner interrupt delivery after runtime becomes ready"
+        "station/test/slack-stop.test.ts:113,142: live runner.pion:172 subprocess interrupt delivery verification and exact stop-before-steer timing order"
       ],
-      "notes": "Bot isolation, retry/delayed-stop dedup, cross-station deferred ACK and forwarded localAt, live HTTP Date header clock-offset recording, same-second first_ts threshold, and CancelToken startup latch verified; observing actual runtime-ready interrupt delivery remains partial."
+      "notes": "Live actor.pion::run startup queued stop (before mark_written), post-steer stop, clock-ahead Slack ts comparison without Date header, and slack_stops cross-turn deduplication are verified in HubTestRig; real runner.pion:172 subprocess interrupt delivery and exact stop-before-steer timing order remain partial."
     },
     {
       "ts_file": "station/test/slack-subscription.test.ts",
@@ -211,15 +227,19 @@
         {
           "file": "pion/station-host/host_sessions/src/slack_stop_and_sub_parity_test.pion",
           "test": "parity(slack-subscription): slack_try_upgrade_connect_stop_core + edit_manifest_core guards mid-export createdBy handoff and upgrades owned app"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(slack-subscription-live-wave5): live slack_call_working not_authorized -> upgrade_slack_connect_manifest -> retry ok"
         }
       ],
       "bugs_fixed": [
         "host_connects/src/net_api_slack_ops.pion + host_sessions/src/{slack_subscription,actor}.pion: registered upgrade_slack_connect_manifest hook for agents.sessions.setStatus not_authorized retry, reused app_id_of when appId is absent, fixed applied-change tracking independently of permissions_updated, enforced owner-only config token lookup, and added mid-export createdBy ownership-handoff guard before apps.manifest.update"
       ],
       "missing_assertions": [
-        "lines 30-140: reconcile and config-change triggered async Slack manifest upgrade in host_sessions and connect_peer working RPC top-level test"
+        "lines 30-140: reconcile and config-change triggered async Slack manifest upgrade (no token -> other user's token ignored -> owner token triggers export -> transient failure retries on next turn -> concurrent status/setup)"
       ],
-      "notes": "Live agents.sessions.setStatus not_authorized upgrade+retry, owner-only token isolation, app_id_of fallback, idempotent manifest edit, and mid-export createdBy handoff guard verified; reconcile/config-change async triggers remain partial."
+      "notes": "Core manifest upgrade, owner-only token check, mid-export ownership handoff guard, and synchronous slack_call_working not_authorized -> apps.manifest.export/validate/update -> retry ok roundtrip (hub-rig(slack-subscription-live-wave5)) verified; reconcile and config-change triggered async upgrade loop remains partial."
     },
     {
       "ts_file": "station/test/slack.test.ts",

@@ -67,8 +67,58 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   `connect.*`, `sched.policy` and `plugin.*`; task-only stations and rigs are kept out of those. Rig tunnels are authorized by the
   peer station ID and partitioned by `(workspace, station)`, cut at once on revoke, detach or leave.
 - A workspace's scheduling policy is kept as `pion/sched` normalizes it and settles between stations by epoch, then
-  hash, never by a clock or by which station spoke last; a policy whose hash is not that of its normalized JSON is
-  refused whole.
+  hash (`sched_core::policy_wire_is_newer`), never by a clock or by which station spoke last; a policy whose hash is not
+  that of its normalized JSON is refused whole. Each full station puts what stands there on the hub under its own id
+  (STATE `scheduling_policy`), once a connection and as it changes, never a task-only one; a put that failed for now is
+  put again with a backoff, one refused for good not again on that connection; a hub record is taken only as its
+  writer's own `sched.policy`. The sessions actor says what stands under a lock the plane reads, never a message a
+  workspace: it waits on the plane for nothing.
+- A policy in force (`mode` "enforce") only narrows and orders what the station would do without it: a connect's new
+  chat among the stations the connect may start on, a session's account among `select_profile`'s candidates, and the
+  one picked for a new chat (POST /sessions) among those its `chat_placement` tiers here take. It never widens them,
+  and what it refuses is never done another way (no local fallback, no first account of the runtime). With none in
+  force, or one off or shadowed, nothing changes. Each such judgment is `sched_core::decide_json`'s over the world
+  `sched_core::project_world_json` makes, a live one with plugins' signals as soft taints: no pool, share scope,
+  taint or egress group is read here. A `station_task` naming no station is placed so too. A policy store that cannot
+  be read is never read as no policy: what was last read stands, and with nothing read the judgment is refused.
+- A connect's new chat runs on the account `select_profile` gives on the station it begins on, whichever station its
+  message came through, among the accounts its connect binds and never outside them (kept in the session's
+  `profiles`), with the model and effort its connect binds (a group connect's too). The station's own cap of sessions
+  is held where a new chat is admitted (`connect_account`), never in the pick, which also serves sessions already
+  here. Where it gives none the chat is not begun there, and whoever placed it asks the policy again by one loop:
+  another station answered `connect.event refused`, and this station for a chat of its own connect, once. Monoid Hub
+  hears no refusal of what it gave a station's mailbox: a chat refused there is told in its thread through the Hub's
+  connector, on a pool.
+  Nothing is taken out of a placement beforehand: a station that fails for sessions alone stays in as full and one
+  that does not answer as offline with the labels it last said, so a rule's spillover on capacity or offline reads
+  it; only a station unfit for another reason is left out.
+- An account's sessions are one count (`account_loads`): the turns on every profile of it on the station (whichever
+  workspace each serves, one turned off since too) and those other stations run on it, once. The summary says it, the
+  pick holds it against the cap while a policy is in force, and the station's own world reads it. With no policy in
+  force the pick counts as before.
+- A station says its accounts to the others only as `describe.scheduling.accountSummary`: buckets with no account's
+  id, the asking workspace's alone, each account folded through that workspace's `accountPolicies` first (of a policy
+  in force or shadowed). An account is what the pick counts as one (`resolve_account_key`): profiles of one
+  subscription alike in runtime, egress group, billing, models, models turned off, labels, taints and priority are
+  one account with the larger of their caps (none where either has none); those that differ in any of these are each
+  said with their own cap and the account's sessions. A bucket says the models its accounts keep to (none a profile
+  turned off) or, for accounts that keep to none, those they turned off (`disabledModels`), so a chat of one is
+  refused for its model, never spilled as full. The sessions actor says it as a turn starts or ends, as an account's
+  standing changes and as the sessions other stations run on a shared account change, never the sampler; the same
+  bytes again tell nobody. It is left out until first counted (a station from before says none), then `[]` where no
+  account is usable.
+- A lent copy carries what a policy judges its account by (egress group, labels, taints) and the id it has on its
+  host (`sourceProfileId`), which `accountPolicies` name it by; its host says an account with no egress group as
+  `egressGroup` "". A copy that says nothing of it (lent by a station from before) is no account for a policy
+  (`is_unsaid_borrowed`): left out of the summary, the world and the pick alike. A copy that may not run here (not
+  to be borrowed, of another egress group) is in no summary of this station's.
+- A shared profile with a `share.selector` is lent by it alone, as `sched_core::matches_share_selector_json` judges
+  it over the labels and egress group each station said this run (none said: no labels, no group, as the core reads
+  a target), on every way a login leaves (a copy, a move, a change of host): what is no valid selector lends to none,
+  in the world too, and a station not heard from is not lent to. Such an account changes host by
+  `share.takeSelector` alone, which a station that reads no selector refuses.
+- The policies' table is made as the sessions actor starts (`sched_policy_ensure`): a store the Node station made has
+  none, and a read that fails is never taken for no policy.
 - A move or connect claim is kept on disk before it is acted on, settled before it is asked again, and never taken
   because a station went quiet. A connect moving is neither edited nor deleted (409).
 

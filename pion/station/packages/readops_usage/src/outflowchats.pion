@@ -892,7 +892,7 @@ pub fn outflow_chats(
     for j in 0..<rows.length() {
       let r = rows[j]
       let tv = readops_core::field(r, "thread")
-      let k = readops_core::js_text(tv)
+      let k = readops_core::id_key(tv)
       if !candidates.contains(k) {
         cand_keys.push(k)
       }
@@ -936,20 +936,87 @@ pub fn outflow_chats(
     None => ordered
   }
   let sessions : Map[String, Option[Map[String, base_codec::Json]]] = Map::new()
-  let listed : Array[(Map[String, base_codec::Json], Array[String], Double, Option[String])] = []
-  for i in 0..<threads.length() {
-    let t = threads[i]
-    let thread = match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [t.0]) {
-      Ok(Some(row)) => row
-      Ok(None) => continue
-      Err(e) => return Err(e)
+  let use_batch = threads.length() > 16
+  let threads_by_id : Map[String, Map[String, base_codec::Json]] = Map::new()
+  let members_by_thread : Map[String, Array[Map[String, base_codec::Json]]] = Map::new()
+  if use_batch {
+    let tid_arr : Array[base_codec::Json] = []
+    for i in 0..<threads.length() {
+      tid_arr.push(base_codec::json_str(readops_core::id_key(threads[i].0)))
     }
-    let mrows = match db.all(
-      "SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid",
-      [t.0],
+    let tid_param = readops_core::ids_json(tid_arr)
+    let t_rows = match db.all(
+      "SELECT * FROM threads WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+      [tid_param],
     ) {
       Ok(rs) => rs
       Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<t_rows.length() {
+      let row = t_rows[i]
+      threads_by_id.set(readops_core::id_key(readops_core::field(row, "id")), row)
+    }
+    let ts_rows = match db.all(
+      "SELECT * FROM thread_sessions WHERE thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY thread, joined_at, rowid",
+      [tid_param],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    let s_keys : Array[base_codec::Json] = []
+    for i in 0..<ts_rows.length() {
+      let row = ts_rows[i]
+      let tk = readops_core::id_key(readops_core::field(row, "thread"))
+      match members_by_thread.get(tk) {
+        Some(arr) => arr.push(row)
+        None => members_by_thread.set(tk, [row])
+      }
+      let sk = readops_core::js_text(readops_core::field(row, "session"))
+      if !sessions.contains(sk) {
+        sessions.set(sk, None)
+        s_keys.push(base_codec::json_str(sk))
+      }
+    }
+    if s_keys.length() > 0 {
+      let s_rows = match db.all(
+        "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?))",
+        [readops_core::ids_json(s_keys)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
+      for i in 0..<s_rows.length() {
+        let row = s_rows[i]
+        sessions.set(readops_core::js_text(readops_core::field(row, "key")), Some(row))
+      }
+    }
+  }
+  let listed : Array[(Map[String, base_codec::Json], Array[String], Double, Option[String])] = []
+  for i in 0..<threads.length() {
+    let t = threads[i]
+    let tid_k = readops_core::id_key(t.0)
+    let thread = if use_batch {
+      match threads_by_id.get(tid_k) {
+        Some(row) => row
+        None => continue
+      }
+    } else {
+      match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [t.0]) {
+        Ok(Some(row)) => row
+        Ok(None) => continue
+        Err(e) => return Err(e)
+      }
+    }
+    let mrows = if use_batch {
+      members_by_thread.get(tid_k).unwrap_or([])
+    } else {
+      match db.all(
+        "SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid",
+        [t.0],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
     }
     let members : Array[String] = []
     let mut connect : Option[String] = None
@@ -985,19 +1052,61 @@ pub fn outflow_chats(
       listed.push((thread, members, t.1, connect))
     }
   }
-  let turns : Map[String, base_codec::Json] = Map::new()
-  for i in 0..<listed.length() {
-    let (_, members, _, _) = listed[i]
-    for j in 0..<members.length() {
-      let k = members[j]
-      if !turns.contains(k) {
-        let lt = match readops_chats::last_turn_of(db, k) {
-          Ok(v) => v
-          Err(e) => return Err(e)
+  let turns : Map[String, base_codec::Json] = if use_batch {
+    let member_keys : Array[String] = []
+    let seen_m : Map[String, Bool] = Map::new()
+    for i in 0..<listed.length() {
+      let (_, members, _, _) = listed[i]
+      for j in 0..<members.length() {
+        let k = members[j]
+        if !seen_m.contains(k) {
+          seen_m.set(k, true)
+          member_keys.push(k)
         }
-        turns.set(k, lt)
       }
     }
+    match readops_chats::last_turns_batch(db, member_keys) {
+      Ok(m) => m
+      Err(e) => return Err(e)
+    }
+  } else {
+    let m : Map[String, base_codec::Json] = Map::new()
+    for i in 0..<listed.length() {
+      let (_, members, _, _) = listed[i]
+      for j in 0..<members.length() {
+        let k = members[j]
+        if !m.contains(k) {
+          let lt = match readops_chats::last_turn_of(db, k) {
+            Ok(v) => v
+            Err(e) => return Err(e)
+          }
+          m.set(k, lt)
+        }
+      }
+    }
+    m
+  }
+  let first_texts : Option[Map[String, base_codec::Json]] = if use_batch {
+    let need_ids : Array[base_codec::Json] = []
+    for i in 0..<listed.length() {
+      let (thread, _, _, _) = listed[i]
+      let sc = readops_core::field(thread, "surface")
+      let is_own = match sc {
+        base_codec::Json::Str("chat") => true
+        base_codec::Json::Str("ember") => true
+        base_codec::Json::Str("stillfail") => true
+        _ => false
+      }
+      if !readops_chats::given_title(thread) && !is_own {
+        need_ids.push(readops_core::field(thread, "id"))
+      }
+    }
+    match readops_core::first_text_batch(db, need_ids) {
+      Ok(m) => m
+      Err(e) => return Err(e)
+    }
+  } else {
+    None
   }
   let cache = TeamsCache::new()
   let people_cache : Map[String, base_codec::Json] = Map::new()
@@ -1122,9 +1231,14 @@ pub fn outflow_chats(
     }
     let needs_first = !readops_chats::given_title(thread) && !is_own_surface
     let first = if needs_first {
-      match readops_core::first_text(db, id) {
-        Ok(v) => v
-        Err(e) => return Err(e)
+      match first_texts {
+        Some(ft_map) => ft_map.get(readops_core::id_key(id)).unwrap_or(base_codec::json_null())
+        None => {
+          match readops_core::first_text(db, id) {
+            Ok(v) => v
+            Err(e) => return Err(e)
+          }
+        }
       }
     } else {
       base_codec::json_null()

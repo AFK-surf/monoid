@@ -169,8 +169,9 @@ fn list_looks(v : view::View) -> ListLooks {
 /// higher (the default size), the theme's own styles. Kept for the last list and size asked (list_looks_kept): the
 /// same asked again is the same looks, made once.
 fn list_looks_at(l : ChatList, scale : Double) -> ListLooks {
+  let tree_theme = ui::tree_theme()
   match list_looks_kept.v {
-    Some((k, s, looks)) if physical_equal(k, l) && s == scale => return looks
+    Some((k, th, s, looks)) if physical_equal(k, l) && physical_equal(th, tree_theme) && s == scale => return looks
     _ => ()
   }
   let line = fn(style : ui::TextStyle) {
@@ -195,7 +196,7 @@ fn list_looks_at(l : ChatList, scale : Double) -> ListLooks {
   } else {
     ListLooks::{ row: l.row, head: l.head, meta: l.meta, head_h: l.head_h, meta_h: l.meta_h }
   }
-  list_looks_kept.v = Some((l, scale, looks))
+  list_looks_kept.v = Some((l, tree_theme, scale, looks))
   looks
 }
 

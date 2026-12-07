@@ -132,6 +132,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "rig.setOpen" => return self.call_rig(id, call_name, params)
     "rig.setMode" => return self.call_rig(id, call_name, params)
     "rig.vouch" => return self.call_rig(id, call_name, params)
+    "plugin.setEnabled" | "plugin.uninstall" | "plugin.resignHead" | "plugin.clearQuarantine" | "plugin.inspectAsk" | "plugin.approveInstall" | "plugin.rejectInstall" => return self.call_plugin(id, call_name, params)
     "password.state" => return self.call_passwords(id, call_name, params)
     "password.setEnabled" => return self.call_passwords(id, call_name, params)
     "password.connect" => return self.call_passwords(id, call_name, params)

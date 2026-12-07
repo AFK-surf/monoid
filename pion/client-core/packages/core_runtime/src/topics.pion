@@ -122,8 +122,8 @@ fn emit_topic_refresh(
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
   deferred_only : Bool = false,
 ) -> Unit {
-  // (every account's entries are the primary's to say: `merge_workspaces`)
-  if (topic_name == "workspaces" || topic_name == "accounts") && !is_primary_slot(sess) {
+  // (every account's entries are the primary's to say: `merge_workspaces`, `adb_value`)
+  if (topic_name == "workspaces" || topic_name == "accounts" || topic_name == "adbShare") && !is_primary_slot(sess) {
     emit_topic_refresh(slot_dev(sess), topic_name)
     return
   }

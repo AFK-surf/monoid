@@ -854,6 +854,8 @@ export function bridgeIroh(bridge: Bridge, now?: () => number): Iroh {
             relayOnly: o.relayOnly,
             alpns: (o.alpns ?? []).map(hex),
             ...(o.relayToken ? { relayToken: o.relayToken } : {}),
+            ...(o.backupKeepAliveMs !== undefined ? { backupKeepAliveMs: o.backupKeepAliveMs } : {}),
+            ...(o.backupIdleMs !== undefined ? { backupIdleMs: o.backupIdleMs } : {}),
           },
           o.secretKey,
         ),

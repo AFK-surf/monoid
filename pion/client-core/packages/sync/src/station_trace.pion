@@ -166,8 +166,11 @@ fn StationTransport::with_client_trace(t : StationTransport, st : String, report
       let trace = reports.station_span(st, method, path, size=body.length(), parent=reports.request_parent(st, path, headers))
       (t.request_k)(method, path, station_trace_headers(headers, trace), body, fn(answer) {
         match answer {
-          effect::Exit::Succeeded(r) => reports.end_http_span(trace, r.status, r.body.length())
-          effect::Exit::Failed(_) => reports.end_http_span(trace, 0, -1, failed=true)
+          effect::Exit::Succeeded(r) => {
+            reports.first_round_replied(st, path, r.status, r.body.length().to_int64(), body.length().to_int64())
+            reports.end_http_span(trace, r.status, r.body.length())
+          }
+          effect::Exit::Failed(e) => reports.end_http_span(trace, 0, -1, failed=station_failed(e))
           effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
         }
         k(answer)
@@ -188,6 +191,15 @@ fn StationTransport::with_client_trace(t : StationTransport, st : String, report
         k(answer)
       })
     },
+  }
+}
+
+/// Whether a request's failure is said as one on its span: a read not dialed (`p2p_not_dialed`, `hub_wire_station.pion`
+/// `route_k`) is no failure of the station's (`requests.ts` `exchange`).
+fn station_failed(e : effect::EffectError) -> Bool {
+  match mesh::mesh_error_of(e) {
+    Some(m) => m.code != "p2p_not_dialed"
+    None => true
   }
 }
 
@@ -216,12 +228,12 @@ fn StationEventStream::with_client_trace(t : StationEventStream, st : String, re
   StationEventStream::{
     open_k: fn(path, headers, on_head, on_chunk, k) {
       let (hs, head, done) = traced(path, headers, on_head, k)
-      (t.open_k)(path, hs, head, on_chunk, done)
+      (t.open_k)(path, hs, head, reports.first_round_counted(st, path, on_chunk), done)
     },
     open_live_k: match t.open_live_k {
       Some(open) => Some(fn(path, headers, on_head, on_chunk, on_live, k) {
         let (hs, head, done) = traced(path, headers, on_head, k)
-        open(path, hs, head, on_chunk, on_live, done)
+        open(path, hs, head, reports.first_round_counted(st, path, on_chunk), on_live, done)
       })
       None => None
     },
@@ -253,7 +265,10 @@ fn StationStreams::with_client_trace(t : StationStreams, st : String, reports : 
         counts[1] += bytes.length()
         on_piece(bytes)
       }, fn(answer) {
-        reports.end_http_span(trace, counts[0], counts[1], failed=answer is effect::Exit::Failed(_), cancelled=answer is effect::Exit::Interrupted)
+        if answer is effect::Exit::Succeeded(_) {
+          reports.first_round_replied(st, path, counts[0], counts[1].to_int64(), body.length().to_int64())
+        }
+        reports.end_http_span(trace, counts[0], counts[1], failed=match answer { effect::Exit::Failed(e) => station_failed(e); _ => false }, cancelled=answer is effect::Exit::Interrupted)
         k(answer)
       })
     },

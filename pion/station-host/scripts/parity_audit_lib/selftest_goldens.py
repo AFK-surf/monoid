@@ -246,6 +246,63 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
 
     # Sums and serialization.
     _check(b["ledger"]["errors"] == [], f"Part B test coverage ledgers have zero errors: {b['ledger']['errors'][:5]}", failures)
+    # Every `pion/station-host/tests/e2e/*.test.ts` cited in a coverage ledger must actually execute in a
+    # `.github/workflows/*.yml` `run:` block (never satisfied merely by appearing under `paths:` or comments;
+    # `blackbox-http-*.test.ts` is executed via `run-node-http-blackbox.mjs`).
+    # Shrink-only (只减不增) legacy exemptions — pre-existing ledger-cited E2E suites not yet wired into a workflow:
+    # - lock-logins-parity.test.ts: pre-existing lock/logins E2E suite awaiting workflow wiring
+    # - profiles-residual-parity.test.ts: pre-existing profiles residual E2E suite awaiting workflow wiring
+    # - weixin-worker.test.ts: pre-existing WeChat worker E2E suite awaiting workflow wiring
+    legacy_unwired_e2e = frozenset({
+        "pion/station-host/tests/e2e/lock-logins-parity.test.ts",
+        "pion/station-host/tests/e2e/profiles-residual-parity.test.ts",
+        "pion/station-host/tests/e2e/weixin-worker.test.ts",
+    })
+    wf_dir = repo / ".github" / "workflows"
+    wf_run_lines: list[str] = []
+    for p in sorted(wf_dir.glob("*.yml")):
+        run_indent: int | None = None
+        for raw_line in read_text(p).splitlines():
+            stripped = raw_line.lstrip()
+            indent = len(raw_line) - len(stripped)
+            if run_indent is not None:
+                if stripped and indent <= run_indent:
+                    run_indent = None
+                else:
+                    if stripped and not stripped.startswith("#"):
+                        wf_run_lines.append(stripped)
+                    continue
+            if stripped.startswith("#") or not stripped:
+                continue
+            m_run = re.match(r"^(?:-\s+)?(?:run|files):\s*(.*)$", stripped)
+            if m_run:
+                rhs = m_run.group(1).strip()
+                if rhs and rhs[0] in ("|", ">"):
+                    run_indent = indent
+                elif rhs:
+                    wf_run_lines.append(rhs)
+    wf_exec_text = "\n".join(wf_run_lines)
+    cited_e2e: set[str] = set()
+    for led in part_b.discover_ledger_files(repo):
+        data = json.loads(read_text(led))
+        entries = data if isinstance(data, list) else (data.get("entries") or data.get("tests") or [])
+        for entry in entries:
+            for ref in (entry.get("pion_tests") or entry.get("pion_refs") or []):
+                f_ref = ref.get("file", "") if isinstance(ref, dict) else (ref.split("::")[0] if isinstance(ref, str) else "")
+                if f_ref.startswith("pion/station-host/tests/e2e/") and f_ref.endswith(".test.ts"):
+                    cited_e2e.add(f_ref)
+    unwired_e2e = sorted(
+        f_ref
+        for f_ref in cited_e2e
+        if f_ref not in wf_exec_text
+        and not f_ref.startswith("pion/station-host/tests/e2e/blackbox-http-")
+        and f_ref not in legacy_unwired_e2e
+    )
+    _check(
+        unwired_e2e == [],
+        f"Part B ledger cites tests/e2e/*.test.ts not executed in .github/workflows/*.yml: {unwired_e2e}",
+        failures,
+    )
     _check(sum(v["count"] for v in b["burndown"].values()) == b["total_tests"], "Part B burndown sums", failures)
     _check(sum(a["status_counts"].values()) == a["total_files"] == len(a["files"]), "Part A sums", failures)
     _check(sum(b["by_pion_status"].values()) == b["total_tests"] == len(b["tests"]), "Part B sums", failures)
@@ -255,5 +312,5 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     _check(f["total_findings"] == len(f["findings"]) == sum(f["by_tier"].values()), "Part F sums", failures)
     _check(json.dumps(report, sort_keys=True) == json.dumps(json.loads(json.dumps(report)), sort_keys=True), "report round-trips as JSON", failures)
     _check("## A." in format_summary(report) and "## F." in format_summary(report), "summary renders", failures)
-    n += 10
+    n += 11
     return n

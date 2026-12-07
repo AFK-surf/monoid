@@ -4,13 +4,13 @@ import "sql_db"
 import "station_jobs"
 import "station_sys"
 
-fn parse_stat_mtime(raw : String) -> Option[Int64] {
-  // station_sys::stat_raw returns "file|<size>|<mtime_ms>|<dev>|<ino>" (or similar)
-  let parts = raw.split("|")
-  if parts.length() >= 3 {
-    base_codec::parse_int64_str(parts[2])
-  } else {
-    None
+fn job_log_output_at(log_path : String) -> Option[Int64] {
+  match station_sys::stat_raw(log_path) {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) {
+      Some(st) if st.size > 0L && st.mtime_ms >= 0L => Some(st.mtime_ms)
+      _ => None
+    }
+    None => None
   }
 }
 
@@ -22,12 +22,59 @@ fn admin_list_jobs(w : World, db : sql_db::Db, jobs : station_jobs::JobManager) 
   reply(200, base_codec::json_stringify(base_codec::json_arr(out)))
 }
 
-fn admin_get_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, id : String) -> host_http::Reply {
+struct AdminJobStatJob {
+  data_dir : String
+  job_id : String
+  session : String
+  port : Option[Int]
+  is_up : Bool
+  log_path : String
+  started_at : Int64
+  now_ms : Int64
+  base_json : String
+  done : host_http::Pending
+}
+
+fn AdminJobStatJob::run(self : AdminJobStatJob, w : World) -> Unit {
+  let out_at = job_log_output_at(self.log_path)
+  let fields = match base_codec::json_parse(self.base_json) {
+    Ok(Obj(fs)) => fs
+    _ => []
+  }
+  match self.port {
+    Some(p) => {
+      let ready = self.is_up && probe_port_ready(w, p)
+      base_codec::json_obj_set(fields, "ready", base_codec::json_bool(ready))
+      match station_sys::read_file_strict(self.data_dir + "/mesh/cloud.json") {
+        Ok(b) => match base_codec::json_parse(b.to_string()) {
+          Ok(_) => match sql_db::Db::attach(self.data_dir + "/stillfail.db") {
+            Ok(db) => {
+              match session_page_for(self.data_dir, db, self.session, self.now_ms.to_double() / 1000.0) {
+                Some(base) => base_codec::json_obj_set(fields, "link", base_codec::json_str(base + "?service=" + readops_core::encode_uri_component(self.job_id)))
+                None => base_codec::json_obj_set(fields, "link", base_codec::json_null())
+              }
+              db.close()
+            }
+            Err(_) => ()
+          }
+          Err(_) => ()
+        }
+        Err(_) => ()
+      }
+    }
+    None => ()
+  }
+  base_codec::json_obj_set(fields, "outputAt", match out_at { Some(ms) => base_codec::json_int64(ms); None => base_codec::json_null() })
+  let _ = self.done.send(reply(200, base_codec::json_stringify(base_codec::json_obj(fields))))
+}
+
+fn admin_get_job_async(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, waits : WaitPool, id : String, done : host_http::Pending) -> Option[host_http::Reply] {
   let job = match jobs.get(id) {
     Some(j) => j
-    None => return reply(404, "{\"error\":\"unknown job\"}")
+    None => return Some(reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown job"))]))))
   }
-  let v = job_view(w, db, jobs.data_dir, job)
+  // Build base JSON purely in memory + actor DB; offload stat_raw, cloud.json read, and port probe to WaitPool.
+  let v = job.to_json()
   let fields = match v { Obj(fs) => fs; _ => [] }
   let notices : Array[base_codec::Json] = []
   match db.all("SELECT at, text FROM job_notices WHERE job_id=? ORDER BY at DESC, rowid DESC LIMIT 50", [base_codec::json_str(id)]) {
@@ -44,20 +91,34 @@ fn admin_get_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, id
     Err(_) => ()
   }
   base_codec::json_obj_set(fields, "notices", base_codec::json_arr(notices))
-  let out_at = match station_sys::stat_raw(job.log_path) {
-    Some(raw) => parse_stat_mtime(raw).unwrap_or(job.started_at)
-    None => job.started_at
+  let stat_job = AdminJobStatJob::{
+    data_dir: jobs.data_dir,
+    job_id: job.id,
+    session: job.session,
+    port: job.port,
+    is_up: station_jobs::job_state_is_up(job.state),
+    log_path: job.log_path,
+    started_at: job.started_at,
+    now_ms: clock_now_ms(w),
+    base_json: base_codec::json_stringify(base_codec::json_obj(fields)),
+    done: done,
   }
-  base_codec::json_obj_set(fields, "outputAt", base_codec::json_int64(out_at))
-  reply(200, base_codec::json_stringify(base_codec::json_obj(fields)))
+  if waits.submit(Job::AdminJobStat(stat_job)) {
+    return None
+  }
+  Some(reply(503, "{\"error\":\"station is busy\"}"))
 }
 
-fn admin_job_log(jobs : station_jobs::JobManager, id : String, lines : Int) -> host_http::Reply {
-  let n = if lines < 1 { 50 } else if lines > 1000 { 1000 } else { lines }
-  match jobs.log(id, n) {
-    Ok(text) => reply(200, base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(text))])))
-    Err(e) => reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+fn admin_job_log_async(jobs : station_jobs::JobManager, waits : WaitPool, id : String, lines : Int, done : host_http::Pending) -> Option[host_http::Reply] {
+  let job = match jobs.get(id) {
+    Some(j) => j
+    None => return Some(reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown job: " + id))]))))
   }
+  let n = if lines < 1 { 50 } else if lines > 1000 { 1000 } else { lines }
+  if waits.submit(Job::JobLogRead(job.log_path, n, "", done)) {
+    return None
+  }
+  Some(reply(503, "{\"error\":\"station is busy\"}"))
 }
 
 fn admin_list_chats(w : World, db : sql_db::Db, jobs : station_jobs::JobManager) -> host_http::Reply {
@@ -106,10 +167,7 @@ fn admin_list_chats(w : World, db : sql_db::Db, jobs : station_jobs::JobManager)
           for wj in wjobs {
             names.push(base_codec::json_str(wj.name))
             if wj.started_at < since { since = wj.started_at }
-            let mtime = match station_sys::stat_raw(wj.log_path) {
-              Some(raw) => parse_stat_mtime(raw).unwrap_or(wj.started_at)
-              None => wj.started_at
-            }
+            let mtime = job_log_output_at(wj.log_path).unwrap_or(wj.started_at)
             if mtime > at { at = mtime }
           }
           afields.push(("watch", base_codec::json_obj([

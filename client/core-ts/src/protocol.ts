@@ -270,9 +270,14 @@ export const TOPICS = {
   screenCard: { station: S, screen: S },
   terminalCard: { station: S, terminal: S },
   lockDraft: { workspace: S },
+  lockLive: { workspace: S },
   lockPrompts: {},
   vaults: { workspace: S },
   passwords: { workspace: S },
+  /// A workspace's plugins installed on one of its stations (its id), a page of rows at a time (views/plugins.ts).
+  plugins: { workspace: S, station: S, page: ["u32", "skip"] },
+  /// One plugin installed on a station, whole (views/plugins.ts).
+  plugin: { workspace: S, station: S, id: S },
   vaultItems: { workspace: S, vault: S },
   driveTransfers: { workspace: S },
   driveBrowse: { owner: S, place: S, view: S, station: S, root: S, path: ["string", "def"], write: ["bool", "skipFalse"] },

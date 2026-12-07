@@ -258,18 +258,23 @@
       {
         "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
         "test": "remote-username-resilience parity: live deliver_pending_with resolves migrated non-@ connect via WaitPool and delivers resolved prompt"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
+        "test": "remote-username-resilience parity: cross-call REMOTE_META_CACHES and RemoteMetaLookupJob cover userEmail, userOf, and channelName"
       }
     ],
     "bugs_fixed": [
       "Added outbound RemoteMetaSurface metadata lookup cache (userName/userEmail/userOf/channelName) with NameBook pre-check, bounded FIFO cache, PeerGone degradation without negative caching, cache invalidation on connect learn/forget, and safe author ID fallback in choices",
       "pion/station-host/host_sessions/src/pending_turns.pion: InputBatch::add_delivery now formats person from=\"<author>\" fallback and agent from=\"<author>\" bot attributes without failing delivery on unresolved names",
       "Wired off-actor WaitPool async userName plane lookup (Job::RemoteMetaLookup + remote_meta_prepare_choices + thread-safe cache) into pending_turns.pion and actor.pion without blocking the sessions actor or negatively caching PeerGone",
-      "host_sessions/src/remote_meta.pion: verified route_ws == want_ws before checking REMOTE_META_CACHES so cross-workspace cache hits cannot occur"
+      "host_sessions/src/remote_meta.pion: verified route_ws == want_ws before checking REMOTE_META_CACHES so cross-workspace cache hits cannot occur",
+      "host_sessions/src/remote_meta.pion: generalized cross-call REMOTE_META_CACHES get/put/checked in remote_connect_meta_lookup_with to all 4 ops (userName, userEmail, userOf case-insensitive, channelName) without negative caching"
     ],
     "missing_assertions": [
-      "cross-call in-memory surface cache and production RemoteMetaLookupJob callers for userEmail/userOf/channelName (userName WaitPool cache closed; station/test/remote-username-resilience.test.ts:55-100)"
+      "production WaitPool RemoteMetaLookupJob callers for userEmail/userOf/channelName (cross-call REMOTE_META_CACHES cache and userName WaitPool caller closed; station/test/remote-username-resilience.test.ts:55-100)"
     ],
-    "notes": "Off-actor WaitPool async userName lookup wired through deliver_pending -> prepare_and_format_choices with workspace-before-cache validation; userEmail/userOf/channelName production callers remain partial."
+    "notes": "Off-actor WaitPool async userName lookup and cross-call REMOTE_META_CACHES caching across all 4 ops (userName, userEmail, userOf, channelName) with NameBook pre-check, PeerGone non-negative caching, flaky null channelName recovery, and route generation invalidation are covered; production WaitPool callers for userEmail/userOf/channelName remain partial."
   },
   {
     "ts_file": "station/test/remote-windows-paths.test.ts",
@@ -380,7 +385,7 @@
   },
   {
     "ts_file": "station/test/rules-fork-person-a.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/fork/fork_test.pion",
@@ -401,17 +406,19 @@
       {
         "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
         "test": "rules-fork-person-a parity: seeds 1..32 person logs, bodies, roster, and state4"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_world_parity_test.pion",
+        "test": "rules-fork-person-a parity: drawn person worlds seeds 1-32 with holdBack, two-ws, body_refusal, roster labels, without, state4, admit"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Export exact TS rules-fork-check.ts seeds 1..32 per-keeper distinct delivery histories & exact (id, label) expected sets from the TS independent model to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
-    ],
-    "notes": "Full 32-seed (seeds 1..32) person-log fork-choice (person_chain), body_refusal, roster, and state4 order-independence and forgery-refusal model checker ported in pion/rules/packages/lock."
+    "missing_assertions": [],
+    "notes": "Full parity closed: drawn person-log worlds for seeds 1-32 with independent person_chain reference, fold_person, body_refusal, roster, roster_without (toldOut), state4, admit, M1 holdBack, and M3 two-workspace isolation verified directly on native Pion rules."
   },
   {
     "ts_file": "station/test/rules-fork-person-b.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/fork/fork_test.pion",
@@ -428,17 +435,19 @@
       {
         "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
         "test": "rules-fork-person-b parity: seeds 33..64 person logs, bodies, roster, and state4"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_world_parity_test.pion",
+        "test": "rules-fork-person-b parity: drawn person worlds seeds 33-64 with holdBack, two-ws, body_refusal, roster labels, without, state4, admit"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Export exact TS rules-fork-check.ts seeds 33..64 per-keeper distinct delivery histories & exact (id, label) expected sets from the TS independent model to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
-    ],
-    "notes": "Full 32-seed (seeds 33..64) person-log fork-choice (person_chain), body_refusal, roster, and state4 order-independence and forgery-refusal model checker ported in pion/rules/packages/lock."
+    "missing_assertions": [],
+    "notes": "Full parity closed: drawn person-log worlds for seeds 33-64 with independent person_chain reference, fold_person, body_refusal, roster, roster_without (toldOut), state4, admit, M1 holdBack, and M3 two-workspace isolation verified directly on native Pion rules."
   },
   {
     "ts_file": "station/test/rules-fork-person-c.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/fork/fork_test.pion",
@@ -455,17 +464,19 @@
       {
         "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
         "test": "rules-fork-person-c parity: seeds 65..96 person logs, bodies, roster, and state4"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_world_parity_test.pion",
+        "test": "rules-fork-person-c parity: drawn person worlds seeds 65-96 with holdBack, two-ws, body_refusal, roster labels, without, state4, admit"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Export exact TS rules-fork-check.ts seeds 65..96 per-keeper distinct delivery histories & exact (id, label) expected sets from the TS independent model to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
-    ],
-    "notes": "Full 32-seed (seeds 65..96) person-log fork-choice (person_chain), body_refusal, roster, and state4 order-independence and forgery-refusal model checker ported in pion/rules/packages/lock."
+    "missing_assertions": [],
+    "notes": "Full parity closed: drawn person-log worlds for seeds 65-96 with independent person_chain reference, fold_person, body_refusal, roster, roster_without (toldOut), state4, admit, M1 holdBack, and M3 two-workspace isolation verified directly on native Pion rules."
   },
   {
     "ts_file": "station/test/rules-fork.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/fork/fork_test.pion",
@@ -490,13 +501,23 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-fork-choice parity: seeded multi-world fork-choice simulation across Flat/Roles, revocations, forgeries, and order permutations"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_fork_choice_world_parity_test.pion",
+        "test": "rules-fork & lock-fork-choice parity: 32-seed multi-keeper drawn worlds across Flat/Roles and free/faults"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster4_scripted_parity_test.pion",
+        "test": "lock-roster4 & rules-fork scripted parity: M1 skip/lost, M2 misbound, M5 web clocks/skew/31d/remove, M6 non-root & off/open"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster4_scripted_parity_test.pion",
+        "test": "lock-roster4 & rules-fork scripted parity: M7 handover & entry-after-moved, M8 carried/bind/rivals, M9 D7 rootOut, misshapen & unsigned"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Export exact TS rules-fork.test.ts per-quarter/final per-keeper expected chain vectors from the TS independent model to cross-check Pion production lock_chain 1:1 (follow-up deterministic vector parity PR)"
-    ],
-    "notes": "Full 32-seed workspace lock_chain (Flat/Roles, fault-free & faulty, branches beaten and forgeries refused), round-4 scripted worlds (M2 >= 5 body refusal reasons, M5 web clock expiry, M6 off/on, M7 moved + post-moved refusal), and person_fold/state4/signer sign_key parity ported in pion/rules/packages/lock."
+    "missing_assertions": [],
+    "notes": "Full parity closed: 32-seed independent-keeper differential workspace-lock worlds (Flat/Roles, free/faults), all scripted fourth-round worlds (M1-M9, misshapen bodies, unsigned device), and person_fold/state4/signer sign_key checks all verified directly on native Pion rules."
   },
   {
     "ts_file": "station/test/rules-lock.test.ts",

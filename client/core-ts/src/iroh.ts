@@ -143,6 +143,10 @@ export type BindOptions = {
   /// The relay token the device's relays ask of this endpoint, given every relay from the first connect (a host from
   /// before ignores it).
   relayToken?: string;
+  /// Slower keep-alive interval and max idle timeout (ms) for `Backup` paths while an `Available` path is open
+  /// (both or neither; omitted keeps transport defaults).
+  backupKeepAliveMs?: number;
+  backupIdleMs?: number;
 };
 
 export interface Iroh {

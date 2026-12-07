@@ -29,9 +29,10 @@ pub type Entries = std::sync::Arc<dyn Fn(&RelayUrl) -> Pin<Box<dyn Future<Output
 
 /// `relay` alone, for an endpoint of the station's own under the key `aux` (a keeper, a probe): the relay's
 /// forwarding entrances (`setRelayEntries`) and the station's relay token handed on to it (`iroh_relay::delegate`),
-/// as still.fail's relays admit only the endpoint a token names.
+/// as still.fail's relays admit only the endpoint a token names. The entrances are only a way around a relay that
+/// fails (each is still tried then), never compared for the faster one: every such round is more relay connections.
 fn alone_on(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, aux: &SecretKey, token: Option<String>) -> RelayMode {
-    let config = RelayConfig::from(relay.clone()).with_entries(entries);
+    let config = RelayConfig::from(relay.clone()).with_entries(entries).without_entry_probes();
     let config = match token {
         Some(token) => config.with_auth_token(iroh_relay::delegate::delegate(endpoint.secret_key(), &token, aux.public())),
         None => config,
@@ -55,17 +56,32 @@ pub async fn keep(endpoint: Endpoint, relay: RelayUrl, entries: Entries, token: 
     }
 }
 
+/// Closes `endpoint` in a detached task so a timeout stops waiting without dropping
+/// `iroh::Endpoint::close()` mid-drain (which would leave the endpoint actor unclosed).
+async fn close_endpoint_bounded(endpoint: Endpoint, limit: Duration) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        endpoint.close().await;
+        let _ = tx.send(());
+    });
+    let _ = tokio::time::timeout(limit, rx).await;
+}
+
 /// One hold: a keeper on the relay, the station connected to it through the relay, until that connection ends.
 async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, token: Option<String>) -> Result<(), String> {
     let key = SecretKey::generate();
-    let keeper = Endpoint::builder(Minimal)
-        .secret_key(key.clone())
-        .clear_ip_transports()
-        .relay_mode(alone_on(endpoint, relay, entries, &key, token))
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await
-        .map_err(|e| format!("keeper: {e}"))?;
+    let keeper = tokio::time::timeout(
+        SETUP,
+        Endpoint::builder(Minimal)
+            .secret_key(key.clone())
+            .clear_ip_transports()
+            .relay_mode(alone_on(endpoint, relay, entries, &key, token))
+            .alpns(vec![ALPN.to_vec()])
+            .bind(),
+    )
+    .await
+    .map_err(|_| format!("keeper bind timed out after {SETUP:?}"))?
+    .map_err(|e| format!("keeper: {e}"))?;
     let held = async {
         tokio::time::timeout(SETUP, keeper.online()).await.map_err(|_| format!("keeper not on the relay after {SETUP:?}"))?;
         let addr = EndpointAddr::new(keeper.id()).with_relay_url(relay.clone());
@@ -82,7 +98,7 @@ async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, tok
         Err::<(), _>(format!("connection through the relay ended: {reason}"))
     }
     .await;
-    let _ = tokio::time::timeout(CLOSE_TIMEOUT, keeper.close()).await;
+    close_endpoint_bounded(keeper, CLOSE_TIMEOUT).await;
     held
 }
 
@@ -114,18 +130,21 @@ impl ProbeResult {
 /// from a network that is down.
 pub async fn probe(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, token: Option<String>) -> ProbeResult {
     let key = SecretKey::generate();
-    let Ok(probe) = Endpoint::builder(Minimal)
-        .secret_key(key.clone())
-        .clear_ip_transports()
-        .relay_mode(alone_on(endpoint, relay, entries, &key, token))
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await
+    let Ok(Ok(probe)) = tokio::time::timeout(
+        PROBE_TIMEOUT,
+        Endpoint::builder(Minimal)
+            .secret_key(key.clone())
+            .clear_ip_transports()
+            .relay_mode(alone_on(endpoint, relay, entries, &key, token))
+            .alpns(vec![ALPN.to_vec()])
+            .bind(),
+    )
+    .await
     else {
         return ProbeResult::ProbeOffline;
     };
     if tokio::time::timeout(PROBE_TIMEOUT, probe.online()).await.is_err() {
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, probe.close()).await;
+        close_endpoint_bounded(probe, CLOSE_TIMEOUT).await;
         return ProbeResult::ProbeOffline;
     }
     let addr = EndpointAddr::new(probe.id()).with_relay_url(relay.clone());
@@ -142,7 +161,7 @@ pub async fn probe(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>
         }
         _ => ProbeResult::EndpointFailed,
     };
-    let _ = tokio::time::timeout(CLOSE_TIMEOUT, probe.close()).await;
+    close_endpoint_bounded(probe, CLOSE_TIMEOUT).await;
     result
 }
 
@@ -170,6 +189,7 @@ mod tests {
         assert_eq!(map.len(), 1);
         let cfg = map.get(&relay).unwrap();
         assert_eq!(cfg.entries, vec![entry]);
+        assert!(!cfg.entry_probes);
         let handed = cfg.auth_token.clone().unwrap();
         let (token, signature) = iroh_relay::delegate::split(&handed).unwrap();
         assert_eq!(token, "h.p.s");

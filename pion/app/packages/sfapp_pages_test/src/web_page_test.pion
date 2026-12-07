@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "sf"
 import "sfapp"
@@ -212,7 +213,7 @@ test "web page: its address goes as typed (a bare site over https), refuses othe
     t.type_text("app.still.fail/w/ws1")
     t.enter()
     wpt_settle(t)
-    wpt_check(t.opened().contains("https://app.still.fail/w/ws1"), at + ": the system's: " + t.opened().join(","))
+    wpt_check(t.opened().contains("https://app.youdid.wtf/w/ws1?web=1"), at + ": the system's: " + t.opened().join(","))
     wpt_check(collections::arr_filter(t.views(), fn(v) { v.starts_with("site load") && v.contains("still.fail") }).is_empty(), at + ": never loaded here: " + collections::arr_filter(t.views(), fn(v) { v.contains("still.fail") }).join(" | "))
     // its title, as its page says it: the window of its own's
     t.click(.Button, label=sf::t("web-pages.screen.window"))
@@ -814,5 +815,45 @@ test "web page: inline browser close button sits beside window controls (left on
     wpt_settle(t_win)
     wpt_check(!(sfbase::app.nav.top() is sfbase::Page::WebPage(_)), at + ": Windows close key closes inline browser")
     wpt_check(t_win.window_acts().length() == acts_before, at + ": Windows close key does not trigger app window close")
+  }
+}
+
+///|
+test "web page: prefs openLinks=system routes tapped links to system browser while open_link_in_app still uses built-in browser (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
+    guard wpt_src.v is Some(src) else { panic("missing src") }
+    (src.call)(
+      "prefs.set",
+      codec::Json::Object(collections::ordered_map_from_array([("openLinks", codec::Json::String("system"))])),
+      fn(_) { },
+    )
+    wpt_settle(t)
+    wpt_check(sfbase::web_open_in_system_default(), at + ": default is system browser")
+    // tapping an external http(s) link goes straight to the system browser
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_check(t.opened() == [wpt_url], at + ": opened in system browser")
+    wpt_check(wpt_opened(t) == 0 && sfbase::web_sessions_held() == 0, at + ": no built-in browser opened")
+    // explicit in-app open still opens the built-in browser page
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    wpt_check(wpt_opened(t) == 1 && sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": explicit open_link_in_app opened WebPage")
+    // switching back to default (null) restores built-in browser on tap
+    sfbase::app.nav.pop() |> ignore
+    wpt_settle(t)
+    (src.call)(
+      "prefs.set",
+      codec::Json::Object(collections::ordered_map_from_array([("openLinks", codec::Json::Null)])),
+      fn(_) { },
+    )
+    wpt_settle(t)
+    wpt_check(!sfbase::web_open_in_system_default(), at + ": back to built-in browser default")
+    sfbase::open_link("https://example.com/after-reset")
+    wpt_settle(t)
+    wpt_took()
+    wpt_check(wpt_at().url == "https://example.com/after-reset" && t.opened() == [wpt_url], at + ": tapped link opens in built-in browser again")
   }
 }

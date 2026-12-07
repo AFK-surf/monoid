@@ -9,7 +9,7 @@ let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAll
 /// Non-volatile overview fields read by model pickers (`choose.ts` `MODEL_OVERVIEW_FIELDS`).
 let MODEL_OVERVIEW_FIELDS : Array[String] = [
   "profiles", "sharing", "modelMakers", "contextCaps", "accountSubsets", "modelSpeeds",
-  "claudeTui", "sessionRuntimeChange", "connectRuntimeChange", "updates",
+  "claudeTui", "sessionRuntimeChange", "connectRuntimeChange", "updates", "schedulingEnforced",
 ]
 
 /// Non-volatile overview fields read by `agentCard` (`views.ts` `AGENT_OVERVIEW_FIELDS`).
@@ -79,6 +79,9 @@ pub struct OverviewCache {
   mut db_id : Int
   mut db_gen : Int64
   mut scope_depth : Int
+  mut ws_locked_db : Int
+  mut ws_locked_gen : Int64
+  ws_locked : Map[String, Bool]
   full : Map[String, Option[base_codec::Json]]
   profiled : Map[String, Option[base_codec::Json]]
   model : Map[String, Option[base_codec::Json]]
@@ -99,6 +102,9 @@ pub fn OverviewCache::new() -> OverviewCache {
     db_id: -1,
     db_gen: -1L,
     scope_depth: 0,
+    ws_locked_db: -1,
+    ws_locked_gen: -1L,
+    ws_locked: Map::new(),
     full: Map::new(),
     profiled: Map::new(),
     model: Map::new(),
@@ -369,17 +375,111 @@ fn keep_overview_fit(db : sql::Sql, station : String, value : base_codec::Json) 
     params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })])
 }
 
+/// Read persisted `station_fit.readable` directly from SQLite (trigger-invalidated on any station.json write).
+fn read_overview_fit_db(db : sql::Sql, station : String) -> Option[Bool] {
+  match db.all("SELECT readable FROM station_fit WHERE address = ? AND shapes = ?",
+    params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => Some(sql::col_int(rows[0], 0) == 1)
+    _ => None
+  }
+}
+
 /// Read persisted `station_fit.readable` before an overview write (the station UPDATE trigger deletes the row).
 fn read_overview_fit_prior(db : sql::Sql, station : String, cached : Option[Bool]) -> Option[Bool] {
   match cached {
     Some(b) => Some(b)
-    None =>
-    match db.all("SELECT readable FROM station_fit WHERE address = ? AND shapes = ?",
-      params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
-      sql::SqlResult::Ok(rows) if rows.length() == 1 => Some(sql::col_int(rows[0], 0) == 1)
-      _ => None
+    None => read_overview_fit_db(db, station)
+  }
+}
+
+/// Non-`Overview` top-level metadata keys that `present_overview` ignores and `as_shaped("Overview")`
+/// immediately discards (skipping them avoids `present_times` cloning ~35 KB of catalog data).
+let NON_OVERVIEW_FIT_FIELDS : Array[String] = [
+  "modelMakers", "contextCaps", "apiProviders", "connectDirectory",
+  "accountSubsets", "modelSpeeds", "claudeTui", "sessionRuntimeChange", "connectRuntimeChange",
+]
+
+/// Strip non-`Overview` metadata keys and (when `prior_fit == true`) already-validated unchanged
+/// `profiles` / `machineLogins` entries before `present::overview_shown` checks `Overview` shape fit.
+fn overview_for_fit_check(
+  value : base_codec::Json,
+  prior_fit : Bool,
+  profiled_unchanged : Bool,
+  prev_fields : Option[Array[(String, base_codec::Json)]],
+  edited : Option[Map[String, Option[base_codec::Json]]],
+) -> base_codec::Json {
+  match value {
+    base_codec::Json::Obj(fields) => {
+      let ml_edited = match edited {
+        Some(ed) => ed.contains("machineLogins")
+        None => true
+      }
+      let prev_profiles_opt = if prior_fit && !profiled_unchanged && !ml_edited {
+        match prev_fields {
+          Some(pfs) => match base_codec::json_obj_get(pfs, "profiles") {
+            Some(base_codec::Json::Arr(pa)) => Some(pa)
+            _ => None
+          }
+          None => None
+        }
+      } else {
+        None
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      for pair in fields {
+        let k = pair.0
+        if NON_OVERVIEW_FIT_FIELDS.contains(k) {
+          continue
+        }
+        if k == "profiles" {
+          if prior_fit && profiled_unchanged {
+            match pair.1 {
+              base_codec::Json::Arr(_) => out.push(("profiles", base_codec::json_arr([])))
+              _ => return value
+            }
+          } else {
+            match (prev_profiles_opt, pair.1) {
+              (Some(prev_ps), base_codec::Json::Arr(next_ps)) => {
+                // Keep only profile entries that differ from the previously validated array.
+                let changed_ps : Array[base_codec::Json] = []
+                for i in 0..<next_ps.length() {
+                  let item = next_ps[i]
+                  if i < prev_ps.length() && present::cj_eq(prev_ps[i], item) {
+                    continue
+                  }
+                  changed_ps.push(item)
+                }
+                out.push(("profiles", base_codec::json_arr(changed_ps)))
+              }
+              _ => out.push(pair)
+            }
+          }
+        } else if k == "machineLogins" {
+          if prior_fit && (profiled_unchanged || !ml_edited) {
+            match pair.1 {
+              base_codec::Json::Arr(_) => out.push(("machineLogins", base_codec::json_arr([])))
+              _ => return value
+            }
+          } else {
+            out.push(pair)
+          }
+        } else {
+          out.push(pair)
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => value
+  }
+}
+
+fn edits_touch_any(edits : Map[String, Option[base_codec::Json]], fields : Array[String]) -> Bool {
+  for f in fields {
+    if edits.contains(f) {
+      return true
     }
   }
+  false
 }
 
 /// Update `station_fit` (always re-inserting because the station UPDATE trigger invalidates it) and report `(readable, changed)`.

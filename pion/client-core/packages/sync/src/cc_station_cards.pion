@@ -41,6 +41,8 @@ pub struct StationCardsState {
   // the read of each's current link's figures (`wire.net`), given by the host as its transport is attached
   diag_readers : Map[String, () -> Option[mesh::PeerDiag]]
   net_readers : Map[String, () -> Option[base_codec::Json]]
+  // whether each's own P2P link is up now (`wire.coldP2p`'s inner `net`), given as its transport is attached
+  p2p_readers : Map[String, () -> Bool]
   // its P2P link warmed and held while a single station's detail or diagnostics page is open (`wire.warmP2p`): what
   // each gives back lets the hold go
   p2p_warmers : Map[String, () -> (() -> Unit)]
@@ -68,6 +70,7 @@ pub fn StationCardsState::new() -> StationCardsState {
     nets: Map::new(),
     diag_readers: Map::new(),
     net_readers: Map::new(),
+    p2p_readers: Map::new(),
     p2p_warmers: Map::new(),
     p2p_held: Map::new(),
     net_last: Map::new(),
@@ -392,6 +395,11 @@ let NET_KEPT : Int = 30
 /// The read of station `st`'s current link's figures (`wire.net`), set as its transport is attached.
 pub fn ClientCore::set_station_net_reader(self : ClientCore, st : String, reader : () -> Option[base_codec::Json]) -> Unit {
   self.station_cards.net_readers.set(st, reader)
+}
+
+/// Whether station `st`'s own P2P link is up now (`wire.coldP2p`), set as its transport is attached.
+pub fn ClientCore::set_station_p2p_reader(self : ClientCore, st : String, reader : () -> Bool) -> Unit {
+  self.station_cards.p2p_readers.set(st, reader)
 }
 
 /// The P2P link warm-up of station `st` (`wire.warmP2p`), set as its transport is attached: it warms the link and holds
@@ -848,6 +856,8 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
     self.preview_load_end(load, Some(i18n::tr(self.lang, "core-misc.call.cancelled")))
   }
   let body = match bytes { Some(b) => b; None => Bytes::new(0) }
+  // (a person opened it: it may dial, `requests.ts` `preview`)
+  headers.push((P2P_DIAL_HEADER, "1"))
   let headers = self.trace_call_headers(headers)
   let fiber = self.rt.fork_quiet_named("preview:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     read_within_k(

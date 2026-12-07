@@ -715,7 +715,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
   }
   let why = if here.me.is_none() { self.vault_why_not(ws) } else { None }
   // (no safe mode, their own lock begun nowhere yet: 开启 begins it with this device on it)
-  let begins = here.me.is_none() && why.is_none() && self.vault_able() && !safe && self.personal_standing() == "none"
+  let begins = here.me.is_none() && why.is_none() && self.vault_able() && !safe && self.personal_lock_known() == "none"
   base_codec::json_obj_set(base, "canSign", base_codec::json_bool(here.me.is_some() || begins))
   match why {
     Some(e) => {

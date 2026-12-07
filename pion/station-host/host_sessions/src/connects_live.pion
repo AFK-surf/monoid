@@ -170,6 +170,9 @@ fn handle_connect_inbound_in_db(
   picked : Option[InboundRun] = None,
   // (the chat this message began, where it began one: a new session's listing is of it alone)
   begun : Array[Int64] = [],
+  // (why the workspace's scheduling policy lets no account run a new chat of it here, "" where it does or none is in
+  // force: a message that would begin one is refused, one of a chat already here goes on: connect_account_sched.pion)
+  refused : String = "",
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
@@ -235,6 +238,7 @@ fn handle_connect_inbound_in_db(
           Ok(true)
         }
         None => {
+          if refused != "" { return Err(reject(CONNECT_REFUSED + refused)) }
           let run = inbound_run(data, ev, hub_bind, auto, picked=picked)
           let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
           let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
@@ -272,9 +276,10 @@ fn handle_connect_inbound_in_db(
       Some((found_tid, hidden_by)) => {
         tid = found_tid
         // Strictly scope existing session lookup to BOTH (m.connect, session workspace)
-        // so inbound messages never cross connects or workspaces.
+        // so inbound messages never cross connects or workspaces, and prefer an active
+        // (left_at IS NULL) session over a departed one (aligned with hub.ts:1776).
         let joined = t.first(
-          "SELECT m.session, m.left_at, s.archived_by, s.archived_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY m.joined_at DESC LIMIT 1",
+          "SELECT m.session, m.left_at, s.archived_by, s.archived_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
           [
             sql_db::int64_to_json(tid),
             base_codec::json_str(ev.connect_id),
@@ -450,33 +455,13 @@ fn resolve_inbound_auto(cfg : base_codec::Json, ev : host_connects::ConnectInbou
   if ev.kind == "slack-edit" || has_explicit { None } else { connect_auto(cfg, ev.connect_id, false) }
 }
 
-// (a session it makes for a connect's automatic run held for its tier, asked of the message: model_tiers.pion)
-fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "") -> Bool {
+// The run the actor picks for a new session of `ev`, none where it is made on its connect's usual one (`inbound_run`):
+// an automatic run's on `medium` as the actor picks it among its accounts (model_tiers.pion); a message naming a
+// runtime or model passes the tiers and picks an account serving it; a connect bound to accounts, among them.
+fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], home : Option[String], ev : host_connects::ConnectInboundEvent, auto : Option[AutoRun]) -> Option[InboundRun] {
   let data = owner.data
-  let ack = ev.ack
-  let cfg = match w {
-    Some(world) => disk_json(world, data + "/config.json").unwrap_or(base_codec::json_null())
-    None => match station_sys::read_file_strict(data + "/config.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
-      Err(_) => base_codec::json_null()
-    }
-  }
   let has_explicit = ev.explicit_runtime != "" || ev.explicit_model != ""
-  let auto = resolve_inbound_auto(cfg, ev)
-  let home = match w {
-    Some(world) => home_workspace(world, data)
-    None => match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-        Ok(cloud) if matches_null(prop(cloud, "removed_at")) => optional(field(cloud, "workspace"))
-        _ => None
-      }
-      Err(_) => None
-    }
-  }
-  let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
-  // (an automatic run's new session made on `medium` as the actor picks it among its accounts: model_tiers.pion;
-  // an inbound message explicitly naming a runtime/model bypasses automatic tiers and picks an account serving it)
-  let picked = if has_explicit {
+  if has_explicit {
     let rt = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
     let explicit_bind = base_codec::json_obj([
       ("runtime", base_codec::json_str(rt)),
@@ -501,11 +486,45 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       }
     }
   }
-  let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
+}
+
+// (a session it makes for a connect's automatic run held for its tier, asked of the message: model_tiers.pion)
+// (`refusal`: where given, why a new chat was not begun here for the scheduling policy is handed back to the caller,
+// which has it placed again, in place of telling its thread: connect_peer_sched.pion)
+fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "", refusal : Option[Array[String]] = None) -> Bool {
+  let data = owner.data
+  let ack = ev.ack
+  let cfg = match w {
+    Some(world) => disk_json(world, data + "/config.json").unwrap_or(base_codec::json_null())
+    None => match station_sys::read_file_strict(data + "/config.json") {
+      Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      Err(_) => base_codec::json_null()
+    }
+  }
+  let auto = resolve_inbound_auto(cfg, ev)
+  let home = match w {
+    Some(world) => home_workspace(world, data)
+    None => match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+        Ok(cloud) if matches_null(prop(cloud, "removed_at")) => optional(field(cloud, "workspace"))
+        _ => None
+      }
+      Err(_) => None
+    }
+  }
+  let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
+  let picked = connect_picked(w, db, owner, cfg, ws, home, ev, auto)
+  let now = owner.wall_ms_opt(w)
+  // (where the workspace's scheduling policy is in force a new chat's account is its pick, and a chat it lets no
+  // account run is not begun here: connect_account_sched.pion)
+  // (its usual run read of the connect's own bind, so one that binds a model alone keeps it: as a chat handed to
+  // another station reads the bind its station sends)
+  let bind = if auto.is_some() { base_codec::json_null() } else { local_connect_bind(cfg, ev.connect_id).unwrap_or(base_codec::json_null()) }
+  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto) }, now, bound=connect_local_bound(cfg, ev, auto))
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
@@ -521,6 +540,10 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     Err(e) => {
       match ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       match w { Some(world) => io_eprintln(world, "connect inbound error: " + e); None => () }
+      match refusal {
+        Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
+        _ => connect_refused_told(owner, home, ev, e)
+      }
       false
     }
   }

@@ -259,7 +259,7 @@ test("without Google Cloud, authenticated client traces feed the operator dashbo
   const answer = await h.as(tokens, "admin")("GET", "/v1/admin/client-metrics");
   assert.equal(answer.status, 200);
   const view = await answer.json() as ClientMetricsView;
-  assert.deepEqual(view.day.histograms.first_page, { samples: 1, p50: 16, p95: 16 });
+  assert.deepEqual(view.day.histograms.first_page, { samples: 1, p50: 8, p95: 15, p99: 16 });
   assert.equal((await h.as(await h.login("bob"), "admin")("GET", "/v1/admin/client-metrics")).status, 404);
   assert.equal((await h.as(tokens)("GET", "/v1/admin/client-metrics")).status, 404);
 });

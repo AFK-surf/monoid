@@ -244,7 +244,7 @@ test("a lock's change is told on the event stream: the workspace's to its member
   assert.deepEqual(told, [["lock", { workspace: "w1", head: { seq: 4, hash: "h4", genesis: "g" } }, "lock\0w1", { workspace: "w1" }]]);
   const carol = personal("carol");
   chains.keep(carol.genesis, carol.chain, "w1");
-  assert.deepEqual(told[1], ["person", { genesis: carol.genesis, length: 1 }, `person\0${carol.genesis}`, { subs: ["carol"] }]);
+  assert.deepEqual(told[1], ["person", { genesis: carol.genesis, length: 1, head: entryHash(carol.chain.at(-1)!) }, `person\0${carol.genesis}`, { subs: ["carol"] }]);
   stop();
 });
 

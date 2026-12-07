@@ -11,7 +11,7 @@ import { connect as tcpConnect, createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import test from "node:test";
+import test, { describe } from "node:test";
 
 const exec = promisify(execFile);
 const binary = resolve(process.argv[2]);
@@ -25,9 +25,22 @@ const exists = (path) => access(path).then(() => true, () => false);
 const zsh = ["/bin/zsh","/usr/bin/zsh"].find((p) => existsSync(p)) ?? "";
 const run = (root, ...args) => exec(binary, args, { env: { ...process.env, TMPDIR: root }, timeout: 20000 });
 
+describe("host_upkeep integration", { concurrency: 3 }, () => {
+
 test("the copies kept of other stations: heads only over what is here, files by hash, a corrupt head keeps every file", async (t) => {
   const root = await sandbox(t);
   await run(root, "copies", root);
+});
+
+test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS", async (t) => {
+  const root = await sandbox(t);
+  const { stderr } = await exec(binary, ["copies-live", root], { env: { ...process.env, TMPDIR: root }, timeout: 90000 });
+  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
+test("handover: share.borrow failure rollback, lent_undo reclaim, and 3-hop borrowed-profile guard", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "handover", root, "lend-rollback-3hop");
 });
 
 test("a move's repositories, settings and sizes as the station taking them answers: what it lacks taken, its own kept, back as it was", async (t) => {
@@ -300,6 +313,11 @@ test("handover: two-agent conversation moves together A -> B -> A preserving con
 test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
   const data = await realpath(await sandbox(t));
   await run(data, "handover", data, "w7b-handover-flush");
+});
+
+test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal, usage replay, and O(1) jobs.log append", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w5-handover-parity");
 });
 
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
@@ -588,7 +606,8 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
   await new Promise((ok) => slow.listen(0, "127.0.0.1", ok));
   port.slow = slow.address().port;
   t.after(() => slow.close());
-  const closed = await new Promise((ok) => { const s = tcpServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => ok(p)); }); });
+  // Reserved privileged port 1 on 127.0.0.1 always refuses without TOCTOU ephemeral-port reuse under concurrent tests.
+  const closed = 1;
   const fetch = async (direct, entry, ms = 5000) => {
     heard.length = 0;
     const url = `https://localhost:${direct}/releases/station.json`;
@@ -771,4 +790,5 @@ test("start_forewarn_patrol periodically emits relay conflict warnings and sweep
 test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via runtime_sessions_page", async (t) => {
   const root = await sandbox(t);
   await run(root, "archive-upkeep-left-segments", root);
+});
 });

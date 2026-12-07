@@ -30,7 +30,7 @@ import { dbName, SOON_MS } from "../src/data.ts";
 import { PENDING_PREFIX } from "../src/views/local.ts";
 import { setCurrent, t } from "../src/i18n.ts";
 import { encode } from "../src/ops.ts";
-import { EXPORT_MS } from "../src/trace.ts";
+import { EXPORT_MS, Kind, service } from "../src/trace.ts";
 import { takeAll } from "./adb-personal-stub.ts";
 
 /// A draft as written, without the name the core gives it (its own test: draft-id.test.ts).
@@ -459,6 +459,35 @@ test("a_chat_opening_is_one_trace_its_requests_carry_and_ember_cloud_gets", asyn
   // Nothing new: nothing more is sent.
   await host.time.pass(EXPORT_MS + 100);
   assert.equal(exports(host).length, 1);
+  core.close();
+});
+
+test("a_stations_first_round_is_said_once_over_with_what_each_kind_of_answer_cost", async () => {
+  const { host, core } = await started({ ...base(), "GET /memory": { global: "" } }, 1);
+  core.connect();
+  await host.settle();
+  await host.settle();
+  await host.time.pass(EXPORT_MS + 100);
+  const spans = exports(host).flatMap((r) => spansOf(r));
+  const rounds = spans.filter((s) => s.name === "station.first_round");
+  assert.equal(rounds.length, 1, JSON.stringify(spans.map((s) => s.name)));
+  const attrs = Object.fromEntries(rounds[0].attributes.map((a: J) => [a.key, Object.values(a.value)[0]]));
+  const n = (key: string) => Number(attrs[`stillfail.round.${key}`] ?? 0);
+  assert.equal(attrs["stillfail.resumed"], false);
+  assert.equal(attrs["stillfail.cut"], undefined);
+  // Read afresh: the station's lists, each once, and what each brought.
+  for (const kind of ["overview", "sessions", "threads", "marks", "jobs"]) {
+    assert.ok(n(`${kind}.requests`) >= 1, `${kind}: ${JSON.stringify(attrs)}`);
+    assert.ok(n(`${kind}.bytes`) > 0, `${kind}: ${JSON.stringify(attrs)}`);
+  }
+  assert.equal(n("unchanged"), 0);
+  const kinds = ["overview", "marks", "shared", "jobs", "sessions", "threads", "changed", "batch", "other"];
+  assert.equal(n("requests"), kinds.reduce((sum, k) => sum + n(`${k}.requests`), 0));
+  assert.equal(n("bytes"), kinds.reduce((sum, k) => sum + n(`${k}.bytes`), 0));
+  assert.equal(n("sent_bytes"), kinds.reduce((sum, k) => sum + n(`${k}.sent_bytes`), 0));
+  // The history's reads send what they ask for.
+  assert.ok(n("batch.requests") === 0 || n("batch.sent_bytes") > 0, JSON.stringify(attrs));
+  assert.ok(n("events_bytes") >= 0);
   core.close();
 });
 
@@ -4340,6 +4369,35 @@ test("the_spans_a_core_sends_say_which_build_of_its_app_it_is_once_its_ui_has_sa
   const resource = JSON.parse(new TextDecoder().decode(sent[0].body!)).resourceSpans[0].resource.attributes as J[];
   assert.deepEqual(resource.find((a) => a.key === "service.version")?.value, { stringValue: "0.1.2420" });
   core.close();
+});
+
+test("the_spans_of_a_host_that_says_its_own_build_carry_it_from_the_first_and_a_build_its_ui_says_comes_first", async () => {
+  // (the web page's entry, hosts/web.ts `startWeb`: its app says no `client.device`)
+  service.version = "0.1.13599";
+  try {
+    const { host, core } = await started(base(), 1);
+    const versionOf = () => {
+      const sent = exports(host);
+      const resource = JSON.parse(new TextDecoder().decode(sent[sent.length - 1].body!)).resourceSpans[0].resource.attributes as J[];
+      return resource.find((a) => a.key === "service.version")?.value;
+    };
+    const ui = core.connect();
+    call(core, ui, 1, "client.reports", { on: true });
+    await host.settle();
+    await host.time.pass(EXPORT_MS + 100);
+    const first = exports(host).length;
+    assert.ok(first >= 1);
+    assert.deepEqual(versionOf(), { stringValue: "0.1.13599" });
+    call(core, ui, 2, "client.device", { app: "android", build: "0.1.2420" });
+    await host.settle();
+    core.inner.tracer.span("after", Kind.Internal).end();
+    await host.time.pass(EXPORT_MS + 100);
+    assert.ok(exports(host).length > first, `${exports(host).length} > ${first}`);
+    assert.deepEqual(versionOf(), { stringValue: "0.1.2420" });
+    core.close();
+  } finally {
+    service.version = "";
+  }
 });
 
 test("profile_fusion_is_asked_on_demand_and_legacy_tiered_agy_picks_resolve_to_base_models", async () => {

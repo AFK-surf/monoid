@@ -33,13 +33,13 @@
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. The pipeline plans only
   missing native parts. `natives-build-linux` (`linux-x64`, `wasm32`) and `natives-build` (cross targets) split
   heavy Rust builds (`shell-station`, `mesh`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by
-  `workflows/native-cargo-cache.yml`), and defer readers to `natives-readers-linux` / `natives-linux-readers` when
-  `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend directly on
-  `natives-build-linux` (and `natives-readers-linux`), bypassing cross-builds and the `natives` aggregator (kept for
+  `workflows/native-cargo-cache.yml`), deferring readers to `natives-readers-linux` / `natives-linux-readers` when
+  `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend on
+  `natives-build-linux` (+ `natives-readers-linux`), bypassing cross-builds and `natives` (kept for
   `station`, `natives-store`, `done`, Windows preview); branches scope `win32-*` to `station`/`station_windows_test`,
-  `pdf-wasm` to `release_smoke`, and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes all
-  missing `--linux` and `--mac` archives behind a blocked `pipeline.yml` (skipping if its `plan` is active). Main
-  publishes by source key; branches stage in R2 with per-slot receipt artifacts.
+  `pdf-wasm` to `release_smoke`, and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
+  missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
+  `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
   `natives-readers-linux`, `natives-linux-readers`, `natives-win-reader`, and `natives-harness` take their static shell
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.

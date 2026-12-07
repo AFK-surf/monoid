@@ -400,6 +400,12 @@ export type PersonalEnv = {
     backgroundRead?: (sub: string, at?: string) => Effect.Effect<string[] | null>;
     usesHub?: (sub: string) => boolean;
     afterRead?: (sub: string, at?: string) => void;
+    /// The cloud said, asked once a run for a read that left the Hub's stations unasked, that `sub` keeps no lock
+    /// (`#checkCloudHint`): what a read of them all finding none would have done (`afterRead`), with no station read.
+    noneSaid?: (sub: string) => void;
+    /// Whether any station of `sub`'s is known yet (none as the account is known before its workspaces' rosters): the
+    /// cloud is asked its word once a run only once there is a station it could stand for.
+    known?: (sub: string) => boolean;
     bring: (sub: string, chain: Entry[], within?: Asked, bodies?: Stated) => Effect.Effect<number | null | { later: Effect.Effect<number | null, CoreError> }, CoreError>;
     /// Bring a freshly signed batch chain (`seq=0..N`) to the person's stations, returning the station IDs that
     /// accepted it (for targeting subsequent vault creation) and any 409 conflict refusal.
@@ -596,7 +602,7 @@ export class PersonalLock {
   readonly #beginning = new Map<string, string | null>();
   /// The root of the chain seen (one this device was outside of) as a genesis of its landed, by person: `#landed` clears
   /// `#seen` as it pins, and a `restart` (`#beginWith`) leaves it too.
-  readonly #seenAsLanded = new Map<string, string>();
+  readonly #seenAsLanded = new Map<string, Set<string>>();
   /// Of each person, a genesis of this device's not known taken nor refused (`#beginHere`): the number of the read of
   /// them all begun last as it failed.
   readonly #doubted = new Map<string, number>();
@@ -849,7 +855,7 @@ export class PersonalLock {
         const plan = yield* env.stations.backgroundRead(sub, at);
         if (plan !== null) {
           yield* Effect.forEach(plan, (address) => this.#refreshStations(sub, address, within, true, false), { concurrency: "unbounded", discard: true });
-          if (!this.hasLocalLockWork(sub)) yield* this.#checkCloudHint(sub);
+          if (!this.hasLocalLockWork(sub) && (env.stations.known?.(sub) ?? true)) yield* this.#checkCloudHint(sub);
           return null;
         }
       }
@@ -857,34 +863,83 @@ export class PersonalLock {
     });
   }
 
+  /// Whether this device holds lock work of `sub`'s not yet sent out (entries set aside or waiting, a first set-up
+  /// under way): what wants their stations read whatever carries them. A lock pinned here is not such work: its stations
+  /// are read as something tells it moved on (a `person` event, the cloud), as the person acts on it or shows it, never
+  /// for a stream opening or going on again.
   hasLocalLockWork(sub: string): boolean {
-    return this.pinnedOf(sub).length > 0 || (this.#aside.get(sub)?.length ?? 0) > 0 ||
-      (this.#pending.get(sub)?.length ?? 0) > 0 || this.tofuWal(sub) !== null;
+    return (this.#aside.get(sub)?.length ?? 0) > 0 || (this.#pending.get(sub)?.length ?? 0) > 0 || this.tofuWal(sub) !== null;
   }
 
   readonly #cloudHintsChecked = new Set<string>();
+  /// The persons the cloud said keep a lock, while nothing is pinned here and no read of all their stations answered
+  /// since (`lockKnown` `unverified`): never a lock, only what a decision reads their stations for (`verifyHint`).
+  readonly #cloudHinted = new Set<string>();
+  /// The read of all of a person's stations that `verifyHint` runs, while it runs: one at a time.
+  readonly #verifying = new Map<string, Deferred.Deferred<void>>();
 
-  /// Run P2P station verification for any positive Cloud hint (initial GET or `personal_lock` push).
-  /// When zero stations answer (e.g., roster has not arrived yet), clear the hint flag so a subsequent
-  /// background read once stations arrive retries verification over P2P.
+  /// What this device knows of whether `sub` keeps a lock: `none`, nothing of one heard; `unverified`, the cloud said
+  /// there is one and no station was read for it yet; `known`, one pinned here or heard of their stations (`standing`
+  /// not `none`). The cloud's word never stands for a lock: `unverified` is neither none (nothing is begun on it, no
+  /// vault is set up as if none were) nor a lock (nothing is trusted or refused by it); a decision reads the stations.
+  lockKnown(sub: string): "none" | "unverified" | "known" {
+    if (this.standing(sub) !== "none") return "known";
+    return this.#cloudHinted.has(sub) && (this.#pinned.get(sub)?.length ?? 0) === 0 ? "unverified" : "none";
+  }
+
+  /// Every station of `sub`'s read, where the cloud said they keep a lock no station was read for (`unverified`): as
+  /// the person acts on something the lock decides (a card pressed, a vault set up). One read at a time, those asked
+  /// meanwhile waiting on it; nothing where nothing waits to be verified.
+  verifyHint(sub: string): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.lockKnown(sub) !== "unverified") return Effect.void;
+      const out = this.#verifying.get(sub);
+      if (out !== undefined) return Deferred.await(out);
+      const d = Deferred.makeUnsafe<void>();
+      this.#verifying.set(sub, d);
+      return Effect.ensuring(
+        Effect.ignore(this.#verifyCloudHint(sub), { log: "Unhandled", message: "personal lock read for the cloud's word" }),
+        Effect.sync(() => {
+          if (this.#verifying.get(sub) === d) this.#verifying.delete(sub);
+          Deferred.doneUnsafe(d, Effect.void);
+        }),
+      );
+    });
+  }
+
+  /// A read of all of `sub`'s stations for what the cloud said: where none of them answered (their roster not come
+  /// yet), the cloud is asked again by the next background read.
   #verifyCloudHint(sub: string): Effect.Effect<void, CoreError> {
     return Effect.map(this.#refreshStations(sub, undefined, undefined, false, false), (read) => {
       if (read === null) this.#cloudHintsChecked.delete(sub);
     });
   }
 
-  /// For a deferred bootstrap, Cloud can prompt a station read. Only stations supply the result.
+  /// The cloud asked once a run, for a read that left the Hub's stations unasked. A lock pinned here: its copy read
+  /// and verified here (`#syncFromCloud`, over HTTPS alone), what goes on from the pin taken and carried to the stations
+  /// known behind it. None pinned: its word that one is kept is noted (`unverified`), no station dialed for it; its
+  /// word that none is lets this device pre-register (`noneSaid`).
   #checkCloudHint(sub: string): Effect.Effect<void> {
     return Effect.suspend(() => {
       if (this.#cloudHintsChecked.has(sub)) return Effect.void;
       this.#cloudHintsChecked.add(sub);
+      const again = Effect.sync(() => void this.#cloudHintsChecked.delete(sub));
+      if ((this.#pinned.get(sub)?.length ?? 0) > 0) return Effect.catch(this.#syncFromCloud(sub), () => again);
       return Effect.gen({ self: this }, function* () {
         const got = yield* this.#env.cloud(sub, "GET", PATH, null) as Effect.Effect<{ entries?: unknown[] } | null, CoreError>;
-        if (Array.isArray(got?.entries) && got.entries.length > 0) {
-          yield* this.#verifyCloudHint(sub);
-        }
-      }).pipe(Effect.catch(() => Effect.sync(() => void this.#cloudHintsChecked.delete(sub))));
+        // (a lock pinned or heard meanwhile: the cloud's word is behind what is known)
+        if (this.lockKnown(sub) === "known") return;
+        if (Array.isArray(got?.entries) && got.entries.length > 0) this.#hinted(sub);
+        else if (!this.#cloudHinted.has(sub)) this.#env.stations?.noneSaid?.(sub);
+      }).pipe(Effect.catch(() => again));
     });
+  }
+
+  /// The cloud said `sub` keeps a lock: noted, told where it changes what is shown.
+  #hinted(sub: string): void {
+    if ((this.#pinned.get(sub)?.length ?? 0) > 0 || this.#cloudHinted.has(sub)) return;
+    this.#cloudHinted.add(sub);
+    this.#env.changed();
   }
 
   #refreshStations(sub: string, at: string | undefined, within: Asked | undefined, join: boolean, cloudFallback: boolean): Effect.Effect<LockRead | null, CoreError> {
@@ -903,6 +958,8 @@ export class PersonalLock {
       const kept = stations === undefined ? false : yield* step(Effect.gen({ self: this }, function* () {
         const chains = yield* stations.read(sub, at, join);
         if (chains !== null) {
+          // (a read of them all that some answered verifies what the cloud said: what they keep is known now)
+          if (at === undefined) this.#cloudHinted.delete(sub);
           this.#freshAnswered.set(sub, stations.freshAnswered?.(sub) ?? stations.answered?.(sub) ?? false);
           this.#recordCandidates(sub, chains, at === undefined);
           const { chain, more } = this.#best(sub, chains);
@@ -2651,11 +2708,14 @@ export class PersonalLock {
       Effect.gen({ self: this }, function* () {
         while (state.again) {
           state.again = false;
+          // (none pinned, the person's stations behind a Hub: the cloud's word noted, no station dialed for it, read as
+          // a decision wants it: `verifyHint`)
           const hintOnly = !this.#pinned.get(sub)?.length && this.#env.stations?.usesHub?.(sub) === true;
-          const sync = hintOnly
-            ? this.#verifyCloudHint(sub)
-            : this.#syncFromCloud(sub);
-          yield* Effect.ignore(sync, { log: "Unhandled", message: "personal lock synced from cloud push" });
+          if (hintOnly) {
+            if (isObject(head)) this.#hinted(sub);
+            continue;
+          }
+          yield* Effect.ignore(this.#syncFromCloud(sub), { log: "Unhandled", message: "personal lock synced from cloud push" });
         }
       }),
       Effect.sync(() => void this.#cloudPulling.delete(sub)),
@@ -2846,7 +2906,10 @@ export class PersonalLock {
                 ? rootOf(cur.entries)
                 : null;
             if (genesis === null) return Effect.fail(err);
+            // (the root replaced at the cloud is one the restart leaves, as one seen as it landed: told by a station
+            // after, it is never taken for this lock begun anew elsewhere, `#leave`)
             return postCloud(genesis).pipe(
+              Effect.tap(() => Effect.sync(() => this.#landedOver(sub, genesis))),
               Effect.catch((e2) => (e2.code === "lock_exists" ? rejectGenesis() : Effect.fail(e2))),
             );
           });
@@ -2921,7 +2984,7 @@ export class PersonalLock {
         if (!this.#beginning.has(sub) || this.root(sub) !== this.#beginning.get(sub)) return yield* Effect.fail(this.#begunMeanwhile());
         yield* this.#pin(sub, [e]);
         const seenThen = this.#seen.get(sub);
-        if (seenThen !== undefined) this.#seenAsLanded.set(sub, rootOf(seenThen));
+        if (seenThen !== undefined) this.#landedOver(sub, rootOf(seenThen));
         this.#putSeen(sub, null);
         this.#env.changed();
         return Effect.succeed(null);
@@ -3163,15 +3226,22 @@ export class PersonalLock {
       }
       // (and what was seen as it landed: a `restart` leaves every lock it knew of, a station's last word changing as the
       // person was asked; a begin decided on a read was refused where one was heard then, `#beginHere`)
-      const landedOver = this.#seenAsLanded.get(sub);
+      const landedOver = [...(this.#seenAsLanded.get(sub) ?? [])];
       this.#seenAsLanded.delete(sub);
-      yield* this.#leave(sub, landedOver === undefined || decidedOn !== null || leaving.includes(landedOver) ? leaving : [...leaving, landedOver]);
+      yield* this.#leave(sub, decidedOn !== null ? leaving : [...new Set([...leaving, ...landedOver])]);
       // (the chain seen where it stood outside is one it left: no lock begun elsewhere to this device, which began this
       // one. A device still on the one left goes on hearing it was replaced, `#heard`.)
       this.#putSeen(sub, null);
       this.#env.changed();
       return { seed, extra };
     });
+  }
+
+  /// A root this device's begin went over as it landed (seen then, or replaced at the cloud): left with the others.
+  #landedOver(sub: string, root: string): void {
+    const roots = this.#seenAsLanded.get(sub) ?? new Set<string>();
+    roots.add(root);
+    this.#seenAsLanded.set(sub, roots);
   }
 
   /// Done once what this device signs of `sub`'s lock now (a genesis begun by another ask of its, `#beginHere`) is done:

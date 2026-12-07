@@ -9,8 +9,10 @@ let HUB_UNAVAILABLE : String = "hub_unavailable"
 let HUB_REMOTE_EOF : String = "hub_remote_eof"
 let HUB_HANDSHAKE_MS : Int = 10000
 let HUB_CONNECTOR_MS : Int = 30000
+// each wake after the welcome sends a probe `ping` (`hub-wire.ts` `HUB_PING_MS`)
 let HUB_PING_MS : Int = 25000
-let HUB_SILENT_MS : Int64 = 60000L
+// how long a probe sent as the socket fell under suspicion waits for anything heard (`hub-wire.ts` `HUB_PROBE_GRACE_MS`)
+let HUB_PROBE_GRACE_MS : Int = 5000
 
 struct HubProbe {
   mut attempt : Int
@@ -81,6 +83,10 @@ struct SharedHubLink {
   mut hello_sent_at : Int64
   mut ping_id : String
   mut ping_sent_at : Int64
+  // the liveness probe sent at the last wake with nothing heard since (-1: none; anything heard lets it go), and
+  // whether the socket is under suspicion (`hub-wire.ts` `#probe`, `#suspect`)
+  mut probe_sent_at : Int64
+  mut suspect : Bool
   mut rtt_ms : Option[Double]
   mut rx_bytes : Int64
   mut tx_bytes : Int64
@@ -535,6 +541,9 @@ fn SharedHubLink::receive_k(
   }
   self.sh.ws_next_k(self.handle, fn(ex : effect::Exit[shell::WsMessage]) -> Unit {
     self.heard_at = self.sh.rt.now()
+    // (anything heard answers the probe: the socket is alive)
+    self.probe_sent_at = -1L
+    self.suspect = false
     match ex {
       effect::Exit::Succeeded(shell::WsMessage::Text(text)) => {
         self.rx_bytes += text.to_bytes().length().to_int64()
@@ -649,39 +658,65 @@ fn SharedHubLink::open_granted_k(
   })
 }
 
+/// One wake of the keepalive (`hub-wire.ts` `#keepalive`): silence alone never closes the socket, since a timer held
+/// back (the app in the background, the machine asleep) wakes long after anything could have been heard. A probe is
+/// sent instead; one still unanswered at the next wake puts the socket under suspicion and sends another, given
+/// `HUB_PROBE_GRACE_MS`; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down. Before
+/// the welcome nothing is probed nor judged: `HUB_HANDSHAKE_MS` (`start`) bounds the handshake.
 fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  // timer: one liveness check for the socket and all of its noping=1 event streams.
-  effect::sleep_k(HUB_PING_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+  // timer: one liveness probe for the socket and all of its noping=1 event streams.
+  effect::sleep_k(if self.suspect { HUB_PROBE_GRACE_MS } else { HUB_PING_MS }, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) if !self.closed => {
-        if self.sh.rt.now() - self.heard_at >= HUB_SILENT_MS {
-          self.close(HUB_UNAVAILABLE)
-          k(effect::Exit::Succeeded(()))
-          return
-        }
-        if self.welcomed && self.ping.is_none() {
-          let pid = self.sh.rt.now().to_string()
-          self.ping_id = pid
-          self.ping_sent_at = self.sh.rt.now()
-          self.ping = Some(self.sh.rt.fork_quiet_named("hub-ping", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-            self.send_text_k(base_codec::json_obj([
-              ("type", base_codec::json_str("ping")),
-              ("id", base_codec::json_str(pid)),
-            ]), fn(sent : effect::Exit[Unit]) -> Unit {
-              self.ping = None
-              match sent {
-                effect::Exit::Failed(_) => self.close(HUB_UNAVAILABLE)
-                _ => ()
-              }
-              done(sent)
-            })
-          }))
+        if self.welcomed {
+          let now = self.sh.rt.now()
+          if self.probe_sent_at >= 0L && self.heard_at < self.probe_sent_at {
+            if self.suspect {
+              self.close(HUB_UNAVAILABLE)
+              k(effect::Exit::Succeeded(()))
+              return
+            }
+            self.suspect = true
+          } else {
+            self.suspect = false
+          }
+          self.probe_sent_at = now
+          self.send_probe(now)
         }
         self.heartbeat_k(k)
       }
       other => k(other)
     }
   })
+}
+
+/// Whether the socket is under suspicion (`hub-wire.ts` `suspect`): a probe went unanswered a whole keepalive wake
+/// (`heartbeat_k`), the next one's grace running.
+fn SharedHubLink::is_suspect(self : SharedHubLink) -> Bool {
+  self.suspect
+}
+
+/// A probe `ping` sent (its id kept for the round trip `pong` answers); none while the last one is still being sent.
+fn SharedHubLink::send_probe(self : SharedHubLink, now : Int64) -> Unit {
+  if self.ping.is_some() {
+    return
+  }
+  let pid = now.to_string()
+  self.ping_id = pid
+  self.ping_sent_at = now
+  self.ping = Some(self.sh.rt.fork_quiet_named("hub-ping", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.send_text_k(base_codec::json_obj([
+      ("type", base_codec::json_str("ping")),
+      ("id", base_codec::json_str(pid)),
+    ]), fn(sent : effect::Exit[Unit]) -> Unit {
+      self.ping = None
+      match sent {
+        effect::Exit::Failed(_) => self.close(HUB_UNAVAILABLE)
+        _ => ()
+      }
+      done(sent)
+    })
+  }))
 }
 
 fn HubClientPool::active_link(self : HubClientPool, workspace : String) -> Option[SharedHubLink] {
@@ -889,6 +924,8 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     hello_sent_at: 0L,
     ping_id: "",
     ping_sent_at: 0L,
+    probe_sent_at: -1L,
+    suspect: false,
     rtt_ms: None,
     rx_bytes: 0L,
     tx_bytes: 0L,

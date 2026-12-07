@@ -162,7 +162,8 @@ enum HeadStart {
 }
 
 fn Mesh::suspect(self : Mesh, place : Place, opening : Opening, link : Link) -> Unit {
-  if self.racing.contains(place.map_key()) {
+  // (on demand with nothing on it, none waits on a new link: DEAD_PINGS lets it go into standby, `idle_on_demand`)
+  if self.racing.contains(place.map_key()) || self.idle_on_demand(place) {
     return
   }
   if link.missed != 1 {

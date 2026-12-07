@@ -12,7 +12,8 @@
 # `${{ github.event_name == 'push' && A || B }}`: A for a push (5 at most), B for the others (its LONGER); or
 # `!= 'schedule'`: A for all but the day's run (a push's, the merge queue's). A job that calls a workflow (`uses:`) is
 # that workflow's jobs, checked there. Prints each violation and fails.
-import glob, json, os, re, sys, tempfile
+from __future__ import annotations
+import glob, os, re, sys, tempfile
 
 LIMIT = 5
 PION_LIMIT = 3
@@ -41,7 +42,7 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-wasm-vm.yml": 1,
     "pion-updater.yml": 3,
     "pion-station.yml": 10,       # 8 static + 2 dynamic (gate-natives)
-    "pion-station-main.yml": 21,  # 19 static + 2 dynamic (station-host-portable)
+    "pion-station-main.yml": 19,  # 17 static + 2 dynamic (station-host-portable)
     "pion-ui.yml": 19,            # 15 Linux work (ui-motion 4->3) + 1 branch plan + 3 Windows
 }
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around
@@ -78,40 +79,272 @@ LONGER = {
 }
 
 
-def job_declared_slots(lines: list[str]) -> tuple[int, bool]:
-    """Return `(slots, has_dynamic_matrix)` for a single job block (1 if no static matrix)."""
+def _strip_yaml_comment(s: str) -> str:
+    """Strip an unquoted YAML `# ...` comment (at start or after whitespace)."""
+    quote = None
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if quote:
+            if quote == '"' and ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if quote == "'" and ch == "'" and i + 1 < n and s[i + 1] == "'":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        else:
+            if ch in ('"', "'"):
+                quote = ch
+            elif ch == "#" and (i == 0 or s[i - 1].isspace()):
+                return s[:i].rstrip()
+        i += 1
+    return s.rstrip()
+
+
+def _flow_delimiters_balanced(s: str) -> bool:
+    """Return True once all flow `{}` / `[]` delimiters outside quotes are closed."""
+    depth = 0
+    quote = None
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if quote:
+            if quote == '"' and ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if quote == "'" and ch == "'" and i + 1 < n and s[i + 1] == "'":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        else:
+            if ch in ('"', "'"):
+                quote = ch
+            elif ch in ("{", "["):
+                depth += 1
+            elif ch in ("}", "]"):
+                depth -= 1
+                if depth < 0:
+                    return False
+        i += 1
+    return depth == 0 and quote is None
+
+
+def _parse_flow_yaml(text: str):
+    """Parse a YAML flow value (`{...}`, `[...]`, quoted/bare scalar) using stdlib only."""
+    n = len(text)
+    pos = 0
+
+    def skip_ws() -> None:
+        nonlocal pos
+        while pos < n and text[pos] in " \t\r\n":
+            pos += 1
+
+    def parse_str(q: str) -> str:
+        nonlocal pos
+        pos += 1
+        out: list[str] = []
+        while pos < n:
+            ch = text[pos]
+            if q == '"' and ch == "\\" and pos + 1 < n:
+                out.append(text[pos + 1])
+                pos += 2
+                continue
+            if q == "'" and ch == "'" and pos + 1 < n and text[pos + 1] == "'":
+                out.append("'")
+                pos += 2
+                continue
+            if ch == q:
+                pos += 1
+                return "".join(out)
+            out.append(ch)
+            pos += 1
+        raise ValueError("unterminated quoted string")
+
+    def parse_scalar(stop: str) -> str:
+        nonlocal pos
+        start = pos
+        while pos < n and text[pos] not in stop:
+            pos += 1
+        val = text[start:pos].strip()
+        if not val:
+            raise ValueError("empty scalar")
+        return val
+
+    def parse_val(stop: str = ",]}"):
+        nonlocal pos
+        skip_ws()
+        if pos >= n:
+            raise ValueError("unexpected end of flow YAML")
+        ch = text[pos]
+        if ch == "[":
+            pos += 1
+            items = []
+            while True:
+                skip_ws()
+                if pos >= n:
+                    raise ValueError("unterminated '['")
+                if text[pos] == "]":
+                    pos += 1
+                    return items
+                items.append(parse_val(",]"))
+                skip_ws()
+                if pos < n and text[pos] == ",":
+                    pos += 1
+                    continue
+                if pos < n and text[pos] == "]":
+                    pos += 1
+                    return items
+                raise ValueError(f"expected ',' or ']' at {pos}")
+        if ch == "{":
+            pos += 1
+            obj = {}
+            while True:
+                skip_ws()
+                if pos >= n:
+                    raise ValueError("unterminated '{'")
+                if text[pos] == "}":
+                    pos += 1
+                    return obj
+                key = parse_str(text[pos]) if text[pos] in ('"', "'") else parse_scalar(":,}")
+                skip_ws()
+                if pos >= n or text[pos] != ":":
+                    raise ValueError(f"expected ':' after key {key!r}")
+                pos += 1
+                obj[key] = parse_val(",}")
+                skip_ws()
+                if pos < n and text[pos] == ",":
+                    pos += 1
+                    continue
+                if pos < n and text[pos] == "}":
+                    pos += 1
+                    return obj
+                raise ValueError(f"expected ',' or '}}' at {pos}")
+        if ch in ('"', "'"):
+            return parse_str(ch)
+        return parse_scalar(stop)
+
+    result = parse_val()
+    skip_ws()
+    if pos != n:
+        raise ValueError(f"trailing flow YAML at {pos}")
+    return result
+
+
+def _count_matrix_counts(base_axes: dict[str, int], include_count: int) -> int:
+    product = 1
+    has_base = False
+    for cnt in base_axes.values():
+        if cnt > 0:
+            product *= cnt
+            has_base = True
+    if has_base:
+        return product + include_count
+    if include_count > 0:
+        return include_count
+    return 1
+
+
+def job_declared_slots(lines: list[str]) -> tuple[int, bool, str | None]:
+    """Return `(slots, has_dynamic_matrix, parse_error)` for a single job block (1 if no static matrix)."""
     in_strategy = False
     in_matrix = False
     has_dynamic = False
+    strategy_child_indent = None
     axis_indent = None
     cur_axis = None
     item_indent = None
+    flow_target = None  # ("matrix" | axis_name, buffer)
     base_axes: dict[str, int] = {}
     include_count = 0
+
+    def finish_flow(kind: str, buf: str) -> str | None:
+        nonlocal has_dynamic, include_count
+        if "${{" in buf:
+            has_dynamic = True
+            return None
+        try:
+            parsed = _parse_flow_yaml(buf)
+        except ValueError as exc:
+            return f"unparseable flow YAML in matrix ({exc})"
+        if kind == "matrix":
+            if not isinstance(parsed, dict):
+                return "flow matrix must be a mapping"
+            for k, v in parsed.items():
+                if k == "exclude":
+                    continue
+                if not isinstance(v, list):
+                    return f"flow matrix axis {k!r} must be a list"
+                if k == "include":
+                    include_count += len(v)
+                elif v:
+                    base_axes[k] = len(v)
+            return None
+        if not isinstance(parsed, list):
+            return f"flow matrix axis {kind!r} must be a list"
+        if kind == "include":
+            include_count += len(parsed)
+        elif parsed:
+            base_axes[kind] = len(parsed)
+        return None
+
     for raw in lines:
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#"):
+        stripped = _strip_yaml_comment(raw).strip()
+        if not stripped:
             continue
         indent = len(raw) - len(raw.lstrip(" "))
+
+        if flow_target is not None:
+            kind, buf = flow_target
+            buf = buf + " " + stripped
+            if _flow_delimiters_balanced(buf):
+                flow_target = None
+                err = finish_flow(kind, buf)
+                if err:
+                    return 1, has_dynamic, err
+            else:
+                flow_target = (kind, buf)
+            continue
+
         if indent <= 4:
-            key_only = stripped.split("#", 1)[0].strip()
-            in_strategy = key_only == "strategy:"
+            if stripped.startswith("strategy:") and stripped != "strategy:":
+                return 1, has_dynamic, f"unsupported strategy syntax: {stripped!r}"
+            in_strategy = stripped == "strategy:"
             in_matrix = False
+            strategy_child_indent = None
             cur_axis = None
             axis_indent = None
             item_indent = None
             continue
         if not in_strategy:
             continue
-        if indent <= 6:
-            key_only = stripped.split("#", 1)[0].strip()
-            if key_only.startswith("matrix:"):
-                rest = key_only[len("matrix:"):].strip()
-                if "${{" in rest:
+        if strategy_child_indent is None:
+            strategy_child_indent = indent
+        if indent <= strategy_child_indent:
+            if stripped.startswith("matrix:"):
+                rest = stripped[len("matrix:"):].strip()
+                if not rest:
+                    in_matrix = True
+                elif "${{" in rest:
                     has_dynamic = True
                     in_matrix = False
-                else:
+                elif rest in ("|", ">", "|-", ">-", "|+", ">+"):
+                    # Multi-line block scalar expression under `matrix:`.
                     in_matrix = True
+                elif rest.startswith("{"):
+                    in_matrix = False
+                    if _flow_delimiters_balanced(rest):
+                        err = finish_flow("matrix", rest)
+                        if err:
+                            return 1, has_dynamic, err
+                    else:
+                        flow_target = ("matrix", rest)
+                else:
+                    return 1, has_dynamic, f"unsupported matrix syntax: {rest!r}"
             else:
                 in_matrix = False
             cur_axis = None
@@ -120,9 +353,12 @@ def job_declared_slots(lines: list[str]) -> tuple[int, bool]:
             continue
         if not in_matrix:
             continue
+        if "${{" in stripped:
+            has_dynamic = True
+            continue
         if axis_indent is None:
             axis_indent = indent
-        if cur_axis is not None and indent >= axis_indent and stripped.startswith("- "):
+        if cur_axis is not None and indent >= axis_indent and (stripped == "-" or stripped.startswith("- ")):
             if item_indent is None:
                 item_indent = indent
             if indent == item_indent:
@@ -136,51 +372,51 @@ def job_declared_slots(lines: list[str]) -> tuple[int, bool]:
             item_indent = None
             m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", stripped)
             if not m:
-                continue
+                return 1, has_dynamic, f"unsupported matrix entry: {stripped!r}"
             key, val = m.group(1), m.group(2).strip()
-            if "#" in val and not val.startswith("["):
-                val = val.split("#", 1)[0].strip()
-            elif val.startswith("[") and "]" in val:
-                val = val[: val.rfind("]") + 1].strip()
             if key == "exclude":
                 continue
-            if "${{" in val:
-                has_dynamic = True
-                continue
-            if key == "include":
-                cur_axis = "include"
-                if val.startswith("[") and val.endswith("]"):
-                    try:
-                        parsed = json.loads(val)
-                        if isinstance(parsed, list):
-                            include_count += len(parsed)
-                    except Exception:
-                        pass
-                    cur_axis = None
-                continue
-            if val.startswith("[") and val.endswith("]"):
-                try:
-                    parsed = json.loads(val)
-                    if isinstance(parsed, list) and parsed:
-                        base_axes[key] = len(parsed)
-                except Exception:
-                    items = [x for x in val[1:-1].split(",") if x.strip()]
-                    if items:
-                        base_axes[key] = len(items)
-            elif not val:
+            if val.startswith("["):
+                if _flow_delimiters_balanced(val):
+                    err = finish_flow(key, val)
+                    if err:
+                        return 1, has_dynamic, err
+                else:
+                    flow_target = (key, val)
+            elif not val or val in ("|", ">", "|-", ">-", "|+", ">+"):
                 cur_axis = key
-                base_axes.setdefault(key, 0)
-    product = 1
-    has_base = False
-    for cnt in base_axes.values():
-        if cnt > 0:
-            product *= cnt
-            has_base = True
-    if has_base:
-        return product, has_dynamic
-    if include_count > 0:
-        return include_count, has_dynamic
-    return 1, has_dynamic
+                if key != "include":
+                    base_axes.setdefault(key, 0)
+            else:
+                return 1, has_dynamic, f"unsupported matrix axis syntax for {key!r}: {val!r}"
+
+    if flow_target is not None:
+        return 1, has_dynamic, f"unterminated flow YAML in matrix ({flow_target[0]})"
+
+    return _count_matrix_counts(base_axes, include_count), has_dynamic, None
+
+
+def check_registry_consistency(
+    pion_workflows: frozenset[str] = PION_WORKFLOWS,
+    max_slots: dict[str, int] = MAX_PION_WORKFLOW_SLOTS,
+    dynamic_slots: dict[tuple[str, str], int] = DYNAMIC_SLOTS,
+) -> list[str]:
+    bad: list[str] = []
+    missing_caps = sorted(pion_workflows - set(max_slots))
+    extra_caps = sorted(set(max_slots) - pion_workflows)
+    for wf in missing_caps:
+        bad.append(f"scripts/ci-timeouts.py: {wf} in PION_WORKFLOWS is missing from MAX_PION_WORKFLOW_SLOTS")
+    for wf in extra_caps:
+        bad.append(f"scripts/ci-timeouts.py: {wf} in MAX_PION_WORKFLOW_SLOTS is missing from PION_WORKFLOWS")
+    for wf, cap in sorted(max_slots.items()):
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+            bad.append(f"scripts/ci-timeouts.py: MAX_PION_WORKFLOW_SLOTS[{wf!r}] must be a positive int, got {cap!r}")
+    for (wf, job_name), cap in sorted(dynamic_slots.items()):
+        if wf not in pion_workflows:
+            bad.append(f"scripts/ci-timeouts.py: DYNAMIC_SLOTS[{wf!r}, {job_name!r}] references non-Pion workflow")
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+            bad.append(f"scripts/ci-timeouts.py: DYNAMIC_SLOTS[{wf!r}, {job_name!r}] must be a positive int, got {cap!r}")
+    return bad
 
 
 def check_workflow_file(path: str, root_dir: str) -> list[str]:
@@ -222,9 +458,11 @@ def check_workflow_file(path: str, root_dir: str) -> list[str]:
     for j in jobs:
         if not j["runs"]:
             continue
-        static_slots, has_dynamic = job_declared_slots(j["lines"])
+        static_slots, has_dynamic, parse_err = job_declared_slots(j["lines"])
         if wf in PION_WORKFLOWS:
-            if has_dynamic:
+            if parse_err is not None:
+                bad.append(f"{name}: {j['name']}: {parse_err}")
+            elif has_dynamic:
                 dyn_cap = DYNAMIC_SLOTS.get((wf, j["name"]))
                 if dyn_cap is None:
                     bad.append(
@@ -259,6 +497,8 @@ def check_workflow_file(path: str, root_dir: str) -> list[str]:
 
 def self_test() -> int:
     assert PION_LIMIT == 3, f"expected PION_LIMIT == 3, got {PION_LIMIT}"
+    reg_errs = check_registry_consistency()
+    assert reg_errs == [], reg_errs
     with tempfile.TemporaryDirectory(prefix="ci-timeouts-selftest-") as tmp:
         wf_dir = os.path.join(tmp, ".github", "workflows")
         os.makedirs(wf_dir, exist_ok=True)
@@ -314,7 +554,7 @@ def self_test() -> int:
         assert check_workflow_file(dyn_ok, tmp) == []
 
         # 5. Block-sequence include matrix counts exact entries.
-        slots, is_dyn = job_declared_slots([
+        slots, is_dyn, err = job_declared_slots([
             "    strategy:\n",
             "      matrix:\n",
             "        include:\n",
@@ -322,7 +562,116 @@ def self_test() -> int:
             "            mode: x\n",
             "          - shard: b\n",
         ])
-        assert (slots, is_dyn) == (2, False), (slots, is_dyn)
+        assert (slots, is_dyn, err) == (2, False, None), (slots, is_dyn, err)
+
+        # 6. Flow-style matrix mapping (`matrix: { ... }`) is counted and cannot bypass slot caps.
+        flow = os.path.join(wf_dir, "pion-tui.yml")
+        with open(flow, "w", encoding="utf-8") as fh:
+            fh.write(
+                "jobs:\n"
+                "  a:\n"
+                "    runs-on: ubuntu-24.04\n"
+                "    timeout-minutes: 3\n"
+                "    strategy:\n"
+                '      matrix: { shard: ["1/2", "2/2"] }\n'
+            )
+        errs = check_workflow_file(flow, tmp)
+        assert any("exceeds MAX_PION_WORKFLOW_SLOTS cap 1" in e for e in errs), errs
+
+        slots, is_dyn, err = job_declared_slots([
+            "    strategy:\n",
+            "      matrix: { include: [{ shard: a }, { shard: b }, { shard: c }] }\n",
+        ])
+        assert (slots, is_dyn, err) == (3, False, None), (slots, is_dyn, err)
+
+        # 7. Multi-line flow sequence and multi-line `${{ }}` expression are both handled fail-closed.
+        slots, is_dyn, err = job_declared_slots([
+            "    strategy:\n",
+            "      matrix:\n",
+            "        shard: [\n",
+            '          "1/3",\n',
+            '          "2/3",\n',
+            '          "3/3",\n',
+            "        ]\n",
+        ])
+        assert (slots, is_dyn, err) == (3, False, None), (slots, is_dyn, err)
+
+        multiline_dyn = os.path.join(wf_dir, "pion-wasm-vm.yml")
+        with open(multiline_dyn, "w", encoding="utf-8") as fh:
+            fh.write(
+                "jobs:\n"
+                "  sneaky:\n"
+                "    runs-on: ubuntu-24.04\n"
+                "    timeout-minutes: 3\n"
+                "    strategy:\n"
+                "      matrix:\n"
+                "        shard: >-\n"
+                "          ${{ fromJSON(needs.plan.outputs.shards) }}\n"
+            )
+        errs = check_workflow_file(multiline_dyn, tmp)
+        assert any("dynamic matrix must declare its upper bound in DYNAMIC_SLOTS" in e for e in errs), errs
+
+        # 8. Unparseable flow matrix fails closed instead of silently counting as 1.
+        broken = os.path.join(wf_dir, "pion-tui.yml")
+        with open(broken, "w", encoding="utf-8") as fh:
+            fh.write(
+                "jobs:\n"
+                "  a:\n"
+                "    runs-on: ubuntu-24.04\n"
+                "    timeout-minutes: 3\n"
+                "    strategy:\n"
+                "      matrix: { shard: [a, b\n"
+            )
+        errs = check_workflow_file(broken, tmp)
+        assert any("unterminated flow YAML" in e for e in errs), errs
+
+        # 9. Combined base axes + include counts upper bound (product + include_count).
+        slots, is_dyn, err = job_declared_slots([
+            "    strategy:\n",
+            "      matrix:\n",
+            "        shard: [a]\n",
+            "        include:\n",
+            "          - shard: b\n",
+        ])
+        assert (slots, is_dyn, err) == (2, False, None), (slots, is_dyn, err)
+
+        # 10. Registry consistency negative proofs (missing/extra/bool caps, non-Pion dynamic entry).
+        assert any("missing from MAX_PION_WORKFLOW_SLOTS" in e for e in check_registry_consistency(
+            frozenset({"pion-a.yml", "pion-b.yml"}), {"pion-a.yml": 1}, {},
+        ))
+        assert any("missing from PION_WORKFLOWS" in e for e in check_registry_consistency(
+            frozenset({"pion-a.yml"}), {"pion-a.yml": 1, "pion-extra.yml": 1}, {},
+        ))
+        assert any("positive int" in e for e in check_registry_consistency(
+            frozenset({"pion-a.yml"}), {"pion-a.yml": True}, {},
+        ))
+        assert any("non-Pion workflow" in e for e in check_registry_consistency(
+            frozenset({"pion-a.yml"}), {"pion-a.yml": 1}, {("other.yml", "j"): 2},
+        ))
+
+        # 11. 4-space strategy nesting, unsupported matrix keys (quoted/merge), and bare `-` sequence items.
+        slots, is_dyn, err = job_declared_slots([
+            "    strategy:\n",
+            "        matrix:\n",
+            "            shard: [a, b]\n",
+        ])
+        assert (slots, is_dyn, err) == (2, False, None), (slots, is_dyn, err)
+        _, _, err = job_declared_slots([
+            "    strategy:\n",
+            "      matrix:\n",
+            '        "shard": [a, b]\n',
+        ])
+        assert err and "unsupported matrix entry" in err, err
+        slots, is_dyn, err = job_declared_slots([
+            "    strategy:\n",
+            "      matrix:\n",
+            "        include:\n",
+            "          -\n",
+            "            shard: a\n",
+            "          -\n",
+            "            shard: b\n",
+        ])
+        assert (slots, is_dyn, err) == (2, False, None), (slots, is_dyn, err)
     return 0
 
 
@@ -331,7 +680,7 @@ def main(argv: list[str] | None = None) -> int:
     if args == ["--self-test"]:
         return self_test()
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-    bad: list[str] = []
+    bad: list[str] = check_registry_consistency()
     for path in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
         bad.extend(check_workflow_file(path, root))
     for b in bad:
