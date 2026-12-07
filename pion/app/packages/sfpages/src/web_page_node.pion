@@ -6,7 +6,7 @@ import "utf16"
 import "view"
 
 // A page of the open web in the app's own browser (sfbase's web_page.pion: one view an address, whichever window
-// draws it) as nodes of the window's tree, made once: its bar (the way back, ← → of its own history, ⟳, its address
+// draws it) as nodes of the window's tree, made once: its bar (close, ← → of its own history, ⟳, its address
 // with how far it came along its foot, 在系统浏览器中打开 and its ⋯, and 在新窗口打开 where a window of this run can
 // take it) over its stage (the browser's view, or why it did not load). Where a window of its own draws it, the page it
 // left says so in its place (sfbase's window_held_node): 移回此处, 跳转到窗口. The frame puts it where it goes: the phone's
@@ -67,9 +67,9 @@ pub fn web_page_node(v : view::View, at : sfbase::WebPageAt, way : WebPageIn, ba
       sf::nav_bar_node(b, back, fn() { sfbase::web_page_title(at) }, on_back, top=top)
     }
     match (state, signals::untracked(fn() { sfbase::web_session_of(at) })) {
-      (0, Some(s)) => web_browser_node(b, s, way, back, on_back)
+      (0, Some(s)) => web_browser_node(b, s, way, on_back)
       (1, _) => sfbase::window_held_node(b, p, back, on_back, top, phone=way == WebPageIn::Narrow, name=fn() { sfbase::web_page_title(at) })
-      _ => web_page_none_node(b, at, way, back, on_back)
+      _ => web_page_none_node(b, at, way, on_back)
     }
   })
 }
@@ -114,18 +114,26 @@ fn web_bar_row(parent : view::View, way : WebPageIn) -> view::View {
 }
 
 ///|
-/// The close key for the inline browser over the wide frame (`Wide`): `×` beside the window's own close button
-/// (at the bar's start on macOS where traffic lights sit on the left; at the bar's end on Windows/Linux where the
-/// window controls sit on the right). None on a phone (`Narrow`), whose nav bar has back, nor in a window of its own
-/// (`Lone`), whose 移回主窗口 is at the bar's end.
-fn web_close_key(row : view::View, way : WebPageIn, back : () -> String, on_back : () -> Unit, tips : sf::TipLayer, at_start : Bool) -> Unit {
+/// Whether the inline browser's close key sits at the start of its bar: on the left on macOS/Web/other platforms
+/// (stays left even when macOS enters full screen and drops `window_inset`), and on the right on Windows/Linux where
+/// window controls sit at the bar's end.
+fn web_close_at_start() -> Bool {
+  ui::platform() != 3 && ui::platform() != 5
+}
+
+///|
+/// The close key for the inline browser over the wide frame (`Wide`): `×` beside the window's controls (at the bar's
+/// start on macOS/Web; at the bar's end on Windows/Linux, directly left of the window's minimize/maximize/close pill).
+/// None on a phone (`Narrow`), whose nav bar has back, nor in a window of its own (`Lone`), whose 移回主窗口 is at the
+/// bar's end.
+fn web_close_key(row : view::View, way : WebPageIn, on_back : () -> Unit, tips : sf::TipLayer, at_start : Bool) -> Unit {
   if way != WebPageIn::Wide {
     return ()
   }
-  let shown = if at_start { ui::window_keys_left_now } else { fn() { !ui::window_keys_left_now() } }
+  let shown = if at_start { web_close_at_start } else { fn() { !web_close_at_start() } }
   row.show(at_once=true, shown, fn(k) {
     k.row(.Is(true)) |> ignore
-    sf::bar_key_node(k, fn() { "close" }, back, on_back, tips=tips) |> ignore
+    sf::bar_key_node(k, fn() { "close" }, fn() { sf::t("common.close") }, on_back, tips=tips) |> ignore
   })
 }
 
@@ -167,7 +175,7 @@ fn web_progress(v : view::View, view : ui::NativeView) -> signals::Signal[Double
 
 ///|
 /// The page drawn here, in `parent`: its bar over its stage.
-fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn, back : () -> String, on_back : () -> Unit) -> Unit {
+fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn, on_back : () -> Unit) -> Unit {
   let view = s.view
   let at = s.at
   // (the window that draws it, as it is made: its title the page's, as the page says it)
@@ -191,7 +199,7 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
         row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
       }
       row.fits(.Is(true)) |> ignore
-      web_close_key(row, way, back, on_back, tips, true)
+      web_close_key(row, way, on_back, tips, true)
       back_forward_node(row, view, tips)
       // (⟳: what the page asks to leave by asked again: sfbase's web_page_reloaded)
       sf::bar_key_node(row, fn() { "refresh" }, fn() { sf::t("web-main.preview.reload") }, fn() { sfbase::web_page_reloaded(at) }, tips=tips) |> ignore
@@ -217,7 +225,7 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
           sf::bar_key_node(k, fn() { "external" }, fn() { sf::t("web-pages.screen.window") }, fn() { sfbase::open_window(.WebPage(at)) |> ignore }, tips=tips) |> ignore
         })
       }
-      web_close_key(row, way, back, on_back, tips, false)
+      web_close_key(row, way, on_back, tips, false)
     })
     |> ignore
     col.box(fn(st) {
@@ -297,20 +305,17 @@ fn web_stage_node(parent : view::View, at : sfbase::WebPageAt, view : ui::Native
 
 ///|
 /// No browser's view holds the page (none on this host): said so in `parent`, with what opens it in the system's.
-fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPageIn, back : () -> String, on_back : () -> Unit) -> Unit {
+fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPageIn, on_back : () -> Unit) -> Unit {
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tips = sf::TipLayer::new(fn() { tips_at.v })
+  parent.owns(fn() { tips_at.v = Option::None }) |> ignore
   if way != WebPageIn::Narrow {
     let row_at = web_bar_row(parent, way)
     sf::page_bar_node(row_at, fn(row) {
       row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
-      row.show(at_once=true, ui::window_keys_left_now, fn(k) {
-        k.row(.Is(true)) |> ignore
-        sf::bar_key_node(k, fn() { "close" }, back, on_back) |> ignore
-      })
+      web_close_key(row, way, on_back, tips, true)
       row.box(fn(sp) { sp.grow(.Is(1.0)) |> ignore }) |> ignore
-      row.show(at_once=true, fn() { !ui::window_keys_left_now() }, fn(k) {
-        k.row(.Is(true)) |> ignore
-        sf::bar_key_node(k, fn() { "close" }, back, on_back) |> ignore
-      })
+      web_close_key(row, way, on_back, tips, false)
     })
     |> ignore
   }
@@ -334,4 +339,5 @@ fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPage
     })
   })
   |> ignore
+  tips_at.v = Some(parent.box(fn(l) { l.over(.Is(true)).stacked(.Is(1)) |> ignore }))
 }
