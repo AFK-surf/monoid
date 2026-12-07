@@ -486,16 +486,6 @@ fn ClientCore::vault_no_key(self : ClientCore, here : VaultHere, h : VaultHeldEd
         return false
       }
       if base_codec::json_get(req, "save").is_some() {
-        if !here.set_up {
-          return false
-        }
-        let device = match here.me {
-          Some((d, _)) => Some(d)
-          None => None
-        }
-        if vault_not_here(Some(req), device, here.box_key) {
-          return false
-        }
         let personal = own()
         if here.me.is_none() || personal.length() == 0 {
           return false
@@ -521,7 +511,7 @@ fn ClientCore::vault_no_key(self : ClientCore, here : VaultHere, h : VaultHeldEd
       here.active.length() > 0 && !any_keyed(here.active)
     } else {
       let personal = own()
-      here.set_up && personal.length() > 0 && !any_keyed(personal)
+      personal.length() > 0 && !any_keyed(personal)
     }
   }
 }

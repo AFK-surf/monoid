@@ -290,7 +290,7 @@ fn vault_library_block(b : view::View, core : settings::Core, here : () -> setti
           l.each(fn() { by_id.keys() }, fn(id) { id }, fn(card, id) {
             let id = id.untracked()
             let row = fn() { by_id.get(id) }
-            vault_request_node(card, core, ws, row)
+            vault_request_node(card, core, here, v, row)
           }, loc="src/sfpages/vault.pion@stillfail")
         }, loc="src/sfpages/vault.pion@stillfail")
         |> ignore
@@ -499,7 +499,8 @@ fn vault_request_asked(rv : Option[codec::Json]) -> settings::Asked {
 ///|
 /// A request waiting on the viewer (`row`, as the core lists it now) in `card`: its card, as in its chat (the settings'
 /// vault_request_node), and a way to its chat after its buttons where it has one.
-fn vault_request_node(card : view::View, core : settings::Core, ws : () -> String, row : () -> Option[codec::Json]) -> Unit {
+fn vault_request_node(card : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[codec::Json], row : () -> Option[codec::Json]) -> Unit {
+  let ws = fn() { here().workspace }
   let asked = signals::computed(fn(_) { vault_request_asked(row()) }, loc="src/sfpages/vault.pion@stillfail")
   settings::vault_request_node(card, core, ws, fn() { settings::text(row(), "id") }, fn() { asked.get() }, extra=fn(f) {
     f.show(fn() { settings::text(row(), "station") != "" }, fn(s) {
@@ -509,7 +510,9 @@ fn vault_request_node(card : view::View, core : settings::Core, ws : () -> Strin
       }, tone=.Ghost, loc="src/sfpages/vault.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/vault.pion@stillfail")
-  }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
+  }, extra_shown=fn() { settings::text(row(), "station") != "" }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() }, on_set_up=fn() {
+    vault_setup_confirm(core, signals::untracked(here), signals::untracked(v), create_only=false)
+  })
 }
 
 ///|

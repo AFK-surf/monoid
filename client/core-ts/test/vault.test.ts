@@ -4161,6 +4161,84 @@ test("askAnswers and vaultsView report noKey on a !keyed device for encrypted us
   d2.core.close();
 });
 
+test("askAnswers and vaultsView report noKey (never setUp) for save requests when an existing personal vault is unkeyed and this device is not setUp yet", async () => {
+  const d1 = await rig();
+  d1.putLock();
+  const setup = await d1.ask("vault.setup", {});
+  // Second device on the lock, holding d1's personal vault, before publishing its own box cert (`setUp === false`).
+  const d2 = await rig(false, false, {}, undefined, { twin: d1, seed: fill(2) });
+  d2.putLock();
+  const v1 = d1.st.vaults.get(setup.made)!;
+  d2.push("vault", v1);
+  const reqBox = boxPublic(fill(9));
+  const rSealedSave: Request = {
+    id: "r_sealed_save",
+    ws: "ws",
+    vault: "",
+    item: "i_01JASEALED0000000000000001",
+    session: "k1",
+    chat: "7",
+    mode: "ssh",
+    hosts: [],
+    reason: "keep router login",
+    box: reqBox,
+    at: 10,
+    status: "pending",
+    owner: "a@x.com",
+    save: { kind: "login", name: "Router root", username: "root", modes: ["ssh"], hosts: [] },
+    sealed: [{ device: "ab".repeat(32), box: boxPublic(fill(11)), secret: "sealed-to-d1" }],
+  };
+  const rTypedSave: Request = {
+    id: "r_typed_save",
+    ws: "ws",
+    vault: "",
+    item: "i_01JATYPED00000000000000002",
+    session: "k1",
+    chat: "7",
+    mode: "env",
+    hosts: [],
+    reason: "type token",
+    box: reqBox,
+    at: 11,
+    status: "pending",
+    owner: "a@x.com",
+    save: { kind: "token", name: "API token", modes: ["env"], hosts: [], typed: true },
+  };
+  for (const req of [rSealedSave, rTypedSave]) {
+    d1.st.requests.push(req);
+    d2.push("vault-request", req);
+  }
+  await d2.host.time.pass(200);
+  d2.take();
+  // Remove any box cert on d2 so `setUp` is strictly false while `Personal` is present and unkeyed.
+  d2.st.boxes.delete(d1.phone.hex);
+  const held2 = d2.core.inner.data.record("vault", "ws") as any;
+  if (held2) {
+    const nextBoxes = { ...(held2.boxes ?? {}) };
+    delete nextBoxes[d1.phone.hex];
+    d2.core.inner.data.put("vault", "ws", { ...held2, boxes: nextBoxes });
+  }
+  const view2 = vaultsView(d2.core.inner, "ws") as any;
+  assert.equal(view2.canSign, true);
+  assert.equal(view2.setUp, false);
+  assert.equal(view2.vaults.length, 1);
+  assert.equal(view2.vaults[0].keyed, false);
+  assert.deepEqual(
+    view2.requests.map((x: any) => [x.id, x.noKey ?? false]),
+    [["r_sealed_save", true], ["r_typed_save", true]],
+  );
+  assert.deepEqual(
+    askAnswers(d2.core.inner, "ws", [
+      { request: "r_sealed_save", save: true },
+      { request: "r_typed_save", save: true },
+      { request: "r_unsynced_save", save: true },
+    ]),
+    [{ answer: "noKey" }, { answer: "noKey" }, { answer: "noKey" }],
+  );
+  d1.core.close();
+  d2.core.close();
+});
+
 /// Android's secure storage after the screen lock was taken off (apps/mbui/android CoreHost.java): what was kept for
 /// the person (`user: true`) before can never be read again (`key_invalidated`, said before anyone is asked); a value
 /// kept since is (`PERSON` made anew as it is kept), while there is a screen lock again (`screen.on`), else keeping one
