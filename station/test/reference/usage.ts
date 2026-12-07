@@ -131,11 +131,12 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
   if (includeMetadata) {
     const ownerMap = new Map<string, string>();
     const sessionCreators = new Map<string, string | null>();
-    const sessionCreatorStmt = s.db.prepare("SELECT created_by FROM sessions WHERE key = ?");
+    let sessionCreatorStmt: ReturnType<typeof s.db.prepare> | null = null;
     for (const r of rows) {
       if (r.person !== AUTOMATED_PERSON || !r.session || ownerMap.has(r.session)) continue;
       let owner: string | null | undefined = sessionCreators.get(r.session);
       if (owner === undefined) {
+        sessionCreatorStmt ??= s.db.prepare("SELECT created_by FROM sessions WHERE key = ?");
         const hit = sessionCreatorStmt.get(r.session) as { created_by: string | null } | undefined;
         const cb = typeof hit?.created_by === "string" && hit.created_by !== "" && hit.created_by !== AUTOMATED_PERSON ? hit.created_by : null;
         sessionCreators.set(r.session, cb);
