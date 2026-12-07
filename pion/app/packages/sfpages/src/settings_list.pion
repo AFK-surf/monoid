@@ -273,6 +273,23 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
 }
 
 ///|
+/// Every row of the settings' list and every setting under one (what the settings' own search finds, settings_found),
+/// in the list's order: what ⌘K offers to open by name, so what the settings find, ⌘K finds too. A setting under a row
+/// says that row as its `line`.
+pub fn settings_everywhere(core : settings::Core, here : settings::Here) -> Array[SettingsRow] {
+  let out : Array[SettingsRow] = []
+  for part in settings_parts_of(core, here, bars=false, kept="") {
+    for row in part.rows {
+      out.push(row)
+      for child in settings_search_children(row, core, here, true) {
+        out.push(child)
+      }
+    }
+  }
+  out
+}
+
+///|
 /// The row of the list a settings page is under (lit beside it): a page under one of them, that one's.
 pub fn settings_row_of(r : settings::Route) -> settings::Route {
   match r {

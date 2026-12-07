@@ -308,8 +308,11 @@ fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, 
     Some(v) if typed || idle_chats => v.chats
     _ => []
   }
-  if chats.length() > 0 && (actions.length() > 0 || typed) {
+  if chats.length() > 0 && typed {
     lines.push(FindLine::Head(sf::t("web-main.switcher.chats")))
+  } else if chats.length() > 0 {
+    // (nothing typed: the latest chats, said so, never a blank page under the field)
+    lines.push(FindLine::Head(sf::t("web-main.switcher.recent")))
   }
   for ch in chats {
     lines.push(FindLine::Chat(ch))

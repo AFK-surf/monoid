@@ -368,14 +368,38 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
     station: "",
     run: fn() { sfbase::go_place("remote", kept=true) |> ignore },
   })
-  let routes : Array[(String, settings::Route, String)] = [("appearance", settings::Route::Appearance, sf::t("web-pages.settings.nav.appearance")), ("notifications", settings::Route::Notifications, sf::t("web-pages.settings.nav.notifications")), ("permissions", settings::Route::Permissions, sf::t("web-pages.settings.nav.permissions")), ("archive", settings::Route::Archiving, sf::t("web-pages.archiving.title")), ("memory", settings::Route::Memories, sf::t("web-pages.settings.nav.memory")), ("security", settings::Route::Security, sf::t("web-pages.security.title")), ("vault", settings::Route::Vault, sf::t("web-pages.vault.title")), ("changelog", settings::Route::Changelog, sf::t("web-pages.settings.nav.changelog")), ("about", settings::Route::About, sf::t("web-pages.settings.nav.about"))]
-  for p in routes {
-    let (key, route, label) = p
+  // every workspace of the person's but the one in view, by its name: switched to (the rail's and the list's switch)
+  let (_, spaces, _, _) = sfbase::workspace_in_view(src)
+  for x in spaces {
+    if x.id == w.id {
+      continue
+    }
+    let to = x.id
     all.push(sfpages::Offered::{
-      id: "settings." + key,
+      id: "workspace." + to,
+      group: "workspace",
+      label: x.name,
+      words: "workspace switch 工作区 切换 " + x.email,
+      icon: "users",
+      keys: "",
+      typed: true,
+      version: "",
+      station: "",
+      run: fn() { sfpages::switch_workspace(src, to) },
+    })
+  }
+  // every page of the settings and every setting on one, as the settings' own search finds them (its list's rows and
+  // what is under each: sfpages' settings_everywhere), each by its name, under the row it is on
+  let core = sfbase::settings_core(src, w)
+  let here = settings::here_of(core, w.id, w.name)
+  for row in sfpages::settings_everywhere(core, here) {
+    let route = row.route
+    let child = row.key.starts_with("find/")
+    all.push(sfpages::Offered::{
+      id: "settings." + row.key,
       group: "settings",
-      label: label,
-      words: "",
+      label: if child { row.line + " › " + row.title } else { row.title },
+      words: row.words + " " + row.line,
       icon: "settings",
       keys: "",
       typed: true,

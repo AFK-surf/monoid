@@ -803,15 +803,30 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
               None => false
             }
           }
-          let tone = fn() { if here() || apart() { "" } else { settings::text(settings::field(marks(), id), "tone") } }
+          // (what waits there marked on this rail too while it is in a window of its own: that window may be behind
+          // another, and its mark is what says to go to it)
+          let tone = fn() { if here() { "" } else { settings::text(settings::field(marks(), id), "tone") } }
+          // (its stations not followed from here while another is in view: the network page's 同步, turned off)
+          let unfollowed = fn() {
+            !here() && !apart() && settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "otherWorkspaces") == "off"
+          }
           let label = fn() {
             let name = collections::opt_map(it(), fn(x) { x.name }).unwrap_or("")
-            let said = if apart() { sf::t("web-pages.chatWindow.inWindow") } else { settings::text(settings::field(marks(), id), "label") }
-            if here() || said == "" {
-              name
-            } else {
-              name + " · " + said
+            if here() {
+              return name
             }
+            let said : Array[String] = [name]
+            if apart() {
+              said.push(sf::t("web-pages.chatWindow.inWindow"))
+            }
+            let waiting = settings::text(settings::field(marks(), id), "label")
+            if waiting != "" {
+              said.push(waiting)
+            }
+            if unfollowed() {
+              said.push(sf::t("web-main.rail.notFollowed"))
+            }
+            said.join(" · ")
           }
           let key = rail_key_node(row, tips, at, here, label, fn() {
             if !here() {
@@ -853,7 +868,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
             // in a window of its own: the mark a chat's row has for one (sfpages' chat_row_node); only where windows open
             // in this run at all: no node of it on a rail anywhere else
             if ui::windows_here() {
-              k.sq.show(apart, fn(m) {
+              k.sq.show(fn() { apart() && tone() == "" }, fn(m) {
                 m.over(.Is(true)) |> ignore
                 rail_hung_node(m, at, fn() { 1.0 }, rail_apart_node, under?=under, glass?=glass)
               })

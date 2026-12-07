@@ -523,7 +523,9 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     None | Some(base_codec::Json::Null) => false
     _ => true
   }
-  if !mine_row || connected {
+  // (a chat of a connect's thread (Slack, Feishu, Comma) is told in its platform as it goes: here only what waits on
+  // its person or went wrong for them, notices.ts `connected`)
+  if !mine_row {
     return None
   }
   // (a chat an agent leads tells its leader, not its people: decisions.led)
@@ -630,6 +632,9 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     let first = views::plain_text_preview(last_text.split("\n\n")[0], lang=lang)
     let rest = if first.length() >= "⚠️".length() { first.slice("⚠️".length(), first.length()) } else { "" }
     return Some(("failed", notice_body("failed", "", nh_js_trim(rest), lang)))
+  }
+  if connected {
+    return None
   }
   let unread = match base_codec::json_get(row, "unread") {
     Some(base_codec::Json::Bool(true)) => true

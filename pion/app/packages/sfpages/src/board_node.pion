@@ -71,6 +71,8 @@ struct BoardOwn {
   items_by : signals::KeyedList[String, sfbase::ChatItem]
   items : () -> Array[sfbase::ChatItem]
   drafts_by : () -> collections::OrderedMap[String, sfbase::BoardDraft]
+  /// The drafts a project's or a tag's filter keeps out of 待派发 (a draft has neither), said in its place.
+  drafts_hidden : () -> Int
   stations_by : signals::KeyedList[String, sfbase::StationChoice]
   me : () -> String
   mut columns : () -> Array[(String, String)]
@@ -416,16 +418,19 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
     }
   }, loc="src/sfpages/board_node.pion@stillfail")
   let items = fn() { items_now.get() }
-  let drafts_now = signals::computed(fn(_) {
+  let drafts_filtered = fn() {
     let w = ws()
-    if sfbase::workspace_projects_on(src, w) &&
-    (sfbase::project_filter_of(w) is .Named(_) || sfbase::tag_filter_of(w) is Some(_)) {
+    sfbase::workspace_projects_on(src, w) && (sfbase::project_filter_of(w) is .Named(_) || sfbase::tag_filter_of(w) is Some(_))
+  }
+  let drafts_now = signals::computed(fn(_) {
+    if drafts_filtered() {
       []
     } else {
-      sfbase::board_drafts_of(src, w)
+      sfbase::board_drafts_of(src, ws())
     }
   }, loc="src/sfpages/board_node.pion@stillfail")
   let drafts = fn() { drafts_now.get() }
+  let drafts_hidden = signals::computed(fn(_) { if drafts_filtered() { sfbase::board_drafts_of(src, ws()).length() } else { 0 } }, loc="src/sfpages/board_node.pion@stillfail")
   let drafts_map = signals::computed(fn(_) { collections::ordered_map_from_array(collections::arr_map(drafts(), fn(d) { (d.id, d) })) }, loc="src/sfpages/board_node.pion@stillfail")
   let stations_now = signals::computed(fn(_) {
     let rows = match workspace() {
@@ -460,6 +465,7 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
     items_by: v.keyed_by(items, sfbase::row_name),
     items: items,
     drafts_by: fn() { drafts_map.get() },
+    drafts_hidden: fn() { drafts_hidden.get() },
     stations_by: v.keyed_by(fn() { stations_now.get() }, fn(c) { c.station }),
     me: fn() { me_now.get() },
     columns: fn() { [] },
@@ -1268,7 +1274,7 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
   let ends = if wide { (0.0, 0.0) } else { (board_pad, board_pad) }
   let rows = fn() {
     let out = collections::arr_map(cards(), fn(k) { CardRow(k) })
-    if out.is_empty() && (key != "draft" || (wide && !sfbase::board_adding.get())) {
+    if out.is_empty() && (key != "draft" || (own.drafts_hidden)() > 0 || (wide && !sfbase::board_adding.get())) {
       out.push(EmptyRow)
     }
     out
@@ -1286,7 +1292,17 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
         }
         EmptyRow => {
           row.padding(.Is((ends.0 + 4.0, 6.0, ends.1 + 4.0, 6.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-          sf::words_node(row, fn() { if key == "draft" { board_words("empty-draft") } else { board_words("empty") } }, fn() {
+          // (待派发's drafts a filter keeps out, said: never an empty column that is not)
+          sf::words_node(row, fn() {
+            let hidden = (own.drafts_hidden)()
+            if key == "draft" && hidden > 0 {
+              sf::t("web-main.board.drafts_hidden", args=[("n", hidden.to_string())])
+            } else if key == "draft" {
+              board_words("empty-draft")
+            } else {
+              board_words("empty")
+            }
+          }, fn() {
             card_meta_look
           }, loc="src/sfpages/board_node.pion@stillfail")
           |> ignore

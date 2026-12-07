@@ -1,5 +1,6 @@
 // Workspace project & tag summaries (`projects`, `project`, `tags` topics), `PROJECTS.jsonl` info sync/caching,
-// and project/classification operations (`chat.classify`, `proposal.resolve`, `project.updateInfo`, `project.rename`, `project.merge`).
+// and project/classification operations (`chat.classify`, `proposal.resolve`, `project.updateInfo`, `project.rename`, `project.merge`,
+// `tag.rename`, `tag.delete`).
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
 import type { Call } from "../core/calls.ts";
@@ -814,6 +815,39 @@ export function fetchProjectsInfo(inner: Inner, address: string): Effect.Effect<
 
 type ProjectsCall = Extract<Call, { kind: "projects" }>;
 
+/// At most this many chats a tag's rename or removal (`tag.rename`, `tag.delete`) reaches: those this device keeps
+/// listed with it, the newest first.
+export const TAG_CHATS_MOST = 500;
+
+/// A chat's tags with `from` put as `to` (none: taken off), each once, in their order.
+export function retagged(tags: readonly string[], from: string, to: string | null): string[] {
+  const out: string[] = [];
+  for (const tag of tags) {
+    const next = tag === from ? to : tag;
+    if (next !== null && !out.includes(next)) out.push(next);
+  }
+  return out;
+}
+
+/// One chat's project or tags put as a member puts them (`PUT /threads/:thread/classification`, `body` what is given):
+/// shown so at once, as it was again where the station refuses it.
+function classifyOne(core: Inner, station: string, thread: number, body: Record<string, unknown>): Effect.Effect<unknown, CoreError> {
+  return Effect.gen(function* () {
+    const changeId = core.views.local.changing(station, thread, "", { projectLocked: true, ...body }, null);
+    const out = yield* Effect.result(ask(core, station, "PUT", `/threads/${thread}/classification`, body));
+    if (out._tag === "Failure") {
+      core.views.local.changed(changeId, false, core.data.rowsRev(station));
+      return yield* Effect.fail(out.failure);
+    }
+    core.views.local.changed(changeId, true, core.data.rowsRev(station));
+    // Refresh PROJECTS.jsonl cache if a non-empty project was assigned (station auto-registers it).
+    if (typeof body.project === "string" && body.project !== "") {
+      core.scheduler.enqueue(station, `projectsInfo/${station}`, Priority.background, Effect.ignore(fetchProjectsInfo(core, station)));
+    }
+    return out.success;
+  });
+}
+
 export function install(inner: Inner): void {
   inner.stations.also.push({
     read: (address) => Effect.ignore(fetchProjectsInfo(inner, address)),
@@ -843,27 +877,32 @@ export function install(inner: Inner): void {
           const thread = typeof p.thread === "number" ? p.thread : null;
           if (station === null || thread === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.projects.invalidParams")));
           const body: Record<string, unknown> = {};
-          const overlay: Record<string, unknown> = { projectLocked: true };
-          if ("project" in p && p.project !== undefined) {
-            body.project = p.project;
-            overlay.project = p.project;
+          if ("project" in p && p.project !== undefined) body.project = p.project;
+          if ("tags" in p && p.tags !== undefined) body.tags = p.tags;
+          return yield* classifyOne(core, station, thread, body);
+        }
+        case "renameTag":
+        case "deleteTag": {
+          const ws = c.scope;
+          const from = str(p.from);
+          const to = c.name === "renameTag" ? (typeof p.to === "string" ? p.to.trim() : "") : null;
+          if (from === null || to === "" || to === from) return yield* Effect.fail(CoreError.invalid(t("core-misc.projects.invalidParams")));
+          if (viewerRoleIn(core, ws) === "viewer") return yield* Effect.fail(new CoreError("http_403", t("core-misc.presets.readOnly"), 403));
+          // (each chat this device keeps listed with it, of every full station of the workspace, newest first: its tags
+          // put as they are with `from` taken off or put as `to`, one chat after another, as its row's picker puts them)
+          const stations = stationsOf(core, ws).filter((s) => !s.rig && core.data.listed(s.address, "chats")).map((s) => s.address);
+          const found = stations.length === 0 ? [] : core.data.chatFound(CHAT_READS.windowTag, { stations, mine: false, hidden: 2 as const, watching: false, threads: [], sessions: [], limit: TAG_CHATS_MOST, tag: from, projectMode: 0 as const });
+          let changed = 0;
+          let failed = 0;
+          for (const f of found) {
+            const thread = get(f.record, "thread");
+            if (typeof thread !== "number") continue;
+            const tags = retagged(arr(get(f.record, "tags")).filter((x): x is string => typeof x === "string"), from, to);
+            const out = yield* Effect.result(classifyOne(core, f.station, thread, { tags }));
+            if (out._tag === "Failure") failed++;
+            else changed++;
           }
-          if ("tags" in p && p.tags !== undefined) {
-            body.tags = p.tags;
-            overlay.tags = p.tags;
-          }
-          const changeId = core.views.local.changing(station, thread, "", overlay, null);
-          const out = yield* Effect.result(ask(core, station, "PUT", `/threads/${thread}/classification`, body));
-          if (out._tag === "Failure") {
-            core.views.local.changed(changeId, false, core.data.rowsRev(station));
-            return yield* Effect.fail(out.failure);
-          }
-          core.views.local.changed(changeId, true, core.data.rowsRev(station));
-          // Refresh PROJECTS.jsonl cache if a non-empty project was assigned (station auto-registers it).
-          if (typeof body.project === "string" && body.project !== "") {
-            core.scheduler.enqueue(station, `projectsInfo/${station}`, Priority.background, Effect.ignore(fetchProjectsInfo(core, station)));
-          }
-          return out.success;
+          return { changed, failed };
         }
         case "resolveProposal": {
           const station = str(p.station);

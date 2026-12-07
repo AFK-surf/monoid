@@ -233,7 +233,8 @@ export function searchView(src: SearchSource, chats: J, view: Topic): Value {
   const notes: string[] = [];
   if (older.length > 0) notes.push(t("core-views.search.older", { names: older.join("、") }));
   const offline = stations.filter((s) => !s.online).map((s) => s.name);
-  if (offline.length > 0) notes.push(t("core-views.search.offlineStations", { names: offline.join("、") }));
+  // (none of them reached: what is found is only what this device keeps, said so rather than as a station's silence)
+  if (offline.length > 0) notes.push(offline.length === stations.length ? t("core-views.search.cacheOnly") : t("core-views.search.offlineStations", { names: offline.join("、") }));
   // Those whose title has all words first, then active before archived; among non-title hits, local matches stay
   // ahead of station-only body hits; then the newest; one list across stations.
   items.sort((a, b) => {

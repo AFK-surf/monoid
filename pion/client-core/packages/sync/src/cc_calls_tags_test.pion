@@ -1,0 +1,13 @@
+// `retagged` as `client/core-ts/src/views/projects.ts` `retagged` (test/projects-core.test.ts).
+
+test "a tag put another way, merged into one there already, or taken off" {
+  if retagged(["bug", "ui", "p1"], "ui", Some("design")) != ["bug", "design", "p1"] {
+    panic("put in its place")
+  }
+  if retagged(["bug", "ui", "design"], "ui", Some("design")) != ["bug", "design"] {
+    panic("merged: once")
+  }
+  if retagged(["bug", "ui"], "ui", None) != ["bug"] {
+    panic("taken off")
+  }
+}
