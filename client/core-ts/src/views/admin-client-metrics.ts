@@ -24,11 +24,10 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
   const histograms = get(window, "histograms"), dims = get(window, "dims");
   const total = (key: string) => number(get(counts, key)) ?? 0;
   const percentile = (key: string, p: "p50" | "p95" | "p99") => number(get(get(histograms, key), p));
-  const attempts = total("connect_attempts"), failures = total("connect_failures");
-  const success = percent(attempts - failures, attempts);
   const backFinished = total("back_samples") - total("back_again");
   const wakeSuccess = percent(Math.max(0, backFinished - total("back_unreached_30s")), backFinished);
   const firstPageReadyP95 = percentile("first_page_ready", "p95");
+  const firstPageUnready = Math.max(0, total("first_page_expired") - total("first_page_ready_late"));
   const selected = RANGES.map((id) => ({ id, label: t(`core-views.admin.relay.range.${id}`) }));
   const empty = get(window, "empty") !== false;
 
@@ -41,12 +40,12 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
         : missing,
     };
   };
-  const stats = (id: string, fields: string[]): Table => ({
+  const stats = (id: string, fields: string[], extra: Record<string, number> = {}): Table => ({
     id, title: word(id), columns: [word("metric"), word("value")],
-    rows: fields.map((key) => ({
-      label: word(key),
-      cells: [key === "max_ms" || key === "gpu_max_ms" ? millis(total(key)) : count(total(key))],
-    })),
+    rows: fields.map((key) => {
+      const value = key in extra ? extra[key]! : total(key);
+      return { label: word(key), cells: [key === "max_ms" || key === "gpu_max_ms" ? millis(value) : count(value)] };
+    }),
   });
   const distribution = (id: string, keys: string[], show: (n: number | null) => string, withP99 = false): Table => ({
     id, title: word(id), columns: [word("metric"), word("samples"), "p50", "p95", ...(withP99 ? ["p99"] : [])],
@@ -113,7 +112,7 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
       ],
       tables: [
         distribution("syncDistribution", ["first_page_ready", "back_contact", "station_open"], syncLatency, true),
-        stats("wakeOutcomes", ["back_samples", "back_survived", "back_reopened_resumed", "back_reopened_afresh", "back_unreached_30s", "back_again"]),
+        stats("wakeOutcomes", ["back_samples", "back_survived", "back_reopened_resumed", "back_reopened_afresh", "back_unreached_30s", "back_again", "first_page_expired", "first_page_unready", "chat_open_cancelled"], { first_page_unready: firstPageUnready }),
         stats("stationOpenOutcomes", ["station_open_ok", "station_open_failures", "station_resumed", "station_afresh", "race_old", "race_new", "race_neither", "race_main_timeout"]),
       ],
     },
@@ -126,7 +125,7 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
       tables: [
         distribution("uiDistribution", ["first_page", "chat_open", "chat_send"], latency),
         stats("hangDetails", ["hang_windows", "stalls", "hangs", "moved_over_8", "gpu_dropped", "max_ms", "gpu_max_ms", "hang_clock_outliers"]),
-        stats("barDetails", ["bar_slow", "bar_failed", "bar_cut", "first_page_expired", "chat_open_cancelled"]),
+        stats("barDetails", ["bar_slow", "bar_failed", "bar_cut"]),
         stats("sendDetails", ["send_live", "send_failed", "send_timeout", "send_superseded"]),
         breakdown("platform"), breakdown("version"), breakdown("error_source"),
       ],

@@ -3,7 +3,7 @@ const LATENCY = [16, 33, 50, 100, 150, 250, 400, 600, 1000, 1500, 2500, 4000, 60
 const SYNC_LATENCY = [25, 50, 100, 200, 350, 500, 750, 1000, 1500, 2500, 4000, 6000, 10000, 15000, 20000, 30000, 45000, 60000, 120000, Infinity];
 const SPEED = [50e3, 100e3, 250e3, 500e3, 1e6, 2e6, 5e6, 10e6, 25e6, 50e6, 100e6, Infinity];
 export const MAX_VALID_FRAME_MS = 60_000;
-const MAX_SYNC_MS = 120_000;
+const MAX_CLOCK_JUMP_MS = 3_600_000;
 const MAX_BACK_MS = 30_500;
 export const HISTOGRAMS = {
   first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
@@ -14,7 +14,7 @@ export type Histogram = keyof typeof HISTOGRAMS;
 export const MAXIMA = ["max_ms", "gpu_max_ms"] as const;
 export const COUNTS = [
   "hang_windows", "stalls", "hangs", "moved_over_8", "gpu_dropped", "hang_clock_outliers",
-  "chat_open_cancelled", "first_page_expired", "first_page_ready_count",
+  "chat_open_cancelled", "first_page_expired", "first_page_ready_count", "first_page_ready_late",
   "bar_slow", "bar_failed", "bar_cut", "client_errors",
   "send_live", "send_failed", "send_timeout", "send_superseded",
   "connect_attempts", "connect_failures", "hedged", "rebound", "route_samples", "station_samples", "station_reconnects",
@@ -176,7 +176,7 @@ export function extractClientMetrics(
             histogram("first_page", ms);
             if (get("expired") === true) {
               count("first_page_expired");
-            } else if (ms <= MAX_SYNC_MS) {
+            } else if (ms <= MAX_CLOCK_JUMP_MS) {
               // Fast starts (< first_page_ms) emit only app.first_page(expired!=true); merge them with
               // app.first_page_ready for an unbiased full distribution of first-page data readiness.
               count("first_page_ready_count");
@@ -186,8 +186,9 @@ export function extractClientMetrics(
           }
           case "app.first_page_ready": {
             const ms = n("duration_ms") ?? duration(span);
-            if (ms === undefined || ms > MAX_SYNC_MS) continue;
+            if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
             count("first_page_ready_count");
+            count("first_page_ready_late");
             histogram("first_page_ready", ms);
             break;
           }
@@ -254,11 +255,11 @@ export function extractClientMetrics(
           case "station.reconnect": {
             count(span.name === "station.connect" ? "station_samples" : "station_reconnects");
             if (isErrorStatus(span)) {
-              count("station_open_failures");
+              if (get("cancelled") !== true) count("station_open_failures");
             } else {
               count("station_open_ok");
               const ms = duration(span);
-              if (ms !== undefined && ms <= MAX_SYNC_MS) histogram("station_open", ms);
+              if (ms !== undefined && ms <= MAX_CLOCK_JUMP_MS) histogram("station_open", ms);
               if (get("resumed") === true) count("station_resumed");
               else if (get("resumed") === false) count("station_afresh");
             }
@@ -269,13 +270,11 @@ export function extractClientMetrics(
             const opened = n("back.opened_ms");
             const heard = n("back.heard_ms");
             const end = text(get("back.end"));
+            // Only reopened streams carry reconnect latency; survived streams' heard_ms reflects the 25s
+            // keepalive phase rather than user wait, so survived streams count in back_survived alone.
             // Guard against wall-clock jumps in older TS clients (BACK_WATCH_MS is 30s).
             const validOpened = opened !== undefined && opened <= MAX_BACK_MS ? opened : undefined;
-            const validHeard = heard !== undefined && heard <= MAX_BACK_MS ? heard : undefined;
-            const contact = validOpened !== undefined && validHeard !== undefined
-              ? Math.min(validOpened, validHeard)
-              : (validOpened ?? validHeard);
-            if (contact !== undefined) histogram("back_contact", contact);
+            if (validOpened !== undefined) histogram("back_contact", validOpened);
             const unreached = end === "quiet" && opened === undefined && heard === undefined;
             if (end === "again") count("back_again");
             else if (opened !== undefined) count(get("back.resumed") === true ? "back_reopened_resumed" : "back_reopened_afresh");
@@ -284,7 +283,7 @@ export function extractClientMetrics(
             for (const row of [dimension("network", network, false), dimension("platform", platform, false), dimension("version", version, false)]) {
               row.sync_n = sum(row.sync_n ?? 0, 1);
               if (unreached) row.sync_fail = sum(row.sync_fail ?? 0, 1);
-              if (contact !== undefined) observe(row.sync ??= [], SYNC_LATENCY, contact);
+              if (validOpened !== undefined) observe(row.sync ??= [], SYNC_LATENCY, validOpened);
             }
             break;
           }

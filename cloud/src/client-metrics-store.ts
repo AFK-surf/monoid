@@ -59,12 +59,14 @@ export function putClientMetrics(sql: SqlStorage, delta: ClientMetricsDelta, now
   }
 }
 
-export function readClientMetrics(sql: SqlStorage, now: number): ClientMetricsView {
+export function readClientMetrics(sql: SqlStorage, now: number, officialRelays?: ReadonlySet<string>): ClientMetricsView {
   const slots = sql.exec<SlotRow>("SELECT slot, data FROM client_metrics_slots WHERE slot >= ?", windowOf(now, "week").start).toArray();
   const dims = sql.exec<DimRow>("SELECT bucket, kind, dim, data FROM client_metrics_dims WHERE bucket >= ?", dimsStart(now, "week")).toArray();
   return clientMetricsView(now,
     slots.map(({ slot, data }) => ({ slot, metrics: JSON.parse(data) as Metrics })),
-    dims.map(({ bucket, kind, dim, data }) => ({ bucket, kind, dim, metrics: JSON.parse(data) as DimMetrics })),
+    dims.map(({ bucket, kind, dim, data }) => ({
+      bucket, kind, dim: kind === "via" ? sanitizeVia(dim, officialRelays) : dim, metrics: JSON.parse(data) as DimMetrics,
+    })),
   );
 }
 
