@@ -724,3 +724,50 @@ test "a borrowed copy never runs on its host, and runs where it is lent" {
   let plain = project_world_json(parse("{\"stations\":[{\"id\":\"b\",\"online\":true}],\"accounts\":[{\"id\":\"own\",\"hostStationId\":\"b\"}]}"))
   sched_must(json_path(plain, "accounts.0.borrowedCopy").length() == 0, form::json_stringify(plain))
 }
+
+test "a copy that says borrowedCopy keeps it whatever fullAccountStations says" {
+  let fulls = [",\"fullAccountStations\":[\"a\",\"b\"]", ""]
+  let mut i = 0
+  while i < fulls.length() {
+    let w = project_world_json(parse(
+      "{\"stations\":[{\"id\":\"a\",\"online\":true},{\"id\":\"b\",\"online\":true,\"scheduling\":{\"accountSummary\":[]}}],\"accounts\":[{\"id\":\"copy\",\"runtime\":\"codex\",\"hostStationId\":\"b\",\"borrowedCopy\":true,\"shareScope\":{\"stations\":[\"a\"]}}]" +
+      fulls[i] +
+      "}",
+    ))
+    sched_must(path_str(w, "accounts.0.borrowedCopy") == "true", form::json_stringify(w))
+    let on = fn(target : String) -> form::Json {
+      decide_json(form::Json::Obj([
+        ("policy", parse("{\"version\":1}")),
+        ("world", w),
+        ("request", parse("{\"kind\":\"chat_placement\",\"runtime\":\"codex\",\"explicitStation\":\"" + target + "\"}")),
+      ]))
+    }
+    sched_must(path_str(on("b"), "decision.action") == "reject", "never on its host #" + i.to_string())
+    sched_must(path_str(on("a"), "decision.selected.accountId") == "copy", "where it is lent #" + i.to_string())
+    i = i + 1
+  }
+}
+
+test "a share scope with an invalid key of its own is refused everywhere" {
+  let raw_scope = "{\"matchLabels\":{\"pool\":\"gpu\"},\"invalid\":false}"
+  let labels = parse("{\"pool\":\"gpu\"}")
+  sched_must(!matches_share_selector_json(parse(raw_scope), labels, ""), "the matcher refuses it")
+  let policy = parse("{\"version\":1,\"accountPolicies\":[{\"profileId\":\"lent\",\"shareScope\":" + raw_scope + "}]}")
+  sched_must(jbool(validate_policy_json(policy), "ok", true) == false, "validation refuses it")
+  let out = decide_json(form::Json::Obj([
+    ("policy", parse("{\"version\":1}")),
+    (
+      "world",
+      parse(
+        "{\"targets\":[{\"id\":\"gpu-1\",\"labels\":{\"pool\":\"gpu\"}}],\"accounts\":[{\"id\":\"lent\",\"hostStationId\":\"node-a\",\"shareScope\":" +
+        raw_scope +
+        "}]}",
+      ),
+    ),
+    ("request", parse("{\"kind\":\"chat_placement\"}")),
+  ]))
+  sched_must(path_str(out, "decision.action") == "reject", "the run refuses it")
+  // (a good one given back reads good; a bad one stays bad)
+  let good = share_selector_of(parse("{\"matchLabels\":{\"pool\":\"gpu\"}}"))
+  sched_must(!jbool(share_selector_of(good), "invalid", false) && matches_share_selector_json(good, labels, ""), "good stays good")
+}

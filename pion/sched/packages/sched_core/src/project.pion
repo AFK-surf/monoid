@@ -20,8 +20,9 @@
 ///| - `usage.cpu` from `load.cpuBusy` (a share, or `{share}`), `gpu` where `load.gpus` lists one; taints as given,
 ///|   but an `expiresAtMs` of 0 (in force for good) said as none.
 ///| - Accounts: those given (`accounts`: a station's own profiles and copies lent to it) are kept as they are, and the
-///|   stations named in `fullAccountStations` (whose every account is among them) are read no further; one of them
-///|   hosted by a station not named is a copy lent to it (`borrowedCopy`), which never runs on its host. Every other
+///|   stations named in `fullAccountStations` (whose every account is among them) are read no further. A copy of
+///|   another station's account says so itself (`borrowedCopy: true`, kept as given) and never runs on its host;
+///|   where `fullAccountStations` is given, one hosted by a station it does not name is marked so too. Every other
 ///|   station's `scheduling.accountSummary` buckets with a usable account become one account each, scoped to that
 ///|   station alone (`summary:<station>:<index>`, its egress group the bucket's alone; `[]`: it has none). A summary
 ///|   carries no profile, so the station folds the workspace's `accountPolicies` into its buckets before it says them. A station from before that says no summary

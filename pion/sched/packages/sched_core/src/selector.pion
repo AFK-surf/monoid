@@ -38,9 +38,9 @@ pub let selector_keys : Array[String] = ["matchLabels", "matchExpressions", "egr
 
 let expression_keys : Array[String] = ["key", "operator", "values"]
 
-///| The keys a `shareScope` with a share selector may have (`invalid`: one `share_selector_of` gave back).
+///| The keys a `shareScope` with a share selector may have (an `invalid` one `share_selector_of` gave back stays so).
 let share_scope_selector_keys : Array[String] = [
-  "all", "auto", "stations", "selector", "matchLabels", "matchExpressions", "egressGroup", "invalid",
+  "all", "auto", "stations", "selector", "matchLabels", "matchExpressions", "egressGroup",
 ]
 
 fn expression_holds(e : form::Json, labels : form::Json) -> Bool {
@@ -155,7 +155,7 @@ pub fn share_selector_of(share_scope : form::Json) -> form::Json {
     return form::Json::Null
   }
   let sel = if wrapped { jfield(share_scope, "selector") } else { share_scope }
-  let mut invalid = jbool(share_scope, "invalid", false) || (wrapped && direct) ||
+  let mut invalid = (wrapped && direct) ||
   !only_keys(share_scope, share_scope_selector_keys) ||
   (wrapped && !only_keys(sel, selector_keys))
   match sel {
