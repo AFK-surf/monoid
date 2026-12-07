@@ -240,6 +240,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   let formatted = format_incoming_message(text_column(row,"incoming"), text_column(row,"incoming_attachments"), text_column(row,"incoming_quotes"))
   let unfetched = if mark.letter { "" } else { format_unfetched_files_for_entry(db, mark.thread, mark.n, address) }
   let body = if unfetched == "" { formatted } else if formatted == "" { unfetched } else { formatted + "\n\n" + unfetched }
+  let time_attr = message_time_attr(text_column(row, "incoming_surface"), seen, pending_row_at(row).to_int64())
   let ts_attr = if seen != "" { " ts=\"" + seen + "\"" } else { "" }
   let before_attr = match before_ts {
     Some(b) if b != "" => " before=\"" + b + "\""
@@ -255,7 +256,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   } else {
     ""
   }
-  self.messages.push("<message thread=\""+address+"\""+from_attr+ts_attr+before_attr+">\n"+body+"\n</message>")
+  self.messages.push("<message thread=\""+address+"\""+time_attr+from_attr+ts_attr+before_attr+">\n"+body+"\n</message>")
 }
 
 fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Unit {

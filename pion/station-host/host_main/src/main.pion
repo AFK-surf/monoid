@@ -535,6 +535,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let memory = host_upkeep::MemoryHandle::start(w,owners,data,reader,plane)
     // (the workspaces' installed plugins kept level with their other full stations: host_plugins, `plugin.*`)
     let plugins = host_plugins::PluginsHandle::start(w,owners,data,plane)
+    let plugin_tools = plugins.tools
     // (a workspace's PROJECTS.jsonl changed: its members' devices told `projects`, events.ts `projectsChanged`)
     spawn(owners, fn() -> Unit {
       while true {
@@ -573,7 +574,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let launcher_control_fd = control.fd
     let status_procs = host_sessions::StatusProcesses::new()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools)) {
         Err(e) => { host_upkeep::station_log_error(w, "sessions", "sessions actor failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }

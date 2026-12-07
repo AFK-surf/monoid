@@ -85,11 +85,13 @@ SHARED_STATION_PREFIXES = (
     "pion/base/packages/base_codec/",
 )
 
-# Packages only the station host links (host_plugins): a change runs the host's jobs, as its own source does; their
+# Packages only the station host links (host_plugins, and the example its tests run): a change runs the host's jobs, as its own source does; their
 # tests run in their own workspace's workflow.
 HOST_ONLY_SHARED_PREFIXES = (
     "pion/plugin_registry/packages/plugin_registry/",
     "pion/plugin_sdk/packages/plugin_proto/",
+    "pion/plugin_sdk/examples/tool_linear_demo/manifest.json",
+    "pion/wasm_vm/packages/wasm_vm/",
 )
 
 SHELL_NATIVE_PREFIXES = (

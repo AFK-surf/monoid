@@ -167,13 +167,17 @@
         {
           "file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion",
           "test": "tier models: Devin Fusion pairs a check offers stay when named, not otherwise"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/acp_drivers_live_parity_test.pion",
+          "test": "parity(devin): live subprocess acp_exchange authenticates with devin_key, sets Bypass Permissions, streams turn, and emits live events"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full mock Devin CLI child-process streaming turn, mid-turn steering, resume, cancel, and quota probe E2E assertions"
+        "station/test/devin.test.ts:266-316,356-450,461+: mid-turn steering, cancel, resume, and post-crash deduplicated token accounting through full driver launch"
       ],
-      "notes": "Devin ACP init/Bypass Permissions, per-call token accounting, tier model pairing, and account check parser covered."
+      "notes": "Devin ACP init/authenticate with devin_key, Bypass Permissions mode, live subprocess acp_exchange turn, per-call token accounting, tier models, and account check parser covered; steer/cancel/resume/crash-dedup remains partial."
     },
     {
       "ts_file": "station/test/dirsync-same-hash.test.ts",
@@ -294,13 +298,17 @@
         {
           "file": "pion/station-host/host_sessions/src/runtimes_wire_test.pion",
           "test": "pre-spawn launch preparation for dsh, cursor, copilot, and pi"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
+          "test": "parity(dsh): live subprocess dsh_exchange handles open, streaming turn, steer, warm handover adopt, and patch yaml"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live dsh-bridge child-process MCP readiness gating (open/resume waiting for station tools, refusal on missing tools, legacy patch compatibility)"
+        "station/test/dsh-bridge.test.ts:72-139: executing the real station/assets/agents/dsh-bridge.mjs plugin driver (Cordis loader/fiber readiness gating, resume wait, refusal reasons, and legacy patch without tools key)"
       ],
-      "notes": "DSH launch spec, patch yaml, wire handshake parsing, and pre-spawn setup covered."
+      "notes": "DSH launch spec, patch yaml, pre-spawn setup, and Pion consumer-side lacks=tools refusal in dsh_exchange covered; real dsh-bridge.mjs plugin execution remains partial."
     },
     {
       "ts_file": "station/test/dsh.test.ts",
@@ -321,13 +329,17 @@
         {
           "file": "pion/station-host/host_sessions/src/runtimes_wire_test.pion",
           "test": "parse_direct_open_reply handles dsh, cursor, copilot, and pi handshakes"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
+          "test": "parity(dsh): live subprocess dsh_exchange handles open, streaming turn, steer, warm handover adopt, and patch yaml"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live mock DSH process 20-case E2E suite (streaming turn, tool call/result transcript, cancel, steer, warm handover)"
+        "station/test/dsh.test.ts:161-254,338+: live inbox steer delivery, cancel/abort, and real stillfail-runner reattach exactly-once output"
       ],
-      "notes": "DSH line parser, crash replay parser, launch spec, and open handshake covered."
+      "notes": "parse_dsh, bridge launch spec, patch yaml, dsh_session_dir_exists traversal guard, and live subprocess dsh_exchange (open, streaming turn, warm adopt, lacks=tools refusal) covered; live steer/abort/runner-reattach remains partial."
     },
     {
       "ts_file": "station/test/efforts-upgrade-bounded.test.ts",
