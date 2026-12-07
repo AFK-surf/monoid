@@ -344,7 +344,7 @@ fn web_shown_by(n : view::View, s : sfbase::WebSession, close : Option[() -> Uni
 ///|
 /// The page drawn here, in `parent`: its bar over its stage; on a phone its stage to the status bar and its one bar
 /// floating at its foot, liquid glass.
-fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn, keys : WebKeys, on_back : () -> Unit, top : () -> Double, foot : () -> Double) -> Unit {
+fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn, keys : WebKeys, on_back : () -> Unit, _top : () -> Double, foot : () -> Double) -> Unit {
   let view = s.view
   let at = s.at
   // (the window that draws it, as it is made: its title the page's, as the page says it)
@@ -367,10 +367,9 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
   parent.owns(fn() { tips_at.v = Option::None }) |> ignore
   parent.box(fn(col) {
     col.grow(.Is(1.0)).min_height(.Is(Some(0.0))).ground(.By(fn() { sf::theme().p.bg })) |> ignore
-    if way == WebPageIn::Narrow {
-      // (the status bar's room, the page's own ground: nothing over the page)
-      col.box(fn(t) { t.height(.By(fn() { Some(top()) })).shrink(.Is(0.0)) |> ignore }) |> ignore
-    } else {
+    // (on a phone nothing over the page: it goes on under the status bar as Safari's does, the system's web view
+    // keeping its words clear of it by the window's safe area)
+    if way != WebPageIn::Narrow {
       web_top_bar_node(web_bar_row(col, way), s, way, keys, tips)
     }
     col.box(fn(st) {
@@ -457,7 +456,7 @@ fn web_top_bar_node(row_at : view::View, s : sfbase::WebSession, way : WebPageIn
 }
 
 ///|
-/// 引用 in a bar, in `parent`: its mark and its word in a capsule as high and as round as the bar's keys beside it, on
+/// 引用 in a bar, in `parent`: its word alone in a capsule as high and as round as the bar's keys beside it, on
 /// the faint ground the bar's capsules have, deeper under the hand; read out as 引用到对话 (`press` putting the page
 /// in its chat's draft).
 fn web_quote_key_node(parent : view::View, press : () -> Unit, tips : sf::TipLayer) -> Unit {
@@ -468,8 +467,7 @@ fn web_quote_key_node(parent : view::View, press : () -> Unit, tips : sf::TipLay
     .focus_ring_theme()
     .row(.Is(true))
     .height(.By(fn() { Some(side()) }))
-    .padding(.Is((10.0, 0.0, 10.0, 0.0)))
-    .gap(.Is(4.0))
+    .padding(.Is((12.0, 0.0, 12.0, 0.0)))
     .lines_up(.Is(Some(.Middle)))
     .lies_along(.Is(.Middle))
     .radius(.By(fn() { side() / 2.0 }))
@@ -478,7 +476,6 @@ fn web_quote_key_node(parent : view::View, press : () -> Unit, tips : sf::TipLay
       if lit() { p.hover } else { p.neutral_bg }
     }))
     |> ignore
-    sf::icon_node(v, "quote", 14.0, .By(fn() { sf::theme().p.text })) |> ignore
     sf::words_node(v, fn() { sf::t("web-pages.webPage.quoteShort") }, fn() { web_quote_words }) |> ignore
     sf::tip_node(tips, v, fn() { sf::t("web-pages.webPage.quote") }) |> ignore
   })
@@ -641,16 +638,15 @@ fn web_address_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
           sf::words_node(t, fn() { view.page_at().4.trim() }, fn() { address_name_words }).shrink(.Is(1.0)) |> ignore
         })
       }
-    }, end=Some(fn(e) {
+    }, end=Some(fn(slot) {
       // (⟳, the × that stops it while it loads: what the page asks to leave by asked again, sfbase's web_page_reloaded)
-      sf::bar_key_node(e, fn() { if loading() { "close" } else { "refresh" } }, fn() { sf::t(if loading() { "web-pages.webPage.stop" } else { "web-main.preview.reload" }) }, fn() {
+      web_end_key_node(slot, fn() { if loading() { "close" } else { "refresh" } }, fn() { sf::t(if loading() { "web-pages.webPage.stop" } else { "web-main.preview.reload" }) }, fn() {
         if signals::untracked(loading) {
           view.stop_loading()
         } else {
           sfbase::web_page_reloaded(s.at)
         }
-      }, tips=tips)
-      |> ignore
+      }, tips)
     }), progress=fn() {
       if !loading() {
         return Option::None
@@ -661,6 +657,32 @@ fn web_address_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
   })
   |> ignore
 }
+
+///|
+/// The key at the address's end in `slot` (its ⟳, its stop): its mark alone, as far in from the capsule's end as its
+/// words from its start, brighter under the hand; the capsule's whole height to be pressed in, with no ground of its
+/// own (none to sit in the capsule's round).
+fn web_end_key_node(slot : view::View, icon : () -> String, label : () -> String, press : () -> Unit, tips : sf::TipLayer) -> Unit {
+  headless::button(slot, label, fn(_) { press() }, fn(v, b) {
+    let lit = fn() { b.hovered() || b.pressed() || b.focus_shown() }
+    v
+    .focus_ring_theme()
+    .row(.Is(true))
+    .width(.Is(Some(web_end_w)))
+    .height(.By(fn() { Some(sf::theme().bars.field) }))
+    .lines_up(.Is(Some(.Middle)))
+    .lies_along(.Is(.Middle))
+    |> ignore
+    sf::icon_node(v, icon(), sf::theme().bars.icon, .By(fn() { if lit() { sf::theme().p.text } else { sf::theme().p.muted } }), name_now=icon) |> ignore
+    sf::tip_node(tips, v, label) |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// How wide the address's end key is: its mark with 8 either side, past the capsule's own 4 at its end (12 in all, as
+/// its words stand from its start).
+let web_end_w : Double = 32.0
 
 ///|
 /// The most the page's title takes of its address's capsule before its words are cut short (the address the rest).
