@@ -40,6 +40,7 @@ let selection_intent_told : signals::Ref[Bool] = signals::ref_new(false)
 let cmd_quote_told : signals::Ref[Bool] = signals::ref_new(false)
 
 // app_frame.pion: the `plugins` switch last told
+let rate_overlay_told : signals::Ref[Bool] = signals::ref_new(false)
 let plugins_told : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: app_frame.mbt:85:1:30:49
@@ -4166,6 +4167,7 @@ pub let selection_intent_feature : signals::Signal[Bool] = signals::signal(false
 pub let cmd_quote_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // 实验性功能 › 插件 (`plugins`): an agent's ask to install a plugin is drawn as its card only while it is on
+pub let rate_overlay_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 pub let plugins_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: pages.mbt:209:1:62:81
