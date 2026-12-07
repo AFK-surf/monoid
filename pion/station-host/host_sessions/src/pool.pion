@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_mesh"
+import "host_plugins"
 import "host_shim"
 import "http"
 import "host_runtime"
@@ -382,6 +383,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
     spawn(s,fn() -> Unit {
       let dev_worker = move dev_clone
       let inbox = move queue
+      // (this thread's own compiled schedule plugins: a compiled module never leaves the thread that made it)
+      let sched_cache = host_plugins::CompiledSchedCache::new()
       while true {
         match inbox.recv() {
           None => break
@@ -393,7 +396,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerRead(job)) => job.run(w, put_fwd)
           Some(PeerConnectCall(job)) => job.run(w)
           Some(PeerConnectForward(job)) => job.run(w)
-          Some(PeerConnectRoute(job)) => job.run(w)
+          Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
           Some(PeerConnectBots(job)) => job.run(w)
           Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
@@ -434,9 +437,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(SiteSigninLookup(job)) => job.run(w)
           Some(BrowserCall(job)) => job.run()
           Some(BrowserScreenAsked(job)) => job.run()
-          Some(SchedEvaluate(job)) => job.run(w)
-          Some(SchedPlace(job)) => job.run()
-          Some(SchedTask(job)) => job.run()
+          Some(SchedEvaluate(job)) => job.run(w,sched_cache)
+          Some(SchedPlace(job)) => job.run(w,sched_cache)
+          Some(SchedTask(job)) => job.run(w,sched_cache)
           Some(ConnectsAsked(job)) => job.run(w)
           Some(ProjectRenameAsked(job)) => job.run(w)
           Some(PeerRename(job)) => job.run(w)

@@ -13,10 +13,20 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - A member's install is a whole registry their device made and signed: the station signs nothing, takes it only
   through `commit_from` (`policy_of` deciding) at `expectedEpoch + 1` or as the same body signed again, and answers
   409 for anything else that is not a refusal (an epoch moved on meanwhile, a copy as good here), never a silent 200.
-- Schedule plugins are loaded through `load_plugin` for each evaluation on its own thread and their memory let go
-  after it; no instance is kept or handed to another thread. Every failure is fail-open; only a module failing as it
-  loads while still the one installed and ready is a trap (a trap is kept only while its module is installed): what a
-  plugin does as it runs on a member's world is said in the answer alone, or any member could quarantine it.
+- Schedule plugins are taken for each decision on its own thread from one reckoning (whether each may run asked every
+  time), each started in a clean instance whose memory is let go after it; no instance is kept. A compiled module is
+  kept by the deciding thread alone (`CompiledSchedCache`: not `Send`, never handed to another thread), by its
+  module's and manifest's hashes and while `lstat` says its file is unchanged, so a file changed on disk is read and
+  checked again. Every failure is fail-open; only a module failing as it loads while still the one installed and
+  usable is a trap (a trap is kept only while its module is installed): what a plugin does as it runs on a member's
+  world is said in the answer alone, or any member could quarantine it.
+- A plugin's schedule signals (`EmitSchedSignal`, granted `sched.signal`) live in this process alone (`SignalStore`:
+  never on disk, another station or `cloud/`), bounded per run, plugin, target, workspace and in all, each a
+  `PreferNoSchedule` taint living `HOST_MAX_SIGNAL_TTL_MS` at most, so no plugin can take a candidate away. The
+  syncing thread settles a workspace's gate after every change it makes or hears of that could stop a plugin running
+  (`settle_signals`, the rosters too): a plugin the gate leaves out has its signals dropped, any it asks for later
+  (a call still under way) refused, and none read, on the sessions actor too. A decision off the actor also reads
+  only those of plugins its own reckoning finds usable and granted.
 - A member's ask waits in the box without its body or headers, every `Local` counted in its bytes, and reads have a
   bound of their own so they never crowd a write out.
 - A copy is committed only once its modules were read back and checked, the safe-mode policy (a pending lock
