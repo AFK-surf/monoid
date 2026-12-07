@@ -319,20 +319,7 @@ fn ndrag_put_up(src : sfbase::Source, into : sfbase::DriveAt, files : Array[host
     let ups = sfbase::ups
     for f in up {
       let dir = sfbase::dv_join(into.path, sfbase::dv_parent(f.name))
-      ups.serial += 1
-      ups.uploads.push({
-        serial: ups.serial,
-        station: into.station,
-        root: root,
-        dir: dir,
-        name: signals::signal(sfbase::dv_name(f.name)),
-        bytes: f.bytes,
-        sent: signals::signal(0),
-        state: signals::signal("waiting"),
-        error: signals::signal(""),
-        replace: false,
-        id: "",
-      }, loc="src/sfpages/files_drag.pion@stillfail")
+      ups.uploads.push(sfbase::dv_upload_of(into.station, root, dir, sfbase::dv_name(f.name), f), loc="src/sfpages/files_drag.pion@stillfail")
     }
     sfbase::dv_pump(src)
   }

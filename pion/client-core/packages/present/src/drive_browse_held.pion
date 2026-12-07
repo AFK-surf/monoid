@@ -6,6 +6,7 @@
 // (`BrowseDevice`); whom to tell is answered as `BrowseChange`s, the order's change as a `driveViews` patch.
 
 import "base_codec"
+import "views"
 
 /// The most folders each of what is held keeps (`KEPT`).
 pub let BROWSE_KEPT : Int = 2000
@@ -152,7 +153,8 @@ pub struct BrowseOut {
   pub views : Option[base_codec::Json]
 }
 
-/// Where a place is, as its topic (or a call on it) says (`At`).
+/// Where a place is, as its topic (or a call on it) says (`At`); `filter`: what the folder shown is filtered by (its
+/// entries whose names have it, case aside), trimmed and in small.
 struct BrowseAt {
   owner : String
   place : String
@@ -161,6 +163,7 @@ struct BrowseAt {
   root : String
   path : String
   write : Bool
+  filter : String
 }
 
 fn db_str_of(p : base_codec::Json, k : String) -> String {
@@ -184,6 +187,7 @@ fn db_at_of(p : base_codec::Json) -> BrowseAt {
     root: db_str_of(p, "root"),
     path: db_str_of(p, "path"),
     write: db_true(p, "write"),
+    filter: views::js_lower(views::js_trim(db_str_of(p, "filter"))),
   }
 }
 
@@ -219,7 +223,8 @@ fn db_strings(j : Option[base_codec::Json]) -> Array[String] {
 }
 
 /// The place at `at` as the keys take it, its folders read and ordered as they are asked for (once each), with how
-/// many each held before the hidden ones were left out.
+/// many each held before the hidden ones were left out; the folder shown filtered (`at.filter`) as the rows and the
+/// keys go over it, the second whole.
 fn BrowseHeld::place_of(self : BrowseHeld, at : BrowseAt, a : Arrangement, d : BrowseDevice) -> (Place, (String) -> Option[Array[BrowseEntry]], (String) -> Bool) {
   let read : Map[String, Option[Array[BrowseEntry]]] = Map::new()
   let total : Map[String, Int] = Map::new()
@@ -238,10 +243,26 @@ fn BrowseHeld::place_of(self : BrowseHeld, at : BrowseAt, a : Arrangement, d : B
     read.set(folder, v)
     v
   }
+  let matching : Array[Array[BrowseEntry]] = []
   let place = Place::{
     view: at.view,
     path: at.path,
-    entries: fn(folder : String) -> Array[BrowseEntry] { match shown(folder) { Some(es) => es; None => [] } },
+    entries: fn(folder : String) -> Array[BrowseEntry] {
+      let es = match shown(folder) { Some(es) => es; None => [] }
+      if at.filter == "" || folder != at.path {
+        return es
+      }
+      if matching.length() == 0 {
+        let out : Array[BrowseEntry] = []
+        for e in es {
+          if views::js_lower(e.name).contains(at.filter) {
+            out.push(e)
+          }
+        }
+        matching.push(out)
+      }
+      matching[0]
+    },
     open: db_strings(self.trees.map.get(db_key_of(at.owner, at.station, at.root, at.path))),
     write: at.write,
   }
@@ -330,10 +351,12 @@ pub fn BrowseHeld::view(self : BrowseHeld, topic : base_codec::Json, d : BrowseD
   let chosen = self.chosen_at(at)
   let folders : Array[(String, base_codec::Json)] = []
   let count : Array[String] = []
+  // (the count is of the folder whole, whatever it is filtered by: what is in it, not what matches)
   let add = fn(folder : String) -> Array[BrowseEntry] {
     match shown(folder) {
       Some(es) => {
-        folders.push((folder, db_names_json(es)))
+        let rows = (place.entries)(folder)
+        folders.push((folder, db_names_json(rows)))
         if folder == at.path {
           let mut dirs = 0
           for e in es {
@@ -343,7 +366,7 @@ pub fn BrowseHeld::view(self : BrowseHeld, topic : base_codec::Json, d : BrowseD
           }
           count.push((d.count_text)(dirs, es.length() - dirs, es.length() == 0 && has_hidden(folder)))
         }
-        es
+        rows
       }
       None => []
     }

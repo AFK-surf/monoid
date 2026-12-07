@@ -178,7 +178,8 @@ interface MbHostFiles {
 /// host (`blob.hostFile`: the page's File for it, web/host.js H.heldFile), as the native engines' bridge takes them
 /// (client/core-ts/src/hosts/bridge.ts).
 function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
-  const m = message as { call?: unknown; params?: { files?: unknown } } | null;
+  const m = message as { call?: unknown; params?: { files?: unknown; blob?: { hostFile?: unknown } } } | null;
+  if ((m?.call === "drive.upload.part" || m?.call === "drive.upload.release") && typeof m.params?.blob?.hostFile === "number") return withDriveFile(m);
   if (m?.call !== "composer.add" || !Array.isArray(m.params?.files)) return message;
   const out = structuredClone(m) as typeof m & { params: { files: unknown[] } };
   for (const f of out.params.files as { blob?: { hostBytes?: unknown; hostFile?: unknown; type?: unknown } }[]) {
@@ -194,6 +195,26 @@ function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
       else delete f.blob;
     }
   }
+  return out;
+}
+
+/// The files going up into a drive a part at a time, held by the host (`blob.hostFile`: the page's File, taken of
+/// web/host.js H.heldFile as the first part goes), by that id till let go of (`drive.upload.release`).
+const driveHeld = new Map<number, File>();
+
+/// A drive's `drive.upload.part` or `drive.upload.release` of a file the host holds, as the web's core takes it: its
+/// `blob` the page's File (none where the host has it no more: refused by the core as a part with nothing beside it).
+function withDriveFile(m: { call?: unknown; params?: { blob?: { hostFile?: unknown } } }): unknown {
+  const id = m.params?.blob?.hostFile as number;
+  let file = driveHeld.get(id) ?? null;
+  if (file === null && m.call === "drive.upload.part") {
+    file = (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null;
+    if (file !== null) driveHeld.set(id, file);
+  }
+  if (m.call === "drive.upload.release") driveHeld.delete(id);
+  const out = structuredClone(m) as typeof m & { params: { blob?: unknown } };
+  if (file !== null) out.params.blob = file;
+  else delete out.params.blob;
   return out;
 }
 

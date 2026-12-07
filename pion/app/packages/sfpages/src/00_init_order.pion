@@ -9017,6 +9017,24 @@ fn sc_chart_chips() -> ui::Style {
 fn sc_scenes() -> ui::Style {
   css_kept(1633, "row w=Full gap=S1_5 mt=S1 align=ACenter")
 }
+// origin: folder_node.pion: the filter under a folder's head, as wide as a field needs on a wide page
+fn folder_filter_at() -> ui::Style {
+  css_kept(1634, "w=Full max_w=S80 pt=S2")
+}
+
+// origin: folder_node.pion: the filter under a folder's head on a phone: across, as the rows' card under it
+fn folder_filter_across() -> ui::Style {
+  css_kept(1636, "w=Full pt=S2")
+}
+
+// origin: folder_node.pion: the filter's ×, as far in from the small capsule's end (16 its words are in) as from its
+// top ((36 - 28) / 2): concentric with it
+fn folder_filter_clear_at() -> ui::Style {
+  style_kept(1635, fn() { ui::style(mr=sf::room_of(-12.0)) })
+}
+
+// origin: folder_node.pion: nothing matching what a folder is filtered by
+let folder_no_match_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, center=true)
 
 // origin: screen_input_deck_node.pion
 let deck_char_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, weight=ui::Weight::Medium, wrap=false)

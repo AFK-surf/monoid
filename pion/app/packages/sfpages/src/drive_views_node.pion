@@ -309,11 +309,22 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
     }
     let shown_lines = signals::signal(signals::untracked(lines))
     let was_loaded = signals::ref_new(signals::untracked(folder_loaded))
-    l.reacts(fn() { (lines(), folder_loaded()) }, fn(pair) {
-      let (next, loaded_now) = pair
+    // (rows a filter typed takes away or gives back come and go at once, as a search's results do: no move between;
+    // the rows the core answers for it come a frame or more after it is typed, so the next change of rows is that one's)
+    let was_filter = signals::ref_new(signals::untracked(fn() { s.b.filter_words() }))
+    let filtered = signals::ref_new(false)
+    l.reacts(fn() { (lines(), folder_loaded(), s.b.filter_words()) }, fn(pair) {
+      let (next, loaded_now, filter_now) = pair
+      if was_filter.v != filter_now {
+        was_filter.v = filter_now
+        filtered.v = true
+      }
       let was_keys = collections::arr_map(shown_lines.untracked(), fn(x) { x.key })
       let next_keys = collections::arr_map(next, fn(x) { x.key })
-      let live = was_loaded.v && loaded_now && was_keys != next_keys && !view::answering_now()
+      let live = was_loaded.v && loaded_now && was_keys != next_keys && !view::answering_now() && !filtered.v
+      if was_keys != next_keys {
+        filtered.v = false
+      }
       was_loaded.v = loaded_now
       if live {
         view::transition(within=l, fn() { shown_lines.set(next) })

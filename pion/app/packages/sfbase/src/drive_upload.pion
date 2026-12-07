@@ -9,11 +9,16 @@ import "ui"
 
 // Files going up into a folder of a drive (web/src/drive/model.ts upload): picked from
 // the system's picker or dropped, each a row of the folder until it is there, one at a time whatever page is shown; a
-// name taken there asked about on its row. The phone's drive pages and the desktop's files' page show them.
+// name taken there asked about on its row. The phone's drive pages and the desktop's files' page show them. A file the
+// host holds (a phone's video: @hostapi.Picked.held) is never read whole here: the core reads each part of it from the
+// host as it goes (`drive.upload.part` with `blob: {hostFile, size, type}`, as `composer.add` takes one), and lets it
+// go there once it is up or let go of (`drive.upload.release`). One over `dv_file_most` does not go up (its row says
+// so), as the composer's does not.
 
 ///|
 /// A file going up into a folder of a drive: its row in the folder's list until it is
-/// there.
+/// there. `bytes` what was read of it whole, or none where the host holds it (`held` its id there, 0 once let go of:
+/// `src` where the host has it); `size` how big it is.
 pub struct DvUpload {
   pub serial : Int
   pub station : String
@@ -21,11 +26,48 @@ pub struct DvUpload {
   pub dir : String
   pub name : signals::Signal[String]
   pub bytes : Bytes
+  pub mut held : Int
+  pub size : Double
+  pub src : String
   pub sent : signals::Signal[Int]
   pub state : signals::Signal[String]
   pub error : signals::Signal[String]
   pub mut replace : Bool
   pub mut id : String
+}
+
+///|
+/// File `f` picked or dropped, as it goes up into folder `dir` (under `root`) of `station`: waiting its turn.
+pub fn dv_upload_of(station : String, root : String, dir : String, name : String, f : hostapi::Picked) -> DvUpload {
+  ups.serial += 1
+  DvUpload::{
+    serial: ups.serial,
+    station: station,
+    root: root,
+    dir: dir,
+    name: signals::signal(name),
+    bytes: f.bytes,
+    held: f.held,
+    size: if f.held != 0 { f.size } else { f.bytes.length().to_double() },
+    src: f.src,
+    sent: signals::signal(0),
+    state: signals::signal("waiting"),
+    error: signals::signal(""),
+    replace: false,
+    id: "",
+  }
+}
+
+///|
+/// What the host holds of upload `u` let go of there (a file read whole holds nothing): once it is up, or its row is
+/// let go of.
+pub fn dv_up_let_go(src : Source, u : DvUpload) -> Unit {
+  if u.held == 0 {
+    return
+  }
+  let blob : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("hostFile", codec::Json::Number(u.held.to_double(), Option::None)), ("size", codec::Json::Number(u.size, Option::None)), ("type", codec::Json::String(file_type(u.name.get())))])
+  u.held = 0
+  (src.call)("drive.upload.release", codec::Json::Object(collections::ordered_map_from_array([("blob", codec::Json::Object(blob))])), fn(_) { })
 }
 
 ///|
@@ -61,25 +103,13 @@ fn ups_reset() -> Unit {
 pub fn dv_upload_now(src : Source, at : DriveAt) -> Unit {
   let root = at.root.unwrap_or("")
   match
-  ui::pick(hostapi::PickKind::Files, on_got=fn(files) {
+  // (one too big to be read whole held by the host, read a part at a time as it goes: never all of it in memory here)
+  ui::pick(hostapi::PickKind::Files, hold=true, on_got=fn(files) {
     if files.is_empty() {
       return
     }
     for f in files {
-      ups.serial += 1
-      ups.uploads.push(DvUpload::{
-        serial: ups.serial,
-        station: at.station,
-        root: root,
-        dir: at.path,
-        name: signals::signal(f.name),
-        bytes: f.bytes,
-        sent: signals::signal(0),
-        state: signals::signal("waiting"),
-        error: signals::signal(""),
-        replace: false,
-        id: "",
-      }, loc="src/sfbase/drive_upload.pion@stillfail")
+      ups.uploads.push(dv_upload_of(at.station, root, at.path, f.name, f), loc="src/sfbase/drive_upload.pion@stillfail")
     }
     dv_pump(src)
   }) {
@@ -107,6 +137,14 @@ pub fn dv_pump(src : Source) -> Unit {
         dv_pump(src)
         return
       }
+      // (one over the most a file may be, or held by the host no more: not up, said in its row)
+      if u.size > dv_file_most || (u.held == 0 && u.bytes.length().to_double() < u.size) {
+        u.state.set("failed")
+        u.error.set(sf::t(if u.size > dv_file_most { "android-chat.file.tooBig" } else { "android-chat.file.uploadFailed" }))
+        dv_up_let_go(src, u)
+        dv_pump(src)
+        return
+      }
       ups.pumping.set(true)
       u.state.set("going")
       u.sent.set(0)
@@ -122,6 +160,7 @@ pub fn dv_up_done(src : Source, u : DvUpload) -> Unit {
   // (its row kept till the folder's own row of it comes, told by the core's drive topic, a message of its own: the
   // one taking the other's place as it comes, not the list's room going back a moment before it comes (rows_steady.mbt))
   u.state.set("done")
+  dv_up_let_go(src, u)
   ups.pumping.set(false)
   dv_pump(src)
 }
@@ -152,14 +191,14 @@ pub fn dv_up_part(src : Source, u : DvUpload, have : Int, planned : Int) -> Unit
     dv_pump(src)
     return
   }
-  let size = u.bytes.length()
+  // (at most dv_file_most: dv_pump's)
+  let size = u.size.to_int()
   let len = if size - have < planned { size - have } else { planned }
-  let part = collections::bytes_makei(len, fn(i) { u.bytes[have + i] })
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(u.station)), ("root", codec::Json::String(u.root)), ("path", codec::Json::String(dv_join(u.dir, u.name.get()))), ("id", codec::Json::String(u.id)), ("offset", codec::Json::Number(have.to_double(), Option::None)), ("total", codec::Json::Number(size.to_double(), Option::None))])
   if u.replace {
     params.set("replace", codec::Json::True)
   }
-  (src.call_bytes)("drive.upload.part", codec::Json::Object(params), part, fn(r) {
+  let answered = fn(r : Result[codec::Json, codec::Json]) {
     match r {
       Ok(answer) => {
         let entry = match settings::field(Some(answer), "entry") {
@@ -204,7 +243,15 @@ pub fn dv_up_part(src : Source, u : DvUpload, have : Int, planned : Int) -> Unit
         dv_pump(src)
       }
     }
-  })
+  }
+  if u.held != 0 {
+    // (the part read from the host by the core: `length` of it from `offset`)
+    params.set("length", codec::Json::Number(len.to_double(), Option::None))
+    params.set("blob", codec::Json::Object(collections::ordered_map_from_array([("hostFile", codec::Json::Number(u.held.to_double(), Option::None)), ("size", codec::Json::Number(u.size, Option::None)), ("type", codec::Json::String(file_type(u.name.get())))])))
+    (src.call)("drive.upload.part", codec::Json::Object(params), answered)
+  } else {
+    (src.call_bytes)("drive.upload.part", codec::Json::Object(params), collections::bytes_slice(u.bytes, have, have + len), answered)
+  }
 }
 
 ///|
@@ -214,7 +261,12 @@ pub fn dv_up_part(src : Source, u : DvUpload, have : Int, planned : Int) -> Unit
 /// of the run would make another id. The station keeps a part beside where the file goes (the folder, by the id:
 /// station/src/drive/drive.ts `upload`), so two roots' files of the same name and bytes never meet there.
 pub fn dv_upload_id(u : DvUpload) -> String {
-  upload_id("drive\u{1}\{u.dir}\u{1}" + file_seed(u.station, u.name.get(), u.bytes), u.serial)
+  let seed = if u.held != 0 {
+    held_seed(u.station, hostapi::Picked::{ name: u.name.get(), bytes: u.bytes, held: u.held, size: u.size, src: u.src })
+  } else {
+    file_seed(u.station, u.name.get(), u.bytes)
+  }
+  upload_id("drive\u{1}\{u.dir}\u{1}" + seed, u.serial)
 }
 
 ///|

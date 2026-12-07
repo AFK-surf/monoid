@@ -257,7 +257,16 @@ pub fn folder_view_node(parent : view::View, src : sfbase::Source, f : FolderOf,
           }
         })
       }
-      let empty = fn(v : view::View) { folder_empty_node(v, fn() { if write() { Some(fn() { upload_into(src, at) }) } else { Option::None } }) }
+      // (nothing there; or nothing of it whose name has what it is filtered by)
+      let empty = fn(v : view::View) {
+        v.pick(fn() { b.filter_words() != "" }, at_once=true, fn(x, filtered) {
+          if filtered {
+            folder_no_match_node(x, b.filter_field())
+          } else {
+            folder_empty_node(x, fn() { if write() { Some(fn() { upload_into(src, at) }) } else { Option::None } })
+          }
+        }, loc="src/sfpages/folder_node.pion@stillfail")
+      }
       // a press where there is no row: what can be done to the folder, its menu
       let folder_menu = fn() -> Array[Option[sf::MenuItem]] {
         let a = b.arrangement(src)
@@ -463,6 +472,10 @@ pub fn folder_head_node(parent : view::View, src : sfbase::Source, f : FolderOf,
         }
       }, loc="src/sfpages/folder_node.pion@stillfail")
     }, loc="src/sfpages/folder_node.pion@stillfail")
+    // what the folder is filtered by, where it can be read
+    h.show(fn() { match drive_folder(src, at.station, root, at.path) { (None, Some(_)) => false, _ => true } }, at_once=true, fn(fl) {
+      folder_filter_node(fl, b.filter_field())
+    }, loc="src/sfpages/folder_node.pion@stillfail")
   }, loc="src/sfpages/folder_node.pion@stillfail")
 }
 
@@ -661,7 +674,7 @@ fn uploads_node(parent : view::View, src : sfbase::Source, ups_here : () -> Arra
 /// size); its name taken there (替换, 保留两者), or why it failed (重试); × lets it go. Wide, how far beside its name;
 /// narrower than its columns need (row_stack_below), under it, as a list's row says what it is.
 fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUpload) -> Unit {
-  let size = u.bytes.length()
+  let size = upload_size(u)
   let part = fn() { if size > 0 { sf::dmin(u.sent.get().to_double() / size.to_double(), 1.0) } else { 0.0 } }
   let how_far = fn() {
     sf::t("web-pages.drive.uploading", args=[("sent", sf::file_size(u.sent.get().to_double())), ("size", sf::file_size(size.to_double()))])
@@ -706,6 +719,7 @@ fn upload_row_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUplo
           key_in(o, fn(sq) {
             sf::icon_button_node(sq, "close", fn() { sf::t("common.cancel") }, fn() {
               sfbase::ups.uploads.retain(fn(x) { x.serial != u.serial }, loc="src/sfpages/folder_node.pion@stillfail")
+              sfbase::dv_up_let_go(src, u)
               if u.state.untracked() == "going" {
                 sfbase::ups.pumping.set(false)
                 sfbase::dv_pump(src)
@@ -821,7 +835,43 @@ fn upload_state_node(parent : view::View, src : sfbase::Source, u : sfbase::DvUp
 
 ///|
 fn upload_size(u : sfbase::DvUpload) -> Int {
-  u.bytes.length()
+  u.size.to_int()
+}
+
+///|
+/// What the folder shown is filtered by (its rows and the keys over them: only the entries whose names have it), in
+/// `parent`: the library's line, a search's mark before what is typed, × to empty it while it holds something; as wide
+/// as its words need on a wide page, across a phone's.
+fn folder_filter_node(parent : view::View, field : ui::Field) -> Unit {
+  parent.box(fn(fb) {
+    sf::style_node(fb, fn() { if sf::look_node(fb) is .Narrow { folder_filter_across() } else { folder_filter_at() } }, loc="src/sfpages/folder_node.pion@stillfail")
+    sf::input_node(fb, field, placeholder=sf::t("web-pages.drive.filter"), small=true, lead=fn(l) { sf::icon_node(l, "search", picker_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore }, end=fn(e) {
+      e.show(fn() { field.text() != "" }, at_once=true, fn(x) {
+        // (concentric with the capsule's end: as far in from it as from its top)
+        x.box(fn(c) {
+          sf::style_node(c, fn() { folder_filter_clear_at() }, loc="src/sfpages/folder_node.pion@stillfail")
+          sf::icon_button_node(c, "close", fn() { sf::t("web-pages.drive.pickClear") }, fn() { field.set("") }, size=picker_clear, icon_size=picker_clear_icon, loc="src/sfpages/folder_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/folder_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/folder_node.pion@stillfail")
+    })
+    |> ignore
+  }, loc="src/sfpages/folder_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Nothing in the folder whose name has what it is filtered by, in `parent`: a search's mark, saying so, and the way
+/// back to all of it (the filter emptied).
+fn folder_no_match_node(parent : view::View, field : ui::Field) -> Unit {
+  parent.box(fn(b) {
+    sf::style_node(b, fn() { folder_empty_box() }, loc="src/sfpages/folder_node.pion@stillfail")
+    sf::icon_node(b, "search", empty_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+    sf::words_node(b, fn() { sf::t("web-pages.drive.filterNoMatch") }, fn() { folder_no_match_words }, loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+    sf::button_node(b, fn() { sf::t("web-pages.drive.pickClear") }, fn() { field.set("") }, icon="close", loc="src/sfpages/folder_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/folder_node.pion@stillfail")
+  |> ignore
 }
 
 ///|

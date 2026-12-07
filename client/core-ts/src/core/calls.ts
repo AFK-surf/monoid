@@ -11,6 +11,7 @@ import { parseFarview, type FarviewCall } from "../farview.ts";
 import { parseScheduling, type SchedulingCall } from "../scheduling.ts";
 import type { FontsCall } from "../font-files.ts";
 import { parseComposer, type ComposerAct } from "../composer.ts";
+import { FileSource, isBlob } from "../file-source.ts";
 import { conform } from "../conform.ts";
 import type { KeepKind } from "../drive-kept.ts";
 import { CALLS as BROWSE_CALLS } from "../drive-browse.ts";
@@ -123,7 +124,8 @@ export type Call =
   /// is (`mtime`, `size`; neither said, nothing kept).
   /// `quiet`: as a chat's file's part's.
   | { kind: "driveRead"; station: string; root: string; path: string; offset: number; length: number; progress: boolean; stream: boolean; keep: KeepKind | null; mtime: number | null; size: number | null; quiet?: boolean; noHedge?: boolean; lane?: number; from?: unknown }
-  | { kind: "driveUploadPart"; station: string; root: string; path: string; id: string; offset: number; total: number; replace: boolean; bytes: Uint8Array }
+  | { kind: "driveUploadPart"; station: string; root: string; path: string; id: string; offset: number; total: number; replace: boolean; bytes: Uint8Array | { from: Blob | FileSource; length: number } }
+  | { kind: "driveUploadRelease"; held: FileSource | null }
   | { kind: "driveRefresh"; station: string; root: string; path: string }
   /// A login's page to open: a loopback login's callback listened for here first, unless the
   /// station is this machine (`here`).
@@ -1326,11 +1328,23 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["offset", "u64", "req"],
         ["total", "u64", "req"],
         ["replace", "bool", "default"],
+        ["length", "u64", "opt"],
       ]);
+      // A file the app's host holds (`blob: {hostFile, size, type}`, made a FileSource or the page's File by the host's
+      // bridge as `composer.add`'s are: hosts/bridge.ts, web/src/mbui/core.ts): the part read of it here, `length` of
+      // it from `offset`; else the part's bytes beside the call.
+      const from = (params as { blob?: unknown } | null)?.blob;
+      const held = from instanceof FileSource || isBlob(from) ? from : null;
+      if (held !== null && p.length === null) throw CoreError.invalid(t("core-misc.params.missing", { field: "length" }));
       return {
         kind: "driveUploadPart", station: p.station as string, root: p.root as string, path: p.path as string, id: p.id as string, offset: p.offset as number, total: p.total as number,
-        replace: p.replace as boolean, bytes: beside(bytes),
+        replace: p.replace as boolean, bytes: held !== null ? { from: held, length: p.length as number } : beside(bytes),
       };
+    }
+    // A file the app's host holds let go of there, its upload over (drive.upload.part's `blob`).
+    case "drive.upload.release": {
+      const from = (params as { blob?: unknown } | null)?.blob;
+      return { kind: "driveUploadRelease", held: from instanceof FileSource ? from : null };
     }
     // Where a file of a drive was left (a book's place, a video's time): kept on this device, its `drivePlace`.
     case "drive.place": {

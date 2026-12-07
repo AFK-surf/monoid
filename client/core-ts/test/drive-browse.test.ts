@@ -160,6 +160,41 @@ test("a press chooses (⌘ one more or less, ⇧ those between), the keys move, 
   core.close();
 });
 
+test("a folder filtered by name: its rows, the keys over them and ⌘A only what matches; the count of all of it", async () => {
+  const { core, ask, watch } = await browsing();
+  const at = place("f", "list", "", { write: true, filter: "  NOTE " });
+  const now = await watch(1, { topic: "driveBrowse", ...at });
+  assert.deepEqual(now().folders, { "": ["note-2.md", "note-10.md"] }, "case aside, what is typed trimmed");
+  assert.equal(now().countText, "2 个文件夹 · 2 个文件", "the count is of the folder whole");
+  // The keys go over what matches, in its order: ↓ from none to its first, End to its last, ⌘A all of it alone.
+  await ask("drive.browse", { ...at, act: "key", key: "ArrowDown" });
+  assert.deepEqual(now().chosen.names, ["note-2.md"]);
+  await ask("drive.browse", { ...at, act: "key", key: "ArrowDown" });
+  assert.deepEqual(now().chosen.names, ["note-10.md"]);
+  await ask("drive.browse", { ...at, act: "key", key: "ArrowDown" });
+  assert.deepEqual(now().chosen.names, ["note-10.md"], "the last stays the last");
+  await ask("drive.browse", { ...at, act: "key", key: "Home" });
+  assert.deepEqual(now().chosen.names, ["note-2.md"]);
+  await ask("drive.browse", { ...at, act: "key", key: "mod+a" });
+  assert.deepEqual(now().chosen.names, ["note-2.md", "note-10.md"]);
+  // (⌫ deletes only what is chosen and shown)
+  assert.deepEqual((await ask("drive.browse", { ...at, act: "key", key: "mod+Backspace" })).remove.map((x: { name: string }) => x.name), ["note-2.md", "note-10.md"]);
+  // Letters typed go to a name among those shown.
+  assert.equal((await ask("drive.browse", { ...at, act: "type", letter: "a" })).acted, false);
+  // Nothing matching: no rows, as an empty folder has none (its count still the folder's).
+  const none = await watch(2, { topic: "driveBrowse", ...place("g", "list", "", { filter: "zzz" }) });
+  assert.deepEqual(none().folders, { "": [] });
+  assert.equal(none().countText, "2 个文件夹 · 2 个文件");
+  // Only the folder shown is filtered: a tree's folders open under it as they are.
+  await ask("drive.browse", { ...place("t", "tree"), act: "tree", folder: "A", open: true });
+  const tree = await watch(3, { topic: "driveBrowse", ...place("t", "tree", "", { filter: "a" }) });
+  assert.deepEqual(tree().folders, { "": ["A"], A: ["x.txt", "y.txt"] });
+  // An empty filter is none.
+  const all = await watch(4, { topic: "driveBrowse", ...place("h", "list", "", { filter: "   " }) });
+  assert.deepEqual(all().folders[""], ["A", "b", "note-2.md", "note-10.md"]);
+  core.close();
+});
+
 test("columns open the folder chosen and carry the choice there; what was opened is chosen coming back", async () => {
   const { core, ask, watch } = await browsing();
   const root = place("c", "columns");
